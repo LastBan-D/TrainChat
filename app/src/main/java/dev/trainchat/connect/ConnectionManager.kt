@@ -16,6 +16,7 @@ import dev.trainchat.proto.MessageSession
 import dev.trainchat.proto.MessageSessionState
 import dev.trainchat.proto.Role
 import dev.trainchat.transport.Link
+import dev.trainchat.util.bestEffort
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
