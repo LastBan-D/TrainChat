@@ -34,6 +34,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -78,6 +79,7 @@ fun PlayerScreen(
 
     val player = remember { ExoPlayer.Builder(context).build() }
     val sync = AppGraph.sync
+    val currentUri by rememberUpdatedState(uri)
 
     DisposableEffect(player) {
         val listener = object : Player.Listener {
@@ -107,7 +109,7 @@ fun PlayerScreen(
     LaunchedEffect(player) {
         while (isActive) {
             val connected = AppGraph.connection.status.value == ConnectionStatus.Connected
-            if (connected && uri != null) {
+            if (connected && currentUri != null) {
                 if (AppGraph.connection.isHost) {
                     // Сбой отправки не должен убивать цикл синхронизации.
                     runCatching {

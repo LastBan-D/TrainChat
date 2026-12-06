@@ -14,6 +14,9 @@ import dev.trainchat.sync.SyncEngine
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
 /**
@@ -26,8 +29,15 @@ object AppGraph {
 
     private var initialized = false
 
+    val isInitialized: Boolean get() = initialized
+
+    private val _openChatEvents = MutableStateFlow(0)
+    val openChatEvents: StateFlow<Int> = _openChatEvents.asStateFlow()
+
     private lateinit var scope: CoroutineScope
     private lateinit var notifications: ChatNotificationCoordinator
+    private lateinit var appContext: Context
+    private var serviceStarted = false
 
     lateinit var chat: ChatRepository
         private set
@@ -46,6 +56,7 @@ object AppGraph {
         initialized = true
 
         val appContext = context.applicationContext
+        this.appContext = appContext
         SettingsStore.init(appContext)
         scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
@@ -81,22 +92,47 @@ object AppGraph {
         scope.launch {
             connection.status.collect { status ->
                 when (status) {
-                    ConnectionStatus.Connected -> {
-                        ChatSyncService.start(appContext)
-                        sync.start()
-                    }
-
-                    ConnectionStatus.Idle,
-                    ConnectionStatus.Failed,
-                    -> {
-                        ChatSyncService.stop(appContext)
+                    ConnectionStatus.Idle -> {
+                        stopService()
                         sync.stop()
                     }
 
-                    else -> Unit
+                    ConnectionStatus.Connected -> {
+                        startService(connection.peer.value?.name)
+                        sync.start()
+                    }
+
+                    else -> {
+                        // Сервис поднимаем с момента создания комнаты, пока приложение
+                        // на переднем плане: из фона Android не даст это сделать.
+                        startService(null)
+                        sync.stop()
+                    }
                 }
             }
         }
+    }
+
+    private fun startService(peerName: String?) {
+        if (!serviceStarted) {
+            ChatSyncService.start(appContext, peerName)
+            serviceStarted = true
+        } else if (peerName != null) {
+            ChatSyncService.start(appContext, peerName)
+        }
+    }
+
+    private fun stopService() {
+        if (serviceStarted) {
+            ChatSyncService.stop(appContext)
+            serviceStarted = false
+        }
+    }
+
+    /** Запрос «открыть чат» из уведомления. */
+    fun requestOpenChat() {
+        if (!initialized) return
+        _openChatEvents.value += 1
     }
 
     /** Быстрый ответ из уведомления. */

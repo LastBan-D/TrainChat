@@ -56,7 +56,9 @@ class ChatRepository(
                 _messages
                     .debounce(PERSIST_DEBOUNCE_MS)
                     .collect { snapshot ->
-                        runCatching { messageStore.save(snapshot.takeLast(MAX_STORED)) }
+                        runCatching {
+                            messageStore.save(compactImages(snapshot.takeLast(MAX_STORED)))
+                        }
                     }
             }
         }
@@ -168,6 +170,17 @@ class ChatRepository(
         persistJob = null
     }
 
+    /** Полная очистка истории (файл на диске тоже). */
+    fun clear() {
+        _messages.value = emptyList()
+        _unread.value = 0
+        seen.clear()
+        pendingImages.clear()
+        store?.let { messageStore ->
+            scope.launch(Dispatchers.IO) { runCatching { messageStore.clear() } }
+        }
+    }
+
     private suspend fun onIncoming(wire: ChatMessageWire) {
         if (!seen.add(wire.id)) return
 
@@ -224,8 +237,22 @@ class ChatRepository(
         }
     }
 
+    /** В истории держим только последние фото, иначе файл растёт до десятков МБ. */
+    private fun compactImages(messages: List<ChatMessage>): List<ChatMessage> {
+        var kept = 0
+        return messages.asReversed().map { message ->
+            if (message.imageBase64 == null) {
+                message
+            } else {
+                kept++
+                if (kept <= MAX_STORED_IMAGES) message else message.copy(imageBase64 = null)
+            }
+        }.asReversed()
+    }
+
     private companion object {
         const val MAX_STORED = 200
+        const val MAX_STORED_IMAGES = 10
         const val PERSIST_DEBOUNCE_MS = 1_000L
         const val IMAGE_CHUNK_CHARS = 40_000
     }

@@ -12,6 +12,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
@@ -28,6 +29,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import dev.trainchat.data.SettingsStore
+import dev.trainchat.di.AppGraph
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -38,6 +40,7 @@ fun SettingsScreen(
     var audioOffset by remember { mutableStateOf(SettingsStore.audioOffsetMs) }
     var showText by remember { mutableStateOf(SettingsStore.showTextInNotifications) }
     var keepAwake by remember { mutableStateOf(SettingsStore.keepScreenOnInPlayer) }
+    var confirmClear by remember { mutableStateOf(false) }
 
     Scaffold(
         topBar = {
@@ -123,8 +126,36 @@ fun SettingsScreen(
             Button(onClick = onDiagnostics, modifier = Modifier.fillMaxWidth()) {
                 Text("Диагностика соединения")
             }
+            Spacer(Modifier.height(8.dp))
+            Button(
+                onClick = { confirmClear = true },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text("Очистить историю")
+            }
             Spacer(Modifier.height(24.dp))
         }
+    }
+
+    if (confirmClear) {
+        AlertDialog(
+            onDismissRequest = { confirmClear = false },
+            title = { Text("Очистить историю?") },
+            text = { Text("Сообщения будут удалены с этого телефона безвозвратно.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    AppGraph.chat.clear()
+                    confirmClear = false
+                }) {
+                    Text("Очистить")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmClear = false }) {
+                    Text("Отмена")
+                }
+            },
+        )
     }
 }
 

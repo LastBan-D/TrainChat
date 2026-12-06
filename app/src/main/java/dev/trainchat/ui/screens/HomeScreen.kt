@@ -30,6 +30,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.trainchat.connect.ConnectionStatus
 import dev.trainchat.di.AppGraph
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -41,6 +42,8 @@ fun HomeScreen(
     onChat: () -> Unit,
     onSettings: () -> Unit,
 ) {
+    val status by AppGraph.connection.status.collectAsState()
+    val peer by AppGraph.connection.peer.collectAsState()
     val unread by AppGraph.chat.unread.collectAsState()
     Scaffold(
         topBar = {
@@ -63,7 +66,7 @@ fun HomeScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Spacer(Modifier.height(4.dp))
-            ConnectionCard()
+            ConnectionCard(status = status, peerName = peer?.name)
             Spacer(Modifier.height(4.dp))
 
             ActionCard(
@@ -111,7 +114,24 @@ fun HomeScreen(
 }
 
 @Composable
-private fun ConnectionCard() {
+private fun ConnectionCard(status: ConnectionStatus, peerName: String?) {
+    val (title, subtitle, active) = when (status) {
+        ConnectionStatus.Idle ->
+            Triple("Не подключено", "Создайте комнату или присоединитесь", false)
+        ConnectionStatus.Hosting ->
+            Triple("Ждём гостя", "Покажите QR-код другу", true)
+        ConnectionStatus.Searching ->
+            Triple("Ищем телефон…", "Проверьте, что оба в одной Wi-Fi-сети", true)
+        ConnectionStatus.Connecting ->
+            Triple("Подключаемся…", "Открываем соединение", true)
+        ConnectionStatus.Handshaking ->
+            Triple("Проверяем ключи…", "Шифруем канал", true)
+        ConnectionStatus.Connected ->
+            Triple("Подключено: ${peerName ?: "собеседник"}", "Можно смотреть фильм", true)
+        ConnectionStatus.Failed ->
+            Triple("Ошибка подключения", "Откройте «Комната» и повторите", false)
+    }
+
     Card(modifier = Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier.padding(20.dp),
@@ -122,15 +142,21 @@ private fun ConnectionCard() {
                 modifier = Modifier
                     .size(10.dp)
                     .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.outline),
+                    .background(
+                        if (active) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.outline
+                        },
+                    ),
             )
             Column {
                 Text(
-                    text = "Не подключено",
+                    text = title,
                     style = MaterialTheme.typography.titleMedium,
                 )
                 Text(
-                    text = "Создайте комнату или присоединитесь",
+                    text = subtitle,
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

@@ -52,6 +52,7 @@ import androidx.compose.ui.unit.dp
 import dev.trainchat.chat.ChatMessage
 import dev.trainchat.chat.ChatRepository
 import dev.trainchat.chat.MessageStatus
+import dev.trainchat.connect.ConnectionStatus
 import dev.trainchat.di.AppGraph
 import dev.trainchat.media.ImageCompressor
 import kotlinx.coroutines.Dispatchers
@@ -65,6 +66,8 @@ fun ChatScreen(
     repository: ChatRepository = AppGraph.chat,
 ) {
     val messages by repository.messages.collectAsState()
+    val peer by AppGraph.connection.peer.collectAsState()
+    val connectionState by AppGraph.connection.status.collectAsState()
     var draft by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -98,7 +101,18 @@ fun ChatScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Чат") },
+                title = {
+                    Column {
+                        Text(peer?.name ?: "Чат")
+                        if (connectionState != ConnectionStatus.Connected) {
+                            Text(
+                                text = "не подключено",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                },
                 navigationIcon = {
                     TextButton(onClick = onBack) { Text("Назад") }
                 },
@@ -192,10 +206,10 @@ private fun MessageBubble(message: ChatMessage) {
             Column(modifier = Modifier.padding(8.dp)) {
                 message.imageBase64?.let { encoded ->
                     val bitmap = remember(message.id) {
-                        runCatching {
+                        photoCache.get(message.id) ?: runCatching {
                             val bytes = Base64.decode(encoded, Base64.DEFAULT)
                             BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                        }.getOrNull()
+                        }.getOrNull()?.also { photoCache.put(message.id, it) }
                     }
                     if (bitmap != null) {
                         Image(
@@ -240,3 +254,6 @@ private fun statusLabel(message: ChatMessage): String = when {
     message.status == MessageStatus.Delivered -> "✓✓"
     else -> "✓✓ прочитано"
 }
+
+/** Небольшой кэш декодированных фото, чтобы список не декодировал их заново. */
+private val photoCache = android.util.LruCache<String, android.graphics.Bitmap>(16)

@@ -24,26 +24,30 @@ class ChatSyncService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val peerName = intent?.getStringExtra(EXTRA_PEER_NAME)
         startForeground(
             NOTIFICATION_ID,
-            buildNotification(),
+            buildNotification(peerName),
             ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
         )
         return START_STICKY
     }
 
-    private fun buildNotification(): Notification {
+    private fun buildNotification(peerName: String?): Notification {
         val open = PendingIntent.getActivity(
             this,
             0,
-            Intent(this, MainActivity::class.java),
+            Intent(this, MainActivity::class.java).putExtra(MainActivity.EXTRA_OPEN_CHAT, true),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
 
         return NotificationCompat.Builder(this, NotificationChannels.SERVICE)
             .setSmallIcon(R.drawable.ic_launcher_foreground)
             .setContentTitle("TrainChat")
-            .setContentText("Подключено к собеседнику")
+            .setContentText(
+                if (peerName.isNullOrBlank()) "Подключено к собеседнику"
+                else "Подключено к $peerName",
+            )
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
@@ -53,11 +57,13 @@ class ChatSyncService : Service() {
 
     companion object {
         private const val NOTIFICATION_ID = 2001
+        const val EXTRA_PEER_NAME = "peer_name"
 
-        fun start(context: Context) {
+        fun start(context: Context, peerName: String? = null) {
             ContextCompat.startForegroundService(
                 context,
-                Intent(context, ChatSyncService::class.java),
+                Intent(context, ChatSyncService::class.java)
+                    .putExtra(EXTRA_PEER_NAME, peerName),
             )
         }
 

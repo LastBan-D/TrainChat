@@ -31,6 +31,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import dev.trainchat.di.AppGraph
 import dev.trainchat.diag.DiagnosticsLog
+import dev.trainchat.net.LocalAddresses
 import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -39,11 +40,11 @@ fun DiagnosticsScreen(onBack: () -> Unit) {
     val context = LocalContext.current
     val status by AppGraph.connection.status.collectAsState()
     val peer by AppGraph.connection.peer.collectAsState()
-    val addresses by AppGraph.connection.localAddresses.collectAsState()
     val error by AppGraph.connection.error.collectAsState()
     val messages by AppGraph.chat.messages.collectAsState()
     val unread by AppGraph.chat.unread.collectAsState()
     val log by DiagnosticsLog.entries.collectAsState()
+    var localAddresses by remember { mutableStateOf<List<String>>(emptyList()) }
 
     var offsetMs by remember { mutableStateOf<Long?>(null) }
     var samples by remember { mutableStateOf(0) }
@@ -52,6 +53,7 @@ fun DiagnosticsScreen(onBack: () -> Unit) {
         while (true) {
             offsetMs = AppGraph.sync.offsetMs()
             samples = AppGraph.sync.sampleCount()
+            localAddresses = LocalAddresses.detailed().map { (iface, ip) -> "$iface: $ip" }
             delay(1_000)
         }
     }
@@ -79,7 +81,7 @@ fun DiagnosticsScreen(onBack: () -> Unit) {
                     "Соединение" to status.name,
                     "Собеседник" to (peer?.name ?: "—"),
                     "Роль" to if (AppGraph.connection.isHost) "хост" else "гость",
-                    "Адреса" to addresses.joinToString(", ").ifBlank { "—" },
+                    "Адреса" to localAddresses.joinToString(", ").ifBlank { "—" },
                     "Ошибка" to (error ?: "—"),
                 ),
             )

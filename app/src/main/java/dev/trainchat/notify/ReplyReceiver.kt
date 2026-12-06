@@ -14,6 +14,11 @@ class ReplyReceiver : BroadcastReceiver() {
         val text = results.getCharSequence(ChatNotifier.KEY_REPLY)?.toString()?.trim().orEmpty()
         if (text.isEmpty()) return
 
+        // После смерти процесса AppGraph ещё не создан — поднимаем.
+        if (!AppGraph.isInitialized) {
+            AppGraph.init(context.applicationContext)
+        }
+
         AppGraph.sendFromNotification(text)
         ChatNotifier.cancel(context)
     }

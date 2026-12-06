@@ -1,9 +1,13 @@
 package dev.trainchat.ui
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
+import dev.trainchat.di.AppGraph
 import dev.trainchat.ui.screens.HomeScreen
 import dev.trainchat.ui.screens.ChatScreen
 import dev.trainchat.ui.screens.DiagnosticsScreen
@@ -25,6 +29,13 @@ object Routes {
 @Composable
 fun AppNavHost() {
     val navController = rememberNavController()
+    val openChatTick by AppGraph.openChatEvents.collectAsState()
+
+    LaunchedEffect(openChatTick) {
+        if (openChatTick > 0) {
+            navController.navigate(Routes.CHAT) { launchSingleTop = true }
+        }
+    }
 
     NavHost(
         navController = navController,

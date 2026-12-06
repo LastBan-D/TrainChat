@@ -17,6 +17,7 @@ import javax.crypto.spec.GCMParameterSpec
 interface MessageStore {
     fun load(): List<ChatMessage>
     fun save(messages: List<ChatMessage>)
+    fun clear()
 }
 
 /**
@@ -66,6 +67,11 @@ class EncryptedMessageStore(context: Context) : MessageStore {
                 tmp.delete()
             }
         }
+    }
+
+    override fun clear() {
+        runCatching { file.delete() }
+        runCatching { File(file.parentFile, "${file.name}.tmp").delete() }
     }
 
     private fun key(): SecretKey {
