@@ -70,8 +70,12 @@ class EncryptedMessageStore(context: Context) : MessageStore {
     }
 
     override fun clear() {
-        runCatching { file.delete() }
-        runCatching { File(file.parentFile, "${file.name}.tmp").delete() }
+        try {
+            file.delete()
+            File(file.parentFile, "${file.name}.tmp").delete()
+        } catch (_: Exception) {
+            // файл мог уже отсутствовать
+        }
     }
 
     private fun key(): SecretKey {

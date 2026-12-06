@@ -24,14 +24,22 @@ class TcpServer(private val port: Int) {
             socket.tcpNoDelay = true
             TcpLink(socket)
         } finally {
-            runCatching { server.close() }
+            try {
+                server.close()
+            } catch (_: Exception) {
+                // уже закрыт
+            }
             serverSocket = null
         }
     }
 
     /** Прерывает ожидание подключения при закрытии комнаты. */
     fun close() {
-        runCatching { serverSocket?.close() }
+        try {
+            serverSocket?.close()
+        } catch (_: Exception) {
+            // уже закрыт
+        }
     }
 }
 
@@ -45,7 +53,11 @@ object TcpClient {
                 socket.tcpNoDelay = true
                 socket.connect(InetSocketAddress(host, port), timeoutMs)
             } catch (error: Throwable) {
-                runCatching { socket.close() }
+                try {
+                    socket.close()
+                } catch (_: Exception) {
+                    // уже закрыт
+                }
                 throw error
             }
             TcpLink(socket)

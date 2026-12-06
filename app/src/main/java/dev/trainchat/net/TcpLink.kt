@@ -60,6 +60,10 @@ class TcpLink(private val socket: Socket) : Link {
     override suspend fun close() {
         readerScope.cancel()
         frames.close()
-        runCatching { socket.close() }
+        try {
+            socket.close()
+        } catch (_: Exception) {
+            // уже закрыт
+        }
     }
 }

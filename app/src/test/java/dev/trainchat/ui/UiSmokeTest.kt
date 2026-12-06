@@ -1,9 +1,11 @@
 package dev.trainchat.ui
 
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
 import androidx.test.core.app.ApplicationProvider
 import dev.trainchat.di.AppGraph
 import dev.trainchat.ui.screens.ChatScreen
@@ -66,6 +68,25 @@ class UiSmokeTest {
         composeTestRule.onNodeWithText("→").performClick()
 
         composeTestRule.onNodeWithText("привет").fetchSemanticsNode()
+    }
+
+    @Test
+    fun `long press opens message actions and reply banner`() {
+        composeTestRule.setContent {
+            TrainChatTheme {
+                ChatScreen(onBack = {})
+            }
+        }
+
+        composeTestRule.onNodeWithText("Сообщение").performTextInput("привет")
+        composeTestRule.onNodeWithText("→").performClick()
+
+        composeTestRule.onNodeWithText("привет").performTouchInput { longClick() }
+        composeTestRule.onNodeWithText("Ответить").fetchSemanticsNode()
+        composeTestRule.onNodeWithText("Удалить").fetchSemanticsNode()
+
+        composeTestRule.onNodeWithText("Ответить").performClick()
+        composeTestRule.onNodeWithText("Ответ").fetchSemanticsNode()
     }
 
     @Test
