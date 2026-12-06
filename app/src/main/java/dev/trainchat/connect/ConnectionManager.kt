@@ -151,7 +151,7 @@ class ConnectionManager(
                         DiagnosticsLog.add(
                             "хост: попытка $failures не удалась: ${error.message}",
                         )
-                        runCatching { link.close() }
+                        bestEffort { link.close() }
                         closeChannel()
                         _status.value = ConnectionStatus.Hosting
                         delay(300)
@@ -244,8 +244,8 @@ class ConnectionManager(
         transport.detach()
         if (currentMessages != null || currentSecure != null) {
             scope.launch {
-                runCatching { currentMessages?.close() }
-                runCatching { currentSecure?.close() }
+                bestEffort { currentMessages?.close() }
+                bestEffort { currentSecure?.close() }
             }
         }
     }

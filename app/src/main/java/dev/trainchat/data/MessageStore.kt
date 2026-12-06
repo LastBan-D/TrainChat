@@ -50,7 +50,7 @@ class EncryptedMessageStore(context: Context) : MessageStore {
     }.getOrDefault(emptyList())
 
     override fun save(messages: List<ChatMessage>) {
-        runCatching {
+        try {
             val plain = json.encodeToString(messages).toByteArray(Charsets.UTF_8)
 
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
@@ -66,6 +66,8 @@ class EncryptedMessageStore(context: Context) : MessageStore {
                 file.writeBytes(bytes)
                 tmp.delete()
             }
+        } catch (_: Exception) {
+            // история не должна ронять приложение при ошибке записи
         }
     }
 
