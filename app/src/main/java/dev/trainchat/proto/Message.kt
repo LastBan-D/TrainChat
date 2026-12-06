@@ -60,5 +60,21 @@ data object Keepalive : Message()
 data class Bye(val reason: String? = null) : Message()
 
 @Serializable
+@SerialName("chat")
+data class ChatMessageWire(
+    val id: String,
+    val text: String,
+    val sentAtMillis: Long,
+    val replyTo: String? = null,
+) : Message()
+
+@Serializable
+@SerialName("chat_ack")
+data class ChatAck(
+    val id: String,
+    val read: Boolean = false,
+) : Message()
+
+@Serializable
 @SerialName("error")
 data class ProtocolError(val code: String, val detail: String? = null) : Message()

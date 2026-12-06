@@ -5,6 +5,7 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import dev.trainchat.ui.screens.HomeScreen
+import dev.trainchat.ui.screens.ChatScreen
 import dev.trainchat.ui.screens.LibraryScreen
 import dev.trainchat.ui.screens.PairingScreen
 import dev.trainchat.ui.screens.PlayerScreen
@@ -15,6 +16,7 @@ object Routes {
     const val PAIRING = "pairing"
     const val LIBRARY = "library"
     const val PLAYER = "player"
+    const val CHAT = "chat"
     const val SETTINGS = "settings"
 }
 
@@ -31,8 +33,13 @@ fun AppNavHost() {
                 onCreateRoom = { navController.navigate(Routes.PAIRING) },
                 onJoinRoom = { navController.navigate(Routes.PAIRING) },
                 onLibrary = { navController.navigate(Routes.LIBRARY) },
+                onChat = { navController.navigate(Routes.CHAT) },
                 onSettings = { navController.navigate(Routes.SETTINGS) },
             )
+        }
+
+        composable(Routes.CHAT) {
+            ChatScreen(onBack = { navController.popBackStack() })
         }
 
         composable(Routes.PAIRING) {
@@ -51,7 +58,10 @@ fun AppNavHost() {
         }
 
         composable(Routes.PLAYER) {
-            PlayerScreen(onBack = { navController.popBackStack() })
+            PlayerScreen(
+                onBack = { navController.popBackStack() },
+                onOpenChat = { navController.navigate(Routes.CHAT) },
+            )
         }
     }
 }

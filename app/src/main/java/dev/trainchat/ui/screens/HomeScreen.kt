@@ -22,12 +22,15 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.trainchat.di.AppGraph
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -35,8 +38,10 @@ fun HomeScreen(
     onCreateRoom: () -> Unit,
     onJoinRoom: () -> Unit,
     onLibrary: () -> Unit,
+    onChat: () -> Unit,
     onSettings: () -> Unit,
 ) {
+    val unread by AppGraph.chat.unread.collectAsState()
     Scaffold(
         topBar = {
             TopAppBar(
@@ -74,6 +79,15 @@ fun HomeScreen(
 
             Spacer(Modifier.height(8.dp))
 
+            ActionCard(
+                title = if (unread > 0) "Чат · $unread" else "Чат",
+                subtitle = if (unread > 0) {
+                    "Новые сообщения от собеседника"
+                } else {
+                    "Переписка во время просмотра"
+                },
+                onClick = onChat,
+            )
             ActionCard(
                 title = "Библиотека фильмов",
                 subtitle = "Фильм должен быть на обоих телефонах",

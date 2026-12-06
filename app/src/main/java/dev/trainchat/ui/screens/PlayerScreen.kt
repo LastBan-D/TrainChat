@@ -3,15 +3,21 @@ package dev.trainchat.ui.screens
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -22,6 +28,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -32,12 +39,21 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.trainchat.chat.ChatMessage
+import dev.trainchat.di.AppGraph
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun PlayerScreen(onBack: () -> Unit) {
+fun PlayerScreen(
+    onBack: () -> Unit,
+    onOpenChat: () -> Unit,
+) {
     var chatVisible by remember { mutableStateOf(false) }
+    var menuVisible by remember { mutableStateOf(false) }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false)
+
+    val unread by AppGraph.chat.unread.collectAsState()
+    val messages by AppGraph.chat.messages.collectAsState()
 
     Scaffold(
         containerColor = Color.Black,
@@ -56,13 +72,37 @@ fun PlayerScreen(onBack: () -> Unit) {
                     }
                 },
                 actions = {
-                    IconButton(onClick = { chatVisible = true }) {
-                        Text(text = "⋮", color = Color.White, fontSize = 24.sp)
+                    Box {
+                        IconButton(onClick = { menuVisible = true }) {
+                            Text(text = "⋮", color = Color.White, fontSize = 24.sp)
+                        }
+                        DropdownMenu(
+                            expanded = menuVisible,
+                            onDismissRequest = { menuVisible = false },
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("Синхронизация") },
+                                onClick = { menuVisible = false },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Звук и калибровка") },
+                                onClick = { menuVisible = false },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Диагностика") },
+                                onClick = { menuVisible = false },
+                            )
+                        }
                     }
                 },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = Color.Black,
-                ),
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Black),
+            )
+        },
+        floatingActionButton = {
+            ExtendedFloatingActionButton(
+                onClick = { chatVisible = true },
+                icon = { Text("💬") },
+                text = { Text(if (unread > 0) "Чат · $unread" else "Чат") },
             )
         },
     ) { innerPadding ->
@@ -73,11 +113,7 @@ fun PlayerScreen(onBack: () -> Unit) {
             contentAlignment = Alignment.Center,
         ) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(
-                    text = "▶",
-                    color = Color.White,
-                    fontSize = 56.sp,
-                )
+                Text(text = "▶", color = Color.White, fontSize = 56.sp)
                 Spacer(Modifier.height(8.dp))
                 Text(
                     text = "Здесь будет видео",
@@ -85,7 +121,7 @@ fun PlayerScreen(onBack: () -> Unit) {
                 )
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    text = "Нажмите «⋮» сверху, чтобы открыть чат",
+                    text = "Кнопка «Чат» справа снизу",
                     color = Color.White.copy(alpha = 0.5f),
                     style = MaterialTheme.typography.bodySmall,
                 )
@@ -98,56 +134,68 @@ fun PlayerScreen(onBack: () -> Unit) {
             onDismissRequest = { chatVisible = false },
             sheetState = sheetState,
         ) {
-            ChatStub(onClose = { chatVisible = false })
+            ChatPeek(
+                messages = messages,
+                onOpenFull = {
+                    chatVisible = false
+                    onOpenChat()
+                },
+            )
         }
     }
 }
 
 @Composable
-private fun ChatStub(onClose: () -> Unit) {
-    val messages = remember {
-        listOf(
-            "Привет! Готов смотреть?",
-            "Да, уже подключился",
-            "Погнали 🎬",
-        )
-    }
-
+private fun ChatPeek(
+    messages: List<ChatMessage>,
+    onOpenFull: () -> Unit,
+) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 20.dp),
     ) {
-        Text(
-            text = "Чат",
-            style = MaterialTheme.typography.titleMedium,
-        )
+        Text(text = "Чат", style = MaterialTheme.typography.titleMedium)
         Spacer(Modifier.height(12.dp))
 
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(220.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            items(messages) { message ->
-                Card(modifier = Modifier.fillMaxWidth()) {
-                    Text(
-                        text = message,
-                        modifier = Modifier.padding(12.dp),
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
+        if (messages.isEmpty()) {
+            Text(
+                text = "Пока нет сообщений",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        } else {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 220.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                items(messages.takeLast(5), key = { it.id }) { message ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = if (message.isMine) {
+                            Arrangement.End
+                        } else {
+                            Arrangement.Start
+                        },
+                    ) {
+                        Card {
+                            Text(
+                                text = message.text,
+                                modifier = Modifier.padding(12.dp),
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                        }
+                    }
                 }
             }
         }
 
         Spacer(Modifier.height(12.dp))
-        Text(
-            text = "Ввод сообщений появится на этапе 4",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        TextButton(onClick = onClose) { Text("Свернуть") }
+        Button(onClick = onOpenFull, modifier = Modifier.fillMaxWidth()) {
+            Text("Открыть чат")
+        }
         Spacer(Modifier.height(16.dp))
     }
 }
