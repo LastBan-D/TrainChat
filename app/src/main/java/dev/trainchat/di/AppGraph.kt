@@ -1,23 +1,23 @@
 package dev.trainchat.di
 
 import android.content.Context
+import android.os.Build
 import dev.trainchat.chat.ChatRepository
-import dev.trainchat.chat.ChatTransport
+import dev.trainchat.chat.SwitchableTransport
+import dev.trainchat.connect.ConnectionManager
+import dev.trainchat.connect.ConnectionStatus
 import dev.trainchat.notify.ChatNotificationCoordinator
-import dev.trainchat.proto.Message
+import dev.trainchat.service.ChatSyncService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.launch
 
 /**
  * Ручная сборка зависимостей — пока без Hilt.
  *
- * Транспорт здесь «офлайн»: приложение уже умеет хранить, показывать чат
- * и присылать уведомления, а реальная отправка появится вместе с экраном
- * спаривания и сервисом. Пока соединения нет, отправка честно завершается
- * статусом «не отправлено».
+ * Здесь живут: репозиторий чата, сменный транспорт, менеджер соединения
+ * и координатор уведомлений. Всё создаётся один раз при старте приложения.
  */
 object AppGraph {
 
@@ -29,20 +29,49 @@ object AppGraph {
     lateinit var chat: ChatRepository
         private set
 
+    lateinit var transport: SwitchableTransport
+        private set
+
+    lateinit var connection: ConnectionManager
+        private set
+
     fun init(context: Context) {
         if (initialized) return
         initialized = true
 
+        val appContext = context.applicationContext
         scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-        chat = ChatRepository(transport = OfflineTransport, scope = scope)
+
+        transport = SwitchableTransport(scope)
+        chat = ChatRepository(transport = transport, scope = scope)
         chat.start()
 
+        connection = ConnectionManager(
+            context = appContext,
+            scope = scope,
+            deviceName = Build.MODEL ?: "Android",
+            transport = transport,
+        )
+
         notifications = ChatNotificationCoordinator(
-            context = context.applicationContext,
+            context = appContext,
             repository = chat,
             scope = scope,
         )
         notifications.start()
+
+        scope.launch {
+            connection.status.collect { status ->
+                when (status) {
+                    ConnectionStatus.Connected -> ChatSyncService.start(appContext)
+                    ConnectionStatus.Idle,
+                    ConnectionStatus.Failed,
+                    -> ChatSyncService.stop(appContext)
+
+                    else -> Unit
+                }
+            }
+        }
     }
 
     /** Быстрый ответ из уведомления. */
@@ -53,13 +82,5 @@ object AppGraph {
 
     fun setAppVisible(visible: Boolean) {
         if (initialized) notifications.setAppVisible(visible)
-    }
-}
-
-private object OfflineTransport : ChatTransport {
-    override val incoming = emptyFlow<Message>()
-
-    override suspend fun send(message: Message) {
-        throw IllegalStateException("Нет подключения к собеседнику")
     }
 }

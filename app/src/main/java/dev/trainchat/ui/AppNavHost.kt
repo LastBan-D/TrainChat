@@ -43,7 +43,10 @@ fun AppNavHost() {
         }
 
         composable(Routes.PAIRING) {
-            PairingScreen(onBack = { navController.popBackStack() })
+            PairingScreen(
+                onBack = { navController.popBackStack() },
+                onOpenChat = { navController.navigate(Routes.CHAT) },
+            )
         }
 
         composable(Routes.LIBRARY) {

@@ -12,10 +12,10 @@ class PairingPayloadTest {
     private val psk = Base64.getEncoder().encodeToString(ByteArray(32) { it.toByte() })
 
     private fun payload() = PairingPayload(
-        hostMac = "AA:BB:CC:DD:EE:FF",
+        adapterName = "TrainChat-AB12",
         serviceUuid = uuid,
         pskBase64 = psk,
-        hostName = "Pixel 7",
+        displayName = "Pixel 7",
     )
 
     @Test
@@ -30,17 +30,8 @@ class PairingPayloadTest {
     }
 
     @Test
-    fun `mac is normalized to uppercase`() {
-        val text = payload().encode().replace("AA:BB:CC:DD:EE:FF", "aa:bb:cc:dd:ee:ff")
-
-        val restored = PairingPayload.decode(text)
-
-        assertEquals("AA:BB:CC:DD:EE:FF", restored.hostMac)
-    }
-
-    @Test
-    fun `broken mac is rejected`() {
-        val text = payload().encode().replace("AA:BB:CC:DD:EE:FF", "AA:BB:CC:DD:EE")
+    fun `broken adapter name is rejected`() {
+        val text = payload().encode().replace("TrainChat-AB12", "Pixel-AB12")
 
         assertThrows(IllegalArgumentException::class.java) { PairingPayload.decode(text) }
     }
@@ -65,5 +56,14 @@ class PairingPayloadTest {
         val text = payload().encode() + "|evil"
 
         assertThrows(IllegalArgumentException::class.java) { PairingPayload.decode(text) }
+    }
+
+    @Test
+    fun `trims whitespace around payload`() {
+        val original = payload()
+
+        val restored = PairingPayload.decode("  ${original.encode()}\n")
+
+        assertEquals(original, restored)
     }
 }
