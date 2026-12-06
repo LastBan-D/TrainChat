@@ -5,9 +5,9 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.test.advanceTimeBy
-import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -27,11 +27,13 @@ class MessageSessionTest {
             channel = pair.a,
             local = DeviceInfo(Role.HOST, "Pixel 7"),
             scope = backgroundScope,
+            workDispatcher = UnconfinedTestDispatcher(testScheduler),
         )
         val guest = MessageSession(
             channel = pair.b,
             local = DeviceInfo(Role.GUEST, "Galaxy S23"),
             scope = backgroundScope,
+            workDispatcher = UnconfinedTestDispatcher(testScheduler),
         )
 
         host.start()
@@ -52,6 +54,7 @@ class MessageSessionTest {
             channel = pair.a,
             local = DeviceInfo(Role.HOST, "Pixel 7"),
             scope = backgroundScope,
+            workDispatcher = UnconfinedTestDispatcher(testScheduler),
         )
 
         session.start()
@@ -74,6 +77,7 @@ class MessageSessionTest {
             channel = pair.a,
             local = DeviceInfo(Role.HOST, "Pixel 7"),
             scope = backgroundScope,
+            workDispatcher = UnconfinedTestDispatcher(testScheduler),
             handshakeTimeout = 2.seconds,
         )
 
@@ -93,6 +97,7 @@ class MessageSessionTest {
             channel = pair.a,
             local = DeviceInfo(Role.HOST, "Pixel 7"),
             scope = backgroundScope,
+            workDispatcher = UnconfinedTestDispatcher(testScheduler),
             clock = { 1_234L },
         )
 

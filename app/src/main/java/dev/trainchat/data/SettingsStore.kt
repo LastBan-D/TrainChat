@@ -28,6 +28,13 @@ object SettingsStore {
             prefs?.edit()?.putBoolean(KEY_SHOW_TEXT, value)?.apply()
         }
 
+    var keepScreenOnInPlayer: Boolean
+        get() = prefs?.getBoolean(KEY_KEEP_SCREEN_ON, true) ?: true
+        set(value) {
+            prefs?.edit()?.putBoolean(KEY_KEEP_SCREEN_ON, value)?.apply()
+        }
+
     private const val KEY_AUDIO_OFFSET = "audio_offset_ms"
     private const val KEY_SHOW_TEXT = "show_text_notifications"
+    private const val KEY_KEEP_SCREEN_ON = "keep_screen_on_player"
 }

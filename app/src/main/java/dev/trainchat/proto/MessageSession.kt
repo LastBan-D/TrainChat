@@ -3,7 +3,9 @@ package dev.trainchat.proto
 import dev.trainchat.transport.FrameChannel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
@@ -49,6 +51,7 @@ class MessageSession(
     private val clock: () -> Long = { System.nanoTime() },
     private val handshakeTimeout: Duration = 5.seconds,
     private val protocolVersion: Int = PROTOCOL_VERSION,
+    private val workDispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) {
 
     private val _state = MutableStateFlow(MessageSessionState.Idle)
@@ -83,7 +86,7 @@ class MessageSession(
 
         try {
             coroutineScope {
-                val inbound = launch {
+                val inbound = launch(workDispatcher) {
                     channel.incoming.collect { frame -> handleFrame(frame) }
                 }
 

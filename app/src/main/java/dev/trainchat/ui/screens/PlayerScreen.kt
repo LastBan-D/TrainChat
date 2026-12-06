@@ -50,6 +50,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import dev.trainchat.chat.ChatMessage
 import dev.trainchat.connect.ConnectionStatus
+import dev.trainchat.data.SettingsStore
 import dev.trainchat.di.AppGraph
 import dev.trainchat.media.MovieLibrary
 import kotlinx.coroutines.delay
@@ -60,6 +61,8 @@ import kotlinx.coroutines.isActive
 fun PlayerScreen(
     onBack: () -> Unit,
     onOpenChat: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onOpenDiagnostics: () -> Unit,
 ) {
     val context = LocalContext.current
     val view = LocalView.current
@@ -90,7 +93,7 @@ fun PlayerScreen(
     }
 
     DisposableEffect(isPlaying) {
-        view.keepScreenOn = isPlaying
+        view.keepScreenOn = isPlaying && SettingsStore.keepScreenOnInPlayer
         onDispose { view.keepScreenOn = false }
     }
 
@@ -104,9 +107,12 @@ fun PlayerScreen(
     LaunchedEffect(player) {
         while (isActive) {
             val connected = AppGraph.connection.status.value == ConnectionStatus.Connected
-            if (connected) {
+            if (connected && uri != null) {
                 if (AppGraph.connection.isHost) {
-                    sync.publish(positionMs = player.currentPosition, playing = player.isPlaying)
+                    // Сбой отправки не должен убивать цикл синхронизации.
+                    runCatching {
+                        sync.publish(positionMs = player.currentPosition, playing = player.isPlaying)
+                    }
                 } else {
                     val correction = sync.correctionFor(player.currentPosition)
                     if (correction == null) {
@@ -152,16 +158,18 @@ fun PlayerScreen(
                             onDismissRequest = { menuVisible = false },
                         ) {
                             DropdownMenuItem(
-                                text = { Text("Синхронизация") },
-                                onClick = { menuVisible = false },
-                            )
-                            DropdownMenuItem(
                                 text = { Text("Звук и калибровка") },
-                                onClick = { menuVisible = false },
+                                onClick = {
+                                    menuVisible = false
+                                    onOpenSettings()
+                                },
                             )
                             DropdownMenuItem(
                                 text = { Text("Диагностика") },
-                                onClick = { menuVisible = false },
+                                onClick = {
+                                    menuVisible = false
+                                    onOpenDiagnostics()
+                                },
                             )
                         }
                     }

@@ -4,7 +4,9 @@ import dev.trainchat.diag.DiagnosticsLog
 import dev.trainchat.transport.FrameChannel
 import dev.trainchat.proto.Role
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.channels.Channel
@@ -17,6 +19,7 @@ import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
@@ -48,6 +51,7 @@ class SecureChannel(
     private val role: Role,
     private val scope: CoroutineScope,
     private val timeout: Duration = 5.seconds,
+    private val workDispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) : FrameChannel {
 
     private val _state = MutableStateFlow(SecureChannelState.Idle)
@@ -66,12 +70,15 @@ class SecureChannel(
     suspend fun handshake() {
         _state.value = SecureChannelState.Handshaking
         try {
-            val keys = withTimeout(timeout) { exchange() }
+            // Криптография — не для главного потока.
+            val keys = withTimeout(timeout) {
+                withContext(workDispatcher) { exchange() }
+            }
             sendKey = keys.first
             receiveKey = keys.second
             _state.value = SecureChannelState.Ready
             DiagnosticsLog.add("шифрование: канал готов (${role.name})")
-            decryptJob = scope.launch { decryptLoop() }
+            decryptJob = scope.launch(workDispatcher) { decryptLoop() }
         } catch (timeoutError: TimeoutCancellationException) {
             _state.value = SecureChannelState.Failed
             DiagnosticsLog.add("шифрование: таймаут ${timeout.inWholeSeconds} с (${role.name})")

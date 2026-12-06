@@ -63,6 +63,7 @@ class ConnectionManager(
     private var job: Job? = null
     private var secure: SecureChannel? = null
     private var messages: MessageSession? = null
+    private var tcpServer: TcpServer? = null
 
     private val _status = MutableStateFlow(ConnectionStatus.Idle)
     val status: StateFlow<ConnectionStatus> = _status.asStateFlow()
@@ -82,12 +83,16 @@ class ConnectionManager(
     @Volatile
     private var roleOfSession: Role? = null
 
+    /** Поколение попытки: ответы старых корутин не должны портить новое состояние. */
+    private var generation = 0
+
     val isHost: Boolean
         get() = roleOfSession == Role.HOST
 
     fun startHosting() {
         reset()
         roleOfSession = Role.HOST
+        val attemptGeneration = generation
         job = scope.launch {
             _status.value = ConnectionStatus.Hosting
             try {
@@ -95,6 +100,10 @@ class ConnectionManager(
                 val port = PairingPayload.DEFAULT_PORT
 
                 val addresses = LocalAddresses.detailed()
+                    .sortedBy { (iface, _) ->
+                        // Wi-Fi и точка доступа — первыми, мобильные сети — в конце.
+                        if (iface.contains("wlan") || iface.startsWith("ap") || iface.contains("swlan")) 0 else 1
+                    }
                 _localAddresses.value = addresses.map { (iface, ip) -> "$iface: $ip" }
                 DiagnosticsLog.add("хост: адреса ${_localAddresses.value.joinToString(", ")}")
 
@@ -107,13 +116,16 @@ class ConnectionManager(
 
                 launch {
                     DiagnosticsLog.add("хост: UDP-ответчик запущен")
-                    UdpDiscovery.respond(port, deviceName)
+                    runCatching { UdpDiscovery.respond(port, deviceName) }
                 }
 
                 var attempts = 0
+                val server = TcpServer(port)
+                tcpServer = server
+
                 while (attempts < HOST_ACCEPT_ATTEMPTS) {
                     DiagnosticsLog.add("хост: ждём TCP-подключение")
-                    val link = TcpServer(port).awaitClient()
+                    val link = server.awaitClient()
                     DiagnosticsLog.add("хост: клиент подключился")
 
                     try {
@@ -131,7 +143,7 @@ class ConnectionManager(
                     }
                 }
             } catch (error: Throwable) {
-                fail(error)
+                if (attemptGeneration == generation) fail(error)
             }
         }
     }
@@ -145,6 +157,7 @@ class ConnectionManager(
     private fun connectAsGuest(payload: PairingPayload, manualHost: String?) {
         reset()
         roleOfSession = Role.GUEST
+        val attemptGeneration = generation
         job = scope.launch {
             try {
                 val address = manualHost?.takeIf { it.isNotBlank() } ?: run {
@@ -158,34 +171,38 @@ class ConnectionManager(
                     )
                 }
 
-                _status.value = ConnectionStatus.Connecting
-                DiagnosticsLog.add("гость: подключаемся к $address:${payload.port}")
-                val link = connectWithRetry(address, payload.port)
-
-                finishConnection(link, payload.psk(), Role.GUEST)
+                var lastError: Throwable? = null
+                repeat(CONNECT_ATTEMPTS) { attempt ->
+                    try {
+                        _status.value = ConnectionStatus.Connecting
+                        DiagnosticsLog.add(
+                            "гость: подключение ${attempt + 1} к $address:${payload.port}",
+                        )
+                        val link = TcpClient.connect(address, payload.port)
+                        finishConnection(link, payload.psk(), Role.GUEST)
+                        return@launch
+                    } catch (error: Throwable) {
+                        if (error is CancellationException) throw error
+                        lastError = error
+                        DiagnosticsLog.add(
+                            "гость: попытка ${attempt + 1} не удалась: ${error.message}",
+                        )
+                        closeChannel()
+                        if (attempt < CONNECT_ATTEMPTS - 1) delay(1_500)
+                    }
+                }
+                throw lastError ?: IllegalStateException("Не удалось подключиться")
             } catch (error: Throwable) {
-                fail(error)
+                if (attemptGeneration == generation) fail(error)
             }
         }
-    }
-
-    private suspend fun connectWithRetry(address: String, port: Int): Link {
-        var last: Throwable? = null
-        repeat(CONNECT_ATTEMPTS) { attempt ->
-            try {
-                return TcpClient.connect(address, port)
-            } catch (error: Throwable) {
-                last = error
-                DiagnosticsLog.add("гость: подключение ${attempt + 1} не удалось: ${error.message}")
-                delay(1_000)
-            }
-        }
-        throw last ?: IllegalStateException("Не удалось подключиться")
     }
 
     fun disconnect() {
         job?.cancel()
         job = null
+        tcpServer?.close()
+        tcpServer = null
         closeChannel()
 
         _pairing.value = null
@@ -246,8 +263,8 @@ class ConnectionManager(
     }
 
     private fun reset() {
+        generation++
         DiagnosticsLog.clear()
-        DiagnosticsLog.add("старт: роль " + if (roleOfSession == Role.HOST) "хост" else "гость")
         disconnect()
         _error.value = null
     }

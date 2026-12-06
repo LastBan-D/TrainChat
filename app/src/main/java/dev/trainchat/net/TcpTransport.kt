@@ -11,12 +11,27 @@ import java.net.Socket
 /** TCP-сервер на хосте: принимает одного гостя. */
 class TcpServer(private val port: Int) {
 
+    @Volatile
+    private var serverSocket: ServerSocket? = null
+
     suspend fun awaitClient(): Link = withContext(Dispatchers.IO) {
-        ServerSocket(port).use { server ->
+        val server = ServerSocket()
+        server.reuseAddress = true
+        server.bind(InetSocketAddress(port))
+        serverSocket = server
+        try {
             val socket = server.accept()
             socket.tcpNoDelay = true
             TcpLink(socket)
+        } finally {
+            runCatching { server.close() }
+            serverSocket = null
         }
+    }
+
+    /** Прерывает ожидание подключения при закрытии комнаты. */
+    fun close() {
+        runCatching { serverSocket?.close() }
     }
 }
 

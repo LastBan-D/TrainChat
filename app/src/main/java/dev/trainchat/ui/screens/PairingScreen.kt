@@ -70,6 +70,10 @@ fun PairingScreen(
         if (mode == PairingMode.Guest) cameraPermission.launch(Manifest.permission.CAMERA)
     }
 
+    LaunchedEffect(status) {
+        if (status == ConnectionStatus.Failed) joining = false
+    }
+
     Scaffold(
         topBar = {
             TopAppBar(
@@ -225,9 +229,15 @@ fun PairingScreen(
             if (status == ConnectionStatus.Failed && mode == PairingMode.Guest) {
                 TextButton(onClick = {
                     scanError = null
-                    joining = false
+                    val retryPayload = lastPayload
+                    if (retryPayload != null) {
+                        joining = true
+                        connection.join(retryPayload)
+                    } else {
+                        joining = false
+                    }
                 }) {
-                    Text("Сканировать ещё раз")
+                    Text(if (lastPayload != null) "Повторить подключение" else "Сканировать ещё раз")
                 }
             }
 

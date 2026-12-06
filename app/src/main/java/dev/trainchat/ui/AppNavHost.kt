@@ -73,6 +73,8 @@ fun AppNavHost() {
             PlayerScreen(
                 onBack = { navController.popBackStack() },
                 onOpenChat = { navController.navigate(Routes.CHAT) },
+                onOpenSettings = { navController.navigate(Routes.SETTINGS) },
+                onOpenDiagnostics = { navController.navigate(Routes.DIAGNOSTICS) },
             )
         }
     }

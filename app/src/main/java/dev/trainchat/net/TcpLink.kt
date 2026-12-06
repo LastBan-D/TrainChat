@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import java.net.Socket
 
 /**
@@ -49,7 +50,11 @@ class TcpLink(private val socket: Socket) : Link {
     }
 
     override suspend fun send(payload: ByteArray) {
-        writeMutex.withLock { writer.writeFrame(payload) }
+        // Сеть строго в IO: раньше запись шла с главного потока и падала
+        // с NetworkOnMainThreadException на реальных устройствах.
+        withContext(Dispatchers.IO) {
+            writeMutex.withLock { writer.writeFrame(payload) }
+        }
     }
 
     override suspend fun close() {

@@ -1,5 +1,8 @@
 package dev.trainchat.ui.qr
 
+import android.Manifest
+import android.os.Handler
+import android.os.Looper
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
@@ -8,6 +11,7 @@ import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -23,6 +27,7 @@ import com.google.zxing.DecodeHintType
 import com.google.zxing.MultiFormatReader
 import com.google.zxing.PlanarYUVLuminanceSource
 import com.google.zxing.common.HybridBinarizer
+import java.util.concurrent.Executors
 
 /**
  * Сканер QR-кодов на CameraX + ZXing.
@@ -38,6 +43,12 @@ fun QrScanner(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     var handled by remember { mutableStateOf(false) }
+    val decodeExecutor = remember { Executors.newSingleThreadExecutor() }
+    val mainHandler = remember { Handler(Looper.getMainLooper()) }
+
+    DisposableEffect(Unit) {
+        onDispose { decodeExecutor.shutdown() }
+    }
 
     AndroidView(
         modifier = modifier.fillMaxSize(),
@@ -55,12 +66,12 @@ fun QrScanner(
                     .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                     .build()
 
-                analysis.setAnalyzer(ContextCompat.getMainExecutor(ctx)) { image ->
+                analysis.setAnalyzer(decodeExecutor) { image ->
                     if (!handled) {
                         val text = decode(image)
                         if (text != null) {
                             handled = true
-                            onResult(text)
+                            mainHandler.post { onResult(text) }
                         }
                     }
                     image.close()

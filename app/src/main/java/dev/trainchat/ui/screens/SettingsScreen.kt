@@ -37,7 +37,7 @@ fun SettingsScreen(
 ) {
     var audioOffset by remember { mutableStateOf(SettingsStore.audioOffsetMs) }
     var showText by remember { mutableStateOf(SettingsStore.showTextInNotifications) }
-    var keepAwake by remember { mutableStateOf(true) }
+    var keepAwake by remember { mutableStateOf(SettingsStore.keepScreenOnInPlayer) }
 
     Scaffold(
         topBar = {
@@ -99,7 +99,10 @@ fun SettingsScreen(
                 title = "Не гасить экран в плеере",
                 subtitle = "Пока идёт воспроизведение",
                 checked = keepAwake,
-                onCheckedChange = { keepAwake = it },
+                onCheckedChange = {
+                    keepAwake = it
+                    SettingsStore.keepScreenOnInPlayer = it
+                },
             )
 
             Spacer(Modifier.height(12.dp))

@@ -9,6 +9,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertArrayEquals
@@ -29,8 +30,8 @@ class SecureChannelTest {
     @Test
     fun `handshake succeeds with matching psk and frames are encrypted`() = runTest {
         val pair = FakeLinkPair.create()
-        val host = SecureChannel(pair.a, psk.copyOf(), Role.HOST, backgroundScope)
-        val guest = SecureChannel(pair.b, psk.copyOf(), Role.GUEST, backgroundScope)
+        val host = SecureChannel(pair.a, psk.copyOf(), Role.HOST, backgroundScope, workDispatcher = UnconfinedTestDispatcher(testScheduler))
+        val guest = SecureChannel(pair.b, psk.copyOf(), Role.GUEST, backgroundScope, workDispatcher = UnconfinedTestDispatcher(testScheduler))
 
         val hostJob = launch { host.handshake() }
         val guestJob = launch { guest.handshake() }
@@ -55,8 +56,8 @@ class SecureChannelTest {
     @Test
     fun `different psk fails handshake`() = runTest {
         val pair = FakeLinkPair.create()
-        val host = SecureChannel(pair.a, ByteArray(32) { 1 }, Role.HOST, backgroundScope)
-        val guest = SecureChannel(pair.b, ByteArray(32) { 2 }, Role.GUEST, backgroundScope)
+        val host = SecureChannel(pair.a, ByteArray(32) { 1 }, Role.HOST, backgroundScope, workDispatcher = UnconfinedTestDispatcher(testScheduler))
+        val guest = SecureChannel(pair.b, ByteArray(32) { 2 }, Role.GUEST, backgroundScope, workDispatcher = UnconfinedTestDispatcher(testScheduler))
 
         val guestJob = launch { runCatching { guest.handshake() } }
 
@@ -77,8 +78,8 @@ class SecureChannelTest {
     fun `plaintext never appears on the wire`() = runTest {
         val pair = FakeLinkPair.create()
         val spy = RecordingChannel(pair.a)
-        val host = SecureChannel(spy, psk.copyOf(), Role.HOST, backgroundScope)
-        val guest = SecureChannel(pair.b, psk.copyOf(), Role.GUEST, backgroundScope)
+        val host = SecureChannel(spy, psk.copyOf(), Role.HOST, backgroundScope, workDispatcher = UnconfinedTestDispatcher(testScheduler))
+        val guest = SecureChannel(pair.b, psk.copyOf(), Role.GUEST, backgroundScope, workDispatcher = UnconfinedTestDispatcher(testScheduler))
 
         val hostJob = launch { host.handshake() }
         val guestJob = launch { guest.handshake() }
