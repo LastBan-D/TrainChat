@@ -67,6 +67,12 @@ class SecureChannel(
     private var receiveCounter: Long = 0
     private var decryptJob: Job? = null
 
+    /** Время последней сетевой активности — чтобы heartbeat не будил радио зря. */
+    @Volatile
+    private var lastActivityNanos: Long = System.nanoTime()
+
+    fun idleForNanos(now: Long = System.nanoTime()): Long = now - lastActivityNanos
+
     suspend fun handshake() {
         _state.value = SecureChannelState.Handshaking
         try {
@@ -97,6 +103,7 @@ class SecureChannel(
         check(_state.value == SecureChannelState.Ready) { "канал не готов" }
         sendMutex.withLock {
             raw.send(seal(payload))
+            lastActivityNanos = System.nanoTime()
         }
     }
 
@@ -197,6 +204,7 @@ class SecureChannel(
                     return@collect
                 }
 
+                lastActivityNanos = System.nanoTime()
                 frames.send(plaintext)
             }
         } catch (cancelled: CancellationException) {

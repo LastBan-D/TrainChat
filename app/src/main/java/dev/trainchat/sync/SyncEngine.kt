@@ -12,6 +12,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 /** Что должен сделать гостевой плеер по итогам сверки. */
@@ -36,6 +37,7 @@ class SyncEngine(
 ) {
 
     private val offsets = ClockOffsetEstimator()
+    private val playbackActive = MutableStateFlow(false)
 
     private val _remoteAnchor = MutableStateFlow<PlaybackAnchorMessage?>(null)
     val remoteAnchor: StateFlow<PlaybackAnchorMessage?> = _remoteAnchor.asStateFlow()
@@ -52,11 +54,17 @@ class SyncEngine(
         if (!isHost()) startPinging()
     }
 
+    /** Пинги нужны только во время просмотра — иначе это лишние просыпания радио. */
+    fun setPlaybackActive(active: Boolean) {
+        playbackActive.value = active
+    }
+
     fun stop() {
         job?.cancel()
         pingJob?.cancel()
         job = null
         pingJob = null
+        playbackActive.value = false
         offsets.reset()
         _remoteAnchor.value = null
     }
@@ -121,13 +129,18 @@ class SyncEngine(
         pingJob = scope.launch {
             var nonce = 0L
             while (true) {
-                pendingPingNanos = clockNanos()
-                bestEffort {
-                    transport.send(
-                        Ping(nonce = nonce++, sentAtNanos = pendingPingNanos ?: clockNanos()),
-                    )
+                // Ждём начала воспроизведения, а не опрашиваем флаг таймером.
+                playbackActive.first { it }
+
+                while (playbackActive.value) {
+                    pendingPingNanos = clockNanos()
+                    bestEffort {
+                        transport.send(
+                            Ping(nonce = nonce++, sentAtNanos = pendingPingNanos ?: clockNanos()),
+                        )
+                    }
+                    delay(PING_INTERVAL_MS)
                 }
-                delay(PING_INTERVAL_MS)
             }
         }
     }

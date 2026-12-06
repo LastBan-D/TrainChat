@@ -118,7 +118,7 @@ class ConnectionManager(
 
                 launch {
                     DiagnosticsLog.add("хост: UDP-ответчик запущен")
-                    runCatching { UdpDiscovery.respond(port, deviceName) }
+                    bestEffort { UdpDiscovery.respond(port, deviceName) }
                 }
 
                 var failures = 0
@@ -290,7 +290,10 @@ class ConnectionManager(
         val heartbeat = scope.launch {
             while (true) {
                 delay(HEARTBEAT_MS)
-                if (runCatching { session.send(Keepalive) }.isFailure) break
+                // Если трафик уже был, лишний heartbeat не нужен.
+                if (channel.idleForNanos() >= HEARTBEAT_NANOS) {
+                    bestEffort { session.send(Keepalive) }
+                }
             }
         }
 
@@ -349,5 +352,6 @@ class ConnectionManager(
         const val HOST_ACCEPT_ATTEMPTS = 5
         const val CONNECT_ATTEMPTS = 3
         const val HEARTBEAT_MS = 60_000L
+        val HEARTBEAT_NANOS = HEARTBEAT_MS * 1_000_000L
     }
 }

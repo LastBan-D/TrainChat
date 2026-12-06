@@ -34,6 +34,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -56,6 +57,7 @@ import dev.trainchat.di.AppGraph
 import dev.trainchat.media.MovieLibrary
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Suppress("DEPRECATION")
@@ -81,16 +83,48 @@ fun PlayerScreen(
     val player = remember { ExoPlayer.Builder(context).build() }
     val sync = AppGraph.sync
     val currentUri by rememberUpdatedState(uri)
+    val uiScope = rememberCoroutineScope()
+
+    // Событийная публикация: пауза/перемотка уходит сразу, без ожидания тика.
+    val publishImmediately = fun() {
+        uiScope.launch {
+            if (AppGraph.connection.isHost &&
+                AppGraph.connection.status.value == ConnectionStatus.Connected
+            ) {
+                try {
+                    sync.publish(player.currentPosition, player.isPlaying)
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (_: Throwable) {
+                    // нет соединения — следующий тик попробует снова
+                }
+            }
+        }
+    }
 
     DisposableEffect(player) {
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPlaying = playing
+                sync.setPlaybackActive(playing)
+                publishImmediately()
+            }
+
+            override fun onPositionDiscontinuity(
+                oldPosition: Player.PositionInfo,
+                newPosition: Player.PositionInfo,
+                reason: Int,
+            ) {
+                // Media3: DISCONTINUITY_REASON_SEEK == 1 (не держим unstable API).
+                if (reason == SEEK_DISCONTINUITY) {
+                    publishImmediately()
+                }
             }
         }
         player.addListener(listener)
         onDispose {
             player.removeListener(listener)
+            sync.setPlaybackActive(false)
             player.release()
         }
     }
@@ -137,6 +171,20 @@ fun PlayerScreen(
                 }
             }
             delay(1_000)
+        }
+    }
+
+    // Гость реагирует на якорь сразу, а не ждёт следующего опроса.
+    LaunchedEffect(sync) {
+        sync.remoteAnchor.collect { anchor ->
+            if (anchor == null || AppGraph.connection.isHost) return@collect
+
+            if (anchor.playing && !player.isPlaying) player.play()
+            if (!anchor.playing && player.isPlaying) player.pause()
+
+            sync.correctionFor(player.currentPosition)?.seekToMs?.let { target ->
+                player.seekTo(target)
+            }
         }
     }
 
@@ -291,3 +339,6 @@ private fun ChatPeek(
         Spacer(Modifier.height(16.dp))
     }
 }
+
+/** Media3 DISCONTINUITY_REASON_SEEK. Константа unstable API, поэтому храним значение здесь. */
+private const val SEEK_DISCONTINUITY = 1

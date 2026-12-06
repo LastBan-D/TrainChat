@@ -43,6 +43,7 @@ class SyncEngineTest {
         )
 
         engine.start()
+        engine.setPlaybackActive(true)
         runCurrent()
 
         val ping = transport.sent.filterIsInstance<Ping>().first()
@@ -70,6 +71,7 @@ class SyncEngineTest {
             clockNanos = { now },
         )
         engine.start()
+        engine.setPlaybackActive(true)
         runCurrent()
 
         val ping = transport.sent.filterIsInstance<Ping>().first()
@@ -109,6 +111,7 @@ class SyncEngineTest {
             clockNanos = { now },
         )
         engine.start()
+        engine.setPlaybackActive(true)
         runCurrent()
 
         val ping = transport.sent.filterIsInstance<Ping>().first()
@@ -143,6 +146,7 @@ class SyncEngineTest {
             clockNanos = { 5_000L },
         )
         engine.start()
+        engine.setPlaybackActive(true)
         runCurrent()
 
         engine.publish(positionMs = 42_000, playing = true)
@@ -162,6 +166,7 @@ class SyncEngineTest {
             clockNanos = { 0L },
         )
         engine.start()
+        engine.setPlaybackActive(true)
         runCurrent()
 
         transport.deliver(
@@ -170,5 +175,25 @@ class SyncEngineTest {
         runCurrent()
 
         assertNull(engine.correctionFor(0))
+    }
+
+    @Test
+    fun `pings are sent only during playback`() = runTest {
+        val transport = FakeTransport()
+        val engine = SyncEngine(
+            transport = transport,
+            scope = backgroundScope,
+            isHost = { false },
+            clockNanos = { 0L },
+        )
+        engine.start()
+        runCurrent()
+
+        assertTrue("в простое пингов быть не должно", transport.sent.none { it is Ping })
+
+        engine.setPlaybackActive(true)
+        runCurrent()
+
+        assertTrue("во время фильма пинги нужны", transport.sent.any { it is Ping })
     }
 }
