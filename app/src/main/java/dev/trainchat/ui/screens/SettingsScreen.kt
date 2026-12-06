@@ -134,6 +134,13 @@ fun SettingsScreen(
             ) {
                 Text("Очистить историю")
             }
+            Spacer(Modifier.height(8.dp))
+            Button(
+                onClick = { AppGraph.connection.disconnect() },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text("Отключиться от собеседника")
+            }
             Spacer(Modifier.height(24.dp))
         }
     }

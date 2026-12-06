@@ -100,6 +100,7 @@ class UiSmokeTest {
 
         composeTestRule.onNodeWithText("Сдвиг звука: 0 мс").fetchSemanticsNode()
         composeTestRule.onNodeWithText("Очистить историю").fetchSemanticsNode()
+        composeTestRule.onNodeWithText("Отключиться от собеседника").fetchSemanticsNode()
         composeTestRule.onNodeWithText("Диагностика соединения").fetchSemanticsNode()
     }
 }

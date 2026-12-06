@@ -8,12 +8,15 @@ import dev.trainchat.connect.ConnectionManager
 import dev.trainchat.connect.ConnectionStatus
 import dev.trainchat.data.EncryptedMessageStore
 import dev.trainchat.data.SettingsStore
+import dev.trainchat.media.PlaybackController
 import dev.trainchat.notify.ChatNotificationCoordinator
 import dev.trainchat.service.ChatSyncService
 import dev.trainchat.sync.SyncEngine
+import dev.trainchat.util.bestEffort
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -81,6 +84,7 @@ object AppGraph {
             isHost = { connection.isHost },
             audioOffsetMs = { SettingsStore.audioOffsetMs },
         )
+        startSyncLoop()
 
         notifications = ChatNotificationCoordinator(
             context = appContext,
@@ -126,6 +130,52 @@ object AppGraph {
         if (serviceStarted) {
             ChatSyncService.stop(appContext)
             serviceStarted = false
+        }
+    }
+
+    /**
+     * Периодическая синхронизация на уровне приложения: продолжает работать,
+     * когда хост или гость ушли из плеера в чат.
+     */
+    private fun startSyncLoop() {
+        scope.launch {
+            while (true) {
+                val status = connection.status.value
+                val player = PlaybackController.peek()
+
+                if (status != ConnectionStatus.Connected ||
+                    player == null ||
+                    player.currentMediaItem == null
+                ) {
+                    delay(5_000L)
+                    continue
+                }
+
+                if (connection.isHost) {
+                    bestEffort { sync.publish(player.currentPosition, player.isPlaying) }
+                } else {
+                    bestEffort {
+                        val anchorPlaying = sync.remoteAnchor.value?.playing
+                        if (anchorPlaying == true && !player.isPlaying) player.play()
+                        if (anchorPlaying == false && player.isPlaying) player.pause()
+
+                        when (val correction = sync.correctionFor(player.currentPosition)) {
+                            null -> if (player.playbackParameters.speed != 1f) {
+                                player.setPlaybackSpeed(1f)
+                            }
+
+                            else -> {
+                                correction.seekToMs?.let { player.seekTo(it) }
+                                    ?: correction.speed?.let {
+                                        player.setPlaybackSpeed(it.toFloat())
+                                    }
+                            }
+                        }
+                    }
+                }
+
+                delay(if (player.isPlaying) 1_000L else 5_000L)
+            }
         }
     }
 

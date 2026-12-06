@@ -55,6 +55,7 @@ import dev.trainchat.connect.ConnectionStatus
 import dev.trainchat.data.SettingsStore
 import dev.trainchat.di.AppGraph
 import dev.trainchat.media.MovieLibrary
+import dev.trainchat.media.PlaybackController
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -80,9 +81,8 @@ fun PlayerScreen(
     var isPlaying by remember { mutableStateOf(false) }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false)
 
-    val player = remember { ExoPlayer.Builder(context).build() }
+    val player = remember { PlaybackController.get(context) }
     val sync = AppGraph.sync
-    val currentUri by rememberUpdatedState(uri)
     val uiScope = rememberCoroutineScope()
 
     // Событийная публикация: пауза/перемотка уходит сразу, без ожидания тика.
@@ -122,10 +122,11 @@ fun PlayerScreen(
             }
         }
         player.addListener(listener)
+        isPlaying = player.isPlaying
+        sync.setPlaybackActive(player.isPlaying)
         onDispose {
             player.removeListener(listener)
-            sync.setPlaybackActive(false)
-            player.release()
+            // Плеер живёт за пределами экрана: при уходе в чат не останавливаем его.
         }
     }
 
@@ -136,41 +137,10 @@ fun PlayerScreen(
 
     LaunchedEffect(uri) {
         val selected = uri ?: return@LaunchedEffect
-        player.setMediaItem(MediaItem.fromUri(selected))
-        player.prepare()
-    }
-
-    // Синхронизация: хост публикует позицию, гость подстраивается.
-    LaunchedEffect(player) {
-        while (isActive) {
-            val connected = AppGraph.connection.status.value == ConnectionStatus.Connected
-            if (connected && currentUri != null) {
-                if (AppGraph.connection.isHost) {
-                    // Сбой отправки не должен убивать цикл синхронизации.
-                    try {
-                        sync.publish(positionMs = player.currentPosition, playing = player.isPlaying)
-                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                        throw cancelled
-                    } catch (_: Throwable) {
-                        // нет соединения — попробуем на следующем тике
-                    }
-                } else {
-                    val correction = sync.correctionFor(player.currentPosition)
-                    if (correction == null) {
-                        if (player.playbackParameters.speed != 1f) player.setPlaybackSpeed(1f)
-                    } else {
-                        correction.seekToMs?.let { player.seekTo(it) }
-                        correction.speed?.let { player.setPlaybackSpeed(it.toFloat()) }
-                    }
-
-                    val anchor = sync.remoteAnchor.value
-                    if (anchor != null) {
-                        if (anchor.playing && !player.isPlaying) player.play()
-                        if (!anchor.playing && player.isPlaying) player.pause()
-                    }
-                }
-            }
-            delay(1_000)
+        // При возвращении из чата тот же плеер уже загружен — не перезапускаем.
+        if (player.currentMediaItem?.localConfiguration?.uri != selected) {
+            player.setMediaItem(MediaItem.fromUri(selected))
+            player.prepare()
         }
     }
 

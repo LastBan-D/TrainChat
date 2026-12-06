@@ -84,6 +84,7 @@ fun ChatScreen(
     var draft by remember { mutableStateOf("") }
     var replyTo by remember { mutableStateOf<ChatMessage?>(null) }
     var editing by remember { mutableStateOf<ChatMessage?>(null) }
+    var menuOpen by remember { mutableStateOf(false) }
 
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -151,6 +152,23 @@ fun ChatScreen(
                     }
                 },
                 navigationIcon = { TextButton(onClick = onBack) { Text("Назад") } },
+                actions = {
+                    Box {
+                        IconButton(onClick = { menuOpen = true }) { Text("⋮") }
+                        DropdownMenu(
+                            expanded = menuOpen,
+                            onDismissRequest = { menuOpen = false },
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("Отключиться от собеседника") },
+                                onClick = {
+                                    menuOpen = false
+                                    AppGraph.connection.disconnect()
+                                },
+                            )
+                        }
+                    }
+                },
             )
         },
         bottomBar = {
