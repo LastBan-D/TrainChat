@@ -1,0 +1,136 @@
+package dev.trainchat.sync
+
+import dev.trainchat.chat.ChatTransport
+import dev.trainchat.proto.Message
+import dev.trainchat.proto.Ping
+import dev.trainchat.proto.PlaybackAnchorMessage
+import dev.trainchat.proto.Pong
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+
+/** Что должен сделать гостевой плеер по итогам сверки. */
+data class Correction(
+    val seekToMs: Long? = null,
+    val speed: Double? = null,
+)
+
+/**
+ * Синхронизация воспроизведения: хост публикует якоря, гость подстраивается.
+ *
+ * Якорь — это «в момент hostTimeNanos мы были на positionMs». Гость считает
+ * целевую позицию сам, поэтому потеря одного пакета ничего не ломает.
+ */
+class SyncEngine(
+    private val transport: ChatTransport,
+    private val scope: CoroutineScope,
+    private val isHost: () -> Boolean,
+    private val clockNanos: () -> Long = { System.nanoTime() },
+    private val drift: DriftController = DriftController(),
+) {
+
+    private val offsets = ClockOffsetEstimator()
+
+    private val _remoteAnchor = MutableStateFlow<PlaybackAnchorMessage?>(null)
+    val remoteAnchor: StateFlow<PlaybackAnchorMessage?> = _remoteAnchor.asStateFlow()
+
+    private var job: Job? = null
+    private var pingJob: Job? = null
+    private var pendingPingNanos: Long? = null
+
+    fun start() {
+        if (job != null) return
+        job = scope.launch {
+            transport.incoming.collect { message -> handle(message) }
+        }
+        if (!isHost()) startPinging()
+    }
+
+    fun stop() {
+        job?.cancel()
+        pingJob?.cancel()
+        job = null
+        pingJob = null
+        offsets.reset()
+        _remoteAnchor.value = null
+    }
+
+    /** Хост: сообщить всем текущую позицию. */
+    suspend fun publish(positionMs: Long, playing: Boolean) {
+        if (!isHost()) return
+        transport.send(
+            PlaybackAnchorMessage(
+                positionMs = positionMs,
+                hostTimeNanos = clockNanos(),
+                playing = playing,
+            ),
+        )
+    }
+
+    /**
+     * Гость: посчитать, что делать с текущей позицией.
+     * @param currentPositionMs позиция локального плеера.
+     */
+    fun correctionFor(currentPositionMs: Long): Correction? {
+        if (isHost()) return null
+        val anchor = _remoteAnchor.value ?: return null
+        val offset = offsets.offsetNanos() ?: return null
+
+        if (!anchor.playing) return null
+
+        val elapsedMs = (clockNanos() + offset - anchor.hostTimeNanos) / 1_000_000
+        val targetMs = anchor.positionMs + elapsedMs
+        val errorMs = targetMs - currentPositionMs
+
+        return when (val decision = drift.decide(errorMs)) {
+            DriftDecision.Keep -> null
+            DriftDecision.Seek -> Correction(seekToMs = targetMs)
+            is DriftDecision.AdjustSpeed -> Correction(speed = decision.speed)
+        }
+    }
+
+    /** Смещение часов в миллисекундах — для экрана диагностики. */
+    fun offsetMs(): Long? = offsets.offsetNanos()?.div(1_000_000)
+
+    fun sampleCount(): Int = offsets.sampleCount()
+
+    private suspend fun handle(message: Message) {
+        when (message) {
+            is PlaybackAnchorMessage -> if (!isHost()) _remoteAnchor.value = message
+
+            is Pong -> {
+                val sentAt = pendingPingNanos ?: return
+                val receivedAt = clockNanos()
+                val hostReceived = message.receivedAtNanos
+                val hostSent = message.sentAtNanos
+                val offset = ((hostReceived - sentAt) + (hostSent - receivedAt)) / 2
+                offsets.add(offset)
+            }
+
+            else -> Unit
+        }
+    }
+
+    private fun startPinging() {
+        pingJob = scope.launch {
+            var nonce = 0L
+            while (true) {
+                pendingPingNanos = clockNanos()
+                runCatching {
+                    transport.send(
+                        Ping(nonce = nonce++, sentAtNanos = pendingPingNanos ?: clockNanos()),
+                    )
+                }
+                delay(PING_INTERVAL_MS)
+            }
+        }
+    }
+
+    private companion object {
+        const val PING_INTERVAL_MS = 2_000L
+    }
+}

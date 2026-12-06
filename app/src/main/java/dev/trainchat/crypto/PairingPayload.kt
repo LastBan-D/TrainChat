@@ -1,65 +1,64 @@
 package dev.trainchat.crypto
 
 /**
- * Содержимое QR-кода, по которому гость подключается к хосту.
+ * Содержимое QR-кода для подключения по Wi-Fi.
  *
- * Формат строки: `1|ИмяВBluetooth|UUID|PSK(base64)|ОтображаемоеИмя`.
+ * Формат: `2|SSID|Пароль|Порт|PSK(base64)|Имя`.
  *
- * MAC-адрес в QR не кладём: с Android 6 приложения не видят настоящий MAC
- * (всегда `02:00:00:00:00:00`). Вместо этого хост на время спаривания
- * переименовывает адаптер в `TrainChat-XXXX`, гость находит его обычным
- * поиском и подключается по UUID сервиса.
+ * Хост поднимает локальную точку доступа (`LocalOnlyHotspot`) без интернета,
+ * гость подключается к ней, находит шлюз (это и есть хост) и открывает TCP.
  */
 data class PairingPayload(
-    val adapterName: String,
-    val serviceUuid: String,
+    val ssid: String,
+    val passphrase: String,
+    val port: Int,
     val pskBase64: String,
     val displayName: String,
-    val version: Int = 1,
+    val version: Int = 2,
 ) {
 
     fun psk(): ByteArray = java.util.Base64.getDecoder().decode(pskBase64)
 
-    fun encode(): String = listOf(version, adapterName, serviceUuid, pskBase64, displayName)
-        .joinToString(SEPARATOR)
+    fun encode(): String =
+        listOf(version, ssid, passphrase, port, pskBase64, displayName).joinToString(SEPARATOR)
 
     companion object {
-        const val VERSION: Int = 1
+        const val VERSION: Int = 2
         private const val SEPARATOR = "|"
         private const val PSK_SIZE = 32
         private const val MAX_NAME = 32
-
-        val ADAPTER_NAME_PATTERN = Regex("^TrainChat-[A-Z0-9]{4}$")
+        const val DEFAULT_PORT: Int = 8988
 
         fun decode(text: String): PairingPayload {
             val parts = text.trim().split(SEPARATOR)
-            require(parts.size == 5) { "ожидалось 5 полей, получено ${parts.size}" }
+            require(parts.size == 6) { "ожидалось 6 полей, получено ${parts.size}" }
 
             val version = parts[0].toIntOrNull()
                 ?: throw IllegalArgumentException("некорректная версия")
             require(version == VERSION) { "неподдерживаемая версия QR: $version" }
 
-            val adapterName = parts[1]
-            require(ADAPTER_NAME_PATTERN.matches(adapterName)) {
-                "некорректное имя адаптера"
-            }
+            val ssid = parts[1]
+            require(ssid.isNotBlank() && ssid.length <= 32) { "некорректное имя сети" }
 
-            val uuid = parts[2]
-            require(runCatching { java.util.UUID.fromString(uuid) }.isSuccess) {
-                "некорректный UUID сервиса"
-            }
+            val passphrase = parts[2]
+            require(passphrase.length in 8..63) { "некорректный пароль сети" }
 
-            val pskBytes = runCatching { java.util.Base64.getDecoder().decode(parts[3]) }
+            val port = parts[3].toIntOrNull()
+                ?: throw IllegalArgumentException("некорректный порт")
+            require(port in 1024..65535) { "недопустимый порт: $port" }
+
+            val pskBytes = runCatching { java.util.Base64.getDecoder().decode(parts[4]) }
                 .getOrElse { throw IllegalArgumentException("PSK не декодируется") }
             require(pskBytes.size == PSK_SIZE) { "PSK должен быть $PSK_SIZE байт" }
 
-            val name = parts[4]
+            val name = parts[5]
             require(name.isNotBlank() && name.length <= MAX_NAME) { "некорректное имя устройства" }
 
             return PairingPayload(
-                adapterName = adapterName,
-                serviceUuid = uuid,
-                pskBase64 = parts[3],
+                ssid = ssid,
+                passphrase = passphrase,
+                port = port,
+                pskBase64 = parts[4],
                 displayName = name,
                 version = version,
             )

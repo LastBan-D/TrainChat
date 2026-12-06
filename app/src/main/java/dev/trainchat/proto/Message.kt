@@ -76,5 +76,13 @@ data class ChatAck(
 ) : Message()
 
 @Serializable
+@SerialName("anchor")
+data class PlaybackAnchorMessage(
+    val positionMs: Long,
+    val hostTimeNanos: Long,
+    val playing: Boolean,
+) : Message()
+
+@Serializable
 @SerialName("error")
 data class ProtocolError(val code: String, val detail: String? = null) : Message()

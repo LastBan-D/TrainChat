@@ -8,12 +8,12 @@ import java.util.Base64
 
 class PairingPayloadTest {
 
-    private val uuid = "6f1c2f8e-3a4b-4c5d-8e9f-001122334455"
     private val psk = Base64.getEncoder().encodeToString(ByteArray(32) { it.toByte() })
 
     private fun payload() = PairingPayload(
-        adapterName = "TrainChat-AB12",
-        serviceUuid = uuid,
+        ssid = "DIRECT-TrainChat",
+        passphrase = "12345678",
+        port = 8988,
         pskBase64 = psk,
         displayName = "Pixel 7",
     )
@@ -30,8 +30,15 @@ class PairingPayloadTest {
     }
 
     @Test
-    fun `broken adapter name is rejected`() {
-        val text = payload().encode().replace("TrainChat-AB12", "Pixel-AB12")
+    fun `short passphrase is rejected`() {
+        val text = payload().encode().replace("12345678", "123")
+
+        assertThrows(IllegalArgumentException::class.java) { PairingPayload.decode(text) }
+    }
+
+    @Test
+    fun `invalid port is rejected`() {
+        val text = payload().encode().replace("|8988|", "|80|")
 
         assertThrows(IllegalArgumentException::class.java) { PairingPayload.decode(text) }
     }
@@ -46,7 +53,7 @@ class PairingPayloadTest {
 
     @Test
     fun `unknown version is rejected`() {
-        val text = payload().encode().replaceFirst("1|", "2|")
+        val text = payload().encode().replaceFirst("2|", "1|")
 
         assertThrows(IllegalArgumentException::class.java) { PairingPayload.decode(text) }
     }

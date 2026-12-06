@@ -1,0 +1,174 @@
+package dev.trainchat.sync
+
+import dev.trainchat.chat.ChatTransport
+import dev.trainchat.proto.Message
+import dev.trainchat.proto.Ping
+import dev.trainchat.proto.PlaybackAnchorMessage
+import dev.trainchat.proto.Pong
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class SyncEngineTest {
+
+    private class FakeTransport : ChatTransport {
+        private val flow = MutableSharedFlow<Message>(extraBufferCapacity = 64)
+        override val incoming = flow.asSharedFlow()
+        val sent = mutableListOf<Message>()
+
+        suspend fun deliver(message: Message) = flow.emit(message)
+
+        override suspend fun send(message: Message) {
+            sent += message
+        }
+    }
+
+    @Test
+    fun `guest estimates offset from pong`() = runTest {
+        var now = 1_000_000_000L
+        val transport = FakeTransport()
+        val engine = SyncEngine(
+            transport = transport,
+            scope = backgroundScope,
+            isHost = { false },
+            clockNanos = { now },
+        )
+
+        engine.start()
+        runCurrent()
+
+        val ping = transport.sent.filterIsInstance<Ping>().first()
+        now += 20_000_000 // 20 мс на путь туда
+        transport.deliver(
+            Pong(
+                nonce = ping.nonce,
+                receivedAtNanos = ping.sentAtNanos + 500_000_000 + 10_000_000,
+                sentAtNanos = ping.sentAtNanos + 500_000_000 + 12_000_000,
+            ),
+        )
+        runCurrent()
+
+        assertEquals(501L, engine.offsetMs())
+    }
+
+    @Test
+    fun `guest seeks when far behind`() = runTest {
+        var now = 2_000_000_000L
+        val transport = FakeTransport()
+        val engine = SyncEngine(
+            transport = transport,
+            scope = backgroundScope,
+            isHost = { false },
+            clockNanos = { now },
+        )
+        engine.start()
+        runCurrent()
+
+        val ping = transport.sent.filterIsInstance<Ping>().first()
+        now += 10_000_000
+        transport.deliver(
+            Pong(
+                nonce = ping.nonce,
+                receivedAtNanos = ping.sentAtNanos + 5_000_000,
+                sentAtNanos = ping.sentAtNanos + 6_000_000,
+            ),
+        )
+        runCurrent()
+
+        transport.deliver(
+            PlaybackAnchorMessage(
+                positionMs = 60_000,
+                hostTimeNanos = now,
+                playing = true,
+            ),
+        )
+        runCurrent()
+
+        val correction = engine.correctionFor(currentPositionMs = 55_000)
+
+        assertNotNull(correction)
+        assertTrue("должен быть seek", correction!!.seekToMs != null)
+    }
+
+    @Test
+    fun `guest does nothing when in sync`() = runTest {
+        var now = 3_000_000_000L
+        val transport = FakeTransport()
+        val engine = SyncEngine(
+            transport = transport,
+            scope = backgroundScope,
+            isHost = { false },
+            clockNanos = { now },
+        )
+        engine.start()
+        runCurrent()
+
+        val ping = transport.sent.filterIsInstance<Ping>().first()
+        transport.deliver(
+            Pong(
+                nonce = ping.nonce,
+                receivedAtNanos = ping.sentAtNanos,
+                sentAtNanos = ping.sentAtNanos,
+            ),
+        )
+        runCurrent()
+
+        transport.deliver(
+            PlaybackAnchorMessage(
+                positionMs = 10_000,
+                hostTimeNanos = now,
+                playing = true,
+            ),
+        )
+        runCurrent()
+
+        assertNull(engine.correctionFor(currentPositionMs = 10_000))
+    }
+
+    @Test
+    fun `host publishes anchors`() = runTest {
+        val transport = FakeTransport()
+        val engine = SyncEngine(
+            transport = transport,
+            scope = backgroundScope,
+            isHost = { true },
+            clockNanos = { 5_000L },
+        )
+        engine.start()
+        runCurrent()
+
+        engine.publish(positionMs = 42_000, playing = true)
+
+        val anchor = transport.sent.filterIsInstance<PlaybackAnchorMessage>().single()
+        assertEquals(42_000, anchor.positionMs)
+        assertTrue(anchor.playing)
+    }
+
+    @Test
+    fun `host ignores remote anchors`() = runTest {
+        val transport = FakeTransport()
+        val engine = SyncEngine(
+            transport = transport,
+            scope = backgroundScope,
+            isHost = { true },
+            clockNanos = { 0L },
+        )
+        engine.start()
+        runCurrent()
+
+        transport.deliver(
+            PlaybackAnchorMessage(positionMs = 1_000, hostTimeNanos = 0, playing = true),
+        )
+        runCurrent()
+
+        assertNull(engine.correctionFor(0))
+    }
+}
