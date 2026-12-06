@@ -69,6 +69,7 @@ import java.util.Date
 import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
+@Suppress("DEPRECATION")
 @Composable
 fun ChatScreen(
     onBack: () -> Unit,
@@ -258,6 +259,11 @@ fun ChatScreen(
                         } else {
                             null
                         },
+                        onRetry = if (message.isMine && message.status == MessageStatus.Failed) {
+                            { scope.launch { repository.retry(message.id) } }
+                        } else {
+                            null
+                        },
                         onDelete = {
                             scope.launch { repository.delete(message.id) }
                         },
@@ -306,6 +312,7 @@ private fun MessageBubble(
     onReply: () -> Unit,
     onCopy: () -> Unit,
     onEdit: (() -> Unit)?,
+    onRetry: (() -> Unit)?,
     onDelete: () -> Unit,
 ) {
     var menuVisible by remember { mutableStateOf(false) }
@@ -436,6 +443,15 @@ private fun MessageBubble(
                         onClick = {
                             menuVisible = false
                             onEdit()
+                        },
+                    )
+                }
+                if (onRetry != null) {
+                    DropdownMenuItem(
+                        text = { Text("Повторить") },
+                        onClick = {
+                            menuVisible = false
+                            onRetry()
                         },
                     )
                 }

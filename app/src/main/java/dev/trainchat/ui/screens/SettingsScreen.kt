@@ -32,6 +32,7 @@ import dev.trainchat.data.SettingsStore
 import dev.trainchat.di.AppGraph
 
 @OptIn(ExperimentalMaterial3Api::class)
+@Suppress("DEPRECATION")
 @Composable
 fun SettingsScreen(
     onBack: () -> Unit,

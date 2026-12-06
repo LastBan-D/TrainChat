@@ -297,6 +297,73 @@ class ChatRepositoryTest {
     }
 
     @Test
+    fun `failed message can be retried`() = runTest {
+        val transport = FakeTransport()
+        val repository = ChatRepository(
+            transport = transport,
+            scope = backgroundScope,
+            clock = { 1L },
+            newId = { "retry-1" },
+        )
+        repository.start()
+        runCurrent()
+
+        transport.failNextSend = true
+        repository.send("не уйдёт")
+        assertEquals(MessageStatus.Failed, repository.messages.value.single().status)
+
+        repository.retry("retry-1")
+
+        assertEquals(MessageStatus.Sent, repository.messages.value.single().status)
+        assertTrue(transport.sent.any { it is ChatMessageWire && it.id == "retry-1" })
+    }
+
+    @Test
+    fun `lost image chunk leaves message without photo`() = runTest {
+        val senderTransport = FakeTransport()
+        val receiverTransport = FakeTransport()
+        val sender = ChatRepository(
+            transport = senderTransport,
+            scope = backgroundScope,
+            clock = { 1L },
+            newId = { "img-2" },
+        )
+        val receiver = ChatRepository(receiverTransport, backgroundScope)
+
+        sender.start()
+        receiver.start()
+        runCurrent()
+
+        sender.sendImage("A".repeat(90_000))
+        runCurrent()
+
+        // Теряем последнюю часть фото.
+        val chunks = senderTransport.sent.filterIsInstance<dev.trainchat.proto.ChatImageChunk>()
+        chunks.dropLast(1).forEach { receiverTransport.deliver(it) }
+        senderTransport.sent.filterIsInstance<ChatMessageWire>().forEach { receiverTransport.deliver(it) }
+        runCurrent()
+
+        val message = receiver.messages.value.single()
+        assertEquals(null, message.imageBase64)
+    }
+
+    @Test
+    fun `typing is throttled`() = runTest {
+        val transport = FakeTransport()
+        val repository = ChatRepository(transport, backgroundScope, clock = { 1_000L })
+        repository.start()
+        runCurrent()
+
+        repository.notifyTyping()
+        repository.notifyTyping()
+        repository.notifyTyping()
+        runCurrent()
+
+        val typingEvents = transport.sent.filterIsInstance<Typing>().filter { it.active }
+        assertEquals(1, typingEvents.size)
+    }
+
+    @Test
     fun `messages are ordered by time`() = runTest {
         val transport = FakeTransport()
         val repository = ChatRepository(transport, backgroundScope)

@@ -47,11 +47,13 @@ fun LibraryScreen(
         ActivityResultContracts.OpenDocument(),
     ) { uri ->
         if (uri != null) {
-            runCatching {
+            try {
                 context.contentResolver.takePersistableUriPermission(
                     uri,
                     Intent.FLAG_GRANT_READ_URI_PERMISSION,
                 )
+            } catch (_: SecurityException) {
+                // некоторые файловые менеджеры не дают persistable-доступ
             }
             MovieLibrary.select(uri = uri, name = displayName(context, uri))
         }

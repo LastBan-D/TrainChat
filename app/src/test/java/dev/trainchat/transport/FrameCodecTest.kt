@@ -45,6 +45,24 @@ class FrameCodecTest {
     }
 
     @Test
+    fun `reader handles stream one byte at a time`() {
+        val framed = FrameCodec.encode("hello".toByteArray()) + FrameCodec.encode(ByteArray(0))
+        val input = object : java.io.InputStream() {
+            private var index = 0
+            override fun read(): Int = if (index < framed.size) {
+                framed[index++].toInt() and 0xFF
+            } else {
+                -1
+            }
+        }
+        val reader = FrameReader(input)
+
+        assertEquals("hello", String(reader.readFrame()!!))
+        assertEquals(0, reader.readFrame()!!.size)
+        assertNull(reader.readFrame())
+    }
+
+    @Test
     fun `truncated frame is an error`() {
         val reader = FrameReader(ByteArrayInputStream(byteArrayOf(0, 5, 1, 2)))
 

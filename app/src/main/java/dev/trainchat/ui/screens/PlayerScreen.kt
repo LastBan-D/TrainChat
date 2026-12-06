@@ -58,6 +58,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 
 @OptIn(ExperimentalMaterial3Api::class)
+@Suppress("DEPRECATION")
 @Composable
 fun PlayerScreen(
     onBack: () -> Unit,
@@ -112,8 +113,12 @@ fun PlayerScreen(
             if (connected && currentUri != null) {
                 if (AppGraph.connection.isHost) {
                     // Сбой отправки не должен убивать цикл синхронизации.
-                    runCatching {
+                    try {
                         sync.publish(positionMs = player.currentPosition, playing = player.isPlaying)
+                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                        throw cancelled
+                    } catch (_: Throwable) {
+                        // нет соединения — попробуем на следующем тике
                     }
                 } else {
                     val correction = sync.correctionFor(player.currentPosition)
@@ -209,7 +214,6 @@ fun PlayerScreen(
                         PlayerView(ctx).apply {
                             this.player = player
                             useController = true
-                            setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
                         }
                     },
                 )

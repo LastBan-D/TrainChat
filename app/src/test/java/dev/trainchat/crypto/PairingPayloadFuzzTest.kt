@@ -1,0 +1,31 @@
+package dev.trainchat.crypto
+
+import org.junit.Assert.fail
+import org.junit.Test
+import java.security.SecureRandom
+
+/**
+ * Фаззинг QR-данных: любая случайная строка должна давать
+ * IllegalArgumentException, а не падение приложения.
+ */
+class PairingPayloadFuzzTest {
+
+    @Test
+    fun `random strings never crash decoder`() {
+        val random = SecureRandom()
+        repeat(5_000) {
+            val length = random.nextInt(160)
+            val builder = StringBuilder(length)
+            repeat(length) {
+                builder.append(random.nextInt(0x20, 0x7F).toChar())
+            }
+            try {
+                PairingPayload.decode(builder.toString())
+            } catch (_: IllegalArgumentException) {
+                // ожидаемо: некорректные данные
+            } catch (error: Throwable) {
+                fail("неожиданное исключение: $error для строки «$builder»")
+            }
+        }
+    }
+}

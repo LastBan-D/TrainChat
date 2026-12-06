@@ -10,7 +10,7 @@ junit = "4.13.2"
 coroutines = "1.11.0"
 serialization = "1.13.0"
 camera = "1.7.0"
-zxing = "3.5.3"
+zxing = "3.5.4"
 media3 = "1.11.1"
 
 [libraries]

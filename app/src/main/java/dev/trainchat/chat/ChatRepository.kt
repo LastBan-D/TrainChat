@@ -1,5 +1,6 @@
 package dev.trainchat.chat
 
+import dev.trainchat.util.bestEffort
 import dev.trainchat.data.MessageStore
 import dev.trainchat.proto.ChatAck
 import dev.trainchat.proto.ChatDelete
@@ -66,7 +67,7 @@ class ChatRepository(
                 _messages
                     .debounce(PERSIST_DEBOUNCE_MS)
                     .collect { snapshot ->
-                        runCatching {
+                        bestEffort {
                             messageStore.save(compactImages(snapshot.takeLast(MAX_STORED)))
                         }
                     }
@@ -181,7 +182,7 @@ class ChatRepository(
             .filter { !it.isMine && it.status != MessageStatus.Read }
             .forEach { message ->
                 updateStatus(message.id, MessageStatus.Read)
-                runCatching { transport.send(ChatAck(id = message.id, read = true)) }
+                bestEffort { transport.send(ChatAck(id = message.id, read = true)) }
             }
     }
 
@@ -204,7 +205,7 @@ class ChatRepository(
         typingStopJob?.cancel()
         typingExpireJob?.cancel()
         store?.let { messageStore ->
-            scope.launch(Dispatchers.IO) { runCatching { messageStore.clear() } }
+            scope.launch(Dispatchers.IO) { bestEffort { messageStore.clear() } }
         }
     }
 
@@ -214,14 +215,14 @@ class ChatRepository(
         if (now - lastTypingSentAt >= TYPING_SEND_INTERVAL_MS) {
             lastTypingSentAt = now
             scope.launch {
-                runCatching { transport.send(Typing(active = true)) }
+                bestEffort { transport.send(Typing(active = true)) }
             }
         }
 
         typingStopJob?.cancel()
         typingStopJob = scope.launch {
             delay(TYPING_STOP_MS)
-            runCatching { transport.send(Typing(active = false)) }
+            bestEffort { transport.send(Typing(active = false)) }
         }
     }
 
@@ -236,7 +237,53 @@ class ChatRepository(
         _messages.value = _messages.value.map {
             if (it.id == id) it.copy(text = trimmed) else it
         }
-        runCatching { transport.send(ChatEdit(id = id, text = trimmed)) }
+        bestEffort { transport.send(ChatEdit(id = id, text = trimmed)) }
+    }
+
+    /** Повторная отправка «не отправленного» сообщения. */
+    suspend fun retry(id: String) {
+        val message = _messages.value.firstOrNull { it.id == id } ?: return
+        if (!message.isMine || message.status != MessageStatus.Failed) return
+
+        updateStatus(id, MessageStatus.Sending)
+        try {
+            if (message.imageBase64 != null) {
+                val chunks = message.imageBase64.chunked(IMAGE_CHUNK_CHARS)
+                transport.send(
+                    ChatMessageWire(
+                        id = message.id,
+                        text = message.text,
+                        sentAtMillis = message.sentAtMillis,
+                        replyTo = message.replyTo,
+                        imageChunks = chunks.size,
+                    ),
+                )
+                chunks.forEachIndexed { index, part ->
+                    transport.send(
+                        ChatImageChunk(
+                            messageId = message.id,
+                            index = index,
+                            total = chunks.size,
+                            data = part,
+                        ),
+                    )
+                }
+            } else {
+                transport.send(
+                    ChatMessageWire(
+                        id = message.id,
+                        text = message.text,
+                        sentAtMillis = message.sentAtMillis,
+                        replyTo = message.replyTo,
+                    ),
+                )
+            }
+            updateStatus(id, MessageStatus.Sent)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Throwable) {
+            updateStatus(id, MessageStatus.Failed)
+        }
     }
 
     /** Удаление: своё сообщение удаляется и у собеседника, чужое — только локально. */
@@ -244,7 +291,7 @@ class ChatRepository(
         val message = _messages.value.firstOrNull { it.id == id } ?: return
         removeMessage(id)
         if (message.isMine) {
-            runCatching { transport.send(ChatDelete(id = id)) }
+            bestEffort { transport.send(ChatDelete(id = id)) }
         }
     }
 
@@ -267,7 +314,7 @@ class ChatRepository(
             ),
         )
         _unread.value += 1
-        runCatching { transport.send(ChatAck(id = wire.id)) }
+        bestEffort { transport.send(ChatAck(id = wire.id)) }
     }
 
     private fun onAck(ack: ChatAck) {

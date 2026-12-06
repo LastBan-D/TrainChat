@@ -1,5 +1,6 @@
 package dev.trainchat.proto
 
+import dev.trainchat.util.bestEffort
 import dev.trainchat.transport.FrameChannel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -17,7 +18,6 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
-import kotlinx.serialization.SerializationException
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 
@@ -90,7 +90,7 @@ class MessageSession(
                     channel.incoming.collect { frame -> handleFrame(frame) }
                 }
 
-                runCatching {
+                bestEffort {
                     send(Hello(role = local.role, deviceName = local.name))
                 }
 
@@ -125,8 +125,8 @@ class MessageSession(
     private suspend fun handleFrame(frame: ByteArray) {
         val message = try {
             MessageCodec.decode(frame)
-        } catch (_: SerializationException) {
-            // Мусор в канале не должен ронять сессию.
+        } catch (_: Exception) {
+            // Любой мусор в канале не должен ронять сессию.
             return
         }
 
@@ -134,7 +134,7 @@ class MessageSession(
             is Hello -> {
                 if (message.protocolVersion != protocolVersion) {
                     failure = "protocol ${message.protocolVersion} != $protocolVersion"
-                    runCatching {
+                    bestEffort {
                         send(ProtocolError(code = "version", detail = failure))
                     }
                     handshake.completeExceptionally(HandshakeException(failure!!))
@@ -147,7 +147,7 @@ class MessageSession(
 
             is Ping -> {
                 val receivedAt = clock()
-                runCatching {
+                bestEffort {
                     send(
                         Pong(
                             nonce = message.nonce,

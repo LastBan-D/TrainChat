@@ -1,5 +1,6 @@
 package dev.trainchat.transport
 
+import dev.trainchat.util.bestEffort
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -72,7 +73,7 @@ class Session(
     suspend fun close() {
         if (!closed.compareAndSet(false, true)) return
         loop?.cancelAndJoin()
-        runCatching { link?.close() }
+        bestEffort { link?.close() }
         link = null
         frames.close()
         _state.value = SessionState.Closed
@@ -114,7 +115,11 @@ class Session(
             } catch (_: Throwable) {
                 // Считаем связь потерянной и уходим на переподключение.
             } finally {
-                runCatching { opened.close() }
+                try {
+                    opened.close()
+                } catch (_: Exception) {
+                    // канал уже мог закрыться сам
+                }
                 link = null
             }
 
@@ -137,7 +142,11 @@ class Session(
                 throw error
             } catch (_: Throwable) {
                 // Отправка не прошла — закрываем канал, чтобы разбудить читателя.
-                runCatching { link.close() }
+                try {
+                    link.close()
+                } catch (_: Exception) {
+                    // уже закрыт
+                }
                 return
             }
         }

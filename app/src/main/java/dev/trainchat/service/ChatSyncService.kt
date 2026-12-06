@@ -25,11 +25,18 @@ class ChatSyncService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val peerName = intent?.getStringExtra(EXTRA_PEER_NAME)
-        startForeground(
-            NOTIFICATION_ID,
-            buildNotification(peerName),
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
-        )
+        val notification = buildNotification(peerName)
+
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            startForeground(
+                NOTIFICATION_ID,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
+            )
+        } else {
+            // На Android 12–13 типа specialUse ещё нет.
+            startForeground(NOTIFICATION_ID, notification)
+        }
         return START_STICKY
     }
 

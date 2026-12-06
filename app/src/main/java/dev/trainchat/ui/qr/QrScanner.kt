@@ -82,13 +82,15 @@ fun QrScanner(
                 }
 
                 provider.unbindAll()
-                runCatching {
+                try {
                     provider.bindToLifecycle(
                         lifecycleOwner,
                         CameraSelector.DEFAULT_BACK_CAMERA,
                         preview,
                         analysis,
                     )
+                } catch (_: Exception) {
+                    // камера занята или нет разрешения — экран останется пустым
                 }
             }, ContextCompat.getMainExecutor(ctx))
 

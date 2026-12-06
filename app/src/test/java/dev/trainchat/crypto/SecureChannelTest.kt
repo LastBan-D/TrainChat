@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertArrayEquals
@@ -97,6 +98,49 @@ class SecureChannelTest {
         val containsPlaintext = onWire.toString(Charsets.UTF_8).contains("секретный")
         assertFalse("в эфире не должно быть открытого текста", containsPlaintext)
         assertTrue("шифротекст длиннее исходника на GCM-тег", onWire.size > message.size)
+    }
+
+    @Test
+    fun `oversized payload is rejected`() = runTest {
+        val pair = FakeLinkPair.create()
+        val host = SecureChannel(pair.a, psk.copyOf(), Role.HOST, backgroundScope, workDispatcher = UnconfinedTestDispatcher(testScheduler))
+        val guest = SecureChannel(pair.b, psk.copyOf(), Role.GUEST, backgroundScope, workDispatcher = UnconfinedTestDispatcher(testScheduler))
+
+        val hostJob = launch { host.handshake() }
+        val guestJob = launch { guest.handshake() }
+        hostJob.join()
+        guestJob.join()
+
+        var rejected = false
+        try {
+            guest.send(ByteArray(70_000))
+        } catch (_: IllegalArgumentException) {
+            rejected = true
+        }
+
+        assertTrue(rejected)
+        host.close()
+        guest.close()
+    }
+
+    @Test
+    fun `plaintext frame is rejected by encryption`() = runTest {
+        val pair = FakeLinkPair.create()
+        val host = SecureChannel(pair.a, psk.copyOf(), Role.HOST, backgroundScope, workDispatcher = UnconfinedTestDispatcher(testScheduler))
+        val guest = SecureChannel(pair.b, psk.copyOf(), Role.GUEST, backgroundScope, workDispatcher = UnconfinedTestDispatcher(testScheduler))
+
+        val hostJob = launch { host.handshake() }
+        val guestJob = launch { guest.handshake() }
+        hostJob.join()
+        guestJob.join()
+
+        // Кто-то шлёт в канал «сырые» байты вместо шифротекста.
+        pair.b.send(byteArrayOf(1, 2, 3, 4, 5))
+        runCurrent()
+
+        assertEquals(SecureChannelState.Failed, host.state.value)
+        host.close()
+        guest.close()
     }
 }
 
