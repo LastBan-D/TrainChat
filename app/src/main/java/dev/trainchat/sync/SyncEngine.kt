@@ -5,6 +5,7 @@ import dev.trainchat.proto.Message
 import dev.trainchat.proto.Ping
 import dev.trainchat.proto.PlaybackAnchorMessage
 import dev.trainchat.proto.Pong
+import dev.trainchat.util.bestEffort
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -121,7 +122,7 @@ class SyncEngine(
             var nonce = 0L
             while (true) {
                 pendingPingNanos = clockNanos()
-                runCatching {
+                bestEffort {
                     transport.send(
                         Ping(nonce = nonce++, sentAtNanos = pendingPingNanos ?: clockNanos()),
                     )

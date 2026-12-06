@@ -1,5 +1,6 @@
 package dev.trainchat.net
 
+import dev.trainchat.util.bestEffort
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
@@ -74,7 +75,7 @@ object UdpDiscovery {
                 val deadline = System.currentTimeMillis() + timeoutMs
 
                 while (System.currentTimeMillis() < deadline) {
-                    runCatching {
+                    bestEffort {
                         socket.send(DatagramPacket(query, query.size, broadcast, port))
                     }
 
