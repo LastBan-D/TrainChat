@@ -268,6 +268,7 @@ private fun StatusLine(
         ConnectionStatus.Connecting -> "Открываем соединение…"
         ConnectionStatus.Handshaking -> "Проверяем ключи…"
         ConnectionStatus.Connected -> "Подключено: ${peerName ?: "собеседник"}"
+        ConnectionStatus.Reconnecting -> "Переподключение…"
         ConnectionStatus.Failed -> "Ошибка: ${error ?: "не удалось подключиться"}"
     }
 

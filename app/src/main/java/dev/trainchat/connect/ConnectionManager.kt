@@ -15,6 +15,7 @@ import dev.trainchat.proto.Keepalive
 import dev.trainchat.proto.MessageSession
 import dev.trainchat.proto.MessageSessionState
 import dev.trainchat.proto.Role
+import dev.trainchat.transport.BackoffPolicy
 import dev.trainchat.transport.Link
 import dev.trainchat.util.bestEffort
 import kotlinx.coroutines.CancellationException
@@ -38,19 +39,16 @@ enum class ConnectionStatus {
     Connecting,
     Handshaking,
     Connected,
+    Reconnecting,
     Failed,
 }
 
 /**
- * Подключение по локальной сети:
+ * Подключение по локальной сети с бесконечным переподключением.
  *
- * ```
- * хост: UDP-ответчик :8988 + TCP-сервер :8988
- * гость: UDP-поиск → TCP → шифрованный канал → рукопожатие
- * ```
- *
- * Оба телефона должны быть в одной сети. Если авто-поиск не сработал,
- * адрес хоста можно ввести вручную (он показан на экране хоста).
+ * Хост слушает, гость ищет и подключается; при обрыве обе стороны уходят
+ * в `Reconnecting` и повторяют с backoff 1/2/4/8 секунд, пока пользователь
+ * не закроет комнату. Никаких «3 попытки и сдался».
  */
 class ConnectionManager(
     context: Context,
@@ -61,6 +59,7 @@ class ConnectionManager(
 
     private val appContext = context.applicationContext
     private val secureRandom = SecureRandom()
+    private val backoff = BackoffPolicy()
 
     private var job: Job? = null
     private var secure: SecureChannel? = null
@@ -85,7 +84,7 @@ class ConnectionManager(
     @Volatile
     private var roleOfSession: Role? = null
 
-    /** Поколение попытки: ответы старых корутин не должны портить новое состояние. */
+    /** Поколение попытки: ответы старых корутин не портят новое состояние. */
     private var generation = 0
 
     val isHost: Boolean
@@ -103,7 +102,6 @@ class ConnectionManager(
 
                 val addresses = LocalAddresses.detailed()
                     .sortedBy { (iface, _) ->
-                        // Wi-Fi и точка доступа — первыми, мобильные сети — в конце.
                         if (iface.contains("wlan") || iface.startsWith("ap") || iface.contains("swlan")) 0 else 1
                     }
                 _localAddresses.value = addresses.map { (iface, ip) -> "$iface: $ip" }
@@ -125,7 +123,8 @@ class ConnectionManager(
                 val server = TcpServer(port)
                 tcpServer = server
 
-                while (failures < HOST_ACCEPT_ATTEMPTS) {
+                // Бесконечно ждём и переподключаем, пока комнату не закроют.
+                while (true) {
                     DiagnosticsLog.add("хост: ждём TCP-подключение")
                     val link = try {
                         server.awaitClient()
@@ -134,8 +133,8 @@ class ConnectionManager(
                     } catch (error: Throwable) {
                         failures++
                         DiagnosticsLog.add("хост: ожидание не удалось: ${error.message}")
-                        if (failures >= HOST_ACCEPT_ATTEMPTS) throw error
-                        delay(500)
+                        _status.value = ConnectionStatus.Reconnecting
+                        delay(backoff.delayFor(failures))
                         continue
                     }
 
@@ -143,23 +142,22 @@ class ConnectionManager(
                     try {
                         failures = 0
                         finishConnection(link, psk, Role.HOST)
-                        _status.value = ConnectionStatus.Hosting
-                        DiagnosticsLog.add("хост: связь потеряна, снова ждём")
+                        _status.value = ConnectionStatus.Reconnecting
+                        DiagnosticsLog.add("хост: связь потеряна, ждём снова")
                         delay(300)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
                     } catch (error: Throwable) {
-                        if (error is CancellationException) throw error
                         failures++
-                        DiagnosticsLog.add(
-                            "хост: попытка $failures не удалась: ${error.message}",
-                        )
+                        DiagnosticsLog.add("хост: попытка не удалась: ${error.message}")
                         bestEffort { link.close() }
                         closeChannel()
-                        _status.value = ConnectionStatus.Hosting
-                        delay(300)
-                        if (failures >= HOST_ACCEPT_ATTEMPTS) throw error
+                        _status.value = ConnectionStatus.Reconnecting
+                        delay(backoff.delayFor(failures))
                     }
                 }
-                error("не удалось принять подключение после $HOST_ACCEPT_ATTEMPTS попыток")
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (error: Throwable) {
                 if (attemptGeneration == generation) fail(error)
             }
@@ -178,45 +176,53 @@ class ConnectionManager(
         val attemptGeneration = generation
         job = scope.launch {
             try {
-                val address = manualHost?.takeIf { it.isNotBlank() } ?: run {
-                    _status.value = ConnectionStatus.Searching
-                    DiagnosticsLog.add("гость: ищем хост по UDP")
-                    val found = UdpDiscovery.find(payload.port)
-                    DiagnosticsLog.add("гость: поиск вернул ${found?.address ?: "ничего"}")
-                    found?.address ?: error(
-                        "Хост не найден в сети. Проверьте, что оба телефона в одной " +
-                            "Wi-Fi-сети, или введите адрес хоста вручную.",
-                    )
-                }
-
+                var address: String? = manualHost?.takeIf { it.isNotBlank() }
                 var failures = 0
-                var lastError: Throwable? = null
 
-                while (failures < CONNECT_ATTEMPTS) {
+                // Бесконечно: ищем, подключаемся, при потере — снова.
+                while (true) {
+                    if (address == null) {
+                        _status.value = ConnectionStatus.Searching
+                        DiagnosticsLog.add("гость: ищем хост по UDP")
+                        val found = UdpDiscovery.find(payload.port)
+                        if (found == null) {
+                            failures++
+                            _status.value = ConnectionStatus.Reconnecting
+                            DiagnosticsLog.add("гость: хост не найден, повтор")
+                            delay(backoff.delayFor(failures))
+                            continue
+                        }
+                        address = found.address
+                        DiagnosticsLog.add("гость: найден ${found.address}")
+                    }
+
+                    val target = address
+                    _status.value = ConnectionStatus.Connecting
+                    DiagnosticsLog.add("гость: подключаемся к $target:${payload.port}")
+
                     try {
-                        _status.value = ConnectionStatus.Connecting
-                        DiagnosticsLog.add(
-                            "гость: подключение ${failures + 1} к $address:${payload.port}",
-                        )
-                        val link = TcpClient.connect(address, payload.port)
+                        val link = TcpClient.connect(target, payload.port)
                         failures = 0
                         finishConnection(link, payload.psk(), Role.GUEST)
-                        _status.value = ConnectionStatus.Connecting
+                        _status.value = ConnectionStatus.Reconnecting
                         DiagnosticsLog.add("гость: связь потеряна, переподключаемся")
                         delay(300)
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (error: Throwable) {
-                        lastError = error
                         failures++
-                        DiagnosticsLog.add(
-                            "гость: попытка $failures не удалась: ${error.message}",
-                        )
+                        DiagnosticsLog.add("гость: попытка не удалась: ${error.message}")
                         closeChannel()
-                        if (failures < CONNECT_ATTEMPTS) delay(1_500)
+                        _status.value = ConnectionStatus.Reconnecting
+                        // Раз в несколько ошибок переискиваем хост: DHCP мог выдать другой адрес.
+                        if (manualHost == null && failures % 3 == 0) {
+                            address = null
+                        }
+                        delay(backoff.delayFor(failures))
                     }
                 }
-                throw lastError ?: IllegalStateException("Не удалось подключиться")
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (error: Throwable) {
                 if (attemptGeneration == generation) fail(error)
             }
@@ -286,11 +292,9 @@ class ConnectionManager(
         _status.value = ConnectionStatus.Connected
         DiagnosticsLog.add("подключено: ${session.peer.value?.name ?: "собеседник"}")
 
-        // Heartbeat: держит NAT-таблицу и вовремя замечает обрыв.
         val heartbeat = scope.launch {
             while (true) {
                 delay(HEARTBEAT_MS)
-                // Если трафик уже был, лишний heartbeat не нужен.
                 if (channel.idleForNanos() >= HEARTBEAT_NANOS) {
                     bestEffort { session.send(Keepalive) }
                 }
@@ -298,7 +302,6 @@ class ConnectionManager(
         }
 
         try {
-            // Ждём обрыва: когда канал закроется, внешний цикл переподключится.
             session.state.first {
                 it == MessageSessionState.Closed || it == MessageSessionState.Failed
             }
@@ -319,38 +322,13 @@ class ConnectionManager(
 
     private fun fail(error: Throwable) {
         if (error is CancellationException) throw error
-        val message = friendlyError(error)
-        _error.value = message
+        _error.value = error.message ?: error::class.simpleName
         _status.value = ConnectionStatus.Failed
-        DiagnosticsLog.add("ошибка: $message")
+        DiagnosticsLog.add("ошибка: ${_error.value}")
         closeChannel()
-        _pairing.value = null
-    }
-
-    private fun friendlyError(error: Throwable): String {
-        val message = error.message.orEmpty()
-        return when {
-            message.contains("EACCES", ignoreCase = true) ->
-                "Нет доступа к сети. Проверьте разрешения приложения."
-
-            message.contains("ECONNREFUSED", ignoreCase = true) ->
-                "Хост найден, но соединение отклонено. Возможно, комната уже закрыта."
-
-            message.contains("timeout", ignoreCase = true) ||
-                message.contains("timed out", ignoreCase = true) ->
-                "Превышено время ожидания. Оба телефона должны быть в одной сети."
-
-            message.contains("Network is unreachable", ignoreCase = true) ->
-                "Нет сети. Подключите Wi-Fi."
-
-            message.isBlank() -> error::class.simpleName ?: "Неизвестная ошибка"
-            else -> message
-        }
     }
 
     private companion object {
-        const val HOST_ACCEPT_ATTEMPTS = 5
-        const val CONNECT_ATTEMPTS = 3
         const val HEARTBEAT_MS = 60_000L
         val HEARTBEAT_NANOS = HEARTBEAT_MS * 1_000_000L
     }

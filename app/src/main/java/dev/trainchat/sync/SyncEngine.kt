@@ -6,6 +6,7 @@ import dev.trainchat.proto.Ping
 import dev.trainchat.proto.PlaybackAnchorMessage
 import dev.trainchat.proto.PlaybackAction
 import dev.trainchat.proto.PlaybackCommand
+import dev.trainchat.proto.MovieHash
 import dev.trainchat.proto.Pong
 import dev.trainchat.util.bestEffort
 import kotlinx.coroutines.CoroutineScope
@@ -52,6 +53,10 @@ class SyncEngine(
     /** Команды гостя, которые хост должен применить. */
     val commands: SharedFlow<PlaybackCommand> = _commands.asSharedFlow()
 
+    private val _peerMovieHash = MutableStateFlow<String?>(null)
+    /** SHA-256 фильма собеседника — чтобы предупредить о разных файлах. */
+    val peerMovieHash: StateFlow<String?> = _peerMovieHash.asStateFlow()
+
     private var job: Job? = null
     private var pingJob: Job? = null
     private var pendingPingNanos: Long? = null
@@ -75,6 +80,7 @@ class SyncEngine(
         job = null
         pingJob = null
         playbackActive.value = false
+        _peerMovieHash.value = null
         offsets.reset()
         _remoteAnchor.value = null
     }
@@ -96,6 +102,11 @@ class SyncEngine(
     suspend fun sendCommand(action: PlaybackAction, positionMs: Long) {
         if (isHost()) return
         transport.send(PlaybackCommand(action = action, positionMs = positionMs))
+    }
+
+    /** Сообщить собеседнику SHA-256 выбранного фильма. */
+    suspend fun sendMovieHash(sha256: String) {
+        transport.send(MovieHash(sha256 = sha256))
     }
 
     /**
@@ -135,6 +146,8 @@ class SyncEngine(
             is PlaybackAnchorMessage -> if (!isHost()) _remoteAnchor.value = message
 
             is PlaybackCommand -> if (isHost()) _commands.emit(message)
+
+            is MovieHash -> _peerMovieHash.value = message.sha256
 
             is Pong -> {
                 val sentAt = pendingPingNanos ?: return

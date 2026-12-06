@@ -87,10 +87,12 @@ fun PlayerScreen(
     val player = remember { PlaybackController.get(context) }
     val sync = AppGraph.sync
     val remoteAnchor by sync.remoteAnchor.collectAsState()
+    val peerHash by sync.peerMovieHash.collectAsState()
     val myHash by MovieLibrary.hash.collectAsState()
-    val fileMismatch = remoteAnchor?.fileHash != null &&
-        myHash != null &&
-        remoteAnchor?.fileHash != myHash
+    val fileMismatch = myHash != null && (
+        (remoteAnchor?.fileHash != null && remoteAnchor?.fileHash != myHash) ||
+            (peerHash != null && peerHash != myHash)
+        )
     val uiScope = rememberCoroutineScope()
 
     // Событийная публикация: пауза/перемотка уходит сразу, без ожидания тика.

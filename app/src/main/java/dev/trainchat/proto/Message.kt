@@ -120,5 +120,9 @@ data class PlaybackCommand(
 ) : Message()
 
 @Serializable
+@SerialName("movie_hash")
+data class MovieHash(val sha256: String) : Message()
+
+@Serializable
 @SerialName("error")
 data class ProtocolError(val code: String, val detail: String? = null) : Message()

@@ -260,4 +260,38 @@ class SyncEngineTest {
         assertEquals(PlaybackAction.SEEK, sent.action)
         assertEquals(5_000, sent.positionMs)
     }
+
+    @Test
+    fun `movie hash from peer is exposed`() = runTest {
+        val transport = FakeTransport()
+        val engine = SyncEngine(
+            transport = transport,
+            scope = backgroundScope,
+            isHost = { true },
+            clockNanos = { 0L },
+        )
+        engine.start()
+        runCurrent()
+
+        transport.deliver(dev.trainchat.proto.MovieHash("abc123"))
+        runCurrent()
+
+        assertEquals("abc123", engine.peerMovieHash.value)
+    }
+
+    @Test
+    fun `movie hash is sent`() = runTest {
+        val transport = FakeTransport()
+        val engine = SyncEngine(
+            transport = transport,
+            scope = backgroundScope,
+            isHost = { false },
+            clockNanos = { 0L },
+        )
+
+        engine.sendMovieHash("deadbeef")
+
+        val sent = transport.sent.filterIsInstance<dev.trainchat.proto.MovieHash>().single()
+        assertEquals("deadbeef", sent.sha256)
+    }
 }

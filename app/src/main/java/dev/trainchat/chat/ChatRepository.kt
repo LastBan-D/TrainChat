@@ -47,6 +47,7 @@ class ChatRepository(
 
     private val seen = mutableSetOf<String>()
     private val pendingImages = mutableMapOf<String, Array<String?>>()
+    private val pendingTimeouts = mutableMapOf<String, Job>()
     private var job: Job? = null
     private var persistJob: Job? = null
     private var typingStopJob: Job? = null
@@ -202,6 +203,8 @@ class ChatRepository(
         _peerTyping.value = false
         seen.clear()
         pendingImages.clear()
+        pendingTimeouts.values.forEach { it.cancel() }
+        pendingTimeouts.clear()
         typingStopJob?.cancel()
         typingExpireJob?.cancel()
         store?.let { messageStore ->
@@ -300,6 +303,12 @@ class ChatRepository(
 
         if (wire.imageChunks != null && wire.imageChunks > 0) {
             pendingImages[wire.id] = arrayOfNulls(wire.imageChunks)
+            pendingTimeouts.remove(wire.id)?.cancel()
+            pendingTimeouts[wire.id] = scope.launch {
+                delay(IMAGE_TRANSFER_TIMEOUT_MS)
+                pendingImages.remove(wire.id)
+                pendingTimeouts.remove(wire.id)
+            }
         }
 
         append(
@@ -356,6 +365,7 @@ class ChatRepository(
         if (slots.all { it != null }) {
             val assembled = slots.joinToString(separator = "") { it.orEmpty() }
             pendingImages.remove(chunk.messageId)
+            pendingTimeouts.remove(chunk.messageId)?.cancel()
             _messages.value = _messages.value.map { message ->
                 if (message.id == chunk.messageId) {
                     message.copy(imageBase64 = assembled)
@@ -368,8 +378,15 @@ class ChatRepository(
 
     private fun append(message: ChatMessage) {
         if (message.isMine) seen.add(message.id)
-        _messages.value = (_messages.value + message)
+        val updated = (_messages.value + message)
             .sortedWith(compareBy({ it.sentAtMillis }, { it.id }))
+
+        // Держим в памяти ограниченное окно, иначе долгая сессия съест RAM.
+        _messages.value = if (updated.size > MAX_IN_MEMORY) {
+            updated.takeLast(MAX_IN_MEMORY)
+        } else {
+            updated
+        }
     }
 
     private fun updateStatus(id: String, status: MessageStatus) {
@@ -416,6 +433,8 @@ class ChatRepository(
 
     private companion object {
         const val MAX_STORED = 200
+        const val MAX_IN_MEMORY = 1_000
+        const val IMAGE_TRANSFER_TIMEOUT_MS = 120_000L
         const val MAX_STORED_IMAGES = 10
         const val PERSIST_DEBOUNCE_MS = 3_000L
         const val IMAGE_CHUNK_BYTES = 40_000

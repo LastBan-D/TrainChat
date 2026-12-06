@@ -45,6 +45,7 @@ object AppGraph {
     private lateinit var notifications: ChatNotificationCoordinator
     private lateinit var appContext: Context
     private var serviceStarted = false
+    private var lastSentMovieHash: String? = null
 
     lateinit var chat: ChatRepository
         private set
@@ -65,18 +66,30 @@ object AppGraph {
         val appContext = context.applicationContext
         this.appContext = appContext
         SettingsStore.init(appContext)
+        scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
-        // Возвращаем выбранный фильм после перезапуска.
+        // Возвращаем выбранный фильм после перезапуска, но только если доступ
+        // к файлу реально сохранился (не все файловые менеджеры дают persistable URI).
         SettingsStore.movieUri?.let { raw ->
             runCatching { android.net.Uri.parse(raw) }.getOrNull()?.let { uri ->
-                MovieLibrary.select(
-                    uri = uri,
-                    name = SettingsStore.movieName,
-                    hash = SettingsStore.movieHash,
-                )
+                scope.launch(Dispatchers.IO) {
+                    val readable = runCatching {
+                        appContext.contentResolver.openFileDescriptor(uri, "r")?.use { true } ?: false
+                    }.getOrDefault(false)
+
+                    if (readable) {
+                        MovieLibrary.select(
+                            uri = uri,
+                            name = SettingsStore.movieName,
+                            hash = SettingsStore.movieHash,
+                        )
+                    } else {
+                        SettingsStore.movieUri = null
+                        SettingsStore.movieHash = null
+                    }
+                }
             }
         }
-        scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
         transport = SwitchableTransport(scope)
         chat = ChatRepository(
@@ -140,6 +153,7 @@ object AppGraph {
                     }
 
                     ConnectionStatus.Connected -> {
+                        lastSentMovieHash = null
                         startService(connection.peer.value?.name)
                         sync.start()
                     }
@@ -183,6 +197,13 @@ object AppGraph {
 
                 while (connection.status.value == ConnectionStatus.Connected) {
                     val player = PlaybackController.peek()
+
+                    // Один раз на соединение сообщаем свой хеш фильма.
+                    val localHash = MovieLibrary.hash.value
+                    if (localHash != null && localHash != lastSentMovieHash) {
+                        bestEffort { sync.sendMovieHash(localHash) }
+                        lastSentMovieHash = localHash
+                    }
 
                     if (player == null || player.currentMediaItem == null) {
                         delay(60_000L)

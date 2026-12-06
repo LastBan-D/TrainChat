@@ -364,6 +364,41 @@ class ChatRepositoryTest {
     }
 
     @Test
+    fun `pending image times out and is dropped`() = runTest {
+        val transport = FakeTransport()
+        val repository = ChatRepository(transport, backgroundScope)
+        repository.start()
+        runCurrent()
+
+        transport.deliver(ChatMessageWire(id = "p1", text = "", sentAtMillis = 1L, imageChunks = 3))
+        runCurrent()
+        assertEquals(1, repository.pendingImageCount())
+
+        advanceTimeBy(121_000)
+        runCurrent()
+
+        assertEquals(0, repository.pendingImageCount())
+    }
+
+    @Test
+    fun `memory window is capped`() = runTest {
+        val transport = FakeTransport()
+        val repository = ChatRepository(transport, backgroundScope)
+        repository.start()
+        runCurrent()
+
+        repeat(1_200) { index ->
+            transport.deliver(
+                ChatMessageWire(id = "m$index", text = "сообщение $index", sentAtMillis = index.toLong()),
+            )
+        }
+        runCurrent()
+
+        assertEquals(1_000, repository.messages.value.size)
+        assertEquals("сообщение 1199", repository.messages.value.last().text)
+    }
+
+    @Test
     fun `messages are ordered by time`() = runTest {
         val transport = FakeTransport()
         val repository = ChatRepository(transport, backgroundScope)
