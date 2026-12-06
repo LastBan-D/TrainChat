@@ -178,8 +178,8 @@ object AppGraph {
                 val saving = SettingsStore.powerSaving
                 delay(
                     when {
-                        saving && player.isPlaying -> 4_000L
-                        saving -> 15_000L
+                        saving && player.isPlaying -> 8_000L
+                        saving -> 20_000L
                         player.isPlaying -> 1_000L
                         else -> 5_000L
                     },

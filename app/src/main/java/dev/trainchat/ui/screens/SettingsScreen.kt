@@ -107,7 +107,7 @@ fun SettingsScreen(
             )
             SettingRow(
                 title = "Экономия батареи",
-                subtitle = "Якори каждые 4 с, пинги каждые 15 с, меньше подстроек скорости",
+                subtitle = "Якори каждые 8 с, пинги каждые 30 с, меньше подстроек скорости",
                 checked = powerSaving,
                 onCheckedChange = {
                     powerSaving = it

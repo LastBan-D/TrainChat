@@ -36,7 +36,7 @@ object SettingsStore {
 
     /** Режим экономии: реже якоря/пинги и более грубая коррекция дрейфа. */
     var powerSaving: Boolean
-        get() = prefs?.getBoolean(KEY_POWER_SAVING, false) ?: false
+        get() = prefs?.getBoolean(KEY_POWER_SAVING, true) ?: true
         set(value) {
             prefs?.edit()?.putBoolean(KEY_POWER_SAVING, value)?.apply()
         }
