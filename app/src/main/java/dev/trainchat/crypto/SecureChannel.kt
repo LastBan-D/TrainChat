@@ -1,0 +1,201 @@
+package dev.trainchat.crypto
+
+import dev.trainchat.bt.FrameChannel
+import dev.trainchat.proto.Role
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeout
+import java.security.KeyFactory
+import java.security.spec.X509EncodedKeySpec
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.seconds
+
+enum class SecureChannelState {
+    Idle,
+    Handshaking,
+    Ready,
+    Failed,
+    Closed,
+}
+
+class SecureChannelException(message: String, cause: Throwable? = null) : Exception(message, cause)
+
+/**
+ * Шифрованный канал поверх любого [FrameChannel].
+ *
+ * 1. Рукопожатие: PSK-аутентифицированный обмен эфемерными ключами ECDH.
+ * 2. Ключи: HKDF-SHA256(PSK, ECDH-секрет) → по ключу на направление.
+ * 3. Кадры: AES-256-GCM, nonce = счётчик направления. Счётчик не передаётся,
+ *    поэтому повтор или перестановка кадра не расшифруются.
+ *
+ * Для протокола выше это просто ещё один [FrameChannel] — сообщения и чат
+ * не знают, что данные шифруются.
+ */
+class SecureChannel(
+    private val raw: FrameChannel,
+    private val psk: ByteArray,
+    private val role: Role,
+    private val scope: CoroutineScope,
+    private val timeout: Duration = 5.seconds,
+) : FrameChannel {
+
+    private val _state = MutableStateFlow(SecureChannelState.Idle)
+    val state: StateFlow<SecureChannelState> = _state.asStateFlow()
+
+    private val frames = Channel<ByteArray>(Channel.UNLIMITED)
+    override val incoming: Flow<ByteArray> = frames.receiveAsFlow()
+
+    private val sendMutex = Mutex()
+    private var sendKey: ByteArray = ByteArray(0)
+    private var receiveKey: ByteArray = ByteArray(0)
+    private var sendCounter: Long = 0
+    private var receiveCounter: Long = 0
+    private var decryptJob: Job? = null
+
+    suspend fun handshake() {
+        _state.value = SecureChannelState.Handshaking
+        try {
+            val keys = withTimeout(timeout) { exchange() }
+            sendKey = keys.first
+            receiveKey = keys.second
+            _state.value = SecureChannelState.Ready
+            decryptJob = scope.launch { decryptLoop() }
+        } catch (timeoutError: TimeoutCancellationException) {
+            _state.value = SecureChannelState.Failed
+            throw SecureChannelException("таймаут рукопожатия", timeoutError)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Throwable) {
+            _state.value = SecureChannelState.Failed
+            throw SecureChannelException("рукопожатие не удалось", error)
+        }
+    }
+
+    override suspend fun send(payload: ByteArray) {
+        check(_state.value == SecureChannelState.Ready) { "канал не готов" }
+        sendMutex.withLock {
+            raw.send(seal(payload))
+        }
+    }
+
+    suspend fun close() {
+        decryptJob?.cancel()
+        frames.close()
+        _state.value = SecureChannelState.Closed
+    }
+
+    private suspend fun exchange(): Pair<ByteArray, ByteArray> {
+        val keyPair = CryptoPrimitives.generateEphemeralKeyPair()
+        val myPublic = keyPair.public.encoded
+
+        val peerPublicBytes = when (role) {
+            Role.GUEST -> {
+                raw.send(Handshake.init(myPublic, psk))
+                val response = Handshake.parse(raw.incoming.first())
+                check(response.kind == Handshake.Kind.RESPONSE) { "ожидался ответ хоста" }
+                check(
+                    Handshake.verify(psk, Handshake.RESPONSE_LABEL, myPublic + response.publicKey, response.tag),
+                ) { "PSK не совпадает" }
+                response.publicKey
+            }
+
+            Role.HOST -> {
+                val init = Handshake.parse(raw.incoming.first())
+                check(init.kind == Handshake.Kind.INIT) { "ожидался запрос гостя" }
+                check(
+                    Handshake.verify(psk, Handshake.INIT_LABEL, init.publicKey, init.tag),
+                ) { "PSK не совпадает" }
+                raw.send(Handshake.response(myPublic, psk, init.publicKey))
+                init.publicKey
+            }
+        }
+
+        val peerPublic = KeyFactory.getInstance("EC")
+            .generatePublic(X509EncodedKeySpec(peerPublicBytes))
+        val sharedSecret = CryptoPrimitives.sharedSecret(keyPair.private, peerPublic)
+
+        val keyMaterial = Hkdf.expand(
+            pseudoRandomKey = Hkdf.extract(salt = psk, inputKeyMaterial = sharedSecret),
+            info = INFO,
+            length = 64,
+        )
+
+        val guestToHost = keyMaterial.copyOfRange(0, 32)
+        val hostToGuest = keyMaterial.copyOfRange(32, 64)
+
+        return if (role == Role.GUEST) {
+            guestToHost to hostToGuest
+        } else {
+            hostToGuest to guestToHost
+        }
+    }
+
+    private fun seal(plaintext: ByteArray): ByteArray {
+        require(plaintext.size <= MAX_PLAINTEXT) { "кадр слишком большой: ${plaintext.size}" }
+        val frame = CryptoPrimitives.aesGcmEncrypt(
+            key = sendKey,
+            nonce = CryptoPrimitives.nonce(sendCounter),
+            plaintext = plaintext,
+        )
+        sendCounter++
+        return frame
+    }
+
+    private fun open(frame: ByteArray): ByteArray {
+        val plaintext = CryptoPrimitives.aesGcmDecrypt(
+            key = receiveKey,
+            nonce = CryptoPrimitives.nonce(receiveCounter),
+            ciphertext = frame,
+        )
+        receiveCounter++
+        return plaintext
+    }
+
+    private suspend fun decryptLoop() {
+        var failed = false
+        try {
+            raw.incoming.collect { frame ->
+                if (failed) return@collect
+
+                val plaintext = try {
+                    open(frame)
+                } catch (_: Throwable) {
+                    failed = true
+                    _state.value = SecureChannelState.Failed
+                    frames.close()
+                    return@collect
+                }
+
+                frames.send(plaintext)
+            }
+            if (!failed && _state.value == SecureChannelState.Ready) {
+                _state.value = SecureChannelState.Closed
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Throwable) {
+            if (_state.value == SecureChannelState.Ready) {
+                _state.value = SecureChannelState.Closed
+            }
+        }
+    }
+
+    private companion object {
+        val INFO: ByteArray = "trainchat/v1/session".toByteArray()
+
+        /** Лимит полезной нагрузки: 65535 байт кадра минус 16 байт GCM-тега. */
+        const val MAX_PLAINTEXT: Int = 0xFFFF - 16
+    }
+}

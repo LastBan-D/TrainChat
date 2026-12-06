@@ -1,0 +1,117 @@
+package dev.trainchat.crypto
+
+import dev.trainchat.bt.FakeLinkPair
+import dev.trainchat.bt.FrameChannel
+import dev.trainchat.proto.Role
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withTimeout
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * Шифрованный канал между двумя «виртуальными телефонами»: рукопожатие по PSK,
+ * обмен зашифрованными кадрами и отказ при чужом ключе.
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
+class SecureChannelTest {
+
+    private val psk = ByteArray(32) { index -> index.toByte() }
+
+    @Test
+    fun `handshake succeeds with matching psk and frames are encrypted`() = runTest {
+        val pair = FakeLinkPair.create()
+        val host = SecureChannel(pair.a, psk.copyOf(), Role.HOST, backgroundScope)
+        val guest = SecureChannel(pair.b, psk.copyOf(), Role.GUEST, backgroundScope)
+
+        val hostJob = launch { host.handshake() }
+        val guestJob = launch { guest.handshake() }
+        hostJob.join()
+        guestJob.join()
+
+        assertEquals(SecureChannelState.Ready, host.state.value)
+        assertEquals(SecureChannelState.Ready, guest.state.value)
+
+        guest.send("secret message".toByteArray())
+        val received = withTimeout(1_000) { host.incoming.first() }
+        assertArrayEquals("secret message".toByteArray(), received)
+
+        host.send("ответ".toByteArray())
+        val reply = withTimeout(1_000) { guest.incoming.first() }
+        assertArrayEquals("ответ".toByteArray(), reply)
+
+        host.close()
+        guest.close()
+    }
+
+    @Test
+    fun `different psk fails handshake`() = runTest {
+        val pair = FakeLinkPair.create()
+        val host = SecureChannel(pair.a, ByteArray(32) { 1 }, Role.HOST, backgroundScope)
+        val guest = SecureChannel(pair.b, ByteArray(32) { 2 }, Role.GUEST, backgroundScope)
+
+        val guestJob = launch { runCatching { guest.handshake() } }
+
+        var hostRejected = false
+        try {
+            host.handshake()
+        } catch (_: SecureChannelException) {
+            hostRejected = true
+        }
+
+        assertTrue(hostRejected)
+        assertEquals(SecureChannelState.Failed, host.state.value)
+
+        guestJob.cancelAndJoin()
+    }
+
+    @Test
+    fun `plaintext never appears on the wire`() = runTest {
+        val pair = FakeLinkPair.create()
+        val spy = RecordingChannel(pair.a)
+        val host = SecureChannel(spy, psk.copyOf(), Role.HOST, backgroundScope)
+        val guest = SecureChannel(pair.b, psk.copyOf(), Role.GUEST, backgroundScope)
+
+        val hostJob = launch { host.handshake() }
+        val guestJob = launch { guest.handshake() }
+        hostJob.join()
+        guestJob.join()
+
+        val message = "очень секретный текст".toByteArray()
+        guest.send(message)
+
+        // Дожидаемся, пока расшифровка произойдёт, и смотрим сырые байты.
+        val decrypted = withTimeout(1_000) { host.incoming.first() }
+        assertArrayEquals(message, decrypted)
+
+        val onWire = spy.received.last()
+        val containsPlaintext = onWire.toString(Charsets.UTF_8).contains("секретный")
+        assertFalse("в эфире не должно быть открытого текста", containsPlaintext)
+        assertTrue("шифротекст длиннее исходника на GCM-тег", onWire.size > message.size)
+    }
+}
+
+/** Обёртка над каналом, запоминающая всё, что реально прошло по проводу. */
+private class RecordingChannel(private val delegate: FrameChannel) : FrameChannel {
+
+    val received = mutableListOf<ByteArray>()
+
+    override val incoming: Flow<ByteArray> = flow {
+        delegate.incoming.collect { frame ->
+            received += frame
+            emit(frame)
+        }
+    }
+
+    override suspend fun send(payload: ByteArray) {
+        delegate.send(payload)
+    }
+}
