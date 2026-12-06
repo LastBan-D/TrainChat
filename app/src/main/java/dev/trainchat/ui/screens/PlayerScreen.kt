@@ -115,8 +115,9 @@ fun PlayerScreen(
                 newPosition: Player.PositionInfo,
                 reason: Int,
             ) {
-                // Media3: DISCONTINUITY_REASON_SEEK == 1 (не держим unstable API).
-                if (reason == SEEK_DISCONTINUITY) {
+                // В режиме экономии лишний пакет при перемотке не шлём:
+                // дождёмся планового якоря (до 8 с). Play/pause остаётся мгновенным.
+                if (reason == SEEK_DISCONTINUITY && !SettingsStore.powerSaving) {
                     publishImmediately()
                 }
             }
