@@ -127,7 +127,7 @@ object AppGraph {
                 bestEffort {
                     sync.publish(
                         positionMs = player.currentPosition,
-                        playing = player.isPlaying,
+                        playing = player.playWhenReady,
                     )
                 }
             }
@@ -201,12 +201,16 @@ object AppGraph {
                     if (connection.isHost) {
                         bestEffort {
                             sync.publish(
-                                player.currentPosition,
-                                player.isPlaying,
-                                    )
+                                positionMs = player.currentPosition,
+                                playing = player.playWhenReady,
+                            )
                         }
                     } else {
                         bestEffort {
+                            // Локальные изменения от синхронизации не должны
+                            // отправляться обратно хосту как команды.
+                            RemoteControlGuard.markRemoteChange()
+
                             val anchorPlaying = sync.remoteAnchor.value?.playing
                             if (anchorPlaying == true && !player.isPlaying) player.play()
                             if (anchorPlaying == false && player.isPlaying) player.pause()
@@ -217,7 +221,6 @@ object AppGraph {
                                 }
 
                                 else -> {
-                                    RemoteControlGuard.markRemoteChange()
                                     correction.seekToMs?.let { player.seekTo(it) }
                                         ?: correction.speed?.let {
                                             player.setPlaybackSpeed(it.toFloat())

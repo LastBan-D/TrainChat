@@ -95,7 +95,7 @@ fun PlayerScreen(
                 AppGraph.connection.status.value == ConnectionStatus.Connected
             ) {
                 try {
-                    sync.publish(player.currentPosition, player.isPlaying)
+                    sync.publish(player.currentPosition, player.playWhenReady)
                 } catch (cancelled: kotlinx.coroutines.CancellationException) {
                     throw cancelled
                 } catch (_: Throwable) {
@@ -108,16 +108,20 @@ fun PlayerScreen(
     DisposableEffect(player) {
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) {
+                // Только для UI и пингов: фактическое воспроизведение, не команда.
                 isPlaying = playing
                 sync.setPlaybackActive(playing)
+            }
 
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                // Намерение пользователя: buffering/seek его не меняют.
                 if (AppGraph.connection.isHost) {
                     publishImmediately()
                 } else if (!RemoteControlGuard.shouldSuppress()) {
                     uiScope.launch {
                         try {
                             sync.sendCommand(
-                                action = if (playing) PlaybackAction.PLAY else PlaybackAction.PAUSE,
+                                action = if (playWhenReady) PlaybackAction.PLAY else PlaybackAction.PAUSE,
                                 positionMs = player.currentPosition,
                             )
                         } catch (cancelled: kotlinx.coroutines.CancellationException) {
