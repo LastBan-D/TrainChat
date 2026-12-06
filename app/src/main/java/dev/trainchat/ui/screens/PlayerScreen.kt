@@ -14,7 +14,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -87,12 +86,6 @@ fun PlayerScreen(
     val player = remember { PlaybackController.get(context) }
     val sync = AppGraph.sync
     val remoteAnchor by sync.remoteAnchor.collectAsState()
-    val peerHash by sync.peerMovieHash.collectAsState()
-    val myHash by MovieLibrary.hash.collectAsState()
-    val fileMismatch = myHash != null && (
-        (remoteAnchor?.fileHash != null && remoteAnchor?.fileHash != myHash) ||
-            (peerHash != null && peerHash != myHash)
-        )
     val uiScope = rememberCoroutineScope()
 
     // Событийная публикация: пауза/перемотка уходит сразу, без ожидания тика.
@@ -102,11 +95,7 @@ fun PlayerScreen(
                 AppGraph.connection.status.value == ConnectionStatus.Connected
             ) {
                 try {
-                    sync.publish(
-                        player.currentPosition,
-                        player.isPlaying,
-                        fileHash = MovieLibrary.hash.value,
-                    )
+                    sync.publish(player.currentPosition, player.isPlaying)
                 } catch (cancelled: kotlinx.coroutines.CancellationException) {
                     throw cancelled
                 } catch (_: Throwable) {
@@ -279,24 +268,6 @@ fun PlayerScreen(
                         }
                     },
                 )
-
-                if (fileMismatch) {
-                    Card(
-                        modifier = Modifier
-                            .align(Alignment.TopCenter)
-                            .padding(8.dp),
-                        colors = CardDefaults.cardColors(
-                            containerColor = MaterialTheme.colorScheme.errorContainer,
-                        ),
-                    ) {
-                        Text(
-                            text = "У вас разные файлы фильма — картинка может не совпадать",
-                            modifier = Modifier.padding(10.dp),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onErrorContainer,
-                        )
-                    }
-                }
             }
         }
     }

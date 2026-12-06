@@ -53,15 +53,8 @@ object SettingsStore {
             prefs?.edit()?.putString(KEY_MOVIE_NAME, value)?.apply()
         }
 
-    var movieHash: String?
-        get() = prefs?.getString(KEY_MOVIE_HASH, null)
-        set(value) {
-            prefs?.edit()?.putString(KEY_MOVIE_HASH, value)?.apply()
-        }
-
     private const val KEY_MOVIE_URI = "movie_uri"
     private const val KEY_MOVIE_NAME = "movie_name"
-    private const val KEY_MOVIE_HASH = "movie_hash"
     private const val KEY_AUDIO_OFFSET = "audio_offset_ms"
     private const val KEY_SHOW_TEXT = "show_text_notifications"
     private const val KEY_KEEP_SCREEN_ON = "keep_screen_on_player"

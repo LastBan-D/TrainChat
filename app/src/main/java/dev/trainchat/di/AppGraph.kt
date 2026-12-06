@@ -45,7 +45,6 @@ object AppGraph {
     private lateinit var notifications: ChatNotificationCoordinator
     private lateinit var appContext: Context
     private var serviceStarted = false
-    private var lastSentMovieHash: String? = null
 
     lateinit var chat: ChatRepository
         private set
@@ -81,11 +80,9 @@ object AppGraph {
                         MovieLibrary.select(
                             uri = uri,
                             name = SettingsStore.movieName,
-                            hash = SettingsStore.movieHash,
                         )
                     } else {
                         SettingsStore.movieUri = null
-                        SettingsStore.movieHash = null
                     }
                 }
             }
@@ -131,7 +128,6 @@ object AppGraph {
                     sync.publish(
                         positionMs = player.currentPosition,
                         playing = player.isPlaying,
-                        fileHash = MovieLibrary.hash.value,
                     )
                 }
             }
@@ -153,7 +149,6 @@ object AppGraph {
                     }
 
                     ConnectionStatus.Connected -> {
-                        lastSentMovieHash = null
                         startService(connection.peer.value?.name)
                         sync.start()
                     }
@@ -198,13 +193,6 @@ object AppGraph {
                 while (connection.status.value == ConnectionStatus.Connected) {
                     val player = PlaybackController.peek()
 
-                    // Один раз на соединение сообщаем свой хеш фильма.
-                    val localHash = MovieLibrary.hash.value
-                    if (localHash != null && localHash != lastSentMovieHash) {
-                        bestEffort { sync.sendMovieHash(localHash) }
-                        lastSentMovieHash = localHash
-                    }
-
                     if (player == null || player.currentMediaItem == null) {
                         delay(60_000L)
                         continue
@@ -215,8 +203,7 @@ object AppGraph {
                             sync.publish(
                                 player.currentPosition,
                                 player.isPlaying,
-                                fileHash = MovieLibrary.hash.value,
-                            )
+                                    )
                         }
                     } else {
                         bestEffort {

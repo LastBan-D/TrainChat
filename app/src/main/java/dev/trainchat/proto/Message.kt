@@ -105,8 +105,6 @@ data class PlaybackAnchorMessage(
     val positionMs: Long,
     val hostTimeNanos: Long,
     val playing: Boolean,
-    /** SHA-256 выбранного фильма — чтобы заметить разные файлы. */
-    val fileHash: String? = null,
 ) : Message()
 
 @Serializable
@@ -118,10 +116,6 @@ data class PlaybackCommand(
     val action: PlaybackAction,
     val positionMs: Long,
 ) : Message()
-
-@Serializable
-@SerialName("movie_hash")
-data class MovieHash(val sha256: String) : Message()
 
 @Serializable
 @SerialName("error")
