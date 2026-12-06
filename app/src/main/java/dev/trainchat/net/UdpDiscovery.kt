@@ -51,7 +51,7 @@ object UdpDiscovery {
                 if (text != QUERY) continue
 
                 val reply = "$ANSWER|$hostName".toByteArray()
-                runCatching {
+                bestEffort {
                     socket.send(DatagramPacket(reply, reply.size, packet.address, packet.port))
                 }
             }
