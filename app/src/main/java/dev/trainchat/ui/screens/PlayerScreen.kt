@@ -14,6 +14,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -56,6 +57,8 @@ import dev.trainchat.data.SettingsStore
 import dev.trainchat.di.AppGraph
 import dev.trainchat.media.MovieLibrary
 import dev.trainchat.media.PlaybackController
+import dev.trainchat.media.RemoteControlGuard
+import dev.trainchat.proto.PlaybackAction
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -83,6 +86,11 @@ fun PlayerScreen(
 
     val player = remember { PlaybackController.get(context) }
     val sync = AppGraph.sync
+    val remoteAnchor by sync.remoteAnchor.collectAsState()
+    val myHash by MovieLibrary.hash.collectAsState()
+    val fileMismatch = remoteAnchor?.fileHash != null &&
+        myHash != null &&
+        remoteAnchor?.fileHash != myHash
     val uiScope = rememberCoroutineScope()
 
     // Событийная публикация: пауза/перемотка уходит сразу, без ожидания тика.
@@ -92,7 +100,11 @@ fun PlayerScreen(
                 AppGraph.connection.status.value == ConnectionStatus.Connected
             ) {
                 try {
-                    sync.publish(player.currentPosition, player.isPlaying)
+                    sync.publish(
+                        player.currentPosition,
+                        player.isPlaying,
+                        fileHash = MovieLibrary.hash.value,
+                    )
                 } catch (cancelled: kotlinx.coroutines.CancellationException) {
                     throw cancelled
                 } catch (_: Throwable) {
@@ -107,7 +119,23 @@ fun PlayerScreen(
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPlaying = playing
                 sync.setPlaybackActive(playing)
-                publishImmediately()
+
+                if (AppGraph.connection.isHost) {
+                    publishImmediately()
+                } else if (!RemoteControlGuard.shouldSuppress()) {
+                    uiScope.launch {
+                        try {
+                            sync.sendCommand(
+                                action = if (playing) PlaybackAction.PLAY else PlaybackAction.PAUSE,
+                                positionMs = player.currentPosition,
+                            )
+                        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                            throw cancelled
+                        } catch (_: Throwable) {
+                            // нет связи
+                        }
+                    }
+                }
             }
 
             override fun onPositionDiscontinuity(
@@ -115,10 +143,22 @@ fun PlayerScreen(
                 newPosition: Player.PositionInfo,
                 reason: Int,
             ) {
-                // В режиме экономии лишний пакет при перемотке не шлём:
-                // дождёмся планового якоря (до 8 с). Play/pause остаётся мгновенным.
-                if (reason == SEEK_DISCONTINUITY && !SettingsStore.powerSaving) {
-                    publishImmediately()
+                // Media3: DISCONTINUITY_REASON_SEEK == 1 (не держим unstable API).
+                if (reason != SEEK_DISCONTINUITY) return
+
+                if (AppGraph.connection.isHost) {
+                    // В режиме экономии лишний пакет не шлём: дождёмся якоря.
+                    if (!SettingsStore.powerSaving) publishImmediately()
+                } else if (!RemoteControlGuard.shouldSuppress()) {
+                    uiScope.launch {
+                        try {
+                            sync.sendCommand(PlaybackAction.SEEK, newPosition.positionMs)
+                        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                            throw cancelled
+                        } catch (_: Throwable) {
+                            // нет связи
+                        }
+                    }
                 }
             }
         }
@@ -150,6 +190,7 @@ fun PlayerScreen(
         sync.remoteAnchor.collect { anchor ->
             if (anchor == null || AppGraph.connection.isHost) return@collect
 
+            RemoteControlGuard.markRemoteChange()
             if (anchor.playing && !player.isPlaying) player.play()
             if (!anchor.playing && player.isPlaying) player.pause()
 
@@ -236,6 +277,24 @@ fun PlayerScreen(
                         }
                     },
                 )
+
+                if (fileMismatch) {
+                    Card(
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(8.dp),
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.errorContainer,
+                        ),
+                    ) {
+                        Text(
+                            text = "У вас разные файлы фильма — картинка может не совпадать",
+                            modifier = Modifier.padding(10.dp),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                        )
+                    }
+                }
             }
         }
     }

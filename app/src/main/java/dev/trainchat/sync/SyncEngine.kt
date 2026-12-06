@@ -4,13 +4,18 @@ import dev.trainchat.chat.ChatTransport
 import dev.trainchat.proto.Message
 import dev.trainchat.proto.Ping
 import dev.trainchat.proto.PlaybackAnchorMessage
+import dev.trainchat.proto.PlaybackAction
+import dev.trainchat.proto.PlaybackCommand
 import dev.trainchat.proto.Pong
 import dev.trainchat.util.bestEffort
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -43,6 +48,10 @@ class SyncEngine(
     private val _remoteAnchor = MutableStateFlow<PlaybackAnchorMessage?>(null)
     val remoteAnchor: StateFlow<PlaybackAnchorMessage?> = _remoteAnchor.asStateFlow()
 
+    private val _commands = MutableSharedFlow<PlaybackCommand>(extraBufferCapacity = 16)
+    /** Команды гостя, которые хост должен применить. */
+    val commands: SharedFlow<PlaybackCommand> = _commands.asSharedFlow()
+
     private var job: Job? = null
     private var pingJob: Job? = null
     private var pendingPingNanos: Long? = null
@@ -71,15 +80,22 @@ class SyncEngine(
     }
 
     /** Хост: сообщить всем текущую позицию. */
-    suspend fun publish(positionMs: Long, playing: Boolean) {
+    suspend fun publish(positionMs: Long, playing: Boolean, fileHash: String? = null) {
         if (!isHost()) return
         transport.send(
             PlaybackAnchorMessage(
                 positionMs = positionMs,
                 hostTimeNanos = clockNanos(),
                 playing = playing,
+                fileHash = fileHash,
             ),
         )
+    }
+
+    /** Гость: попросить хоста выполнить действие. */
+    suspend fun sendCommand(action: PlaybackAction, positionMs: Long) {
+        if (isHost()) return
+        transport.send(PlaybackCommand(action = action, positionMs = positionMs))
     }
 
     /**
@@ -117,6 +133,8 @@ class SyncEngine(
     private suspend fun handle(message: Message) {
         when (message) {
             is PlaybackAnchorMessage -> if (!isHost()) _remoteAnchor.value = message
+
+            is PlaybackCommand -> if (isHost()) _commands.emit(message)
 
             is Pong -> {
                 val sentAt = pendingPingNanos ?: return

@@ -3,11 +3,15 @@ package dev.trainchat.sync
 import dev.trainchat.chat.ChatTransport
 import dev.trainchat.proto.Message
 import dev.trainchat.proto.Ping
+import dev.trainchat.proto.PlaybackAction
 import dev.trainchat.proto.PlaybackAnchorMessage
+import dev.trainchat.proto.PlaybackCommand
 import dev.trainchat.proto.Pong
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -217,5 +221,43 @@ class SyncEngineTest {
         runCurrent()
 
         assertEquals("за 5 секунд должен быть только один пинг", afterFirst, transport.sent.count { it is Ping })
+    }
+
+    @Test
+    fun `host receives playback command from guest`() = runTest {
+        val transport = FakeTransport()
+        val engine = SyncEngine(
+            transport = transport,
+            scope = backgroundScope,
+            isHost = { true },
+            clockNanos = { 0L },
+        )
+        engine.start()
+        runCurrent()
+
+        val received = async { engine.commands.first() }
+        transport.deliver(PlaybackCommand(PlaybackAction.PAUSE, 1_500))
+        runCurrent()
+
+        val command = received.await()
+        assertEquals(PlaybackAction.PAUSE, command.action)
+        assertEquals(1_500, command.positionMs)
+    }
+
+    @Test
+    fun `guest sends playback command`() = runTest {
+        val transport = FakeTransport()
+        val engine = SyncEngine(
+            transport = transport,
+            scope = backgroundScope,
+            isHost = { false },
+            clockNanos = { 0L },
+        )
+
+        engine.sendCommand(PlaybackAction.SEEK, 5_000)
+
+        val sent = transport.sent.filterIsInstance<PlaybackCommand>().single()
+        assertEquals(PlaybackAction.SEEK, sent.action)
+        assertEquals(5_000, sent.positionMs)
     }
 }

@@ -9,9 +9,12 @@ import dev.trainchat.connect.ConnectionStatus
 import dev.trainchat.data.EncryptedMessageStore
 import dev.trainchat.data.SettingsStore
 import dev.trainchat.media.PlaybackController
+import dev.trainchat.media.MovieLibrary
+import dev.trainchat.media.RemoteControlGuard
 import dev.trainchat.notify.ChatNotificationCoordinator
 import dev.trainchat.service.ChatSyncService
 import dev.trainchat.sync.SyncEngine
+import dev.trainchat.proto.PlaybackAction
 import dev.trainchat.util.bestEffort
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -61,6 +64,17 @@ object AppGraph {
         val appContext = context.applicationContext
         this.appContext = appContext
         SettingsStore.init(appContext)
+
+        // Возвращаем выбранный фильм после перезапуска.
+        SettingsStore.movieUri?.let { raw ->
+            runCatching { android.net.Uri.parse(raw) }.getOrNull()?.let { uri ->
+                MovieLibrary.select(
+                    uri = uri,
+                    name = SettingsStore.movieName,
+                    hash = SettingsStore.movieHash,
+                )
+            }
+        }
         scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
         transport = SwitchableTransport(scope)
@@ -86,6 +100,28 @@ object AppGraph {
             powerSaving = { SettingsStore.powerSaving },
         )
         startSyncLoop()
+
+        // Команды гостя: хост применяет у себя и сразу шлёт авторитетный якорь.
+        scope.launch {
+            sync.commands.collect { command ->
+                val player = PlaybackController.peek() ?: return@collect
+                RemoteControlGuard.markRemoteChange()
+
+                when (command.action) {
+                    PlaybackAction.PLAY -> player.play()
+                    PlaybackAction.PAUSE -> player.pause()
+                    PlaybackAction.SEEK -> player.seekTo(command.positionMs)
+                }
+
+                bestEffort {
+                    sync.publish(
+                        positionMs = player.currentPosition,
+                        playing = player.isPlaying,
+                        fileHash = MovieLibrary.hash.value,
+                    )
+                }
+            }
+        }
 
         notifications = ChatNotificationCoordinator(
             context = appContext,
@@ -153,7 +189,13 @@ object AppGraph {
                 }
 
                 if (connection.isHost) {
-                    bestEffort { sync.publish(player.currentPosition, player.isPlaying) }
+                    bestEffort {
+                        sync.publish(
+                            player.currentPosition,
+                            player.isPlaying,
+                            fileHash = MovieLibrary.hash.value,
+                        )
+                    }
                 } else {
                     bestEffort {
                         val anchorPlaying = sync.remoteAnchor.value?.playing
@@ -166,6 +208,7 @@ object AppGraph {
                             }
 
                             else -> {
+                                RemoteControlGuard.markRemoteChange()
                                 correction.seekToMs?.let { player.seekTo(it) }
                                     ?: correction.speed?.let {
                                         player.setPlaybackSpeed(it.toFloat())

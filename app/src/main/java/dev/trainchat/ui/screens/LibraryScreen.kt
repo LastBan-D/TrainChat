@@ -28,10 +28,16 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import dev.trainchat.media.FileIdentity
 import dev.trainchat.media.MovieLibrary
+import dev.trainchat.data.SettingsStore
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -42,6 +48,8 @@ fun LibraryScreen(
     val context = LocalContext.current
     val selectedUri by MovieLibrary.uri.collectAsState()
     val selectedName by MovieLibrary.name.collectAsState()
+    val hashing by MovieLibrary.hashing.collectAsState()
+    val scope = rememberCoroutineScope()
 
     val picker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument(),
@@ -55,7 +63,17 @@ fun LibraryScreen(
             } catch (_: SecurityException) {
                 // некоторые файловые менеджеры не дают persistable-доступ
             }
-            MovieLibrary.select(uri = uri, name = displayName(context, uri))
+            MovieLibrary.select(uri = uri, name = displayName(context, uri), hash = null)
+            SettingsStore.movieUri = uri.toString()
+            SettingsStore.movieName = MovieLibrary.name.value
+            SettingsStore.movieHash = null
+            MovieLibrary.setHashing(true)
+            scope.launch {
+                val hash = withContext(Dispatchers.IO) { FileIdentity.sha256(context, uri) }
+                MovieLibrary.setHash(hash)
+                SettingsStore.movieHash = hash
+                MovieLibrary.setHashing(false)
+            }
         }
     }
 
@@ -114,6 +132,8 @@ fun LibraryScreen(
                         Text(
                             text = if (selectedUri == null) {
                                 "Нажмите «Выбрать фильм»"
+                            } else if (hashing) {
+                                "Считаем SHA-256 для сверки с собеседником…"
                             } else {
                                 "Нажмите, чтобы открыть плеер"
                             },
