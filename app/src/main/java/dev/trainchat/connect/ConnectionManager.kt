@@ -11,6 +11,7 @@ import dev.trainchat.net.TcpClient
 import dev.trainchat.net.TcpServer
 import dev.trainchat.net.UdpDiscovery
 import dev.trainchat.proto.DeviceInfo
+import dev.trainchat.proto.Keepalive
 import dev.trainchat.proto.MessageSession
 import dev.trainchat.proto.MessageSessionState
 import dev.trainchat.proto.Role
@@ -284,10 +285,23 @@ class ConnectionManager(
         _status.value = ConnectionStatus.Connected
         DiagnosticsLog.add("подключено: ${session.peer.value?.name ?: "собеседник"}")
 
-        // Ждём обрыва: когда канал закроется, внешний цикл переподключится.
-        session.state.first {
-            it == MessageSessionState.Closed || it == MessageSessionState.Failed
+        // Heartbeat: держит NAT-таблицу и вовремя замечает обрыв.
+        val heartbeat = scope.launch {
+            while (true) {
+                delay(HEARTBEAT_MS)
+                if (runCatching { session.send(Keepalive) }.isFailure) break
+            }
         }
+
+        try {
+            // Ждём обрыва: когда канал закроется, внешний цикл переподключится.
+            session.state.first {
+                it == MessageSessionState.Closed || it == MessageSessionState.Failed
+            }
+        } finally {
+            heartbeat.cancel()
+        }
+
         DiagnosticsLog.add("соединение потеряно")
         closeChannel()
     }
@@ -333,5 +347,6 @@ class ConnectionManager(
     private companion object {
         const val HOST_ACCEPT_ATTEMPTS = 5
         const val CONNECT_ATTEMPTS = 3
+        const val HEARTBEAT_MS = 60_000L
     }
 }

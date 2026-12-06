@@ -225,8 +225,8 @@ class ChatRepository(
     }
 
     private companion object {
-        const val MAX_STORED = 500
-        const val PERSIST_DEBOUNCE_MS = 400L
+        const val MAX_STORED = 200
+        const val PERSIST_DEBOUNCE_MS = 1_000L
         const val IMAGE_CHUNK_CHARS = 40_000
     }
 }
