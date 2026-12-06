@@ -143,7 +143,7 @@ class ChatRepository(
         )
         append(message)
 
-        val chunks = base64.chunked(IMAGE_CHUNK_CHARS)
+        val chunks = splitByUtf8Bytes(base64, IMAGE_CHUNK_BYTES)
 
         return try {
             transport.send(
@@ -169,7 +169,7 @@ class ChatRepository(
             message.copy(status = MessageStatus.Sent)
         } catch (cancelled: CancellationException) {
             throw cancelled
-        } catch (_: Throwable) {
+        } catch (error: Throwable) {
             updateStatus(message.id, MessageStatus.Failed)
             message.copy(status = MessageStatus.Failed)
         }
@@ -248,7 +248,7 @@ class ChatRepository(
         updateStatus(id, MessageStatus.Sending)
         try {
             if (message.imageBase64 != null) {
-                val chunks = message.imageBase64.chunked(IMAGE_CHUNK_CHARS)
+                val chunks = splitByUtf8Bytes(message.imageBase64, IMAGE_CHUNK_BYTES)
                 transport.send(
                     ChatMessageWire(
                         id = message.id,
@@ -378,6 +378,29 @@ class ChatRepository(
         }
     }
 
+    /** Количество незавершённых сборок фото — для диагностики. */
+    fun pendingImageCount(): Int = pendingImages.size
+
+    /** Нарезка по байтам: кадр ограничен байтами, а не числом символов. */
+    private fun splitByUtf8Bytes(value: String, maxBytes: Int): List<String> {
+        val parts = mutableListOf<String>()
+        val current = StringBuilder()
+        var used = 0
+
+        for (char in value) {
+            val size = char.toString().toByteArray(Charsets.UTF_8).size
+            if (used + size > maxBytes && current.isNotEmpty()) {
+                parts += current.toString()
+                current.setLength(0)
+                used = 0
+            }
+            current.append(char)
+            used += size
+        }
+        if (current.isNotEmpty()) parts += current.toString()
+        return parts
+    }
+
     /** В истории держим только последние фото, иначе файл растёт до десятков МБ. */
     private fun compactImages(messages: List<ChatMessage>): List<ChatMessage> {
         var kept = 0
@@ -395,7 +418,7 @@ class ChatRepository(
         const val MAX_STORED = 200
         const val MAX_STORED_IMAGES = 10
         const val PERSIST_DEBOUNCE_MS = 1_000L
-        const val IMAGE_CHUNK_CHARS = 40_000
+        const val IMAGE_CHUNK_BYTES = 40_000
         const val TYPING_SEND_INTERVAL_MS = 2_000L
         const val TYPING_STOP_MS = 3_000L
         const val TYPING_EXPIRE_MS = 4_000L

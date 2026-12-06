@@ -9,6 +9,22 @@ import org.junit.Test
 class MessageCodecTest {
 
     @Test
+    fun `image chunk round trip`() {
+        val original = dev.trainchat.proto.ChatImageChunk(
+            messageId = "m-1",
+            index = 2,
+            total = 6,
+            data = "A".repeat(40_000),
+        )
+
+        val bytes = MessageCodec.encode(original)
+        val restored = MessageCodec.decode(bytes)
+
+        assertEquals(original, restored)
+        assertTrue("чадк компактен: ${bytes.size}", bytes.size < 65_519)
+    }
+
+    @Test
     fun `hello round trip`() {
         val original = Hello(role = Role.HOST, deviceName = "Pixel 7", fileSha256 = "abc123")
 

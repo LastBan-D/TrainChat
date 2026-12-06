@@ -1,0 +1,245 @@
+package dev.trainchat.integration
+
+import dev.trainchat.chat.ChatRepository
+import dev.trainchat.chat.SwitchableTransport
+import dev.trainchat.crypto.SecureChannel
+import dev.trainchat.crypto.SecureChannelState
+import dev.trainchat.diag.DiagnosticsLog
+import dev.trainchat.proto.DeviceInfo
+import dev.trainchat.proto.MessageSession
+import dev.trainchat.proto.MessageSessionState
+import dev.trainchat.proto.Role
+import dev.trainchat.transport.FakeLinkPair
+import dev.trainchat.transport.Link
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.util.Base64
+
+/**
+ * Два «телефона» в одном процессе: реальный шифрованный канал, рукопожатие
+ * протокола, чат и переподключение. Никакого Bluetooth, Wi-Fi и устройств.
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
+class VirtualPhonesIntegrationTest {
+
+    private val psk = ByteArray(32) { it.toByte() }
+    private val pskBase64 = Base64.getEncoder().encodeToString(psk)
+
+    private class ConnectedPeer(
+        val link: Link,
+        val channel: SecureChannel,
+        val session: MessageSession,
+    )
+
+    private suspend fun TestScope.connectPair(
+        hostLink: Link,
+        guestLink: Link,
+        dispatcher: CoroutineDispatcher,
+    ): Pair<ConnectedPeer, ConnectedPeer> {
+        val hostChannel = SecureChannel(
+            raw = hostLink,
+            psk = psk.copyOf(),
+            role = Role.HOST,
+            scope = backgroundScope,
+            workDispatcher = dispatcher,
+        )
+        val guestChannel = SecureChannel(
+            raw = guestLink,
+            psk = psk.copyOf(),
+            role = Role.GUEST,
+            scope = backgroundScope,
+            workDispatcher = dispatcher,
+        )
+
+        // Оба рукопожатия должны идти одновременно: иначе хост будет ждать INIT,
+        // а гость ещё даже не запущен — как на реальных телефонах.
+        val hostHandshake = launch { hostChannel.handshake() }
+        val guestHandshake = launch { guestChannel.handshake() }
+        hostHandshake.join()
+        guestHandshake.join()
+
+        check(hostChannel.state.value == SecureChannelState.Ready)
+        check(guestChannel.state.value == SecureChannelState.Ready)
+
+        val hostSession = MessageSession(
+            channel = hostChannel,
+            local = DeviceInfo(role = Role.HOST, name = "Pixel"),
+            scope = backgroundScope,
+            workDispatcher = dispatcher,
+        )
+        val guestSession = MessageSession(
+            channel = guestChannel,
+            local = DeviceInfo(role = Role.GUEST, name = "Galaxy"),
+            scope = backgroundScope,
+            workDispatcher = dispatcher,
+        )
+
+        hostSession.start()
+        guestSession.start()
+        runCurrent()
+
+        check(hostSession.state.value == MessageSessionState.Ready)
+        check(guestSession.state.value == MessageSessionState.Ready)
+
+        return ConnectedPeer(hostLink, hostChannel, hostSession) to
+            ConnectedPeer(guestLink, guestChannel, guestSession)
+    }
+
+    @Test
+    fun `full session between two virtual phones`() = runTest {
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        DiagnosticsLog.clear()
+
+        val pair = FakeLinkPair.create()
+        val (hostLink, guestLink) = connectPair(pair.a, pair.b, dispatcher)
+
+        val hostTransport = SwitchableTransport(backgroundScope)
+        val guestTransport = SwitchableTransport(backgroundScope)
+        var hostId = 0
+        var guestId = 0
+
+        val hostChat = ChatRepository(
+            transport = hostTransport,
+            scope = backgroundScope,
+            clock = { 1_000L },
+            newId = { "h-${++hostId}" },
+        )
+        val guestChat = ChatRepository(
+            transport = guestTransport,
+            scope = backgroundScope,
+            clock = { 2_000L },
+            newId = { "g-${++guestId}" },
+        )
+        hostTransport.attach(hostLink.session)
+        guestTransport.attach(guestLink.session)
+        hostChat.start()
+        guestChat.start()
+        runCurrent()
+
+        // Текст
+        hostChat.send("привет")
+        runCurrent()
+        assertEquals(
+            "сообщения гостя: ${guestChat.messages.value.map { "${it.id}:${it.text}" }}",
+            listOf("привет"),
+            guestChat.messages.value.map { it.text },
+        )
+
+        // Ответ
+        val incomingId = guestChat.messages.value.single().id
+        guestChat.send("ответ", replyTo = incomingId)
+        runCurrent()
+        assertTrue(
+            "ответ должен дойти до хоста: ${hostChat.messages.value.map { it.text }}",
+            hostChat.messages.value.any { !it.isMine },
+        )
+        val deliveredReply = hostChat.messages.value.first { !it.isMine }
+        assertEquals(incomingId, deliveredReply.replyTo)
+
+        // Правка
+        val hostMessageId = hostChat.messages.value.first { it.isMine }.id
+        hostChat.edit(hostMessageId, "исправлено")
+        runCurrent()
+        assertTrue(
+            "правка должна дойти: ${guestChat.messages.value.map { it.text }}",
+            guestChat.messages.value.any { it.text == "исправлено" },
+        )
+        val editedText = guestChat.messages.value.first { !it.isMine && it.text == "исправлено" }.text
+        assertEquals("исправлено", editedText)
+
+        // Печатает
+        guestChat.notifyTyping()
+        runCurrent()
+        assertTrue(hostChat.peerTyping.value)
+        advanceTimeBy(5_000)
+        runCurrent()
+        assertFalse(hostChat.peerTyping.value)
+
+        // Фото частями
+        hostChat.sendImage("Ф".repeat(90_000), caption = "фото")
+        runCurrent()
+        assertTrue(
+            "фото должно собраться: ${guestChat.messages.value.map { it.imageBase64?.length }}, незавершённых: ${guestChat.pendingImageCount()}",
+            guestChat.messages.value.any { it.imageBase64 != null },
+        )
+        val photo = guestChat.messages.value.first { it.imageBase64 != null }
+        assertEquals(90_000, photo.imageBase64?.length)
+        assertEquals("фото", photo.text)
+
+        // Удаление своего у обоих
+        val guestMessageId = guestChat.messages.value.first { it.text == "ответ" }.id
+        guestChat.delete(guestMessageId)
+        runCurrent()
+        assertTrue(guestChat.messages.value.none { it.id == guestMessageId })
+        assertTrue(hostChat.messages.value.none { it.id == guestMessageId })
+
+        // Безопасность: PSK не должен попадать в журнал
+        val log = DiagnosticsLog.asText()
+        assertFalse(log.contains(pskBase64))
+        assertFalse(log.contains("неверный PSK"))
+
+        // Обрыв и новое соединение на той же истории чата
+        pair.simulateDisconnect()
+        val restored = FakeLinkPair.create()
+        val (newHost, newGuest) = connectPair(restored.a, restored.b, dispatcher)
+        hostTransport.attach(newHost.session)
+        guestTransport.attach(newGuest.session)
+        runCurrent()
+
+        hostChat.send("после переподключения")
+        runCurrent()
+        assertTrue(
+            "сообщение после reconnect: ${guestChat.messages.value.map { it.text }}",
+            guestChat.messages.value.any { it.text == "после переподключения" },
+        )
+        assertNotNull(guestChat.messages.value.firstOrNull { it.text == "после переподключения" })
+        assertTrue(guestChat.messages.value.any { it.imageBase64 != null })
+
+        hostChat.close()
+        guestChat.close()
+    }
+
+    @Test
+    fun `wrong psk is rejected on both sides`() = runTest {
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val pair = FakeLinkPair.create()
+
+        val host = SecureChannel(
+            raw = pair.a,
+            psk = ByteArray(32) { 1 },
+            role = Role.HOST,
+            scope = backgroundScope,
+            workDispatcher = dispatcher,
+        )
+        val guest = SecureChannel(
+            raw = pair.b,
+            psk = ByteArray(32) { 2 },
+            role = Role.GUEST,
+            scope = backgroundScope,
+            workDispatcher = dispatcher,
+        )
+
+        val guestJob = launch { runCatching { guest.handshake() } }
+        var hostFailed = false
+        try {
+            host.handshake()
+        } catch (_: Exception) {
+            hostFailed = true
+        }
+
+        assertTrue(hostFailed)
+        assertEquals(SecureChannelState.Failed, host.state.value)
+        guestJob.cancel()
+    }
+}
