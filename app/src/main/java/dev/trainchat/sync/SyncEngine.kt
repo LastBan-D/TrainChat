@@ -30,6 +30,7 @@ class SyncEngine(
     private val scope: CoroutineScope,
     private val isHost: () -> Boolean,
     private val clockNanos: () -> Long = { System.nanoTime() },
+    private val audioOffsetMs: () -> Long = { 0L },
     private val drift: DriftController = DriftController(),
 ) {
 
@@ -83,7 +84,7 @@ class SyncEngine(
         if (!anchor.playing) return null
 
         val elapsedMs = (clockNanos() + offset - anchor.hostTimeNanos) / 1_000_000
-        val targetMs = anchor.positionMs + elapsedMs
+        val targetMs = anchor.positionMs + elapsedMs + audioOffsetMs()
         val errorMs = targetMs - currentPositionMs
 
         return when (val decision = drift.decide(errorMs)) {

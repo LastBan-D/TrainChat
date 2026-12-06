@@ -1,4 +1,4 @@
-package dev.trainchat.bt
+package dev.trainchat.transport
 
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals

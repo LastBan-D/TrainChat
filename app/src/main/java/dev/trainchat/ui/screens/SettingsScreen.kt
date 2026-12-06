@@ -8,9 +8,13 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -23,21 +27,23 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import dev.trainchat.data.SettingsStore
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SettingsScreen(onBack: () -> Unit) {
-    var secureScreen by remember { mutableStateOf(false) }
-    var autoDelete by remember { mutableStateOf(false) }
+fun SettingsScreen(
+    onBack: () -> Unit,
+    onDiagnostics: () -> Unit,
+) {
+    var audioOffset by remember { mutableStateOf(SettingsStore.audioOffsetMs) }
+    var showText by remember { mutableStateOf(SettingsStore.showTextInNotifications) }
     var keepAwake by remember { mutableStateOf(true) }
 
     Scaffold(
         topBar = {
             TopAppBar(
                 title = { Text("Настройки") },
-                navigationIcon = {
-                    TextButton(onClick = onBack) { Text("Назад") }
-                },
+                navigationIcon = { TextButton(onClick = onBack) { Text("Назад") } },
             )
         },
     ) { innerPadding ->
@@ -45,19 +51,53 @@ fun SettingsScreen(onBack: () -> Unit) {
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
-                .padding(horizontal = 20.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+                .padding(horizontal = 20.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Spacer(Modifier.height(8.dp))
 
             Text(
-                text = "Воспроизведение",
+                text = "Звук",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.primary,
+            )
+            Text(
+                text = "Сдвиг звука: ${audioOffset} мс",
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            Slider(
+                value = audioOffset.toFloat(),
+                onValueChange = {
+                    audioOffset = it.toLong()
+                    SettingsStore.audioOffsetMs = audioOffset
+                },
+                valueRange = -500f..500f,
+            )
+            Text(
+                text = "Подберите на слух, чтобы звук в наушниках совпадал у обоих.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            Spacer(Modifier.height(12.dp))
+            Text(
+                text = "Уведомления",
                 style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.primary,
             )
             SettingRow(
-                title = "Не гасить экран",
-                subtitle = "Во время совместного просмотра",
+                title = "Показывать текст в уведомлениях",
+                subtitle = "Если выключить — на экране блокировки будет только «Новое сообщение»",
+                checked = showText,
+                onCheckedChange = {
+                    showText = it
+                    SettingsStore.showTextInNotifications = it
+                },
+            )
+            SettingRow(
+                title = "Не гасить экран в плеере",
+                subtitle = "Пока идёт воспроизведение",
                 checked = keepAwake,
                 onCheckedChange = { keepAwake = it },
             )
@@ -68,26 +108,19 @@ fun SettingsScreen(onBack: () -> Unit) {
                 style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.primary,
             )
-            SettingRow(
-                title = "Запрет скриншотов",
-                subtitle = "FLAG_SECURE — защита от снятия экрана",
-                checked = secureScreen,
-                onCheckedChange = { secureScreen = it },
-            )
-            SettingRow(
-                title = "Удалять сообщения через 7 дней",
-                subtitle = "Автоочистка истории чата",
-                checked = autoDelete,
-                onCheckedChange = { autoDelete = it },
-            )
-
-            Spacer(Modifier.height(16.dp))
             Text(
-                text = "В приложении нет доступа в интернет: в манифесте отсутствует " +
-                    "разрешение INTERNET. Переписка и файлы не покидают два телефона.",
+                text = "Переписка шифруется AES-256-GCM. Ключ выводится из QR-кода " +
+                    "и эфемерных ключей ECDH: посторонний не расшифрует трафик, " +
+                    "даже подключившись к той же Wi-Fi-сети.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+
+            Spacer(Modifier.height(16.dp))
+            Button(onClick = onDiagnostics, modifier = Modifier.fillMaxWidth()) {
+                Text("Диагностика соединения")
+            }
+            Spacer(Modifier.height(24.dp))
         }
     }
 }
@@ -102,14 +135,11 @@ private fun SettingRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 10.dp),
+            .padding(vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.bodyLarge,
-            )
+            Text(text = title, style = MaterialTheme.typography.bodyLarge)
             Text(
                 text = subtitle,
                 style = MaterialTheme.typography.bodySmall,

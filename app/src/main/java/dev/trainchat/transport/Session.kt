@@ -1,4 +1,4 @@
-package dev.trainchat.bt
+package dev.trainchat.transport
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope

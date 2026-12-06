@@ -1,7 +1,7 @@
 package dev.trainchat.crypto
 
-import dev.trainchat.bt.FakeLinkPair
-import dev.trainchat.bt.FrameChannel
+import dev.trainchat.transport.FakeLinkPair
+import dev.trainchat.transport.FrameChannel
 import dev.trainchat.proto.Role
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancelAndJoin

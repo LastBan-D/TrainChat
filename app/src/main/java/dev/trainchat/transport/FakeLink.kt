@@ -1,4 +1,4 @@
-package dev.trainchat.bt
+package dev.trainchat.transport
 
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay

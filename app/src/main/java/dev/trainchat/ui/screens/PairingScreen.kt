@@ -1,9 +1,6 @@
 package dev.trainchat.ui.screens
 
 import android.Manifest
-import android.content.Context
-import android.content.pm.PackageManager
-import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -16,8 +13,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Button
+import androidx.compose.material3.Card
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -31,10 +30,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.core.content.ContextCompat
 import dev.trainchat.connect.ConnectionStatus
 import dev.trainchat.crypto.PairingPayload
 import dev.trainchat.di.AppGraph
@@ -49,60 +46,32 @@ fun PairingScreen(
     onBack: () -> Unit,
     onOpenChat: () -> Unit,
 ) {
-    val context = LocalContext.current
     val connection = AppGraph.connection
     val status by connection.status.collectAsState()
     val peer by connection.peer.collectAsState()
     val error by connection.error.collectAsState()
     val payload by connection.pairing.collectAsState()
+    val addresses by connection.localAddresses.collectAsState()
 
     var mode by remember { mutableStateOf(PairingMode.Choose) }
     var scanError by remember { mutableStateOf<String?>(null) }
     var joining by remember { mutableStateOf(false) }
-    var pendingAction by remember { mutableStateOf<(() -> Unit)?>(null) }
 
-    val wifiPermission = remember { requiredWifiPermission() }
     val cameraPermission = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
         if (!granted) scanError = "Без доступа к камере QR не отсканировать"
     }
 
-    val wifiPermissionLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission(),
-    ) { granted ->
-        if (granted) {
-            pendingAction?.invoke()
-        } else {
-            scanError = "Без доступа к Wi-Fi подключение невозможно"
-        }
-        pendingAction = null
-    }
-
     LaunchedEffect(mode) {
-        when (mode) {
-            PairingMode.Guest -> cameraPermission.launch(Manifest.permission.CAMERA)
-            PairingMode.Host -> Unit
-            PairingMode.Choose -> Unit
-        }
-    }
-
-    fun withWifiPermission(action: () -> Unit) {
-        if (ContextCompat.checkSelfPermission(context, wifiPermission) == PackageManager.PERMISSION_GRANTED) {
-            action()
-        } else {
-            pendingAction = action
-            wifiPermissionLauncher.launch(wifiPermission)
-        }
+        if (mode == PairingMode.Guest) cameraPermission.launch(Manifest.permission.CAMERA)
     }
 
     Scaffold(
         topBar = {
             TopAppBar(
                 title = { Text("Комната") },
-                navigationIcon = {
-                    TextButton(onClick = onBack) { Text("Назад") }
-                },
+                navigationIcon = { TextButton(onClick = onBack) { Text("Назад") } },
             )
         },
     ) { innerPadding ->
@@ -118,38 +87,40 @@ fun PairingScreen(
 
             when (mode) {
                 PairingMode.Choose -> {
-                    Text(
-                        text = "Как подключиться?",
-                        style = MaterialTheme.typography.titleMedium,
-                    )
+                    Card(modifier = Modifier.fillMaxWidth()) {
+                        Column(modifier = Modifier.padding(16.dp)) {
+                            Text(
+                                text = "Сначала соедините телефоны по Wi-Fi",
+                                style = MaterialTheme.typography.titleSmall,
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                text = "1. На одном телефоне включите «Точка доступа Wi-Fi» " +
+                                    "в настройках.\n" +
+                                    "2. На втором подключитесь к этой сети.\n" +
+                                    "3. Вернитесь сюда: первый — «Создать комнату», " +
+                                    "второй — «Присоединиться».",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+
                     Button(
                         onClick = {
-                            withWifiPermission {
-                                mode = PairingMode.Host
-                                connection.startHosting()
-                            }
+                            mode = PairingMode.Host
+                            connection.startHosting()
                         },
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Text("Создать комнату")
                     }
-                    Button(
-                        onClick = {
-                            withWifiPermission {
-                                mode = PairingMode.Guest
-                            }
-                        },
+                    OutlinedButton(
+                        onClick = { mode = PairingMode.Guest },
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Text("Присоединиться по QR")
                     }
-                    Text(
-                        text = "Один телефон создаёт локальную сеть, второй подключается " +
-                            "к ней по QR-коду. Интернет не нужен.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = TextAlign.Center,
-                    )
                 }
 
                 PairingMode.Host -> {
@@ -157,17 +128,21 @@ fun PairingScreen(
                         text = "Покажите этот код другу",
                         style = MaterialTheme.typography.titleMedium,
                     )
-                    if (payload == null && status == ConnectionStatus.Hosting) {
+                    if (payload == null) {
                         Text(
-                            text = "Поднимаем точку доступа…",
+                            text = "Готовим комнату…",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                     payload?.let { data ->
-                        QrCode(
-                            content = data.encode(),
-                            modifier = Modifier.size(260.dp),
+                        QrCode(content = data.encode(), modifier = Modifier.size(260.dp))
+                    }
+                    if (addresses.isNotEmpty()) {
+                        Text(
+                            text = "Адрес в сети: ${addresses.joinToString(", ")}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                 }
@@ -175,7 +150,7 @@ fun PairingScreen(
                 PairingMode.Guest -> {
                     if (joining) {
                         Text(
-                            text = "Подключаемся…",
+                            text = "Ищем телефон в сети…",
                             style = MaterialTheme.typography.titleMedium,
                         )
                     } else if (scanError != null) {
@@ -185,11 +160,7 @@ fun PairingScreen(
                             textAlign = TextAlign.Center,
                         )
                     } else {
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxWidth(),
-                        ) {
+                        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                             QrScanner(
                                 onResult = { text ->
                                     joining = true
@@ -216,6 +187,15 @@ fun PairingScreen(
                 }
             }
 
+            if (status == ConnectionStatus.Failed && mode == PairingMode.Guest) {
+                TextButton(onClick = {
+                    scanError = null
+                    joining = false
+                }) {
+                    Text("Сканировать ещё раз")
+                }
+            }
+
             if (mode != PairingMode.Choose) {
                 TextButton(onClick = {
                     connection.disconnect()
@@ -223,7 +203,7 @@ fun PairingScreen(
                     scanError = null
                     joining = false
                 }) {
-                    Text("Отменить")
+                    Text("Закрыть комнату")
                 }
             }
         }
@@ -237,9 +217,9 @@ private fun StatusLine(
     error: String?,
 ) {
     val text = when (status) {
-        ConnectionStatus.Idle -> "Не подключено"
+        ConnectionStatus.Idle -> "Комната не создана"
         ConnectionStatus.Hosting -> "Ждём гостя…"
-        ConnectionStatus.Searching -> "Подключаемся к сети хоста…"
+        ConnectionStatus.Searching -> "Ищем телефон в сети…"
         ConnectionStatus.Connecting -> "Открываем соединение…"
         ConnectionStatus.Handshaking -> "Проверяем ключи…"
         ConnectionStatus.Connected -> "Подключено: ${peerName ?: "собеседник"}"
@@ -257,10 +237,3 @@ private fun StatusLine(
         textAlign = TextAlign.Center,
     )
 }
-
-private fun requiredWifiPermission(): String =
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-        Manifest.permission.NEARBY_WIFI_DEVICES
-    } else {
-        Manifest.permission.ACCESS_FINE_LOCATION
-    }

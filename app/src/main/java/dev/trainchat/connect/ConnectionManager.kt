@@ -1,19 +1,19 @@
 package dev.trainchat.connect
 
 import android.content.Context
-import dev.trainchat.bt.Link
 import dev.trainchat.chat.SwitchableTransport
 import dev.trainchat.crypto.PairingPayload
 import dev.trainchat.crypto.SecureChannel
 import dev.trainchat.crypto.SecureChannelState
+import dev.trainchat.net.LocalAddresses
 import dev.trainchat.net.TcpClient
 import dev.trainchat.net.TcpServer
-import dev.trainchat.net.WifiConnector
-import dev.trainchat.net.WifiHotspotController
+import dev.trainchat.net.UdpDiscovery
 import dev.trainchat.proto.DeviceInfo
 import dev.trainchat.proto.MessageSession
 import dev.trainchat.proto.MessageSessionState
 import dev.trainchat.proto.Role
+import dev.trainchat.transport.Link
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -38,11 +38,15 @@ enum class ConnectionStatus {
 }
 
 /**
- * Поднимает соединение по Wi-Fi и собирает цепочку:
- * TCP → шифрованный канал → рукопожатие протокола → чат.
+ * Подключение по локальной сети:
  *
- * Хост создаёт локальную точку доступа, гость подключается к ней и открывает
- * TCP на шлюз. Шлюз точки доступа — это всегда сам хост.
+ * ```
+ * хост: UDP-ответчик :8988 + TCP-сервер :8988
+ * гость: UDP-поиск → TCP → шифрованный канал → рукопожатие
+ * ```
+ *
+ * Оба телефона должны быть в одной сети. Это может быть ручная точка доступа,
+ * домашний роутер или Wi-Fi в поезде — приложению всё равно.
  */
 class ConnectionManager(
     context: Context,
@@ -52,8 +56,6 @@ class ConnectionManager(
 ) {
 
     private val appContext = context.applicationContext
-    private val hotspot = WifiHotspotController(appContext)
-    private val wifi = WifiConnector(appContext)
     private val secureRandom = SecureRandom()
 
     private var job: Job? = null
@@ -63,7 +65,6 @@ class ConnectionManager(
     private val _status = MutableStateFlow(ConnectionStatus.Idle)
     val status: StateFlow<ConnectionStatus> = _status.asStateFlow()
 
-    /** Данные для QR: появляются, когда точка доступа поднялась. */
     private val _pairing = MutableStateFlow<PairingPayload?>(null)
     val pairing: StateFlow<PairingPayload?> = _pairing.asStateFlow()
 
@@ -73,23 +74,34 @@ class ConnectionManager(
     private val _error = MutableStateFlow<String?>(null)
     val error: StateFlow<String?> = _error.asStateFlow()
 
+    private val _localAddresses = MutableStateFlow<List<String>>(emptyList())
+    val localAddresses: StateFlow<List<String>> = _localAddresses.asStateFlow()
+
+    val isHost: Boolean
+        get() = roleOfSession == Role.HOST
+
+    @Volatile
+    private var roleOfSession: Role? = null
+
     fun startHosting() {
         reset()
+        roleOfSession = Role.HOST
         job = scope.launch {
             _status.value = ConnectionStatus.Hosting
             try {
-                val credentials = hotspot.start()
                 val psk = ByteArray(32).also(secureRandom::nextBytes)
+                val port = PairingPayload.DEFAULT_PORT
 
                 _pairing.value = PairingPayload(
-                    ssid = credentials.ssid,
-                    passphrase = credentials.passphrase,
-                    port = PairingPayload.DEFAULT_PORT,
+                    port = port,
                     pskBase64 = Base64.getEncoder().encodeToString(psk),
                     displayName = deviceName,
                 )
+                _localAddresses.value = LocalAddresses.ipv4()
 
-                val link = TcpServer(PairingPayload.DEFAULT_PORT).awaitClient()
+                launch { UdpDiscovery.respond(port, deviceName) }
+
+                val link = TcpServer(port).awaitClient()
                 finishConnection(link, psk, Role.HOST)
             } catch (error: Throwable) {
                 fail(error)
@@ -99,16 +111,16 @@ class ConnectionManager(
 
     fun join(payload: PairingPayload) {
         reset()
+        roleOfSession = Role.GUEST
         job = scope.launch {
             _status.value = ConnectionStatus.Searching
             try {
-                val network = wifi.connect(payload.ssid, payload.passphrase)
+                val host = UdpDiscovery.find(payload.port)
                 _status.value = ConnectionStatus.Connecting
+                val address = host?.address
+                    ?: error("Телефон друга не найден в сети. Проверьте, что оба подключены к одной Wi-Fi сети.")
 
-                val host = wifi.gatewayOf(network)
-                    ?: error("Не удалось определить адрес хоста в сети")
-
-                val link = TcpClient.connect(host, payload.port)
+                val link = TcpClient.connect(address, payload.port)
                 finishConnection(link, payload.psk(), Role.GUEST)
             } catch (error: Throwable) {
                 fail(error)
@@ -131,10 +143,10 @@ class ConnectionManager(
             runCatching { currentSecure?.close() }
         }
 
-        hotspot.stop()
-        wifi.disconnect()
         _pairing.value = null
         _peer.value = null
+        _localAddresses.value = emptyList()
+        roleOfSession = null
         _status.value = ConnectionStatus.Idle
     }
 
@@ -179,7 +191,7 @@ class ConnectionManager(
 
     private fun fail(error: Throwable) {
         if (error is CancellationException) throw error
-        _error.value = error.message ?: error::class.simpleName
+        _error.value = friendlyError(error)
         _status.value = ConnectionStatus.Failed
 
         val currentMessages = messages
@@ -187,13 +199,33 @@ class ConnectionManager(
         messages = null
         secure = null
         transport.detach()
-        hotspot.stop()
-        wifi.disconnect()
         _pairing.value = null
 
         scope.launch {
             runCatching { currentMessages?.close() }
             runCatching { currentSecure?.close() }
+        }
+    }
+
+    /** Технические ошибки превращаем в понятные подсказки. */
+    private fun friendlyError(error: Throwable): String {
+        val message = error.message.orEmpty()
+        return when {
+            message.contains("EACCES", ignoreCase = true) ->
+                "Нет доступа к сети. Проверьте разрешения приложения."
+
+            message.contains("ECONNREFUSED", ignoreCase = true) ->
+                "Хост найден, но соединение отклонено. Возможно, комната уже закрыта."
+
+            message.contains("timeout", ignoreCase = true) ||
+                message.contains("timed out", ignoreCase = true) ->
+                "Превышено время ожидания. Оба телефона должны быть в одной сети."
+
+            message.contains("Network is unreachable", ignoreCase = true) ->
+                "Нет сети. Подключите Wi-Fi."
+
+            message.isBlank() -> error::class.simpleName ?: "Неизвестная ошибка"
+            else -> message
         }
     }
 }

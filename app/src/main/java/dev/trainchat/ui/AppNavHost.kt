@@ -6,6 +6,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import dev.trainchat.ui.screens.HomeScreen
 import dev.trainchat.ui.screens.ChatScreen
+import dev.trainchat.ui.screens.DiagnosticsScreen
 import dev.trainchat.ui.screens.LibraryScreen
 import dev.trainchat.ui.screens.PairingScreen
 import dev.trainchat.ui.screens.PlayerScreen
@@ -18,6 +19,7 @@ object Routes {
     const val PLAYER = "player"
     const val CHAT = "chat"
     const val SETTINGS = "settings"
+    const val DIAGNOSTICS = "diagnostics"
 }
 
 @Composable
@@ -57,7 +59,14 @@ fun AppNavHost() {
         }
 
         composable(Routes.SETTINGS) {
-            SettingsScreen(onBack = { navController.popBackStack() })
+            SettingsScreen(
+                onBack = { navController.popBackStack() },
+                onDiagnostics = { navController.navigate(Routes.DIAGNOSTICS) },
+            )
+        }
+
+        composable(Routes.DIAGNOSTICS) {
+            DiagnosticsScreen(onBack = { navController.popBackStack() })
         }
 
         composable(Routes.PLAYER) {

@@ -1,6 +1,6 @@
 package dev.trainchat.proto
 
-import dev.trainchat.bt.FrameChannel
+import dev.trainchat.transport.FrameChannel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope

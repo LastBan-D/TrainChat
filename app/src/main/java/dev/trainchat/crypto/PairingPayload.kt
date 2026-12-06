@@ -1,29 +1,27 @@
 package dev.trainchat.crypto
 
 /**
- * Содержимое QR-кода для подключения по Wi-Fi.
+ * Содержимое QR-кода для подключения по локальной сети.
  *
- * Формат: `2|SSID|Пароль|Порт|PSK(base64)|Имя`.
+ * Формат: `3|Порт|PSK(base64)|Имя`.
  *
- * Хост поднимает локальную точку доступа (`LocalOnlyHotspot`) без интернета,
- * гость подключается к ней, находит шлюз (это и есть хост) и открывает TCP.
+ * Wi-Fi-параметры в QR не входят: оба телефона должны быть в одной сети
+ * (ручная точка доступа, роутер, вагонный Wi-Fi). Хост ищется автоматически
+ * по UDP, поэтому адреса и SSID знать не нужно.
  */
 data class PairingPayload(
-    val ssid: String,
-    val passphrase: String,
     val port: Int,
     val pskBase64: String,
     val displayName: String,
-    val version: Int = 2,
+    val version: Int = 3,
 ) {
 
     fun psk(): ByteArray = java.util.Base64.getDecoder().decode(pskBase64)
 
-    fun encode(): String =
-        listOf(version, ssid, passphrase, port, pskBase64, displayName).joinToString(SEPARATOR)
+    fun encode(): String = listOf(version, port, pskBase64, displayName).joinToString(SEPARATOR)
 
     companion object {
-        const val VERSION: Int = 2
+        const val VERSION: Int = 3
         private const val SEPARATOR = "|"
         private const val PSK_SIZE = 32
         private const val MAX_NAME = 32
@@ -31,34 +29,26 @@ data class PairingPayload(
 
         fun decode(text: String): PairingPayload {
             val parts = text.trim().split(SEPARATOR)
-            require(parts.size == 6) { "ожидалось 6 полей, получено ${parts.size}" }
+            require(parts.size == 4) { "ожидалось 4 поля, получено ${parts.size}" }
 
             val version = parts[0].toIntOrNull()
                 ?: throw IllegalArgumentException("некорректная версия")
             require(version == VERSION) { "неподдерживаемая версия QR: $version" }
 
-            val ssid = parts[1]
-            require(ssid.isNotBlank() && ssid.length <= 32) { "некорректное имя сети" }
-
-            val passphrase = parts[2]
-            require(passphrase.length in 8..63) { "некорректный пароль сети" }
-
-            val port = parts[3].toIntOrNull()
+            val port = parts[1].toIntOrNull()
                 ?: throw IllegalArgumentException("некорректный порт")
             require(port in 1024..65535) { "недопустимый порт: $port" }
 
-            val pskBytes = runCatching { java.util.Base64.getDecoder().decode(parts[4]) }
+            val pskBytes = runCatching { java.util.Base64.getDecoder().decode(parts[2]) }
                 .getOrElse { throw IllegalArgumentException("PSK не декодируется") }
             require(pskBytes.size == PSK_SIZE) { "PSK должен быть $PSK_SIZE байт" }
 
-            val name = parts[5]
+            val name = parts[3]
             require(name.isNotBlank() && name.length <= MAX_NAME) { "некорректное имя устройства" }
 
             return PairingPayload(
-                ssid = ssid,
-                passphrase = passphrase,
                 port = port,
-                pskBase64 = parts[4],
+                pskBase64 = parts[2],
                 displayName = name,
                 version = version,
             )

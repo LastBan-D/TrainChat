@@ -28,6 +28,8 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -36,11 +38,22 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.PlayerView
 import dev.trainchat.chat.ChatMessage
+import dev.trainchat.connect.ConnectionStatus
 import dev.trainchat.di.AppGraph
+import dev.trainchat.media.MovieLibrary
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -48,12 +61,71 @@ fun PlayerScreen(
     onBack: () -> Unit,
     onOpenChat: () -> Unit,
 ) {
-    var chatVisible by remember { mutableStateOf(false) }
-    var menuVisible by remember { mutableStateOf(false) }
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false)
-
+    val context = LocalContext.current
+    val view = LocalView.current
+    val uri by MovieLibrary.uri.collectAsState()
+    val movieName by MovieLibrary.name.collectAsState()
     val unread by AppGraph.chat.unread.collectAsState()
     val messages by AppGraph.chat.messages.collectAsState()
+
+    var chatVisible by remember { mutableStateOf(false) }
+    var menuVisible by remember { mutableStateOf(false) }
+    var isPlaying by remember { mutableStateOf(false) }
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false)
+
+    val player = remember { ExoPlayer.Builder(context).build() }
+    val sync = AppGraph.sync
+
+    DisposableEffect(player) {
+        val listener = object : Player.Listener {
+            override fun onIsPlayingChanged(playing: Boolean) {
+                isPlaying = playing
+            }
+        }
+        player.addListener(listener)
+        onDispose {
+            player.removeListener(listener)
+            player.release()
+        }
+    }
+
+    DisposableEffect(isPlaying) {
+        view.keepScreenOn = isPlaying
+        onDispose { view.keepScreenOn = false }
+    }
+
+    LaunchedEffect(uri) {
+        val selected = uri ?: return@LaunchedEffect
+        player.setMediaItem(MediaItem.fromUri(selected))
+        player.prepare()
+    }
+
+    // Синхронизация: хост публикует позицию, гость подстраивается.
+    LaunchedEffect(player) {
+        while (isActive) {
+            val connected = AppGraph.connection.status.value == ConnectionStatus.Connected
+            if (connected) {
+                if (AppGraph.connection.isHost) {
+                    sync.publish(positionMs = player.currentPosition, playing = player.isPlaying)
+                } else {
+                    val correction = sync.correctionFor(player.currentPosition)
+                    if (correction == null) {
+                        if (player.playbackParameters.speed != 1f) player.setPlaybackSpeed(1f)
+                    } else {
+                        correction.seekToMs?.let { player.seekTo(it) }
+                        correction.speed?.let { player.setPlaybackSpeed(it.toFloat()) }
+                    }
+
+                    val anchor = sync.remoteAnchor.value
+                    if (anchor != null) {
+                        if (anchor.playing && !player.isPlaying) player.play()
+                        if (!anchor.playing && player.isPlaying) player.pause()
+                    }
+                }
+            }
+            delay(1_000)
+        }
+    }
 
     Scaffold(
         containerColor = Color.Black,
@@ -61,15 +133,14 @@ fun PlayerScreen(
             TopAppBar(
                 title = {
                     Text(
-                        text = "Синхронный просмотр",
+                        text = movieName ?: "Синхронный просмотр",
                         color = Color.White,
                         fontWeight = FontWeight.Medium,
+                        maxLines = 1,
                     )
                 },
                 navigationIcon = {
-                    TextButton(onClick = onBack) {
-                        Text("Закрыть", color = Color.White)
-                    }
+                    TextButton(onClick = onBack) { Text("Закрыть", color = Color.White) }
                 },
                 actions = {
                     Box {
@@ -112,18 +183,25 @@ fun PlayerScreen(
                 .padding(innerPadding),
             contentAlignment = Alignment.Center,
         ) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(text = "▶", color = Color.White, fontSize = 56.sp)
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    text = "Здесь будет видео",
-                    color = Color.White.copy(alpha = 0.7f),
-                )
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    text = "Кнопка «Чат» справа снизу",
-                    color = Color.White.copy(alpha = 0.5f),
-                    style = MaterialTheme.typography.bodySmall,
+            if (uri == null) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(text = "▶", color = Color.White, fontSize = 56.sp)
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = "Выберите фильм в библиотеке",
+                        color = Color.White.copy(alpha = 0.7f),
+                    )
+                }
+            } else {
+                AndroidView(
+                    modifier = Modifier.fillMaxSize(),
+                    factory = { ctx ->
+                        PlayerView(ctx).apply {
+                            this.player = player
+                            useController = true
+                            setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
+                        }
+                    },
                 )
             }
         }

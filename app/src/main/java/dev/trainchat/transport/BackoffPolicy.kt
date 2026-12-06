@@ -1,4 +1,4 @@
-package dev.trainchat.bt
+package dev.trainchat.transport
 
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds

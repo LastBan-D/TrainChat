@@ -1,5 +1,11 @@
 package dev.trainchat.ui.screens
 
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.provider.OpenableColumns
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -18,10 +24,14 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import dev.trainchat.media.MovieLibrary
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -29,13 +39,29 @@ fun LibraryScreen(
     onBack: () -> Unit,
     onOpenPlayer: () -> Unit,
 ) {
+    val context = LocalContext.current
+    val selectedUri by MovieLibrary.uri.collectAsState()
+    val selectedName by MovieLibrary.name.collectAsState()
+
+    val picker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                )
+            }
+            MovieLibrary.select(uri = uri, name = displayName(context, uri))
+        }
+    }
+
     Scaffold(
         topBar = {
             TopAppBar(
                 title = { Text("Библиотека") },
-                navigationIcon = {
-                    TextButton(onClick = onBack) { Text("Назад") }
-                },
+                navigationIcon = { TextButton(onClick = onBack) { Text("Назад") } },
             )
         },
     ) { innerPadding ->
@@ -49,29 +75,28 @@ fun LibraryScreen(
             Spacer(Modifier.height(4.dp))
 
             Button(
-                onClick = { },
+                onClick = { picker.launch(arrayOf("video/*")) },
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Text("Выбрать фильм")
             }
 
             Text(
-                text = "Файл выбирается системным пикером и остаётся в памяти телефона. " +
-                    "По Bluetooth передаются только команды и чат.",
+                text = "Файл не копируется: приложение получает доступ к нему " +
+                    "и играет с вашего диска. На втором телефоне нужен тот же файл.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
 
-            Spacer(Modifier.height(8.dp))
-            Text(
-                text = "Недавние",
-                style = MaterialTheme.typography.titleMedium,
-            )
+            Spacer(Modifier.height(4.dp))
+            Text(text = "Выбранный фильм", style = MaterialTheme.typography.titleMedium)
 
             Card(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable(onClick = onOpenPlayer),
+                    .clickable {
+                        if (selectedUri != null) onOpenPlayer()
+                    },
             ) {
                 Row(
                     modifier = Modifier.padding(20.dp),
@@ -79,13 +104,17 @@ fun LibraryScreen(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Фильм не выбран",
+                            text = selectedName ?: "Фильм не выбран",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Medium,
                         )
                         Spacer(Modifier.height(2.dp))
                         Text(
-                            text = "Поддерживаются MP4 и MKV (H.264 / AAC)",
+                            text = if (selectedUri == null) {
+                                "Нажмите «Выбрать фильм»"
+                            } else {
+                                "Нажмите, чтобы открыть плеер"
+                            },
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -97,11 +126,24 @@ fun LibraryScreen(
 
             Button(
                 onClick = onOpenPlayer,
+                enabled = selectedUri != null,
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Text("Открыть плеер (заглушка)")
+                Text("Открыть плеер")
             }
             Spacer(Modifier.height(16.dp))
         }
     }
+}
+
+private fun displayName(context: Context, uri: Uri): String {
+    val cursor = context.contentResolver.query(
+        uri,
+        arrayOf(OpenableColumns.DISPLAY_NAME),
+        null,
+        null,
+        null,
+    )
+    cursor?.use { if (it.moveToFirst()) return it.getString(0) }
+    return uri.lastPathSegment ?: "Фильм"
 }

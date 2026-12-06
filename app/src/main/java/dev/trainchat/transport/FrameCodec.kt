@@ -1,4 +1,4 @@
-package dev.trainchat.bt
+package dev.trainchat.transport
 
 import java.io.EOFException
 import java.io.InputStream

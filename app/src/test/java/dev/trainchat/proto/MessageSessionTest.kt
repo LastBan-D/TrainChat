@@ -1,6 +1,6 @@
 package dev.trainchat.proto
 
-import dev.trainchat.bt.FakeLinkPair
+import dev.trainchat.transport.FakeLinkPair
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map

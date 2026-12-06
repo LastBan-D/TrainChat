@@ -1,6 +1,6 @@
 package dev.trainchat.net
 
-import dev.trainchat.bt.Link
+import dev.trainchat.transport.Link
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.net.InetSocketAddress

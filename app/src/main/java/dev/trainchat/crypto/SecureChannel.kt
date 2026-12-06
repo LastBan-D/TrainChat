@@ -1,6 +1,6 @@
 package dev.trainchat.crypto
 
-import dev.trainchat.bt.FrameChannel
+import dev.trainchat.transport.FrameChannel
 import dev.trainchat.proto.Role
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope

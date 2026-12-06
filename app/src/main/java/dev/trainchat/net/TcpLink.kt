@@ -1,8 +1,8 @@
 package dev.trainchat.net
 
-import dev.trainchat.bt.FrameReader
-import dev.trainchat.bt.FrameWriter
-import dev.trainchat.bt.Link
+import dev.trainchat.transport.FrameReader
+import dev.trainchat.transport.FrameWriter
+import dev.trainchat.transport.Link
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow

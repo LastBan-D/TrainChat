@@ -11,8 +11,6 @@ class PairingPayloadTest {
     private val psk = Base64.getEncoder().encodeToString(ByteArray(32) { it.toByte() })
 
     private fun payload() = PairingPayload(
-        ssid = "DIRECT-TrainChat",
-        passphrase = "12345678",
         port = 8988,
         pskBase64 = psk,
         displayName = "Pixel 7",
@@ -27,13 +25,6 @@ class PairingPayloadTest {
         assertEquals(original, restored)
         assertArrayEquals(original.psk(), restored.psk())
         assertEquals(32, restored.psk().size)
-    }
-
-    @Test
-    fun `short passphrase is rejected`() {
-        val text = payload().encode().replace("12345678", "123")
-
-        assertThrows(IllegalArgumentException::class.java) { PairingPayload.decode(text) }
     }
 
     @Test
@@ -53,7 +44,7 @@ class PairingPayloadTest {
 
     @Test
     fun `unknown version is rejected`() {
-        val text = payload().encode().replaceFirst("2|", "1|")
+        val text = payload().encode().replaceFirst("3|", "2|")
 
         assertThrows(IllegalArgumentException::class.java) { PairingPayload.decode(text) }
     }

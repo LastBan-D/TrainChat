@@ -10,6 +10,7 @@ import androidx.core.app.RemoteInput
 import dev.trainchat.MainActivity
 import dev.trainchat.R
 import dev.trainchat.chat.ChatMessage
+import dev.trainchat.data.SettingsStore
 
 /**
  * Уведомление о новых сообщениях.
@@ -70,18 +71,27 @@ object ChatNotifier {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
-        val notification = NotificationCompat.Builder(context, NotificationChannels.MESSAGES)
+        val builder = NotificationCompat.Builder(context, NotificationChannels.MESSAGES)
             .setSmallIcon(R.drawable.ic_launcher_foreground)
-            .setStyle(style)
             .setContentIntent(openIntent)
             .setAutoCancel(true)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
-            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
-            .addAction(replyAction)
-            .build()
 
-        manager.notify(NOTIFICATION_ID, notification)
+        if (SettingsStore.showTextInNotifications) {
+            builder
+                .setStyle(style)
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                .addAction(replyAction)
+        } else {
+            builder
+                .setContentTitle(peerName)
+                .setContentText("Новое сообщение")
+                .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+                .addAction(replyAction)
+        }
+
+        manager.notify(NOTIFICATION_ID, builder.build())
     }
 
     fun cancel(context: Context) {
