@@ -60,7 +60,13 @@ class SecureChannelTest {
         val host = SecureChannel(pair.a, ByteArray(32) { 1 }, Role.HOST, backgroundScope, workDispatcher = UnconfinedTestDispatcher(testScheduler))
         val guest = SecureChannel(pair.b, ByteArray(32) { 2 }, Role.GUEST, backgroundScope, workDispatcher = UnconfinedTestDispatcher(testScheduler))
 
-        val guestJob = launch { runCatching { guest.handshake() } }
+        val guestJob = launch {
+            try {
+                guest.handshake()
+            } catch (_: Exception) {
+                // ожидаемый отказ из-за чужого PSK
+            }
+        }
 
         var hostRejected = false
         try {

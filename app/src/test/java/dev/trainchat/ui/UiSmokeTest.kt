@@ -22,6 +22,7 @@ import org.robolectric.annotation.Config
 /** Smoke-проверка экранов без телефона: Robolectric + Compose. */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
+@Suppress("DEPRECATION")
 class UiSmokeTest {
 
     @get:Rule

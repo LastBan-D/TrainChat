@@ -230,7 +230,13 @@ class VirtualPhonesIntegrationTest {
             workDispatcher = dispatcher,
         )
 
-        val guestJob = launch { runCatching { guest.handshake() } }
+        val guestJob = launch {
+            try {
+                guest.handshake()
+            } catch (_: Exception) {
+                // ожидаемый отказ из-за чужого PSK
+            }
+        }
         var hostFailed = false
         try {
             host.handshake()
