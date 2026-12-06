@@ -1,0 +1,59 @@
+package dev.trainchat.proto
+
+import kotlinx.serialization.SerializationException
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Assert.assertThrows
+import org.junit.Test
+
+class MessageCodecTest {
+
+    @Test
+    fun `hello round trip`() {
+        val original = Hello(role = Role.HOST, deviceName = "Pixel 7", fileSha256 = "abc123")
+
+        val restored = MessageCodec.decode(MessageCodec.encode(original))
+
+        assertEquals(original, restored)
+    }
+
+    @Test
+    fun `welcome round trip`() {
+        val original = Welcome(deviceName = "Galaxy S23", fileSha256 = null)
+
+        assertEquals(original, MessageCodec.decode(MessageCodec.encode(original)))
+    }
+
+    @Test
+    fun `ping and pong keep timing`() {
+        val ping = Ping(nonce = 42L, sentAtNanos = 1_000_000L)
+
+        assertEquals(ping, MessageCodec.decode(MessageCodec.encode(ping)))
+    }
+
+    @Test
+    fun `keepalive is a singleton`() {
+        assertEquals(Keepalive, MessageCodec.decode(MessageCodec.encode(Keepalive)))
+    }
+
+    @Test
+    fun `hello stays compact`() {
+        val bytes = MessageCodec.encode(Hello(role = Role.GUEST, deviceName = "Pixel 7 Pro"))
+
+        assertTrue("hello is ${bytes.size} bytes", bytes.size < 64)
+    }
+
+    @Test
+    fun `corrupted payload is rejected`() {
+        assertThrows(SerializationException::class.java) {
+            MessageCodec.decode(byteArrayOf(0x7F, 0x00, 0x13, 0x37))
+        }
+    }
+
+    @Test
+    fun `bye round trip`() {
+        val original = Bye(reason = "done")
+
+        assertEquals(original, MessageCodec.decode(MessageCodec.encode(original)))
+    }
+}
