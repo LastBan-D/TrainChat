@@ -83,6 +83,7 @@ object AppGraph {
             scope = scope,
             isHost = { connection.isHost },
             audioOffsetMs = { SettingsStore.audioOffsetMs },
+            powerSaving = { SettingsStore.powerSaving },
         )
         startSyncLoop()
 
@@ -174,7 +175,15 @@ object AppGraph {
                     }
                 }
 
-                delay(if (player.isPlaying) 1_000L else 5_000L)
+                val saving = SettingsStore.powerSaving
+                delay(
+                    when {
+                        saving && player.isPlaying -> 4_000L
+                        saving -> 15_000L
+                        player.isPlaying -> 1_000L
+                        else -> 5_000L
+                    },
+                )
             }
         }
     }

@@ -34,7 +34,15 @@ object SettingsStore {
             prefs?.edit()?.putBoolean(KEY_KEEP_SCREEN_ON, value)?.apply()
         }
 
+    /** Режим экономии: реже якоря/пинги и более грубая коррекция дрейфа. */
+    var powerSaving: Boolean
+        get() = prefs?.getBoolean(KEY_POWER_SAVING, false) ?: false
+        set(value) {
+            prefs?.edit()?.putBoolean(KEY_POWER_SAVING, value)?.apply()
+        }
+
     private const val KEY_AUDIO_OFFSET = "audio_offset_ms"
     private const val KEY_SHOW_TEXT = "show_text_notifications"
     private const val KEY_KEEP_SCREEN_ON = "keep_screen_on_player"
+    private const val KEY_POWER_SAVING = "power_saving"
 }

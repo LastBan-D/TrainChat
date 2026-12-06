@@ -41,6 +41,7 @@ fun SettingsScreen(
     var audioOffset by remember { mutableStateOf(SettingsStore.audioOffsetMs) }
     var showText by remember { mutableStateOf(SettingsStore.showTextInNotifications) }
     var keepAwake by remember { mutableStateOf(SettingsStore.keepScreenOnInPlayer) }
+    var powerSaving by remember { mutableStateOf(SettingsStore.powerSaving) }
     var confirmClear by remember { mutableStateOf(false) }
 
     Scaffold(
@@ -97,6 +98,20 @@ fun SettingsScreen(
                 onCheckedChange = {
                     showText = it
                     SettingsStore.showTextInNotifications = it
+                },
+            )
+            Text(
+                text = "Энергопотребление",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.primary,
+            )
+            SettingRow(
+                title = "Экономия батареи",
+                subtitle = "Якори каждые 4 с, пинги каждые 15 с, меньше подстроек скорости",
+                checked = powerSaving,
+                onCheckedChange = {
+                    powerSaving = it
+                    SettingsStore.powerSaving = it
                 },
             )
             SettingRow(

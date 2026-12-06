@@ -8,6 +8,7 @@ import dev.trainchat.proto.Pong
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -195,5 +196,26 @@ class SyncEngineTest {
         runCurrent()
 
         assertTrue("во время фильма пинги нужны", transport.sent.any { it is Ping })
+    }
+
+    @Test
+    fun `power saving reduces pings during playback`() = runTest {
+        val transport = FakeTransport()
+        val engine = SyncEngine(
+            transport = transport,
+            scope = backgroundScope,
+            isHost = { false },
+            clockNanos = { 0L },
+            powerSaving = { true },
+        )
+        engine.start()
+        engine.setPlaybackActive(true)
+        runCurrent()
+
+        val afterFirst = transport.sent.count { it is Ping }
+        advanceTimeBy(5_000)
+        runCurrent()
+
+        assertEquals("за 5 секунд должен быть только один пинг", afterFirst, transport.sent.count { it is Ping })
     }
 }

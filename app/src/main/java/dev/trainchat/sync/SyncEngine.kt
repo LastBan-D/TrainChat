@@ -33,6 +33,7 @@ class SyncEngine(
     private val isHost: () -> Boolean,
     private val clockNanos: () -> Long = { System.nanoTime() },
     private val audioOffsetMs: () -> Long = { 0L },
+    private val powerSaving: () -> Boolean = { false },
     private val drift: DriftController = DriftController(),
 ) {
 
@@ -96,6 +97,11 @@ class SyncEngine(
         val targetMs = anchor.positionMs + elapsedMs + audioOffsetMs()
         val errorMs = targetMs - currentPositionMs
 
+        // В режиме экономии не дёргаем плеер из-за мелочей.
+        if (powerSaving() && kotlin.math.abs(errorMs) < POWER_SAVE_DEAD_ZONE_MS) {
+            return null
+        }
+
         return when (val decision = drift.decide(errorMs)) {
             DriftDecision.Keep -> null
             DriftDecision.Seek -> Correction(seekToMs = targetMs)
@@ -139,7 +145,7 @@ class SyncEngine(
                             Ping(nonce = nonce++, sentAtNanos = pendingPingNanos ?: clockNanos()),
                         )
                     }
-                    delay(PING_INTERVAL_MS)
+                    delay(if (powerSaving()) POWER_SAVE_PING_MS else PING_INTERVAL_MS)
                 }
             }
         }
@@ -147,5 +153,7 @@ class SyncEngine(
 
     private companion object {
         const val PING_INTERVAL_MS = 2_000L
+        const val POWER_SAVE_PING_MS = 15_000L
+        const val POWER_SAVE_DEAD_ZONE_MS = 120L
     }
 }
