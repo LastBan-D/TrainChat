@@ -6,6 +6,7 @@ plugins {
 android {
     namespace = "dev.trainchat"
     compileSdk = 37
+    compileSdkMinor = 1
 
     defaultConfig {
         applicationId = "dev.trainchat"
