@@ -9,13 +9,10 @@ import kotlinx.coroutines.flow.Flow
  * - [RfcommLink] — реальный Bluetooth Classic;
  * - [FakeLink] — пара в памяти, для тестов без телефонов.
  */
-interface Link {
-
-    /** Входящие кадры. Поток завершается при закрытии канала. */
-    val incoming: Flow<ByteArray>
+interface Link : FrameChannel {
 
     /** Отправить один кадр. Бросает исключение, если канал закрыт. */
-    suspend fun send(payload: ByteArray)
+    override suspend fun send(payload: ByteArray)
 
     /** Закрыть канал. Идемпотентно. */
     suspend fun close()

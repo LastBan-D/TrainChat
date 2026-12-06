@@ -1,0 +1,170 @@
+package dev.trainchat.proto
+
+import dev.trainchat.bt.FrameChannel
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.SerializationException
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.seconds
+
+/** Кто собеседник: роль и отображаемое имя. */
+data class DeviceInfo(
+    val role: Role,
+    val name: String,
+)
+
+enum class MessageSessionState {
+    Idle,
+    Handshaking,
+    Ready,
+    Failed,
+    Closed,
+}
+
+class HandshakeException(message: String) : Exception(message)
+
+/**
+ * Рукопожатие и обмен сообщениями поверх [FrameChannel].
+ *
+ * Обе стороны симметрично шлют `Hello`, проверяют версию протокола и получают
+ * `Welcome`-подобное подтверждение. После этого сессия готова к чату и
+ * синхронизации, а `Ping` автоматически получает `Pong` с отметками времени.
+ */
+class MessageSession(
+    private val channel: FrameChannel,
+    private val local: DeviceInfo,
+    private val scope: CoroutineScope,
+    private val clock: () -> Long = { System.nanoTime() },
+    private val handshakeTimeout: Duration = 5.seconds,
+    private val protocolVersion: Int = PROTOCOL_VERSION,
+) {
+
+    private val _state = MutableStateFlow(MessageSessionState.Idle)
+    val state: StateFlow<MessageSessionState> = _state.asStateFlow()
+
+    private val _peer = MutableStateFlow<DeviceInfo?>(null)
+    val peer: StateFlow<DeviceInfo?> = _peer.asStateFlow()
+
+    private val _messages = MutableSharedFlow<Message>(extraBufferCapacity = 64)
+    val messages: Flow<Message> = _messages.asSharedFlow()
+
+    private val handshake = CompletableDeferred<DeviceInfo>()
+    private var job: Job? = null
+    private var failure: String? = null
+
+    fun start() {
+        if (job != null) return
+        job = scope.launch { run() }
+    }
+
+    suspend fun send(message: Message) {
+        channel.send(MessageCodec.encode(message))
+    }
+
+    suspend fun close() {
+        job?.cancelAndJoin()
+        _state.value = MessageSessionState.Closed
+    }
+
+    private suspend fun run() {
+        _state.value = MessageSessionState.Handshaking
+
+        try {
+            coroutineScope {
+                val inbound = launch {
+                    channel.incoming.collect { frame -> handleFrame(frame) }
+                }
+
+                runCatching {
+                    send(Hello(role = local.role, deviceName = local.name))
+                }
+
+                val peer = try {
+                    withTimeoutOrNull(handshakeTimeout) { handshake.await() }
+                } catch (_: HandshakeException) {
+                    null
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                }
+
+                if (peer == null) {
+                    failure = failure ?: "handshake timeout"
+                    _state.value = MessageSessionState.Failed
+                    inbound.cancel()
+                    return@coroutineScope
+                }
+
+                _peer.value = peer
+                _state.value = MessageSessionState.Ready
+
+                inbound.join()
+            }
+        } finally {
+            when {
+                failure != null -> _state.value = MessageSessionState.Failed
+                _state.value == MessageSessionState.Ready -> _state.value = MessageSessionState.Closed
+            }
+        }
+    }
+
+    private suspend fun handleFrame(frame: ByteArray) {
+        val message = try {
+            MessageCodec.decode(frame)
+        } catch (_: SerializationException) {
+            // Мусор в канале не должен ронять сессию.
+            return
+        }
+
+        when (message) {
+            is Hello -> {
+                if (message.protocolVersion != protocolVersion) {
+                    failure = "protocol ${message.protocolVersion} != $protocolVersion"
+                    runCatching {
+                        send(ProtocolError(code = "version", detail = failure))
+                    }
+                    handshake.completeExceptionally(HandshakeException(failure!!))
+                    return
+                }
+                if (!handshake.isCompleted) {
+                    handshake.complete(DeviceInfo(role = message.role, name = message.deviceName))
+                }
+            }
+
+            is Ping -> {
+                val receivedAt = clock()
+                runCatching {
+                    send(
+                        Pong(
+                            nonce = message.nonce,
+                            receivedAtNanos = receivedAt,
+                            sentAtNanos = clock(),
+                        ),
+                    )
+                }
+            }
+
+            is Keepalive -> Unit
+
+            is Bye -> _state.value = MessageSessionState.Closed
+
+            is ProtocolError -> {
+                failure = "peer error: ${message.code}"
+                handshake.completeExceptionally(HandshakeException(failure!!))
+            }
+
+            else -> _messages.emit(message)
+        }
+    }
+}

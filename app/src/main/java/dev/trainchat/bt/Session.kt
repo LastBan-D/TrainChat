@@ -38,13 +38,13 @@ class Session(
     private val connector: LinkConnector,
     private val scope: CoroutineScope,
     private val config: SessionConfig = SessionConfig(),
-) {
+) : FrameChannel {
 
     private val _state = MutableStateFlow(SessionState.Idle)
     val state: StateFlow<SessionState> = _state.asStateFlow()
 
     private val frames = Channel<ByteArray>(capacity = Channel.UNLIMITED)
-    val incoming: Flow<ByteArray> = frames.receiveAsFlow()
+    override val incoming: Flow<ByteArray> = frames.receiveAsFlow()
 
     private val activity = MutableStateFlow(Activity.Idle)
     private val closed = AtomicBoolean(false)
@@ -64,7 +64,7 @@ class Session(
         activity.value = value
     }
 
-    suspend fun send(payload: ByteArray) {
+    override suspend fun send(payload: ByteArray) {
         val current = link ?: error("нет соединения")
         current.send(payload)
     }
