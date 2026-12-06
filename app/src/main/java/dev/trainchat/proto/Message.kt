@@ -88,6 +88,18 @@ data class ChatAck(
 ) : Message()
 
 @Serializable
+@SerialName("typing")
+data class Typing(val active: Boolean) : Message()
+
+@Serializable
+@SerialName("chat_edit")
+data class ChatEdit(val id: String, val text: String) : Message()
+
+@Serializable
+@SerialName("chat_delete")
+data class ChatDelete(val id: String) : Message()
+
+@Serializable
 @SerialName("anchor")
 data class PlaybackAnchorMessage(
     val positionMs: Long,

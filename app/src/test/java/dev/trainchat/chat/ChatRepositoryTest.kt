@@ -1,14 +1,19 @@
 package dev.trainchat.chat
 
 import dev.trainchat.proto.ChatAck
+import dev.trainchat.proto.ChatDelete
+import dev.trainchat.proto.ChatEdit
 import dev.trainchat.proto.ChatMessageWire
 import dev.trainchat.proto.Message
+import dev.trainchat.proto.Typing
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -182,6 +187,113 @@ class ChatRepositoryTest {
 
         assertEquals(base64, receiver.messages.value.single().imageBase64)
         assertEquals(MessageStatus.Sent, sender.messages.value.single().status)
+    }
+
+    @Test
+    fun `typing is sent and remote typing expires`() = runTest {
+        val transport = FakeTransport()
+        val repository = ChatRepository(transport, backgroundScope, clock = { 0L })
+        repository.start()
+        runCurrent()
+
+        repository.notifyTyping()
+        runCurrent()
+        assertTrue(transport.sent.any { it is Typing && it.active })
+
+        transport.deliver(Typing(true))
+        runCurrent()
+        assertTrue(repository.peerTyping.value)
+
+        advanceTimeBy(5_000)
+        runCurrent()
+        assertFalse(repository.peerTyping.value)
+    }
+
+    @Test
+    fun `reply keeps quoted id`() = runTest {
+        val transport = FakeTransport()
+        val repository = ChatRepository(
+            transport = transport,
+            scope = backgroundScope,
+            clock = { 1L },
+            newId = { "reply-1" },
+        )
+        repository.start()
+        runCurrent()
+
+        repository.send("ответ", replyTo = "original-id")
+
+        val wire = transport.sent.filterIsInstance<ChatMessageWire>().single()
+        assertEquals("original-id", wire.replyTo)
+        assertEquals("original-id", repository.messages.value.single().replyTo)
+    }
+
+    @Test
+    fun `own message can be edited and edit is sent`() = runTest {
+        val transport = FakeTransport()
+        val repository = ChatRepository(
+            transport = transport,
+            scope = backgroundScope,
+            clock = { 1L },
+            newId = { "edit-1" },
+        )
+        repository.start()
+        runCurrent()
+
+        repository.send("старое")
+        repository.edit("edit-1", "новое")
+
+        assertEquals("новое", repository.messages.value.single().text)
+        assertTrue(transport.sent.any { it is ChatEdit && it.text == "новое" })
+    }
+
+    @Test
+    fun `deleting own message removes it everywhere`() = runTest {
+        val transport = FakeTransport()
+        val repository = ChatRepository(
+            transport = transport,
+            scope = backgroundScope,
+            clock = { 1L },
+            newId = { "del-1" },
+        )
+        repository.start()
+        runCurrent()
+
+        repository.send("удали меня")
+        repository.delete("del-1")
+
+        assertTrue(repository.messages.value.isEmpty())
+        assertTrue(transport.sent.any { it is ChatDelete && it.id == "del-1" })
+    }
+
+    @Test
+    fun `incoming edit updates message`() = runTest {
+        val transport = FakeTransport()
+        val repository = ChatRepository(transport, backgroundScope)
+        repository.start()
+        runCurrent()
+
+        transport.deliver(ChatMessageWire(id = "m1", text = "старое", sentAtMillis = 1L))
+        runCurrent()
+        transport.deliver(ChatEdit(id = "m1", text = "исправлено"))
+        runCurrent()
+
+        assertEquals("исправлено", repository.messages.value.single().text)
+    }
+
+    @Test
+    fun `incoming delete removes message locally`() = runTest {
+        val transport = FakeTransport()
+        val repository = ChatRepository(transport, backgroundScope)
+        repository.start()
+        runCurrent()
+
+        transport.deliver(ChatMessageWire(id = "m1", text = "удалится", sentAtMillis = 1L))
+        runCurrent()
+        transport.deliver(ChatDelete(id = "m1"))
+        runCurrent()
+
+        assertTrue(repository.messages.value.isEmpty())
     }
 
     @Test

@@ -1,12 +1,13 @@
 package dev.trainchat.ui.screens
 
-import android.Manifest
 import android.graphics.BitmapFactory
 import android.util.Base64
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -27,6 +28,8 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -47,7 +50,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.trainchat.chat.ChatMessage
 import dev.trainchat.chat.ChatRepository
@@ -58,26 +64,31 @@ import dev.trainchat.media.ImageCompressor
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun ChatScreen(
     onBack: () -> Unit,
     repository: ChatRepository = AppGraph.chat,
 ) {
     val messages by repository.messages.collectAsState()
+    val peerTyping by repository.peerTyping.collectAsState()
     val peer by AppGraph.connection.peer.collectAsState()
     val connectionState by AppGraph.connection.status.collectAsState()
+
     var draft by remember { mutableStateOf("") }
+    var replyTo by remember { mutableStateOf<ChatMessage?>(null) }
+    var editing by remember { mutableStateOf<ChatMessage?>(null) }
+
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
     val listState = rememberLazyListState()
-
-    LaunchedEffect(messages.size) {
-        if (messages.isNotEmpty()) {
-            listState.animateScrollToItem(messages.lastIndex)
-        }
-    }
+    val timeFormat = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
+    val byId = remember(messages) { messages.associateBy { it.id } }
 
     val photoPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.PickVisualMedia(),
@@ -87,8 +98,20 @@ fun ChatScreen(
                 val encoded = withContext(Dispatchers.IO) {
                     ImageCompressor.toBase64Jpeg(context, uri)
                 }
-                if (encoded != null) repository.sendImage(encoded)
+                if (encoded != null) {
+                    val caption = draft
+                    val replyId = replyTo?.id
+                    draft = ""
+                    replyTo = null
+                    repository.sendImage(encoded, caption = caption, replyTo = replyId)
+                }
             }
+        }
+    }
+
+    LaunchedEffect(messages.size) {
+        if (messages.isNotEmpty()) {
+            listState.animateScrollToItem(messages.lastIndex)
         }
     }
 
@@ -98,60 +121,99 @@ fun ChatScreen(
         }
     }
 
+    LaunchedEffect(draft) {
+        if (draft.isNotBlank() && editing == null) {
+            repository.notifyTyping()
+        }
+    }
+
     Scaffold(
         topBar = {
             TopAppBar(
                 title = {
                     Column {
                         Text(peer?.name ?: "Чат")
-                        if (connectionState != ConnectionStatus.Connected) {
+                        val subtitle = when {
+                            connectionState != ConnectionStatus.Connected -> "не подключено"
+                            peerTyping -> "печатает…"
+                            else -> null
+                        }
+                        if (subtitle != null) {
                             Text(
-                                text = "не подключено",
+                                text = subtitle,
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
                     }
                 },
-                navigationIcon = {
-                    TextButton(onClick = onBack) { Text("Назад") }
-                },
+                navigationIcon = { TextButton(onClick = onBack) { Text("Назад") } },
             )
         },
         bottomBar = {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .imePadding()
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                IconButton(
-                    onClick = {
-                        photoPicker.launch(
-                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
-                        )
-                    },
-                ) {
-                    Text("📎")
+            Column(modifier = Modifier.imePadding()) {
+                replyTo?.let { message ->
+                    ComposerBanner(
+                        label = "Ответ",
+                        message = message,
+                        onClose = { replyTo = null },
+                    )
                 }
-                OutlinedTextField(
-                    value = draft,
-                    onValueChange = { draft = it },
-                    modifier = Modifier.weight(1f),
-                    placeholder = { Text("Сообщение") },
-                    maxLines = 4,
-                )
-                Spacer(Modifier.width(8.dp))
-                Button(
-                    onClick = {
-                        val text = draft
-                        draft = ""
-                        scope.launch { repository.send(text) }
-                    },
-                    enabled = draft.isNotBlank(),
+                editing?.let { message ->
+                    ComposerBanner(
+                        label = "Изменение",
+                        message = message,
+                        onClose = {
+                            editing = null
+                            draft = ""
+                        },
+                    )
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("→")
+                    IconButton(
+                        onClick = {
+                            photoPicker.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                            )
+                        },
+                    ) {
+                        Text("📎")
+                    }
+                    OutlinedTextField(
+                        value = draft,
+                        onValueChange = { draft = it },
+                        modifier = Modifier.weight(1f),
+                        placeholder = { Text("Сообщение") },
+                        maxLines = 4,
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Button(
+                        onClick = {
+                            val text = draft
+                            val replyId = replyTo?.id
+                            val editingMessage = editing
+                            draft = ""
+                            replyTo = null
+                            editing = null
+
+                            scope.launch {
+                                if (editingMessage != null) {
+                                    repository.edit(editingMessage.id, text)
+                                } else {
+                                    repository.send(text, replyTo = replyId)
+                                }
+                            }
+                        },
+                        enabled = draft.isNotBlank(),
+                    ) {
+                        Text(if (editing != null) "✓" else "→")
+                    }
                 }
             }
         },
@@ -180,7 +242,26 @@ fun ChatScreen(
                 contentPadding = PaddingValues(vertical = 12.dp),
             ) {
                 items(messages, key = { it.id }) { message ->
-                    MessageBubble(message)
+                    MessageBubble(
+                        message = message,
+                        replied = message.replyTo?.let { byId[it] },
+                        timeFormat = timeFormat,
+                        onReply = { replyTo = message },
+                        onCopy = {
+                            clipboard.setText(AnnotatedString(message.text))
+                        },
+                        onEdit = if (message.isMine && message.imageBase64 == null) {
+                            {
+                                editing = message
+                                draft = message.text
+                            }
+                        } else {
+                            null
+                        },
+                        onDelete = {
+                            scope.launch { repository.delete(message.id) }
+                        },
+                    )
                 }
             }
         }
@@ -188,59 +269,183 @@ fun ChatScreen(
 }
 
 @Composable
-private fun MessageBubble(message: ChatMessage) {
+private fun ComposerBanner(
+    label: String,
+    message: ChatMessage,
+    onClose: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.primary,
+            )
+            Text(
+                text = message.text.ifBlank { if (message.imageBase64 != null) "Фото" else "Сообщение" },
+                style = MaterialTheme.typography.bodySmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        TextButton(onClick = onClose) { Text("✕") }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun MessageBubble(
+    message: ChatMessage,
+    replied: ChatMessage?,
+    timeFormat: SimpleDateFormat,
+    onReply: () -> Unit,
+    onCopy: () -> Unit,
+    onEdit: (() -> Unit)?,
+    onDelete: () -> Unit,
+) {
+    var menuVisible by remember { mutableStateOf(false) }
+
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = if (message.isMine) Arrangement.End else Arrangement.Start,
     ) {
-        Card(
-            modifier = Modifier.widthIn(max = 300.dp),
-            colors = CardDefaults.cardColors(
-                containerColor = if (message.isMine) {
-                    MaterialTheme.colorScheme.primaryContainer
-                } else {
-                    MaterialTheme.colorScheme.surfaceVariant
-                },
-            ),
-        ) {
-            Column(modifier = Modifier.padding(8.dp)) {
-                message.imageBase64?.let { encoded ->
-                    val bitmap = remember(message.id) {
-                        photoCache.get(message.id) ?: runCatching {
-                            val bytes = Base64.decode(encoded, Base64.DEFAULT)
-                            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                        }.getOrNull()?.also { photoCache.put(message.id, it) }
-                    }
-                    if (bitmap != null) {
-                        Image(
-                            bitmap = bitmap.asImageBitmap(),
-                            contentDescription = "Фото",
+        Box {
+            Card(
+                modifier = Modifier
+                    .widthIn(max = 300.dp)
+                    .combinedClickable(
+                        onClick = { },
+                        onLongClick = { menuVisible = true },
+                    ),
+                colors = CardDefaults.cardColors(
+                    containerColor = if (message.isMine) {
+                        MaterialTheme.colorScheme.primaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.surfaceVariant
+                    },
+                ),
+            ) {
+                Column(modifier = Modifier.padding(8.dp)) {
+                    replied?.let { quoted ->
+                        Card(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .heightIn(max = 240.dp),
-                            contentScale = ContentScale.Crop,
+                                .padding(bottom = 6.dp),
+                            colors = CardDefaults.cardColors(
+                                containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.4f),
+                            ),
+                        ) {
+                            Column(modifier = Modifier.padding(6.dp)) {
+                                Text(
+                                    text = if (quoted.isMine) "Вы" else "Собеседник",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                                Text(
+                                    text = quoted.text.ifBlank {
+                                        if (quoted.imageBase64 != null) "Фото" else "Сообщение"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+
+                    message.imageBase64?.let { encoded ->
+                        val bitmap = remember(message.id) {
+                            photoCache.get(message.id) ?: runCatching {
+                                val bytes = Base64.decode(encoded, Base64.DEFAULT)
+                                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                            }.getOrNull()?.also { photoCache.put(message.id, it) }
+                        }
+                        if (bitmap != null) {
+                            Image(
+                                bitmap = bitmap.asImageBitmap(),
+                                contentDescription = "Фото",
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(max = 240.dp),
+                                contentScale = ContentScale.Crop,
+                            )
+                        }
+                    }
+
+                    if (message.text.isNotBlank()) {
+                        Text(
+                            text = message.text,
+                            style = MaterialTheme.typography.bodyLarge,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
                         )
                     }
-                }
 
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 2.dp, start = 8.dp, end = 8.dp),
+                        horizontalArrangement = Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = timeFormat.format(Date(message.sentAtMillis)),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        val label = statusLabel(message)
+                        if (label.isNotEmpty()) {
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            }
+
+            DropdownMenu(
+                expanded = menuVisible,
+                onDismissRequest = { menuVisible = false },
+            ) {
+                DropdownMenuItem(
+                    text = { Text("Ответить") },
+                    onClick = {
+                        menuVisible = false
+                        onReply()
+                    },
+                )
                 if (message.text.isNotBlank()) {
-                    Text(
-                        text = message.text,
-                        style = MaterialTheme.typography.bodyLarge,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                    DropdownMenuItem(
+                        text = { Text("Копировать") },
+                        onClick = {
+                            menuVisible = false
+                            onCopy()
+                        },
                     )
                 }
-
-                val label = statusLabel(message)
-                if (label.isNotEmpty()) {
-                    Spacer(Modifier.height(2.dp))
-                    Text(
-                        text = label,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 8.dp),
+                if (onEdit != null) {
+                    DropdownMenuItem(
+                        text = { Text("Изменить") },
+                        onClick = {
+                            menuVisible = false
+                            onEdit()
+                        },
                     )
                 }
+                DropdownMenuItem(
+                    text = { Text("Удалить") },
+                    onClick = {
+                        menuVisible = false
+                        onDelete()
+                    },
+                )
             }
         }
     }

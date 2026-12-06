@@ -2,13 +2,17 @@ package dev.trainchat.chat
 
 import dev.trainchat.data.MessageStore
 import dev.trainchat.proto.ChatAck
+import dev.trainchat.proto.ChatDelete
+import dev.trainchat.proto.ChatEdit
 import dev.trainchat.proto.ChatImageChunk
 import dev.trainchat.proto.ChatMessageWire
+import dev.trainchat.proto.Typing
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -37,10 +41,16 @@ class ChatRepository(
     private val _unread = MutableStateFlow(0)
     val unread: StateFlow<Int> = _unread.asStateFlow()
 
+    private val _peerTyping = MutableStateFlow(false)
+    val peerTyping: StateFlow<Boolean> = _peerTyping.asStateFlow()
+
     private val seen = mutableSetOf<String>()
     private val pendingImages = mutableMapOf<String, Array<String?>>()
     private var job: Job? = null
     private var persistJob: Job? = null
+    private var typingStopJob: Job? = null
+    private var typingExpireJob: Job? = null
+    private var lastTypingSentAt = -10_000L
 
     fun start() {
         if (job != null) return
@@ -69,6 +79,9 @@ class ChatRepository(
                     is ChatMessageWire -> onIncoming(message)
                     is ChatAck -> onAck(message)
                     is ChatImageChunk -> onImageChunk(message)
+                    is Typing -> onTyping(message.active)
+                    is ChatEdit -> onEdit(message)
+                    is ChatDelete -> onDelete(message.id)
                     else -> Unit
                 }
             }
@@ -76,7 +89,7 @@ class ChatRepository(
     }
 
     /** @return отправленное сообщение с итоговым статусом либо null для пустой строки. */
-    suspend fun send(text: String): ChatMessage? {
+    suspend fun send(text: String, replyTo: String? = null): ChatMessage? {
         val body = text.trim()
         if (body.isEmpty()) return null
 
@@ -86,6 +99,7 @@ class ChatRepository(
             sentAtMillis = clock(),
             isMine = true,
             status = MessageStatus.Sending,
+            replyTo = replyTo,
         )
         append(message)
 
@@ -95,6 +109,7 @@ class ChatRepository(
                     id = message.id,
                     text = message.text,
                     sentAtMillis = message.sentAtMillis,
+                    replyTo = replyTo,
                 ),
             )
             updateStatus(message.id, MessageStatus.Sent)
@@ -108,15 +123,21 @@ class ChatRepository(
     }
 
     /** Отправка фотографии: большая картинка режется на части по лимиту кадра. */
-    suspend fun sendImage(base64: String): ChatMessage? {
+    suspend fun sendImage(
+        base64: String,
+        caption: String = "",
+        replyTo: String? = null,
+    ): ChatMessage? {
         if (base64.isBlank()) return null
 
+        val text = caption.trim()
         val message = ChatMessage(
             id = newId(),
-            text = "",
+            text = text,
             sentAtMillis = clock(),
             isMine = true,
             status = MessageStatus.Sending,
+            replyTo = replyTo,
             imageBase64 = base64,
         )
         append(message)
@@ -127,8 +148,9 @@ class ChatRepository(
             transport.send(
                 ChatMessageWire(
                     id = message.id,
-                    text = "",
+                    text = text,
                     sentAtMillis = message.sentAtMillis,
+                    replyTo = replyTo,
                     imageChunks = chunks.size,
                 ),
             )
@@ -166,6 +188,8 @@ class ChatRepository(
     fun close() {
         job?.cancel()
         persistJob?.cancel()
+        typingStopJob?.cancel()
+        typingExpireJob?.cancel()
         job = null
         persistJob = null
     }
@@ -174,10 +198,53 @@ class ChatRepository(
     fun clear() {
         _messages.value = emptyList()
         _unread.value = 0
+        _peerTyping.value = false
         seen.clear()
         pendingImages.clear()
+        typingStopJob?.cancel()
+        typingExpireJob?.cancel()
         store?.let { messageStore ->
             scope.launch(Dispatchers.IO) { runCatching { messageStore.clear() } }
+        }
+    }
+
+    /** Вызывать на каждый ввод: не чаще раза в 2 с уходит «печатает». */
+    fun notifyTyping() {
+        val now = clock()
+        if (now - lastTypingSentAt >= TYPING_SEND_INTERVAL_MS) {
+            lastTypingSentAt = now
+            scope.launch {
+                runCatching { transport.send(Typing(active = true)) }
+            }
+        }
+
+        typingStopJob?.cancel()
+        typingStopJob = scope.launch {
+            delay(TYPING_STOP_MS)
+            runCatching { transport.send(Typing(active = false)) }
+        }
+    }
+
+    /** Редактирование своего текстового сообщения. */
+    suspend fun edit(id: String, newText: String) {
+        val trimmed = newText.trim()
+        if (trimmed.isEmpty()) return
+
+        val message = _messages.value.firstOrNull { it.id == id } ?: return
+        if (!message.isMine || message.imageBase64 != null) return
+
+        _messages.value = _messages.value.map {
+            if (it.id == id) it.copy(text = trimmed) else it
+        }
+        runCatching { transport.send(ChatEdit(id = id, text = trimmed)) }
+    }
+
+    /** Удаление: своё сообщение удаляется и у собеседника, чужое — только локально. */
+    suspend fun delete(id: String) {
+        val message = _messages.value.firstOrNull { it.id == id } ?: return
+        removeMessage(id)
+        if (message.isMine) {
+            runCatching { transport.send(ChatDelete(id = id)) }
         }
     }
 
@@ -205,6 +272,33 @@ class ChatRepository(
 
     private fun onAck(ack: ChatAck) {
         updateStatus(ack.id, if (ack.read) MessageStatus.Read else MessageStatus.Delivered)
+    }
+
+    private fun onTyping(active: Boolean) {
+        _peerTyping.value = active
+        typingExpireJob?.cancel()
+        if (active) {
+            typingExpireJob = scope.launch {
+                delay(TYPING_EXPIRE_MS)
+                _peerTyping.value = false
+            }
+        }
+    }
+
+    private fun onEdit(edit: ChatEdit) {
+        if (_messages.value.none { it.id == edit.id }) return
+        _messages.value = _messages.value.map {
+            if (it.id == edit.id) it.copy(text = edit.text) else it
+        }
+    }
+
+    private fun onDelete(id: String) {
+        removeMessage(id)
+    }
+
+    private fun removeMessage(id: String) {
+        _messages.value = _messages.value.filterNot { it.id == id }
+        pendingImages.remove(id)
     }
 
     private fun onImageChunk(chunk: ChatImageChunk) {
@@ -255,5 +349,8 @@ class ChatRepository(
         const val MAX_STORED_IMAGES = 10
         const val PERSIST_DEBOUNCE_MS = 1_000L
         const val IMAGE_CHUNK_CHARS = 40_000
+        const val TYPING_SEND_INTERVAL_MS = 2_000L
+        const val TYPING_STOP_MS = 3_000L
+        const val TYPING_EXPIRE_MS = 4_000L
     }
 }
