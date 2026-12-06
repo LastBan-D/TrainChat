@@ -157,6 +157,34 @@ class ChatRepositoryTest {
     }
 
     @Test
+    fun `photo is split into chunks and reassembled`() = runTest {
+        val senderTransport = FakeTransport()
+        val receiverTransport = FakeTransport()
+        val sender = ChatRepository(
+            transport = senderTransport,
+            scope = backgroundScope,
+            clock = { 1_000L },
+            newId = { "img-1" },
+        )
+        val receiver = ChatRepository(receiverTransport, backgroundScope)
+
+        sender.start()
+        receiver.start()
+        runCurrent()
+
+        val base64 = "A".repeat(90_000)
+        sender.sendImage(base64)
+        runCurrent()
+
+        // Всё, что отправил первый, отдаём второму.
+        senderTransport.sent.forEach { receiverTransport.deliver(it) }
+        runCurrent()
+
+        assertEquals(base64, receiver.messages.value.single().imageBase64)
+        assertEquals(MessageStatus.Sent, sender.messages.value.single().status)
+    }
+
+    @Test
     fun `messages are ordered by time`() = runTest {
         val transport = FakeTransport()
         val repository = ChatRepository(transport, backgroundScope)

@@ -36,8 +36,11 @@ object ChatNotifier {
             .setConversationTitle(peerName)
 
         messages.takeLast(5).forEach { message ->
+            val body = message.text.ifBlank {
+                if (message.imageBase64 != null) "📷 Фото" else "Сообщение"
+            }
             style.addMessage(
-                message.text,
+                body,
                 message.sentAtMillis,
                 if (message.isMine) me else peer,
             )

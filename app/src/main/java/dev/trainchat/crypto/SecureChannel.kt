@@ -194,21 +194,19 @@ class SecureChannel(
                 } catch (_: Throwable) {
                     failed = true
                     _state.value = SecureChannelState.Failed
-                    frames.close()
                     return@collect
                 }
 
                 frames.send(plaintext)
             }
-            if (!failed && _state.value == SecureChannelState.Ready) {
-                _state.value = SecureChannelState.Closed
-            }
         } catch (cancelled: CancellationException) {
             throw cancelled
-        } catch (_: Throwable) {
+        } finally {
+            // Закрываем очередь всегда: иначе MessageSession не узнает об обрыве.
             if (_state.value == SecureChannelState.Ready) {
                 _state.value = SecureChannelState.Closed
             }
+            frames.close()
         }
     }
 

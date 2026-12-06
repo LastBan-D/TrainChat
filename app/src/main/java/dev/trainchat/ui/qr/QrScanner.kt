@@ -70,8 +70,12 @@ fun QrScanner(
                     if (!handled) {
                         val text = decode(image)
                         if (text != null) {
-                            handled = true
-                            mainHandler.post { onResult(text) }
+                            mainHandler.post {
+                                if (!handled) {
+                                    handled = true
+                                    onResult(text)
+                                }
+                            }
                         }
                     }
                     image.close()

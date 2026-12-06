@@ -66,6 +66,18 @@ data class ChatMessageWire(
     val text: String,
     val sentAtMillis: Long,
     val replyTo: String? = null,
+    val imageBase64: String? = null,
+    /** Если фото большое — сколько частей будет следом. */
+    val imageChunks: Int? = null,
+) : Message()
+
+@Serializable
+@SerialName("chat_image_chunk")
+data class ChatImageChunk(
+    val messageId: String,
+    val index: Int,
+    val total: Int,
+    val data: String,
 ) : Message()
 
 @Serializable

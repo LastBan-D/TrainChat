@@ -1,13 +1,18 @@
 package dev.trainchat.chat
 
+import dev.trainchat.data.MessageStore
 import dev.trainchat.proto.ChatAck
+import dev.trainchat.proto.ChatImageChunk
 import dev.trainchat.proto.ChatMessageWire
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.launch
 import java.util.UUID
 
@@ -17,11 +22,13 @@ import java.util.UUID
  * Хранение пока в памяти; на следующем шаге сюда добавится Room + SQLCipher,
  * интерфейс от этого не изменится.
  */
+@OptIn(FlowPreview::class)
 class ChatRepository(
     private val transport: ChatTransport,
     private val scope: CoroutineScope,
     private val clock: () -> Long = System::currentTimeMillis,
     private val newId: () -> String = { UUID.randomUUID().toString() },
+    private val store: MessageStore? = null,
 ) {
 
     private val _messages = MutableStateFlow<List<ChatMessage>>(emptyList())
@@ -31,15 +38,35 @@ class ChatRepository(
     val unread: StateFlow<Int> = _unread.asStateFlow()
 
     private val seen = mutableSetOf<String>()
+    private val pendingImages = mutableMapOf<String, Array<String?>>()
     private var job: Job? = null
+    private var persistJob: Job? = null
 
     fun start() {
         if (job != null) return
+
+        store?.let { messageStore ->
+            persistJob = scope.launch(Dispatchers.IO) {
+                val loaded = runCatching { messageStore.load() }.getOrDefault(emptyList())
+                if (loaded.isNotEmpty() && _messages.value.isEmpty()) {
+                    _messages.value = loaded.sortedWith(compareBy({ it.sentAtMillis }, { it.id }))
+                    seen.addAll(loaded.map { it.id })
+                }
+
+                _messages
+                    .debounce(PERSIST_DEBOUNCE_MS)
+                    .collect { snapshot ->
+                        runCatching { messageStore.save(snapshot.takeLast(MAX_STORED)) }
+                    }
+            }
+        }
+
         job = scope.launch {
             transport.incoming.collect { message ->
                 when (message) {
                     is ChatMessageWire -> onIncoming(message)
                     is ChatAck -> onAck(message)
+                    is ChatImageChunk -> onImageChunk(message)
                     else -> Unit
                 }
             }
@@ -78,6 +105,51 @@ class ChatRepository(
         }
     }
 
+    /** Отправка фотографии: большая картинка режется на части по лимиту кадра. */
+    suspend fun sendImage(base64: String): ChatMessage? {
+        if (base64.isBlank()) return null
+
+        val message = ChatMessage(
+            id = newId(),
+            text = "",
+            sentAtMillis = clock(),
+            isMine = true,
+            status = MessageStatus.Sending,
+            imageBase64 = base64,
+        )
+        append(message)
+
+        val chunks = base64.chunked(IMAGE_CHUNK_CHARS)
+
+        return try {
+            transport.send(
+                ChatMessageWire(
+                    id = message.id,
+                    text = "",
+                    sentAtMillis = message.sentAtMillis,
+                    imageChunks = chunks.size,
+                ),
+            )
+            chunks.forEachIndexed { index, part ->
+                transport.send(
+                    ChatImageChunk(
+                        messageId = message.id,
+                        index = index,
+                        total = chunks.size,
+                        data = part,
+                    ),
+                )
+            }
+            updateStatus(message.id, MessageStatus.Sent)
+            message.copy(status = MessageStatus.Sent)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Throwable) {
+            updateStatus(message.id, MessageStatus.Failed)
+            message.copy(status = MessageStatus.Failed)
+        }
+    }
+
     /** Открыли чат: сбрасываем бейдж и подтверждаем прочтение собеседнику. */
     suspend fun markRead() {
         _unread.value = 0
@@ -91,11 +163,17 @@ class ChatRepository(
 
     fun close() {
         job?.cancel()
+        persistJob?.cancel()
         job = null
+        persistJob = null
     }
 
     private suspend fun onIncoming(wire: ChatMessageWire) {
         if (!seen.add(wire.id)) return
+
+        if (wire.imageChunks != null && wire.imageChunks > 0) {
+            pendingImages[wire.id] = arrayOfNulls(wire.imageChunks)
+        }
 
         append(
             ChatMessage(
@@ -105,6 +183,7 @@ class ChatRepository(
                 isMine = false,
                 status = MessageStatus.Delivered,
                 replyTo = wire.replyTo,
+                imageBase64 = wire.imageBase64,
             ),
         )
         _unread.value += 1
@@ -113,6 +192,24 @@ class ChatRepository(
 
     private fun onAck(ack: ChatAck) {
         updateStatus(ack.id, if (ack.read) MessageStatus.Read else MessageStatus.Delivered)
+    }
+
+    private fun onImageChunk(chunk: ChatImageChunk) {
+        val slots = pendingImages[chunk.messageId] ?: return
+        if (chunk.index !in slots.indices) return
+
+        slots[chunk.index] = chunk.data
+        if (slots.all { it != null }) {
+            val assembled = slots.joinToString(separator = "") { it.orEmpty() }
+            pendingImages.remove(chunk.messageId)
+            _messages.value = _messages.value.map { message ->
+                if (message.id == chunk.messageId) {
+                    message.copy(imageBase64 = assembled)
+                } else {
+                    message
+                }
+            }
+        }
     }
 
     private fun append(message: ChatMessage) {
@@ -125,5 +222,11 @@ class ChatRepository(
         _messages.value = _messages.value.map { message ->
             if (message.id == id) message.copy(status = status) else message
         }
+    }
+
+    private companion object {
+        const val MAX_STORED = 500
+        const val PERSIST_DEBOUNCE_MS = 400L
+        const val IMAGE_CHUNK_CHARS = 40_000
     }
 }

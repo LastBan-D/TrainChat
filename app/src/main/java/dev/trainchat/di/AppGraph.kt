@@ -6,6 +6,7 @@ import dev.trainchat.chat.ChatRepository
 import dev.trainchat.chat.SwitchableTransport
 import dev.trainchat.connect.ConnectionManager
 import dev.trainchat.connect.ConnectionStatus
+import dev.trainchat.data.EncryptedMessageStore
 import dev.trainchat.data.SettingsStore
 import dev.trainchat.notify.ChatNotificationCoordinator
 import dev.trainchat.service.ChatSyncService
@@ -49,7 +50,11 @@ object AppGraph {
         scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
         transport = SwitchableTransport(scope)
-        chat = ChatRepository(transport = transport, scope = scope)
+        chat = ChatRepository(
+            transport = transport,
+            scope = scope,
+            store = EncryptedMessageStore(appContext),
+        )
         chat.start()
 
         connection = ConnectionManager(

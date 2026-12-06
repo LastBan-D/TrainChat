@@ -1,0 +1,93 @@
+package dev.trainchat.data
+
+import android.content.Context
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import dev.trainchat.chat.ChatMessage
+import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import java.io.File
+import java.security.KeyStore
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+
+interface MessageStore {
+    fun load(): List<ChatMessage>
+    fun save(messages: List<ChatMessage>)
+}
+
+/**
+ * История чата в зашифрованном файле.
+ *
+ * Ключ AES-256 живёт в Android Keystore и не покидает устройство.
+ * Файл: `[12 байт IV][AES-GCM шифротекст]`.
+ *
+ * Room + SQLCipher дал бы то же самое ценой нативной библиотеки и кодогенерации;
+ * для личного приложения выбран более простой и предсказуемый вариант.
+ */
+class EncryptedMessageStore(context: Context) : MessageStore {
+
+    private val file = File(context.filesDir, "history.enc")
+    private val json = Json { ignoreUnknownKeys = true }
+
+    override fun load(): List<ChatMessage> = runCatching {
+        if (!file.exists()) return emptyList()
+        val bytes = file.readBytes()
+        if (bytes.size <= 12) return emptyList()
+
+        val nonce = bytes.copyOfRange(0, 12)
+        val payload = bytes.copyOfRange(12, bytes.size)
+
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, nonce))
+        val plain = cipher.doFinal(payload)
+
+        json.decodeFromString<List<ChatMessage>>(plain.toString(Charsets.UTF_8))
+    }.getOrDefault(emptyList())
+
+    override fun save(messages: List<ChatMessage>) {
+        runCatching {
+            val plain = json.encodeToString(messages).toByteArray(Charsets.UTF_8)
+
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.ENCRYPT_MODE, key())
+            val encrypted = cipher.doFinal(plain)
+            val bytes = cipher.iv + encrypted
+
+            // Пишем во временный файл и переименовываем: обрыв записи
+            // не должен оставить битую историю.
+            val tmp = File(file.parentFile, "${file.name}.tmp")
+            tmp.writeBytes(bytes)
+            if (!tmp.renameTo(file)) {
+                file.writeBytes(bytes)
+                tmp.delete()
+            }
+        }
+    }
+
+    private fun key(): SecretKey {
+        val store = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+        (store.getEntry(KEY_ALIAS, null) as? KeyStore.SecretKeyEntry)?.let { return it.secretKey }
+
+        val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
+        generator.init(
+            KeyGenParameterSpec.Builder(
+                KEY_ALIAS,
+                KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
+            )
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(256)
+                .build(),
+        )
+        return generator.generateKey()
+    }
+
+    private companion object {
+        const val ANDROID_KEYSTORE = "AndroidKeyStore"
+        const val KEY_ALIAS = "trainchat_history"
+    }
+}

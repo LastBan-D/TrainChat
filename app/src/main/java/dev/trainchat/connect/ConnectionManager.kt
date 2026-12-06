@@ -119,29 +119,45 @@ class ConnectionManager(
                     runCatching { UdpDiscovery.respond(port, deviceName) }
                 }
 
-                var attempts = 0
+                var failures = 0
                 val server = TcpServer(port)
                 tcpServer = server
 
-                while (attempts < HOST_ACCEPT_ATTEMPTS) {
+                while (failures < HOST_ACCEPT_ATTEMPTS) {
                     DiagnosticsLog.add("хост: ждём TCP-подключение")
-                    val link = server.awaitClient()
-                    DiagnosticsLog.add("хост: клиент подключился")
-
-                    try {
-                        finishConnection(link, psk, Role.HOST)
-                        return@launch
+                    val link = try {
+                        server.awaitClient()
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
                     } catch (error: Throwable) {
-                        attempts++
+                        failures++
+                        DiagnosticsLog.add("хост: ожидание не удалось: ${error.message}")
+                        if (failures >= HOST_ACCEPT_ATTEMPTS) throw error
+                        delay(500)
+                        continue
+                    }
+
+                    DiagnosticsLog.add("хост: клиент подключился")
+                    try {
+                        failures = 0
+                        finishConnection(link, psk, Role.HOST)
+                        _status.value = ConnectionStatus.Hosting
+                        DiagnosticsLog.add("хост: связь потеряна, снова ждём")
+                        delay(300)
+                    } catch (error: Throwable) {
+                        if (error is CancellationException) throw error
+                        failures++
                         DiagnosticsLog.add(
-                            "хост: попытка $attempts не удалась: ${error.message}",
+                            "хост: попытка $failures не удалась: ${error.message}",
                         )
                         runCatching { link.close() }
                         closeChannel()
-                        if (attempts >= HOST_ACCEPT_ATTEMPTS) throw error
                         _status.value = ConnectionStatus.Hosting
+                        delay(300)
+                        if (failures >= HOST_ACCEPT_ATTEMPTS) throw error
                     }
                 }
+                error("не удалось принять подключение после $HOST_ACCEPT_ATTEMPTS попыток")
             } catch (error: Throwable) {
                 if (attemptGeneration == generation) fail(error)
             }
@@ -171,24 +187,31 @@ class ConnectionManager(
                     )
                 }
 
+                var failures = 0
                 var lastError: Throwable? = null
-                repeat(CONNECT_ATTEMPTS) { attempt ->
+
+                while (failures < CONNECT_ATTEMPTS) {
                     try {
                         _status.value = ConnectionStatus.Connecting
                         DiagnosticsLog.add(
-                            "гость: подключение ${attempt + 1} к $address:${payload.port}",
+                            "гость: подключение ${failures + 1} к $address:${payload.port}",
                         )
                         val link = TcpClient.connect(address, payload.port)
+                        failures = 0
                         finishConnection(link, payload.psk(), Role.GUEST)
-                        return@launch
+                        _status.value = ConnectionStatus.Connecting
+                        DiagnosticsLog.add("гость: связь потеряна, переподключаемся")
+                        delay(300)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
                     } catch (error: Throwable) {
-                        if (error is CancellationException) throw error
                         lastError = error
+                        failures++
                         DiagnosticsLog.add(
-                            "гость: попытка ${attempt + 1} не удалась: ${error.message}",
+                            "гость: попытка $failures не удалась: ${error.message}",
                         )
                         closeChannel()
-                        if (attempt < CONNECT_ATTEMPTS - 1) delay(1_500)
+                        if (failures < CONNECT_ATTEMPTS) delay(1_500)
                     }
                 }
                 throw lastError ?: IllegalStateException("Не удалось подключиться")
@@ -260,6 +283,13 @@ class ConnectionManager(
         transport.attach(session)
         _status.value = ConnectionStatus.Connected
         DiagnosticsLog.add("подключено: ${session.peer.value?.name ?: "собеседник"}")
+
+        // Ждём обрыва: когда канал закроется, внешний цикл переподключится.
+        session.state.first {
+            it == MessageSessionState.Closed || it == MessageSessionState.Failed
+        }
+        DiagnosticsLog.add("соединение потеряно")
+        closeChannel()
     }
 
     private fun reset() {
