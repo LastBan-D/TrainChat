@@ -417,7 +417,7 @@ class ChatRepository(
     private companion object {
         const val MAX_STORED = 200
         const val MAX_STORED_IMAGES = 10
-        const val PERSIST_DEBOUNCE_MS = 1_000L
+        const val PERSIST_DEBOUNCE_MS = 3_000L
         const val IMAGE_CHUNK_BYTES = 40_000
         const val TYPING_SEND_INTERVAL_MS = 2_000L
         const val TYPING_STOP_MS = 3_000L

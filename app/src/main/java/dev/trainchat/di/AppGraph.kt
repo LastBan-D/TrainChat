@@ -23,6 +23,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 /**
@@ -177,56 +178,58 @@ object AppGraph {
     private fun startSyncLoop() {
         scope.launch {
             while (true) {
-                val status = connection.status.value
-                val player = PlaybackController.peek()
+                // Пока комнаты нет — вообще не просыпаемся.
+                connection.status.first { it == ConnectionStatus.Connected }
 
-                if (status != ConnectionStatus.Connected ||
-                    player == null ||
-                    player.currentMediaItem == null
-                ) {
-                    delay(5_000L)
-                    continue
-                }
+                while (connection.status.value == ConnectionStatus.Connected) {
+                    val player = PlaybackController.peek()
 
-                if (connection.isHost) {
-                    bestEffort {
-                        sync.publish(
-                            player.currentPosition,
-                            player.isPlaying,
-                            fileHash = MovieLibrary.hash.value,
-                        )
+                    if (player == null || player.currentMediaItem == null) {
+                        delay(60_000L)
+                        continue
                     }
-                } else {
-                    bestEffort {
-                        val anchorPlaying = sync.remoteAnchor.value?.playing
-                        if (anchorPlaying == true && !player.isPlaying) player.play()
-                        if (anchorPlaying == false && player.isPlaying) player.pause()
 
-                        when (val correction = sync.correctionFor(player.currentPosition)) {
-                            null -> if (player.playbackParameters.speed != 1f) {
-                                player.setPlaybackSpeed(1f)
-                            }
+                    if (connection.isHost) {
+                        bestEffort {
+                            sync.publish(
+                                player.currentPosition,
+                                player.isPlaying,
+                                fileHash = MovieLibrary.hash.value,
+                            )
+                        }
+                    } else {
+                        bestEffort {
+                            val anchorPlaying = sync.remoteAnchor.value?.playing
+                            if (anchorPlaying == true && !player.isPlaying) player.play()
+                            if (anchorPlaying == false && player.isPlaying) player.pause()
 
-                            else -> {
-                                RemoteControlGuard.markRemoteChange()
-                                correction.seekToMs?.let { player.seekTo(it) }
-                                    ?: correction.speed?.let {
-                                        player.setPlaybackSpeed(it.toFloat())
-                                    }
+                            when (val correction = sync.correctionFor(player.currentPosition)) {
+                                null -> if (player.playbackParameters.speed != 1f) {
+                                    player.setPlaybackSpeed(1f)
+                                }
+
+                                else -> {
+                                    RemoteControlGuard.markRemoteChange()
+                                    correction.seekToMs?.let { player.seekTo(it) }
+                                        ?: correction.speed?.let {
+                                            player.setPlaybackSpeed(it.toFloat())
+                                        }
+                                }
                             }
                         }
                     }
-                }
 
-                val saving = SettingsStore.powerSaving
-                delay(
-                    when {
-                        saving && player.isPlaying -> 8_000L
-                        saving -> 20_000L
-                        player.isPlaying -> 1_000L
-                        else -> 5_000L
-                    },
-                )
+                    val saving = SettingsStore.powerSaving
+                    delay(
+                        when {
+                            player.isPlaying && saving -> 8_000L
+                            player.isPlaying -> 1_000L
+                            // На паузе состояние почти не меняется — можно реже.
+                            saving -> 30_000L
+                            else -> 5_000L
+                        },
+                    )
+                }
             }
         }
     }

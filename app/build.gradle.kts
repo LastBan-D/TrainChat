@@ -23,8 +23,8 @@ android {
         applicationId = "dev.trainchat"
         minSdk = 31
         targetSdk = 36
-        versionCode = 11
-        versionName = "1.5.0"
+        versionCode = 12
+        versionName = "1.5.1"
     }
 
     signingConfigs {
