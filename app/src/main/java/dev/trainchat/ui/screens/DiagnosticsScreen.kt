@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
@@ -25,19 +26,24 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import dev.trainchat.di.AppGraph
+import dev.trainchat.diag.DiagnosticsLog
 import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DiagnosticsScreen(onBack: () -> Unit) {
+    val context = LocalContext.current
     val status by AppGraph.connection.status.collectAsState()
     val peer by AppGraph.connection.peer.collectAsState()
     val addresses by AppGraph.connection.localAddresses.collectAsState()
     val error by AppGraph.connection.error.collectAsState()
     val messages by AppGraph.chat.messages.collectAsState()
     val unread by AppGraph.chat.unread.collectAsState()
+    val log by DiagnosticsLog.entries.collectAsState()
 
     var offsetMs by remember { mutableStateOf<Long?>(null) }
     var samples by remember { mutableStateOf(0) }
@@ -94,9 +100,52 @@ fun DiagnosticsScreen(onBack: () -> Unit) {
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+
+            Spacer(Modifier.height(8.dp))
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Text(text = "Журнал", style = MaterialTheme.typography.titleSmall)
+                    Spacer(Modifier.height(8.dp))
+                    if (log.isEmpty()) {
+                        Text(
+                            text = "Пока пусто",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    } else {
+                        log.takeLast(40).forEach { line ->
+                            Text(
+                                text = line,
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    fontFamily = FontFamily.Monospace,
+                                ),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            }
+
+            Button(
+                onClick = { shareLog(context) },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text("Поделиться журналом")
+            }
             Spacer(Modifier.height(16.dp))
         }
     }
+}
+
+private fun shareLog(context: android.content.Context) {
+    val intent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+        type = "text/plain"
+        putExtra(android.content.Intent.EXTRA_SUBJECT, "TrainChat: журнал подключения")
+        putExtra(android.content.Intent.EXTRA_TEXT, DiagnosticsLog.asText())
+    }
+    context.startActivity(
+        android.content.Intent.createChooser(intent, "Отправить журнал"),
+    )
 }
 
 @Composable

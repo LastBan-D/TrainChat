@@ -17,6 +17,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -56,6 +57,8 @@ fun PairingScreen(
     var mode by remember { mutableStateOf(PairingMode.Choose) }
     var scanError by remember { mutableStateOf<String?>(null) }
     var joining by remember { mutableStateOf(false) }
+    var manualIp by remember { mutableStateOf("") }
+    var lastPayload by remember { mutableStateOf<PairingPayload?>(null) }
 
     val cameraPermission = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
@@ -137,6 +140,11 @@ fun PairingScreen(
                     }
                     payload?.let { data ->
                         QrCode(content = data.encode(), modifier = Modifier.size(260.dp))
+                        Text(
+                            text = "Ключ: ${data.fingerprint()}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
                     if (addresses.isNotEmpty()) {
                         Text(
@@ -166,7 +174,10 @@ fun PairingScreen(
                                     joining = true
                                     val decoded = runCatching { PairingPayload.decode(text) }
                                     decoded
-                                        .onSuccess { connection.join(it) }
+                                        .onSuccess {
+                                            lastPayload = it
+                                            connection.join(it)
+                                        }
                                         .onFailure {
                                             scanError = it.message
                                             joining = false
@@ -180,6 +191,30 @@ fun PairingScreen(
 
             Spacer(Modifier.height(4.dp))
             StatusLine(status = status, peerName = peer?.name, error = error)
+
+            if (mode == PairingMode.Guest && lastPayload != null && status != ConnectionStatus.Connected) {
+                Text(
+                    text = "Ключ: ${lastPayload?.fingerprint()}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OutlinedTextField(
+                    value = manualIp,
+                    onValueChange = { manualIp = it },
+                    label = { Text("Адрес хоста, например 192.168.43.1") },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                )
+                OutlinedButton(
+                    onClick = {
+                        lastPayload?.let { connection.joinAt(it, manualIp) }
+                    },
+                    enabled = manualIp.isNotBlank(),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("Подключиться по адресу")
+                }
+            }
 
             if (status == ConnectionStatus.Connected) {
                 Button(onClick = onOpenChat, modifier = Modifier.fillMaxWidth()) {

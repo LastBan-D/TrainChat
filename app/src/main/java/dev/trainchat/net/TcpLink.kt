@@ -3,33 +3,58 @@ package dev.trainchat.net
 import dev.trainchat.transport.FrameReader
 import dev.trainchat.transport.FrameWriter
 import dev.trainchat.transport.Link
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.flow
-import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.net.Socket
 
-/** Канал поверх TCP-сокета. Формат кадров тот же, что был в Bluetooth-версии. */
+/**
+ * Канал поверх TCP-сокета.
+ *
+ * ВАЖНО: чтение ведёт ровно одна корутина на весь канал. Раньше `incoming`
+ * был холодным flow — при повторной подписке (рукопожатие → расшифровка)
+ * два читателя могли одновременно читать один сокет и «съедать» кадры.
+ * Теперь кадры складываются в очередь, а подписчиков может быть сколько угодно.
+ */
 class TcpLink(private val socket: Socket) : Link {
 
     private val reader = FrameReader(socket.getInputStream())
     private val writer = FrameWriter(socket.getOutputStream())
     private val writeMutex = Mutex()
+    private val frames = Channel<ByteArray>(capacity = 64)
+    private val readerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    override val incoming: Flow<ByteArray> = flow {
-        while (true) {
-            val frame = reader.readFrame() ?: break
-            emit(frame)
+    override val incoming: Flow<ByteArray> = frames.receiveAsFlow()
+
+    init {
+        readerScope.launch {
+            try {
+                while (true) {
+                    val frame = reader.readFrame() ?: break
+                    frames.send(frame)
+                }
+            } catch (_: Throwable) {
+                // сокет закрылся или пришёл мусор — поток завершаем
+            } finally {
+                frames.close()
+            }
         }
-    }.flowOn(Dispatchers.IO)
+    }
 
     override suspend fun send(payload: ByteArray) {
         writeMutex.withLock { writer.writeFrame(payload) }
     }
 
     override suspend fun close() {
+        readerScope.cancel()
+        frames.close()
         runCatching { socket.close() }
     }
 }

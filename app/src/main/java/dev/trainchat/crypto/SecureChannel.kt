@@ -1,5 +1,6 @@
 package dev.trainchat.crypto
 
+import dev.trainchat.diag.DiagnosticsLog
 import dev.trainchat.transport.FrameChannel
 import dev.trainchat.proto.Role
 import kotlinx.coroutines.CancellationException
@@ -17,8 +18,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeout
-import java.security.KeyFactory
-import java.security.spec.X509EncodedKeySpec
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 
@@ -71,15 +70,19 @@ class SecureChannel(
             sendKey = keys.first
             receiveKey = keys.second
             _state.value = SecureChannelState.Ready
+            DiagnosticsLog.add("шифрование: канал готов (${role.name})")
             decryptJob = scope.launch { decryptLoop() }
         } catch (timeoutError: TimeoutCancellationException) {
             _state.value = SecureChannelState.Failed
+            DiagnosticsLog.add("шифрование: таймаут ${timeout.inWholeSeconds} с (${role.name})")
             throw SecureChannelException("таймаут рукопожатия", timeoutError)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Throwable) {
             _state.value = SecureChannelState.Failed
-            throw SecureChannelException("рукопожатие не удалось", error)
+            val detail = errorChain(error)
+            DiagnosticsLog.add("шифрование: ошибка (${role.name}): $detail")
+            throw SecureChannelException("рукопожатие не удалось: $detail", error)
         }
     }
 
@@ -98,33 +101,43 @@ class SecureChannel(
 
     private suspend fun exchange(): Pair<ByteArray, ByteArray> {
         val keyPair = CryptoPrimitives.generateEphemeralKeyPair()
-        val myPublic = keyPair.public.encoded
+        val myPublic = CryptoPrimitives.encodePublicPoint(keyPair.public as java.security.interfaces.ECPublicKey)
+        DiagnosticsLog.add("шифрование: ключ PSK ${pskFingerprint()}")
 
         val peerPublicBytes = when (role) {
             Role.GUEST -> {
+                DiagnosticsLog.add("шифрование: гость отправляет INIT")
                 raw.send(Handshake.init(myPublic, psk))
                 val response = Handshake.parse(raw.incoming.first())
-                check(response.kind == Handshake.Kind.RESPONSE) { "ожидался ответ хоста" }
+                DiagnosticsLog.add("шифрование: гость получил ${response.kind}")
+                check(response.kind == Handshake.Kind.RESPONSE) { "ожидался RESPONSE, пришёл ${response.kind}" }
                 check(
                     Handshake.verify(psk, Handshake.RESPONSE_LABEL, myPublic + response.publicKey, response.tag),
-                ) { "PSK не совпадает" }
+                ) { "неверный PSK или подмена ответа" }
+                DiagnosticsLog.add("шифрование: тег RESPONSE верный")
                 response.publicKey
             }
 
             Role.HOST -> {
+                DiagnosticsLog.add("шифрование: хост ждёт INIT")
                 val init = Handshake.parse(raw.incoming.first())
-                check(init.kind == Handshake.Kind.INIT) { "ожидался запрос гостя" }
+                DiagnosticsLog.add("шифрование: хост получил ${init.kind}")
+                check(init.kind == Handshake.Kind.INIT) { "ожидался INIT, пришёл ${init.kind}" }
                 check(
                     Handshake.verify(psk, Handshake.INIT_LABEL, init.publicKey, init.tag),
-                ) { "PSK не совпадает" }
+                ) { "неверный PSK или подмена запроса" }
+                DiagnosticsLog.add("шифрование: тег INIT верный")
                 raw.send(Handshake.response(myPublic, psk, init.publicKey))
                 init.publicKey
             }
         }
 
-        val peerPublic = KeyFactory.getInstance("EC")
-            .generatePublic(X509EncodedKeySpec(peerPublicBytes))
+        val peerPublic = CryptoPrimitives.decodePublicPoint(
+            bytes = peerPublicBytes,
+            params = CryptoPrimitives.paramsOf(keyPair.private),
+        )
         val sharedSecret = CryptoPrimitives.sharedSecret(keyPair.private, peerPublic)
+        DiagnosticsLog.add("шифрование: ECDH выполнен (${sharedSecret.size} байт)")
 
         val keyMaterial = Hkdf.expand(
             pseudoRandomKey = Hkdf.extract(salt = psk, inputKeyMaterial = sharedSecret),
@@ -197,5 +210,13 @@ class SecureChannel(
 
         /** Лимит полезной нагрузки: 65535 байт кадра минус 16 байт GCM-тега. */
         const val MAX_PLAINTEXT: Int = 0xFFFF - 16
+
+        fun errorChain(error: Throwable): String = generateSequence(error) { it.cause }
+            .mapNotNull { it.message ?: it::class.simpleName }
+            .distinct()
+            .joinToString(" → ")
     }
+
+    private fun pskFingerprint(): String =
+        psk.copyOf(4).joinToString("") { "%02x".format(it) }
 }

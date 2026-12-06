@@ -37,16 +37,20 @@ object TcpClient {
         }
 }
 
-/** Локальный IPv4-адрес — нужен для диагностики и ручного режима. */
+/** Локальные IPv4-адреса — нужны для диагностики и ручного подключения. */
 object LocalAddresses {
 
-    fun ipv4(): List<String> = runCatching {
+    fun ipv4(): List<String> = detailed().map { it.second }
+
+    /** Пары «интерфейс → адрес», включая виртуальные: по ним видно, где мы в сети. */
+    fun detailed(): List<Pair<String, String>> = runCatching {
         NetworkInterface.getNetworkInterfaces()
             .toList()
-            .filter { it.isUp && !it.isLoopback && !it.isVirtual }
-            .flatMap { iface -> iface.inetAddresses.toList() }
-            .filter { it is java.net.Inet4Address }
-            .map { it.hostAddress ?: "" }
-            .filter { it.isNotBlank() }
+            .filter { it.isUp && !it.isLoopback }
+            .flatMap { iface ->
+                iface.inetAddresses.toList()
+                    .filterIsInstance<java.net.Inet4Address>()
+                    .mapNotNull { address -> address.hostAddress?.let { iface.name to it } }
+            }
     }.getOrDefault(emptyList())
 }

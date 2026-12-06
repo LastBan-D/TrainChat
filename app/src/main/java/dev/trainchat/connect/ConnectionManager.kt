@@ -5,6 +5,7 @@ import dev.trainchat.chat.SwitchableTransport
 import dev.trainchat.crypto.PairingPayload
 import dev.trainchat.crypto.SecureChannel
 import dev.trainchat.crypto.SecureChannelState
+import dev.trainchat.diag.DiagnosticsLog
 import dev.trainchat.net.LocalAddresses
 import dev.trainchat.net.TcpClient
 import dev.trainchat.net.TcpServer
@@ -17,6 +18,7 @@ import dev.trainchat.transport.Link
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -45,8 +47,8 @@ enum class ConnectionStatus {
  * гость: UDP-поиск → TCP → шифрованный канал → рукопожатие
  * ```
  *
- * Оба телефона должны быть в одной сети. Это может быть ручная точка доступа,
- * домашний роутер или Wi-Fi в поезде — приложению всё равно.
+ * Оба телефона должны быть в одной сети. Если авто-поиск не сработал,
+ * адрес хоста можно ввести вручную (он показан на экране хоста).
  */
 class ConnectionManager(
     context: Context,
@@ -77,11 +79,11 @@ class ConnectionManager(
     private val _localAddresses = MutableStateFlow<List<String>>(emptyList())
     val localAddresses: StateFlow<List<String>> = _localAddresses.asStateFlow()
 
-    val isHost: Boolean
-        get() = roleOfSession == Role.HOST
-
     @Volatile
     private var roleOfSession: Role? = null
+
+    val isHost: Boolean
+        get() = roleOfSession == Role.HOST
 
     fun startHosting() {
         reset()
@@ -92,35 +94,74 @@ class ConnectionManager(
                 val psk = ByteArray(32).also(secureRandom::nextBytes)
                 val port = PairingPayload.DEFAULT_PORT
 
+                val addresses = LocalAddresses.detailed()
+                _localAddresses.value = addresses.map { (iface, ip) -> "$iface: $ip" }
+                DiagnosticsLog.add("хост: адреса ${_localAddresses.value.joinToString(", ")}")
+
                 _pairing.value = PairingPayload(
                     port = port,
                     pskBase64 = Base64.getEncoder().encodeToString(psk),
                     displayName = deviceName,
                 )
-                _localAddresses.value = LocalAddresses.ipv4()
+                DiagnosticsLog.add("хост: комната создана, порт $port")
 
-                launch { UdpDiscovery.respond(port, deviceName) }
+                launch {
+                    DiagnosticsLog.add("хост: UDP-ответчик запущен")
+                    UdpDiscovery.respond(port, deviceName)
+                }
 
-                val link = TcpServer(port).awaitClient()
-                finishConnection(link, psk, Role.HOST)
+                var attempts = 0
+                while (attempts < HOST_ACCEPT_ATTEMPTS) {
+                    DiagnosticsLog.add("хост: ждём TCP-подключение")
+                    val link = TcpServer(port).awaitClient()
+                    DiagnosticsLog.add("хост: клиент подключился")
+
+                    try {
+                        finishConnection(link, psk, Role.HOST)
+                        return@launch
+                    } catch (error: Throwable) {
+                        attempts++
+                        DiagnosticsLog.add(
+                            "хост: попытка $attempts не удалась: ${error.message}",
+                        )
+                        runCatching { link.close() }
+                        closeChannel()
+                        if (attempts >= HOST_ACCEPT_ATTEMPTS) throw error
+                        _status.value = ConnectionStatus.Hosting
+                    }
+                }
             } catch (error: Throwable) {
                 fail(error)
             }
         }
     }
 
-    fun join(payload: PairingPayload) {
+    fun join(payload: PairingPayload) = connectAsGuest(payload, manualHost = null)
+
+    /** Резервный путь: адрес хоста введён вручную. */
+    fun joinAt(payload: PairingPayload, address: String) =
+        connectAsGuest(payload, manualHost = address.trim())
+
+    private fun connectAsGuest(payload: PairingPayload, manualHost: String?) {
         reset()
         roleOfSession = Role.GUEST
         job = scope.launch {
-            _status.value = ConnectionStatus.Searching
             try {
-                val host = UdpDiscovery.find(payload.port)
-                _status.value = ConnectionStatus.Connecting
-                val address = host?.address
-                    ?: error("Телефон друга не найден в сети. Проверьте, что оба подключены к одной Wi-Fi сети.")
+                val address = manualHost?.takeIf { it.isNotBlank() } ?: run {
+                    _status.value = ConnectionStatus.Searching
+                    DiagnosticsLog.add("гость: ищем хост по UDP")
+                    val found = UdpDiscovery.find(payload.port)
+                    DiagnosticsLog.add("гость: поиск вернул ${found?.address ?: "ничего"}")
+                    found?.address ?: error(
+                        "Хост не найден в сети. Проверьте, что оба телефона в одной " +
+                            "Wi-Fi-сети, или введите адрес хоста вручную.",
+                    )
+                }
 
-                val link = TcpClient.connect(address, payload.port)
+                _status.value = ConnectionStatus.Connecting
+                DiagnosticsLog.add("гость: подключаемся к $address:${payload.port}")
+                val link = connectWithRetry(address, payload.port)
+
                 finishConnection(link, payload.psk(), Role.GUEST)
             } catch (error: Throwable) {
                 fail(error)
@@ -128,20 +169,24 @@ class ConnectionManager(
         }
     }
 
+    private suspend fun connectWithRetry(address: String, port: Int): Link {
+        var last: Throwable? = null
+        repeat(CONNECT_ATTEMPTS) { attempt ->
+            try {
+                return TcpClient.connect(address, port)
+            } catch (error: Throwable) {
+                last = error
+                DiagnosticsLog.add("гость: подключение ${attempt + 1} не удалось: ${error.message}")
+                delay(1_000)
+            }
+        }
+        throw last ?: IllegalStateException("Не удалось подключиться")
+    }
+
     fun disconnect() {
         job?.cancel()
         job = null
-
-        val currentMessages = messages
-        val currentSecure = secure
-        messages = null
-        secure = null
-        transport.detach()
-
-        scope.launch {
-            runCatching { currentMessages?.close() }
-            runCatching { currentSecure?.close() }
-        }
+        closeChannel()
 
         _pairing.value = null
         _peer.value = null
@@ -150,8 +195,23 @@ class ConnectionManager(
         _status.value = ConnectionStatus.Idle
     }
 
+    private fun closeChannel() {
+        val currentMessages = messages
+        val currentSecure = secure
+        messages = null
+        secure = null
+        transport.detach()
+        if (currentMessages != null || currentSecure != null) {
+            scope.launch {
+                runCatching { currentMessages?.close() }
+                runCatching { currentSecure?.close() }
+            }
+        }
+    }
+
     private suspend fun finishConnection(link: Link, psk: ByteArray, role: Role) {
         _status.value = ConnectionStatus.Handshaking
+        DiagnosticsLog.add("шифрование: начало (${role.name})")
 
         val channel = SecureChannel(
             raw = link,
@@ -182,32 +242,26 @@ class ConnectionManager(
         _pairing.value = null
         transport.attach(session)
         _status.value = ConnectionStatus.Connected
+        DiagnosticsLog.add("подключено: ${session.peer.value?.name ?: "собеседник"}")
     }
 
     private fun reset() {
+        DiagnosticsLog.clear()
+        DiagnosticsLog.add("старт: роль " + if (roleOfSession == Role.HOST) "хост" else "гость")
         disconnect()
         _error.value = null
     }
 
     private fun fail(error: Throwable) {
         if (error is CancellationException) throw error
-        _error.value = friendlyError(error)
+        val message = friendlyError(error)
+        _error.value = message
         _status.value = ConnectionStatus.Failed
-
-        val currentMessages = messages
-        val currentSecure = secure
-        messages = null
-        secure = null
-        transport.detach()
+        DiagnosticsLog.add("ошибка: $message")
+        closeChannel()
         _pairing.value = null
-
-        scope.launch {
-            runCatching { currentMessages?.close() }
-            runCatching { currentSecure?.close() }
-        }
     }
 
-    /** Технические ошибки превращаем в понятные подсказки. */
     private fun friendlyError(error: Throwable): String {
         val message = error.message.orEmpty()
         return when {
@@ -227,5 +281,10 @@ class ConnectionManager(
             message.isBlank() -> error::class.simpleName ?: "Неизвестная ошибка"
             else -> message
         }
+    }
+
+    private companion object {
+        const val HOST_ACCEPT_ATTEMPTS = 5
+        const val CONNECT_ATTEMPTS = 3
     }
 }

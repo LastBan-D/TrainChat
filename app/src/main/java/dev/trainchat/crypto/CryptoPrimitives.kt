@@ -1,11 +1,17 @@
 package dev.trainchat.crypto
 
+import java.math.BigInteger
 import java.security.KeyPair
 import java.security.KeyPairGenerator
 import java.security.PrivateKey
 import java.security.PublicKey
 import java.security.SecureRandom
+import java.security.interfaces.ECPrivateKey
+import java.security.interfaces.ECPublicKey
 import java.security.spec.ECGenParameterSpec
+import java.security.spec.ECParameterSpec
+import java.security.spec.ECPoint
+import java.security.spec.ECPublicKeySpec
 import javax.crypto.Cipher
 import javax.crypto.KeyAgreement
 import javax.crypto.Mac
@@ -38,6 +44,46 @@ object CryptoPrimitives {
         agreement.init(privateKey)
         agreement.doPhase(peerPublicKey, true)
         return agreement.generateSecret()
+    }
+
+    /**
+     * Публичный ключ в «сыром» виде: `0x04 || X(32) || Y(32)`.
+     *
+     * Не используем X.509: кодировки и их разбор отличаются между прошивками,
+     * а 65 фиксированных байт одинаковы везде и заодно валидируются при сборке
+     * ключа на другой стороне.
+     */
+    fun encodePublicPoint(key: ECPublicKey): ByteArray {
+        val x = key.w.affineX.toFixed32()
+        val y = key.w.affineY.toFixed32()
+        return ByteArray(65).apply {
+            this[0] = 4
+            x.copyInto(this, 1)
+            y.copyInto(this, 33)
+        }
+    }
+
+    fun decodePublicPoint(bytes: ByteArray, params: ECParameterSpec): PublicKey {
+        require(bytes.size == 65 && bytes[0] == 4.toByte()) {
+            "некорректная точка EC: ${bytes.size} байт"
+        }
+        val x = BigInteger(1, bytes.copyOfRange(1, 33))
+        val y = BigInteger(1, bytes.copyOfRange(33, 65))
+        val spec = ECPublicKeySpec(ECPoint(x, y), params)
+        return java.security.KeyFactory.getInstance("EC").generatePublic(spec)
+    }
+
+    fun paramsOf(privateKey: PrivateKey): ECParameterSpec =
+        (privateKey as ECPrivateKey).params
+
+    private fun BigInteger.toFixed32(): ByteArray {
+        val raw = toByteArray()
+        return when {
+            raw.size == 32 -> raw
+            raw.size == 33 && raw[0] == 0.toByte() -> raw.copyOfRange(1, 33)
+            raw.size < 32 -> ByteArray(32 - raw.size) + raw
+            else -> raw.copyOfRange(raw.size - 32, raw.size)
+        }
     }
 
     fun aesGcmEncrypt(key: ByteArray, nonce: ByteArray, plaintext: ByteArray): ByteArray {

@@ -18,6 +18,9 @@ data class PairingPayload(
 
     fun psk(): ByteArray = java.util.Base64.getDecoder().decode(pskBase64)
 
+    /** Первые 4 байта ключа — для сверки «глазами», что QR прочитан верно. */
+    fun fingerprint(): String = psk().copyOf(4).joinToString("") { "%02x".format(it) }
+
     fun encode(): String = listOf(version, port, pskBase64, displayName).joinToString(SEPARATOR)
 
     companion object {
