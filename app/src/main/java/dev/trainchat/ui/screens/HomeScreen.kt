@@ -123,6 +123,8 @@ private fun ConnectionCard(status: ConnectionStatus, peerName: String?) {
             Triple("Создаём точку доступа…", "Разрешите Nearby Wi-Fi, если система спросит", true)
         ConnectionStatus.Hosting ->
             Triple("Ждём гостя", "Покажите QR-код другу", true)
+        ConnectionStatus.WaitingApproval ->
+            Triple("Гость просит подключиться", "Откройте «Комната» и подтвердите вход", true)
         ConnectionStatus.Searching ->
             Triple("Ищем телефон…", "Проверьте, что оба в одной Wi-Fi-сети", true)
         ConnectionStatus.Connecting ->

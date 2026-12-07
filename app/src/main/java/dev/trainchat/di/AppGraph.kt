@@ -108,6 +108,7 @@ object AppGraph {
             deviceName = Build.MODEL ?: "Android",
             transport = transport,
             localMedia = { MovieLibrary.info.value },
+            requireApproval = true,
         )
 
         sync = SyncEngine(

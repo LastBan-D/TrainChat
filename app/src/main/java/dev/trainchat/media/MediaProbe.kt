@@ -7,6 +7,7 @@ import android.provider.OpenableColumns
 import dev.trainchat.proto.MediaInfo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.security.MessageDigest
 
 /**
  * Дешёвая идентичность фильма для предупреждения «файлы не совпадают».
@@ -17,8 +18,12 @@ import kotlinx.coroutines.withContext
  */
 object MediaProbe {
 
-    suspend fun probe(context: Context, uri: Uri, displayName: String?): MediaInfo? =
-        withContext(Dispatchers.IO) {
+    suspend fun probe(
+        context: Context,
+        uri: Uri,
+        displayName: String?,
+        computeSha256: Boolean = false,
+    ): MediaInfo? = withContext(Dispatchers.IO) {
             val resolver = context.contentResolver
             val name = displayName ?: queryName(context, uri)
             val size = runCatching {
@@ -43,9 +48,27 @@ object MediaProbe {
             if (name == null && size == null && duration == null) {
                 null
             } else {
-                MediaInfo(name = name, sizeBytes = size, durationMs = duration)
+                MediaInfo(
+                    name = name,
+                    sizeBytes = size,
+                    durationMs = duration,
+                    sha256 = if (computeSha256) sha256(context, uri) else null,
+                )
             }
         }
+
+    private fun sha256(context: Context, uri: Uri): String? = runCatching {
+        val digest = MessageDigest.getInstance("SHA-256")
+        context.contentResolver.openInputStream(uri)?.use { input ->
+            val buffer = ByteArray(64 * 1024)
+            while (true) {
+                val read = input.read(buffer)
+                if (read < 0) break
+                if (read > 0) digest.update(buffer, 0, read)
+            }
+        } ?: return null
+        digest.digest().joinToString("") { "%02x".format(it) }
+    }.getOrNull()
 
     private fun queryName(context: Context, uri: Uri): String? = runCatching {
         context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)

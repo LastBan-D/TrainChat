@@ -71,7 +71,7 @@ fun LibraryScreen(
             SettingsStore.movieName = name
             scope.launch {
                 probing = true
-                val info = MediaProbe.probe(context, uri, name)
+                val info = MediaProbe.probe(context, uri, name, computeSha256 = true)
                 // Пока шла проверка, пользователь мог выбрать другой файл.
                 if (MovieLibrary.uri.value == uri) {
                     MovieLibrary.setInfo(info)

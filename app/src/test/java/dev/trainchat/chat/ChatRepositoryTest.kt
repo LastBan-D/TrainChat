@@ -65,6 +65,114 @@ class ChatRepositoryTest {
     }
 
     @Test
+    fun `too long outgoing text is rejected`() = runTest {
+        val transport = FakeTransport()
+        val repository = ChatRepository(transport, backgroundScope)
+        repository.start()
+        runCurrent()
+
+        val result = repository.send("x".repeat(ChatRepository.MAX_TEXT_CHARS + 1))
+
+        assertEquals(null, result)
+        assertTrue(repository.messages.value.isEmpty())
+        assertTrue(transport.sent.isEmpty())
+    }
+
+    @Test
+    fun `too long incoming text is dropped`() = runTest {
+        val transport = FakeTransport()
+        val repository = ChatRepository(transport, backgroundScope)
+        repository.start()
+        runCurrent()
+
+        transport.deliver(
+            ChatMessageWire(
+                id = "huge-text",
+                text = "x".repeat(9_000),
+                sentAtMillis = 1L,
+            ),
+        )
+        runCurrent()
+
+        assertTrue(repository.messages.value.isEmpty())
+    }
+
+    @Test
+    fun `too long message id is dropped`() = runTest {
+        val transport = FakeTransport()
+        val repository = ChatRepository(transport, backgroundScope)
+        repository.start()
+        runCurrent()
+
+        transport.deliver(
+            ChatMessageWire(
+                id = "x".repeat(200),
+                text = "ok",
+                sentAtMillis = 1L,
+            ),
+        )
+        runCurrent()
+
+        assertTrue(repository.messages.value.isEmpty())
+    }
+
+    @Test
+    fun `peer cannot edit my message`() = runTest {
+        val transport = FakeTransport()
+        val repository = ChatRepository(
+            transport = transport,
+            scope = backgroundScope,
+            clock = { 1L },
+            newId = { "mine" },
+        )
+        repository.start()
+        runCurrent()
+
+        repository.send("моё")
+        transport.deliver(ChatEdit(id = "mine", text = "взлом"))
+        runCurrent()
+
+        assertEquals("моё", repository.messages.value.single().text)
+    }
+
+    @Test
+    fun `peer cannot delete my message`() = runTest {
+        val transport = FakeTransport()
+        val repository = ChatRepository(
+            transport = transport,
+            scope = backgroundScope,
+            clock = { 1L },
+            newId = { "mine" },
+        )
+        repository.start()
+        runCurrent()
+
+        repository.send("моё")
+        transport.deliver(ChatDelete(id = "mine"))
+        runCurrent()
+
+        assertEquals(1, repository.messages.value.size)
+    }
+
+    @Test
+    fun `peer can edit and delete own message`() = runTest {
+        val transport = FakeTransport()
+        val repository = ChatRepository(transport, backgroundScope)
+        repository.start()
+        runCurrent()
+
+        transport.deliver(ChatMessageWire(id = "their", text = "старое", sentAtMillis = 1L))
+        runCurrent()
+        transport.deliver(ChatEdit(id = "their", text = "новое"))
+        runCurrent()
+        assertEquals("новое", repository.messages.value.single().text)
+
+        transport.deliver(ChatDelete(id = "their"))
+        runCurrent()
+        assertTrue(repository.messages.value.isEmpty())
+    }
+
+    @Test
     fun `empty text is not sent`() = runTest {
         val transport = FakeTransport()
         val repository = ChatRepository(transport, backgroundScope)

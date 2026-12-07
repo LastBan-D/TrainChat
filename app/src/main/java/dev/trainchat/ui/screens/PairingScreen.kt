@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -56,6 +57,7 @@ fun PairingScreen(
     val error by connection.error.collectAsState()
     val payload by connection.pairing.collectAsState()
     val addresses by connection.localAddresses.collectAsState()
+    val joinRequest by connection.joinRequest.collectAsState()
 
     var mode by remember { mutableStateOf(PairingMode.Choose) }
     var scanError by remember { mutableStateOf<String?>(null) }
@@ -320,6 +322,24 @@ fun PairingScreen(
             }
         }
     }
+
+    joinRequest?.let { request ->
+        AlertDialog(
+            onDismissRequest = { connection.approveJoin(false) },
+            title = { Text("Подключиться?") },
+            text = { Text("${request.peer.name} просит войти в комнату.") },
+            confirmButton = {
+                TextButton(onClick = { connection.approveJoin(true) }) {
+                    Text("Пустить")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { connection.approveJoin(false) }) {
+                    Text("Отклонить")
+                }
+            },
+        )
+    }
 }
 
 @Composable
@@ -332,6 +352,7 @@ private fun StatusLine(
         ConnectionStatus.Idle -> "Комната не создана"
         ConnectionStatus.StartingHotspot -> "Создаём точку доступа…"
         ConnectionStatus.Hosting -> "Ждём гостя…"
+        ConnectionStatus.WaitingApproval -> "Гость просит подключиться…"
         ConnectionStatus.Searching -> "Ищем телефон в сети…"
         ConnectionStatus.Connecting -> "Открываем соединение…"
         ConnectionStatus.Handshaking -> "Проверяем ключи…"

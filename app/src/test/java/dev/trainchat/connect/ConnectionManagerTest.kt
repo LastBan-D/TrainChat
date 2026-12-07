@@ -82,6 +82,77 @@ class ConnectionManagerTest {
     }
 
     @Test
+    fun `host approves guest before connected`() {
+        runBlocking {
+            val hostManager = ConnectionManager(
+                context,
+                scope,
+                "host-pc",
+                SwitchableTransport(scope),
+                requireApproval = true,
+            )
+            val guestManager = ConnectionManager(context, scope, "guest-pc", SwitchableTransport(scope))
+            host = hostManager
+            guest = guestManager
+
+            hostManager.startHosting()
+            withTimeout(5_000) { hostManager.status.first { it == ConnectionStatus.Hosting } }
+            val payload = withTimeout(5_000) {
+                while (hostManager.pairing.value == null) kotlinx.coroutines.delay(20)
+                hostManager.pairing.value!!
+            }
+            guestManager.joinAt(payload, "127.0.0.1")
+
+            withTimeout(5_000) {
+                hostManager.status.first { it == ConnectionStatus.WaitingApproval }
+            }
+            assertNotNull(hostManager.joinRequest.value)
+            hostManager.approveJoin(true)
+
+            withTimeout(5_000) {
+                hostManager.status.first { it == ConnectionStatus.Connected }
+            }
+            withTimeout(5_000) {
+                guestManager.status.first { it == ConnectionStatus.Connected }
+            }
+        }
+    }
+
+    @Test
+    fun `host rejects guest`() {
+        runBlocking {
+            val hostManager = ConnectionManager(
+                context,
+                scope,
+                "host-pc",
+                SwitchableTransport(scope),
+                requireApproval = true,
+            )
+            val guestManager = ConnectionManager(context, scope, "guest-pc", SwitchableTransport(scope))
+            host = hostManager
+            guest = guestManager
+
+            hostManager.startHosting()
+            withTimeout(5_000) { hostManager.status.first { it == ConnectionStatus.Hosting } }
+            val payload = withTimeout(5_000) {
+                while (hostManager.pairing.value == null) kotlinx.coroutines.delay(20)
+                hostManager.pairing.value!!
+            }
+            guestManager.joinAt(payload, "127.0.0.1")
+
+            withTimeout(5_000) {
+                hostManager.status.first { it == ConnectionStatus.WaitingApproval }
+            }
+            hostManager.approveJoin(false)
+
+            withTimeout(5_000) {
+                guestManager.status.first { it == ConnectionStatus.Failed }
+            }
+            assertEquals("Ведущий отклонил подключение", guestManager.error.value)
+        }
+    }
+
+    @Test
     fun `wrong psk fails guest and host stays open`() {
         runBlocking {
             val hostManager = ConnectionManager(context, scope, "host-pc", SwitchableTransport(scope))

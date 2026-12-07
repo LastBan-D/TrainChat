@@ -90,10 +90,10 @@ class ChatRepository(
         }
     }
 
-    /** @return отправленное сообщение с итоговым статусом либо null для пустой строки. */
+    /** @return отправленное сообщение с итоговым статусом либо null для пустой/слишком длинной строки. */
     suspend fun send(text: String, replyTo: String? = null): ChatMessage? {
         val body = text.trim()
-        if (body.isEmpty()) return null
+        if (body.isEmpty() || body.length > MAX_TEXT_CHARS) return null
 
         val message = ChatMessage(
             id = newId(),
@@ -130,9 +130,9 @@ class ChatRepository(
         caption: String = "",
         replyTo: String? = null,
     ): ChatMessage? {
-        if (base64.isBlank()) return null
+        if (base64.isBlank() || base64.length > MAX_IMAGE_BASE64) return null
 
-        val text = caption.trim()
+        val text = caption.trim().take(MAX_TEXT_CHARS)
         val message = ChatMessage(
             id = newId(),
             text = text,
@@ -307,6 +307,9 @@ class ChatRepository(
     }
 
     private suspend fun onIncoming(wire: ChatMessageWire) {
+        if (wire.id.isBlank() || wire.id.length > MAX_ID_CHARS) return
+        if (wire.text.length > MAX_WIRE_TEXT_CHARS) return
+
         val isNew = seen.add(wire.id)
         val existing = if (isNew) null else _messages.value.firstOrNull { it.id == wire.id }
 
@@ -352,6 +355,7 @@ class ChatRepository(
     }
 
     private fun onAck(ack: ChatAck) {
+        if (ack.id.isBlank() || ack.id.length > MAX_ID_CHARS) return
         updateStatus(ack.id, if (ack.read) MessageStatus.Read else MessageStatus.Delivered)
     }
 
@@ -367,13 +371,21 @@ class ChatRepository(
     }
 
     private fun onEdit(edit: ChatEdit) {
-        if (_messages.value.none { it.id == edit.id }) return
+        if (edit.id.isBlank() || edit.id.length > MAX_ID_CHARS) return
+        if (edit.text.length > MAX_WIRE_TEXT_CHARS) return
+        val message = _messages.value.firstOrNull { it.id == edit.id } ?: return
+        // Собеседник может редактировать только свои сообщения.
+        if (message.isMine) return
         _messages.value = _messages.value.map {
             if (it.id == edit.id) it.copy(text = edit.text) else it
         }
     }
 
     private fun onDelete(id: String) {
+        if (id.isBlank() || id.length > MAX_ID_CHARS) return
+        val message = _messages.value.firstOrNull { it.id == id } ?: return
+        // Собеседник может удалить только своё сообщение.
+        if (message.isMine) return
         removeMessage(id)
     }
 
@@ -463,10 +475,14 @@ class ChatRepository(
         }.asReversed()
     }
 
-    private companion object {
-        const val MAX_STORED = 200
-        const val MAX_IN_MEMORY = 1_000
-        const val IMAGE_TRANSFER_TIMEOUT_MS = 120_000L
+    companion object {
+        const val MAX_TEXT_CHARS = 4_096
+
+        private const val MAX_WIRE_TEXT_CHARS = 8_192
+        private const val MAX_ID_CHARS = 128
+        private const val MAX_STORED = 200
+        private const val MAX_IN_MEMORY = 1_000
+        private const val IMAGE_TRANSFER_TIMEOUT_MS = 120_000L
         const val MAX_STORED_IMAGES = 10
         const val PERSIST_DEBOUNCE_MS = 3_000L
         const val IMAGE_CHUNK_BYTES = 40_000

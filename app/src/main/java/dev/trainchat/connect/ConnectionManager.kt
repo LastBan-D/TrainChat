@@ -23,10 +23,12 @@ import dev.trainchat.proto.MessageSessionState
 import dev.trainchat.proto.Ping
 import dev.trainchat.proto.Pong
 import dev.trainchat.proto.Role
+import dev.trainchat.proto.Welcome
 import dev.trainchat.transport.BackoffPolicy
 import dev.trainchat.transport.Link
 import dev.trainchat.util.bestEffort
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
@@ -34,7 +36,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
@@ -50,10 +55,16 @@ enum class ConnectionStatus {
     Connecting,
     Handshaking,
     Connected,
+    WaitingApproval,
     Reconnecting,
     RoomClosed,
     Failed,
 }
+
+/** Гость, ожидающий подтверждения входа на хосте. */
+data class JoinRequest(
+    val peer: DeviceInfo,
+)
 
 /** Рукопожатие не удалось: неверный ключ, версия или отказ собеседника. */
 class ConnectionRejectedException(
@@ -74,6 +85,7 @@ class ConnectionManager(
     private val deviceName: String,
     private val transport: SwitchableTransport,
     private val localMedia: () -> MediaInfo? = { null },
+    private val requireApproval: Boolean = false,
 ) {
 
     private val appContext = context.applicationContext
@@ -86,6 +98,7 @@ class ConnectionManager(
     private var secure: SecureChannel? = null
     private var messages: MessageSession? = null
     private var tcpServer: TcpServer? = null
+    private var pendingApproval: CompletableDeferred<Boolean>? = null
 
     private val _status = MutableStateFlow(ConnectionStatus.Idle)
     val status: StateFlow<ConnectionStatus> = _status.asStateFlow()
@@ -98,6 +111,9 @@ class ConnectionManager(
 
     private val _error = MutableStateFlow<String?>(null)
     val error: StateFlow<String?> = _error.asStateFlow()
+
+    private val _joinRequest = MutableStateFlow<JoinRequest?>(null)
+    val joinRequest: StateFlow<JoinRequest?> = _joinRequest.asStateFlow()
 
     private val _localAddresses = MutableStateFlow<List<String>>(emptyList())
     val localAddresses: StateFlow<List<String>> = _localAddresses.asStateFlow()
@@ -201,7 +217,7 @@ class ConnectionManager(
                     try {
                         failures = 0
                         val peerClosed = finishConnection(link, psk, Role.HOST)
-                        if (peerClosed) {
+                        if (peerClosed != null) {
                             _status.value = ConnectionStatus.Hosting
                             DiagnosticsLog.add("хост: гость закрыл комнату, ждём нового")
                         } else {
@@ -306,11 +322,16 @@ class ConnectionManager(
                     try {
                         val link = TcpClient.connect(target, payload.port, network = network)
                         failures = 0
-                        val peerClosed = finishConnection(link, payload.psk(), Role.GUEST)
-                        if (peerClosed) {
-                            _status.value = ConnectionStatus.RoomClosed
-                            _error.value = "Ведущий закрыл комнату"
-                            DiagnosticsLog.add("гость: комната закрыта ведущим")
+                        val closeReason = finishConnection(link, payload.psk(), Role.GUEST)
+                        if (closeReason != null) {
+                            if (closeReason == "join_rejected") {
+                                _status.value = ConnectionStatus.Failed
+                                _error.value = "Ведущий отклонил подключение"
+                            } else {
+                                _status.value = ConnectionStatus.RoomClosed
+                                _error.value = "Ведущий закрыл комнату"
+                            }
+                            DiagnosticsLog.add("гость: закрыто ($closeReason)")
                             wifiConnector.release()
                             closeChannel()
                             return@launch
@@ -348,6 +369,12 @@ class ConnectionManager(
         }
     }
 
+    /** Ответ хоста на запрос гостя. */
+    fun approveJoin(accepted: Boolean) {
+        pendingApproval?.complete(accepted)
+        pendingApproval = null
+    }
+
     /**
      * Пользовательское закрытие комнаты: сначала отправляем собеседнику `Bye`,
      * чтобы он не пытался переподключаться к уже закрытой комнате.
@@ -375,6 +402,9 @@ class ConnectionManager(
         wifiConnector.release()
         closeChannel()
 
+        pendingApproval?.cancel()
+        pendingApproval = null
+        _joinRequest.value = null
         _pairing.value = null
         _peer.value = null
         _localAddresses.value = emptyList()
@@ -399,10 +429,9 @@ class ConnectionManager(
     }
 
     /**
-     * @return true, если собеседник штатно закрыл комнату (`Bye`), false — если
-     *         соединение оборвалось.
+     * @return причина штатного `Bye` либо null, если соединение оборвалось.
      */
-    private suspend fun finishConnection(link: Link, psk: ByteArray, role: Role): Boolean {
+    private suspend fun finishConnection(link: Link, psk: ByteArray, role: Role): String? {
         _status.value = ConnectionStatus.Handshaking
         DiagnosticsLog.add("шифрование: начало (${role.name})")
 
@@ -437,9 +466,6 @@ class ConnectionManager(
                 scope = scope,
             )
             messages = session
-            // Подписываем чат до старта протокола: иначе первое сообщение,
-            // пришедшее сразу после Ready, могло потеряться до attach().
-            transport.attach(session)
             session.start()
 
             val ready = try {
@@ -455,6 +481,58 @@ class ConnectionManager(
                 throw ConnectionRejectedException("Несовместимая версия протокола или отказ собеседника")
             }
 
+            if (role == Role.HOST && requireApproval) {
+                val decision = CompletableDeferred<Boolean>()
+                pendingApproval = decision
+                _joinRequest.value = JoinRequest(
+                    peer = session.peer.value ?: DeviceInfo(role = Role.GUEST, name = "Гость"),
+                )
+                _status.value = ConnectionStatus.WaitingApproval
+                val approved = try {
+                    withTimeoutOrNull(30.seconds) { decision.await() } ?: false
+                } finally {
+                    pendingApproval = null
+                    _joinRequest.value = null
+                }
+                if (!approved) {
+                    bestEffort { session.send(Bye(reason = "join_rejected")) }
+                    throw ConnectionRejectedException("Подключение гостя отклонено")
+                }
+            }
+
+            if (role == Role.HOST) {
+                transport.attach(session)
+                bestEffort {
+                    session.send(
+                        Welcome(
+                            deviceName = deviceName.take(32),
+                            media = localMedia(),
+                        ),
+                    )
+                }
+            } else {
+                // Не считаем гостя подключённым, пока хост не подтвердил вход
+                // (при включённом approval) или не прислал Welcome.
+                val welcomed = withTimeoutOrNull(35.seconds) {
+                    merge(
+                        session.welcomeReceived.filter { it }.map { true },
+                        session.state
+                            .filter {
+                                it == MessageSessionState.Closed ||
+                                    it == MessageSessionState.Failed
+                            }
+                            .map { false },
+                    ).first()
+                } ?: false
+                if (!welcomed) {
+                    if (session.peerClosed.value == "join_rejected") {
+                        throw ConnectionRejectedException("Ведущий отклонил подключение")
+                    }
+                    throw ConnectionRejectedException("Хост не подтвердил подключение")
+                }
+                transport.attach(session)
+            }
+
             _peer.value = session.peer.value
             // QR остаётся доступным: после ухода гостя хост должен иметь возможность
             // показать его снова без пересоздания комнаты.
@@ -468,7 +546,7 @@ class ConnectionManager(
                 it == MessageSessionState.Closed || it == MessageSessionState.Failed
             }
 
-            return session.peerClosed.value != null
+            return session.peerClosed.value
         } finally {
             liveness?.cancel()
             if (connected) DiagnosticsLog.add("соединение потеряно")

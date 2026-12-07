@@ -44,6 +44,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -208,10 +209,20 @@ fun ChatScreen(
                     }
                     OutlinedTextField(
                         value = draft,
-                        onValueChange = { draft = it },
+                        onValueChange = { draft = it.take(ChatRepository.MAX_TEXT_CHARS) },
                         modifier = Modifier.weight(1f),
                         placeholder = { Text("Сообщение") },
                         maxLines = 4,
+                        supportingText = if (draft.length > ChatRepository.MAX_TEXT_CHARS - 500) {
+                            {
+                                Text(
+                                    text = "${draft.length}/${ChatRepository.MAX_TEXT_CHARS}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                )
+                            }
+                        } else {
+                            null
+                        },
                     )
                     Spacer(Modifier.width(8.dp))
                     Button(
@@ -386,11 +397,27 @@ private fun MessageBubble(
                     }
 
                     message.imageBase64?.let { encoded ->
-                        val bitmap = remember(message.id) {
-                            photoCache.get(message.id) ?: runCatching {
-                                val bytes = Base64.decode(encoded, Base64.DEFAULT)
-                                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                            }.getOrNull()?.also { photoCache.put(message.id, it) }
+                        val bitmap by produceState(
+                            initialValue = photoCache.get(message.id),
+                            message.id,
+                            encoded,
+                        ) {
+                            if (value == null) {
+                                value = withContext(Dispatchers.IO) {
+                                    runCatching {
+                                        val bytes = Base64.decode(encoded, Base64.DEFAULT)
+                                        val options = BitmapFactory.Options().apply {
+                                            inSampleSize = 2
+                                        }
+                                        BitmapFactory.decodeByteArray(
+                                            bytes,
+                                            0,
+                                            bytes.size,
+                                            options,
+                                        )
+                                    }.getOrNull()?.also { photoCache.put(message.id, it) }
+                                }
+                            }
                         }
                         if (bitmap != null) {
                             Image(
@@ -496,5 +523,9 @@ private fun statusLabel(message: ChatMessage): String = when {
     else -> "✓✓ прочитано"
 }
 
-/** Небольшой кэш декодированных фото, чтобы список не декодировал их заново. */
-private val photoCache = android.util.LruCache<String, android.graphics.Bitmap>(16)
+/** Кэш декодированных фото в байтах, а не в количестве: иначе 16 крупных фото — это OOM. */
+private val photoCache = object : android.util.LruCache<String, android.graphics.Bitmap>(
+    4 * 1024 * 1024,
+) {
+    override fun sizeOf(key: String, value: android.graphics.Bitmap): Int = value.byteCount
+}

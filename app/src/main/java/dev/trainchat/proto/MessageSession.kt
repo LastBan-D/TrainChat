@@ -65,6 +65,9 @@ class MessageSession(
     private val _peerClosed = MutableStateFlow<String?>(null)
     val peerClosed: StateFlow<String?> = _peerClosed.asStateFlow()
 
+    private val _welcomeReceived = MutableStateFlow(false)
+    val welcomeReceived: StateFlow<Boolean> = _welcomeReceived.asStateFlow()
+
     private val _messages = MutableSharedFlow<Message>(extraBufferCapacity = 64)
     val messages: Flow<Message> = _messages.asSharedFlow()
 
@@ -174,6 +177,8 @@ class MessageSession(
                     )
                 }
             }
+
+            is Welcome -> _welcomeReceived.value = true
 
             is Keepalive -> Unit
 

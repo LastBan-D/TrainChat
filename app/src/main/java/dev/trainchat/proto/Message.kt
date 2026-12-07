@@ -3,7 +3,7 @@ package dev.trainchat.proto
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
-const val PROTOCOL_VERSION: Int = 1
+const val PROTOCOL_VERSION: Int = 2
 
 enum class Role { HOST, GUEST }
 
