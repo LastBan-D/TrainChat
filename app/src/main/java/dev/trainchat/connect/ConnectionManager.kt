@@ -1,15 +1,20 @@
 package dev.trainchat.connect
 
 import android.content.Context
+import android.net.Network
 import dev.trainchat.chat.SwitchableTransport
 import dev.trainchat.crypto.PairingPayload
 import dev.trainchat.crypto.SecureChannel
 import dev.trainchat.crypto.SecureChannelState
 import dev.trainchat.diag.DiagnosticsLog
+import dev.trainchat.net.HotspotCredentials
 import dev.trainchat.net.LocalAddresses
 import dev.trainchat.net.TcpClient
 import dev.trainchat.net.TcpServer
 import dev.trainchat.net.UdpDiscovery
+import dev.trainchat.net.WifiConnector
+import dev.trainchat.net.WifiHotspotController
+import dev.trainchat.net.WifiSetupException
 import dev.trainchat.proto.Bye
 import dev.trainchat.proto.DeviceInfo
 import dev.trainchat.proto.MediaInfo
@@ -38,6 +43,7 @@ import kotlin.time.Duration.Companion.seconds
 
 enum class ConnectionStatus {
     Idle,
+    StartingHotspot,
     Hosting,
     Searching,
     Connecting,
@@ -72,6 +78,8 @@ class ConnectionManager(
     private val appContext = context.applicationContext
     private val secureRandom = SecureRandom()
     private val backoff = BackoffPolicy()
+    private val hotspot = WifiHotspotController(appContext)
+    private val wifiConnector = WifiConnector(appContext)
 
     private var job: Job? = null
     private var secure: SecureChannel? = null
@@ -102,15 +110,36 @@ class ConnectionManager(
     val isHost: Boolean
         get() = roleOfSession == Role.HOST
 
-    fun startHosting() {
+    /**
+     * @param createHotspot true — поднять LocalOnlyHotspot и положить SSID/пароль
+     *        в QR; false — работать в уже существующей общей сети.
+     */
+    fun startHosting(createHotspot: Boolean = false) {
         reset()
         roleOfSession = Role.HOST
         val attemptGeneration = generation
         job = scope.launch {
-            _status.value = ConnectionStatus.Hosting
+            _status.value = if (createHotspot) {
+                ConnectionStatus.StartingHotspot
+            } else {
+                ConnectionStatus.Hosting
+            }
             try {
                 val psk = ByteArray(32).also(secureRandom::nextBytes)
                 val port = PairingPayload.DEFAULT_PORT
+
+                val hotspotCredentials: HotspotCredentials? = if (createHotspot) {
+                    try {
+                        hotspot.start().also {
+                            DiagnosticsLog.add("хост: точка доступа ${it.ssid} запущена")
+                        }
+                    } catch (error: WifiSetupException) {
+                        fail(error)
+                        return@launch
+                    }
+                } else {
+                    null
+                }
 
                 val addresses = LocalAddresses.detailed()
                     .sortedBy { (iface, _) ->
@@ -122,8 +151,19 @@ class ConnectionManager(
                 _pairing.value = PairingPayload(
                     port = port,
                     pskBase64 = Base64.getEncoder().encodeToString(psk),
-                    displayName = deviceName,
+                    displayName = deviceName.take(32),
+                    wifiSsid = hotspotCredentials?.ssid,
+                    wifiPassword = hotspotCredentials?.passphrase,
+                    // Для LocalOnlyHotspot адрес шлюза надёжнее узнать у гостя
+                    // из LinkProperties; список интерфейсов хоста может содержать
+                    // Ethernet/VPN и ввести в заблуждение.
+                    hostAddress = if (hotspotCredentials == null) {
+                        addresses.firstOrNull()?.second
+                    } else {
+                        null
+                    },
                 )
+                _status.value = ConnectionStatus.Hosting
                 DiagnosticsLog.add("хост: комната создана, порт $port")
 
                 launch {
@@ -200,14 +240,47 @@ class ConnectionManager(
         job = scope.launch {
             try {
                 var address: String? = manualHost?.takeIf { it.isNotBlank() }
+                var network: Network? = null
                 var failures = 0
+
+                // Если в QR есть SSID/пароль — сначала подключаемся к точке
+                // доступа хоста и привязываем сокеты именно к этой сети.
+                if (manualHost == null && payload.hasWifi) {
+                    _status.value = ConnectionStatus.Connecting
+                    try {
+                        network = wifiConnector.connect(payload.wifiSsid!!, payload.wifiPassword!!)
+                        address = wifiConnector.gateway(network) ?: payload.hostAddress
+                        DiagnosticsLog.add(
+                            "гость: Wi-Fi ${payload.wifiSsid}, адрес ${address ?: "неизвестен"}",
+                        )
+                    } catch (error: WifiSetupException) {
+                        fail(error)
+                        return@launch
+                    }
+                } else if (manualHost == null) {
+                    address = payload.hostAddress
+                }
 
                 // Бесконечно: ищем, подключаемся, при потере — снова.
                 while (true) {
+                    if (manualHost == null && payload.hasWifi &&
+                        (network == null || !wifiConnector.isAvailable(network))
+                    ) {
+                        _status.value = ConnectionStatus.Connecting
+                        try {
+                            network = wifiConnector.connect(payload.wifiSsid!!, payload.wifiPassword!!)
+                            address = wifiConnector.gateway(network) ?: payload.hostAddress
+                            DiagnosticsLog.add("гость: Wi-Fi переподключён")
+                        } catch (error: WifiSetupException) {
+                            fail(error)
+                            return@launch
+                        }
+                    }
+
                     if (address == null) {
                         _status.value = ConnectionStatus.Searching
                         DiagnosticsLog.add("гость: ищем хост по UDP")
-                        val found = UdpDiscovery.find(payload.port)
+                        val found = UdpDiscovery.find(payload.port, network = network)
                         if (found == null) {
                             failures++
                             _status.value = ConnectionStatus.Reconnecting
@@ -224,13 +297,14 @@ class ConnectionManager(
                     DiagnosticsLog.add("гость: подключаемся к $target:${payload.port}")
 
                     try {
-                        val link = TcpClient.connect(target, payload.port)
+                        val link = TcpClient.connect(target, payload.port, network = network)
                         failures = 0
                         val peerClosed = finishConnection(link, payload.psk(), Role.GUEST)
                         if (peerClosed) {
                             _status.value = ConnectionStatus.RoomClosed
                             _error.value = "Ведущий закрыл комнату"
                             DiagnosticsLog.add("гость: комната закрыта ведущим")
+                            wifiConnector.release()
                             closeChannel()
                             return@launch
                         }
@@ -251,6 +325,10 @@ class ConnectionManager(
                         // Раз в несколько ошибок переискиваем хост: DHCP мог выдать другой адрес.
                         if (manualHost == null && failures % 3 == 0) {
                             address = null
+                            if (payload.hasWifi) {
+                                wifiConnector.release()
+                                network = null
+                            }
                         }
                         delay(backoff.delayFor(failures))
                     }
@@ -286,6 +364,8 @@ class ConnectionManager(
         job = null
         tcpServer?.close()
         tcpServer = null
+        hotspot.stop()
+        wifiConnector.release()
         closeChannel()
 
         _pairing.value = null
@@ -444,6 +524,8 @@ class ConnectionManager(
         _error.value = error.message ?: error::class.simpleName
         _status.value = ConnectionStatus.Failed
         DiagnosticsLog.add("ошибка: ${_error.value}")
+        hotspot.stop()
+        wifiConnector.release()
         closeChannel()
     }
 

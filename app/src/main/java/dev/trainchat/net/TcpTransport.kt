@@ -1,5 +1,6 @@
 package dev.trainchat.net
 
+import android.net.Network
 import dev.trainchat.transport.Link
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -46,22 +47,29 @@ class TcpServer(private val port: Int) {
 /** TCP-клиент на госте: подключается к шлюзу точки доступа. */
 object TcpClient {
 
-    suspend fun connect(host: String, port: Int, timeoutMs: Int = 10_000): Link =
-        withContext(Dispatchers.IO) {
-            val socket = Socket()
+    suspend fun connect(
+        host: String,
+        port: Int,
+        timeoutMs: Int = 10_000,
+        network: Network? = null,
+    ): Link = withContext(Dispatchers.IO) {
+        val socket = Socket()
+        try {
+            socket.tcpNoDelay = true
+            // Для LocalOnlyHotspot трафик должен идти именно в эту сеть,
+            // иначе Android может выбрать cellular/VPN.
+            network?.bindSocket(socket)
+            socket.connect(InetSocketAddress(host, port), timeoutMs)
+        } catch (error: Throwable) {
             try {
-                socket.tcpNoDelay = true
-                socket.connect(InetSocketAddress(host, port), timeoutMs)
-            } catch (error: Throwable) {
-                try {
-                    socket.close()
-                } catch (_: Exception) {
-                    // уже закрыт
-                }
-                throw error
+                socket.close()
+            } catch (_: Exception) {
+                // уже закрыт
             }
-            TcpLink(socket)
+            throw error
         }
+        TcpLink(socket)
+    }
 }
 
 /** Локальные IPv4-адреса — нужны для диагностики и ручного подключения. */

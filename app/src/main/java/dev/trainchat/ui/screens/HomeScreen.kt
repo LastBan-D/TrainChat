@@ -119,6 +119,8 @@ private fun ConnectionCard(status: ConnectionStatus, peerName: String?) {
     val (title, subtitle, active) = when (status) {
         ConnectionStatus.Idle ->
             Triple("Не подключено", "Создайте комнату или присоединитесь", false)
+        ConnectionStatus.StartingHotspot ->
+            Triple("Создаём точку доступа…", "Разрешите Nearby Wi-Fi, если система спросит", true)
         ConnectionStatus.Hosting ->
             Triple("Ждём гостя", "Покажите QR-код другу", true)
         ConnectionStatus.Searching ->

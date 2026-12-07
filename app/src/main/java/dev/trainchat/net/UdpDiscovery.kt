@@ -1,5 +1,6 @@
 package dev.trainchat.net
 
+import android.net.Network
 import dev.trainchat.util.bestEffort
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -62,9 +63,14 @@ object UdpDiscovery {
      * Гость: ищем хост.
      * @return адрес и имя либо null, если за отведённое время никто не ответил.
      */
-    suspend fun find(port: Int, timeoutMs: Long = 15_000): DiscoveredHost? =
+    suspend fun find(
+        port: Int,
+        timeoutMs: Long = 15_000,
+        network: Network? = null,
+    ): DiscoveredHost? =
         withContext(Dispatchers.IO) {
             DatagramSocket().use { socket ->
+                network?.bindSocket(socket)
                 socket.broadcast = true
                 socket.soTimeout = 1_000
 

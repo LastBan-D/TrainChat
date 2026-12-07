@@ -31,11 +31,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import dev.trainchat.connect.ConnectionStatus
 import dev.trainchat.crypto.PairingPayload
 import dev.trainchat.di.AppGraph
+import dev.trainchat.net.WifiPermissions
 import dev.trainchat.ui.qr.QrCode
 import dev.trainchat.ui.qr.QrScanner
 
@@ -47,6 +49,7 @@ fun PairingScreen(
     onBack: () -> Unit,
     onOpenChat: () -> Unit,
 ) {
+    val context = LocalContext.current
     val connection = AppGraph.connection
     val status by connection.status.collectAsState()
     val peer by connection.peer.collectAsState()
@@ -59,6 +62,8 @@ fun PairingScreen(
     var joining by remember { mutableStateOf(false) }
     var manualIp by remember { mutableStateOf("") }
     var lastPayload by remember { mutableStateOf<PairingPayload?>(null) }
+    var hostNotice by remember { mutableStateOf<String?>(null) }
+    var wifiWarning by remember { mutableStateOf<String?>(null) }
 
     val cameraPermission = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
@@ -66,8 +71,36 @@ fun PairingScreen(
         if (!granted) scanError = "Без доступа к камере QR не отсканировать"
     }
 
+    val hostWifiPermission = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions(),
+    ) { grants ->
+        mode = PairingMode.Host
+        if (grants.isNotEmpty() && grants.values.all { it }) {
+            hostNotice = null
+            connection.startHosting(createHotspot = true)
+        } else {
+            hostNotice = "Нет разрешения на Wi-Fi. Работаем в существующей сети."
+            connection.startHosting(createHotspot = false)
+        }
+    }
+
+    val guestWifiPermission = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions(),
+    ) { grants ->
+        wifiWarning = if (grants.isNotEmpty() && grants.values.any { !it }) {
+            "Нет Nearby Wi-Fi: QR с точкой доступа не подключится автоматически"
+        } else {
+            null
+        }
+    }
+
     LaunchedEffect(mode) {
-        if (mode == PairingMode.Guest) cameraPermission.launch(Manifest.permission.CAMERA)
+        if (mode == PairingMode.Guest) {
+            cameraPermission.launch(Manifest.permission.CAMERA)
+            if (!WifiPermissions.allGranted(context)) {
+                guestWifiPermission.launch(WifiPermissions.required())
+            }
+        }
     }
 
     LaunchedEffect(status) {
@@ -99,16 +132,16 @@ fun PairingScreen(
                     Card(modifier = Modifier.fillMaxWidth()) {
                         Column(modifier = Modifier.padding(16.dp)) {
                             Text(
-                                text = "Сначала соедините телефоны по Wi-Fi",
+                                text = "Как соединить телефоны",
                                 style = MaterialTheme.typography.titleSmall,
                             )
                             Spacer(Modifier.height(6.dp))
                             Text(
-                                text = "1. На одном телефоне включите «Точка доступа Wi-Fi» " +
-                                    "в настройках.\n" +
-                                    "2. На втором подключитесь к этой сети.\n" +
-                                    "3. Вернитесь сюда: первый — «Создать комнату», " +
-                                    "второй — «Присоединиться».",
+                                text = "1. Первый телефон: «Создать комнату» — приложение " +
+                                    "поднимет точку доступа и покажет QR.\n" +
+                                    "2. Второй: «Присоединиться» и отсканируйте QR.\n" +
+                                    "3. Если точка доступа недоступна, оба телефона могут " +
+                                    "работать в уже существующей Wi-Fi-сети.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -118,7 +151,12 @@ fun PairingScreen(
                     Button(
                         onClick = {
                             mode = PairingMode.Host
-                            connection.startHosting()
+                            hostNotice = null
+                            if (WifiPermissions.allGranted(context)) {
+                                connection.startHosting(createHotspot = true)
+                            } else {
+                                hostWifiPermission.launch(WifiPermissions.required())
+                            }
                         },
                         modifier = Modifier.fillMaxWidth(),
                     ) {
@@ -137,6 +175,14 @@ fun PairingScreen(
                         text = "Покажите этот код другу",
                         style = MaterialTheme.typography.titleMedium,
                     )
+                    hostNotice?.let { notice ->
+                        Text(
+                            text = notice,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
                     if (payload == null) {
                         Text(
                             text = "Готовим комнату…",
@@ -152,6 +198,17 @@ fun PairingScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
+                    if (status == ConnectionStatus.Failed) {
+                        OutlinedButton(
+                            onClick = {
+                                hostNotice = "Точка доступа недоступна — общая Wi-Fi-сеть"
+                                connection.startHosting(createHotspot = false)
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text("Продолжить в общей сети")
+                        }
+                    }
                     if (addresses.isNotEmpty()) {
                         Text(
                             text = "Адрес в сети: ${addresses.joinToString(", ")}",
@@ -162,6 +219,14 @@ fun PairingScreen(
                 }
 
                 PairingMode.Guest -> {
+                    wifiWarning?.let { warning ->
+                        Text(
+                            text = warning,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
                     if (joining) {
                         Text(
                             text = "Ищем телефон в сети…",
@@ -265,6 +330,7 @@ private fun StatusLine(
 ) {
     val text = when (status) {
         ConnectionStatus.Idle -> "Комната не создана"
+        ConnectionStatus.StartingHotspot -> "Создаём точку доступа…"
         ConnectionStatus.Hosting -> "Ждём гостя…"
         ConnectionStatus.Searching -> "Ищем телефон в сети…"
         ConnectionStatus.Connecting -> "Открываем соединение…"

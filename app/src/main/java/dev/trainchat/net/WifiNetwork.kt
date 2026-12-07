@@ -1,0 +1,269 @@
+package dev.trainchat.net
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.content.Context
+import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.net.LinkProperties
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
+import android.net.wifi.SoftApConfiguration
+import android.net.wifi.WifiManager
+import android.net.wifi.WifiNetworkSpecifier
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import androidx.core.content.ContextCompat
+import kotlinx.coroutines.suspendCancellableCoroutine
+import java.net.Inet4Address
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+
+class WifiSetupException(message: String, cause: Throwable? = null) : Exception(message, cause)
+
+data class HotspotCredentials(
+    val ssid: String,
+    val passphrase: String,
+)
+
+/** Какие runtime-разрешения нужны для Wi-Fi API на этой версии Android. */
+object WifiPermissions {
+
+    fun required(): Array<String> =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            arrayOf(Manifest.permission.NEARBY_WIFI_DEVICES)
+        } else {
+            arrayOf(
+                Manifest.permission.ACCESS_COARSE_LOCATION,
+                Manifest.permission.ACCESS_FINE_LOCATION,
+            )
+        }
+
+    fun allGranted(context: Context): Boolean = required().all {
+        ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED
+    }
+}
+
+/**
+ * Local-only hotspot: точка доступа без интернета, которую поднимает хост.
+ *
+ * Разрешение требуется только на время жизни reservation. `stop()` обязателен
+ * при закрытии комнаты, иначе Android продолжит держать точку доступа.
+ */
+class WifiHotspotController(context: Context) {
+
+    private val appContext = context.applicationContext
+    private val wifiManager = appContext.getSystemService(WifiManager::class.java)
+    private var reservation: WifiManager.LocalOnlyHotspotReservation? = null
+
+    @SuppressLint("MissingPermission")
+    suspend fun start(): HotspotCredentials {
+        reservation?.let { return credentials(it) }
+        val manager = wifiManager
+            ?: throw WifiSetupException("Wi-Fi менеджер недоступен на этом устройстве")
+
+        return suspendCancellableCoroutine { continuation ->
+            val callback = object : WifiManager.LocalOnlyHotspotCallback() {
+                override fun onStarted(started: WifiManager.LocalOnlyHotspotReservation) {
+                    reservation = started
+                    val result = runCatching { credentials(started) }
+                    if (!continuation.isActive) {
+                        started.close()
+                        reservation = null
+                        return
+                    }
+                    result.onSuccess { continuation.resume(it) }
+                        .onFailure {
+                            started.close()
+                            reservation = null
+                            continuation.resumeWithException(
+                                WifiSetupException("Не удалось прочитать параметры точки доступа", it),
+                            )
+                        }
+                }
+
+                override fun onStopped() {
+                    reservation = null
+                    if (continuation.isActive) {
+                        continuation.resumeWithException(
+                            WifiSetupException("Точка доступа была остановлена системой"),
+                        )
+                    }
+                }
+
+                override fun onFailed(reason: Int) {
+                    reservation = null
+                    if (continuation.isActive) {
+                        continuation.resumeWithException(
+                            WifiSetupException("Не удалось создать точку доступа (код $reason)"),
+                        )
+                    }
+                }
+            }
+
+            try {
+                manager.startLocalOnlyHotspot(callback, Handler(Looper.getMainLooper()))
+            } catch (error: SecurityException) {
+                continuation.resumeWithException(
+                    WifiSetupException("Нет разрешения на создание точки доступа Wi-Fi", error),
+                )
+            } catch (error: Throwable) {
+                continuation.resumeWithException(
+                    WifiSetupException("Не удалось запустить точку доступа", error),
+                )
+            }
+
+            continuation.invokeOnCancellation {
+                reservation?.close()
+                reservation = null
+            }
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun credentials(reservation: WifiManager.LocalOnlyHotspotReservation): HotspotCredentials {
+        val configuration: SoftApConfiguration = reservation.softApConfiguration
+        val ssid = ssidOf(configuration)?.takeIf { it.isNotBlank() }
+            ?: throw WifiSetupException("Точка доступа не сообщила SSID")
+        val passphrase = configuration.passphrase?.takeIf { it.isNotBlank() }
+            ?: throw WifiSetupException("Точка доступа не сообщила пароль")
+        return HotspotCredentials(ssid = ssid, passphrase = passphrase)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun ssidOf(configuration: SoftApConfiguration): String? =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            configuration.wifiSsid?.bytes?.toString(Charsets.UTF_8)
+        } else {
+            configuration.ssid
+        }
+
+    fun stop() {
+        try {
+            reservation?.close()
+        } catch (_: Exception) {
+            // reservation уже закрыт системой
+        }
+        reservation = null
+    }
+}
+
+/**
+ * Подключение к сети по SSID/паролю через `WifiNetworkSpecifier`.
+ *
+ * Система показывает пользователю диалог подтверждения; после `onAvailable`
+ * возвращается [Network], к которому нужно привязать сокеты.
+ */
+class WifiConnector(context: Context) {
+
+    private val appContext = context.applicationContext
+    private val connectivityManager =
+        appContext.getSystemService(ConnectivityManager::class.java)
+
+    private var callback: ConnectivityManager.NetworkCallback? = null
+    private var currentNetwork: Network? = null
+    private var available = false
+
+    @SuppressLint("MissingPermission")
+    suspend fun connect(ssid: String, passphrase: String, timeoutMs: Int = 30_000): Network {
+        val manager = connectivityManager
+            ?: throw WifiSetupException("ConnectivityManager недоступен")
+        release()
+
+        val specifier = try {
+            WifiNetworkSpecifier.Builder()
+                .setSsid(ssid)
+                .setWpa2Passphrase(passphrase)
+                .build()
+        } catch (error: IllegalArgumentException) {
+            throw WifiSetupException("Некорректные SSID или пароль Wi-Fi", error)
+        }
+
+        val request = NetworkRequest.Builder()
+            .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+            .removeCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            .setNetworkSpecifier(specifier)
+            .build()
+
+        return suspendCancellableCoroutine { continuation ->
+            val networkCallback = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    currentNetwork = network
+                    available = true
+                    if (continuation.isActive) continuation.resume(network)
+                }
+
+                override fun onUnavailable() {
+                    available = false
+                    currentNetwork = null
+                    if (continuation.isActive) {
+                        continuation.resumeWithException(
+                            WifiSetupException(
+                                "Сеть «$ssid» не найдена или пользователь отклонил подключение",
+                            ),
+                        )
+                    }
+                }
+
+                override fun onLost(network: Network) {
+                    if (currentNetwork == network) {
+                        available = false
+                        currentNetwork = null
+                    }
+                }
+            }
+
+            callback = networkCallback
+            try {
+                manager.requestNetwork(request, networkCallback, timeoutMs)
+            } catch (error: SecurityException) {
+                callback = null
+                if (continuation.isActive) {
+                    continuation.resumeWithException(
+                        WifiSetupException("Нет разрешения на подключение к Wi-Fi", error),
+                    )
+                }
+            } catch (error: Throwable) {
+                callback = null
+                if (continuation.isActive) {
+                    continuation.resumeWithException(
+                        WifiSetupException("Не удалось запросить Wi-Fi сеть", error),
+                    )
+                }
+            }
+
+            continuation.invokeOnCancellation { release() }
+        }
+    }
+
+    fun isAvailable(network: Network): Boolean = available && currentNetwork == network
+
+    /** Адрес шлюза точки доступа — обычно это хост. */
+    fun gateway(network: Network): String? {
+        val manager = connectivityManager ?: return null
+        val properties: LinkProperties = runCatching { manager.getLinkProperties(network) }
+            .getOrNull() ?: return null
+
+        val routeGateway = properties.routes
+            .asSequence()
+            .filter { it.isDefaultRoute }
+            .mapNotNull { it.gateway as? Inet4Address }
+            .firstOrNull()
+        if (routeGateway != null) return routeGateway.hostAddress
+
+        return properties.dhcpServerAddress?.hostAddress
+    }
+
+    fun release() {
+        try {
+            callback?.let { connectivityManager?.unregisterNetworkCallback(it) }
+        } catch (_: Exception) {
+            // callback уже снят системой
+        }
+        callback = null
+        currentNetwork = null
+        available = false
+    }
+}
