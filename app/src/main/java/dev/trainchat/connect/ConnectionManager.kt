@@ -37,6 +37,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import java.security.SecureRandom
 import java.util.Base64
 import kotlin.time.Duration.Companion.seconds
@@ -130,9 +131,10 @@ class ConnectionManager(
 
                 val hotspotCredentials: HotspotCredentials? = if (createHotspot) {
                     try {
-                        hotspot.start().also {
-                            DiagnosticsLog.add("хост: точка доступа ${it.ssid} запущена")
-                        }
+                        val credentials = withTimeoutOrNull(15.seconds) { hotspot.start() }
+                            ?: throw WifiSetupException("Таймаут создания точки доступа")
+                        DiagnosticsLog.add("хост: точка доступа ${credentials.ssid} запущена")
+                        credentials
                     } catch (error: WifiSetupException) {
                         fail(error)
                         return@launch
