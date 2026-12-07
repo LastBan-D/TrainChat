@@ -273,6 +273,7 @@ fun PlayerScreen(
                         modifier = Modifier.weight(1f),
                     )
                 }
+                if (connectionStatus == ConnectionStatus.Connected) {
                 ChatDock(
                     messages = messages,
                     unread = unread,
@@ -283,6 +284,7 @@ fun PlayerScreen(
                         .width(340.dp)
                         .fillMaxHeight(),
                 )
+                }
             }
         } else {
             Column(modifier = Modifier.fillMaxSize()) {
@@ -319,6 +321,7 @@ fun PlayerScreen(
                         .weight(1f),
                 )
                 val animatedChatHeight by animateDpAsState(chatHeight, label = "chat-height")
+                if (connectionStatus == ConnectionStatus.Connected) {
                 ChatDock(
                     messages = messages,
                     unread = unread,
@@ -330,6 +333,7 @@ fun PlayerScreen(
                         .height(animatedChatHeight)
                         .imePadding(),
                 )
+                }
             }
         }
 
@@ -375,6 +379,7 @@ private fun PlayerTopBar(
     unread: Int,
 ) {
     val colors = LocalTcStatusColors.current
+    val hasRoom = status != ConnectionStatus.Idle
     val (syncLabel, syncColor) = when (status) {
         ConnectionStatus.Connected -> "Синхронно" to colors.connected
         ConnectionStatus.Reconnecting,
@@ -401,7 +406,7 @@ private fun PlayerTopBar(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
-        if (participantCount > 0) {
+        if (hasRoom && participantCount > 0) {
             Icon(
                 Icons.Filled.Person,
                 contentDescription = null,
@@ -415,12 +420,15 @@ private fun PlayerTopBar(
                 modifier = Modifier.padding(start = 2.dp, end = 6.dp),
             )
         }
-        Text(
-            text = syncLabel,
-            style = MaterialTheme.typography.labelSmall,
-            color = syncColor,
-            modifier = Modifier.padding(horizontal = 6.dp),
-        )
+        if (hasRoom) {
+            Text(
+                text = syncLabel,
+                style = MaterialTheme.typography.labelSmall,
+                color = syncColor,
+                modifier = Modifier.padding(horizontal = 6.dp),
+            )
+        }
+        if (hasRoom) {
         IconButton(onClick = onChat) {
             Box {
                 Icon(Icons.Filled.Email, contentDescription = "Чат", tint = Color.White)
@@ -437,6 +445,7 @@ private fun PlayerTopBar(
                     )
                 }
             }
+        }
         }
         IconButton(onClick = onMenu) {
             Icon(Icons.Filled.MoreVert, contentDescription = "Ещё", tint = Color.White)

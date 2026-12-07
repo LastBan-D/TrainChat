@@ -348,7 +348,7 @@ private fun MovieGridCard(
                 text = movie.name,
                 modifier = Modifier.padding(10.dp),
                 style = MaterialTheme.typography.titleMedium,
-                maxLines = 2,
+                maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
         }
@@ -391,7 +391,7 @@ private fun MovieListRow(
                 Text(
                     text = movie.name,
                     style = MaterialTheme.typography.titleMedium,
-                    maxLines = 2,
+                    maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
                 val meta = listOfNotNull(

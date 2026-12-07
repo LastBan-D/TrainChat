@@ -76,6 +76,7 @@ fun JoinRoomScreen(
     var scanError by remember { mutableStateOf<String?>(null) }
     var manualIp by remember { mutableStateOf("") }
     var roomCode by remember { mutableStateOf("") }
+    var showAdvanced by remember { mutableStateOf(false) }
     var lastPayload by remember { mutableStateOf<PairingPayload?>(null) }
     var scannerKey by remember { mutableIntStateOf(0) }
 
@@ -268,6 +269,13 @@ fun JoinRoomScreen(
                 if (!connecting && !hasError && !permissionDenied && permissionResolved &&
                     wifiGranted && cameraGranted
                 ) {
+                    Text(
+                        text = "Наведите камеру на QR-код ведущего",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
                     Card(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -362,65 +370,80 @@ fun JoinRoomScreen(
                     }
                 }
 
-                OutlinedTextField(
-                    value = manualIp,
-                    onValueChange = { manualIp = it },
+                TextButton(
+                    onClick = { showAdvanced = !showAdvanced },
                     modifier = Modifier.fillMaxWidth(),
-                    label = { Text("Адрес хоста, например 192.168.43.1") },
-                    enabled = manualAddressAllowed,
-                    singleLine = true,
-                    shape = RoundedCornerShape(16.dp),
-                )
-                OutlinedButton(
-                    onClick = {
-                        lastPayload?.let { connection.joinAt(it, manualIp) }
-                    },
-                    enabled = manualIp.isNotBlank() && lastPayload != null &&
-                        manualAddressAllowed,
-                    modifier = Modifier.fillMaxWidth().height(48.dp),
                 ) {
-                    Text("Подключиться по адресу")
+                    Text(
+                        if (showAdvanced) {
+                            "Скрыть дополнительные способы"
+                        } else {
+                            "Другие способы подключения"
+                        },
+                    )
                 }
-                Text(
-                    text = if (manualAddressAllowed) {
-                        "Адрес нужен, если хост в общей Wi-Fi-сети, а поиск не сработал."
-                    } else {
-                        "Для комнаты с точкой доступа подключитесь по QR — адрес без сети Wi-Fi не поможет."
-                    },
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
 
-                Text(
-                    text = "Нет камеры? Вставьте код комнаты с экрана ведущего.",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                OutlinedTextField(
-                    value = roomCode,
-                    onValueChange = { roomCode = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    label = { Text("Код комнаты") },
-                    singleLine = true,
-                    shape = RoundedCornerShape(16.dp),
-                )
-                OutlinedButton(
-                    onClick = {
-                        val decoded = runCatching { PairingPayload.decode(roomCode.trim()) }
-                        decoded
-                            .onSuccess {
-                                lastPayload = it
-                                scanError = null
-                                connection.join(it)
-                            }
-                            .onFailure {
-                                scanError = "Код комнаты не распознан"
-                            }
-                    },
-                    enabled = roomCode.isNotBlank(),
-                    modifier = Modifier.fillMaxWidth().height(48.dp),
-                ) {
-                    Text("Подключиться по коду")
+                if (showAdvanced) {
+                    OutlinedTextField(
+                        value = manualIp,
+                        onValueChange = { manualIp = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text("Адрес хоста, например 192.168.43.1") },
+                        enabled = manualAddressAllowed,
+                        singleLine = true,
+                        shape = RoundedCornerShape(16.dp),
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            lastPayload?.let { connection.joinAt(it, manualIp) }
+                        },
+                        enabled = manualIp.isNotBlank() && lastPayload != null &&
+                            manualAddressAllowed,
+                        modifier = Modifier.fillMaxWidth().height(48.dp),
+                    ) {
+                        Text("Подключиться по адресу")
+                    }
+                    Text(
+                        text = if (manualAddressAllowed) {
+                            "Адрес нужен, если хост в общей Wi-Fi-сети, а поиск не сработал."
+                        } else {
+                            "Для комнаты с точкой доступа подключитесь по QR — адрес без сети Wi-Fi не поможет."
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+
+                    Text(
+                        text = "Нет камеры? Вставьте код комнаты с экрана ведущего.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    OutlinedTextField(
+                        value = roomCode,
+                        onValueChange = { roomCode = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text("Код комнаты") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(16.dp),
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            val decoded = runCatching { PairingPayload.decode(roomCode.trim()) }
+                            decoded
+                                .onSuccess {
+                                    lastPayload = it
+                                    scanError = null
+                                    connection.join(it)
+                                }
+                                .onFailure {
+                                    scanError = "Код комнаты не распознан"
+                                }
+                        },
+                        enabled = roomCode.isNotBlank(),
+                        modifier = Modifier.fillMaxWidth().height(48.dp),
+                    ) {
+                        Text("Подключиться по коду")
+                    }
                 }
             }
         }

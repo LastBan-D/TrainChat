@@ -60,6 +60,7 @@ fun CreateRoomScreen(onBack: () -> Unit) {
     var notice by remember { mutableStateOf<String?>(null) }
     var confirmClose by remember { mutableStateOf(false) }
     var pendingHotspot by remember { mutableStateOf(false) }
+    var showCode by remember { mutableStateOf(false) }
 
     val wifiPermission = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
@@ -273,19 +274,24 @@ fun CreateRoomScreen(onBack: () -> Unit) {
                             ) {
                                 Text("Скопировать код комнаты")
                             }
-                            Text(
-                                text = "Если камера недоступна, отправьте гостю код комнаты " +
-                                    "и попросите вставить его на экране «Присоединиться».",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                textAlign = TextAlign.Center,
-                            )
-                            Text(
-                                text = data.encode(),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                textAlign = TextAlign.Center,
-                            )
+                            TextButton(onClick = { showCode = !showCode }) {
+                                Text(if (showCode) "Скрыть код" else "Показать код")
+                            }
+                            if (showCode) {
+                                Text(
+                                    text = "Если камера недоступна, отправьте гостю этот код " +
+                                        "и попросите вставить его на экране «Присоединиться».",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    textAlign = TextAlign.Center,
+                                )
+                                Text(
+                                    text = data.encode(),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    textAlign = TextAlign.Center,
+                                )
+                            }
                         }
                     }
                 }

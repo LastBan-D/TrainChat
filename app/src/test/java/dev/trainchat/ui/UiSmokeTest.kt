@@ -60,7 +60,7 @@ class UiSmokeTest {
         composeTestRule.onNodeWithText("Создать комнату").fetchSemanticsNode()
         composeTestRule.onNodeWithText("Присоединиться").fetchSemanticsNode()
         composeTestRule.onNodeWithText("Библиотека").fetchSemanticsNode()
-        composeTestRule.onNodeWithText("Не подключено").fetchSemanticsNode()
+        composeTestRule.onNodeWithText("Смотреть вместе").fetchSemanticsNode()
     }
 
     @Test
@@ -79,7 +79,7 @@ class UiSmokeTest {
         }
 
         composeTestRule.onNodeWithText("TrainChat").fetchSemanticsNode()
-        composeTestRule.onNodeWithText("Не подключено").fetchSemanticsNode()
+        composeTestRule.onNodeWithText("Смотреть вместе").fetchSemanticsNode()
     }
 
     @Test

@@ -62,7 +62,6 @@ fun HomeScreen(
     val movieUri by MovieLibrary.uri.collectAsState()
     val movieName by MovieLibrary.name.collectAsState()
     val movieInfo by MovieLibrary.info.collectAsState()
-    val presentation = connectionPresentation(status, peer?.name)
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -92,7 +91,6 @@ fun HomeScreen(
                     )
                     LocalNetworkHint()
                 }
-                TcStatusPill(status = status, peerName = peer?.name)
             }
         }
 
@@ -151,7 +149,7 @@ fun HomeScreen(
                             Text(
                                 text = movieName ?: "Выбранный фильм",
                                 style = MaterialTheme.typography.titleMedium,
-                                maxLines = 2,
+                                maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
                             val meta = listOfNotNull(
@@ -208,63 +206,6 @@ fun HomeScreen(
                     }
                 }
             }
-        }
-
-        item {
-            TcSectionHeader(
-                title = "Комната",
-                actionLabel = "Открыть",
-                onAction = onRooms,
-            )
-        }
-        item {
-            Card(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable(onClick = onRooms),
-                shape = RoundedCornerShape(20.dp),
-            ) {
-                Row(
-                    modifier = Modifier.padding(16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(10.dp)
-                            .clip(CircleShape)
-                            .background(presentation.color),
-                    )
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(presentation.title, style = MaterialTheme.typography.titleMedium)
-                        Text(
-                            presentation.detail,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    if (unread > 0) {
-                        Text(
-                            text = unread.toString(),
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.primary)
-                                .padding(horizontal = 8.dp, vertical = 2.dp),
-                            color = MaterialTheme.colorScheme.onPrimary,
-                            style = MaterialTheme.typography.labelMedium,
-                        )
-                    }
-                }
-            }
-        }
-
-        item {
-            Spacer(Modifier.height(4.dp))
-            Text(
-                text = "v${BuildConfig.VERSION_NAME} · локальная сеть",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
         }
     }
 }
