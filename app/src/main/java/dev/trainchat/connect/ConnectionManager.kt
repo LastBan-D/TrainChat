@@ -160,7 +160,12 @@ class ConnectionManager(
                     // из LinkProperties; список интерфейсов хоста может содержать
                     // Ethernet/VPN и ввести в заблуждение.
                     hostAddress = if (hotspotCredentials == null) {
-                        addresses.firstOrNull()?.second
+                        addresses.firstOrNull { (iface, _) ->
+                            iface.startsWith("tun").not() &&
+                                iface.startsWith("ppp").not() &&
+                                iface.startsWith("rmnet").not() &&
+                                !iface.contains("happ")
+                        }?.second
                     } else {
                         null
                     },
