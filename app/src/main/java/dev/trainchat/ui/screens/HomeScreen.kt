@@ -32,6 +32,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -64,6 +65,7 @@ fun HomeScreen(
     onRooms: () -> Unit,
     onWatch: () -> Unit,
     onOpenChat: () -> Unit,
+    onRestoreSession: () -> Unit,
 ) {
     val status by AppGraph.connection.status.collectAsState()
     val peer by AppGraph.connection.peer.collectAsState()
@@ -73,6 +75,9 @@ fun HomeScreen(
     val movieName by MovieLibrary.name.collectAsState()
     val movieInfo by MovieLibrary.info.collectAsState()
     var showStartSheet by remember { mutableStateOf(false) }
+    val canRestore = remember(status) {
+        status == ConnectionStatus.Idle && AppGraph.hasSavedSession()
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -116,6 +121,17 @@ fun HomeScreen(
                 onWatch = onWatch,
                 onOpenChat = onOpenChat,
             )
+        }
+
+        if (canRestore) {
+            item {
+                TextButton(
+                    onClick = onRestoreSession,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("Вернуться в комнату")
+                }
+            }
         }
 
         if (movieUri != null) {

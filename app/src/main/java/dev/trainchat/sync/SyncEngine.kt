@@ -161,6 +161,21 @@ class SyncEngine(
     /** Смещение часов в миллисекундах — для экрана диагностики. */
     fun offsetMs(): Long? = offsets.offsetNanos()?.div(1_000_000)
 
+    /** Текущее расхождение с хостом в миллисекундах — для индикатора в плеере. */
+    fun errorMsFor(currentPositionMs: Long): Long? {
+        if (isHost()) return null
+        if (!anchorIsFresh()) return null
+        val anchor = _remoteAnchor.value ?: return null
+        val offset = offsets.offsetNanos() ?: return null
+        val targetMs = if (anchor.playing) {
+            val elapsedMs = (clockNanos() + offset - anchor.hostTimeNanos) / 1_000_000
+            maxOf(0L, anchor.positionMs + elapsedMs + audioOffsetMs())
+        } else {
+            maxOf(0L, anchor.positionMs + audioOffsetMs())
+        }
+        return targetMs - currentPositionMs
+    }
+
     fun sampleCount(): Int = offsets.sampleCount()
 
     private suspend fun handle(message: Message) {

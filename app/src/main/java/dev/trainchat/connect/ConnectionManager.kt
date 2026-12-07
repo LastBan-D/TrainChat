@@ -6,6 +6,7 @@ import dev.trainchat.chat.SwitchableTransport
 import dev.trainchat.crypto.PairingPayload
 import dev.trainchat.crypto.SecureChannel
 import dev.trainchat.crypto.SecureChannelState
+import dev.trainchat.data.SettingsStore
 import dev.trainchat.diag.DiagnosticsLog
 import dev.trainchat.net.HotspotCredentials
 import dev.trainchat.net.LocalAddresses
@@ -171,7 +172,7 @@ class ConnectionManager(
      * @param createHotspot true — поднять LocalOnlyHotspot и положить SSID/пароль
      *        в QR; false — работать в уже существующей общей сети.
      */
-    fun startHosting(createHotspot: Boolean = false) {
+    fun startHosting(createHotspot: Boolean = false, restore: PairingPayload? = null) {
         reset()
         roleOfSession = Role.HOST
         val attemptGeneration = generation
@@ -182,8 +183,8 @@ class ConnectionManager(
                 ConnectionStatus.Hosting
             }
             try {
-                val psk = ByteArray(32).also(secureRandom::nextBytes)
-                val port = PairingPayload.DEFAULT_PORT
+                val psk = restore?.psk() ?: ByteArray(32).also(secureRandom::nextBytes)
+                val port = restore?.port ?: PairingPayload.DEFAULT_PORT
 
                 val hotspotCredentials: HotspotCredentials? = if (createHotspot) {
                     try {
@@ -227,6 +228,7 @@ class ConnectionManager(
                     },
                 )
                 _lastPayload.value = _pairing.value
+                saveSession(Role.HOST)
                 _status.value = ConnectionStatus.Hosting
                 DiagnosticsLog.add("хост: комната создана, порт $port")
 
@@ -419,6 +421,7 @@ class ConnectionManager(
      */
     fun closeRoom() {
         generation++
+        SettingsStore.clearSavedSession()
         roleOfSession?.let { role ->
             DiagnosticsLog.add("комната: закрытие (${role.name})")
         }
@@ -546,6 +549,7 @@ class ConnectionManager(
                 }
             }
             _status.value = ConnectionStatus.Connected
+            saveSession(role)
             DiagnosticsLog.add("подключено: ${session.peer.value?.name ?: "собеседник"}")
 
             liveness = scope.launch { livenessLoop(link, session) }
@@ -737,6 +741,14 @@ class ConnectionManager(
         _failure.value = null
     }
 
+    private fun saveSession(role: Role) {
+        val payload = if (role == Role.HOST) _pairing.value else _lastPayload.value
+        if (payload == null) return
+        SettingsStore.savedSessionRole = role.name.lowercase()
+        SettingsStore.savedSessionPayload = payload.encode()
+        SettingsStore.savedSessionAt = System.currentTimeMillis()
+    }
+
     private fun isTransientWifiError(error: WifiSetupException): Boolean = when (error.kind) {
         WifiErrorKind.WIFI_OFF,
         WifiErrorKind.LOCATION_OFF,
@@ -749,7 +761,9 @@ class ConnectionManager(
         -> false
     }
 
-    private fun handleGuestClose(reason: String) {        if (reason == "join_rejected") {
+    private fun handleGuestClose(reason: String) {
+        SettingsStore.clearSavedSession()
+        if (reason == "join_rejected") {
             setFailure(ConnectionFailureKind.JOIN_REJECTED, "Ведущий отклонил подключение")
         } else {
             val message = "Ведущий закрыл комнату"

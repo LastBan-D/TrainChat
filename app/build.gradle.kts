@@ -23,8 +23,8 @@ android {
         applicationId = "dev.trainchat"
         minSdk = 31
         targetSdk = 36
-        versionCode = 28
-        versionName = "2.1.7"
+        versionCode = 29
+        versionName = "2.1.8"
     }
 
     signingConfigs {
@@ -89,6 +89,7 @@ dependencies {
     implementation(libs.androidx.exifinterface)
     implementation(libs.zxing.core)
     implementation(libs.androidx.media3.exoplayer)
+    implementation(libs.androidx.media3.session)
     implementation(libs.androidx.media3.ui)
 
     debugImplementation(libs.androidx.compose.ui.tooling)

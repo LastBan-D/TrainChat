@@ -110,6 +110,14 @@ fun AppNavHost() {
                     onRooms = { openRoot(Routes.ROOMS) },
                     onWatch = { navController.navigate(Routes.WATCH) },
                     onOpenChat = { navController.navigate(Routes.CHAT) },
+                    onRestoreSession = {
+                        if (AppGraph.hasSavedSession()) {
+                            val host = AppGraph.restoreLastSession()
+                            navController.navigate(if (host) Routes.CREATE else Routes.JOIN) {
+                                launchSingleTop = true
+                            }
+                        }
+                    },
                 )
             }
 

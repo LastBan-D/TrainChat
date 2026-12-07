@@ -47,6 +47,7 @@ fun SettingsScreen(
     var showText by remember { mutableStateOf(SettingsStore.showTextInNotifications) }
     var keepAwake by remember { mutableStateOf(SettingsStore.keepScreenOnInPlayer) }
     var powerSaving by remember { mutableStateOf(SettingsStore.powerSaving) }
+    var pauseInBackground by remember { mutableStateOf(SettingsStore.pauseInBackground) }
     var confirmClear by remember { mutableStateOf(false) }
     var confirmRooms by remember { mutableStateOf(false) }
     var confirmDisconnect by remember { mutableStateOf(false) }
@@ -127,6 +128,15 @@ fun SettingsScreen(
                             onCheckedChange = {
                                 powerSaving = it
                                 SettingsStore.powerSaving = it
+                            },
+                        )
+                        SettingRow(
+                            title = "Пауза в фоне",
+                            subtitle = "Останавливать видео при сворачивании приложения",
+                            checked = pauseInBackground,
+                            onCheckedChange = {
+                                pauseInBackground = it
+                                SettingsStore.pauseInBackground = it
                             },
                         )
                     }

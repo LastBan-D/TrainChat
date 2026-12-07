@@ -3,6 +3,7 @@ package dev.trainchat.ui.screens
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -52,6 +53,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -64,6 +66,9 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.annotation.OptIn
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.MediaItem
@@ -72,7 +77,10 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.DefaultMediaDescriptionAdapter
+import androidx.media3.ui.PlayerNotificationManager
 import androidx.media3.ui.PlayerView
+import dev.trainchat.MainActivity
 import dev.trainchat.R
 import dev.trainchat.chat.ChatMessage
 import dev.trainchat.connect.ConnectionStatus
@@ -92,6 +100,7 @@ import kotlinx.coroutines.launch
 
 private enum class ChatDockState { Hidden, Peek, Half, Full }
 
+@OptIn(UnstableApi::class)
 @Composable
 fun PlayerScreen(
     onBack: () -> Unit,
@@ -113,6 +122,12 @@ fun PlayerScreen(
     val mediaMismatch = localMedia != null &&
         peer?.media != null &&
         !localMedia!!.sameAs(peer!!.media!!)
+    val mismatchLabel = if (mediaMismatch) {
+        peer?.media?.name?.takeIf { it.isNotBlank() }?.let { "У собеседника другой фильм: $it" }
+            ?: "Файлы отличаются — синхронизация может не совпасть"
+    } else {
+        null
+    }
 
     var menuVisible by remember { mutableStateOf(false) }
     var isPlaying by remember { mutableStateOf(false) }
@@ -122,7 +137,37 @@ fun PlayerScreen(
     var chatState by remember { mutableStateOf(ChatDockState.Peek) }
     var controlsVisible by remember { mutableStateOf(true) }
     var fullscreen by remember { mutableStateOf(false) }
+    var syncErrorMs by remember { mutableStateOf<Long?>(null) }
     val player = remember { PlaybackController.get(context) }
+    val mediaSession = remember { PlaybackController.mediaSession(context) }
+    val playbackNotification = remember {
+        val channelId = "playback"
+        context.getSystemService(android.app.NotificationManager::class.java)
+            ?.createNotificationChannel(
+                android.app.NotificationChannel(
+                    channelId,
+                    "Воспроизведение",
+                    android.app.NotificationManager.IMPORTANCE_LOW,
+                ),
+            )
+        val openIntent = android.app.PendingIntent.getActivity(
+            context,
+            2,
+            android.content.Intent(context, MainActivity::class.java),
+            android.app.PendingIntent.FLAG_UPDATE_CURRENT or
+                android.app.PendingIntent.FLAG_IMMUTABLE,
+        )
+        PlayerNotificationManager.Builder(context, 3001, channelId)
+            .setMediaDescriptionAdapter(DefaultMediaDescriptionAdapter(openIntent))
+            .setSmallIconResourceId(R.drawable.ic_launcher_foreground)
+            .build()
+            .apply {
+                setMediaSessionToken(mediaSession.platformToken)
+                setUsePreviousAction(false)
+                setUseNextAction(false)
+                setUseStopAction(false)
+            }
+    }
     val sync = AppGraph.sync
     val uiScope = rememberCoroutineScope()
     val activity = context as? android.app.Activity
@@ -164,6 +209,11 @@ fun PlayerScreen(
                 }
             }
         }
+    }
+
+    DisposableEffect(playbackNotification) {
+        playbackNotification.setPlayer(player)
+        onDispose { playbackNotification.setPlayer(null) }
     }
 
     DisposableEffect(player) {
@@ -235,10 +285,30 @@ fun PlayerScreen(
         onDispose { view.keepScreenOn = false }
     }
 
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(lifecycle, player) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP && SettingsStore.pauseInBackground &&
+                player.isPlaying
+            ) {
+                // Ушли в фон/на звонок — ставим на паузу, чтобы не терять
+                // синхронизацию и не тратить батарею без зрителя.
+                player.pause()
+            }
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
+
     LaunchedEffect(player) {
         while (isActive) {
             positionMs = player.currentPosition.coerceAtLeast(0L)
             durationMs = player.duration.takeIf { it > 0 } ?: 0L
+            syncErrorMs = if (AppGraph.connection.isHost) {
+                null
+            } else {
+                sync.errorMsFor(positionMs)
+            }
             delay(500)
         }
     }
@@ -246,11 +316,32 @@ fun PlayerScreen(
     LaunchedEffect(uri) {
         val selected = uri ?: return@LaunchedEffect
         playerError = null
-        if (player.currentMediaItem?.localConfiguration?.uri != selected) {
+        val freshMedia = player.currentMediaItem?.localConfiguration?.uri != selected
+        if (freshMedia) {
             player.setMediaItem(MediaItem.fromUri(selected))
             player.prepare()
         }
         MediaLibraryStore.markPlayed(selected)
+
+        // Продолжаем с места только в одиночном просмотре: в комнате
+        // позицией управляет хост.
+        if (connectionStatus != ConnectionStatus.Connected && player.currentPosition < 2_000L) {
+            val saved = SettingsStore.resumePosition(selected.toString())
+            val duration = player.duration
+            if (saved > 5_000L && (duration <= 0 || saved < duration - 5_000L)) {
+                player.seekTo(saved)
+            }
+        }
+    }
+
+    DisposableEffect(uri) {
+        onDispose {
+            val selected = uri ?: return@onDispose
+            val duration = player.duration
+            val position = player.currentPosition
+            val save = if (duration > 0 && position < duration - 5_000L) position else 0L
+            SettingsStore.setResumePosition(selected.toString(), save)
+        }
     }
 
     LaunchedEffect(sync) {
@@ -280,6 +371,7 @@ fun PlayerScreen(
                             title = movieName ?: "Совместный просмотр",
                             status = connectionStatus,
                             participantCount = if (participants.size > 2) participants.size else 0,
+                            syncErrorMs = syncErrorMs,
                             onBack = onBack,
                             onMenu = { menuVisible = true },
                             onChat = { chatState = if (chatState == ChatDockState.Hidden) ChatDockState.Peek else ChatDockState.Hidden },
@@ -289,7 +381,7 @@ fun PlayerScreen(
                     VideoArea(
                         player = player,
                         uri = uri,
-                        mediaMismatch = mediaMismatch,
+                        mismatchLabel = mismatchLabel,
                         playerError = playerError,
                         isPlaying = isPlaying,
                         positionMs = positionMs,
@@ -329,6 +421,7 @@ fun PlayerScreen(
                         title = movieName ?: "Совместный просмотр",
                         status = connectionStatus,
                         participantCount = if (participants.size > 2) participants.size else 0,
+                            syncErrorMs = syncErrorMs,
                         onBack = onBack,
                         onMenu = { menuVisible = true },
                         onChat = {
@@ -345,7 +438,7 @@ fun PlayerScreen(
                 VideoArea(
                     player = player,
                     uri = uri,
-                    mediaMismatch = mediaMismatch,
+                    mismatchLabel = mismatchLabel,
                     playerError = playerError,
                     isPlaying = isPlaying,
                     positionMs = positionMs,
@@ -427,6 +520,7 @@ private fun PlayerTopBar(
     title: String,
     status: ConnectionStatus,
     participantCount: Int,
+    syncErrorMs: Long?,
     onBack: () -> Unit,
     onMenu: () -> Unit,
     onChat: () -> Unit,
@@ -475,8 +569,15 @@ private fun PlayerTopBar(
             )
         }
         if (hasRoom) {
+            val driftLabel = if (status == ConnectionStatus.Connected && syncErrorMs != null) {
+                val value = syncErrorMs
+                val sign = if (value > 0) "+" else ""
+                "$syncLabel · $sign${value} мс"
+            } else {
+                syncLabel
+            }
             Text(
-                text = syncLabel,
+                text = driftLabel,
                 style = MaterialTheme.typography.labelSmall,
                 color = syncColor,
                 modifier = Modifier.padding(horizontal = 6.dp),
@@ -512,7 +613,7 @@ private fun PlayerTopBar(
 private fun VideoArea(
     player: ExoPlayer,
     uri: android.net.Uri?,
-    mediaMismatch: Boolean,
+    mismatchLabel: String?,
     playerError: String?,
     isPlaying: Boolean,
     positionMs: Long,
@@ -525,6 +626,8 @@ private fun VideoArea(
     landscape: Boolean,
     modifier: Modifier = Modifier,
 ) {
+    val latestPosition by rememberUpdatedState(positionMs)
+    val latestDuration by rememberUpdatedState(durationMs)
     Column(modifier = modifier) {
         Box(
             modifier = if (landscape) {
@@ -553,9 +656,18 @@ private fun VideoArea(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .clickable(onClick = onTap),
+                        .pointerInput(Unit) {
+                            detectTapGestures(
+                                onTap = { onTap() },
+                                onDoubleTap = { offset ->
+                                    val delta = if (offset.x > size.width / 2f) 10_000L else -10_000L
+                                    val max = latestDuration.takeIf { it > 0 } ?: Long.MAX_VALUE
+                                    onSeek((latestPosition + delta).coerceIn(0L, max))
+                                },
+                            )
+                        },
                 )
-                if (mediaMismatch) {
+                if (mismatchLabel != null) {
                     Card(
                         modifier = Modifier
                             .align(Alignment.TopCenter)
@@ -565,7 +677,7 @@ private fun VideoArea(
                         ),
                     ) {
                         Text(
-                            text = "Файлы отличаются — синхронизация может не совпасть",
+                            text = mismatchLabel,
                             modifier = Modifier.padding(10.dp),
                             style = MaterialTheme.typography.bodySmall,
                         )

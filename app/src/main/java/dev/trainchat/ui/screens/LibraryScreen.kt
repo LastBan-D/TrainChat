@@ -1,6 +1,7 @@
 package dev.trainchat.ui.screens
 
 import android.Manifest
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -46,6 +47,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -61,7 +63,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.core.net.toUri
 import dev.trainchat.data.SettingsStore
+import dev.trainchat.di.AppGraph
 import dev.trainchat.media.LibraryMovie
 import dev.trainchat.media.MediaLibraryStore
 import dev.trainchat.media.MediaProbe
@@ -128,6 +132,19 @@ fun LibraryScreen(
             error = null
             val found = MediaStoreScanner.scan(context)
             MediaLibraryStore.addAll(found)
+            // Убираем записи, файлы которых уже удалены с телефона.
+            val stale = withContext(Dispatchers.IO) {
+                MediaLibraryStore.movies.value
+                    .filterNot { fileExists(context, it.uri) }
+                    .map { it.uri }
+            }
+            stale.forEach { uri ->
+                try {
+                    MediaLibraryStore.remove(uri.toUri())
+                } catch (_: Exception) {
+                    // запись уже удалена
+                }
+            }
             if (found.isEmpty()) {
                 error = "Видео не найдены. Добавьте файл вручную."
             }
@@ -192,6 +209,24 @@ fun LibraryScreen(
                 "n:${movie.name}"
             }
         }
+
+    // Если в комнате уже выбран фильм, автоматически подбираем его локально:
+    // сначала по SHA-256, затем по размеру и длительности.
+    val peerInfo by AppGraph.connection.peer.collectAsState()
+    val remoteMedia = peerInfo?.media
+    LaunchedEffect(remoteMedia?.sha256, remoteMedia?.sizeBytes, remoteMedia?.durationMs, movies) {
+        val target = remoteMedia?.let { remote ->
+            movies.firstOrNull { movie ->
+                remote.sha256 != null && movie.sha256 == remote.sha256
+            } ?: movies.firstOrNull { movie ->
+                remote.sizeBytes != null &&
+                    remote.durationMs != null &&
+                    movie.sizeBytes == remote.sizeBytes &&
+                    movie.durationMs == remote.durationMs
+            }
+        } ?: return@LaunchedEffect
+        if (selectedUri?.toString() != target.uri) select(target)
+    }
 
     Column(modifier = Modifier.fillMaxSize()) {
         TcScreenTopBar(
@@ -440,3 +475,10 @@ private fun displayName(context: android.content.Context, uri: Uri): String {
     cursor?.use { if (it.moveToFirst()) return it.getString(0) }
     return uri.lastPathSegment ?: "Фильм"
 }
+
+/** Существует ли ещё файл по URI (MediaStore или SAF). */
+private fun fileExists(context: Context, uri: String): Boolean = runCatching {
+    context.contentResolver
+        .openAssetFileDescriptor(uri.toUri(), "r")
+        ?.use { true } ?: false
+}.getOrDefault(false)

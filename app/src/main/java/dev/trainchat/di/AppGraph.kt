@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Build
 import androidx.media3.exoplayer.ExoPlayer
 import dev.trainchat.chat.ChatRepository
+import dev.trainchat.crypto.PairingPayload
 import dev.trainchat.chat.SwitchableTransport
 import dev.trainchat.connect.ConnectionManager
 import dev.trainchat.connect.ConnectionStatus
@@ -324,5 +325,32 @@ object AppGraph {
 
     fun setAppVisible(visible: Boolean) {
         if (initialized) notifications.setAppVisible(visible)
+    }
+
+    /** Есть сохранённая комната, к которой можно вернуться после перезапуска. */
+    fun hasSavedSession(): Boolean {
+        if (!initialized) return false
+        val savedAt = SettingsStore.savedSessionAt
+        return SettingsStore.savedSessionPayload != null &&
+            savedAt > 0 &&
+            System.currentTimeMillis() - savedAt < 24 * 60 * 60 * 1000L
+    }
+
+    /**
+     * Пытается вернуться в последнюю комнату.
+     * @return true — восстановлена роль ведущего, false — гостя или нечего восстанавливать.
+     */
+    fun restoreLastSession(): Boolean {
+        if (!hasSavedSession()) return false
+        val payload = runCatching {
+            PairingPayload.decode(SettingsStore.savedSessionPayload!!)
+        }.getOrNull() ?: return false
+        val isHost = SettingsStore.savedSessionRole == "host"
+        if (isHost) {
+            connection.startHosting(createHotspot = payload.hasWifi, restore = payload)
+        } else {
+            connection.join(payload)
+        }
+        return isHost
     }
 }

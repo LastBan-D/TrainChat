@@ -8,6 +8,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -55,6 +56,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -63,6 +65,8 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import dev.trainchat.chat.ChatMessage
 import dev.trainchat.chat.ChatRepository
 import dev.trainchat.chat.MessageStatus
@@ -344,6 +348,14 @@ fun ChatScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = TextAlign.Center,
                         )
+                        if (connectionState == ConnectionStatus.Connected) {
+                            TextButton(
+                                onClick = { scope.launch { repository.send("Привет!") } },
+                                modifier = Modifier.padding(top = 4.dp),
+                            ) {
+                                Text("Отправить «Привет!»")
+                            }
+                        }
                     }
                 }
             } else {
@@ -472,6 +484,7 @@ private fun MessageBubble(
     onDelete: () -> Unit,
 ) {
     var menuVisible by remember { mutableStateOf(false) }
+    var showPhoto by remember { mutableStateOf(false) }
 
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -560,9 +573,31 @@ private fun MessageBubble(
                                 contentDescription = "Фото",
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .heightIn(max = 240.dp),
+                                    .heightIn(max = 240.dp)
+                                    .clickable { showPhoto = true },
                                 contentScale = ContentScale.Crop,
                             )
+                        }
+                        if (showPhoto && bitmap != null) {
+                            Dialog(
+                                onDismissRequest = { showPhoto = false },
+                                properties = DialogProperties(usePlatformDefaultWidth = false),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .background(Color.Black)
+                                        .clickable { showPhoto = false },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Image(
+                                        bitmap = bitmap.asImageBitmap(),
+                                        contentDescription = "Фото",
+                                        modifier = Modifier.fillMaxWidth(),
+                                        contentScale = ContentScale.Fit,
+                                    )
+                                }
+                            }
                         }
                     }
 

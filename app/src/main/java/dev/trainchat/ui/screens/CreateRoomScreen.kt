@@ -274,6 +274,12 @@ fun CreateRoomScreen(onBack: () -> Unit) {
                             ) {
                                 Text("Скопировать код комнаты")
                             }
+                            Text(
+                                text = "Код содержит ключ шифрования — отправляйте его только гостю.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center,
+                            )
                             TextButton(onClick = { showCode = !showCode }) {
                                 Text(if (showCode) "Скрыть код" else "Показать код")
                             }

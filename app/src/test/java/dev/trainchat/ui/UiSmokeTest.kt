@@ -52,6 +52,7 @@ class UiSmokeTest {
                     onRooms = {},
                     onWatch = {},
                     onOpenChat = {},
+                    onRestoreSession = {},
                 )
             }
         }
@@ -75,6 +76,7 @@ class UiSmokeTest {
                     onRooms = {},
                     onWatch = {},
                     onOpenChat = {},
+                    onRestoreSession = {},
                 )
             }
         }
