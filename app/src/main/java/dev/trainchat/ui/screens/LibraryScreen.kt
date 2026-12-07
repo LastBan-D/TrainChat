@@ -1,28 +1,50 @@
 package dev.trainchat.ui.screens
 
-import android.content.Context
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
-import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -32,26 +54,108 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import dev.trainchat.media.MediaProbe
-import dev.trainchat.media.MovieLibrary
+import androidx.core.content.ContextCompat
 import dev.trainchat.data.SettingsStore
+import dev.trainchat.media.LibraryMovie
+import dev.trainchat.media.MediaLibraryStore
+import dev.trainchat.media.MediaProbe
+import dev.trainchat.media.MediaStoreScanner
+import dev.trainchat.media.MovieLibrary
+import dev.trainchat.media.asUri
+import dev.trainchat.proto.MediaInfo
+import dev.trainchat.ui.components.MovieThumbnail
+import dev.trainchat.ui.components.TcEmptyState
+import dev.trainchat.ui.components.TcLoadingState
+import dev.trainchat.ui.components.TcScreenTopBar
+import dev.trainchat.ui.util.formatDuration
+import dev.trainchat.ui.util.formatFileSize
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
-@OptIn(ExperimentalMaterial3Api::class)
+private enum class LibraryView { Grid, List }
+
 @Composable
 fun LibraryScreen(
-    onBack: () -> Unit,
     onOpenPlayer: () -> Unit,
 ) {
     val context = LocalContext.current
-    val selectedUri by MovieLibrary.uri.collectAsState()
-    val selectedName by MovieLibrary.name.collectAsState()
-    val selectedInfo by MovieLibrary.info.collectAsState()
     val scope = rememberCoroutineScope()
-    var probing by remember { mutableStateOf(false) }
+    val movies by MediaLibraryStore.movies.collectAsState()
+    val selectedUri by MovieLibrary.uri.collectAsState()
+
+    var query by remember { mutableStateOf("") }
+    var view by remember { mutableStateOf(LibraryView.Grid) }
+    var scanning by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var probeInProgress by remember { mutableStateOf(false) }
+
+    fun select(movie: LibraryMovie) {
+        val info = MediaInfo(
+            name = movie.name,
+            sizeBytes = movie.sizeBytes,
+            durationMs = movie.durationMs,
+            sha256 = movie.sha256,
+        )
+        MovieLibrary.select(movie.asUri(), movie.name, info)
+        SettingsStore.movieUri = movie.uri
+        SettingsStore.movieName = movie.name
+    }
+
+    fun probeAndStore(uri: Uri, name: String) {
+        scope.launch {
+            probeInProgress = true
+            val info = withContext(Dispatchers.IO) {
+                MediaProbe.probe(context, uri, name, computeSha256 = true)
+            }
+            if (MovieLibrary.uri.value == uri) {
+                MovieLibrary.setInfo(info)
+            }
+            MediaLibraryStore.upsertInfo(uri, name, info)
+            probeInProgress = false
+        }
+    }
+
+    fun startScan() {
+        scope.launch {
+            scanning = true
+            error = null
+            val found = MediaStoreScanner.scan(context)
+            MediaLibraryStore.addAll(found)
+            if (found.isEmpty()) {
+                error = "Видео не найдены. Добавьте файл вручную."
+            }
+            scanning = false
+        }
+    }
+
+    val mediaPermission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        Manifest.permission.READ_MEDIA_VIDEO
+    } else {
+        Manifest.permission.READ_EXTERNAL_STORAGE
+    }
+
+    val scanPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) startScan() else error = "Нет доступа к видео. Разрешите чтение медиа."
+    }
+
+    fun scanWithPermission() {
+        if (ContextCompat.checkSelfPermission(context, mediaPermission) ==
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            startScan()
+        } else {
+            scanPermissionLauncher.launch(mediaPermission)
+        }
+    }
 
     val picker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument(),
@@ -66,106 +170,262 @@ fun LibraryScreen(
                 // некоторые файловые менеджеры не дают persistable-доступ
             }
             val name = displayName(context, uri)
-            MovieLibrary.select(uri = uri, name = name)
+            val info = MediaInfo(name = name)
+            MovieLibrary.select(uri, name, info)
             SettingsStore.movieUri = uri.toString()
             SettingsStore.movieName = name
-            scope.launch {
-                probing = true
-                val info = MediaProbe.probe(context, uri, name, computeSha256 = true)
-                // Пока шла проверка, пользователь мог выбрать другой файл.
-                if (MovieLibrary.uri.value == uri) {
-                    MovieLibrary.setInfo(info)
-                    probing = false
-                }
-            }
+            MediaLibraryStore.upsertInfo(uri, name, info)
+            probeAndStore(uri, name)
         }
     }
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text("Библиотека") },
-                navigationIcon = { TextButton(onClick = onBack) { Text("Назад") } },
-            )
-        },
-    ) { innerPadding ->
-        Column(
+    val filtered = movies
+        .filter { query.isBlank() || it.name.contains(query, ignoreCase = true) }
+        .sortedByDescending { it.lastPlayedAt ?: it.addedAt }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        TcScreenTopBar(
+            title = "Библиотека",
+            actions = {
+                IconButton(onClick = { view = if (view == LibraryView.Grid) LibraryView.List else LibraryView.Grid }) {
+                    Icon(
+                        imageVector = if (view == LibraryView.Grid) Icons.Filled.Menu else Icons.AutoMirrored.Filled.List,
+                        contentDescription = if (view == LibraryView.Grid) "Показать списком" else "Показать сеткой",
+                    )
+                }
+                IconButton(onClick = { picker.launch(arrayOf("video/*")) }) {
+                    Icon(Icons.Filled.Add, contentDescription = "Добавить фильм")
+                }
+            },
+        )
+
+        OutlinedTextField(
+            value = query,
+            onValueChange = { query = it },
             modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-                .padding(horizontal = 20.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp),
+            placeholder = { Text("Поиск по библиотеке") },
+            leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+            singleLine = true,
+            shape = RoundedCornerShape(16.dp),
+        )
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Spacer(Modifier.height(4.dp))
-
-            Button(
-                onClick = { picker.launch(arrayOf("video/*")) },
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text("Выбрать фильм")
-            }
-
             Text(
-                text = "Файл не копируется: приложение получает доступ к нему " +
-                    "и играет с вашего диска. На втором телефоне нужен тот же файл.",
-                style = MaterialTheme.typography.bodyMedium,
+                text = when {
+                    scanning -> "Сканируем…"
+                    filtered.isEmpty() -> "Нет видео"
+                    else -> "${filtered.size} видео"
+                },
+                modifier = Modifier.weight(1f),
+                style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            TextButton(onClick = { scanWithPermission() }, enabled = !scanning) {
+                Text("Сканировать")
+            }
+        }
 
-            Spacer(Modifier.height(4.dp))
-            Text(text = "Выбранный фильм", style = MaterialTheme.typography.titleMedium)
+        error?.let {
+            Text(
+                text = it,
+                modifier = Modifier.padding(horizontal = 16.dp),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+            )
+        }
 
-            Card(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable {
-                        if (selectedUri != null) onOpenPlayer()
-                    },
-            ) {
-                Row(
-                    modifier = Modifier.padding(20.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+        if (scanning || probeInProgress) {
+            TcLoadingState(
+                message = if (scanning) "Ищем видео в памяти…" else "Проверяем файл…",
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+
+        Box(modifier = Modifier.weight(1f)) {
+            when {
+                filtered.isEmpty() && !scanning -> TcEmptyState(
+                    title = "Библиотека пуста",
+                    message = "Добавьте видео вручную или найдите файлы в памяти устройства.",
+                    modifier = Modifier.fillMaxSize(),
+                    actionLabel = "Добавить фильм",
+                    onAction = { picker.launch(arrayOf("video/*")) },
+                )
+
+                view == LibraryView.Grid -> LazyVerticalGrid(
+                    columns = GridCells.Adaptive(150.dp),
+                    contentPadding = PaddingValues(16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = selectedName ?: "Фильм не выбран",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Medium,
+                    items(filtered, key = { it.uri }) { movie ->
+                        MovieGridCard(
+                            movie = movie,
+                            selected = movie.uri == selectedUri?.toString(),
+                            onClick = { select(movie) },
                         )
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            text = when {
-                                selectedUri == null -> "Нажмите «Выбрать фильм»"
-                                probing -> "Проверяем файл…"
-                                selectedInfo != null -> buildString {
-                                    append("Нажмите, чтобы открыть плеер")
-                                    selectedInfo?.sizeBytes?.let { append(" · ${formatSize(it)}") }
-                                    selectedInfo?.durationMs?.let { append(" · ${formatDuration(it)}") }
-                                }
-                                else -> "Нажмите, чтобы открыть плеер"
-                            },
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    }
+                }
+
+                else -> LazyColumn(
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    items(filtered, key = { it.uri }) { movie ->
+                        MovieListRow(
+                            movie = movie,
+                            selected = movie.uri == selectedUri?.toString(),
+                            onClick = { select(movie) },
                         )
                     }
                 }
             }
+        }
 
-            Spacer(Modifier.weight(1f))
-
+        if (selectedUri != null) {
             Button(
                 onClick = onOpenPlayer,
-                enabled = selectedUri != null,
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp)
+                    .height(48.dp),
             ) {
-                Text("Открыть плеер")
+                Icon(Icons.Filled.PlayArrow, contentDescription = null)
+                Spacer(Modifier.width(8.dp))
+                Text(if (probeInProgress) "Проверяем файл…" else "Смотреть")
             }
-            Spacer(Modifier.height(16.dp))
         }
     }
 }
 
-private fun displayName(context: Context, uri: Uri): String {
+@Composable
+private fun MovieGridCard(
+    movie: LibraryMovie,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(16.dp),
+        border = if (selected) {
+            BorderStroke(2.dp, MaterialTheme.colorScheme.primary)
+        } else {
+            null
+        },
+    ) {
+        Column {
+            Box {
+                MovieThumbnail(
+                    uri = movie.asUri(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(16f / 9f),
+                    contentDescription = movie.name,
+                )
+                formatDuration(movie.durationMs)?.let { duration ->
+                    Text(
+                        text = duration,
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(6.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(Color.Black.copy(alpha = 0.65f))
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White,
+                    )
+                }
+            }
+            Text(
+                text = movie.name,
+                modifier = Modifier.padding(10.dp),
+                style = MaterialTheme.typography.titleMedium,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun MovieListRow(
+    movie: LibraryMovie,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = if (selected) {
+                MaterialTheme.colorScheme.primaryContainer
+            } else {
+                MaterialTheme.colorScheme.surface
+            },
+        ),
+    ) {
+        Row(
+            modifier = Modifier.padding(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            MovieThumbnail(
+                uri = movie.asUri(),
+                modifier = Modifier
+                    .width(96.dp)
+                    .aspectRatio(16f / 9f)
+                    .clip(RoundedCornerShape(10.dp)),
+                contentDescription = movie.name,
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = movie.name,
+                    style = MaterialTheme.typography.titleMedium,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                val meta = listOfNotNull(
+                    formatDuration(movie.durationMs),
+                    formatFileSize(movie.sizeBytes),
+                ).joinToString(" · ")
+                if (meta.isNotBlank()) {
+                    Text(
+                        text = meta,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                movie.lastPlayedAt?.let {
+                    Text(
+                        text = "Недавно",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.Medium,
+                    )
+                }
+            }
+            if (selected) {
+                Text(
+                    text = "✓",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+        }
+    }
+}
+
+private fun displayName(context: android.content.Context, uri: Uri): String {
     val cursor = context.contentResolver.query(
         uri,
         arrayOf(OpenableColumns.DISPLAY_NAME),
@@ -175,17 +435,4 @@ private fun displayName(context: Context, uri: Uri): String {
     )
     cursor?.use { if (it.moveToFirst()) return it.getString(0) }
     return uri.lastPathSegment ?: "Фильм"
-}
-
-private fun formatSize(bytes: Long): String = when {
-    bytes >= 1_000_000_000L -> "%.1f ГБ".format(bytes / 1_000_000_000.0)
-    bytes >= 1_000_000L -> "%.0f МБ".format(bytes / 1_000_000.0)
-    else -> "${bytes / 1000} КБ"
-}
-
-private fun formatDuration(ms: Long): String {
-    val totalSeconds = ms / 1_000
-    val hours = totalSeconds / 3_600
-    val minutes = (totalSeconds % 3_600) / 60
-    return if (hours > 0) "%d:%02d ч".format(hours, minutes) else "$minutes мин"
 }

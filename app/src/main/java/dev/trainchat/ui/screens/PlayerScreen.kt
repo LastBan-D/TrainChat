@@ -1,76 +1,103 @@
 package dev.trainchat.ui.screens
 
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Email
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.Scaffold
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import androidx.annotation.OptIn
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import dev.trainchat.R
 import dev.trainchat.chat.ChatMessage
 import dev.trainchat.connect.ConnectionStatus
-import dev.trainchat.diag.DiagnosticsLog
 import dev.trainchat.data.SettingsStore
 import dev.trainchat.di.AppGraph
+import dev.trainchat.diag.DiagnosticsLog
+import dev.trainchat.media.MediaLibraryStore
 import dev.trainchat.media.MovieLibrary
 import dev.trainchat.media.PlaybackController
 import dev.trainchat.media.RemoteControlGuard
 import dev.trainchat.proto.PlaybackAction
+import dev.trainchat.ui.theme.LocalTcStatusColors
+import dev.trainchat.ui.util.formatPosition
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
-@OptIn(ExperimentalMaterial3Api::class)
-@Suppress("DEPRECATION")
+private enum class ChatDockState { Hidden, Peek, Half, Full }
+
 @Composable
 fun PlayerScreen(
     onBack: () -> Unit,
     onOpenChat: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenDiagnostics: () -> Unit,
+    onOpenLibrary: () -> Unit,
 ) {
     val context = LocalContext.current
     val view = LocalView.current
@@ -79,21 +106,22 @@ fun PlayerScreen(
     val unread by AppGraph.chat.unread.collectAsState()
     val messages by AppGraph.chat.messages.collectAsState()
     val peer by AppGraph.connection.peer.collectAsState()
+    val connectionStatus by AppGraph.connection.status.collectAsState()
     val localMedia by MovieLibrary.info.collectAsState()
     val mediaMismatch = localMedia != null &&
         peer?.media != null &&
         !localMedia!!.sameAs(peer!!.media!!)
 
-    var chatVisible by remember { mutableStateOf(false) }
     var menuVisible by remember { mutableStateOf(false) }
     var isPlaying by remember { mutableStateOf(false) }
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false)
-
+    var positionMs by remember { mutableStateOf(0L) }
+    var durationMs by remember { mutableStateOf(0L) }
+    var playerError by remember { mutableStateOf<String?>(null) }
+    var chatState by remember { mutableStateOf(ChatDockState.Peek) }
     val player = remember { PlaybackController.get(context) }
     val sync = AppGraph.sync
     val uiScope = rememberCoroutineScope()
 
-    // Событийная публикация: пауза/перемотка уходит сразу, без ожидания тика.
     val publishImmediately = fun(positionMs: Long) {
         uiScope.launch {
             if (AppGraph.connection.isHost &&
@@ -113,18 +141,14 @@ fun PlayerScreen(
     DisposableEffect(player) {
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) {
-                // Только для UI и пингов: фактическое воспроизведение, не команда.
                 isPlaying = playing
                 sync.setPlaybackActive(playing)
             }
 
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
-                // Намерение пользователя: buffering/seek его не меняют.
                 if (AppGraph.connection.isHost) {
                     publishImmediately(player.currentPosition)
                 } else if (!RemoteControlGuard.shouldSuppress(player.currentPosition)) {
-                    // Пока хост не подтвердит новое состояние, старый якорь
-                    // не должен откатывать play/pause пользователя.
                     sync.noteLocalChange()
                     uiScope.launch {
                         try {
@@ -141,22 +165,22 @@ fun PlayerScreen(
                 }
             }
 
+            override fun onPlayerError(error: PlaybackException) {
+                playerError = "Файл повреждён или формат не поддерживается. Выберите другой фильм."
+            }
+
             override fun onPositionDiscontinuity(
                 oldPosition: Player.PositionInfo,
                 newPosition: Player.PositionInfo,
                 reason: Int,
             ) {
-                // Media3: DISCONTINUITY_REASON_SEEK == 1 (не держим unstable API).
                 if (reason != SEEK_DISCONTINUITY) return
-
                 if (AppGraph.connection.isHost) {
-                    // Перемотка — редкое действие пользователя: якорь уходит
-                    // сразу и в экономии, иначе гость ждёт до 8 секунд.
                     DiagnosticsLog.add("хост: перемотка → ${newPosition.positionMs} мс")
                     publishImmediately(newPosition.positionMs)
                 } else if (!RemoteControlGuard.shouldSuppress(newPosition.positionMs)) {
                     sync.noteLocalChange()
-                    DiagnosticsLog.add("гость: перемотка → ${newPosition.positionMs} мс, команда хосту")
+                    DiagnosticsLog.add("гость: перемотка → ${newPosition.positionMs} мс")
                     uiScope.launch {
                         try {
                             sync.sendCommand(PlaybackAction.SEEK, newPosition.positionMs)
@@ -171,11 +195,9 @@ fun PlayerScreen(
         }
         player.addListener(listener)
         isPlaying = player.isPlaying
+        durationMs = player.duration.takeIf { it > 0 } ?: 0L
         sync.setPlaybackActive(player.isPlaying)
-        onDispose {
-            player.removeListener(listener)
-            // Плеер живёт за пределами экрана: при уходе в чат не останавливаем его.
-        }
+        onDispose { player.removeListener(listener) }
     }
 
     DisposableEffect(isPlaying) {
@@ -183,89 +205,253 @@ fun PlayerScreen(
         onDispose { view.keepScreenOn = false }
     }
 
+    LaunchedEffect(player) {
+        while (isActive) {
+            positionMs = player.currentPosition.coerceAtLeast(0L)
+            durationMs = player.duration.takeIf { it > 0 } ?: 0L
+            delay(500)
+        }
+    }
+
     LaunchedEffect(uri) {
         val selected = uri ?: return@LaunchedEffect
-        // При возвращении из чата тот же плеер уже загружен — не перезапускаем.
+        playerError = null
         if (player.currentMediaItem?.localConfiguration?.uri != selected) {
             player.setMediaItem(MediaItem.fromUri(selected))
             player.prepare()
         }
+        MediaLibraryStore.markPlayed(selected)
     }
 
-    // Гость реагирует на якорь сразу, а не ждёт следующего опроса.
-    // Вся логика применения — в AppGraph, её же использует фоновый цикл.
     LaunchedEffect(sync) {
         sync.remoteAnchor.collect { anchor ->
             if (anchor != null) AppGraph.applyRemoteState(player)
         }
     }
 
-    Scaffold(
-        containerColor = Color.Black,
-        topBar = {
-            TopAppBar(
-                title = {
-                    Text(
-                        text = movieName ?: "Синхронный просмотр",
-                        color = Color.White,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black),
+    ) {
+        val landscape = maxWidth > maxHeight
+        val chatHeight = when (chatState) {
+            ChatDockState.Hidden -> 64.dp
+            ChatDockState.Peek -> 160.dp
+            ChatDockState.Half -> maxHeight * 0.45f
+            ChatDockState.Full -> maxHeight * 0.82f
+        }
+
+        if (landscape) {
+            Row(modifier = Modifier.fillMaxSize()) {
+                Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                    PlayerTopBar(
+                        title = movieName ?: "Совместный просмотр",
+                        status = connectionStatus,
+                        onBack = onBack,
+                        onMenu = { menuVisible = true },
+                        onChat = { chatState = if (chatState == ChatDockState.Hidden) ChatDockState.Peek else ChatDockState.Hidden },
+                        unread = unread,
                     )
-                },
-                navigationIcon = {
-                    TextButton(onClick = onBack) { Text("Закрыть", color = Color.White) }
-                },
-                actions = {
-                    Box {
-                        IconButton(onClick = { menuVisible = true }) {
-                            Text(text = "⋮", color = Color.White, fontSize = 24.sp)
+                    VideoArea(
+                        player = player,
+                        uri = uri,
+                        mediaMismatch = mediaMismatch,
+                        playerError = playerError,
+                        isPlaying = isPlaying,
+                        positionMs = positionMs,
+                        durationMs = durationMs,
+                        onTogglePlay = { if (player.isPlaying) player.pause() else player.play() },
+                        onSeek = { player.seekTo(it) },
+                        onOpenLibrary = onOpenLibrary,
+                        landscape = true,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                ChatDock(
+                    messages = messages,
+                    unread = unread,
+                    state = chatState,
+                    onStateChange = { chatState = it },
+                    onOpenFull = onOpenChat,
+                    modifier = Modifier
+                        .width(340.dp)
+                        .fillMaxHeight(),
+                )
+            }
+        } else {
+            Column(modifier = Modifier.fillMaxSize()) {
+                PlayerTopBar(
+                    title = movieName ?: "Совместный просмотр",
+                    status = connectionStatus,
+                    onBack = onBack,
+                    onMenu = { menuVisible = true },
+                    onChat = {
+                        chatState = when (chatState) {
+                            ChatDockState.Hidden -> ChatDockState.Peek
+                            ChatDockState.Peek -> ChatDockState.Half
+                            ChatDockState.Half -> ChatDockState.Full
+                            ChatDockState.Full -> ChatDockState.Hidden
                         }
-                        DropdownMenu(
-                            expanded = menuVisible,
-                            onDismissRequest = { menuVisible = false },
-                        ) {
-                            DropdownMenuItem(
-                                text = { Text("Звук и калибровка") },
-                                onClick = {
-                                    menuVisible = false
-                                    onOpenSettings()
-                                },
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Диагностика") },
-                                onClick = {
-                                    menuVisible = false
-                                    onOpenDiagnostics()
-                                },
-                            )
-                        }
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Black),
-            )
-        },
-        floatingActionButton = {
-            ExtendedFloatingActionButton(
-                onClick = { chatVisible = true },
-                icon = { Text("💬") },
-                text = { Text(if (unread > 0) "Чат · $unread" else "Чат") },
-            )
-        },
-    ) { innerPadding ->
+                    },
+                    unread = unread,
+                )
+                VideoArea(
+                    player = player,
+                    uri = uri,
+                    mediaMismatch = mediaMismatch,
+                    playerError = playerError,
+                    isPlaying = isPlaying,
+                    positionMs = positionMs,
+                    durationMs = durationMs,
+                    onTogglePlay = { if (player.isPlaying) player.pause() else player.play() },
+                    onSeek = { player.seekTo(it) },
+                    onOpenLibrary = onOpenLibrary,
+                    landscape = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                )
+                val animatedChatHeight by animateDpAsState(chatHeight, label = "chat-height")
+                ChatDock(
+                    messages = messages,
+                    unread = unread,
+                    state = chatState,
+                    onStateChange = { chatState = it },
+                    onOpenFull = onOpenChat,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(animatedChatHeight)
+                        .imePadding(),
+                )
+            }
+        }
+
+        if (menuVisible) {
+            DropdownMenu(
+                expanded = menuVisible,
+                onDismissRequest = { menuVisible = false },
+            ) {
+                DropdownMenuItem(
+                    text = { Text("Звук и калибровка") },
+                    onClick = {
+                        menuVisible = false
+                        onOpenSettings()
+                    },
+                )
+                DropdownMenuItem(
+                    text = { Text("Диагностика") },
+                    onClick = {
+                        menuVisible = false
+                        onOpenDiagnostics()
+                    },
+                )
+                DropdownMenuItem(
+                    text = { Text("Открыть библиотеку") },
+                    onClick = {
+                        menuVisible = false
+                        onOpenLibrary()
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PlayerTopBar(
+    title: String,
+    status: ConnectionStatus,
+    onBack: () -> Unit,
+    onMenu: () -> Unit,
+    onChat: () -> Unit,
+    unread: Int,
+) {
+    val colors = LocalTcStatusColors.current
+    val (syncLabel, syncColor) = when (status) {
+        ConnectionStatus.Connected -> "Синхронно" to colors.connected
+        ConnectionStatus.Reconnecting,
+        ConnectionStatus.Connecting,
+        ConnectionStatus.Handshaking,
+        -> "Догоняем" to colors.warning
+        else -> "Нет связи" to colors.error
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(Color.Black.copy(alpha = 0.72f))
+            .padding(horizontal = 4.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        TextButton(onClick = onBack) {
+            Text("Назад", color = Color.White)
+        }
+        Text(
+            text = title,
+            modifier = Modifier.weight(1f),
+            style = MaterialTheme.typography.titleMedium,
+            color = Color.White,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+            text = syncLabel,
+            style = MaterialTheme.typography.labelSmall,
+            color = syncColor,
+            modifier = Modifier.padding(horizontal = 6.dp),
+        )
+        IconButton(onClick = onChat) {
+            Box {
+                Icon(Icons.Filled.Email, contentDescription = "Чат", tint = Color.White)
+                if (unread > 0) {
+                    Text(
+                        text = unread.toString(),
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.primary)
+                            .padding(horizontal = 4.dp),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onPrimary,
+                    )
+                }
+            }
+        }
+        IconButton(onClick = onMenu) {
+            Icon(Icons.Filled.MoreVert, contentDescription = "Ещё", tint = Color.White)
+        }
+    }
+}
+
+@OptIn(UnstableApi::class)
+@Composable
+private fun VideoArea(
+    player: ExoPlayer,
+    uri: android.net.Uri?,
+    mediaMismatch: Boolean,
+    playerError: String?,
+    isPlaying: Boolean,
+    positionMs: Long,
+    durationMs: Long,
+    onTogglePlay: () -> Unit,
+    onSeek: (Long) -> Unit,
+    onOpenLibrary: () -> Unit,
+    landscape: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    Column(modifier = modifier) {
         Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding),
+            modifier = if (landscape) {
+                Modifier.fillMaxWidth().weight(1f)
+            } else {
+                Modifier.fillMaxWidth().aspectRatio(16f / 9f)
+            },
             contentAlignment = Alignment.Center,
         ) {
             if (uri == null) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(text = "▶", color = Color.White, fontSize = 56.sp)
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        text = "Выберите фильм в библиотеке",
-                        color = Color.White.copy(alpha = 0.7f),
-                    )
+                    Text("Выберите фильм", color = Color.White, style = MaterialTheme.typography.titleLarge)
+                    TextButton(onClick = onOpenLibrary) { Text("Открыть библиотеку") }
                 }
             } else {
                 AndroidView(
@@ -273,7 +459,8 @@ fun PlayerScreen(
                     factory = { ctx ->
                         PlayerView(ctx).apply {
                             this.player = player
-                            useController = true
+                            useController = false
+                            resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
                         }
                     },
                 )
@@ -282,89 +469,306 @@ fun PlayerScreen(
                         modifier = Modifier
                             .align(Alignment.TopCenter)
                             .padding(12.dp),
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.errorContainer,
+                        ),
                     ) {
                         Text(
-                            text = "Файлы, похоже, разные. Синхронизация по времени " +
-                                "может не совпасть.",
-                            modifier = Modifier.padding(12.dp),
+                            text = "Файлы отличаются — синхронизация может не совпасть",
+                            modifier = Modifier.padding(10.dp),
                             style = MaterialTheme.typography.bodySmall,
                         )
                     }
                 }
-            }
-        }
-    }
-
-    if (chatVisible) {
-        ModalBottomSheet(
-            onDismissRequest = { chatVisible = false },
-            sheetState = sheetState,
-        ) {
-            ChatPeek(
-                messages = messages,
-                onOpenFull = {
-                    chatVisible = false
-                    onOpenChat()
-                },
-            )
-        }
-    }
-}
-
-@Composable
-private fun ChatPeek(
-    messages: List<ChatMessage>,
-    onOpenFull: () -> Unit,
-) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 20.dp),
-    ) {
-        Text(text = "Чат", style = MaterialTheme.typography.titleMedium)
-        Spacer(Modifier.height(12.dp))
-
-        if (messages.isEmpty()) {
-            Text(
-                text = "Пока нет сообщений",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        } else {
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 220.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                items(messages.takeLast(5), key = { it.id }) { message ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = if (message.isMine) {
-                            Arrangement.End
-                        } else {
-                            Arrangement.Start
-                        },
+                if (playerError != null) {
+                    Card(
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .padding(16.dp),
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.errorContainer,
+                        ),
                     ) {
-                        Card {
+                        Column(modifier = Modifier.padding(14.dp)) {
                             Text(
-                                text = message.text,
-                                modifier = Modifier.padding(12.dp),
-                                style = MaterialTheme.typography.bodyMedium,
+                                text = "Ошибка воспроизведения",
+                                style = MaterialTheme.typography.titleMedium,
+                            )
+                            Text(
+                                text = playerError,
+                                style = MaterialTheme.typography.bodySmall,
+                                maxLines = 3,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                     }
                 }
             }
         }
-
-        Spacer(Modifier.height(12.dp))
-        Button(onClick = onOpenFull, modifier = Modifier.fillMaxWidth()) {
-            Text("Открыть чат")
-        }
-        Spacer(Modifier.height(16.dp))
+        PlayerControls(
+            isPlaying = isPlaying,
+            positionMs = positionMs,
+            durationMs = durationMs,
+            onTogglePlay = onTogglePlay,
+            onSeek = onSeek,
+        )
     }
 }
 
-/** Media3 DISCONTINUITY_REASON_SEEK. Константа unstable API, поэтому храним значение здесь. */
+@Suppress("DEPRECATION")
+@Composable
+private fun PlayerControls(
+    isPlaying: Boolean,
+    positionMs: Long,
+    durationMs: Long,
+    onTogglePlay: () -> Unit,
+    onSeek: (Long) -> Unit,
+) {
+    var scrub by remember { mutableFloatStateOf(-1f) }
+    val sliderValue = if (scrub >= 0f) scrub else positionMs.toFloat()
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(Color.Black.copy(alpha = 0.72f))
+            .padding(horizontal = 12.dp, vertical = 4.dp),
+    ) {
+        Slider(
+            value = sliderValue.coerceIn(0f, durationMs.toFloat().coerceAtLeast(1f)),
+            onValueChange = { scrub = it },
+            onValueChangeFinished = {
+                if (scrub >= 0f) onSeek(scrub.toLong())
+                scrub = -1f
+            },
+            valueRange = 0f..durationMs.toFloat().coerceAtLeast(1f),
+            enabled = durationMs > 0,
+        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = formatPosition(positionMs),
+                color = Color.White,
+                style = MaterialTheme.typography.labelSmall,
+            )
+            Spacer(Modifier.weight(1f))
+            TextButton(onClick = { onSeek((positionMs - 10_000).coerceAtLeast(0)) }) {
+                Text("−10", color = Color.White)
+            }
+            IconButton(onClick = onTogglePlay) {
+                if (isPlaying) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_pause),
+                        contentDescription = "Пауза",
+                        tint = Color.White,
+                        modifier = Modifier.size(32.dp),
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Filled.PlayArrow,
+                        contentDescription = "Играть",
+                        tint = Color.White,
+                        modifier = Modifier.size(32.dp),
+                    )
+                }
+            }
+            TextButton(onClick = { onSeek(positionMs + 10_000) }) {
+                Text("+10", color = Color.White)
+            }
+            Spacer(Modifier.weight(1f))
+            Text(
+                text = formatPosition(durationMs),
+                color = Color.White,
+                style = MaterialTheme.typography.labelSmall,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ChatDock(
+    messages: List<ChatMessage>,
+    unread: Int,
+    state: ChatDockState,
+    onStateChange: (ChatDockState) -> Unit,
+    onOpenFull: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val listState = rememberLazyListState()
+    var draft by remember { mutableStateOf("") }
+    var dragTotal by remember { mutableFloatStateOf(0f) }
+    val scope = rememberCoroutineScope()
+
+    LaunchedEffect(messages.size, state) {
+        if (messages.isNotEmpty() && state != ChatDockState.Hidden) {
+            listState.animateScrollToItem(messages.lastIndex)
+        }
+    }
+
+    Surface(
+        modifier = modifier,
+        color = MaterialTheme.colorScheme.surface,
+        tonalElevation = 3.dp,
+    ) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(18.dp)
+                    .pointerInput(state) {
+                        detectVerticalDragGestures(
+                            onVerticalDrag = { _, delta -> dragTotal += delta },
+                            onDragEnd = {
+                                if (dragTotal < -30f) {
+                                    onStateChange(
+                                        when (state) {
+                                            ChatDockState.Hidden -> ChatDockState.Peek
+                                            ChatDockState.Peek -> ChatDockState.Half
+                                            ChatDockState.Half -> ChatDockState.Full
+                                            ChatDockState.Full -> ChatDockState.Full
+                                        },
+                                    )
+                                } else if (dragTotal > 30f) {
+                                    onStateChange(
+                                        when (state) {
+                                            ChatDockState.Hidden -> ChatDockState.Hidden
+                                            ChatDockState.Peek -> ChatDockState.Hidden
+                                            ChatDockState.Half -> ChatDockState.Peek
+                                            ChatDockState.Full -> ChatDockState.Half
+                                        },
+                                    )
+                                }
+                                dragTotal = 0f
+                            },
+                        )
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(36.dp)
+                        .height(4.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.outlineVariant),
+                )
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable {
+                        onStateChange(
+                            when (state) {
+                                ChatDockState.Hidden -> ChatDockState.Peek
+                                ChatDockState.Peek -> ChatDockState.Half
+                                ChatDockState.Half -> ChatDockState.Full
+                                ChatDockState.Full -> ChatDockState.Half
+                            },
+                        )
+                    }
+                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = if (unread > 0) "Чат · $unread" else "Чат",
+                        style = MaterialTheme.typography.titleMedium,
+                    )
+                    Text(
+                        text = messages.lastOrNull()?.text ?: "Пока нет сообщений",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Text(
+                    text = when (state) {
+                        ChatDockState.Hidden -> "Открыть"
+                        ChatDockState.Peek -> "Развернуть"
+                        ChatDockState.Half -> "Ещё"
+                        ChatDockState.Full -> "Свернуть"
+                    },
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+
+            if (state != ChatDockState.Hidden && state != ChatDockState.Peek) {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    items(messages, key = { it.id }) { message ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = if (message.isMine) Arrangement.End else Arrangement.Start,
+                        ) {
+                            Card(
+                                shape = RoundedCornerShape(14.dp),
+                                colors = CardDefaults.cardColors(
+                                    containerColor = if (message.isMine) {
+                                        MaterialTheme.colorScheme.primaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceVariant
+                                    },
+                                ),
+                            ) {
+                                Text(
+                                    text = message.text.ifBlank { "Фото" },
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                )
+                            }
+                        }
+                    }
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    OutlinedTextField(
+                        value = draft,
+                        onValueChange = { draft = it },
+                        modifier = Modifier.weight(1f),
+                        placeholder = { Text("Сообщение") },
+                        maxLines = 3,
+                    )
+                    IconButton(
+                        onClick = {
+                            val text = draft
+                            if (text.isNotBlank()) {
+                                draft = ""
+                                scope.launch { AppGraph.chat.send(text) }
+                            }
+                        },
+                        enabled = draft.isNotBlank(),
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Отправить")
+                    }
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.End,
+                ) {
+                    TextButton(onClick = onOpenFull) { Text("Открыть полный чат") }
+                }
+            } else if (state == ChatDockState.Peek) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.End,
+                ) {
+                    TextButton(onClick = onOpenFull) { Text("Открыть чат") }
+                }
+            }
+        }
+    }
+}
+
 private const val SEEK_DISCONTINUITY = 1

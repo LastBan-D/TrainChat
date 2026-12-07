@@ -43,11 +43,16 @@ fun QrScanner(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     var handled by remember { mutableStateOf(false) }
+    var cameraProvider by remember { mutableStateOf<ProcessCameraProvider?>(null) }
     val decodeExecutor = remember { Executors.newSingleThreadExecutor() }
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
 
     DisposableEffect(Unit) {
-        onDispose { decodeExecutor.shutdown() }
+        onDispose {
+            cameraProvider?.unbindAll()
+            cameraProvider = null
+            decodeExecutor.shutdown()
+        }
     }
 
     AndroidView(
@@ -58,6 +63,7 @@ fun QrScanner(
 
             providerFuture.addListener({
                 val provider = providerFuture.get()
+                cameraProvider = provider
                 val preview = Preview.Builder().build().also {
                     it.surfaceProvider = previewView.surfaceProvider
                 }

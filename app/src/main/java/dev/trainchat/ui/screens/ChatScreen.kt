@@ -24,7 +24,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -36,6 +36,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -55,6 +56,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.trainchat.chat.ChatMessage
@@ -110,12 +112,6 @@ fun ChatScreen(
                     repository.sendImage(encoded, caption = caption, replyTo = replyId)
                 }
             }
-        }
-    }
-
-    LaunchedEffect(messages.size) {
-        if (messages.isNotEmpty()) {
-            listState.animateScrollToItem(messages.lastIndex)
         }
     }
 
@@ -250,58 +246,115 @@ fun ChatScreen(
             }
         },
     ) { innerPadding ->
-        if (messages.isEmpty()) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = "Пока нет сообщений",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        } else {
-            LazyColumn(
-                state = listState,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding)
-                    .padding(horizontal = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                contentPadding = PaddingValues(vertical = 12.dp),
-            ) {
-                items(messages, key = { it.id }) { message ->
-                    MessageBubble(
-                        message = message,
-                        replied = message.replyTo?.let { byId[it] },
-                        timeFormat = timeFormat,
-                        onReply = { replyTo = message },
-                        onCopy = {
-                            clipboard.setText(AnnotatedString(message.text))
-                        },
-                        onEdit = if (message.isMine && message.imageBase64 == null) {
-                            {
-                                editing = message
-                                draft = message.text
-                            }
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding),
+        ) {
+            if (connectionState != ConnectionStatus.Connected) {
+                Surface(
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = if (connectionState == ConnectionStatus.Reconnecting) {
+                            "Связь потеряна. Сообщения отправятся после восстановления."
                         } else {
-                            null
+                            "Нет соединения с комнатой."
                         },
-                        onRetry = if (message.isMine && message.status == MessageStatus.Failed) {
-                            { scope.launch { repository.retry(message.id) } }
-                        } else {
-                            null
-                        },
-                        onDelete = {
-                            scope.launch { repository.delete(message.id) }
-                        },
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
                     )
                 }
             }
+            if (messages.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(
+                            text = "Пока нет сообщений",
+                            style = MaterialTheme.typography.titleMedium,
+                        )
+                        Text(
+                            text = "Напишите первым — сообщение появится у собеседника.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+                }
+            } else {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .padding(horizontal = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    contentPadding = PaddingValues(vertical = 12.dp),
+                ) {
+                    itemsIndexed(messages, key = { _, message -> message.id }) { index, message ->
+                        val previous = messages.getOrNull(index - 1)
+                        if (previous == null || !sameDay(previous.sentAtMillis, message.sentAtMillis)) {
+                            Text(
+                                text = chatDateLabel(message.sentAtMillis),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 6.dp),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center,
+                            )
+                        }
+                        MessageBubble(
+                            message = message,
+                            replied = message.replyTo?.let { byId[it] },
+                            timeFormat = timeFormat,
+                            onReply = { replyTo = message },
+                            onCopy = {
+                                clipboard.setText(AnnotatedString(message.text))
+                            },
+                            onEdit = if (message.isMine && message.imageBase64 == null) {
+                                {
+                                    editing = message
+                                    draft = message.text
+                                }
+                            } else {
+                                null
+                            },
+                            onRetry = if (message.isMine && message.status == MessageStatus.Failed) {
+                                { scope.launch { repository.retry(message.id) } }
+                            } else {
+                                null
+                            },
+                            onDelete = {
+                                scope.launch { repository.delete(message.id) }
+                            },
+                        )
+                    }
+                }
+            }
         }
+    }
+}
+
+private val chatDayFormat = SimpleDateFormat("yyyyMMdd", Locale.US)
+
+private fun sameDay(first: Long, second: Long): Boolean =
+    chatDayFormat.format(Date(first)) == chatDayFormat.format(Date(second))
+
+private fun chatDateLabel(millis: Long): String {
+    val today = chatDayFormat.format(Date())
+    val day = chatDayFormat.format(Date(millis))
+    return when (day) {
+        today -> "Сегодня"
+        chatDayFormat.format(Date(System.currentTimeMillis() - 86_400_000L)) -> "Вчера"
+        else -> SimpleDateFormat("d MMMM yyyy", Locale.getDefault()).format(Date(millis))
     }
 }
 

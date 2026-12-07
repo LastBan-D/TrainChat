@@ -106,6 +106,10 @@ class ConnectionManager(
     private val _pairing = MutableStateFlow<PairingPayload?>(null)
     val pairing: StateFlow<PairingPayload?> = _pairing.asStateFlow()
 
+    /** Последний QR, с которым работали: нужен для истории комнат. */
+    private val _lastPayload = MutableStateFlow<PairingPayload?>(null)
+    val lastPayload: StateFlow<PairingPayload?> = _lastPayload.asStateFlow()
+
     private val _peer = MutableStateFlow<DeviceInfo?>(null)
     val peer: StateFlow<DeviceInfo?> = _peer.asStateFlow()
 
@@ -186,6 +190,7 @@ class ConnectionManager(
                         null
                     },
                 )
+                _lastPayload.value = _pairing.value
                 _status.value = ConnectionStatus.Hosting
                 DiagnosticsLog.add("хост: комната создана, порт $port")
 
@@ -258,6 +263,7 @@ class ConnectionManager(
 
     private fun connectAsGuest(payload: PairingPayload, manualHost: String?) {
         reset()
+        _lastPayload.value = payload
         roleOfSession = Role.GUEST
         val attemptGeneration = generation
         job = scope.launch {

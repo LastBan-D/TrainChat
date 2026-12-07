@@ -8,8 +8,10 @@ import dev.trainchat.chat.SwitchableTransport
 import dev.trainchat.connect.ConnectionManager
 import dev.trainchat.connect.ConnectionStatus
 import dev.trainchat.data.EncryptedMessageStore
+import dev.trainchat.data.RoomHistoryRepository
 import dev.trainchat.diag.DiagnosticsLog
 import dev.trainchat.data.SettingsStore
+import dev.trainchat.media.MediaLibraryStore
 import dev.trainchat.media.MediaProbe
 import dev.trainchat.media.PlaybackController
 import dev.trainchat.media.MovieLibrary
@@ -68,6 +70,8 @@ object AppGraph {
         val appContext = context.applicationContext
         this.appContext = appContext
         SettingsStore.init(appContext)
+        MediaLibraryStore.init(appContext)
+        RoomHistoryRepository.init(appContext)
         scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
         // Возвращаем выбранный фильм после перезапуска, но только если доступ
@@ -80,13 +84,11 @@ object AppGraph {
                     }.getOrDefault(false)
 
                     if (readable) {
-                        MovieLibrary.select(
-                            uri = uri,
-                            name = SettingsStore.movieName,
-                        )
-                        MovieLibrary.setInfo(
-                            MediaProbe.probe(appContext, uri, SettingsStore.movieName),
-                        )
+                        val name = SettingsStore.movieName
+                        MovieLibrary.select(uri = uri, name = name)
+                        val info = MediaProbe.probe(appContext, uri, name)
+                        MovieLibrary.setInfo(info)
+                        MediaLibraryStore.upsertInfo(uri, name ?: "Фильм", info)
                     } else {
                         SettingsStore.movieUri = null
                     }
@@ -169,6 +171,13 @@ object AppGraph {
                     ConnectionStatus.Connected -> {
                         startService(connection.peer.value?.name)
                         sync.start()
+                        connection.lastPayload.value?.let { payload ->
+                            RoomHistoryRepository.remember(
+                                payload = payload,
+                                peerName = connection.peer.value?.name,
+                                wasHost = connection.isHost,
+                            )
+                        }
                         // Всё, что не ушло во время обрыва, досылаем после reconnect.
                         scope.launch { chat.retryFailed() }
                     }

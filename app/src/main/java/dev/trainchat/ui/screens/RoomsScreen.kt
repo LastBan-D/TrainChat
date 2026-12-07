@@ -1,0 +1,319 @@
+package dev.trainchat.ui.screens
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import dev.trainchat.connect.ConnectionStatus
+import dev.trainchat.data.RoomHistoryEntry
+import dev.trainchat.data.RoomHistoryRepository
+import dev.trainchat.di.AppGraph
+import dev.trainchat.ui.components.TcAvatar
+import dev.trainchat.ui.components.TcSectionHeader
+import dev.trainchat.ui.components.TcStatusPill
+import dev.trainchat.ui.components.connectionPresentation
+import dev.trainchat.ui.util.formatRelativeTime
+
+@Composable
+fun RoomsScreen(
+    onCreateRoom: () -> Unit,
+    onJoinRoom: () -> Unit,
+    onOpenWatch: () -> Unit,
+    onOpenChat: () -> Unit,
+) {
+    val status by AppGraph.connection.status.collectAsState()
+    val peer by AppGraph.connection.peer.collectAsState()
+    val isHost = AppGraph.connection.isHost
+    val history by RoomHistoryRepository.entries.collectAsState()
+
+    var confirmClose by remember { mutableStateOf(false) }
+    var reconnectEntry by remember { mutableStateOf<RoomHistoryEntry?>(null) }
+
+    val active = status != ConnectionStatus.Idle &&
+        status != ConnectionStatus.RoomClosed &&
+        status != ConnectionStatus.Failed
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp, 12.dp, 16.dp, 32.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item {
+            Text(
+                text = "Комнаты",
+                style = MaterialTheme.typography.headlineMedium,
+                fontWeight = FontWeight.Bold,
+            )
+            Text(
+                text = "Локальная сеть, без интернета",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+
+        if (active) {
+            item { ActiveRoomCard(status, peer?.name, isHost, onOpenWatch, onOpenChat, onClose = { confirmClose = true }) }
+        } else {
+            item {
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Button(
+                        onClick = onCreateRoom,
+                        modifier = Modifier.weight(1f).height(48.dp),
+                    ) {
+                        Text("Создать комнату")
+                    }
+                    FilledTonalButton(
+                        onClick = onJoinRoom,
+                        modifier = Modifier.weight(1f).height(48.dp),
+                    ) {
+                        Text("Присоединиться")
+                    }
+                }
+            }
+        }
+
+        if (status == ConnectionStatus.RoomClosed || status == ConnectionStatus.Failed) {
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.errorContainer,
+                    ),
+                    shape = RoundedCornerShape(16.dp),
+                ) {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        Text(
+                            text = if (status == ConnectionStatus.RoomClosed) {
+                                "Комната закрыта"
+                            } else {
+                                "Не удалось подключиться"
+                            },
+                            style = MaterialTheme.typography.titleMedium,
+                        )
+                        Text(
+                            text = AppGraph.connection.error.value
+                                ?: "Проверьте подключение и попробуйте снова.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                        )
+                    }
+                }
+            }
+        }
+
+        item {
+            TcSectionHeader(
+                title = "Недавние комнаты",
+                actionLabel = if (history.isNotEmpty()) "Очистить" else null,
+                onAction = if (history.isNotEmpty()) {
+                    { RoomHistoryRepository.clear() }
+                } else {
+                    null
+                },
+            )
+        }
+
+        if (history.isEmpty()) {
+            item {
+                Text(
+                    text = "Здесь появятся комнаты, к которым вы подключались.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        } else {
+            items(history, key = { it.id }) { entry ->
+                HistoryRow(
+                    entry = entry,
+                    onClick = { reconnectEntry = entry },
+                )
+            }
+        }
+
+        item {
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = "Повторное подключение выполняется вручную.",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+
+    if (confirmClose) {
+        AlertDialog(
+            onDismissRequest = { confirmClose = false },
+            title = { Text("Закрыть комнату?") },
+            text = { Text("Участники потеряют соединение с вами.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmClose = false
+                    AppGraph.connection.closeRoom()
+                }) { Text("Закрыть") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmClose = false }) { Text("Отмена") }
+            },
+        )
+    }
+
+    reconnectEntry?.let { entry ->
+        AlertDialog(
+            onDismissRequest = { reconnectEntry = null },
+            title = { Text("Подключиться снова?") },
+            text = {
+                Text(
+                    if (entry.wasHost) {
+                        "Вы были ведущим комнаты «${entry.displayName}». Создайте новую комнату — старый QR уже недействителен."
+                    } else {
+                        "Повторное подключение к «${entry.peerName ?: entry.displayName}» выполнится вручную. Устройство должно быть в той же сети."
+                    },
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    reconnectEntry = null
+                    if (entry.wasHost) {
+                        onCreateRoom()
+                    } else {
+                        AppGraph.connection.join(entry.toPayload())
+                    }
+                }) { Text(if (entry.wasHost) "Создать" else "Подключиться") }
+            },
+            dismissButton = {
+                TextButton(onClick = { reconnectEntry = null }) { Text("Отмена") }
+            },
+        )
+    }
+
+}
+
+@Composable
+private fun ActiveRoomCard(
+    status: ConnectionStatus,
+    peerName: String?,
+    isHost: Boolean,
+    onOpenWatch: () -> Unit,
+    onOpenChat: () -> Unit,
+    onClose: () -> Unit,
+) {
+    val presentation = connectionPresentation(status, peerName)
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(24.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceVariant,
+        ),
+    ) {
+        Column(
+            modifier = Modifier.padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                TcAvatar(
+                    name = peerName ?: "?",
+                    isHost = isHost,
+                    size = 48.dp,
+                )
+                Column(modifier = Modifier.weight(1f).padding(start = 12.dp)) {
+                    Text(
+                        text = if (isHost) "Вы — ведущий" else "Вы — участник",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    Text(
+                        text = peerName ?: "Ожидаем участника",
+                        style = MaterialTheme.typography.titleLarge,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                TcStatusPill(status = status, peerName = peerName)
+            }
+
+            Text(
+                text = presentation.detail,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (status == ConnectionStatus.Connected) {
+                    Button(onClick = onOpenWatch) {
+                        Icon(Icons.Filled.PlayArrow, contentDescription = null)
+                        Text("Смотреть", modifier = Modifier.padding(start = 6.dp))
+                    }
+                    FilledTonalButton(onClick = onOpenChat) {
+                        Text("Чат")
+                    }
+                }
+                TextButton(onClick = onClose) { Text("Закрыть") }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HistoryRow(entry: RoomHistoryEntry, onClick: () -> Unit) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(16.dp),
+    ) {
+        Row(
+            modifier = Modifier.padding(14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            TcAvatar(
+                name = entry.peerName ?: entry.displayName,
+                isHost = entry.wasHost,
+                size = 40.dp,
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = entry.peerName ?: entry.displayName,
+                    style = MaterialTheme.typography.titleMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = "${if (entry.wasHost) "Ведущий" else "Участник"} · ${formatRelativeTime(entry.lastConnectedAt)}",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Text("›", style = MaterialTheme.typography.titleLarge)
+        }
+    }
+}
