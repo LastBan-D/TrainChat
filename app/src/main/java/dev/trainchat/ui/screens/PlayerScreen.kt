@@ -28,6 +28,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -107,6 +108,7 @@ fun PlayerScreen(
     val messages by AppGraph.chat.messages.collectAsState()
     val peer by AppGraph.connection.peer.collectAsState()
     val connectionStatus by AppGraph.connection.status.collectAsState()
+    val participants by AppGraph.connection.participants.collectAsState()
     val localMedia by MovieLibrary.info.collectAsState()
     val mediaMismatch = localMedia != null &&
         peer?.media != null &&
@@ -143,6 +145,14 @@ fun PlayerScreen(
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPlaying = playing
                 sync.setPlaybackActive(playing)
+                if (AppGraph.connection.isHost &&
+                    AppGraph.connection.status.value == ConnectionStatus.Connected
+                ) {
+                    AppGraph.transport.broadcastSystem(
+                        kind = if (playing) "play" else "pause",
+                        actorName = AppGraph.connection.localDisplayName,
+                    )
+                }
             }
 
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
@@ -248,6 +258,7 @@ fun PlayerScreen(
                     PlayerTopBar(
                         title = movieName ?: "Совместный просмотр",
                         status = connectionStatus,
+                        participantCount = participants.size,
                         onBack = onBack,
                         onMenu = { menuVisible = true },
                         onChat = { chatState = if (chatState == ChatDockState.Hidden) ChatDockState.Peek else ChatDockState.Hidden },
@@ -284,6 +295,7 @@ fun PlayerScreen(
                 PlayerTopBar(
                     title = movieName ?: "Совместный просмотр",
                     status = connectionStatus,
+                    participantCount = participants.size,
                     onBack = onBack,
                     onMenu = { menuVisible = true },
                     onChat = {
@@ -362,6 +374,7 @@ fun PlayerScreen(
 private fun PlayerTopBar(
     title: String,
     status: ConnectionStatus,
+    participantCount: Int,
     onBack: () -> Unit,
     onMenu: () -> Unit,
     onChat: () -> Unit,
@@ -394,6 +407,20 @@ private fun PlayerTopBar(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
+        if (participantCount > 0) {
+            Icon(
+                Icons.Filled.Person,
+                contentDescription = null,
+                tint = Color.White,
+                modifier = Modifier.size(16.dp),
+            )
+            Text(
+                text = participantCount.toString(),
+                style = MaterialTheme.typography.labelSmall,
+                color = Color.White,
+                modifier = Modifier.padding(start = 2.dp, end = 6.dp),
+            )
+        }
         Text(
             text = syncLabel,
             style = MaterialTheme.typography.labelSmall,
@@ -704,21 +731,34 @@ private fun ChatDock(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = if (message.isMine) Arrangement.End else Arrangement.Start,
                         ) {
-                            Card(
-                                shape = RoundedCornerShape(14.dp),
-                                colors = CardDefaults.cardColors(
-                                    containerColor = if (message.isMine) {
-                                        MaterialTheme.colorScheme.primaryContainer
-                                    } else {
-                                        MaterialTheme.colorScheme.surfaceVariant
-                                    },
-                                ),
+                            Column(
+                                horizontalAlignment = if (message.isMine) Alignment.End else Alignment.Start,
                             ) {
-                                Text(
-                                    text = message.text.ifBlank { "Фото" },
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                                    style = MaterialTheme.typography.bodyMedium,
-                                )
+                                if (!message.isMine) {
+                                    message.senderName?.let { sender ->
+                                        Text(
+                                            text = sender,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.primary,
+                                        )
+                                    }
+                                }
+                                Card(
+                                    shape = RoundedCornerShape(14.dp),
+                                    colors = CardDefaults.cardColors(
+                                        containerColor = if (message.isMine) {
+                                            MaterialTheme.colorScheme.primaryContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.surfaceVariant
+                                        },
+                                    ),
+                                ) {
+                                    Text(
+                                        text = message.text.ifBlank { "Фото" },
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                    )
+                                }
                             }
                         }
                     }

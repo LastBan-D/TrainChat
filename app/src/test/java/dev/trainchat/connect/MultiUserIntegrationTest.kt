@@ -1,0 +1,148 @@
+package dev.trainchat.connect
+
+import android.content.Context
+import androidx.test.core.app.ApplicationProvider
+import dev.trainchat.chat.ChatRepository
+import dev.trainchat.chat.SwitchableTransport
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+/**
+ * Три участника на реальных TCP-сокетах: хост + два гостя.
+ * Проверяет roster, ready, ретрансляцию чата и закрытие комнаты.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+class MultiUserIntegrationTest {
+
+    private lateinit var context: Context
+    private lateinit var scope: CoroutineScope
+    private val managers = mutableListOf<ConnectionManager>()
+    private val chats = mutableListOf<ChatRepository>()
+
+    @Before
+    fun setUp() {
+        context = ApplicationProvider.getApplicationContext()
+        scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    }
+
+    @After
+    fun tearDown() {
+        managers.forEach { it.disconnect() }
+        chats.forEach { it.close() }
+        scope.cancel()
+    }
+
+    private fun manager(name: String, id: String, transport: SwitchableTransport): ConnectionManager {
+        transport.configureLocal(id, name)
+        return ConnectionManager(
+            context = context,
+            scope = scope,
+            deviceName = name,
+            transport = transport,
+            localDeviceId = id,
+        ).also { managers += it }
+    }
+
+    private fun chat(transport: SwitchableTransport, id: String, name: String): ChatRepository {
+        var counter = 0
+        return ChatRepository(
+            transport = transport,
+            scope = scope,
+            clock = { System.currentTimeMillis() },
+            newId = { "$id-${++counter}" },
+            localId = id,
+            localName = name,
+        ).also { chats += it; it.start() }
+    }
+
+    @Test
+    fun `host and two guests exchange chat and ready state`() {
+        runBlocking {
+        val hostTransport = SwitchableTransport(scope)
+        val guest1Transport = SwitchableTransport(scope)
+        val guest2Transport = SwitchableTransport(scope)
+        val host = manager("Host", "host-id", hostTransport)
+        val guest1 = manager("Guest 1", "guest-1", guest1Transport)
+        val guest2 = manager("Guest 2", "guest-2", guest2Transport)
+        val hostChat = chat(hostTransport, "host-id", "Host")
+        val guest1Chat = chat(guest1Transport, "guest-1", "Guest 1")
+        val guest2Chat = chat(guest2Transport, "guest-2", "Guest 2")
+
+        host.startHosting()
+        withTimeout(5_000) { host.status.first { it == ConnectionStatus.Hosting } }
+        val payload = withTimeout(5_000) {
+            while (host.pairing.value == null) delay(20)
+            host.pairing.value!!
+        }
+        guest1.joinAt(payload, "127.0.0.1")
+        withTimeout(10_000) { guest1.status.first { it == ConnectionStatus.Connected } }
+        guest2.joinAt(payload, "127.0.0.1")
+        withTimeout(10_000) { guest2.status.first { it == ConnectionStatus.Connected } }
+        withTimeout(5_000) { host.status.first { it == ConnectionStatus.Connected } }
+        withTimeout(5_000) { hostTransport.participants.first { it.size == 3 } }
+        withTimeout(5_000) { guest2Transport.participants.first { it.size == 3 } }
+
+        assertEquals(3, hostTransport.participants.value.size)
+        assertNotNull(hostTransport.participants.value.firstOrNull { it.id == "guest-1" })
+
+        guest1Chat.send("от гостя 1")
+        withTimeout(5_000) {
+            hostChat.messages.first { list -> list.any { it.text == "от гостя 1" } }
+        }
+        val relayed = withTimeout(5_000) {
+            guest2Chat.messages.first { list -> list.any { it.text == "от гостя 1" } }
+        }.first { it.text == "от гостя 1" }
+        guest2Chat.react(relayed.id, "👍")
+        withTimeout(5_000) {
+            hostChat.messages.first { list ->
+                list.firstOrNull { it.id == relayed.id }?.reactions?.get("👍") == 1
+            }
+        }
+
+        withTimeout(5_000) {
+            hostChat.messages.first { list -> list.any { it.isSystem && it.text.contains("присоединился") } }
+        }
+
+        hostChat.send("от хоста")
+        withTimeout(5_000) {
+            guest1Chat.messages.first { list -> list.any { it.text == "от хоста" } }
+        }
+        withTimeout(5_000) {
+            guest2Chat.messages.first { list -> list.any { it.text == "от хоста" } }
+        }
+
+        guest1.setLocalReady(true)
+        withTimeout(5_000) {
+            hostTransport.participants.first { list ->
+                list.firstOrNull { it.id == "guest-1" }?.ready == true
+            }
+        }
+        withTimeout(5_000) {
+            guest2Transport.participants.first { list ->
+                list.firstOrNull { it.id == "guest-1" }?.ready == true
+            }
+        }
+
+        host.closeRoom()
+        withTimeout(5_000) { guest1.status.first { it == ConnectionStatus.RoomClosed } }
+        withTimeout(5_000) { guest2.status.first { it == ConnectionStatus.RoomClosed } }
+        withTimeout(5_000) { hostTransport.participants.first { it.isEmpty() } }
+        }
+    }
+}

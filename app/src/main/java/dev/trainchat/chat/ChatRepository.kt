@@ -7,6 +7,8 @@ import dev.trainchat.proto.ChatDelete
 import dev.trainchat.proto.ChatEdit
 import dev.trainchat.proto.ChatImageChunk
 import dev.trainchat.proto.ChatMessageWire
+import dev.trainchat.proto.Reaction
+import dev.trainchat.proto.SystemEvent
 import dev.trainchat.proto.Typing
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -34,6 +36,8 @@ class ChatRepository(
     private val clock: () -> Long = System::currentTimeMillis,
     private val newId: () -> String = { UUID.randomUUID().toString() },
     private val store: MessageStore? = null,
+    private val localId: String = "local",
+    private val localName: String = "Я",
 ) {
 
     private val _messages = MutableStateFlow<List<ChatMessage>>(emptyList())
@@ -83,7 +87,9 @@ class ChatRepository(
                     is ChatImageChunk -> onImageChunk(message)
                     is Typing -> onTyping(message.active)
                     is ChatEdit -> onEdit(message)
-                    is ChatDelete -> onDelete(message.id)
+                    is ChatDelete -> onDelete(message.id, message.senderId)
+                    is Reaction -> onReaction(message)
+                    is SystemEvent -> onSystem(message)
                     else -> Unit
                 }
             }
@@ -102,6 +108,8 @@ class ChatRepository(
             isMine = true,
             status = MessageStatus.Sending,
             replyTo = replyTo,
+            senderId = localId,
+            senderName = localName,
         )
         append(message)
 
@@ -112,6 +120,8 @@ class ChatRepository(
                     text = message.text,
                     sentAtMillis = message.sentAtMillis,
                     replyTo = replyTo,
+                    senderId = localId,
+                    senderName = localName,
                 ),
             )
             updateStatus(message.id, MessageStatus.Sent)
@@ -141,6 +151,8 @@ class ChatRepository(
             status = MessageStatus.Sending,
             replyTo = replyTo,
             imageBase64 = base64,
+            senderId = localId,
+            senderName = localName,
         )
         append(message)
 
@@ -154,6 +166,8 @@ class ChatRepository(
                     sentAtMillis = message.sentAtMillis,
                     replyTo = replyTo,
                     imageChunks = chunks.size,
+                    senderId = localId,
+                    senderName = localName,
                 ),
             )
             chunks.forEachIndexed { index, part ->
@@ -218,14 +232,18 @@ class ChatRepository(
         if (now - lastTypingSentAt >= TYPING_SEND_INTERVAL_MS) {
             lastTypingSentAt = now
             scope.launch {
-                bestEffort { transport.send(Typing(active = true)) }
+                bestEffort {
+                    transport.send(Typing(active = true, senderId = localId, senderName = localName))
+                }
             }
         }
 
         typingStopJob?.cancel()
         typingStopJob = scope.launch {
             delay(TYPING_STOP_MS)
-            bestEffort { transport.send(Typing(active = false)) }
+            bestEffort {
+                transport.send(Typing(active = false, senderId = localId, senderName = localName))
+            }
         }
     }
 
@@ -240,7 +258,7 @@ class ChatRepository(
         _messages.value = _messages.value.map {
             if (it.id == id) it.copy(text = trimmed) else it
         }
-        bestEffort { transport.send(ChatEdit(id = id, text = trimmed)) }
+        bestEffort { transport.send(ChatEdit(id = id, text = trimmed, senderId = localId)) }
     }
 
     /** После восстановления связи досылаем всё, что не ушло. */
@@ -267,6 +285,8 @@ class ChatRepository(
                         sentAtMillis = message.sentAtMillis,
                         replyTo = message.replyTo,
                         imageChunks = chunks.size,
+                        senderId = localId,
+                        senderName = localName,
                     ),
                 )
                 chunks.forEachIndexed { index, part ->
@@ -286,6 +306,8 @@ class ChatRepository(
                         text = message.text,
                         sentAtMillis = message.sentAtMillis,
                         replyTo = message.replyTo,
+                        senderId = localId,
+                        senderName = localName,
                     ),
                 )
             }
@@ -302,7 +324,7 @@ class ChatRepository(
         val message = _messages.value.firstOrNull { it.id == id } ?: return
         removeMessage(id)
         if (message.isMine) {
-            bestEffort { transport.send(ChatDelete(id = id)) }
+            bestEffort { transport.send(ChatDelete(id = id, senderId = localId)) }
         }
     }
 
@@ -325,10 +347,12 @@ class ChatRepository(
                     id = wire.id,
                     text = wire.text,
                     sentAtMillis = wire.sentAtMillis,
-                    isMine = false,
+                    isMine = wire.senderId == localId,
                     status = MessageStatus.Delivered,
                     replyTo = wire.replyTo,
                     imageBase64 = wire.imageBase64,
+                    senderId = wire.senderId,
+                    senderName = wire.senderName,
                 ),
             )
             _unread.value += 1
@@ -374,24 +398,72 @@ class ChatRepository(
         if (edit.id.isBlank() || edit.id.length > MAX_ID_CHARS) return
         if (edit.text.length > MAX_WIRE_TEXT_CHARS) return
         val message = _messages.value.firstOrNull { it.id == edit.id } ?: return
-        // Собеседник может редактировать только свои сообщения.
         if (message.isMine) return
+        if (edit.senderId != null && message.senderId != null && edit.senderId != message.senderId) return
         _messages.value = _messages.value.map {
             if (it.id == edit.id) it.copy(text = edit.text) else it
         }
     }
 
-    private fun onDelete(id: String) {
+    private fun onDelete(id: String, senderId: String?) {
         if (id.isBlank() || id.length > MAX_ID_CHARS) return
         val message = _messages.value.firstOrNull { it.id == id } ?: return
-        // Собеседник может удалить только своё сообщение.
         if (message.isMine) return
+        if (senderId != null && message.senderId != null && senderId != message.senderId) return
         removeMessage(id)
     }
 
     private fun removeMessage(id: String) {
         _messages.value = _messages.value.filterNot { it.id == id }
         pendingImages.remove(id)
+    }
+
+    suspend fun react(id: String, emoji: String) {
+        if (emoji.isBlank() || emoji.length > 8) return
+        val message = _messages.value.firstOrNull { it.id == id } ?: return
+        val updated = message.reactions.toMutableMap()
+        updated[emoji] = (updated[emoji] ?: 0) + 1
+        _messages.value = _messages.value.map {
+            if (it.id == id) it.copy(reactions = updated) else it
+        }
+        bestEffort {
+            transport.send(Reaction(id, emoji, senderId = localId, senderName = localName))
+        }
+    }
+
+    private fun onReaction(reaction: Reaction) {
+        if (reaction.messageId.isBlank() || reaction.emoji.isBlank() || reaction.emoji.length > 8) return
+        _messages.value = _messages.value.map { message ->
+            if (message.id == reaction.messageId) {
+                val next = message.reactions.toMutableMap()
+                next[reaction.emoji] = (next[reaction.emoji] ?: 0) + 1
+                message.copy(reactions = next)
+            } else {
+                message
+            }
+        }
+    }
+
+    private fun onSystem(event: SystemEvent) {
+        val actor = event.actorName?.takeIf { it.isNotBlank() } ?: "Участник"
+        val text = when (event.kind) {
+            "join" -> "$actor присоединился к комнате"
+            "leave" -> "$actor покинул комнату"
+            "play" -> "$actor запустил воспроизведение"
+            "pause" -> "$actor поставил на паузу"
+            else -> return
+        }
+        append(
+            ChatMessage(
+                id = newId(),
+                text = text,
+                sentAtMillis = clock(),
+                isMine = false,
+                status = MessageStatus.Sent,
+                senderName = actor,
+                isSystem = true,
+            ),
+        )
     }
 
     private fun onImageChunk(chunk: ChatImageChunk) {

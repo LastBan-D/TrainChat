@@ -9,12 +9,30 @@ import java.net.NetworkInterface
 import java.net.ServerSocket
 import java.net.Socket
 
-/** TCP-сервер на хосте: принимает одного гостя. */
+/** TCP-сервер на хосте: принимает гостей, в том числе несколько подряд. */
 class TcpServer(private val port: Int) {
 
     @Volatile
     private var serverSocket: ServerSocket? = null
 
+    /** Открыть слушающий сокет один раз; дальше вызывать [accept]. */
+    suspend fun start() = withContext(Dispatchers.IO) {
+        close()
+        val server = ServerSocket()
+        server.reuseAddress = true
+        server.bind(InetSocketAddress(port))
+        serverSocket = server
+    }
+
+    /** Принять следующего гостя. Не закрывает слушающий сокет. */
+    suspend fun accept(): Link = withContext(Dispatchers.IO) {
+        val server = serverSocket ?: error("TCP-сервер не запущен")
+        val socket = server.accept()
+        socket.tcpNoDelay = true
+        TcpLink(socket)
+    }
+
+    /** Совместимый одиночный режим для тестов и старых сценариев. */
     suspend fun awaitClient(): Link = withContext(Dispatchers.IO) {
         val server = ServerSocket()
         server.reuseAddress = true
@@ -41,6 +59,7 @@ class TcpServer(private val port: Int) {
         } catch (_: Exception) {
             // уже закрыт
         }
+        serverSocket = null
     }
 }
 

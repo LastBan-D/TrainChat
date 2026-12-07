@@ -1,47 +1,245 @@
 package dev.trainchat.chat
 
+import dev.trainchat.proto.ChatAck
+import dev.trainchat.proto.ChatDelete
+import dev.trainchat.proto.ChatEdit
+import dev.trainchat.proto.ChatMessageWire
 import dev.trainchat.proto.Message
 import dev.trainchat.proto.MessageSession
+import dev.trainchat.proto.Participant
+import dev.trainchat.proto.Reaction
+import dev.trainchat.proto.RoomParticipants
+import dev.trainchat.proto.SystemEvent
+import dev.trainchat.proto.Typing
+import dev.trainchat.util.bestEffort
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
 
 /**
- * Транспорт, который умеет «пристёгивать» и «отстёгивать» живую сессию.
- *
- * Репозиторий чата создаётся один раз при старте приложения, а соединение
- * появляется и исчезает по ходу работы. Пока сессии нет — отправка падает
- * с понятной ошибкой, и сообщение честно получает статус «не отправлено».
+ * Транспорт комнаты. На хосте держит несколько сессий и ретранслирует
+ * чат/события между гостями; на госте — одну сессию до хоста.
  */
 class SwitchableTransport(private val scope: CoroutineScope) : ChatTransport {
+
+    private data class Peer(
+        val session: MessageSession,
+        val info: dev.trainchat.proto.DeviceInfo,
+        var ready: Boolean = false,
+    )
 
     private val _incoming = MutableSharedFlow<Message>(extraBufferCapacity = 256)
     override val incoming: Flow<Message> = _incoming.asSharedFlow()
 
+    private val _participants = MutableStateFlow<List<Participant>>(emptyList())
+    val participants: StateFlow<List<Participant>> = _participants.asStateFlow()
+
+    private val peers = CopyOnWriteArrayList<Peer>()
+    private val jobs = ConcurrentHashMap<MessageSession, Job>()
+
     @Volatile
-    private var session: MessageSession? = null
+    private var hostMode = false
 
-    private var bridge: Job? = null
+    @Volatile
+    private var localId: String = ""
 
+    @Volatile
+    private var localName: String = ""
+
+    @Volatile
+    private var localReady: Boolean = false
+
+    fun configureLocal(id: String, name: String) {
+        localId = id
+        localName = name
+    }
+
+    /** Гость: единственная сессия до хоста. */
     fun attach(newSession: MessageSession) {
         detach()
-        session = newSession
-        bridge = scope.launch {
-            newSession.messages.collect { _incoming.emit(it) }
-        }
+        hostMode = false
+        addPeer(newSession)
+    }
+
+    /** Хост: добавить ещё одного гостя. */
+    fun attachHostPeer(newSession: MessageSession) {
+        hostMode = true
+        addPeer(newSession)
+    }
+
+    fun remove(session: MessageSession) {
+        val toRemove = peers.filter { it.session === session }
+        peers.removeAll(toRemove.toSet())
+        jobs.remove(session)?.cancel()
+        if (hostMode) publishParticipants()
     }
 
     fun detach() {
-        bridge?.cancel()
-        bridge = null
-        session = null
+        jobs.values.forEach { it.cancel() }
+        jobs.clear()
+        peers.clear()
+        hostMode = false
+        localReady = false
+        _participants.value = emptyList()
+    }
+
+    /** Закрыть все живые сессии перед закрытием комнаты. */
+    fun closeAll() {
+        val snapshot = peers.toList()
+        peers.clear()
+        _participants.value = emptyList()
+        scope.launch {
+            snapshot.forEach { bestEffort { it.session.close() } }
+        }
+    }
+
+    fun broadcastSystem(kind: String, actorName: String?) {
+        val event = SystemEvent(
+            kind = kind,
+            actorName = actorName,
+            atMillis = System.currentTimeMillis(),
+        )
+        scope.launch {
+            _incoming.emit(event)
+            peers.forEach { peer ->
+                bestEffort { peer.session.send(event) }
+            }
+        }
+    }
+
+    fun setLocalReady(ready: Boolean) {
+        localReady = ready
+        if (hostMode) {
+            publishParticipants()
+        } else {
+            _participants.value = _participants.value.map {
+                if (it.id == localId) it.copy(ready = ready) else it
+            }
+            scope.launch { bestEffort { send(dev.trainchat.proto.ReadyState(ready)) } }
+        }
     }
 
     override suspend fun send(message: Message) {
-        val current = session ?: error("Нет подключения к собеседнику")
-        current.send(message)
+        val snapshot = peers.toList()
+        if (snapshot.isEmpty()) error("Нет подключения к комнате")
+        snapshot.forEach { peer ->
+            bestEffort { peer.session.send(message) }
+        }
+    }
+
+    private fun addPeer(session: MessageSession) {
+        val info = session.peer.value
+            ?: dev.trainchat.proto.DeviceInfo(role = dev.trainchat.proto.Role.GUEST, name = "Гость")
+        val peer = Peer(session = session, info = info)
+        peers.add(peer)
+        jobs[session] = scope.launch {
+            session.messages.collect { message -> handle(peer, message) }
+        }
+        if (hostMode) publishParticipants()
+    }
+
+    private suspend fun handle(peer: Peer, message: Message) {
+        if (!hostMode) {
+            if (message is RoomParticipants) {
+                _participants.value = message.participants
+                return
+            }
+            _incoming.emit(message)
+            return
+        }
+
+        when (message) {
+            is ChatMessageWire -> {
+                val enriched = if (message.senderId.isNullOrBlank()) {
+                    message.copy(senderId = peer.info.id, senderName = peer.info.name)
+                } else {
+                    message
+                }
+                _incoming.emit(enriched)
+                relay(peer, enriched)
+            }
+
+            is ChatEdit -> {
+                val enriched = message.copy(senderId = peer.info.id)
+                _incoming.emit(enriched)
+                relay(peer, enriched)
+            }
+
+            is ChatDelete -> {
+                val enriched = message.copy(senderId = peer.info.id)
+                _incoming.emit(enriched)
+                relay(peer, enriched)
+            }
+
+            is Typing -> {
+                val enriched = message.copy(senderId = peer.info.id, senderName = peer.info.name)
+                _incoming.emit(enriched)
+                relay(peer, enriched)
+            }
+
+            is Reaction -> {
+                val enriched = message.copy(senderId = peer.info.id, senderName = peer.info.name)
+                _incoming.emit(enriched)
+                relay(peer, enriched)
+            }
+
+            is ChatAck -> {
+                _incoming.emit(message)
+                relay(peer, message)
+            }
+
+            is RoomParticipants -> Unit
+
+            is dev.trainchat.proto.ReadyState -> {
+                peer.ready = message.ready
+                publishParticipants()
+            }
+
+            else -> _incoming.emit(message)
+        }
+    }
+
+    private fun relay(origin: Peer, message: Message) {
+        peers.filter { it.session !== origin.session }.forEach { peer ->
+            scope.launch { bestEffort { peer.session.send(message) } }
+        }
+    }
+
+    private fun publishParticipants() {
+        if (!hostMode) return
+        val list = buildList {
+            add(
+                Participant(
+                    id = localId,
+                    name = localName,
+                    isHost = true,
+                    ready = localReady,
+                ),
+            )
+            peers.forEach {
+                add(
+                    Participant(
+                        id = it.info.id,
+                        name = it.info.name,
+                        isHost = false,
+                        ready = it.ready,
+                    ),
+                )
+            }
+        }
+        _participants.value = list
+        scope.launch {
+            peers.forEach { peer ->
+                bestEffort { peer.session.send(RoomParticipants(list)) }
+            }
+        }
     }
 }

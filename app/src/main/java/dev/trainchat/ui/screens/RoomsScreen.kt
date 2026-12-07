@@ -21,6 +21,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -36,6 +37,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.trainchat.connect.ConnectionStatus
 import dev.trainchat.data.RoomHistoryEntry
+import dev.trainchat.proto.Participant
 import dev.trainchat.data.RoomHistoryRepository
 import dev.trainchat.di.AppGraph
 import dev.trainchat.ui.components.TcAvatar
@@ -53,7 +55,9 @@ fun RoomsScreen(
 ) {
     val status by AppGraph.connection.status.collectAsState()
     val peer by AppGraph.connection.peer.collectAsState()
+    val participants by AppGraph.connection.participants.collectAsState()
     val isHost = AppGraph.connection.isHost
+    val localId = AppGraph.connection.localParticipantId
     val history by RoomHistoryRepository.entries.collectAsState()
 
     var confirmClose by remember { mutableStateOf(false) }
@@ -82,7 +86,22 @@ fun RoomsScreen(
         }
 
         if (active) {
-            item { ActiveRoomCard(status, peer?.name, isHost, onOpenWatch, onOpenChat, onClose = { confirmClose = true }) }
+            item {
+                ActiveRoomCard(
+                    status = status,
+                    peerName = peer?.name,
+                    isHost = isHost,
+                    participants = participants,
+                    localId = localId,
+                    onToggleReady = {
+                        val me = participants.firstOrNull { it.id == localId }
+                        AppGraph.connection.setLocalReady(!(me?.ready ?: false))
+                    },
+                    onOpenWatch = onOpenWatch,
+                    onOpenChat = onOpenChat,
+                    onClose = { confirmClose = true },
+                )
+            }
         } else {
             item {
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -222,6 +241,9 @@ private fun ActiveRoomCard(
     status: ConnectionStatus,
     peerName: String?,
     isHost: Boolean,
+    participants: List<Participant>,
+    localId: String,
+    onToggleReady: () -> Unit,
     onOpenWatch: () -> Unit,
     onOpenChat: () -> Unit,
     onClose: () -> Unit,
@@ -265,6 +287,45 @@ private fun ActiveRoomCard(
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+
+            if (participants.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    participants.forEach { participant ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            TcAvatar(
+                                name = participant.name,
+                                isHost = participant.isHost,
+                                size = 32.dp,
+                            )
+                            Text(
+                                text = participant.name,
+                                modifier = Modifier.weight(1f),
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                            Text(
+                                text = if (participant.ready) "Готов" else "Не готов",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (participant.ready) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                            )
+                        }
+                    }
+                }
+                val me = participants.firstOrNull { it.id == localId }
+                OutlinedButton(
+                    onClick = onToggleReady,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(if (me?.ready == true) "Я не готов" else "Я готов")
+                }
+            }
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (status == ConnectionStatus.Connected) {

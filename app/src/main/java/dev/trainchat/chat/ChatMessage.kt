@@ -22,4 +22,9 @@ data class ChatMessage(
     val replyTo: String? = null,
     /** Фото, сжатое в JPEG и закодированное base64 (≤ ~180 КБ). */
     val imageBase64: String? = null,
+    val senderId: String? = null,
+    val senderName: String? = null,
+    /** Системное событие комнаты: вход, выход, пауза и т.п. */
+    val isSystem: Boolean = false,
+    val reactions: Map<String, Int> = emptyMap(),
 )

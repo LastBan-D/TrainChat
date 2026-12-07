@@ -73,6 +73,8 @@ object AppGraph {
         MediaLibraryStore.init(appContext)
         RoomHistoryRepository.init(appContext)
         scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        val deviceName = Build.MODEL ?: "Android"
+        val deviceId = java.util.UUID.randomUUID().toString()
 
         // Возвращаем выбранный фильм после перезапуска, но только если доступ
         // к файлу реально сохранился (не все файловые менеджеры дают persistable URI).
@@ -97,17 +99,21 @@ object AppGraph {
         }
 
         transport = SwitchableTransport(scope)
+        transport.configureLocal(deviceId, deviceName)
         chat = ChatRepository(
             transport = transport,
             scope = scope,
             store = EncryptedMessageStore(appContext),
+            localId = deviceId,
+            localName = deviceName,
         )
         chat.start()
 
         connection = ConnectionManager(
             context = appContext,
             scope = scope,
-            deviceName = Build.MODEL ?: "Android",
+            deviceName = deviceName,
+            localDeviceId = deviceId,
             transport = transport,
             localMedia = { MovieLibrary.info.value },
             requireApproval = true,

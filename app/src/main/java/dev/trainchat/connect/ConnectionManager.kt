@@ -19,6 +19,7 @@ import dev.trainchat.proto.Bye
 import dev.trainchat.proto.DeviceInfo
 import dev.trainchat.proto.MediaInfo
 import dev.trainchat.proto.MessageSession
+import dev.trainchat.proto.Participant
 import dev.trainchat.proto.MessageSessionState
 import dev.trainchat.proto.Ping
 import dev.trainchat.proto.Pong
@@ -41,6 +42,8 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import java.security.SecureRandom
@@ -84,6 +87,7 @@ class ConnectionManager(
     private val scope: CoroutineScope,
     private val deviceName: String,
     private val transport: SwitchableTransport,
+    private val localDeviceId: String = "",
     private val localMedia: () -> MediaInfo? = { null },
     private val requireApproval: Boolean = false,
 ) {
@@ -93,6 +97,7 @@ class ConnectionManager(
     private val backoff = BackoffPolicy()
     private val hotspot = WifiHotspotController(appContext)
     private val wifiConnector = WifiConnector(appContext)
+    private val approvalMutex = Mutex()
 
     private var job: Job? = null
     private var secure: SecureChannel? = null
@@ -122,6 +127,9 @@ class ConnectionManager(
     private val _localAddresses = MutableStateFlow<List<String>>(emptyList())
     val localAddresses: StateFlow<List<String>> = _localAddresses.asStateFlow()
 
+    val participants: StateFlow<List<Participant>>
+        get() = transport.participants
+
     @Volatile
     private var roleOfSession: Role? = null
 
@@ -130,6 +138,12 @@ class ConnectionManager(
 
     val isHost: Boolean
         get() = roleOfSession == Role.HOST
+
+    val localParticipantId: String
+        get() = localDeviceId
+
+    val localDisplayName: String
+        get() = deviceName
 
     /**
      * @param createHotspot true — поднять LocalOnlyHotspot и положить SSID/пароль
@@ -202,12 +216,14 @@ class ConnectionManager(
                 var failures = 0
                 val server = TcpServer(port)
                 tcpServer = server
+                server.start()
 
-                // Бесконечно ждём и переподключаем, пока комнату не закроют.
+                // Хост принимает несколько гостей; каждая сессия живёт
+                // независимо, а общий чат ретранслирует SwitchableTransport.
                 while (true) {
                     DiagnosticsLog.add("хост: ждём TCP-подключение")
                     val link = try {
-                        server.awaitClient()
+                        server.accept()
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (error: Throwable) {
@@ -219,33 +235,8 @@ class ConnectionManager(
                     }
 
                     DiagnosticsLog.add("хост: клиент подключился")
-                    try {
-                        failures = 0
-                        val peerClosed = finishConnection(link, psk, Role.HOST)
-                        if (peerClosed != null) {
-                            _status.value = ConnectionStatus.Hosting
-                            DiagnosticsLog.add("хост: гость закрыл комнату, ждём нового")
-                        } else {
-                            _status.value = ConnectionStatus.Reconnecting
-                            DiagnosticsLog.add("хост: связь потеряна, ждём снова")
-                        }
-                        delay(300)
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (error: ConnectionRejectedException) {
-                        // Плохой гость не должен ронять хост: комната остаётся открытой.
-                        DiagnosticsLog.add("хост: гость отклонён: ${error.message}")
-                        closeChannel()
-                        _status.value = ConnectionStatus.Hosting
-                        delay(300)
-                    } catch (error: Throwable) {
-                        failures++
-                        DiagnosticsLog.add("хост: попытка не удалась: ${error.message}")
-                        bestEffort { link.close() }
-                        closeChannel()
-                        _status.value = ConnectionStatus.Reconnecting
-                        delay(backoff.delayFor(failures))
-                    }
+                    failures = 0
+                    scope.launch { handleHostPeer(link, psk, attemptGeneration) }
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -347,6 +338,18 @@ class ConnectionManager(
                         delay(300)
                     } catch (cancelled: CancellationException) {
                         throw cancelled
+                    } catch (closed: PeerClosedException) {
+                        if (closed.reason == "join_rejected") {
+                            _status.value = ConnectionStatus.Failed
+                            _error.value = "Ведущий отклонил подключение"
+                        } else {
+                            _status.value = ConnectionStatus.RoomClosed
+                            _error.value = "Ведущий закрыл комнату"
+                        }
+                        DiagnosticsLog.add("гость: закрыто (${closed.reason})")
+                        wifiConnector.release()
+                        closeChannel()
+                        return@launch
                     } catch (error: ConnectionRejectedException) {
                         // Неверный PSK/версия: повторять бессмысленно, показываем ошибку.
                         fail(error)
@@ -375,6 +378,10 @@ class ConnectionManager(
         }
     }
 
+    fun setLocalReady(ready: Boolean) {
+        transport.setLocalReady(ready)
+    }
+
     /** Ответ хоста на запрос гостя. */
     fun approveJoin(accepted: Boolean) {
         pendingApproval?.complete(accepted)
@@ -387,12 +394,11 @@ class ConnectionManager(
      */
     fun closeRoom() {
         generation++
-        val session = messages
         roleOfSession?.let { role ->
             DiagnosticsLog.add("комната: закрытие (${role.name})")
         }
         scope.launch {
-            bestEffort { session?.send(Bye(reason = "room_closed")) }
+            bestEffort { transport.send(Bye(reason = "room_closed")) }
             delay(150)
             disconnect()
         }
@@ -406,6 +412,7 @@ class ConnectionManager(
         tcpServer = null
         hotspot.stop()
         wifiConnector.release()
+        transport.closeAll()
         closeChannel()
 
         pendingApproval?.cancel()
@@ -434,24 +441,96 @@ class ConnectionManager(
         }
     }
 
+    private data class Established(
+        val session: MessageSession,
+        val channel: SecureChannel,
+    )
+
+    private class PeerClosedException(val reason: String) : Exception(reason)
+
+    private suspend fun handleHostPeer(link: Link, psk: ByteArray, attemptGeneration: Int) {
+        var established: Established? = null
+        var liveness: Job? = null
+        try {
+            established = establishConnection(link, psk, Role.HOST)
+            val session = established.session
+            transport.attachHostPeer(session)
+            _peer.value = session.peer.value
+            _status.value = ConnectionStatus.Connected
+            transport.broadcastSystem("join", session.peer.value?.name)
+            DiagnosticsLog.add("хост: подключён ${session.peer.value?.name ?: "гость"}")
+
+            liveness = scope.launch { livenessLoop(link, session) }
+            session.state.first {
+                it == MessageSessionState.Closed || it == MessageSessionState.Failed
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (rejected: ConnectionRejectedException) {
+            DiagnosticsLog.add("хост: гость отклонён: ${rejected.message}")
+        } catch (error: Throwable) {
+            DiagnosticsLog.add("хост: ошибка сессии: ${error.message}")
+        } finally {
+            liveness?.cancel()
+            established?.let { active ->
+                transport.remove(active.session)
+                transport.broadcastSystem("leave", active.session.peer.value?.name)
+                bestEffort { active.session.close() }
+                bestEffort { active.channel.close() }
+            }
+            bestEffort { link.close() }
+            if (attemptGeneration == generation && roleOfSession == Role.HOST) {
+                val remainingGuest = transport.participants.value.firstOrNull { !it.isHost }
+                _peer.value = remainingGuest?.let {
+                    DeviceInfo(role = Role.GUEST, name = it.name, id = it.id)
+                }
+                if (transport.participants.value.size <= 1) {
+                    _status.value = ConnectionStatus.Hosting
+                }
+            }
+        }
+    }
+
     /**
      * @return причина штатного `Bye` либо null, если соединение оборвалось.
      */
     private suspend fun finishConnection(link: Link, psk: ByteArray, role: Role): String? {
-        _status.value = ConnectionStatus.Handshaking
-        DiagnosticsLog.add("шифрование: начало (${role.name})")
-
-        var connected = false
+        var established: Established? = null
         var liveness: Job? = null
         try {
-            val channel = SecureChannel(
-                raw = link,
-                psk = psk,
-                role = role,
-                scope = scope,
-            )
-            secure = channel
+            established = establishConnection(link, psk, role)
+            val session = established.session
+            secure = established.channel
+            messages = session
+            _peer.value = session.peer.value
+            _status.value = ConnectionStatus.Connected
+            DiagnosticsLog.add("подключено: ${session.peer.value?.name ?: "собеседник"}")
 
+            liveness = scope.launch { livenessLoop(link, session) }
+            session.state.first {
+                it == MessageSessionState.Closed || it == MessageSessionState.Failed
+            }
+            return session.peerClosed.value
+        } finally {
+            liveness?.cancel()
+            closeChannel()
+            bestEffort { link.close() }
+        }
+    }
+
+    private suspend fun establishConnection(link: Link, psk: ByteArray, role: Role): Established {
+        if (role == Role.GUEST || transport.participants.value.size <= 1) {
+            _status.value = ConnectionStatus.Handshaking
+        }
+        DiagnosticsLog.add("шифрование: начало (${role.name})")
+
+        val channel = SecureChannel(
+            raw = link,
+            psk = psk,
+            role = role,
+            scope = scope,
+        )
+        try {
             try {
                 channel.handshake()
             } catch (cancelled: CancellationException) {
@@ -468,10 +547,14 @@ class ConnectionManager(
 
             val session = MessageSession(
                 channel = channel,
-                local = DeviceInfo(role = role, name = deviceName, media = localMedia()),
+                local = DeviceInfo(
+                    role = role,
+                    name = deviceName,
+                    media = localMedia(),
+                    id = localDeviceId,
+                ),
                 scope = scope,
             )
-            messages = session
             session.start()
 
             val ready = try {
@@ -487,27 +570,29 @@ class ConnectionManager(
                 throw ConnectionRejectedException("Несовместимая версия протокола или отказ собеседника")
             }
 
-            if (role == Role.HOST && requireApproval) {
-                val decision = CompletableDeferred<Boolean>()
-                pendingApproval = decision
-                _joinRequest.value = JoinRequest(
-                    peer = session.peer.value ?: DeviceInfo(role = Role.GUEST, name = "Гость"),
-                )
-                _status.value = ConnectionStatus.WaitingApproval
-                val approved = try {
-                    withTimeoutOrNull(30.seconds) { decision.await() } ?: false
-                } finally {
-                    pendingApproval = null
-                    _joinRequest.value = null
-                }
-                if (!approved) {
-                    bestEffort { session.send(Bye(reason = "join_rejected")) }
-                    throw ConnectionRejectedException("Подключение гостя отклонено")
-                }
-            }
-
             if (role == Role.HOST) {
-                transport.attach(session)
+                if (requireApproval) {
+                    approvalMutex.withLock {
+                        val decision = CompletableDeferred<Boolean>()
+                        pendingApproval = decision
+                        _joinRequest.value = JoinRequest(
+                            peer = session.peer.value ?: DeviceInfo(role = Role.GUEST, name = "Гость"),
+                        )
+                        if (transport.participants.value.size <= 1) {
+                            _status.value = ConnectionStatus.WaitingApproval
+                        }
+                        val approved = try {
+                            withTimeoutOrNull(30.seconds) { decision.await() } ?: false
+                        } finally {
+                            pendingApproval = null
+                            _joinRequest.value = null
+                        }
+                        if (!approved) {
+                            bestEffort { session.send(Bye(reason = "join_rejected")) }
+                            throw ConnectionRejectedException("Подключение гостя отклонено")
+                        }
+                    }
+                }
                 bestEffort {
                     session.send(
                         Welcome(
@@ -517,8 +602,9 @@ class ConnectionManager(
                     )
                 }
             } else {
-                // Не считаем гостя подключённым, пока хост не подтвердил вход
-                // (при включённом approval) или не прислал Welcome.
+                // Гость должен быть подписан на сообщения до Welcome:
+                // хост сразу после Welcome присылает состав комнаты.
+                transport.attach(session)
                 val welcomed = withTimeoutOrNull(35.seconds) {
                     merge(
                         session.welcomeReceived.filter { it }.map { true },
@@ -531,35 +617,20 @@ class ConnectionManager(
                     ).first()
                 } ?: false
                 if (!welcomed) {
-                    val closeReason = session.peerClosed.value
-                    if (closeReason != null) {
-                        // Хост успел закрыть комнату/отклонить вход до Welcome.
-                        return closeReason
+                    session.peerClosed.value?.let { reason ->
+                        throw PeerClosedException(reason)
                     }
                     throw ConnectionRejectedException("Хост не подтвердил подключение")
                 }
-                transport.attach(session)
             }
 
-            _peer.value = session.peer.value
-            // QR остаётся доступным: после ухода гостя хост должен иметь возможность
-            // показать его снова без пересоздания комнаты.
-            _status.value = ConnectionStatus.Connected
-            connected = true
-            DiagnosticsLog.add("подключено: ${session.peer.value?.name ?: "собеседник"}")
-
-            liveness = scope.launch { livenessLoop(link, session) }
-
-            session.state.first {
-                it == MessageSessionState.Closed || it == MessageSessionState.Failed
-            }
-
-            return session.peerClosed.value
-        } finally {
-            liveness?.cancel()
-            if (connected) DiagnosticsLog.add("соединение потеряно")
-            closeChannel()
-            bestEffort { link.close() }
+            return Established(session = session, channel = channel)
+        } catch (cancelled: CancellationException) {
+            bestEffort { channel.close() }
+            throw cancelled
+        } catch (error: Throwable) {
+            bestEffort { channel.close() }
+            throw error
         }
     }
 

@@ -26,6 +26,7 @@ data class DeviceInfo(
     val role: Role,
     val name: String,
     val media: MediaInfo? = null,
+    val id: String = "",
 )
 
 enum class MessageSessionState {
@@ -103,6 +104,7 @@ class MessageSession(
                         Hello(
                             role = local.role,
                             deviceName = local.name,
+                            deviceId = local.id,
                             media = local.media,
                         ),
                     )
@@ -160,6 +162,7 @@ class MessageSession(
                             role = message.role,
                             name = message.deviceName,
                             media = message.media,
+                            id = message.deviceId.orEmpty(),
                         ),
                     )
                 }

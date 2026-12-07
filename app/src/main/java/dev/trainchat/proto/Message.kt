@@ -3,9 +3,44 @@ package dev.trainchat.proto
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
-const val PROTOCOL_VERSION: Int = 2
+const val PROTOCOL_VERSION: Int = 3
 
 enum class Role { HOST, GUEST }
+
+@Serializable
+data class Participant(
+    val id: String,
+    val name: String,
+    val isHost: Boolean = false,
+    val ready: Boolean = false,
+)
+
+@Serializable
+@SerialName("participants")
+data class RoomParticipants(
+    val participants: List<Participant>,
+) : Message()
+
+@Serializable
+@SerialName("ready")
+data class ReadyState(val ready: Boolean) : Message()
+
+@Serializable
+@SerialName("reaction")
+data class Reaction(
+    val messageId: String,
+    val emoji: String,
+    val senderId: String? = null,
+    val senderName: String? = null,
+) : Message()
+
+@Serializable
+@SerialName("system")
+data class SystemEvent(
+    val kind: String,
+    val actorName: String? = null,
+    val atMillis: Long = 0L,
+) : Message()
 
 /**
  * Идентичность локального фильма. SHA-256 может быть null, пока файл ещё
@@ -44,6 +79,8 @@ data class Hello(
     val protocolVersion: Int = PROTOCOL_VERSION,
     val role: Role,
     val deviceName: String,
+    /** Стабильный идентификатор участника в комнате. */
+    val deviceId: String? = null,
     /** SHA-256 выбранного фильма, если он уже выбран. */
     val fileSha256: String? = null,
     /** Имя/размер/длительность выбранного фильма. */
@@ -93,6 +130,8 @@ data class ChatMessageWire(
     val imageBase64: String? = null,
     /** Если фото большое — сколько частей будет следом. */
     val imageChunks: Int? = null,
+    val senderId: String? = null,
+    val senderName: String? = null,
 ) : Message()
 
 @Serializable
@@ -113,15 +152,26 @@ data class ChatAck(
 
 @Serializable
 @SerialName("typing")
-data class Typing(val active: Boolean) : Message()
+data class Typing(
+    val active: Boolean,
+    val senderId: String? = null,
+    val senderName: String? = null,
+) : Message()
 
 @Serializable
 @SerialName("chat_edit")
-data class ChatEdit(val id: String, val text: String) : Message()
+data class ChatEdit(
+    val id: String,
+    val text: String,
+    val senderId: String? = null,
+) : Message()
 
 @Serializable
 @SerialName("chat_delete")
-data class ChatDelete(val id: String) : Message()
+data class ChatDelete(
+    val id: String,
+    val senderId: String? = null,
+) : Message()
 
 @Serializable
 @SerialName("anchor")

@@ -7,6 +7,7 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -26,6 +27,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -51,6 +53,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -82,6 +85,7 @@ fun ChatScreen(
     val messages by repository.messages.collectAsState()
     val peerTyping by repository.peerTyping.collectAsState()
     val peer by AppGraph.connection.peer.collectAsState()
+    val participants by AppGraph.connection.participants.collectAsState()
     val connectionState by AppGraph.connection.status.collectAsState()
 
     var draft by remember { mutableStateOf("") }
@@ -133,10 +137,17 @@ fun ChatScreen(
             TopAppBar(
                 title = {
                     Column {
-                        Text(peer?.name ?: "Чат")
+                        Text(
+                            if (participants.size > 2) {
+                                "Комната · ${participants.size}"
+                            } else {
+                                peer?.name ?: "Чат"
+                            },
+                        )
                         val subtitle = when {
                             connectionState != ConnectionStatus.Connected -> "не подключено"
                             peerTyping -> "печатает…"
+                            participants.size > 2 -> "участников: ${participants.size}"
                             else -> null
                         }
                         if (subtitle != null) {
@@ -311,31 +322,44 @@ fun ChatScreen(
                                 textAlign = TextAlign.Center,
                             )
                         }
-                        MessageBubble(
-                            message = message,
-                            replied = message.replyTo?.let { byId[it] },
-                            timeFormat = timeFormat,
-                            onReply = { replyTo = message },
-                            onCopy = {
-                                clipboard.setText(AnnotatedString(message.text))
-                            },
-                            onEdit = if (message.isMine && message.imageBase64 == null) {
-                                {
-                                    editing = message
-                                    draft = message.text
-                                }
-                            } else {
-                                null
-                            },
-                            onRetry = if (message.isMine && message.status == MessageStatus.Failed) {
-                                { scope.launch { repository.retry(message.id) } }
-                            } else {
-                                null
-                            },
-                            onDelete = {
-                                scope.launch { repository.delete(message.id) }
-                            },
-                        )
+                        if (message.isSystem) {
+                            Text(
+                                text = message.text,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 4.dp),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center,
+                            )
+                        } else {
+                            MessageBubble(
+                                message = message,
+                                replied = message.replyTo?.let { byId[it] },
+                                timeFormat = timeFormat,
+                                onReply = { replyTo = message },
+                                onCopy = {
+                                    clipboard.setText(AnnotatedString(message.text))
+                                },
+                                onEdit = if (message.isMine && message.imageBase64 == null) {
+                                    {
+                                        editing = message
+                                        draft = message.text
+                                    }
+                                } else {
+                                    null
+                                },
+                                onRetry = if (message.isMine && message.status == MessageStatus.Failed) {
+                                    { scope.launch { repository.retry(message.id) } }
+                                } else {
+                                    null
+                                },
+                                onReact = { emoji -> scope.launch { repository.react(message.id, emoji) } },
+                                onDelete = {
+                                    scope.launch { repository.delete(message.id) }
+                                },
+                            )
+                        }
                     }
                 }
             }
@@ -397,6 +421,7 @@ private fun MessageBubble(
     onCopy: () -> Unit,
     onEdit: (() -> Unit)?,
     onRetry: (() -> Unit)?,
+    onReact: (String) -> Unit,
     onDelete: () -> Unit,
 ) {
     var menuVisible by remember { mutableStateOf(false) }
@@ -422,6 +447,16 @@ private fun MessageBubble(
                 ),
             ) {
                 Column(modifier = Modifier.padding(8.dp)) {
+                    if (!message.isMine) {
+                        message.senderName?.takeIf { it.isNotBlank() }?.let { sender ->
+                            Text(
+                                text = sender,
+                                modifier = Modifier.padding(horizontal = 8.dp),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                    }
                     replied?.let { quoted ->
                         Card(
                             modifier = Modifier
@@ -492,6 +527,24 @@ private fun MessageBubble(
                         )
                     }
 
+                    if (message.reactions.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            message.reactions.forEach { (emoji, count) ->
+                                Text(
+                                    text = "$emoji $count",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.45f))
+                                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                                )
+                            }
+                        }
+                    }
+
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -552,6 +605,15 @@ private fun MessageBubble(
                         onClick = {
                             menuVisible = false
                             onRetry()
+                        },
+                    )
+                }
+                listOf("👍", "❤️", "😂").forEach { emoji ->
+                    DropdownMenuItem(
+                        text = { Text(emoji) },
+                        onClick = {
+                            menuVisible = false
+                            onReact(emoji)
                         },
                     )
                 }

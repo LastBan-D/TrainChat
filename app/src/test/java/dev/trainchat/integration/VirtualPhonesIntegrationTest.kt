@@ -114,12 +114,16 @@ class VirtualPhonesIntegrationTest {
             scope = backgroundScope,
             clock = { 1_000L },
             newId = { "h-${++hostId}" },
+            localId = "host-device",
+            localName = "Pixel",
         )
         val guestChat = ChatRepository(
             transport = guestTransport,
             scope = backgroundScope,
             clock = { 2_000L },
             newId = { "g-${++guestId}" },
+            localId = "guest-device",
+            localName = "Galaxy",
         )
         hostTransport.attach(hostLink.session)
         guestTransport.attach(guestLink.session)
