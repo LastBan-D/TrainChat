@@ -296,10 +296,11 @@ private fun HomeHeroCard(
                 color = MaterialTheme.colorScheme.onPrimaryContainer,
             )
             Text(
-                text = if (isConnected && participantCount > 0) {
-                    "Участников: $participantCount · ${presentation.detail}"
-                } else {
-                    presentation.detail
+                text = when {
+                    isConnected && peerName != null -> "Собеседник: $peerName"
+                    isConnected && participantCount > 2 ->
+                        "Участников: $participantCount · ${presentation.detail}"
+                    else -> presentation.detail
                 },
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.78f),

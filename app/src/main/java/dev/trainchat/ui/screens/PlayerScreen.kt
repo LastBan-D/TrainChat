@@ -279,7 +279,7 @@ fun PlayerScreen(
                         PlayerTopBar(
                             title = movieName ?: "Совместный просмотр",
                             status = connectionStatus,
-                            participantCount = participants.size,
+                            participantCount = if (participants.size > 2) participants.size else 0,
                             onBack = onBack,
                             onMenu = { menuVisible = true },
                             onChat = { chatState = if (chatState == ChatDockState.Hidden) ChatDockState.Peek else ChatDockState.Hidden },
@@ -328,7 +328,7 @@ fun PlayerScreen(
                     PlayerTopBar(
                         title = movieName ?: "Совместный просмотр",
                         status = connectionStatus,
-                        participantCount = participants.size,
+                        participantCount = if (participants.size > 2) participants.size else 0,
                         onBack = onBack,
                         onMenu = { menuVisible = true },
                         onChat = {

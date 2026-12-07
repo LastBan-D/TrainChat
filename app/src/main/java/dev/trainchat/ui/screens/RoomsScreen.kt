@@ -305,9 +305,10 @@ private fun ActiveRoomCard(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
 
-            if (participants.isNotEmpty()) {
+            val others = participants.filter { it.id != localId }
+            if (others.isNotEmpty()) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    participants.forEach { participant ->
+                    others.forEach { participant ->
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
