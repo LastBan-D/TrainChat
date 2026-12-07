@@ -350,6 +350,9 @@ class ConnectionManager(
                 scope = scope,
             )
             messages = session
+            // Подписываем чат до старта протокола: иначе первое сообщение,
+            // пришедшее сразу после Ready, могло потеряться до attach().
+            transport.attach(session)
             session.start()
 
             val ready = try {
@@ -368,7 +371,6 @@ class ConnectionManager(
             _peer.value = session.peer.value
             // QR остаётся доступным: после ухода гостя хост должен иметь возможность
             // показать его снова без пересоздания комнаты.
-            transport.attach(session)
             _status.value = ConnectionStatus.Connected
             connected = true
             DiagnosticsLog.add("подключено: ${session.peer.value?.name ?: "собеседник"}")

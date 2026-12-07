@@ -62,7 +62,9 @@ C:\Android\android-studio\bin\studio64.exe
 
 - `winget` в системе отсутствует (Windows 11 IoT LTSC), поэтому всё ставилось
   прямыми архивами: Android Studio zip, cmdline-tools, platform-tools, Gradle.
-- Виртуализация в BIOS выключена, Hypervisor Platform отключён — эмулятор
-  Android работать не будет. Для проекта он и не нужен: Bluetooth тестируется
-  только на двух реальных телефонах.
+- Виртуализация в BIOS выключена, Hypervisor Platform отключён — Android
+  Emulator сейчас не запустится. Для тестирования по требованию проекта
+  нужны только ПК/эмуляторы: включите AMD SVM в BIOS, Windows Hypervisor
+  Platform и установите Emulator 36.5+ (см. отчёт по аудиту).
+- Физические телефоны в текущем тестировании не используются.
 - In-file: `local.properties` содержит `sdk.dir=C:\Android\Sdk`.
