@@ -525,8 +525,10 @@ class ConnectionManager(
                     ).first()
                 } ?: false
                 if (!welcomed) {
-                    if (session.peerClosed.value == "join_rejected") {
-                        throw ConnectionRejectedException("Ведущий отклонил подключение")
+                    val closeReason = session.peerClosed.value
+                    if (closeReason != null) {
+                        // Хост успел закрыть комнату/отклонить вход до Welcome.
+                        return closeReason
                     }
                     throw ConnectionRejectedException("Хост не подтвердил подключение")
                 }
