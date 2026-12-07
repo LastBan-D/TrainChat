@@ -4,9 +4,12 @@ import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import dev.trainchat.chat.ChatRepository
 import dev.trainchat.chat.SwitchableTransport
+import dev.trainchat.proto.PlaybackAction
+import dev.trainchat.sync.SyncEngine
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -138,6 +141,21 @@ class MultiUserIntegrationTest {
                 list.firstOrNull { it.id == "guest-1" }?.ready == true
             }
         }
+
+        val hostSync = SyncEngine(hostTransport, scope, isHost = { true })
+        val guestSync = SyncEngine(guest1Transport, scope, isHost = { false })
+        hostSync.start()
+        guestSync.start()
+        hostSync.publish(positionMs = 5_000, playing = true)
+        withTimeout(5_000) {
+            guestSync.remoteAnchor.first { it?.positionMs == 5_000L }
+        }
+        val command = async { hostSync.commands.first() }
+        delay(100)
+        guestSync.sendCommand(PlaybackAction.SEEK, 7_000)
+        withTimeout(5_000) { command.await() }
+        hostSync.stop()
+        guestSync.stop()
 
         host.closeRoom()
         withTimeout(5_000) { guest1.status.first { it == ConnectionStatus.RoomClosed } }
