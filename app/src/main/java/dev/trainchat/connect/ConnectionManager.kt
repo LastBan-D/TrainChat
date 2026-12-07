@@ -453,6 +453,9 @@ class ConnectionManager(
         var liveness: Job? = null
         try {
             established = establishConnection(link, psk, Role.HOST)
+            if (attemptGeneration != generation || roleOfSession != Role.HOST) {
+                return
+            }
             val session = established.session
             transport.attachHostPeer(session)
             _peer.value = session.peer.value
