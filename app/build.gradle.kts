@@ -23,8 +23,8 @@ android {
         applicationId = "dev.trainchat"
         minSdk = 31
         targetSdk = 36
-        versionCode = 16
-        versionName = "1.6.3"
+        versionCode = 17
+        versionName = "1.7.0"
     }
 
     signingConfigs {
@@ -64,6 +64,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 }
 

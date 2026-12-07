@@ -78,6 +78,11 @@ fun PlayerScreen(
     val movieName by MovieLibrary.name.collectAsState()
     val unread by AppGraph.chat.unread.collectAsState()
     val messages by AppGraph.chat.messages.collectAsState()
+    val peer by AppGraph.connection.peer.collectAsState()
+    val localMedia by MovieLibrary.info.collectAsState()
+    val mediaMismatch = localMedia != null &&
+        peer?.media != null &&
+        !localMedia!!.sameAs(peer!!.media!!)
 
     var chatVisible by remember { mutableStateOf(false) }
     var menuVisible by remember { mutableStateOf(false) }
@@ -272,6 +277,20 @@ fun PlayerScreen(
                         }
                     },
                 )
+                if (mediaMismatch) {
+                    Card(
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(12.dp),
+                    ) {
+                        Text(
+                            text = "Файлы, похоже, разные. Синхронизация по времени " +
+                                "может не совпасть.",
+                            modifier = Modifier.padding(12.dp),
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                }
             }
         }
     }

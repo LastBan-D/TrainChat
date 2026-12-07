@@ -30,6 +30,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.trainchat.BuildConfig
 import dev.trainchat.connect.ConnectionStatus
 import dev.trainchat.di.AppGraph
 
@@ -71,7 +72,7 @@ fun HomeScreen(
 
             ActionCard(
                 title = "Создать комнату",
-                subtitle = "Покажите QR-код — друг подключится по Bluetooth",
+                subtitle = "Покажите QR-код — друг подключится по Wi-Fi",
                 onClick = onCreateRoom,
             )
             ActionCard(
@@ -104,7 +105,7 @@ fun HomeScreen(
 
             Spacer(Modifier.height(24.dp))
             Text(
-                text = "v0.1.0 · личная сборка",
+                text = "v${BuildConfig.VERSION_NAME} · личная сборка",
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

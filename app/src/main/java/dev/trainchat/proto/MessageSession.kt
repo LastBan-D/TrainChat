@@ -25,6 +25,7 @@ import kotlin.time.Duration.Companion.seconds
 data class DeviceInfo(
     val role: Role,
     val name: String,
+    val media: MediaInfo? = null,
 )
 
 enum class MessageSessionState {
@@ -95,7 +96,13 @@ class MessageSession(
                 }
 
                 bestEffort {
-                    send(Hello(role = local.role, deviceName = local.name))
+                    send(
+                        Hello(
+                            role = local.role,
+                            deviceName = local.name,
+                            media = local.media,
+                        ),
+                    )
                 }
 
                 val peer = try {
@@ -145,7 +152,13 @@ class MessageSession(
                     return
                 }
                 if (!handshake.isCompleted) {
-                    handshake.complete(DeviceInfo(role = message.role, name = message.deviceName))
+                    handshake.complete(
+                        DeviceInfo(
+                            role = message.role,
+                            name = message.deviceName,
+                            media = message.media,
+                        ),
+                    )
                 }
             }
 

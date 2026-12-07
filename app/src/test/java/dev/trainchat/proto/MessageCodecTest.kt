@@ -34,6 +34,21 @@ class MessageCodecTest {
     }
 
     @Test
+    fun `hello keeps media identity`() {
+        val original = Hello(
+            role = Role.GUEST,
+            deviceName = "Pixel 7",
+            media = MediaInfo(
+                name = "movie.mp4",
+                sizeBytes = 1_400_000_000,
+                durationMs = 5_400_000,
+            ),
+        )
+
+        assertEquals(original, MessageCodec.decode(MessageCodec.encode(original)))
+    }
+
+    @Test
     fun `welcome round trip`() {
         val original = Welcome(deviceName = "Galaxy S23", fileSha256 = null)
 

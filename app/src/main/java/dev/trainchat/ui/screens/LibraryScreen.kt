@@ -26,13 +26,19 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import dev.trainchat.media.MediaProbe
 import dev.trainchat.media.MovieLibrary
 import dev.trainchat.data.SettingsStore
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -43,6 +49,9 @@ fun LibraryScreen(
     val context = LocalContext.current
     val selectedUri by MovieLibrary.uri.collectAsState()
     val selectedName by MovieLibrary.name.collectAsState()
+    val selectedInfo by MovieLibrary.info.collectAsState()
+    val scope = rememberCoroutineScope()
+    var probing by remember { mutableStateOf(false) }
 
     val picker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument(),
@@ -56,9 +65,19 @@ fun LibraryScreen(
             } catch (_: SecurityException) {
                 // некоторые файловые менеджеры не дают persistable-доступ
             }
-            MovieLibrary.select(uri = uri, name = displayName(context, uri))
+            val name = displayName(context, uri)
+            MovieLibrary.select(uri = uri, name = name)
             SettingsStore.movieUri = uri.toString()
-            SettingsStore.movieName = MovieLibrary.name.value
+            SettingsStore.movieName = name
+            scope.launch {
+                probing = true
+                val info = MediaProbe.probe(context, uri, name)
+                // Пока шла проверка, пользователь мог выбрать другой файл.
+                if (MovieLibrary.uri.value == uri) {
+                    MovieLibrary.setInfo(info)
+                    probing = false
+                }
+            }
         }
     }
 
@@ -115,10 +134,15 @@ fun LibraryScreen(
                         )
                         Spacer(Modifier.height(2.dp))
                         Text(
-                            text = if (selectedUri == null) {
-                                "Нажмите «Выбрать фильм»"
-                            } else {
-                                "Нажмите, чтобы открыть плеер"
+                            text = when {
+                                selectedUri == null -> "Нажмите «Выбрать фильм»"
+                                probing -> "Проверяем файл…"
+                                selectedInfo != null -> buildString {
+                                    append("Нажмите, чтобы открыть плеер")
+                                    selectedInfo?.sizeBytes?.let { append(" · ${formatSize(it)}") }
+                                    selectedInfo?.durationMs?.let { append(" · ${formatDuration(it)}") }
+                                }
+                                else -> "Нажмите, чтобы открыть плеер"
                             },
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -151,4 +175,17 @@ private fun displayName(context: Context, uri: Uri): String {
     )
     cursor?.use { if (it.moveToFirst()) return it.getString(0) }
     return uri.lastPathSegment ?: "Фильм"
+}
+
+private fun formatSize(bytes: Long): String = when {
+    bytes >= 1_000_000_000L -> "%.1f ГБ".format(bytes / 1_000_000_000.0)
+    bytes >= 1_000_000L -> "%.0f МБ".format(bytes / 1_000_000.0)
+    else -> "${bytes / 1000} КБ"
+}
+
+private fun formatDuration(ms: Long): String {
+    val totalSeconds = ms / 1_000
+    val hours = totalSeconds / 3_600
+    val minutes = (totalSeconds % 3_600) / 60
+    return if (hours > 0) "%d:%02d ч".format(hours, minutes) else "$minutes мин"
 }

@@ -8,6 +8,27 @@ const val PROTOCOL_VERSION: Int = 1
 enum class Role { HOST, GUEST }
 
 /**
+ * Идентичность локального фильма. SHA-256 может быть null, пока файл ещё
+ * не прохеширован; для предупреждения достаточно размера/длительности.
+ */
+@Serializable
+data class MediaInfo(
+    val name: String? = null,
+    val sizeBytes: Long? = null,
+    val durationMs: Long? = null,
+    val sha256: String? = null,
+) {
+    /** @return true — похоже на тот же файл; false — есть уверенное расхождение. */
+    fun sameAs(other: MediaInfo): Boolean {
+        if (sha256 != null && other.sha256 != null) return sha256 == other.sha256
+        if (sizeBytes != null && other.sizeBytes != null && sizeBytes != other.sizeBytes) return false
+        if (durationMs != null && other.durationMs != null && durationMs != other.durationMs) return false
+        if (sizeBytes != null && other.sizeBytes != null) return true
+        return name != null && name == other.name
+    }
+}
+
+/**
  * Сообщения протокола. Кодируются в CBOR (компактный бинарный формат),
  * упаковываются в кадр [dev.trainchat.transport.FrameCodec] и уходят по Bluetooth.
  *
@@ -25,6 +46,8 @@ data class Hello(
     val deviceName: String,
     /** SHA-256 выбранного фильма, если он уже выбран. */
     val fileSha256: String? = null,
+    /** Имя/размер/длительность выбранного фильма. */
+    val media: MediaInfo? = null,
 ) : Message()
 
 @Serializable
@@ -33,6 +56,7 @@ data class Welcome(
     val protocolVersion: Int = PROTOCOL_VERSION,
     val deviceName: String,
     val fileSha256: String? = null,
+    val media: MediaInfo? = null,
 ) : Message()
 
 @Serializable

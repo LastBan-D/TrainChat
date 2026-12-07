@@ -10,6 +10,7 @@ import dev.trainchat.connect.ConnectionStatus
 import dev.trainchat.data.EncryptedMessageStore
 import dev.trainchat.diag.DiagnosticsLog
 import dev.trainchat.data.SettingsStore
+import dev.trainchat.media.MediaProbe
 import dev.trainchat.media.PlaybackController
 import dev.trainchat.media.MovieLibrary
 import dev.trainchat.media.RemoteControlGuard
@@ -83,6 +84,9 @@ object AppGraph {
                             uri = uri,
                             name = SettingsStore.movieName,
                         )
+                        MovieLibrary.setInfo(
+                            MediaProbe.probe(appContext, uri, SettingsStore.movieName),
+                        )
                     } else {
                         SettingsStore.movieUri = null
                     }
@@ -103,6 +107,7 @@ object AppGraph {
             scope = scope,
             deviceName = Build.MODEL ?: "Android",
             transport = transport,
+            localMedia = { MovieLibrary.info.value },
         )
 
         sync = SyncEngine(

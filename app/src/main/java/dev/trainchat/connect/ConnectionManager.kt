@@ -12,6 +12,7 @@ import dev.trainchat.net.TcpServer
 import dev.trainchat.net.UdpDiscovery
 import dev.trainchat.proto.Bye
 import dev.trainchat.proto.DeviceInfo
+import dev.trainchat.proto.MediaInfo
 import dev.trainchat.proto.MessageSession
 import dev.trainchat.proto.MessageSessionState
 import dev.trainchat.proto.Ping
@@ -65,6 +66,7 @@ class ConnectionManager(
     private val scope: CoroutineScope,
     private val deviceName: String,
     private val transport: SwitchableTransport,
+    private val localMedia: () -> MediaInfo? = { null },
 ) {
 
     private val appContext = context.applicationContext
@@ -344,7 +346,7 @@ class ConnectionManager(
 
             val session = MessageSession(
                 channel = channel,
-                local = DeviceInfo(role = role, name = deviceName),
+                local = DeviceInfo(role = role, name = deviceName, media = localMedia()),
                 scope = scope,
             )
             messages = session
