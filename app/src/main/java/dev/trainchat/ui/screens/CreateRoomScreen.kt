@@ -1,6 +1,8 @@
 package dev.trainchat.ui.screens
 
 import android.Manifest
+import android.content.Intent
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -34,6 +36,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.core.net.toUri
+import dev.trainchat.connect.ConnectionFailureKind
 import dev.trainchat.connect.ConnectionStatus
 import dev.trainchat.di.AppGraph
 import dev.trainchat.net.WifiPermissions
@@ -48,6 +52,7 @@ fun CreateRoomScreen(onBack: () -> Unit) {
     val status by connection.status.collectAsState()
     val payload by connection.pairing.collectAsState()
     val error by connection.error.collectAsState()
+    val failure by connection.failure.collectAsState()
     val addresses by connection.localAddresses.collectAsState()
     var notice by remember { mutableStateOf<String?>(null) }
     var confirmClose by remember { mutableStateOf(false) }
@@ -181,10 +186,36 @@ fun CreateRoomScreen(onBack: () -> Unit) {
                                 style = MaterialTheme.typography.titleMedium,
                             )
                             Text(
-                                text = error ?: "Попробуйте общую сеть или проверьте разрешения.",
+                                text = failure?.message
+                                    ?: error
+                                    ?: "Попробуйте общую сеть или проверьте разрешения.",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onErrorContainer,
                             )
+                            if (failure?.kind in setOf(
+                                    ConnectionFailureKind.PERMISSION,
+                                    ConnectionFailureKind.LOCATION_OFF,
+                                    ConnectionFailureKind.WIFI_OFF,
+                                )
+                            ) {
+                                OutlinedButton(
+                                    onClick = {
+                                        try {
+                                            context.startActivity(
+                                                Intent(
+                                                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                                    "package:${context.packageName}".toUri(),
+                                                ),
+                                            )
+                                        } catch (_: Exception) {
+                                            // настройки недоступны
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text("Открыть настройки")
+                                }
+                            }
                         }
                     }
                 }

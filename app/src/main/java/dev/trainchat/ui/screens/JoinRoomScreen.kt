@@ -1,7 +1,9 @@
 package dev.trainchat.ui.screens
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -36,6 +38,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.core.net.toUri
+import dev.trainchat.connect.ConnectionFailureKind
 import dev.trainchat.connect.ConnectionStatus
 import dev.trainchat.crypto.PairingPayload
 import dev.trainchat.di.AppGraph
@@ -54,13 +58,12 @@ fun JoinRoomScreen(
     val connection = AppGraph.connection
     val status by connection.status.collectAsState()
     val error by connection.error.collectAsState()
+    val failure by connection.failure.collectAsState()
     val peer by connection.peer.collectAsState()
 
-    var joining by remember { mutableStateOf(false) }
-    var scanError by remember { mutableStateOf<String?>(null) }
-    var manualIp by remember { mutableStateOf("") }
-    var lastPayload by remember { mutableStateOf<PairingPayload?>(null) }
-    var scannerKey by remember { mutableIntStateOf(0) }
+    val wifiGrantedInitially = WifiPermissions.allGranted(context)
+    var wifiGranted by remember { mutableStateOf(wifiGrantedInitially) }
+    var permissionResolved by remember { mutableStateOf(wifiGrantedInitially) }
     var cameraGranted by remember {
         mutableStateOf(
             ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
@@ -68,33 +71,69 @@ fun JoinRoomScreen(
         )
     }
 
-    val cameraPermission = rememberLauncherForActivityResult(
+    var scanError by remember { mutableStateOf<String?>(null) }
+    var manualIp by remember { mutableStateOf("") }
+    var lastPayload by remember { mutableStateOf<PairingPayload?>(null) }
+    var scannerKey by remember { mutableIntStateOf(0) }
+
+    fun openAppSettings() {
+        try {
+            context.startActivity(
+                Intent(
+                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    "package:${context.packageName}".toUri(),
+                ),
+            )
+        } catch (_: Exception) {
+            // настройки приложения недоступны на этой прошивке
+        }
+    }
+
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
         cameraGranted = granted
-        if (!granted) scanError = "Без камеры QR не отсканировать. Введите адрес вручную."
+        if (!granted) {
+            scanError = "Без камеры QR не отсканировать. Подключитесь вручную или разрешите камеру."
+        }
     }
 
-    val wifiPermission = rememberLauncherForActivityResult(
+    fun requestCameraIfNeeded() {
+        if (!cameraGranted) cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+    }
+
+    val wifiPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
     ) { grants ->
-        if (grants.isNotEmpty() && grants.values.any { !it }) {
-            scanError = "Нет Nearby Wi-Fi: автоматическое подключение к точке доступа недоступно."
+        val granted = grants.isNotEmpty() &&
+            grants.values.all { it } &&
+            WifiPermissions.allGranted(context)
+        wifiGranted = granted
+        permissionResolved = true
+        if (granted) {
+            scanError = null
+            requestCameraIfNeeded()
         }
     }
 
     LaunchedEffect(Unit) {
-        if (!cameraGranted) cameraPermission.launch(Manifest.permission.CAMERA)
-        if (!WifiPermissions.allGranted(context)) {
-            wifiPermission.launch(WifiPermissions.required())
+        if (!wifiGranted) {
+            wifiPermissionLauncher.launch(WifiPermissions.required())
+        } else {
+            requestCameraIfNeeded()
         }
     }
 
-    LaunchedEffect(status) {
-        if (status == ConnectionStatus.Failed || status == ConnectionStatus.RoomClosed) {
-            joining = false
-        }
-    }
+    val connecting = status in setOf(
+        ConnectionStatus.StartingHotspot,
+        ConnectionStatus.Searching,
+        ConnectionStatus.Connecting,
+        ConnectionStatus.Handshaking,
+        ConnectionStatus.Reconnecting,
+    )
+    val hasError = status == ConnectionStatus.Failed || status == ConnectionStatus.RoomClosed
+    val permissionDenied = permissionResolved && !wifiGranted && !hasError
+    val manualAddressAllowed = lastPayload?.hasWifi != true
 
     Column(modifier = Modifier.fillMaxSize()) {
         TcScreenTopBar(title = "Присоединиться", onBack = onBack)
@@ -139,9 +178,26 @@ fun JoinRoomScreen(
                     TcStatusPill(status = status, peerName = peer?.name)
                 }
 
-                if (joining) {
+                lastPayload?.let { payload ->
                     Text(
-                        text = "Ищем устройство и подключаемся…",
+                        text = if (payload.hasWifi) {
+                            "Комната с локальной точкой доступа Wi-Fi"
+                        } else {
+                            "Общая Wi-Fi-сеть"
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+
+                if (connecting) {
+                    Text(
+                        text = when (status) {
+                            ConnectionStatus.Reconnecting -> "Восстанавливаем соединение…"
+                            else -> "Ищем устройство и подключаемся…"
+                        },
                         style = MaterialTheme.typography.titleMedium,
                         textAlign = TextAlign.Center,
                         modifier = Modifier.fillMaxWidth(),
@@ -153,7 +209,61 @@ fun JoinRoomScreen(
                         textAlign = TextAlign.Center,
                         modifier = Modifier.fillMaxWidth(),
                     )
-                } else if (cameraGranted) {
+                }
+
+                if (permissionDenied) {
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(20.dp),
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.errorContainer,
+                        ),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = "Нужен доступ к Wi-Fi",
+                                style = MaterialTheme.typography.titleMedium,
+                            )
+                            Text(
+                                text = "Приложение подключается к локальной сети через Nearby Wi-Fi. " +
+                                    "Без разрешения гость не сможет войти в комнату.",
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                            Button(
+                                onClick = {
+                                    permissionResolved = false
+                                    wifiPermissionLauncher.launch(WifiPermissions.required())
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("Разрешить")
+                            }
+                            OutlinedButton(
+                                onClick = { openAppSettings() },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("Открыть настройки")
+                            }
+                        }
+                    }
+                }
+
+                if (!connecting && !hasError && !permissionDenied && !permissionResolved) {
+                    Text(
+                        text = "Проверяем разрешения…",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+
+                if (!connecting && !hasError && !permissionDenied && permissionResolved &&
+                    wifiGranted && cameraGranted
+                ) {
                     Card(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -168,13 +278,11 @@ fun JoinRoomScreen(
                                         decoded
                                             .onSuccess {
                                                 lastPayload = it
-                                                joining = true
                                                 scanError = null
                                                 connection.join(it)
                                             }
                                             .onFailure {
                                                 scanError = it.message
-                                                joining = false
                                                 scannerKey++
                                             }
                                     },
@@ -194,22 +302,59 @@ fun JoinRoomScreen(
                     )
                 }
 
-                if (status == ConnectionStatus.Failed || status == ConnectionStatus.RoomClosed) {
-                    Text(
-                        text = error ?: "Не удалось подключиться",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.error,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.fillMaxWidth(),
+                if (hasError) {
+                    val message = failure?.message ?: error ?: "Не удалось подключиться"
+                    val needsPermission = failure?.kind in setOf(
+                        ConnectionFailureKind.PERMISSION,
+                        ConnectionFailureKind.LOCATION_OFF,
+                        ConnectionFailureKind.WIFI_OFF,
                     )
-                    TextButton(onClick = {
-                        scanError = null
-                        lastPayload?.let {
-                            joining = true
-                            connection.join(it)
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(20.dp),
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.errorContainer,
+                        ),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = message,
+                                style = MaterialTheme.typography.bodyMedium,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                if (needsPermission) {
+                                    Button(
+                                        onClick = { openAppSettings() },
+                                        modifier = Modifier.weight(1f),
+                                    ) {
+                                        Text("Настройки")
+                                    }
+                                }
+                                TextButton(
+                                    onClick = {
+                                        scanError = null
+                                        if (!WifiPermissions.allGranted(context)) {
+                                            permissionResolved = false
+                                            wifiPermissionLauncher.launch(WifiPermissions.required())
+                                        } else {
+                                            lastPayload?.let { connection.join(it) }
+                                        }
+                                    },
+                                    enabled = lastPayload != null,
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Text("Повторить")
+                                }
+                            }
                         }
-                    }, enabled = lastPayload != null) {
-                        Text("Повторить")
                     }
                 }
 
@@ -218,23 +363,26 @@ fun JoinRoomScreen(
                     onValueChange = { manualIp = it },
                     modifier = Modifier.fillMaxWidth(),
                     label = { Text("Адрес хоста, например 192.168.43.1") },
+                    enabled = manualAddressAllowed,
                     singleLine = true,
                     shape = RoundedCornerShape(16.dp),
                 )
                 OutlinedButton(
                     onClick = {
-                        lastPayload?.let {
-                            joining = true
-                            connection.joinAt(it, manualIp)
-                        }
+                        lastPayload?.let { connection.joinAt(it, manualIp) }
                     },
-                    enabled = manualIp.isNotBlank() && lastPayload != null,
+                    enabled = manualIp.isNotBlank() && lastPayload != null &&
+                        manualAddressAllowed,
                     modifier = Modifier.fillMaxWidth().height(48.dp),
                 ) {
                     Text("Подключиться по адресу")
                 }
                 Text(
-                    text = "Адрес нужен, если QR уже отсканирован, но автоматический поиск не сработал.",
+                    text = if (manualAddressAllowed) {
+                        "Адрес нужен, если хост в общей Wi-Fi-сети, а поиск не сработал."
+                    } else {
+                        "Для комнаты с точкой доступа подключитесь по QR — адрес без сети Wi-Fi не поможет."
+                    },
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

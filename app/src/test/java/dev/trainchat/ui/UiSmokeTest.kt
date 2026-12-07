@@ -14,6 +14,7 @@ import dev.trainchat.di.AppGraph
 import dev.trainchat.ui.components.TcBottomNav
 import dev.trainchat.ui.screens.ChatScreen
 import dev.trainchat.ui.screens.HomeScreen
+import dev.trainchat.ui.screens.JoinRoomScreen
 import dev.trainchat.ui.screens.LibraryScreen
 import dev.trainchat.ui.screens.RoomsScreen
 import dev.trainchat.ui.screens.SettingsScreen
@@ -93,6 +94,21 @@ class UiSmokeTest {
         composeTestRule.onNodeWithText("Библиотека").fetchSemanticsNode()
         composeTestRule.onNodeWithText("Комнаты").fetchSemanticsNode()
         composeTestRule.onNodeWithText("Настройки").fetchSemanticsNode()
+    }
+
+    @Test
+    fun `join screen renders without starting a connection`() {
+        composeTestRule.setContent {
+            TrainChatTheme {
+                JoinRoomScreen(
+                    onBack = {},
+                    onOpenChat = {},
+                    onOpenWatch = {},
+                )
+            }
+        }
+
+        composeTestRule.onNodeWithText("Присоединиться").fetchSemanticsNode()
     }
 
     @Test

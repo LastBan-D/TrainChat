@@ -13,6 +13,7 @@ import dev.trainchat.net.TcpClient
 import dev.trainchat.net.TcpServer
 import dev.trainchat.net.UdpDiscovery
 import dev.trainchat.net.WifiConnector
+import dev.trainchat.net.WifiErrorKind
 import dev.trainchat.net.WifiHotspotController
 import dev.trainchat.net.WifiSetupException
 import dev.trainchat.proto.Bye
@@ -63,6 +64,24 @@ enum class ConnectionStatus {
     RoomClosed,
     Failed,
 }
+
+enum class ConnectionFailureKind {
+    NONE,
+    PERMISSION,
+    LOCATION_OFF,
+    WIFI_OFF,
+    NETWORK_UNAVAILABLE,
+    HOST_NOT_FOUND,
+    HANDSHAKE,
+    ROOM_CLOSED,
+    JOIN_REJECTED,
+    OTHER,
+}
+
+data class ConnectionFailure(
+    val kind: ConnectionFailureKind,
+    val message: String,
+)
 
 /** Гость, ожидающий подтверждения входа на хосте. */
 data class JoinRequest(
@@ -120,6 +139,9 @@ class ConnectionManager(
 
     private val _error = MutableStateFlow<String?>(null)
     val error: StateFlow<String?> = _error.asStateFlow()
+
+    private val _failure = MutableStateFlow<ConnectionFailure?>(null)
+    val failure: StateFlow<ConnectionFailure?> = _failure.asStateFlow()
 
     private val _joinRequest = MutableStateFlow<JoinRequest?>(null)
     val joinRequest: StateFlow<JoinRequest?> = _joinRequest.asStateFlow()
@@ -321,16 +343,7 @@ class ConnectionManager(
                         failures = 0
                         val closeReason = finishConnection(link, payload.psk(), Role.GUEST)
                         if (closeReason != null) {
-                            if (closeReason == "join_rejected") {
-                                _status.value = ConnectionStatus.Failed
-                                _error.value = "Ведущий отклонил подключение"
-                            } else {
-                                _status.value = ConnectionStatus.RoomClosed
-                                _error.value = "Ведущий закрыл комнату"
-                            }
-                            DiagnosticsLog.add("гость: закрыто ($closeReason)")
-                            wifiConnector.release()
-                            closeChannel()
+                            handleGuestClose(closeReason)
                             return@launch
                         }
                         _status.value = ConnectionStatus.Reconnecting
@@ -339,16 +352,7 @@ class ConnectionManager(
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (closed: PeerClosedException) {
-                        if (closed.reason == "join_rejected") {
-                            _status.value = ConnectionStatus.Failed
-                            _error.value = "Ведущий отклонил подключение"
-                        } else {
-                            _status.value = ConnectionStatus.RoomClosed
-                            _error.value = "Ведущий закрыл комнату"
-                        }
-                        DiagnosticsLog.add("гость: закрыто (${closed.reason})")
-                        wifiConnector.release()
-                        closeChannel()
+                        handleGuestClose(closed.reason)
                         return@launch
                     } catch (error: ConnectionRejectedException) {
                         // Неверный PSK/версия: повторять бессмысленно, показываем ошибку.
@@ -422,7 +426,7 @@ class ConnectionManager(
         _peer.value = null
         _localAddresses.value = emptyList()
         roleOfSession = null
-        _error.value = null
+        clearFailure()
         _status.value = ConnectionStatus.Idle
     }
 
@@ -683,14 +687,50 @@ class ConnectionManager(
         generation++
         DiagnosticsLog.clear()
         disconnect()
+        clearFailure()
+    }
+
+    private fun setFailure(kind: ConnectionFailureKind, message: String) {
+        _error.value = message
+        _failure.value = ConnectionFailure(kind = kind, message = message)
+        _status.value = ConnectionStatus.Failed
+        DiagnosticsLog.add("ошибка [$kind]: $message")
+    }
+
+    private fun clearFailure() {
         _error.value = null
+        _failure.value = null
+    }
+
+    private fun handleGuestClose(reason: String) {
+        if (reason == "join_rejected") {
+            setFailure(ConnectionFailureKind.JOIN_REJECTED, "Ведущий отклонил подключение")
+        } else {
+            val message = "Ведущий закрыл комнату"
+            _status.value = ConnectionStatus.RoomClosed
+            _error.value = message
+            _failure.value = ConnectionFailure(ConnectionFailureKind.ROOM_CLOSED, message)
+            DiagnosticsLog.add("ошибка [ROOM_CLOSED]: $message")
+        }
+        wifiConnector.release()
+        closeChannel()
     }
 
     private fun fail(error: Throwable) {
         if (error is CancellationException) throw error
-        _error.value = error.message ?: error::class.simpleName
-        _status.value = ConnectionStatus.Failed
-        DiagnosticsLog.add("ошибка: ${_error.value}")
+        val kind = when (error) {
+            is WifiSetupException -> when (error.kind) {
+                WifiErrorKind.PERMISSION -> ConnectionFailureKind.PERMISSION
+                WifiErrorKind.LOCATION_OFF -> ConnectionFailureKind.LOCATION_OFF
+                WifiErrorKind.WIFI_OFF -> ConnectionFailureKind.WIFI_OFF
+                WifiErrorKind.NETWORK_UNAVAILABLE -> ConnectionFailureKind.NETWORK_UNAVAILABLE
+                else -> ConnectionFailureKind.OTHER
+            }
+
+            is ConnectionRejectedException -> ConnectionFailureKind.HANDSHAKE
+            else -> ConnectionFailureKind.OTHER
+        }
+        setFailure(kind = kind, message = error.message ?: error::class.simpleName.orEmpty())
         hotspot.stop()
         wifiConnector.release()
         closeChannel()
