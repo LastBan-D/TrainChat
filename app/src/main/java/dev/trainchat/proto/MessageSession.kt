@@ -183,6 +183,10 @@ class MessageSession(
 
             is Welcome -> _welcomeReceived.value = true
 
+            is MediaUpdate -> {
+                _peer.value = _peer.value?.copy(media = message.media)
+            }
+
             is Keepalive -> Unit
 
             is Bye -> {

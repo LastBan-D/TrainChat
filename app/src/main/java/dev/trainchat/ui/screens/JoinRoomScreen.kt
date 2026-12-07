@@ -14,7 +14,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -73,6 +75,7 @@ fun JoinRoomScreen(
 
     var scanError by remember { mutableStateOf<String?>(null) }
     var manualIp by remember { mutableStateOf("") }
+    var roomCode by remember { mutableStateOf("") }
     var lastPayload by remember { mutableStateOf<PairingPayload?>(null) }
     var scannerKey by remember { mutableIntStateOf(0) }
 
@@ -141,6 +144,7 @@ fun JoinRoomScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -267,7 +271,7 @@ fun JoinRoomScreen(
                     Card(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .weight(1f),
+                            .height(340.dp),
                         shape = RoundedCornerShape(24.dp),
                     ) {
                         Box(modifier = Modifier.fillMaxSize()) {
@@ -386,6 +390,38 @@ fun JoinRoomScreen(
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+
+                Text(
+                    text = "Нет камеры? Вставьте код комнаты с экрана ведущего.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OutlinedTextField(
+                    value = roomCode,
+                    onValueChange = { roomCode = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("Код комнаты") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
+                )
+                OutlinedButton(
+                    onClick = {
+                        val decoded = runCatching { PairingPayload.decode(roomCode.trim()) }
+                        decoded
+                            .onSuccess {
+                                lastPayload = it
+                                scanError = null
+                                connection.join(it)
+                            }
+                            .onFailure {
+                                scanError = "Код комнаты не распознан"
+                            }
+                    },
+                    enabled = roomCode.isNotBlank(),
+                    modifier = Modifier.fillMaxWidth().height(48.dp),
+                ) {
+                    Text("Подключиться по коду")
+                }
             }
         }
     }

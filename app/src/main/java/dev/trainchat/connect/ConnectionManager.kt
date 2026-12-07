@@ -484,6 +484,13 @@ class ConnectionManager(
             val session = established.session
             transport.attachHostPeer(session)
             _peer.value = session.peer.value
+            scope.launch {
+                session.peer.collect { info ->
+                    if (info != null && _status.value == ConnectionStatus.Connected) {
+                        _peer.value = info
+                    }
+                }
+            }
             _status.value = ConnectionStatus.Connected
             transport.broadcastSystem("join", session.peer.value?.name)
             DiagnosticsLog.add("хост: подключён ${session.peer.value?.name ?: "гость"}")
@@ -531,6 +538,13 @@ class ConnectionManager(
             secure = established.channel
             messages = session
             _peer.value = session.peer.value
+            scope.launch {
+                session.peer.collect { info ->
+                    if (info != null && _status.value == ConnectionStatus.Connected) {
+                        _peer.value = info
+                    }
+                }
+            }
             _status.value = ConnectionStatus.Connected
             DiagnosticsLog.add("подключено: ${session.peer.value?.name ?: "собеседник"}")
 

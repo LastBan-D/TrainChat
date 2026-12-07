@@ -97,6 +97,13 @@ data class Welcome(
 ) : Message()
 
 @Serializable
+@SerialName("media_update")
+data class MediaUpdate(
+    val fileSha256: String? = null,
+    val media: MediaInfo? = null,
+) : Message()
+
+@Serializable
 @SerialName("ping")
 data class Ping(
     val nonce: Long,

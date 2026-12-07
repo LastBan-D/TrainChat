@@ -19,6 +19,7 @@ import dev.trainchat.media.RemoteControlGuard
 import dev.trainchat.notify.ChatNotificationCoordinator
 import dev.trainchat.service.ChatSyncService
 import dev.trainchat.sync.SyncEngine
+import dev.trainchat.proto.MediaUpdate
 import dev.trainchat.proto.PlaybackAction
 import dev.trainchat.util.bestEffort
 import kotlinx.coroutines.CoroutineScope
@@ -164,6 +165,16 @@ object AppGraph {
             peerName = { connection.peer.value?.name },
         )
         notifications.start()
+
+        // Смена фильма должна сразу обновлять данные у собеседника: иначе
+        // предупреждение «Файлы отличаются» остаётся от старого выбора.
+        scope.launch {
+            MovieLibrary.info.collect { info ->
+                if (connection.status.value == ConnectionStatus.Connected) {
+                    bestEffort { transport.send(MediaUpdate(media = info)) }
+                }
+            }
+        }
 
         scope.launch {
             connection.status.collect { status ->

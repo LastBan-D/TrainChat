@@ -145,14 +145,8 @@ fun PlayerScreen(
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPlaying = playing
                 sync.setPlaybackActive(playing)
-                if (AppGraph.connection.isHost &&
-                    AppGraph.connection.status.value == ConnectionStatus.Connected
-                ) {
-                    AppGraph.transport.broadcastSystem(
-                        kind = if (playing) "play" else "pause",
-                        actorName = AppGraph.connection.localDisplayName,
-                    )
-                }
+                // События play/pause больше не пишем в чат: они дублировали
+                // состояние плеера и засоряли историю десятками строк.
             }
 
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {

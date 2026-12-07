@@ -32,7 +32,7 @@ class SwitchableTransport(private val scope: CoroutineScope) : ChatTransport {
 
     private data class Peer(
         val session: MessageSession,
-        val info: dev.trainchat.proto.DeviceInfo,
+        var info: dev.trainchat.proto.DeviceInfo,
         var ready: Boolean = false,
     )
 
@@ -197,6 +197,11 @@ class SwitchableTransport(private val scope: CoroutineScope) : ChatTransport {
             }
 
             is RoomParticipants -> Unit
+
+            is dev.trainchat.proto.MediaUpdate -> {
+                peer.info = peer.info.copy(media = message.media)
+                relay(peer, message)
+            }
 
             is dev.trainchat.proto.ReadyState -> {
                 peer.ready = message.ready

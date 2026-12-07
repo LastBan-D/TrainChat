@@ -33,7 +33,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
@@ -48,6 +50,7 @@ import dev.trainchat.ui.qr.QrCode
 @Composable
 fun CreateRoomScreen(onBack: () -> Unit) {
     val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
     val connection = AppGraph.connection
     val status by connection.status.collectAsState()
     val payload by connection.pairing.collectAsState()
@@ -252,7 +255,10 @@ fun CreateRoomScreen(onBack: () -> Unit) {
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
-                            if (addresses.isNotEmpty()) {
+                            // Адрес имеет смысл только в общей сети. В режиме
+                            // точки доступа гость идёт через её шлюз, а wlan0 —
+                            // это интерфейс роутера, он только путает.
+                            if (addresses.isNotEmpty() && data.hostAddress != null) {
                                 Text(
                                     text = addresses.joinToString(", "),
                                     style = MaterialTheme.typography.labelSmall,
@@ -260,6 +266,26 @@ fun CreateRoomScreen(onBack: () -> Unit) {
                                     textAlign = TextAlign.Center,
                                 )
                             }
+                            TextButton(
+                                onClick = {
+                                    clipboard.setText(AnnotatedString(data.encode()))
+                                },
+                            ) {
+                                Text("Скопировать код комнаты")
+                            }
+                            Text(
+                                text = "Если камера недоступна, отправьте гостю код комнаты " +
+                                    "и попросите вставить его на экране «Присоединиться».",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center,
+                            )
+                            Text(
+                                text = data.encode(),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center,
+                            )
                         }
                     }
                 }
