@@ -727,37 +727,56 @@ private fun ChatDock(
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     items(messages, key = { it.id }) { message ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = if (message.isMine) Arrangement.End else Arrangement.Start,
-                        ) {
-                            Column(
-                                horizontalAlignment = if (message.isMine) Alignment.End else Alignment.Start,
+                        if (message.isSystem) {
+                            Text(
+                                text = message.text,
+                                modifier = Modifier.fillMaxWidth(),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                            )
+                        } else {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = if (message.isMine) Arrangement.End else Arrangement.Start,
                             ) {
-                                if (!message.isMine) {
-                                    message.senderName?.let { sender ->
+                                Column(
+                                    horizontalAlignment = if (message.isMine) Alignment.End else Alignment.Start,
+                                ) {
+                                    if (!message.isMine) {
+                                        message.senderName?.let { sender ->
+                                            Text(
+                                                text = sender,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.primary,
+                                            )
+                                        }
+                                    }
+                                    Card(
+                                        shape = RoundedCornerShape(14.dp),
+                                        colors = CardDefaults.cardColors(
+                                            containerColor = if (message.isMine) {
+                                                MaterialTheme.colorScheme.primaryContainer
+                                            } else {
+                                                MaterialTheme.colorScheme.surfaceVariant
+                                            },
+                                        ),
+                                    ) {
                                         Text(
-                                            text = sender,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.primary,
+                                            text = message.text.ifBlank { "Фото" },
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                            style = MaterialTheme.typography.bodyMedium,
                                         )
                                     }
-                                }
-                                Card(
-                                    shape = RoundedCornerShape(14.dp),
-                                    colors = CardDefaults.cardColors(
-                                        containerColor = if (message.isMine) {
-                                            MaterialTheme.colorScheme.primaryContainer
-                                        } else {
-                                            MaterialTheme.colorScheme.surfaceVariant
-                                        },
-                                    ),
-                                ) {
-                                    Text(
-                                        text = message.text.ifBlank { "Фото" },
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                                        style = MaterialTheme.typography.bodyMedium,
-                                    )
+                                    if (message.reactions.isNotEmpty()) {
+                                        Text(
+                                            text = message.reactions.entries.joinToString(" ") {
+                                                "${it.key} ${it.value}"
+                                            },
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -771,7 +790,7 @@ private fun ChatDock(
                 ) {
                     OutlinedTextField(
                         value = draft,
-                        onValueChange = { draft = it },
+                        onValueChange = { draft = it.take(dev.trainchat.chat.ChatRepository.MAX_TEXT_CHARS) },
                         modifier = Modifier.weight(1f),
                         placeholder = { Text("Сообщение") },
                         maxLines = 3,

@@ -57,6 +57,7 @@ fun HomeScreen(
 ) {
     val status by AppGraph.connection.status.collectAsState()
     val peer by AppGraph.connection.peer.collectAsState()
+    val participants by AppGraph.connection.participants.collectAsState()
     val unread by AppGraph.chat.unread.collectAsState()
     val movieUri by MovieLibrary.uri.collectAsState()
     val movieName by MovieLibrary.name.collectAsState()
@@ -99,6 +100,7 @@ fun HomeScreen(
             HomeHeroCard(
                 status = status,
                 peerName = peer?.name,
+                participantCount = participants.size,
                 unread = unread,
                 onCreateRoom = onCreateRoom,
                 onJoinRoom = onJoinRoom,
@@ -271,6 +273,7 @@ fun HomeScreen(
 private fun HomeHeroCard(
     status: ConnectionStatus,
     peerName: String?,
+    participantCount: Int,
     unread: Int,
     onCreateRoom: () -> Unit,
     onJoinRoom: () -> Unit,
@@ -298,7 +301,11 @@ private fun HomeHeroCard(
                 color = MaterialTheme.colorScheme.onPrimaryContainer,
             )
             Text(
-                text = presentation.detail,
+                text = if (isConnected && participantCount > 0) {
+                    "Участников: $participantCount · ${presentation.detail}"
+                } else {
+                    presentation.detail
+                },
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.78f),
             )
