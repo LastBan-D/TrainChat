@@ -182,6 +182,16 @@ fun LibraryScreen(
     val filtered = movies
         .filter { query.isBlank() || it.name.contains(query, ignoreCase = true) }
         .sortedByDescending { it.lastPlayedAt ?: it.addedAt }
+        // Один и тот же файл может лежать в нескольких папках (WhatsApp,
+        // Download, Movies). Показываем его один раз — самый свежий экземпляр.
+        // Пока SHA-256 не посчитан, сверяем по размеру и длительности.
+        .distinctBy { movie ->
+            movie.sha256 ?: if (movie.sizeBytes != null && movie.durationMs != null) {
+                "s:${movie.sizeBytes}|${movie.durationMs}"
+            } else {
+                "n:${movie.name}"
+            }
+        }
 
     Column(modifier = Modifier.fillMaxSize()) {
         TcScreenTopBar(
