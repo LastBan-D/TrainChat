@@ -66,6 +66,44 @@ class SyncEngineTest {
     }
 
     @Test
+    fun `pong with unknown nonce does not update clock offset`() = runTest {
+        var now = 1_500_000_000L
+        val transport = FakeTransport()
+        val engine = SyncEngine(
+            transport = transport,
+            scope = backgroundScope,
+            isHost = { false },
+            clockNanos = { now },
+        )
+        engine.start()
+        engine.setPlaybackActive(true)
+        runCurrent()
+
+        val ping = transport.sent.filterIsInstance<Ping>().first()
+        // Liveness/heartbeat Pong has a different nonce and must be ignored.
+        transport.deliver(
+            Pong(
+                nonce = Long.MIN_VALUE,
+                receivedAtNanos = ping.sentAtNanos + 5_000_000,
+                sentAtNanos = ping.sentAtNanos + 6_000_000,
+            ),
+        )
+        runCurrent()
+        assertNull(engine.offsetMs())
+
+        // Correct nonce is accepted.
+        transport.deliver(
+            Pong(
+                nonce = ping.nonce,
+                receivedAtNanos = ping.sentAtNanos + 10_000_000,
+                sentAtNanos = ping.sentAtNanos + 12_000_000,
+            ),
+        )
+        runCurrent()
+        assertEquals(11L, engine.offsetMs())
+    }
+
+    @Test
     fun `guest seeks when far behind`() = runTest {
         var now = 2_000_000_000L
         val transport = FakeTransport()
@@ -139,6 +177,41 @@ class SyncEngineTest {
         runCurrent()
 
         assertNull(engine.correctionFor(currentPositionMs = 10_000))
+    }
+
+    @Test
+    fun `guest follows host seek while paused`() = runTest {
+        var now = 3_500_000_000L
+        val transport = FakeTransport()
+        val engine = SyncEngine(
+            transport = transport,
+            scope = backgroundScope,
+            isHost = { false },
+            clockNanos = { now },
+        )
+        engine.start()
+        engine.setPlaybackActive(true)
+        runCurrent()
+
+        val ping = transport.sent.filterIsInstance<Ping>().first()
+        transport.deliver(
+            Pong(
+                nonce = ping.nonce,
+                receivedAtNanos = ping.sentAtNanos,
+                sentAtNanos = ping.sentAtNanos,
+            ),
+        )
+        runCurrent()
+
+        transport.deliver(
+            PlaybackAnchorMessage(positionMs = 60_000, hostTimeNanos = now, playing = false),
+        )
+        runCurrent()
+
+        val correction = engine.correctionFor(currentPositionMs = 5_000)
+        assertNotNull(correction)
+        assertEquals(60_000L, correction!!.seekToMs)
+        assertNull(engine.correctionFor(currentPositionMs = 60_000))
     }
 
     @Test

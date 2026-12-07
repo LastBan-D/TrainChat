@@ -54,7 +54,9 @@ class SyncEngine(
 
     private var job: Job? = null
     private var pingJob: Job? = null
-    private var pendingPingNanos: Long? = null
+
+    /** nonce → момент отправки. Поздний Pong не должен пары с чужим пингом. */
+    private val pendingPings = mutableMapOf<Long, Long>()
 
     /** Момент получения последнего якоря и последнего локального действия. */
     private var anchorReceivedAtNanos: Long = Long.MIN_VALUE
@@ -80,6 +82,7 @@ class SyncEngine(
         pingJob = null
         playbackActive.value = false
         offsets.reset()
+        pendingPings.clear()
         _remoteAnchor.value = null
         anchorReceivedAtNanos = Long.MIN_VALUE
         localChangeAtNanos = Long.MIN_VALUE
@@ -126,15 +129,26 @@ class SyncEngine(
         val anchor = _remoteAnchor.value ?: return null
         val offset = offsets.offsetNanos() ?: return null
 
-        if (!anchor.playing) return null
-
-        val elapsedMs = (clockNanos() + offset - anchor.hostTimeNanos) / 1_000_000
-        val targetMs = maxOf(0L, anchor.positionMs + elapsedMs + audioOffsetMs())
+        // На паузе время не идёт: цель — ровно позиция хоста, без elapsed.
+        val targetMs = if (anchor.playing) {
+            val elapsedMs = (clockNanos() + offset - anchor.hostTimeNanos) / 1_000_000
+            maxOf(0L, anchor.positionMs + elapsedMs + audioOffsetMs())
+        } else {
+            maxOf(0L, anchor.positionMs + audioOffsetMs())
+        }
         val errorMs = targetMs - currentPositionMs
 
         // В режиме экономии не дёргаем плеер из-за мелочей.
         if (powerSaving() && kotlin.math.abs(errorMs) < POWER_SAVE_DEAD_ZONE_MS) {
             return null
+        }
+
+        if (!anchor.playing) {
+            // Скорость на паузе не регулируем: только догоняем позицию.
+            return when (drift.decide(errorMs)) {
+                DriftDecision.Keep -> null
+                else -> Correction(seekToMs = targetMs)
+            }
         }
 
         return when (val decision = drift.decide(errorMs)) {
@@ -159,7 +173,8 @@ class SyncEngine(
             is PlaybackCommand -> if (isHost()) _commands.emit(message)
 
             is Pong -> {
-                val sentAt = pendingPingNanos ?: return
+                // Игнорируем Pong от liveness/heartbeat и от чужих пингов.
+                val sentAt = pendingPings.remove(message.nonce) ?: return
                 val receivedAt = clockNanos()
                 val hostReceived = message.receivedAtNanos
                 val hostSent = message.sentAtNanos
@@ -179,12 +194,19 @@ class SyncEngine(
                 playbackActive.first { it }
 
                 while (playbackActive.value) {
-                    pendingPingNanos = clockNanos()
+                    val sentAt = clockNanos()
+                    pendingPings[nonce] = sentAt
                     bestEffort {
-                        transport.send(
-                            Ping(nonce = nonce++, sentAtNanos = pendingPingNanos ?: clockNanos()),
-                        )
+                        transport.send(Ping(nonce = nonce, sentAtNanos = sentAt))
                     }
+                    nonce++
+
+                    // Не копим nonce, если Pong потерялся.
+                    if (pendingPings.size > 16) {
+                        val cutoff = clockNanos() - PENDING_PING_TTL_NANOS
+                        pendingPings.entries.removeAll { it.value < cutoff }
+                    }
+
                     delay(if (powerSaving()) POWER_SAVE_PING_MS else PING_INTERVAL_MS)
                 }
             }
@@ -195,5 +217,6 @@ class SyncEngine(
         const val PING_INTERVAL_MS = 2_000L
         const val POWER_SAVE_PING_MS = 30_000L
         const val POWER_SAVE_DEAD_ZONE_MS = 120L
+        const val PENDING_PING_TTL_NANOS = 60_000_000_000L
     }
 }

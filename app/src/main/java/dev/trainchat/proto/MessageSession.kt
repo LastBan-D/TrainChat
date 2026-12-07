@@ -60,6 +60,10 @@ class MessageSession(
     private val _peer = MutableStateFlow<DeviceInfo?>(null)
     val peer: StateFlow<DeviceInfo?> = _peer.asStateFlow()
 
+    /** Причина штатного закрытия собеседником; null — обычный обрыв. */
+    private val _peerClosed = MutableStateFlow<String?>(null)
+    val peerClosed: StateFlow<String?> = _peerClosed.asStateFlow()
+
     private val _messages = MutableSharedFlow<Message>(extraBufferCapacity = 64)
     val messages: Flow<Message> = _messages.asSharedFlow()
 
@@ -160,7 +164,10 @@ class MessageSession(
 
             is Keepalive -> Unit
 
-            is Bye -> _state.value = MessageSessionState.Closed
+            is Bye -> {
+                _peerClosed.value = message.reason ?: "closed"
+                _state.value = MessageSessionState.Closed
+            }
 
             is ProtocolError -> {
                 failure = "peer error: ${message.code}"

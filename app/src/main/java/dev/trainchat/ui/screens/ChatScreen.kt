@@ -163,7 +163,7 @@ fun ChatScreen(
                                 text = { Text("Отключиться от собеседника") },
                                 onClick = {
                                     menuOpen = false
-                                    AppGraph.connection.disconnect()
+                                    AppGraph.connection.closeRoom()
                                 },
                             )
                         }

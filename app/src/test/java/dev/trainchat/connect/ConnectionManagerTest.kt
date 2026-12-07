@@ -1,0 +1,110 @@
+package dev.trainchat.connect
+
+import android.content.Context
+import androidx.test.core.app.ApplicationProvider
+import dev.trainchat.chat.SwitchableTransport
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+/**
+ * Реальный TCP между двумя ConnectionManager в одном процессе.
+ *
+ * Это не эмулятор и не Android-устройство, но проверяет настоящий сокет,
+ * handshake, `Bye` и переход гостя в `RoomClosed` без «вечного» reconnect.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+class ConnectionManagerTest {
+
+    private lateinit var context: Context
+    private lateinit var scope: CoroutineScope
+    private var host: ConnectionManager? = null
+    private var guest: ConnectionManager? = null
+
+    @Before
+    fun setUp() {
+        context = ApplicationProvider.getApplicationContext()
+        scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    }
+
+    @After
+    fun tearDown() {
+        host?.disconnect()
+        guest?.disconnect()
+        scope.cancel()
+    }
+
+    @Test
+    fun `host closeRoom delivers bye and stops guest reconnect`() {
+        runBlocking {
+        val hostManager = ConnectionManager(context, scope, "host-pc", SwitchableTransport(scope))
+        val guestManager = ConnectionManager(context, scope, "guest-pc", SwitchableTransport(scope))
+        host = hostManager
+        guest = guestManager
+
+        hostManager.startHosting()
+        withTimeout(5_000) { hostManager.status.first { it == ConnectionStatus.Hosting } }
+        val payload = withTimeout(5_000) {
+            while (hostManager.pairing.value == null) {
+                kotlinx.coroutines.delay(20)
+            }
+            hostManager.pairing.value
+        }
+        assertNotNull(payload)
+
+        guestManager.joinAt(payload!!, "127.0.0.1")
+        withTimeout(10_000) { guestManager.status.first { it == ConnectionStatus.Connected } }
+        withTimeout(5_000) { hostManager.status.first { it == ConnectionStatus.Connected } }
+
+        hostManager.closeRoom()
+
+        withTimeout(5_000) {
+            guestManager.status.first { it == ConnectionStatus.RoomClosed }
+        }
+        assertEquals(ConnectionStatus.RoomClosed, guestManager.status.value)
+        assertEquals("Ведущий закрыл комнату", guestManager.error.value)
+
+        withTimeout(5_000) { hostManager.status.first { it == ConnectionStatus.Idle } }
+        }
+    }
+
+    @Test
+    fun `wrong psk fails guest and host stays open`() {
+        runBlocking {
+            val hostManager = ConnectionManager(context, scope, "host-pc", SwitchableTransport(scope))
+            val guestManager = ConnectionManager(context, scope, "guest-pc", SwitchableTransport(scope))
+            host = hostManager
+            guest = guestManager
+
+            hostManager.startHosting()
+            withTimeout(5_000) { hostManager.status.first { it == ConnectionStatus.Hosting } }
+            val payload = withTimeout(5_000) {
+                while (hostManager.pairing.value == null) kotlinx.coroutines.delay(20)
+                hostManager.pairing.value!!
+            }
+            val badPsk = java.util.Base64.getEncoder().encodeToString(ByteArray(32) { 0x7F })
+            guestManager.joinAt(payload.copy(pskBase64 = badPsk), "127.0.0.1")
+
+            withTimeout(10_000) {
+                guestManager.status.first { it == ConnectionStatus.Failed }
+            }
+            assertEquals(ConnectionStatus.Failed, guestManager.status.value)
+            withTimeout(5_000) {
+                hostManager.status.first { it == ConnectionStatus.Hosting }
+            }
+        }
+    }
+}

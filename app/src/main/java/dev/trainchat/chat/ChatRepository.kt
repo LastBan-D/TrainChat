@@ -243,6 +243,14 @@ class ChatRepository(
         bestEffort { transport.send(ChatEdit(id = id, text = trimmed)) }
     }
 
+    /** После восстановления связи досылаем всё, что не ушло. */
+    suspend fun retryFailed() {
+        _messages.value
+            .filter { it.isMine && it.status == MessageStatus.Failed }
+            .map { it.id }
+            .forEach { retry(it) }
+    }
+
     /** Повторная отправка «не отправленного» сообщения. */
     suspend fun retry(id: String) {
         val message = _messages.value.firstOrNull { it.id == id } ?: return
@@ -299,10 +307,41 @@ class ChatRepository(
     }
 
     private suspend fun onIncoming(wire: ChatMessageWire) {
-        if (!seen.add(wire.id)) return
+        val isNew = seen.add(wire.id)
+        val existing = if (isNew) null else _messages.value.firstOrNull { it.id == wire.id }
 
-        if (wire.imageChunks != null && wire.imageChunks > 0) {
-            pendingImages[wire.id] = arrayOfNulls(wire.imageChunks)
+        // Повтор уже доставленного сообщения игнорируем. Исключение — фото,
+        // которое не собралось: retry должен иметь право заново создать слоты.
+        if (!isNew && (existing == null || existing.imageBase64 != null)) return
+
+        val chunkCount = wire.imageChunks?.takeIf { it in 1..MAX_IMAGE_CHUNKS }
+
+        if (isNew) {
+            append(
+                ChatMessage(
+                    id = wire.id,
+                    text = wire.text,
+                    sentAtMillis = wire.sentAtMillis,
+                    isMine = false,
+                    status = MessageStatus.Delivered,
+                    replyTo = wire.replyTo,
+                    imageBase64 = wire.imageBase64,
+                ),
+            )
+            _unread.value += 1
+            bestEffort { transport.send(ChatAck(id = wire.id)) }
+        } else if (chunkCount == null) {
+            // Уже известное сообщение без валидного описания фото не чиним.
+            return
+        }
+
+        if (chunkCount != null && (isNew || existing?.imageBase64 == null)) {
+            // Ограничиваем число одновременных сборок: иначе поток заголовков
+            // от собеседника может съесть память ещё до прихода самих чанков.
+            if (pendingImages.size >= MAX_PENDING_IMAGES && !pendingImages.containsKey(wire.id)) {
+                return
+            }
+            pendingImages[wire.id] = arrayOfNulls(chunkCount)
             pendingTimeouts.remove(wire.id)?.cancel()
             pendingTimeouts[wire.id] = scope.launch {
                 delay(IMAGE_TRANSFER_TIMEOUT_MS)
@@ -310,20 +349,6 @@ class ChatRepository(
                 pendingTimeouts.remove(wire.id)
             }
         }
-
-        append(
-            ChatMessage(
-                id = wire.id,
-                text = wire.text,
-                sentAtMillis = wire.sentAtMillis,
-                isMine = false,
-                status = MessageStatus.Delivered,
-                replyTo = wire.replyTo,
-                imageBase64 = wire.imageBase64,
-            ),
-        )
-        _unread.value += 1
-        bestEffort { transport.send(ChatAck(id = wire.id)) }
     }
 
     private fun onAck(ack: ChatAck) {
@@ -359,11 +384,18 @@ class ChatRepository(
 
     private fun onImageChunk(chunk: ChatImageChunk) {
         val slots = pendingImages[chunk.messageId] ?: return
+        if (chunk.total != slots.size) return
         if (chunk.index !in slots.indices) return
+        if (chunk.data.length > IMAGE_CHUNK_BYTES + 16) return
 
         slots[chunk.index] = chunk.data
         if (slots.all { it != null }) {
             val assembled = slots.joinToString(separator = "") { it.orEmpty() }
+            if (assembled.length > MAX_IMAGE_BASE64) {
+                pendingImages.remove(chunk.messageId)
+                pendingTimeouts.remove(chunk.messageId)?.cancel()
+                return
+            }
             pendingImages.remove(chunk.messageId)
             pendingTimeouts.remove(chunk.messageId)?.cancel()
             _messages.value = _messages.value.map { message ->
@@ -438,6 +470,9 @@ class ChatRepository(
         const val MAX_STORED_IMAGES = 10
         const val PERSIST_DEBOUNCE_MS = 3_000L
         const val IMAGE_CHUNK_BYTES = 40_000
+        const val MAX_IMAGE_CHUNKS = 64
+        const val MAX_PENDING_IMAGES = 8
+        const val MAX_IMAGE_BASE64 = 2_000_000
         const val TYPING_SEND_INTERVAL_MS = 2_000L
         const val TYPING_STOP_MS = 3_000L
         const val TYPING_EXPIRE_MS = 4_000L

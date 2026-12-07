@@ -151,7 +151,7 @@ fun SettingsScreen(
             }
             Spacer(Modifier.height(8.dp))
             Button(
-                onClick = { AppGraph.connection.disconnect() },
+                onClick = { AppGraph.connection.closeRoom() },
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Text("Отключиться от собеседника")

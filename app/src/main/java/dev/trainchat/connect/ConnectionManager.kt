@@ -10,10 +10,12 @@ import dev.trainchat.net.LocalAddresses
 import dev.trainchat.net.TcpClient
 import dev.trainchat.net.TcpServer
 import dev.trainchat.net.UdpDiscovery
+import dev.trainchat.proto.Bye
 import dev.trainchat.proto.DeviceInfo
-import dev.trainchat.proto.Keepalive
 import dev.trainchat.proto.MessageSession
 import dev.trainchat.proto.MessageSessionState
+import dev.trainchat.proto.Ping
+import dev.trainchat.proto.Pong
 import dev.trainchat.proto.Role
 import dev.trainchat.transport.BackoffPolicy
 import dev.trainchat.transport.Link
@@ -21,6 +23,7 @@ import dev.trainchat.util.bestEffort
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -40,8 +43,15 @@ enum class ConnectionStatus {
     Handshaking,
     Connected,
     Reconnecting,
+    RoomClosed,
     Failed,
 }
+
+/** Рукопожатие не удалось: неверный ключ, версия или отказ собеседника. */
+class ConnectionRejectedException(
+    message: String,
+    cause: Throwable? = null,
+) : Exception(message, cause)
 
 /**
  * Подключение по локальной сети с бесконечным переподключением.
@@ -141,12 +151,23 @@ class ConnectionManager(
                     DiagnosticsLog.add("хост: клиент подключился")
                     try {
                         failures = 0
-                        finishConnection(link, psk, Role.HOST)
-                        _status.value = ConnectionStatus.Reconnecting
-                        DiagnosticsLog.add("хост: связь потеряна, ждём снова")
+                        val peerClosed = finishConnection(link, psk, Role.HOST)
+                        if (peerClosed) {
+                            _status.value = ConnectionStatus.Hosting
+                            DiagnosticsLog.add("хост: гость закрыл комнату, ждём нового")
+                        } else {
+                            _status.value = ConnectionStatus.Reconnecting
+                            DiagnosticsLog.add("хост: связь потеряна, ждём снова")
+                        }
                         delay(300)
                     } catch (cancelled: CancellationException) {
                         throw cancelled
+                    } catch (error: ConnectionRejectedException) {
+                        // Плохой гость не должен ронять хост: комната остаётся открытой.
+                        DiagnosticsLog.add("хост: гость отклонён: ${error.message}")
+                        closeChannel()
+                        _status.value = ConnectionStatus.Hosting
+                        delay(300)
                     } catch (error: Throwable) {
                         failures++
                         DiagnosticsLog.add("хост: попытка не удалась: ${error.message}")
@@ -203,12 +224,23 @@ class ConnectionManager(
                     try {
                         val link = TcpClient.connect(target, payload.port)
                         failures = 0
-                        finishConnection(link, payload.psk(), Role.GUEST)
+                        val peerClosed = finishConnection(link, payload.psk(), Role.GUEST)
+                        if (peerClosed) {
+                            _status.value = ConnectionStatus.RoomClosed
+                            _error.value = "Ведущий закрыл комнату"
+                            DiagnosticsLog.add("гость: комната закрыта ведущим")
+                            closeChannel()
+                            return@launch
+                        }
                         _status.value = ConnectionStatus.Reconnecting
                         DiagnosticsLog.add("гость: связь потеряна, переподключаемся")
                         delay(300)
                     } catch (cancelled: CancellationException) {
                         throw cancelled
+                    } catch (error: ConnectionRejectedException) {
+                        // Неверный PSK/версия: повторять бессмысленно, показываем ошибку.
+                        fail(error)
+                        return@launch
                     } catch (error: Throwable) {
                         failures++
                         DiagnosticsLog.add("гость: попытка не удалась: ${error.message}")
@@ -229,6 +261,24 @@ class ConnectionManager(
         }
     }
 
+    /**
+     * Пользовательское закрытие комнаты: сначала отправляем собеседнику `Bye`,
+     * чтобы он не пытался переподключаться к уже закрытой комнате.
+     */
+    fun closeRoom() {
+        generation++
+        val session = messages
+        roleOfSession?.let { role ->
+            DiagnosticsLog.add("комната: закрытие (${role.name})")
+        }
+        scope.launch {
+            bestEffort { session?.send(Bye(reason = "room_closed")) }
+            delay(150)
+            disconnect()
+        }
+    }
+
+    /** Немедленное локальное отключение без сетевого уведомления. */
     fun disconnect() {
         job?.cancel()
         job = null
@@ -240,6 +290,7 @@ class ConnectionManager(
         _peer.value = null
         _localAddresses.value = emptyList()
         roleOfSession = null
+        _error.value = null
         _status.value = ConnectionStatus.Idle
     }
 
@@ -248,6 +299,7 @@ class ConnectionManager(
         val currentSecure = secure
         messages = null
         secure = null
+        _peer.value = null
         transport.detach()
         if (currentMessages != null || currentSecure != null) {
             scope.launch {
@@ -257,60 +309,123 @@ class ConnectionManager(
         }
     }
 
-    private suspend fun finishConnection(link: Link, psk: ByteArray, role: Role) {
+    /**
+     * @return true, если собеседник штатно закрыл комнату (`Bye`), false — если
+     *         соединение оборвалось.
+     */
+    private suspend fun finishConnection(link: Link, psk: ByteArray, role: Role): Boolean {
         _status.value = ConnectionStatus.Handshaking
         DiagnosticsLog.add("шифрование: начало (${role.name})")
 
-        val channel = SecureChannel(
-            raw = link,
-            psk = psk,
-            role = role,
-            scope = scope,
-        )
-        secure = channel
-        channel.handshake()
-        check(channel.state.value == SecureChannelState.Ready) { "шифрованный канал не готов" }
+        var connected = false
+        var liveness: Job? = null
+        try {
+            val channel = SecureChannel(
+                raw = link,
+                psk = psk,
+                role = role,
+                scope = scope,
+            )
+            secure = channel
 
-        val session = MessageSession(
-            channel = channel,
-            local = DeviceInfo(role = role, name = deviceName),
-            scope = scope,
-        )
-        messages = session
-        session.start()
-
-        val ready = withTimeout(10.seconds) {
-            session.state.first {
-                it == MessageSessionState.Ready || it == MessageSessionState.Failed
+            try {
+                channel.handshake()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Throwable) {
+                throw ConnectionRejectedException(
+                    "Не удалось установить защищённое соединение. Проверьте QR-код.",
+                    error,
+                )
             }
+            if (channel.state.value != SecureChannelState.Ready) {
+                throw ConnectionRejectedException("Шифрованный канал не готов")
+            }
+
+            val session = MessageSession(
+                channel = channel,
+                local = DeviceInfo(role = role, name = deviceName),
+                scope = scope,
+            )
+            messages = session
+            session.start()
+
+            val ready = try {
+                withTimeout(10.seconds) {
+                    session.state.first {
+                        it == MessageSessionState.Ready || it == MessageSessionState.Failed
+                    }
+                }
+            } catch (timeout: TimeoutCancellationException) {
+                throw ConnectionRejectedException("Истекло время рукопожатия протокола", timeout)
+            }
+            if (ready != MessageSessionState.Ready) {
+                throw ConnectionRejectedException("Несовместимая версия протокола или отказ собеседника")
+            }
+
+            _peer.value = session.peer.value
+            // QR остаётся доступным: после ухода гостя хост должен иметь возможность
+            // показать его снова без пересоздания комнаты.
+            transport.attach(session)
+            _status.value = ConnectionStatus.Connected
+            connected = true
+            DiagnosticsLog.add("подключено: ${session.peer.value?.name ?: "собеседник"}")
+
+            liveness = scope.launch { livenessLoop(link, session) }
+
+            session.state.first {
+                it == MessageSessionState.Closed || it == MessageSessionState.Failed
+            }
+
+            return session.peerClosed.value != null
+        } finally {
+            liveness?.cancel()
+            if (connected) DiagnosticsLog.add("соединение потеряно")
+            closeChannel()
+            bestEffort { link.close() }
         }
-        check(ready == MessageSessionState.Ready) { "рукопожатие протокола не удалось" }
+    }
 
-        _peer.value = session.peer.value
-        _pairing.value = null
-        transport.attach(session)
-        _status.value = ConnectionStatus.Connected
-        DiagnosticsLog.add("подключено: ${session.peer.value?.name ?: "собеседник"}")
+    /**
+     * Двусторонняя проверка живости канала. `MessageSession` автоматически
+     * отвечает `Pong` на `Ping`, поэтому молчание дольше таймаута означает
+     * half-open TCP, который иначе можно не заметить минутами.
+     */
+    private suspend fun livenessLoop(link: Link, session: MessageSession) {
+        var nonce = Long.MIN_VALUE
+        var lastPongAt = System.nanoTime()
 
-        val heartbeat = scope.launch {
-            while (true) {
-                delay(HEARTBEAT_MS)
-                if (channel.idleForNanos() >= HEARTBEAT_NANOS) {
-                    bestEffort { session.send(Keepalive) }
+        val pongs = scope.launch {
+            session.messages.collect { message ->
+                if (message is Pong) {
+                    lastPongAt = System.nanoTime()
                 }
             }
         }
 
         try {
-            session.state.first {
-                it == MessageSessionState.Closed || it == MessageSessionState.Failed
+            while (true) {
+                delay(LIVENESS_INTERVAL_MS)
+                if (System.nanoTime() - lastPongAt > LIVENESS_TIMEOUT_NANOS) {
+                    DiagnosticsLog.add("связь: нет ответа дольше ${LIVENESS_TIMEOUT_MS} мс")
+                    bestEffort { link.close() }
+                    return
+                }
+
+                val sentAt = System.nanoTime()
+                nonce++
+                try {
+                    session.send(Ping(nonce = nonce, sentAtNanos = sentAt))
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Throwable) {
+                    bestEffort { link.close() }
+                    return
+                }
             }
         } finally {
-            heartbeat.cancel()
+            pongs.cancel()
         }
-
-        DiagnosticsLog.add("соединение потеряно")
-        closeChannel()
     }
 
     private fun reset() {
@@ -329,7 +444,8 @@ class ConnectionManager(
     }
 
     private companion object {
-        const val HEARTBEAT_MS = 60_000L
-        val HEARTBEAT_NANOS = HEARTBEAT_MS * 1_000_000L
+        const val LIVENESS_INTERVAL_MS = 3_000L
+        const val LIVENESS_TIMEOUT_MS = 9_000L
+        const val LIVENESS_TIMEOUT_NANOS = LIVENESS_TIMEOUT_MS * 1_000_000L
     }
 }

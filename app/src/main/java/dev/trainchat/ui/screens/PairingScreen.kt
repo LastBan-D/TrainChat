@@ -71,7 +71,9 @@ fun PairingScreen(
     }
 
     LaunchedEffect(status) {
-        if (status == ConnectionStatus.Failed) joining = false
+        if (status == ConnectionStatus.Failed || status == ConnectionStatus.RoomClosed) {
+            joining = false
+        }
     }
 
     Scaffold(
@@ -243,7 +245,7 @@ fun PairingScreen(
 
             if (mode != PairingMode.Choose) {
                 TextButton(onClick = {
-                    connection.disconnect()
+                    connection.closeRoom()
                     mode = PairingMode.Choose
                     scanError = null
                     joining = false
@@ -269,13 +271,14 @@ private fun StatusLine(
         ConnectionStatus.Handshaking -> "Проверяем ключи…"
         ConnectionStatus.Connected -> "Подключено: ${peerName ?: "собеседник"}"
         ConnectionStatus.Reconnecting -> "Переподключение…"
+        ConnectionStatus.RoomClosed -> "Ведущий закрыл комнату"
         ConnectionStatus.Failed -> "Ошибка: ${error ?: "не удалось подключиться"}"
     }
 
     Text(
         text = text,
         style = MaterialTheme.typography.bodyMedium,
-        color = if (status == ConnectionStatus.Failed) {
+        color = if (status == ConnectionStatus.Failed || status == ConnectionStatus.RoomClosed) {
             MaterialTheme.colorScheme.error
         } else {
             MaterialTheme.colorScheme.onSurfaceVariant

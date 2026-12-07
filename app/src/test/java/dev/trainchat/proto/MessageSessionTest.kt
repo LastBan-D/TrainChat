@@ -10,6 +10,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Test
 import kotlin.time.Duration.Companion.seconds
 
@@ -88,6 +89,35 @@ class MessageSessionTest {
         runCurrent()
 
         assertEquals(MessageSessionState.Failed, session.state.value)
+    }
+
+    @Test
+    fun `bye marks session as closed by peer`() = runTest {
+        val pair = FakeLinkPair.create()
+        val host = MessageSession(
+            channel = pair.a,
+            local = DeviceInfo(Role.HOST, "Pixel 7"),
+            scope = backgroundScope,
+            workDispatcher = UnconfinedTestDispatcher(testScheduler),
+        )
+        val guest = MessageSession(
+            channel = pair.b,
+            local = DeviceInfo(Role.GUEST, "Galaxy S23"),
+            scope = backgroundScope,
+            workDispatcher = UnconfinedTestDispatcher(testScheduler),
+        )
+
+        host.start()
+        guest.start()
+        runCurrent()
+
+        assertEquals(MessageSessionState.Ready, host.state.value)
+        guest.send(Bye(reason = "room_closed"))
+        runCurrent()
+
+        assertEquals(MessageSessionState.Closed, host.state.value)
+        assertNotNull(host.peerClosed.value)
+        assertEquals("room_closed", host.peerClosed.value)
     }
 
     @Test

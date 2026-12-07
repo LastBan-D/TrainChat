@@ -3,6 +3,7 @@ package dev.trainchat.chat
 import dev.trainchat.proto.ChatAck
 import dev.trainchat.proto.ChatDelete
 import dev.trainchat.proto.ChatEdit
+import dev.trainchat.proto.ChatImageChunk
 import dev.trainchat.proto.ChatMessageWire
 import dev.trainchat.proto.Message
 import dev.trainchat.proto.Typing
@@ -187,6 +188,90 @@ class ChatRepositoryTest {
 
         assertEquals(base64, receiver.messages.value.single().imageBase64)
         assertEquals(MessageStatus.Sent, sender.messages.value.single().status)
+    }
+
+    @Test
+    fun `image retry repairs photo after timeout`() = runTest {
+        val transport = FakeTransport()
+        val repository = ChatRepository(transport, backgroundScope)
+        repository.start()
+        runCurrent()
+
+        val wire = ChatMessageWire(
+            id = "img-retry",
+            text = "",
+            sentAtMillis = 1L,
+            imageChunks = 3,
+        )
+        transport.deliver(wire)
+        runCurrent()
+        assertEquals(1, repository.pendingImageCount())
+
+        // Фото не собралось и таймаут очистил слоты.
+        advanceTimeBy(121_000)
+        runCurrent()
+        assertEquals(0, repository.pendingImageCount())
+
+        // Повторная отправка того же сообщения должна заново создать слоты.
+        transport.deliver(wire)
+        runCurrent()
+        assertEquals(1, repository.pendingImageCount())
+
+        listOf("AAA", "BBB", "CCC").forEachIndexed { index, part ->
+            transport.deliver(
+                ChatImageChunk(messageId = "img-retry", index = index, total = 3, data = part),
+            )
+        }
+        runCurrent()
+
+        assertEquals(1, repository.messages.value.size)
+        assertEquals("AAABBBCCC", repository.messages.value.single().imageBase64)
+    }
+
+    @Test
+    fun `absurd image chunk count is rejected without allocation`() = runTest {
+        val transport = FakeTransport()
+        val repository = ChatRepository(transport, backgroundScope)
+        repository.start()
+        runCurrent()
+
+        transport.deliver(
+            ChatMessageWire(
+                id = "img-huge",
+                text = "текст",
+                sentAtMillis = 1L,
+                imageChunks = Int.MAX_VALUE,
+            ),
+        )
+        runCurrent()
+
+        assertEquals(0, repository.pendingImageCount())
+        assertEquals("текст", repository.messages.value.single().text)
+    }
+
+    @Test
+    fun `retryFailed resends all failed messages`() = runTest {
+        val transport = FakeTransport()
+        var nextId = 0
+        val repository = ChatRepository(
+            transport = transport,
+            scope = backgroundScope,
+            clock = { 1L },
+            newId = { "failed-${++nextId}" },
+        )
+        repository.start()
+        runCurrent()
+
+        transport.failNextSend = true
+        repository.send("one")
+        transport.failNextSend = true
+        repository.send("two")
+        assertEquals(2, repository.messages.value.count { it.status == MessageStatus.Failed })
+
+        repository.retryFailed()
+
+        assertEquals(0, repository.messages.value.count { it.status == MessageStatus.Failed })
+        assertEquals(2, transport.sent.filterIsInstance<ChatMessageWire>().size)
     }
 
     @Test

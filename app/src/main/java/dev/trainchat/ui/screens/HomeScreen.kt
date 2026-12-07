@@ -130,6 +130,8 @@ private fun ConnectionCard(status: ConnectionStatus, peerName: String?) {
             Triple("Подключено: ${peerName ?: "собеседник"}", "Можно смотреть фильм", true)
         ConnectionStatus.Reconnecting ->
             Triple("Переподключение…", "Связь пропала, пытаемся восстановить", true)
+        ConnectionStatus.RoomClosed ->
+            Triple("Комната закрыта", "Ведущий завершил совместный просмотр", false)
         ConnectionStatus.Failed ->
             Triple("Ошибка подключения", "Откройте «Комната» и повторите", false)
     }

@@ -153,7 +153,9 @@ object AppGraph {
         scope.launch {
             connection.status.collect { status ->
                 when (status) {
-                    ConnectionStatus.Idle -> {
+                    ConnectionStatus.Idle,
+                    ConnectionStatus.RoomClosed,
+                    -> {
                         stopService()
                         sync.stop()
                     }
@@ -161,6 +163,8 @@ object AppGraph {
                     ConnectionStatus.Connected -> {
                         startService(connection.peer.value?.name)
                         sync.start()
+                        // Всё, что не ушло во время обрыва, досылаем после reconnect.
+                        scope.launch { chat.retryFailed() }
                     }
 
                     else -> {
