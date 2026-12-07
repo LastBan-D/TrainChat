@@ -1,5 +1,8 @@
 package dev.trainchat.ui
 
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -30,6 +33,7 @@ object Routes {
 fun AppNavHost() {
     val navController = rememberNavController()
     val openChatTick by AppGraph.openChatEvents.collectAsState()
+    val joinRequest by AppGraph.connection.joinRequest.collectAsState()
 
     LaunchedEffect(openChatTick) {
         if (openChatTick > 0) {
@@ -88,5 +92,25 @@ fun AppNavHost() {
                 onOpenDiagnostics = { navController.navigate(Routes.DIAGNOSTICS) },
             )
         }
+    }
+
+    // Подтверждение входа не должно зависеть от того, на каком экране хост:
+    // иначе гость ждёт 30 секунд и получает отказ.
+    joinRequest?.let { request ->
+        AlertDialog(
+            onDismissRequest = { AppGraph.connection.approveJoin(false) },
+            title = { Text("Подключиться?") },
+            text = { Text("${request.peer.name} просит войти в комнату.") },
+            confirmButton = {
+                TextButton(onClick = { AppGraph.connection.approveJoin(true) }) {
+                    Text("Пустить")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { AppGraph.connection.approveJoin(false) }) {
+                    Text("Отклонить")
+                }
+            },
+        )
     }
 }
