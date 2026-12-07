@@ -249,6 +249,10 @@ class ConnectionManager(
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (error: Throwable) {
+                        // При закрытии комнаты accept() падает с "socket closed".
+                        // Нельзя выставлять Reconnecting после disconnect(), иначе
+                        // экран навсегда застревает в «Восстанавливаем связь».
+                        if (attemptGeneration != generation) return@launch
                         failures++
                         DiagnosticsLog.add("хост: ожидание не удалось: ${error.message}")
                         _status.value = ConnectionStatus.Reconnecting
@@ -296,8 +300,16 @@ class ConnectionManager(
                             "гость: Wi-Fi ${payload.wifiSsid}, адрес ${address ?: "неизвестен"}",
                         )
                     } catch (error: WifiSetupException) {
-                        fail(error)
-                        return@launch
+                        if (!isTransientWifiError(error)) {
+                            fail(error)
+                            return@launch
+                        }
+                        // Wi-Fi выключили/сеть пропала на секунду — это не повод
+                        // сдаваться: продолжаем цикл и пробуем снова.
+                        failures++
+                        DiagnosticsLog.add("гость: Wi-Fi временно недоступен: ${error.message}")
+                        _status.value = ConnectionStatus.Reconnecting
+                        delay(backoff.delayFor(failures))
                     }
                 } else if (manualHost == null) {
                     address = payload.hostAddress
@@ -314,8 +326,17 @@ class ConnectionManager(
                             address = wifiConnector.gateway(network) ?: payload.hostAddress
                             DiagnosticsLog.add("гость: Wi-Fi переподключён")
                         } catch (error: WifiSetupException) {
-                            fail(error)
-                            return@launch
+                            if (!isTransientWifiError(error)) {
+                                fail(error)
+                                return@launch
+                            }
+                            failures++
+                            DiagnosticsLog.add(
+                                "гость: Wi-Fi временно недоступен: ${error.message}",
+                            )
+                            _status.value = ConnectionStatus.Reconnecting
+                            delay(backoff.delayFor(failures))
+                            continue
                         }
                     }
 
@@ -702,8 +723,19 @@ class ConnectionManager(
         _failure.value = null
     }
 
-    private fun handleGuestClose(reason: String) {
-        if (reason == "join_rejected") {
+    private fun isTransientWifiError(error: WifiSetupException): Boolean = when (error.kind) {
+        WifiErrorKind.WIFI_OFF,
+        WifiErrorKind.LOCATION_OFF,
+        WifiErrorKind.NETWORK_UNAVAILABLE,
+        WifiErrorKind.OTHER,
+        -> true
+
+        WifiErrorKind.PERMISSION,
+        WifiErrorKind.INVALID_CONFIG,
+        -> false
+    }
+
+    private fun handleGuestClose(reason: String) {        if (reason == "join_rejected") {
             setFailure(ConnectionFailureKind.JOIN_REJECTED, "Ведущий отклонил подключение")
         } else {
             val message = "Ведущий закрыл комнату"

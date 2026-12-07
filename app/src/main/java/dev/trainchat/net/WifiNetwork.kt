@@ -307,6 +307,7 @@ class WifiConnector(context: Context) {
             manager.requestNetwork(request, networkCallback, timeoutMs)
         } catch (error: SecurityException) {
             callback = null
+            android.util.Log.e("TrainChatWifi", "requestNetwork SecurityException", error)
             if (continuation.isActive) {
                 continuation.resumeWithException(
                     WifiSetupException(

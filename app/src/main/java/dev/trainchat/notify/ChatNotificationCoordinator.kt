@@ -15,6 +15,7 @@ class ChatNotificationCoordinator(
     private val context: Context,
     private val repository: ChatRepository,
     private val scope: CoroutineScope,
+    private val peerName: () -> String? = { null },
 ) {
 
     @Volatile
@@ -30,7 +31,11 @@ class ChatNotificationCoordinator(
                 val latestIncoming = messages.lastOrNull { !it.isMine } ?: return@collect
                 if (!appVisible && latestIncoming.id != lastNotifiedId) {
                     lastNotifiedId = latestIncoming.id
-                    ChatNotifier.show(context, messages, peerName = "Собеседник")
+                    ChatNotifier.show(
+                        context,
+                        messages,
+                        peerName = peerName() ?: "Собеседник",
+                    )
                 }
             }
         }

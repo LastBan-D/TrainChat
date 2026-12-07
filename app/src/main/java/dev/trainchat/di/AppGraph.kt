@@ -161,6 +161,7 @@ object AppGraph {
             context = appContext,
             repository = chat,
             scope = scope,
+            peerName = { connection.peer.value?.name },
         )
         notifications.start()
 

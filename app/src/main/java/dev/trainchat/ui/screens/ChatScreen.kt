@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -69,6 +70,7 @@ import dev.trainchat.connect.ConnectionStatus
 import dev.trainchat.di.AppGraph
 import dev.trainchat.media.ImageCompressor
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
@@ -100,6 +102,49 @@ fun ChatScreen(
     val timeFormat = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
     val byId = remember(messages) { messages.associateBy { it.id } }
 
+    // Автопрокрутка «как в мессенджере»: следуем за новыми сообщениями, пока
+    // пользователь сам не отлистал вверх. Своя отправка всегда возвращает вниз.
+    var followBottom by remember { mutableStateOf(true) }
+    val isDragged by listState.interactionSource.collectIsDraggedAsState()
+
+    // Меняем followBottom только после реального жеста пользователя:
+    // первоначальная компоновка тоже даёт isDragged=false, и если обновлять
+    // флаг сразу, он ложно сбрасывается до того, как список доедет до конца.
+    var dragInProgress by remember { mutableStateOf(false) }
+    LaunchedEffect(isDragged) {
+        if (isDragged) {
+            dragInProgress = true
+        } else if (dragInProgress) {
+            followBottom = !listState.canScrollForward
+            dragInProgress = false
+        }
+    }
+
+    LaunchedEffect(messages.size, messages.lastOrNull()?.id) {
+        if (messages.isEmpty() || !followBottom) return@LaunchedEffect
+        // Даём кадр на layout нового элемента: без этого animateScrollToItem
+        // успевает дойти только до прежнего «дна», и сообщение остаётся ниже.
+        delay(60)
+        try {
+            listState.animateScrollToItem(messages.lastIndex)
+        } catch (_: Exception) {
+            // список мог измениться между кадром и прокруткой
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        if (messages.isNotEmpty()) {
+            // После поворота/пересоздания экрана список ещё не измерен:
+            // без паузы scrollToItem иногда остаётся в самом верху.
+            delay(80)
+            try {
+                listState.scrollToItem(messages.lastIndex)
+            } catch (_: Exception) {
+                // список успел измениться
+            }
+        }
+    }
+
     val photoPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.PickVisualMedia(),
     ) { uri ->
@@ -113,6 +158,7 @@ fun ChatScreen(
                     val replyId = replyTo?.id
                     draft = ""
                     replyTo = null
+                    followBottom = true
                     repository.sendImage(encoded, caption = caption, replyTo = replyId)
                 }
             }
@@ -240,6 +286,7 @@ fun ChatScreen(
                             draft = ""
                             replyTo = null
                             editing = null
+                            followBottom = true
 
                             scope.launch {
                                 if (editingMessage != null) {

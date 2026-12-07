@@ -4,6 +4,10 @@
     <!-- Сеть -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- Нужно ConnectivityManager.requestNetwork() для WifiNetworkSpecifier.
+         HyperOS без него бросает SecurityException при подключении к точке
+         доступа хоста, даже если NEARBY_WIFI_DEVICES выдан. -->
+    <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
     <!-- Android 13+: локальная точка доступа и WifiNetworkSpecifier. -->
