@@ -52,6 +52,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import dev.trainchat.chat.ChatMessage
 import dev.trainchat.connect.ConnectionStatus
+import dev.trainchat.diag.DiagnosticsLog
 import dev.trainchat.data.SettingsStore
 import dev.trainchat.di.AppGraph
 import dev.trainchat.media.MovieLibrary
@@ -85,17 +86,16 @@ fun PlayerScreen(
 
     val player = remember { PlaybackController.get(context) }
     val sync = AppGraph.sync
-    val remoteAnchor by sync.remoteAnchor.collectAsState()
     val uiScope = rememberCoroutineScope()
 
     // Событийная публикация: пауза/перемотка уходит сразу, без ожидания тика.
-    val publishImmediately = fun() {
+    val publishImmediately = fun(positionMs: Long) {
         uiScope.launch {
             if (AppGraph.connection.isHost &&
                 AppGraph.connection.status.value == ConnectionStatus.Connected
             ) {
                 try {
-                    sync.publish(player.currentPosition, player.playWhenReady)
+                    sync.publish(positionMs, player.playWhenReady)
                 } catch (cancelled: kotlinx.coroutines.CancellationException) {
                     throw cancelled
                 } catch (_: Throwable) {
@@ -116,8 +116,11 @@ fun PlayerScreen(
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
                 // Намерение пользователя: buffering/seek его не меняют.
                 if (AppGraph.connection.isHost) {
-                    publishImmediately()
-                } else if (!RemoteControlGuard.shouldSuppress()) {
+                    publishImmediately(player.currentPosition)
+                } else if (!RemoteControlGuard.shouldSuppress(player.currentPosition)) {
+                    // Пока хост не подтвердит новое состояние, старый якорь
+                    // не должен откатывать play/pause пользователя.
+                    sync.noteLocalChange()
                     uiScope.launch {
                         try {
                             sync.sendCommand(
@@ -142,9 +145,13 @@ fun PlayerScreen(
                 if (reason != SEEK_DISCONTINUITY) return
 
                 if (AppGraph.connection.isHost) {
-                    // В режиме экономии лишний пакет не шлём: дождёмся якоря.
-                    if (!SettingsStore.powerSaving) publishImmediately()
-                } else if (!RemoteControlGuard.shouldSuppress()) {
+                    // Перемотка — редкое действие пользователя: якорь уходит
+                    // сразу и в экономии, иначе гость ждёт до 8 секунд.
+                    DiagnosticsLog.add("хост: перемотка → ${newPosition.positionMs} мс")
+                    publishImmediately(newPosition.positionMs)
+                } else if (!RemoteControlGuard.shouldSuppress(newPosition.positionMs)) {
+                    sync.noteLocalChange()
+                    DiagnosticsLog.add("гость: перемотка → ${newPosition.positionMs} мс, команда хосту")
                     uiScope.launch {
                         try {
                             sync.sendCommand(PlaybackAction.SEEK, newPosition.positionMs)
@@ -181,17 +188,10 @@ fun PlayerScreen(
     }
 
     // Гость реагирует на якорь сразу, а не ждёт следующего опроса.
+    // Вся логика применения — в AppGraph, её же использует фоновый цикл.
     LaunchedEffect(sync) {
         sync.remoteAnchor.collect { anchor ->
-            if (anchor == null || AppGraph.connection.isHost) return@collect
-
-            RemoteControlGuard.markRemoteChange()
-            if (anchor.playing && !player.isPlaying) player.play()
-            if (!anchor.playing && player.isPlaying) player.pause()
-
-            sync.correctionFor(player.currentPosition)?.seekToMs?.let { target ->
-                player.seekTo(target)
-            }
+            if (anchor != null) AppGraph.applyRemoteState(player)
         }
     }
 

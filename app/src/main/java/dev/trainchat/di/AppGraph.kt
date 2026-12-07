@@ -2,11 +2,13 @@ package dev.trainchat.di
 
 import android.content.Context
 import android.os.Build
+import androidx.media3.exoplayer.ExoPlayer
 import dev.trainchat.chat.ChatRepository
 import dev.trainchat.chat.SwitchableTransport
 import dev.trainchat.connect.ConnectionManager
 import dev.trainchat.connect.ConnectionStatus
 import dev.trainchat.data.EncryptedMessageStore
+import dev.trainchat.diag.DiagnosticsLog
 import dev.trainchat.data.SettingsStore
 import dev.trainchat.media.PlaybackController
 import dev.trainchat.media.MovieLibrary
@@ -116,7 +118,7 @@ object AppGraph {
         scope.launch {
             sync.commands.collect { command ->
                 val player = PlaybackController.peek() ?: return@collect
-                RemoteControlGuard.markRemoteChange()
+                RemoteControlGuard.markRemoteChange(command.positionMs)
 
                 when (command.action) {
                     PlaybackAction.PLAY -> player.play()
@@ -124,9 +126,17 @@ object AppGraph {
                     PlaybackAction.SEEK -> player.seekTo(command.positionMs)
                 }
 
+                if (command.action == PlaybackAction.SEEK) {
+                    DiagnosticsLog.add("хост: команда SEEK → ${command.positionMs} мс")
+                }
+
                 bestEffort {
                     sync.publish(
-                        positionMs = player.currentPosition,
+                        positionMs = when (command.action) {
+                            // seekTo асинхронно: currentPosition может быть ещё старым.
+                            PlaybackAction.SEEK -> command.positionMs
+                            else -> player.currentPosition
+                        },
                         playing = player.playWhenReady,
                     )
                 }
@@ -181,6 +191,45 @@ object AppGraph {
     }
 
     /**
+     * Единая точка применения якоря гостем: вызывается и из плеера (сразу
+     * при получении якоря), и из фонового цикла. Обе ветки используют одну
+     * логику, поэтому повторной/противоречивой перемотки не возникает.
+     */
+    suspend fun applyRemoteState(player: ExoPlayer) {
+        if (connection.isHost || !sync.anchorIsFresh()) return
+        val anchor = sync.remoteAnchor.value ?: return
+
+        bestEffort {
+            if (anchor.playing && !player.isPlaying) {
+                RemoteControlGuard.markRemoteChange(player.currentPosition)
+                player.play()
+            }
+            if (!anchor.playing && player.isPlaying) {
+                RemoteControlGuard.markRemoteChange(player.currentPosition)
+                player.pause()
+            }
+
+            when (val correction = sync.correctionFor(player.currentPosition)) {
+                null -> if (player.playbackParameters.speed != 1f) {
+                    player.setPlaybackSpeed(1f)
+                }
+
+                else -> correction.seekToMs?.let { target ->
+                    // Якорь, из которого посчитан target, уже отыгран —
+                    // пока не придёт следующий, повторно не корректируем.
+                    sync.noteLocalChange()
+                    RemoteControlGuard.markRemoteChange(target)
+                    DiagnosticsLog.add("гость: подгонка позиции → $target мс")
+                    player.seekTo(target)
+                } ?: correction.speed?.let { speed ->
+                    // Скорость не порождает событий play/pause/seek — эха не будет.
+                    player.setPlaybackSpeed(speed.toFloat())
+                }
+            }
+        }
+    }
+
+    /**
      * Периодическая синхронизация на уровне приложения: продолжает работать,
      * когда хост или гость ушли из плеера в чат.
      */
@@ -206,28 +255,7 @@ object AppGraph {
                             )
                         }
                     } else {
-                        bestEffort {
-                            // Локальные изменения от синхронизации не должны
-                            // отправляться обратно хосту как команды.
-                            RemoteControlGuard.markRemoteChange()
-
-                            val anchorPlaying = sync.remoteAnchor.value?.playing
-                            if (anchorPlaying == true && !player.isPlaying) player.play()
-                            if (anchorPlaying == false && player.isPlaying) player.pause()
-
-                            when (val correction = sync.correctionFor(player.currentPosition)) {
-                                null -> if (player.playbackParameters.speed != 1f) {
-                                    player.setPlaybackSpeed(1f)
-                                }
-
-                                else -> {
-                                    correction.seekToMs?.let { player.seekTo(it) }
-                                        ?: correction.speed?.let {
-                                            player.setPlaybackSpeed(it.toFloat())
-                                        }
-                                }
-                            }
-                        }
+                        applyRemoteState(player)
                     }
 
                     val saving = SettingsStore.powerSaving

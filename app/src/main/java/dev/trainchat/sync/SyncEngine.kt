@@ -56,6 +56,10 @@ class SyncEngine(
     private var pingJob: Job? = null
     private var pendingPingNanos: Long? = null
 
+    /** Момент получения последнего якоря и последнего локального действия. */
+    private var anchorReceivedAtNanos: Long = Long.MIN_VALUE
+    private var localChangeAtNanos: Long = Long.MIN_VALUE
+
     fun start() {
         if (job != null) return
         job = scope.launch {
@@ -77,6 +81,8 @@ class SyncEngine(
         playbackActive.value = false
         offsets.reset()
         _remoteAnchor.value = null
+        anchorReceivedAtNanos = Long.MIN_VALUE
+        localChangeAtNanos = Long.MIN_VALUE
     }
 
     /** Хост: сообщить всем текущую позицию. */
@@ -98,18 +104,32 @@ class SyncEngine(
     }
 
     /**
+     * Гость сам перемотал или сменил play/pause: якорь, полученный до этого
+     * действия, описывает старое состояние и больше не должен тянуть плеер
+     * обратно, пока не придёт новый якорь от хоста.
+     */
+    fun noteLocalChange() {
+        localChangeAtNanos = clockNanos()
+    }
+
+    /** Есть якорь, полученный после последнего локального действия. */
+    fun anchorIsFresh(): Boolean =
+        _remoteAnchor.value != null && anchorReceivedAtNanos > localChangeAtNanos
+
+    /**
      * Гость: посчитать, что делать с текущей позицией.
      * @param currentPositionMs позиция локального плеера.
      */
     fun correctionFor(currentPositionMs: Long): Correction? {
         if (isHost()) return null
+        if (!anchorIsFresh()) return null
         val anchor = _remoteAnchor.value ?: return null
         val offset = offsets.offsetNanos() ?: return null
 
         if (!anchor.playing) return null
 
         val elapsedMs = (clockNanos() + offset - anchor.hostTimeNanos) / 1_000_000
-        val targetMs = anchor.positionMs + elapsedMs + audioOffsetMs()
+        val targetMs = maxOf(0L, anchor.positionMs + elapsedMs + audioOffsetMs())
         val errorMs = targetMs - currentPositionMs
 
         // В режиме экономии не дёргаем плеер из-за мелочей.
@@ -131,7 +151,10 @@ class SyncEngine(
 
     private suspend fun handle(message: Message) {
         when (message) {
-            is PlaybackAnchorMessage -> if (!isHost()) _remoteAnchor.value = message
+            is PlaybackAnchorMessage -> if (!isHost()) {
+                anchorReceivedAtNanos = clockNanos()
+                _remoteAnchor.value = message
+            }
 
             is PlaybackCommand -> if (isHost()) _commands.emit(message)
 

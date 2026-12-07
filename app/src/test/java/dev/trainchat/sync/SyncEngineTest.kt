@@ -142,6 +142,51 @@ class SyncEngineTest {
     }
 
     @Test
+    fun `stale anchor is ignored after local seek until new anchor arrives`() = runTest {
+        var now = 4_000_000_000L
+        val transport = FakeTransport()
+        val engine = SyncEngine(
+            transport = transport,
+            scope = backgroundScope,
+            isHost = { false },
+            clockNanos = { now },
+        )
+        engine.start()
+        engine.setPlaybackActive(true)
+        runCurrent()
+
+        val ping = transport.sent.filterIsInstance<Ping>().first()
+        transport.deliver(
+            Pong(
+                nonce = ping.nonce,
+                receivedAtNanos = ping.sentAtNanos,
+                sentAtNanos = ping.sentAtNanos,
+            ),
+        )
+        runCurrent()
+
+        transport.deliver(
+            PlaybackAnchorMessage(positionMs = 60_000, hostTimeNanos = now, playing = true),
+        )
+        runCurrent()
+
+        // Пользователь перемотал: старый якорь не должен тянуть плеер назад.
+        engine.noteLocalChange()
+        assertNull(engine.correctionFor(currentPositionMs = 0))
+
+        // Новый якорь от хоста снова становится авторитетным.
+        now += 1_000_000_000
+        transport.deliver(
+            PlaybackAnchorMessage(positionMs = 60_000, hostTimeNanos = now, playing = true),
+        )
+        runCurrent()
+
+        val correction = engine.correctionFor(currentPositionMs = 0)
+        assertNotNull(correction)
+        assertTrue("должен быть seek", correction!!.seekToMs != null)
+    }
+
+    @Test
     fun `host publishes anchors`() = runTest {
         val transport = FakeTransport()
         val engine = SyncEngine(
