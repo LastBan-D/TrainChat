@@ -22,13 +22,19 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -46,6 +52,7 @@ import dev.trainchat.ui.components.connectionPresentation
 import dev.trainchat.ui.util.formatDuration
 import dev.trainchat.ui.util.formatFileSize
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(
     onCreateRoom: () -> Unit,
@@ -62,6 +69,7 @@ fun HomeScreen(
     val movieUri by MovieLibrary.uri.collectAsState()
     val movieName by MovieLibrary.name.collectAsState()
     val movieInfo by MovieLibrary.info.collectAsState()
+    var showStartSheet by remember { mutableStateOf(false) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -100,8 +108,7 @@ fun HomeScreen(
                 peerName = peer?.name,
                 participantCount = participants.size,
                 unread = unread,
-                onCreateRoom = onCreateRoom,
-                onJoinRoom = onJoinRoom,
+                onStartTogether = { showStartSheet = true },
                 onRooms = onRooms,
                 onWatch = onWatch,
                 onOpenChat = onOpenChat,
@@ -208,6 +215,47 @@ fun HomeScreen(
             }
         }
     }
+
+    if (showStartSheet) {
+        ModalBottomSheet(onDismissRequest = { showStartSheet = false }) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    text = "Смотреть вместе",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    text = "Создайте комнату на этом телефоне или присоединитесь к уже открытой.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Button(
+                    onClick = {
+                        showStartSheet = false
+                        onCreateRoom()
+                    },
+                    modifier = Modifier.fillMaxWidth().height(52.dp),
+                ) {
+                    Text("Создать комнату")
+                }
+                OutlinedButton(
+                    onClick = {
+                        showStartSheet = false
+                        onJoinRoom()
+                    },
+                    modifier = Modifier.fillMaxWidth().height(52.dp),
+                ) {
+                    Text("Присоединиться")
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -216,8 +264,7 @@ private fun HomeHeroCard(
     peerName: String?,
     participantCount: Int,
     unread: Int,
-    onCreateRoom: () -> Unit,
-    onJoinRoom: () -> Unit,
+    onStartTogether: () -> Unit,
     onRooms: () -> Unit,
     onWatch: () -> Unit,
     onOpenChat: () -> Unit,
@@ -260,8 +307,7 @@ private fun HomeHeroCard(
                         }
                     }
                     status == ConnectionStatus.Idle -> {
-                        Button(onClick = onCreateRoom) { Text("Создать комнату") }
-                        FilledTonalButton(onClick = onJoinRoom) { Text("Присоединиться") }
+                        Button(onClick = onStartTogether) { Text("Начать") }
                     }
                     else -> {
                         Button(onClick = onRooms) { Text("Открыть комнату") }

@@ -1,7 +1,9 @@
 package dev.trainchat.ui.screens
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -9,10 +11,13 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -59,6 +64,17 @@ fun RoomsScreen(
     val isHost = AppGraph.connection.isHost
     val localId = AppGraph.connection.localParticipantId
     val history by RoomHistoryRepository.entries.collectAsState()
+
+    val groupedHistory = remember(history) {
+        history
+            .groupBy { "${it.peerName ?: it.displayName}|${it.wasHost}" }
+            .values
+            .map { sessions ->
+                val latest = sessions.maxByOrNull { it.lastConnectedAt } ?: sessions.first()
+                latest to sessions.size
+            }
+            .sortedByDescending { it.first.lastConnectedAt }
+    }
 
     var confirmClose by remember { mutableStateOf(false) }
     var reconnectEntry by remember { mutableStateOf<RoomHistoryEntry?>(null) }
@@ -170,9 +186,10 @@ fun RoomsScreen(
                 )
             }
         } else {
-            items(history, key = { it.id }) { entry ->
+            items(groupedHistory, key = { it.first.id }) { (entry, sessions) ->
                 HistoryRow(
                     entry = entry,
+                    sessions = sessions,
                     onClick = { reconnectEntry = entry },
                 )
             }
@@ -181,7 +198,7 @@ fun RoomsScreen(
         item {
             Spacer(Modifier.height(8.dp))
             Text(
-                text = "Повторное подключение выполняется вручную.",
+                text = "Нажмите на комнату, чтобы подключиться снова.",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -344,7 +361,7 @@ private fun ActiveRoomCard(
 }
 
 @Composable
-private fun HistoryRow(entry: RoomHistoryEntry, onClick: () -> Unit) {
+private fun HistoryRow(entry: RoomHistoryEntry, sessions: Int, onClick: () -> Unit) {
     Card(
         modifier = Modifier
             .fillMaxWidth()
@@ -356,11 +373,22 @@ private fun HistoryRow(entry: RoomHistoryEntry, onClick: () -> Unit) {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            TcAvatar(
-                name = entry.peerName ?: entry.displayName,
-                isHost = entry.wasHost,
-                size = 40.dp,
-            )
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .background(
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        shape = CircleShape,
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Person,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                    modifier = Modifier.size(22.dp),
+                )
+            }
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = entry.peerName ?: entry.displayName,
@@ -368,8 +396,10 @@ private fun HistoryRow(entry: RoomHistoryEntry, onClick: () -> Unit) {
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+                val role = if (entry.wasHost) "Вы были ведущим" else "Вы были гостем"
+                val sessionsLabel = if (sessions > 1) " · $sessions сеанса" else ""
                 Text(
-                    text = "${if (entry.wasHost) "Ведущий" else "Участник"} · ${formatRelativeTime(entry.lastConnectedAt)}",
+                    text = "$role$sessionsLabel · ${formatRelativeTime(entry.lastConnectedAt)}",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

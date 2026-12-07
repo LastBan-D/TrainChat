@@ -57,10 +57,11 @@ class UiSmokeTest {
         }
 
         composeTestRule.onNodeWithText("TrainChat").fetchSemanticsNode()
+        composeTestRule.onNodeWithText("Смотреть вместе").fetchSemanticsNode()
+        composeTestRule.onNodeWithText("Начать").performClick()
         composeTestRule.onNodeWithText("Создать комнату").fetchSemanticsNode()
         composeTestRule.onNodeWithText("Присоединиться").fetchSemanticsNode()
         composeTestRule.onNodeWithText("Библиотека").fetchSemanticsNode()
-        composeTestRule.onNodeWithText("Смотреть вместе").fetchSemanticsNode()
     }
 
     @Test
@@ -188,7 +189,7 @@ class UiSmokeTest {
         composeTestRule.onNode(hasScrollAction())
             .performScrollToNode(hasText("Открыть диагностику"))
         composeTestRule.onNodeWithText("Очистить историю сообщений").fetchSemanticsNode()
-        composeTestRule.onNodeWithText("Отключиться от собеседника").fetchSemanticsNode()
+        composeTestRule.onNodeWithText("Очистить историю комнат").fetchSemanticsNode()
         composeTestRule.onNodeWithText("Открыть диагностику").fetchSemanticsNode()
     }
 }

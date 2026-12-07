@@ -120,9 +120,35 @@ fun PlayerScreen(
     var durationMs by remember { mutableStateOf(0L) }
     var playerError by remember { mutableStateOf<String?>(null) }
     var chatState by remember { mutableStateOf(ChatDockState.Peek) }
+    var controlsVisible by remember { mutableStateOf(true) }
+    var fullscreen by remember { mutableStateOf(false) }
     val player = remember { PlaybackController.get(context) }
     val sync = AppGraph.sync
     val uiScope = rememberCoroutineScope()
+    val activity = context as? android.app.Activity
+
+    LaunchedEffect(isPlaying, controlsVisible) {
+        if (controlsVisible && isPlaying) {
+            delay(3500)
+            controlsVisible = false
+        }
+    }
+
+    DisposableEffect(fullscreen) {
+        val controller = activity?.window?.let {
+            androidx.core.view.WindowCompat.getInsetsController(it, view)
+        }
+        if (fullscreen) {
+            controller?.systemBarsBehavior =
+                androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller?.hide(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+        } else {
+            controller?.show(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+        }
+        onDispose {
+            controller?.show(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+        }
+    }
 
     val publishImmediately = fun(positionMs: Long) {
         uiScope.launch {
@@ -249,15 +275,17 @@ fun PlayerScreen(
         if (landscape) {
             Row(modifier = Modifier.fillMaxSize()) {
                 Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                    PlayerTopBar(
-                        title = movieName ?: "Совместный просмотр",
-                        status = connectionStatus,
-                        participantCount = participants.size,
-                        onBack = onBack,
-                        onMenu = { menuVisible = true },
-                        onChat = { chatState = if (chatState == ChatDockState.Hidden) ChatDockState.Peek else ChatDockState.Hidden },
-                        unread = unread,
-                    )
+                    if (controlsVisible) {
+                        PlayerTopBar(
+                            title = movieName ?: "Совместный просмотр",
+                            status = connectionStatus,
+                            participantCount = participants.size,
+                            onBack = onBack,
+                            onMenu = { menuVisible = true },
+                            onChat = { chatState = if (chatState == ChatDockState.Hidden) ChatDockState.Peek else ChatDockState.Hidden },
+                            unread = unread,
+                        )
+                    }
                     VideoArea(
                         player = player,
                         uri = uri,
@@ -266,8 +294,16 @@ fun PlayerScreen(
                         isPlaying = isPlaying,
                         positionMs = positionMs,
                         durationMs = durationMs,
-                        onTogglePlay = { if (player.isPlaying) player.pause() else player.play() },
-                        onSeek = { player.seekTo(it) },
+                        controlsVisible = controlsVisible,
+                        onTap = { controlsVisible = !controlsVisible },
+                        onTogglePlay = {
+                            controlsVisible = true
+                            if (player.isPlaying) player.pause() else player.play()
+                        },
+                        onSeek = {
+                            controlsVisible = true
+                            player.seekTo(it)
+                        },
                         onOpenLibrary = onOpenLibrary,
                         landscape = true,
                         modifier = Modifier.weight(1f),
@@ -288,22 +324,24 @@ fun PlayerScreen(
             }
         } else {
             Column(modifier = Modifier.fillMaxSize()) {
-                PlayerTopBar(
-                    title = movieName ?: "Совместный просмотр",
-                    status = connectionStatus,
-                    participantCount = participants.size,
-                    onBack = onBack,
-                    onMenu = { menuVisible = true },
-                    onChat = {
-                        chatState = when (chatState) {
-                            ChatDockState.Hidden -> ChatDockState.Peek
-                            ChatDockState.Peek -> ChatDockState.Half
-                            ChatDockState.Half -> ChatDockState.Full
-                            ChatDockState.Full -> ChatDockState.Hidden
-                        }
-                    },
-                    unread = unread,
-                )
+                if (controlsVisible) {
+                    PlayerTopBar(
+                        title = movieName ?: "Совместный просмотр",
+                        status = connectionStatus,
+                        participantCount = participants.size,
+                        onBack = onBack,
+                        onMenu = { menuVisible = true },
+                        onChat = {
+                            chatState = when (chatState) {
+                                ChatDockState.Hidden -> ChatDockState.Peek
+                                ChatDockState.Peek -> ChatDockState.Half
+                                ChatDockState.Half -> ChatDockState.Full
+                                ChatDockState.Full -> ChatDockState.Hidden
+                            }
+                        },
+                        unread = unread,
+                    )
+                }
                 VideoArea(
                     player = player,
                     uri = uri,
@@ -312,8 +350,16 @@ fun PlayerScreen(
                     isPlaying = isPlaying,
                     positionMs = positionMs,
                     durationMs = durationMs,
-                    onTogglePlay = { if (player.isPlaying) player.pause() else player.play() },
-                    onSeek = { player.seekTo(it) },
+                    controlsVisible = controlsVisible,
+                    onTap = { controlsVisible = !controlsVisible },
+                    onTogglePlay = {
+                        controlsVisible = true
+                        if (player.isPlaying) player.pause() else player.play()
+                    },
+                    onSeek = {
+                        controlsVisible = true
+                        player.seekTo(it)
+                    },
                     onOpenLibrary = onOpenLibrary,
                     landscape = true,
                     modifier = Modifier
@@ -342,6 +388,14 @@ fun PlayerScreen(
                 expanded = menuVisible,
                 onDismissRequest = { menuVisible = false },
             ) {
+                DropdownMenuItem(
+                    text = { Text(if (fullscreen) "Выйти из полного экрана" else "Полный экран") },
+                    onClick = {
+                        menuVisible = false
+                        fullscreen = !fullscreen
+                        controlsVisible = true
+                    },
+                )
                 DropdownMenuItem(
                     text = { Text("Звук и калибровка") },
                     onClick = {
@@ -463,6 +517,8 @@ private fun VideoArea(
     isPlaying: Boolean,
     positionMs: Long,
     durationMs: Long,
+    controlsVisible: Boolean,
+    onTap: () -> Unit,
     onTogglePlay: () -> Unit,
     onSeek: (Long) -> Unit,
     onOpenLibrary: () -> Unit,
@@ -493,6 +549,11 @@ private fun VideoArea(
                             resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
                         }
                     },
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clickable(onClick = onTap),
                 )
                 if (mediaMismatch) {
                     Card(
@@ -535,13 +596,15 @@ private fun VideoArea(
                 }
             }
         }
-        PlayerControls(
-            isPlaying = isPlaying,
-            positionMs = positionMs,
-            durationMs = durationMs,
-            onTogglePlay = onTogglePlay,
-            onSeek = onSeek,
-        )
+        if (controlsVisible) {
+            PlayerControls(
+                isPlaying = isPlaying,
+                positionMs = positionMs,
+                durationMs = durationMs,
+                onTogglePlay = onTogglePlay,
+                onSeek = onSeek,
+            )
+        }
     }
 }
 
@@ -711,7 +774,7 @@ private fun ChatDock(
                 Text(
                     text = when (state) {
                         ChatDockState.Hidden -> "Открыть"
-                        ChatDockState.Peek -> "Развернуть"
+                        ChatDockState.Peek -> "Развернуть чат"
                         ChatDockState.Half -> "Ещё"
                         ChatDockState.Full -> "Свернуть"
                     },

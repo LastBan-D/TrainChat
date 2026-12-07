@@ -20,6 +20,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -28,6 +29,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import dev.trainchat.BuildConfig
+import dev.trainchat.connect.ConnectionStatus
 import dev.trainchat.data.RoomHistoryRepository
 import dev.trainchat.data.SettingsStore
 import dev.trainchat.di.AppGraph
@@ -44,6 +46,13 @@ fun SettingsScreen(
     var keepAwake by remember { mutableStateOf(SettingsStore.keepScreenOnInPlayer) }
     var powerSaving by remember { mutableStateOf(SettingsStore.powerSaving) }
     var confirmClear by remember { mutableStateOf(false) }
+    var confirmRooms by remember { mutableStateOf(false) }
+    var confirmDisconnect by remember { mutableStateOf(false) }
+    var showCrypto by remember { mutableStateOf(false) }
+    val status by AppGraph.connection.status.collectAsState()
+    val connected = status != ConnectionStatus.Idle &&
+        status != ConnectionStatus.RoomClosed &&
+        status != ConnectionStatus.Failed
 
     Column(modifier = Modifier.fillMaxSize()) {
         TcScreenTopBar(title = "Настройки")
@@ -122,33 +131,55 @@ fun SettingsScreen(
                 }
             }
 
-            item { TcSectionHeader("Безопасность и данные") }
+            item { TcSectionHeader("Безопасность") }
             item {
                 Card(shape = RoundedCornerShape(18.dp)) {
-                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(
-                            text = "Переписка шифруется AES-256-GCM. Ключ выводится из QR-кода " +
-                                "и эфемерных ключей ECDH.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        OutlinedButton(
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = "Переписка защищена",
+                                modifier = Modifier.weight(1f),
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                            TextButton(onClick = { showCrypto = !showCrypto }) {
+                                Text(if (showCrypto) "Скрыть" else "Подробнее")
+                            }
+                        }
+                        if (showCrypto) {
+                            Text(
+                                text = "AES-256-GCM. Ключ выводится из QR-кода или кода комнаты " +
+                                    "и эфемерных ключей ECDH и не передаётся по сети.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            }
+
+            item { TcSectionHeader("Данные") }
+            item {
+                Card(shape = RoundedCornerShape(18.dp)) {
+                    Column(modifier = Modifier.padding(8.dp)) {
+                        TextButton(
                             onClick = { confirmClear = true },
                             modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Text("Очистить историю сообщений")
+                            Text("Очистить историю сообщений", color = MaterialTheme.colorScheme.error)
                         }
-                        OutlinedButton(
-                            onClick = { RoomHistoryRepository.clear() },
+                        TextButton(
+                            onClick = { confirmRooms = true },
                             modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Text("Очистить историю комнат")
+                            Text("Очистить историю комнат", color = MaterialTheme.colorScheme.error)
                         }
-                        OutlinedButton(
-                            onClick = { AppGraph.connection.closeRoom() },
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text("Отключиться от собеседника")
+                        if (connected) {
+                            TextButton(
+                                onClick = { confirmDisconnect = true },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("Отключиться от собеседника", color = MaterialTheme.colorScheme.error)
+                            }
                         }
                     }
                 }
@@ -197,6 +228,40 @@ fun SettingsScreen(
             },
             dismissButton = {
                 TextButton(onClick = { confirmClear = false }) { Text("Отмена") }
+            },
+        )
+    }
+
+    if (confirmRooms) {
+        AlertDialog(
+            onDismissRequest = { confirmRooms = false },
+            title = { Text("Очистить историю комнат?") },
+            text = { Text("Список недавних комнат будет удалён с этого телефона.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    RoomHistoryRepository.clear()
+                    confirmRooms = false
+                }) { Text("Очистить") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmRooms = false }) { Text("Отмена") }
+            },
+        )
+    }
+
+    if (confirmDisconnect) {
+        AlertDialog(
+            onDismissRequest = { confirmDisconnect = false },
+            title = { Text("Отключиться?") },
+            text = { Text("Комната закроется для всех участников.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    AppGraph.connection.closeRoom()
+                    confirmDisconnect = false
+                }) { Text("Отключиться") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDisconnect = false }) { Text("Отмена") }
             },
         )
     }

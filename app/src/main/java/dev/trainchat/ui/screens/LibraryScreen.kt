@@ -91,7 +91,7 @@ fun LibraryScreen(
     val selectedUri by MovieLibrary.uri.collectAsState()
 
     var query by remember { mutableStateOf("") }
-    var view by remember { mutableStateOf(LibraryView.Grid) }
+    var view by remember { mutableStateOf(LibraryView.List) }
     var scanning by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var probeInProgress by remember { mutableStateOf(false) }
@@ -268,7 +268,10 @@ fun LibraryScreen(
                         MovieGridCard(
                             movie = movie,
                             selected = movie.uri == selectedUri?.toString(),
-                            onClick = { select(movie) },
+                            onClick = {
+                                select(movie)
+                                onOpenPlayer()
+                            },
                         )
                     }
                 }
@@ -281,26 +284,17 @@ fun LibraryScreen(
                         MovieListRow(
                             movie = movie,
                             selected = movie.uri == selectedUri?.toString(),
-                            onClick = { select(movie) },
+                            onClick = {
+                                select(movie)
+                                onOpenPlayer()
+                            },
                         )
                     }
                 }
             }
         }
 
-        if (selectedUri != null) {
-            Button(
-                onClick = onOpenPlayer,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(16.dp)
-                    .height(48.dp),
-            ) {
-                Icon(Icons.Filled.PlayArrow, contentDescription = null)
-                Spacer(Modifier.width(8.dp))
-                Text(if (probeInProgress) "Проверяем файл…" else "Смотреть")
-            }
-        }
+
     }
 }
 
