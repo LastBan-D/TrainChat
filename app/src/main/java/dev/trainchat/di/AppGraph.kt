@@ -153,7 +153,7 @@ object AppGraph {
                             PlaybackAction.SEEK -> command.positionMs
                             else -> player.currentPosition
                         },
-                        playing = player.playWhenReady,
+                        playing = player.isPlaying,
                     )
                 }
             }
@@ -255,10 +255,12 @@ object AppGraph {
                 else -> correction.seekToMs?.let { target ->
                     // Якорь, из которого посчитан target, уже отыгран —
                     // пока не придёт следующий, повторно не корректируем.
+                    val duration = player.duration
+                    val safeTarget = if (duration > 0) target.coerceIn(0L, duration) else target
                     sync.noteLocalChange()
-                    RemoteControlGuard.markRemoteChange(target)
-                    DiagnosticsLog.add("гость: подгонка позиции → $target мс")
-                    player.seekTo(target)
+                    RemoteControlGuard.markRemoteChange(safeTarget)
+                    DiagnosticsLog.add("гость: подгонка позиции → $safeTarget мс")
+                    player.seekTo(safeTarget)
                 } ?: correction.speed?.let { speed ->
                     // Скорость не порождает событий play/pause/seek — эха не будет.
                     player.setPlaybackSpeed(speed.toFloat())
@@ -289,7 +291,7 @@ object AppGraph {
                         bestEffort {
                             sync.publish(
                                 positionMs = player.currentPosition,
-                                playing = player.playWhenReady,
+                                playing = player.isPlaying,
                             )
                         }
                     } else {

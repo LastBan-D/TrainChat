@@ -201,7 +201,7 @@ fun PlayerScreen(
                 AppGraph.connection.status.value == ConnectionStatus.Connected
             ) {
                 try {
-                    sync.publish(positionMs, player.playWhenReady)
+                    sync.publish(positionMs, player.isPlaying)
                 } catch (cancelled: kotlinx.coroutines.CancellationException) {
                     throw cancelled
                 } catch (_: Throwable) {
@@ -247,6 +247,14 @@ fun PlayerScreen(
 
             override fun onPlayerError(error: PlaybackException) {
                 playerError = "Файл повреждён или формат не поддерживается. Выберите другой фильм."
+            }
+
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                // Конец фильма: сразу сообщаем паузу, чтобы гости не тянулись
+                // за позицией, которая уже вышла за длительность.
+                if (playbackState == Player.STATE_ENDED && AppGraph.connection.isHost) {
+                    publishImmediately(player.currentPosition)
+                }
             }
 
             override fun onPositionDiscontinuity(

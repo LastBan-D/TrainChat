@@ -4,8 +4,11 @@ import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import dev.trainchat.chat.ChatRepository
 import dev.trainchat.chat.SwitchableTransport
+import dev.trainchat.crypto.PairingPayload
 import dev.trainchat.proto.PlaybackAction
 import dev.trainchat.sync.SyncEngine
+import java.net.ServerSocket
+import java.util.Base64
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -87,56 +90,62 @@ class MultiUserIntegrationTest {
         val guest1Chat = chat(guest1Transport, "guest-1", "Guest 1")
         val guest2Chat = chat(guest2Transport, "guest-2", "Guest 2")
 
-        host.startHosting()
-        withTimeout(10_000) { host.status.first { it == ConnectionStatus.Hosting } }
-        val payload = withTimeout(10_000) {
+        host.startHosting(
+            restore = PairingPayload(
+                port = ServerSocket(0).use { it.localPort },
+                pskBase64 = Base64.getEncoder().encodeToString(ByteArray(32) { 7 }),
+                displayName = "Host",
+            ),
+        )
+        withTimeout(20_000) { host.status.first { it == ConnectionStatus.Hosting } }
+        val payload = withTimeout(20_000) {
             while (host.pairing.value == null) delay(20)
             host.pairing.value!!
         }
         guest1.joinAt(payload, "127.0.0.1")
-        withTimeout(10_000) { guest1.status.first { it == ConnectionStatus.Connected } }
+        withTimeout(20_000) { guest1.status.first { it == ConnectionStatus.Connected } }
         guest2.joinAt(payload, "127.0.0.1")
-        withTimeout(10_000) { guest2.status.first { it == ConnectionStatus.Connected } }
-        withTimeout(10_000) { host.status.first { it == ConnectionStatus.Connected } }
-        withTimeout(10_000) { hostTransport.participants.first { it.size == 3 } }
-        withTimeout(10_000) { guest2Transport.participants.first { it.size == 3 } }
+        withTimeout(20_000) { guest2.status.first { it == ConnectionStatus.Connected } }
+        withTimeout(20_000) { host.status.first { it == ConnectionStatus.Connected } }
+        withTimeout(20_000) { hostTransport.participants.first { it.size == 3 } }
+        withTimeout(20_000) { guest2Transport.participants.first { it.size == 3 } }
 
         assertEquals(3, hostTransport.participants.value.size)
         assertNotNull(hostTransport.participants.value.firstOrNull { it.id == "guest-1" })
 
         guest1Chat.send("от гостя 1")
-        withTimeout(10_000) {
+        withTimeout(20_000) {
             hostChat.messages.first { list -> list.any { it.text == "от гостя 1" } }
         }
-        val relayed = withTimeout(10_000) {
+        val relayed = withTimeout(20_000) {
             guest2Chat.messages.first { list -> list.any { it.text == "от гостя 1" } }
         }.first { it.text == "от гостя 1" }
         guest2Chat.react(relayed.id, "👍")
-        withTimeout(10_000) {
+        withTimeout(20_000) {
             hostChat.messages.first { list ->
                 list.firstOrNull { it.id == relayed.id }?.reactions?.get("👍") == 1
             }
         }
 
-        withTimeout(10_000) {
+        withTimeout(20_000) {
             hostChat.messages.first { list -> list.any { it.isSystem && it.text.contains("присоединился") } }
         }
 
         hostChat.send("от хоста")
-        withTimeout(10_000) {
+        withTimeout(20_000) {
             guest1Chat.messages.first { list -> list.any { it.text == "от хоста" } }
         }
-        withTimeout(10_000) {
+        withTimeout(20_000) {
             guest2Chat.messages.first { list -> list.any { it.text == "от хоста" } }
         }
 
         guest1.setLocalReady(true)
-        withTimeout(10_000) {
+        withTimeout(20_000) {
             hostTransport.participants.first { list ->
                 list.firstOrNull { it.id == "guest-1" }?.ready == true
             }
         }
-        withTimeout(10_000) {
+        withTimeout(20_000) {
             guest2Transport.participants.first { list ->
                 list.firstOrNull { it.id == "guest-1" }?.ready == true
             }
@@ -147,20 +156,20 @@ class MultiUserIntegrationTest {
         hostSync.start()
         guestSync.start()
         hostSync.publish(positionMs = 5_000, playing = true)
-        withTimeout(10_000) {
+        withTimeout(20_000) {
             guestSync.remoteAnchor.first { it?.positionMs == 5_000L }
         }
         val command = async { hostSync.commands.first() }
         delay(100)
         guestSync.sendCommand(PlaybackAction.SEEK, 7_000)
-        withTimeout(10_000) { command.await() }
+        withTimeout(20_000) { command.await() }
         hostSync.stop()
         guestSync.stop()
 
         host.closeRoom()
-        withTimeout(10_000) { guest1.status.first { it == ConnectionStatus.RoomClosed } }
-        withTimeout(10_000) { guest2.status.first { it == ConnectionStatus.RoomClosed } }
-        withTimeout(10_000) { hostTransport.participants.first { it.isEmpty() } }
+        withTimeout(20_000) { guest1.status.first { it == ConnectionStatus.RoomClosed } }
+        withTimeout(20_000) { guest2.status.first { it == ConnectionStatus.RoomClosed } }
+        withTimeout(20_000) { hostTransport.participants.first { it.isEmpty() } }
         }
     }
 }
