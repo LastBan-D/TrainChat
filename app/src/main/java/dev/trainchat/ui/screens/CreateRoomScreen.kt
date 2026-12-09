@@ -176,7 +176,8 @@ fun CreateRoomScreen(onBack: () -> Unit) {
                 }
             }
 
-            if (status == ConnectionStatus.Failed || status == ConnectionStatus.RoomClosed) {
+            // RoomClosed обрабатывает AppNavHost (toast + Home): здесь только Failed.
+            if (status == ConnectionStatus.Failed) {
                 item {
                     Card(
                         colors = CardDefaults.cardColors(

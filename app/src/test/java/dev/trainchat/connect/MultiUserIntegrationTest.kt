@@ -172,4 +172,59 @@ class MultiUserIntegrationTest {
         withTimeout(20_000) { hostTransport.participants.first { it.isEmpty() } }
         }
     }
+
+    @Test
+    fun `one of two guests leaves and host stays connected`() {
+        runBlocking {
+        val hostTransport = SwitchableTransport(scope)
+        val guest1Transport = SwitchableTransport(scope)
+        val guest2Transport = SwitchableTransport(scope)
+        val host = manager("Host", "host-id", hostTransport)
+        val guest1 = manager("Guest 1", "guest-1", guest1Transport)
+        val guest2 = manager("Guest 2", "guest-2", guest2Transport)
+
+        host.startHosting(
+            restore = PairingPayload(
+                port = ServerSocket(0).use { it.localPort },
+                pskBase64 = Base64.getEncoder().encodeToString(ByteArray(32) { 7 }),
+                displayName = "Host",
+            ),
+        )
+        withTimeout(20_000) { host.status.first { it == ConnectionStatus.Hosting } }
+        val payload = withTimeout(20_000) {
+            while (host.pairing.value == null) delay(20)
+            host.pairing.value!!
+        }
+        guest1.joinAt(payload, "127.0.0.1")
+        withTimeout(20_000) { guest1.status.first { it == ConnectionStatus.Connected } }
+        guest2.joinAt(payload, "127.0.0.1")
+        withTimeout(20_000) { guest2.status.first { it == ConnectionStatus.Connected } }
+        withTimeout(20_000) { host.status.first { it == ConnectionStatus.Connected } }
+        withTimeout(20_000) { hostTransport.participants.first { it.size == 3 } }
+
+        // Один из двух гостей явно отключается: комната у хоста и второго
+        // гостя должна жить дальше, а не падать в Idle.
+        guest1.closeRoom()
+
+        withTimeout(20_000) { hostTransport.participants.first { it.size == 2 } }
+        // Хост не уходит в Idle, пока остался второй гость.
+        withTimeout(5_000) {
+            while (host.status.value != ConnectionStatus.Connected &&
+                host.status.value != ConnectionStatus.Hosting
+            ) {
+                delay(20)
+            }
+        }
+        withTimeout(20_000) { guest2.status.first { it == ConnectionStatus.Connected } }
+        assertTrue(
+            "хост жив после ухода одного из двух гостей",
+            host.status.value == ConnectionStatus.Connected ||
+                host.status.value == ConnectionStatus.Hosting,
+        )
+        assertEquals(
+            ConnectionStatus.Connected,
+            guest2.status.value,
+        )
+        }
+    }
 }

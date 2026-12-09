@@ -3,16 +3,21 @@ package dev.trainchat.connect
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import dev.trainchat.chat.SwitchableTransport
+import dev.trainchat.crypto.PairingPayload
+import java.net.ServerSocket
+import java.util.Base64
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -315,6 +320,147 @@ class ConnectionManagerTest {
                 hostManager.status.value,
             )
             assertNotNull(hostManager.joinRequest.value)
+        }
+    }
+
+    private fun ephemeralPayload(name: String): PairingPayload {
+        return PairingPayload(
+            port = ServerSocket(0).use { it.localPort },
+            pskBase64 = Base64.getEncoder().encodeToString(ByteArray(32) { 7 }),
+            displayName = name,
+        )
+    }
+
+    @Test
+    fun `host stays open while second guest handshake is in progress`() {
+        runBlocking {
+            val hostManager = ConnectionManager(
+                context,
+                scope,
+                "host-pc",
+                SwitchableTransport(scope),
+                localDeviceId = "host-id",
+                requireApproval = true,
+            )
+            val guest1 = ConnectionManager(
+                context,
+                scope,
+                "guest-one",
+                SwitchableTransport(scope),
+                localDeviceId = "guest-one-id",
+            )
+            val guest2 = ConnectionManager(
+                context,
+                scope,
+                "guest-two",
+                SwitchableTransport(scope),
+                localDeviceId = "guest-two-id",
+            )
+            host = hostManager
+            guest = guest1
+
+            hostManager.startHosting(restore = ephemeralPayload("Host"))
+            withTimeout(10_000) { hostManager.status.first { it == ConnectionStatus.Hosting } }
+            val payload = withTimeout(10_000) {
+                while (hostManager.pairing.value == null) delay(20)
+                hostManager.pairing.value!!
+            }
+
+            guest1.joinAt(payload, "127.0.0.1")
+            withTimeout(10_000) {
+                hostManager.status.first { it == ConnectionStatus.WaitingApproval }
+            }
+            hostManager.approveJoin(true)
+            withTimeout(10_000) { guest1.status.first { it == ConnectionStatus.Connected } }
+            withTimeout(10_000) { hostManager.status.first { it == ConnectionStatus.Connected } }
+
+            // Второй гость виснет в подтверждении, пока первый уходит.
+            // Хост уже Connected (участников двое), поэтому в WaitingApproval
+            // он не переходит — ждём именно joinRequest.
+            guest = guest2
+            guest2.joinAt(payload, "127.0.0.1")
+            withTimeout(10_000) {
+                hostManager.joinRequest.first { it != null }
+            }
+
+            // Первый (последний подключённый) гость явно закрывает комнату:
+            // пока идёт handshake второго, хост не должен падать в Idle.
+            guest1.closeRoom()
+
+            delay(1_000)
+            val hostStatus = hostManager.status.value
+            assertTrue(
+                "хост не закрывает комнату, пока идёт handshake второго гостя, статус=$hostStatus",
+                hostStatus == ConnectionStatus.Connected ||
+                    hostStatus == ConnectionStatus.Hosting ||
+                    hostStatus == ConnectionStatus.WaitingApproval,
+            )
+        }
+    }
+
+    @Test
+    fun `waiting guest does not connect after host closes room`() {
+        runBlocking {
+            val hostManager = ConnectionManager(
+                context,
+                scope,
+                "host-pc",
+                SwitchableTransport(scope),
+                localDeviceId = "host-id",
+                requireApproval = true,
+            )
+            val guest1 = ConnectionManager(
+                context,
+                scope,
+                "guest-one",
+                SwitchableTransport(scope),
+                localDeviceId = "guest-one-id",
+            )
+            val guest2 = ConnectionManager(
+                context,
+                scope,
+                "guest-two",
+                SwitchableTransport(scope),
+                localDeviceId = "guest-two-id",
+            )
+            host = hostManager
+            guest = guest1
+
+            hostManager.startHosting(restore = ephemeralPayload("Host"))
+            withTimeout(10_000) { hostManager.status.first { it == ConnectionStatus.Hosting } }
+            val payload = withTimeout(10_000) {
+                while (hostManager.pairing.value == null) delay(20)
+                hostManager.pairing.value!!
+            }
+
+            guest1.joinAt(payload, "127.0.0.1")
+            withTimeout(10_000) {
+                hostManager.status.first { it == ConnectionStatus.WaitingApproval }
+            }
+            hostManager.approveJoin(true)
+            withTimeout(10_000) { guest1.status.first { it == ConnectionStatus.Connected } }
+
+            guest = guest2
+            guest2.joinAt(payload, "127.0.0.1")
+            withTimeout(10_000) {
+                hostManager.joinRequest.first { it != null }
+            }
+
+            // Хост закрывает комнату, пока второй гость ждёт подтверждения:
+            // второй гость не должен оказаться в Connected.
+            hostManager.closeRoom()
+
+            withTimeout(10_000) {
+                guest2.status.first {
+                    it == ConnectionStatus.RoomClosed ||
+                        it == ConnectionStatus.Failed ||
+                        it == ConnectionStatus.Reconnecting
+                }
+            }
+            assertTrue(
+                "ожидающий гость не подключился после закрытия комнаты",
+                guest2.status.value != ConnectionStatus.Connected,
+            )
         }
     }
 }

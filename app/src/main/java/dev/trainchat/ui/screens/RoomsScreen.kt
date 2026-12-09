@@ -137,7 +137,8 @@ fun RoomsScreen(
             }
         }
 
-        if (status == ConnectionStatus.RoomClosed || status == ConnectionStatus.Failed) {
+        // RoomClosed обрабатывает AppNavHost (toast + Home): здесь только Failed.
+        if (status == ConnectionStatus.Failed) {
             item {
                 Card(
                     colors = CardDefaults.cardColors(
@@ -147,11 +148,7 @@ fun RoomsScreen(
                 ) {
                     Column(modifier = Modifier.padding(16.dp)) {
                         Text(
-                            text = if (status == ConnectionStatus.RoomClosed) {
-                                "Комната закрыта"
-                            } else {
-                                "Не удалось подключиться"
-                            },
+                            text = "Не удалось подключиться",
                             style = MaterialTheme.typography.titleMedium,
                         )
                         Text(

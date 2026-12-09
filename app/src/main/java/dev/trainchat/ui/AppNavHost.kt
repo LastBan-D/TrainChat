@@ -88,27 +88,17 @@ fun AppNavHost() {
     // пользователя на экране плеера/комнаты без соединения.
     var sessionWasActive by remember { mutableStateOf(false) }
     LaunchedEffect(connectionStatus) {
-        val active = when (connectionStatus) {
-            ConnectionStatus.Idle,
-            ConnectionStatus.RoomClosed,
-            ConnectionStatus.Failed,
-            -> false
-
-            else -> true
-        }
-        if (active) sessionWasActive = true
-        if (connectionStatus == ConnectionStatus.Failed) sessionWasActive = false
-
-        val ended = connectionStatus == ConnectionStatus.RoomClosed ||
-            (connectionStatus == ConnectionStatus.Idle && sessionWasActive)
-        if (ended) {
-            sessionWasActive = false
-            if (connectionStatus == ConnectionStatus.RoomClosed) {
+        val decision = decideSessionEnd(sessionWasActive, connectionStatus)
+        sessionWasActive = decision.newSessionWasActive
+        if (decision.navigateHome) {
+            if (decision.showRoomClosedToast) {
                 Toast.makeText(context, "Собеседник закрыл комнату", Toast.LENGTH_SHORT).show()
                 // RoomClosed нужен был только для сообщения и перехода на главный.
                 // Дальше приложение должно быть в обычном спящем режиме (Idle),
                 // иначе на главной остаётся карточка «Открыть комнату».
-                AppGraph.connection.disconnect()
+                if (decision.doDisconnect) {
+                    AppGraph.connection.disconnect()
+                }
             }
             navController.navigate(Routes.HOME) {
                 popUpTo(Routes.HOME) { inclusive = false }

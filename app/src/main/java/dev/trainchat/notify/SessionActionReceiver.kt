@@ -13,16 +13,26 @@ import dev.trainchat.di.AppGraph
 class SessionActionReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action != ACTION_DISCONNECT) return
-
         // После смерти процесса AppGraph ещё не создан — поднимаем.
         if (!AppGraph.isInitialized) {
             AppGraph.init(context.applicationContext)
         }
-        AppGraph.disconnectFromNotification()
+        handleSessionAction(intent.action) {
+            AppGraph.disconnectFromNotification()
+        }
     }
 
     companion object {
         const val ACTION_DISCONNECT = "dev.trainchat.action.DISCONNECT"
     }
+}
+
+/**
+ * Чистое решение для теста: true — действие наше, колбэк вызван ровно раз.
+ * Сам `AppGraph` сюда не тянуть, чтобы unit-тест не поднимал весь граф.
+ */
+fun handleSessionAction(action: String?, disconnect: () -> Unit): Boolean {
+    if (action != SessionActionReceiver.ACTION_DISCONNECT) return false
+    disconnect()
+    return true
 }

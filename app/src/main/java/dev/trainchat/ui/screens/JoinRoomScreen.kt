@@ -163,7 +163,9 @@ fun JoinRoomScreen(
         ConnectionStatus.Handshaking,
         ConnectionStatus.Reconnecting,
     )
-    val hasError = status == ConnectionStatus.Failed || status == ConnectionStatus.RoomClosed
+    // RoomClosed здесь не обрабатываем: AppNavHost показывает toast и сразу
+    // уводит на Home, поэтому карточка ошибки — только для Failed.
+    val hasError = status == ConnectionStatus.Failed
     val permissionDenied = permissionResolved && !wifiGranted && !hasError
     val manualAddressAllowed = lastPayload?.hasWifi != true
 
