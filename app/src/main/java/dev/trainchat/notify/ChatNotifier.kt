@@ -35,7 +35,7 @@ object ChatNotifier {
         val style = NotificationCompat.MessagingStyle(me)
             .setConversationTitle(peerName)
 
-        messages.takeLast(5).forEach { message ->
+        messages.filterNot { it.isSystem }.takeLast(5).forEach { message ->
             val body = message.text.ifBlank {
                 if (message.imageBase64 != null) "📷 Фото" else "Сообщение"
             }

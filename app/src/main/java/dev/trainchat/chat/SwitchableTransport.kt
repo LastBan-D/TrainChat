@@ -3,6 +3,7 @@ package dev.trainchat.chat
 import dev.trainchat.proto.ChatAck
 import dev.trainchat.proto.ChatDelete
 import dev.trainchat.proto.ChatEdit
+import dev.trainchat.proto.ChatImageChunk
 import dev.trainchat.proto.ChatMessageWire
 import dev.trainchat.proto.Message
 import dev.trainchat.proto.MessageSession
@@ -12,6 +13,7 @@ import dev.trainchat.proto.RoomParticipants
 import dev.trainchat.proto.SystemEvent
 import dev.trainchat.proto.Typing
 import dev.trainchat.util.bestEffort
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
@@ -130,8 +132,22 @@ class SwitchableTransport(private val scope: CoroutineScope) : ChatTransport {
     override suspend fun send(message: Message) {
         val snapshot = peers.toList()
         if (snapshot.isEmpty()) error("Нет подключения к комнате")
+        // Нельзя глотать все ошибки: чат считал бы сообщение отправленным,
+        // хотя ни одна сессия его не приняла, и retry был бы невозможен.
+        var delivered = 0
+        var lastError: Throwable? = null
         snapshot.forEach { peer ->
-            bestEffort { peer.session.send(message) }
+            try {
+                peer.session.send(message)
+                delivered++
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Throwable) {
+                lastError = error
+            }
+        }
+        if (delivered == 0) {
+            throw lastError ?: IllegalStateException("Сообщение не доставлено")
         }
     }
 
@@ -158,11 +174,12 @@ class SwitchableTransport(private val scope: CoroutineScope) : ChatTransport {
 
         when (message) {
             is ChatMessageWire -> {
-                val enriched = if (message.senderId.isNullOrBlank()) {
-                    message.copy(senderId = peer.info.id, senderName = peer.info.name)
-                } else {
-                    message
-                }
+                // Идентичность всегда берём из аутентифицированной сессии:
+                // подставленный гостем senderId иначе выдал бы его за другого.
+                val enriched = message.copy(
+                    senderId = peer.info.id,
+                    senderName = peer.info.name,
+                )
                 _incoming.emit(enriched)
                 relay(peer, enriched)
             }
@@ -192,6 +209,13 @@ class SwitchableTransport(private val scope: CoroutineScope) : ChatTransport {
             }
 
             is ChatAck -> {
+                _incoming.emit(message)
+                relay(peer, message)
+            }
+
+            is ChatImageChunk -> {
+                // Заголовок фото уже ушёл всем; без ретрансляции чанков
+                // второй гость получал карточку без картинки.
                 _incoming.emit(message)
                 relay(peer, message)
             }

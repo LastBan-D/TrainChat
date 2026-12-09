@@ -41,6 +41,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.launch
@@ -48,6 +49,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.channels.ClosedReceiveChannelException
 import java.security.SecureRandom
 import java.util.Base64
 import kotlin.time.Duration.Companion.seconds
@@ -124,6 +126,15 @@ class ConnectionManager(
     private var messages: MessageSession? = null
     private var tcpServer: TcpServer? = null
     private var pendingApproval: CompletableDeferred<Boolean>? = null
+
+    /** Сессии гостей на хосте: при закрытии комнаты их нужно отменить. */
+    private val peerJobs = java.util.Collections.synchronizedSet(mutableSetOf<Job>())
+
+    /**
+     * Гости, уже допущенные в эту комнату: после обрыва связи их сессия
+     * создаётся заново, и повторное подтверждение каждый раз только мешает.
+     */
+    private val approvedGuestIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
 
     private val _status = MutableStateFlow(ConnectionStatus.Idle)
     val status: StateFlow<ConnectionStatus> = _status.asStateFlow()
@@ -264,7 +275,11 @@ class ConnectionManager(
 
                     DiagnosticsLog.add("хост: клиент подключился")
                     failures = 0
-                    scope.launch { handleHostPeer(link, psk, attemptGeneration) }
+                    val peerJob = scope.launch {
+                        handleHostPeer(link, psk, attemptGeneration)
+                    }
+                    peerJobs.add(peerJob)
+                    peerJob.invokeOnCompletion { peerJobs.remove(peerJob) }
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -364,7 +379,21 @@ class ConnectionManager(
                     try {
                         val link = TcpClient.connect(target, payload.port, network = network)
                         failures = 0
-                        val closeReason = finishConnection(link, payload.psk(), Role.GUEST)
+                        val closeReason = finishConnection(
+                            link = link,
+                            psk = payload.psk(),
+                            role = Role.GUEST,
+                            isStillWanted = {
+                                attemptGeneration == generation && roleOfSession == Role.GUEST
+                            },
+                        )
+                        if (closeReason == "approval_timeout") {
+                            failures++
+                            DiagnosticsLog.add("гость: хост не подтвердил вовремя, повтор")
+                            _status.value = ConnectionStatus.Reconnecting
+                            delay(backoff.delayFor(failures))
+                            continue
+                        }
                         if (closeReason != null) {
                             handleGuestClose(closeReason)
                             return@launch
@@ -436,6 +465,12 @@ class ConnectionManager(
     fun disconnect() {
         job?.cancel()
         job = null
+        // Гостевые сессии живут в общем scope и сами не завершатся: без отмены
+        // рукопожатие могло доехать до Welcome уже после закрытия комнаты.
+        val peersToCancel = synchronized(peerJobs) { peerJobs.toList() }
+        peersToCancel.forEach { it.cancel() }
+        peerJobs.clear()
+        approvedGuestIds.clear()
         tcpServer?.close()
         tcpServer = null
         hotspot.stop()
@@ -480,7 +515,9 @@ class ConnectionManager(
         var established: Established? = null
         var liveness: Job? = null
         try {
-            established = establishConnection(link, psk, Role.HOST)
+            established = establishConnection(link, psk, Role.HOST) {
+                attemptGeneration == generation && roleOfSession == Role.HOST
+            }
             if (attemptGeneration != generation || roleOfSession != Role.HOST) {
                 return
             }
@@ -532,11 +569,16 @@ class ConnectionManager(
     /**
      * @return причина штатного `Bye` либо null, если соединение оборвалось.
      */
-    private suspend fun finishConnection(link: Link, psk: ByteArray, role: Role): String? {
+    private suspend fun finishConnection(
+        link: Link,
+        psk: ByteArray,
+        role: Role,
+        isStillWanted: () -> Boolean = { true },
+    ): String? {
         var established: Established? = null
         var liveness: Job? = null
         try {
-            established = establishConnection(link, psk, role)
+            established = establishConnection(link, psk, role, isStillWanted)
             val session = established.session
             secure = established.channel
             messages = session
@@ -564,7 +606,12 @@ class ConnectionManager(
         }
     }
 
-    private suspend fun establishConnection(link: Link, psk: ByteArray, role: Role): Established {
+    private suspend fun establishConnection(
+        link: Link,
+        psk: ByteArray,
+        role: Role,
+        isStillWanted: () -> Boolean = { true },
+    ): Established {
         if (role == Role.GUEST || transport.participants.value.size <= 1) {
             _status.value = ConnectionStatus.Handshaking
         }
@@ -582,6 +629,9 @@ class ConnectionManager(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Throwable) {
+                // Таймаут/обрыв — временная проблема, повторяем. А вот
+                // несовпадение PSK или версии повторять бессмысленно.
+                if (isTransientHandshakeError(error)) throw error
                 throw ConnectionRejectedException(
                     "Не удалось установить защищённое соединение. Проверьте QR-код.",
                     error,
@@ -610,14 +660,19 @@ class ConnectionManager(
                     }
                 }
             } catch (timeout: TimeoutCancellationException) {
-                throw ConnectionRejectedException("Истекло время рукопожатия протокола", timeout)
+                // Не выдаём таймаут за неверный PSK: связь могла просто подвиснуть.
+                throw java.io.IOException("Истекло время рукопожатия протокола", timeout)
             }
             if (ready != MessageSessionState.Ready) {
                 throw ConnectionRejectedException("Несовместимая версия протокола или отказ собеседника")
             }
 
             if (role == Role.HOST) {
-                if (requireApproval) {
+                // Пустой id не идентифицирует устройство: иначе первый же
+                // одобренный «безымянный» гость открывал бы вход любому.
+                val peerId = session.peer.value?.id?.takeIf { it.isNotBlank() }
+                val alreadyApproved = peerId != null && peerId in approvedGuestIds
+                if (requireApproval && !alreadyApproved) {
                     approvalMutex.withLock {
                         val decision = CompletableDeferred<Boolean>()
                         pendingApproval = decision
@@ -627,17 +682,52 @@ class ConnectionManager(
                         if (transport.participants.value.size <= 1) {
                             _status.value = ConnectionStatus.WaitingApproval
                         }
-                        val approved = try {
-                            withTimeoutOrNull(30.seconds) { decision.await() } ?: false
+                        val decided = try {
+                            withTimeoutOrNull(APPROVAL_TIMEOUT_MS) {
+                                // Ждём не только ответа пользователя, но и обрыва
+                                // сессии: иначе мьютекс занят мёртвой попыткой и
+                                // следующее подключение того же гостя стоит в очереди.
+                                merge(
+                                    flow<Boolean?> { emit(decision.await()) },
+                                    session.state
+                                        .filter {
+                                            it == MessageSessionState.Closed ||
+                                                it == MessageSessionState.Failed
+                                        }
+                                        .map { null as Boolean? },
+                                ).first()
+                            }
                         } finally {
                             pendingApproval = null
                             _joinRequest.value = null
                         }
-                        if (!approved) {
+                        if (decided == null) {
+                            // Хост не успел ответить — это не отказ: гость
+                            // должен повторить попытку, а не сдаться навсегда.
+                            bestEffort { session.send(Bye(reason = "approval_timeout")) }
+                            throw java.io.IOException("Хост не ответил на запрос подключения")
+                        }
+                        if (!decided) {
                             bestEffort { session.send(Bye(reason = "join_rejected")) }
                             throw ConnectionRejectedException("Подключение гостя отклонено")
                         }
+                        if (peerId != null) approvedGuestIds.add(peerId)
                     }
+                }
+                if (!isStillWanted()) {
+                    // Комнату закрыли, пока шло рукопожатие: сообщаем гостю
+                    // причину, иначе он будет вечно пытаться переподключиться.
+                    bestEffort { session.send(Bye(reason = "room_closed")) }
+                    throw ConnectionRejectedException("Комната закрыта")
+                }
+                if (session.state.value == MessageSessionState.Closed ||
+                    session.state.value == MessageSessionState.Failed ||
+                    session.peerClosed.value != null
+                ) {
+                    // Гость уже отключился (таймаут сети/закрыл приложение):
+                    // не приветствуем мёртвую сессию — иначе на миг появится
+                    // фантомный участник и «гость присоединился/покинул».
+                    throw java.io.IOException("Сессия гостя закрылась до подтверждения")
                 }
                 bestEffort {
                     session.send(
@@ -651,7 +741,10 @@ class ConnectionManager(
                 // Гость должен быть подписан на сообщения до Welcome:
                 // хост сразу после Welcome присылает состав комнаты.
                 transport.attach(session)
-                val welcomed = withTimeoutOrNull(35.seconds) {
+                // Ждём дольше таймаута подтверждения у хоста: иначе гость
+                // сдаётся раньше, чем хост успевает прислать Bye, и повторные
+                // попытки встают в очередь за мёртвыми сессиями.
+                val welcomed = withTimeoutOrNull(GUEST_WELCOME_TIMEOUT_MS) {
                     merge(
                         session.welcomeReceived.filter { it }.map { true },
                         session.state
@@ -663,10 +756,18 @@ class ConnectionManager(
                     ).first()
                 } ?: false
                 if (!welcomed) {
-                    session.peerClosed.value?.let { reason ->
-                        throw PeerClosedException(reason)
+                    when (val reason = session.peerClosed.value) {
+                        // Хост не успел подтвердить: это временная ситуация,
+                        // гость должен повторить, а не считать комнату закрытой.
+                        "approval_timeout" ->
+                            throw java.io.IOException("Хост не подтвердил подключение вовремя")
+
+                        null ->
+                            // Хост не ответил вовремя — возможно, проблема сети.
+                            throw java.io.IOException("Хост не подтвердил подключение")
+
+                        else -> throw PeerClosedException(reason)
                     }
-                    throw ConnectionRejectedException("Хост не подтвердил подключение")
                 }
             }
 
@@ -744,9 +845,32 @@ class ConnectionManager(
     private fun saveSession(role: Role) {
         val payload = if (role == Role.HOST) _pairing.value else _lastPayload.value
         if (payload == null) return
+        // Точка доступа живёт только пока её держит этот процесс: после
+        // перезапуска SSID и пароль будут другими, и «вернуться в комнату»
+        // отправит гостя в несуществующую сеть. Такую сессию не сохраняем.
+        if (payload.hasWifi) {
+            SettingsStore.clearSavedSession()
+            return
+        }
         SettingsStore.savedSessionRole = role.name.lowercase()
         SettingsStore.savedSessionPayload = payload.encode()
         SettingsStore.savedSessionAt = System.currentTimeMillis()
+    }
+
+    private fun isTransientHandshakeError(error: Throwable): Boolean {
+        var current: Throwable? = error
+        while (current != null) {
+            if (current is java.io.IOException ||
+                current is NoSuchElementException ||
+                current is ClosedReceiveChannelException
+            ) {
+                return true
+            }
+            current = current.cause
+        }
+        val text = error.message.orEmpty()
+        return text.contains("таймаут", ignoreCase = true) ||
+            text.contains("закрыт", ignoreCase = true)
     }
 
     private fun isTransientWifiError(error: WifiSetupException): Boolean = when (error.kind) {
@@ -800,5 +924,9 @@ class ConnectionManager(
         const val LIVENESS_INTERVAL_MS = 3_000L
         const val LIVENESS_TIMEOUT_MS = 9_000L
         const val LIVENESS_TIMEOUT_NANOS = LIVENESS_TIMEOUT_MS * 1_000_000L
+        const val APPROVAL_TIMEOUT_MS = 60_000L
+        // Заведомо больше APPROVAL_TIMEOUT_MS: гость должен дождаться Bye
+        // о таймауте подтверждения и уйти в retry, а не оборвать сессию сам.
+        const val GUEST_WELCOME_TIMEOUT_MS = 90_000L
     }
 }

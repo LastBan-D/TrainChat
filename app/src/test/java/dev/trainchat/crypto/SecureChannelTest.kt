@@ -16,6 +16,7 @@ import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -60,11 +61,12 @@ class SecureChannelTest {
         val host = SecureChannel(pair.a, ByteArray(32) { 1 }, Role.HOST, backgroundScope, workDispatcher = UnconfinedTestDispatcher(testScheduler))
         val guest = SecureChannel(pair.b, ByteArray(32) { 2 }, Role.GUEST, backgroundScope, workDispatcher = UnconfinedTestDispatcher(testScheduler))
 
+        var guestError: SecureChannelException? = null
         val guestJob = launch {
             try {
                 guest.handshake()
-            } catch (_: Exception) {
-                // ожидаемый отказ из-за чужого PSK
+            } catch (error: SecureChannelException) {
+                guestError = error
             }
         }
 
@@ -78,7 +80,44 @@ class SecureChannelTest {
         assertTrue(hostRejected)
         assertEquals(SecureChannelState.Failed, host.state.value)
 
-        guestJob.cancelAndJoin()
+        guestJob.join()
+        assertEquals("гость тоже должен получить отказ", SecureChannelState.Failed, guest.state.value)
+        // Хост прислал явный FAIL, а не просто закрыл сокет: это постоянная
+        // ошибка, повторять подключение с тем же ключом бессмысленно.
+        val causes = generateSequence<Throwable>(guestError) { it.cause }.toList()
+        assertTrue(
+            "отказ по ключу не должен выглядеть сетевым обрывом",
+            causes.none { it is java.io.IOException },
+        )
+    }
+
+    @Test
+    fun `closed wire during handshake is an io error`() = runTest {
+        val closed = object : FrameChannel {
+            override val incoming: Flow<ByteArray> = kotlinx.coroutines.flow.emptyFlow()
+            override suspend fun send(payload: ByteArray) = Unit
+        }
+        val guest = SecureChannel(
+            closed,
+            psk.copyOf(),
+            Role.GUEST,
+            backgroundScope,
+            workDispatcher = UnconfinedTestDispatcher(testScheduler),
+        )
+
+        var error: SecureChannelException? = null
+        try {
+            guest.handshake()
+        } catch (failure: SecureChannelException) {
+            error = failure
+        }
+
+        assertNotNull(error)
+        // Обрыв канала до ответа — временная ошибка: ConnectionManager повторит.
+        assertTrue(
+            "обрыв должен быть IOException, иначе гость навсегда уйдёт в Failed",
+            generateSequence<Throwable>(error) { it.cause }.any { it is java.io.IOException },
+        )
     }
 
     @Test

@@ -195,13 +195,20 @@ fun PlayerScreen(
         }
     }
 
-    val publishImmediately = fun(positionMs: Long) {
+    // «Играем» — это намерение, а не факт: при буферизации и после seek
+    // isPlaying коротко false, и публиковать это как паузу нельзя.
+    val playbackIntent = fun(): Boolean =
+        player.currentMediaItem != null &&
+            player.playWhenReady &&
+            player.playbackState != Player.STATE_ENDED
+
+    val publishState = fun(positionMs: Long, playing: Boolean) {
         uiScope.launch {
             if (AppGraph.connection.isHost &&
                 AppGraph.connection.status.value == ConnectionStatus.Connected
             ) {
                 try {
-                    sync.publish(positionMs, player.isPlaying)
+                    sync.publish(positionMs, playing)
                 } catch (cancelled: kotlinx.coroutines.CancellationException) {
                     throw cancelled
                 } catch (_: Throwable) {
@@ -209,6 +216,10 @@ fun PlayerScreen(
                 }
             }
         }
+    }
+
+    val publishImmediately = fun(positionMs: Long) {
+        publishState(positionMs, playbackIntent())
     }
 
     DisposableEffect(playbackNotification) {
@@ -220,15 +231,22 @@ fun PlayerScreen(
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPlaying = playing
-                sync.setPlaybackActive(playing)
-                // События play/pause больше не пишем в чат: они дублировали
-                // состояние плеера и засоряли историю десятками строк.
+                sync.setPlaybackActive(playbackIntent())
+                // Буферизация закончилась — сообщаем партнёру актуальное
+                // состояние, иначе он останется на паузе из-за ложного якоря.
+                if (playing && AppGraph.connection.isHost) {
+                    publishImmediately(player.currentPosition)
+                }
             }
 
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
                 if (AppGraph.connection.isHost) {
                     publishImmediately(player.currentPosition)
-                } else if (!RemoteControlGuard.shouldSuppress(player.currentPosition)) {
+                } else if ((reason == Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST ||
+                        reason == Player.PLAY_WHEN_READY_CHANGE_REASON_REMOTE) &&
+                    !sync.backgroundPaused &&
+                    !RemoteControlGuard.shouldSuppress(player.currentPosition)
+                ) {
                     sync.noteLocalChange()
                     uiScope.launch {
                         try {
@@ -253,7 +271,7 @@ fun PlayerScreen(
                 // Конец фильма: сразу сообщаем паузу, чтобы гости не тянулись
                 // за позицией, которая уже вышла за длительность.
                 if (playbackState == Player.STATE_ENDED && AppGraph.connection.isHost) {
-                    publishImmediately(player.currentPosition)
+                    publishState(player.currentPosition, false)
                 }
             }
 
@@ -284,7 +302,7 @@ fun PlayerScreen(
         player.addListener(listener)
         isPlaying = player.isPlaying
         durationMs = player.duration.takeIf { it > 0 } ?: 0L
-        sync.setPlaybackActive(player.isPlaying)
+        sync.setPlaybackActive(playbackIntent())
         onDispose { player.removeListener(listener) }
     }
 
@@ -296,12 +314,25 @@ fun PlayerScreen(
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     DisposableEffect(lifecycle, player) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP && SettingsStore.pauseInBackground &&
-                player.isPlaying
-            ) {
-                // Ушли в фон/на звонок — ставим на паузу, чтобы не терять
-                // синхронизацию и не тратить батарею без зрителя.
-                player.pause()
+            when (event) {
+                Lifecycle.Event.ON_STOP -> {
+                    if (SettingsStore.pauseInBackground) {
+                        // Ушли в фон/на звонок — ставим на паузу, чтобы не терять
+                        // синхронизацию и не тратить батарею без зрителя.
+                        // Это локальная пауза: хосту она уходить не должна, и
+                        // синхронизация не должна её снимать до возврата в UI.
+                        // Флаг ставим и при буферизации: playWhenReady уже true,
+                        // и хост своим play() иначе запустил бы звук в кармане.
+                        sync.backgroundPaused = true
+                        if (player.playWhenReady || player.isPlaying) {
+                            RemoteControlGuard.markRemoteChange(player.currentPosition)
+                            player.pause()
+                        }
+                    }
+                }
+
+                Lifecycle.Event.ON_START -> sync.backgroundPaused = false
+                else -> Unit
             }
         }
         lifecycle.addObserver(observer)
@@ -380,6 +411,7 @@ fun PlayerScreen(
                             status = connectionStatus,
                             participantCount = if (participants.size > 2) participants.size else 0,
                             syncErrorMs = syncErrorMs,
+                            isHost = AppGraph.connection.isHost,
                             onBack = onBack,
                             onMenu = { menuVisible = true },
                             onChat = { chatState = if (chatState == ChatDockState.Hidden) ChatDockState.Peek else ChatDockState.Hidden },
@@ -398,7 +430,7 @@ fun PlayerScreen(
                         onTap = { controlsVisible = !controlsVisible },
                         onTogglePlay = {
                             controlsVisible = true
-                            if (player.isPlaying) player.pause() else player.play()
+                            if (player.isPlaying || (player.playWhenReady && player.playbackState != Player.STATE_ENDED)) player.pause() else player.play()
                         },
                         onSeek = {
                             controlsVisible = true
@@ -409,7 +441,9 @@ fun PlayerScreen(
                         modifier = Modifier.weight(1f),
                     )
                 }
-                if (connectionStatus == ConnectionStatus.Connected) {
+                if (connectionStatus == ConnectionStatus.Connected &&
+                    chatState != ChatDockState.Hidden
+                ) {
                 ChatDock(
                     messages = messages,
                     unread = unread,
@@ -430,6 +464,7 @@ fun PlayerScreen(
                         status = connectionStatus,
                         participantCount = if (participants.size > 2) participants.size else 0,
                             syncErrorMs = syncErrorMs,
+                        isHost = AppGraph.connection.isHost,
                         onBack = onBack,
                         onMenu = { menuVisible = true },
                         onChat = {
@@ -455,7 +490,7 @@ fun PlayerScreen(
                     onTap = { controlsVisible = !controlsVisible },
                     onTogglePlay = {
                         controlsVisible = true
-                        if (player.isPlaying) player.pause() else player.play()
+                        if (player.isPlaying || (player.playWhenReady && player.playbackState != Player.STATE_ENDED)) player.pause() else player.play()
                     },
                     onSeek = {
                         controlsVisible = true
@@ -529,6 +564,7 @@ private fun PlayerTopBar(
     status: ConnectionStatus,
     participantCount: Int,
     syncErrorMs: Long?,
+    isHost: Boolean,
     onBack: () -> Unit,
     onMenu: () -> Unit,
     onChat: () -> Unit,
@@ -536,12 +572,17 @@ private fun PlayerTopBar(
 ) {
     val colors = LocalTcStatusColors.current
     val hasRoom = status != ConnectionStatus.Idle
-    val (syncLabel, syncColor) = when (status) {
-        ConnectionStatus.Connected -> "Синхронно" to colors.connected
-        ConnectionStatus.Reconnecting,
-        ConnectionStatus.Connecting,
-        ConnectionStatus.Handshaking,
-        -> "Догоняем" to colors.warning
+    val (syncLabel, syncColor) = when {
+        status == ConnectionStatus.Connected && !isHost && syncErrorMs == null ->
+            // Якоря/смещения ещё нет: честно показываем, что данных нет,
+            // вместо «Синхронно» при возможном расхождении.
+            "Синхронизация…" to colors.warning
+
+        status == ConnectionStatus.Connected -> "Синхронно" to colors.connected
+        status == ConnectionStatus.Reconnecting ||
+            status == ConnectionStatus.Connecting ||
+            status == ConnectionStatus.Handshaking -> "Догоняем" to colors.warning
+
         else -> "Нет связи" to colors.error
     }
     Row(

@@ -11,6 +11,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import dev.trainchat.MainActivity
 import dev.trainchat.R
+import dev.trainchat.diag.DiagnosticsLog
 import dev.trainchat.notify.NotificationChannels
 
 /**
@@ -23,21 +24,44 @@ class ChatSyncService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    override fun onCreate() {
+        super.onCreate()
+        // Каналы нужны до первого уведомления, в том числе после перезапуска.
+        NotificationChannels.create(this)
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val peerName = intent?.getStringExtra(EXTRA_PEER_NAME)
+        if (intent == null) {
+            // Система подняла сервис после смерти процесса, но AppGraph и
+            // соединение не восстановлены: держать «Подключено» нельзя.
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        val peerName = intent.getStringExtra(EXTRA_PEER_NAME)
         val notification = buildNotification(peerName)
 
-        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            startForeground(
-                NOTIFICATION_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
-            )
-        } else {
-            // На Android 12–13 типа specialUse ещё нет.
-            startForeground(NOTIFICATION_ID, notification)
+        // Система может запретить foreground-старт (приложение ушло в фон
+        // между startForegroundService и onStartCommand). Без try процесс
+        // упал бы целиком, поэтому просто снимаем уведомление и сервис.
+        val started = runCatching {
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
+                )
+            } else {
+                // На Android 12–13 типа specialUse ещё нет.
+                startForeground(NOTIFICATION_ID, notification)
+            }
         }
-        return START_STICKY
+        if (started.isFailure) {
+            DiagnosticsLog.add("сервис: foreground запрещён: ${started.exceptionOrNull()?.message}")
+            stopSelf()
+        }
+        // Соединение живёт только вместе с процессом: перезапуск «с нуля»
+        // давал бы вечное уведомление без сети.
+        return START_NOT_STICKY
     }
 
     private fun buildNotification(peerName: String?): Notification {

@@ -2,6 +2,7 @@ package dev.trainchat.di
 
 import android.content.Context
 import android.os.Build
+import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import dev.trainchat.chat.ChatRepository
 import dev.trainchat.crypto.PairingPayload
@@ -26,6 +27,7 @@ import dev.trainchat.util.bestEffort
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -127,6 +129,7 @@ object AppGraph {
             isHost = { connection.isHost },
             audioOffsetMs = { SettingsStore.audioOffsetMs },
             powerSaving = { SettingsStore.powerSaving },
+            playbackActiveProvider = { playbackIntent(PlaybackController.peek()) },
         )
         startSyncLoop()
 
@@ -153,7 +156,7 @@ object AppGraph {
                             PlaybackAction.SEEK -> command.positionMs
                             else -> player.currentPosition
                         },
-                        playing = player.isPlaying,
+                        playing = playbackIntent(player),
                     )
                 }
             }
@@ -182,6 +185,7 @@ object AppGraph {
                 when (status) {
                     ConnectionStatus.Idle,
                     ConnectionStatus.RoomClosed,
+                    ConnectionStatus.Failed,
                     -> {
                         stopService()
                         sync.stop()
@@ -190,7 +194,7 @@ object AppGraph {
                     ConnectionStatus.Connected -> {
                         startService(connection.peer.value?.name)
                         sync.start()
-                        connection.lastPayload.value?.let { payload ->
+                        connection.lastPayload.value?.takeIf { !it.hasWifi }?.let { payload ->
                             RoomHistoryRepository.remember(
                                 payload = payload,
                                 peerName = connection.peer.value?.name,
@@ -201,7 +205,14 @@ object AppGraph {
                         scope.launch { chat.retryFailed() }
                     }
 
-                    else -> {
+                    ConnectionStatus.StartingHotspot,
+                    ConnectionStatus.Hosting,
+                    ConnectionStatus.Searching,
+                    ConnectionStatus.Connecting,
+                    ConnectionStatus.Handshaking,
+                    ConnectionStatus.WaitingApproval,
+                    ConnectionStatus.Reconnecting,
+                    -> {
                         // Сервис поднимаем с момента создания комнаты, пока приложение
                         // на переднем плане: из фона Android не даст это сделать.
                         startService(null)
@@ -213,17 +224,23 @@ object AppGraph {
     }
 
     private fun startService(peerName: String?) {
-        if (!serviceStarted) {
-            ChatSyncService.start(appContext, peerName)
-            serviceStarted = true
-        } else if (peerName != null) {
-            ChatSyncService.start(appContext, peerName)
+        // На Android 12+ запуск FGS из фона может быть запрещён системой.
+        // Это не должно убивать подписку на статусы и синхронизацию.
+        runCatching {
+            if (!serviceStarted) {
+                ChatSyncService.start(appContext, peerName)
+                serviceStarted = true
+            } else if (peerName != null) {
+                ChatSyncService.start(appContext, peerName)
+            }
+        }.onFailure {
+            DiagnosticsLog.add("сервис: запуск отклонён системой: ${it.message}")
         }
     }
 
     private fun stopService() {
         if (serviceStarted) {
-            ChatSyncService.stop(appContext)
+            runCatching { ChatSyncService.stop(appContext) }
             serviceStarted = false
         }
     }
@@ -234,7 +251,7 @@ object AppGraph {
      * логику, поэтому повторной/противоречивой перемотки не возникает.
      */
     suspend fun applyRemoteState(player: ExoPlayer) {
-        if (connection.isHost || !sync.anchorIsFresh()) return
+        if (connection.isHost || sync.backgroundPaused || !sync.anchorIsFresh()) return
         val anchor = sync.remoteAnchor.value ?: return
 
         bestEffort {
@@ -248,8 +265,16 @@ object AppGraph {
             }
 
             when (val correction = sync.correctionFor(player.currentPosition)) {
-                null -> if (player.playbackParameters.speed != 1f) {
-                    player.setPlaybackSpeed(1f)
+                null -> {
+                    // Скорость возвращаем только когда ошибки действительно нет.
+                    // Иначе «null» означает «нет свежего якоря/смещения», и
+                    // сброс скорости ломал начатую коррекцию.
+                    val error = sync.errorMsFor(player.currentPosition)
+                    if (error != null && kotlin.math.abs(error) < SPEED_RESET_DEAD_ZONE_MS &&
+                        player.playbackParameters.speed != 1f
+                    ) {
+                        player.setPlaybackSpeed(1f)
+                    }
                 }
 
                 else -> correction.seekToMs?.let { target ->
@@ -270,6 +295,16 @@ object AppGraph {
     }
 
     /**
+     * Намерение играть, а не «кадры прямо сейчас идут»: при буферизации
+     * `isPlaying == false`, хотя пользователь паузу не нажимал.
+     */
+    private fun playbackIntent(player: ExoPlayer?): Boolean =
+        player != null &&
+            player.currentMediaItem != null &&
+            player.playWhenReady &&
+            player.playbackState != Player.STATE_ENDED
+
+    /**
      * Периодическая синхронизация на уровне приложения: продолжает работать,
      * когда хост или гость ушли из плеера в чат.
      */
@@ -281,9 +316,12 @@ object AppGraph {
 
                 while (connection.status.value == ConnectionStatus.Connected) {
                     val player = PlaybackController.peek()
+                    sync.setPlaybackActive(playbackIntent(player))
 
                     if (player == null || player.currentMediaItem == null) {
-                        delay(60_000L)
+                        // Без фильма синхронизировать нечего; не будим устройство
+                        // каждые 2 с — плеер сам сообщит, когда начнёт играть.
+                        delay(10_000L)
                         continue
                     }
 
@@ -291,7 +329,7 @@ object AppGraph {
                         bestEffort {
                             sync.publish(
                                 positionMs = player.currentPosition,
-                                playing = player.isPlaying,
+                                playing = playbackIntent(player),
                             )
                         }
                     } else {
@@ -320,13 +358,29 @@ object AppGraph {
     }
 
     /** Быстрый ответ из уведомления. */
-    fun sendFromNotification(text: String) {
-        if (!initialized) return
-        scope.launch { chat.send(text) }
+    fun sendFromNotification(text: String, onResult: (Boolean) -> Unit = {}) {
+        if (!initialized) {
+            onResult(false)
+            return
+        }
+        scope.launch {
+            // goAsync() у получателя живёт 10 секунд — не держим дольше.
+            // Отправку не отменяем: отмена посреди записи кадра могла бы
+            // сдвинуть счётчик шифрования и порвать канал. Ждём только
+            // результат, а сама отправка доживает в фоне.
+            val sending = scope.async { chat.send(text) }
+            val sent = kotlinx.coroutines.withTimeoutOrNull(8_000L) {
+                runCatching { sending.await() }.getOrNull()
+            }
+            onResult(sent != null && sent.status != dev.trainchat.chat.MessageStatus.Failed)
+        }
     }
 
     fun setAppVisible(visible: Boolean) {
         if (initialized) notifications.setAppVisible(visible)
+        // Возврат в приложение — единственная надёжная точка снятия фоновой
+        // паузы: экран плеера мог быть уничтожен в фоне и не прислать ON_START.
+        if (visible) sync.backgroundPaused = false
     }
 
     /** Есть сохранённая комната, к которой можно вернуться после перезапуска. */
@@ -355,4 +409,6 @@ object AppGraph {
         }
         return isHost
     }
+
+    private const val SPEED_RESET_DEAD_ZONE_MS = 40L
 }

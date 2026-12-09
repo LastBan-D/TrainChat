@@ -28,7 +28,8 @@ class ChatNotificationCoordinator(
 
         scope.launch {
             repository.messages.collect { messages ->
-                val latestIncoming = messages.lastOrNull { !it.isMine } ?: return@collect
+                val latestIncoming = messages.lastOrNull { !it.isMine && !it.isSystem }
+                    ?: return@collect
                 if (!appVisible && latestIncoming.id != lastNotifiedId) {
                     lastNotifiedId = latestIncoming.id
                     ChatNotifier.show(

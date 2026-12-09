@@ -40,6 +40,12 @@ class SyncEngine(
     private val audioOffsetMs: () -> Long = { 0L },
     private val powerSaving: () -> Boolean = { false },
     private val drift: DriftController = DriftController(),
+    /**
+     * Реальное намерение плеера продолжать воспроизведение. Нужно после
+     * реконнекта: `stop()` гасит флаг, а события плеера при этом не приходят,
+     * поэтому пинги обязаны восстановиться из состояния плеера, а не из UI.
+     */
+    private val playbackActiveProvider: (() -> Boolean)? = null,
 ) {
 
     private val offsets = ClockOffsetEstimator()
@@ -62,12 +68,26 @@ class SyncEngine(
     private var anchorReceivedAtNanos: Long = Long.MIN_VALUE
     private var localChangeAtNanos: Long = Long.MIN_VALUE
 
+    /**
+     * Гость сам поставил паузу из-за ухода в фон. Пока флаг стоит, якорь
+     * хоста не должен молча включать воспроизведение: иначе настройка
+     * «пауза в фоне» бесполезна, а телефон тратит батарею без зрителя.
+     * Снимается при возвращении приложения на передний план.
+     */
+    @Volatile
+    var backgroundPaused: Boolean = false
+
     fun start() {
         if (job != null) return
         job = scope.launch {
             transport.incoming.collect { message -> handle(message) }
         }
-        if (!isHost()) startPinging()
+        if (!isHost()) {
+            // После реконнекта плеер мог всё это время играть: событий
+            // onIsPlayingChanged не будет, поэтому восстанавливаем флаг сами.
+            playbackActive.value = playbackActiveProvider?.invoke() ?: playbackActive.value
+            startPinging()
+        }
     }
 
     /** Пинги нужны только во время просмотра — иначе это лишние просыпания радио. */
@@ -127,15 +147,7 @@ class SyncEngine(
         if (isHost()) return null
         if (!anchorIsFresh()) return null
         val anchor = _remoteAnchor.value ?: return null
-        val offset = offsets.offsetNanos() ?: return null
-
-        // На паузе время не идёт: цель — ровно позиция хоста, без elapsed.
-        val targetMs = if (anchor.playing) {
-            val elapsedMs = (clockNanos() + offset - anchor.hostTimeNanos) / 1_000_000
-            maxOf(0L, anchor.positionMs + elapsedMs + audioOffsetMs())
-        } else {
-            maxOf(0L, anchor.positionMs + audioOffsetMs())
-        }
+        val targetMs = targetFor(anchor) ?: return null
         val errorMs = targetMs - currentPositionMs
 
         // В режиме экономии не дёргаем плеер из-за мелочей.
@@ -166,14 +178,24 @@ class SyncEngine(
         if (isHost()) return null
         if (!anchorIsFresh()) return null
         val anchor = _remoteAnchor.value ?: return null
-        val offset = offsets.offsetNanos() ?: return null
-        val targetMs = if (anchor.playing) {
-            val elapsedMs = (clockNanos() + offset - anchor.hostTimeNanos) / 1_000_000
-            maxOf(0L, anchor.positionMs + elapsedMs + audioOffsetMs())
-        } else {
-            maxOf(0L, anchor.positionMs + audioOffsetMs())
-        }
+        val targetMs = targetFor(anchor) ?: return null
         return targetMs - currentPositionMs
+    }
+
+    /**
+     * Цель по якорю. Смещение часов требуется только для идущего фильма:
+     * на паузе время не идёт, и гость должен догнать позицию хоста сразу,
+     * даже если Ping/Pong ещё ни разу не прошли (позднее подключение).
+     */
+    private fun targetFor(anchor: PlaybackAnchorMessage): Long? {
+        val audio = audioOffsetMs()
+        return if (anchor.playing) {
+            val offset = offsets.offsetNanos() ?: return null
+            val elapsedMs = (clockNanos() + offset - anchor.hostTimeNanos) / 1_000_000
+            maxOf(0L, anchor.positionMs + elapsedMs + audio)
+        } else {
+            maxOf(0L, anchor.positionMs + audio)
+        }
     }
 
     fun sampleCount(): Int = offsets.sampleCount()

@@ -166,7 +166,7 @@ target = anchorPos + (now + offset − anchorHostTime) × speed
 | PING синхронизации | 2 с только во время фильма |
 | Wakelock | нет постоянного, ≤ 5 с на обработку сообщения |
 | Экран | `KEEP_SCREEN_ON` только в плеере |
-| Discovery | не используется (подключение по QR) |
+| Discovery | UDP-поиск хоста в общей сети, когда адрес неизвестен |
 
 Цели: простой ≤ 3 %/час (Wi-Fi дороже Bluetooth), чат ≤ 6 %/час,
 просмотр 10–16 %/час. Замеры — `dumpsys batterystats`, экран диагностики.
@@ -187,17 +187,20 @@ target = anchorPos + (now + offset − anchorHostTime) × speed
 ## 10. Структура
 
 ```
-bt/        FrameChannel, Link, FrameCodec, Session, FakeLink, политики
-net/       TcpLink, TcpServer, TcpClient, WifiHotspotController, WifiConnector
-crypto/    PairingPayload, Handshake, SecureChannel, Hkdf, CryptoPrimitives
-proto/     Message, MessageCodec, MessageSession
-sync/      ClockOffsetEstimator, DriftController, SyncEngine
-chat/      ChatMessage, ChatRepository, ChatTransport, SwitchableTransport
-connect/   ConnectionManager (Wi-Fi → шифр → протокол)
-notify/    ChatNotifier, NotificationChannels, ReplyReceiver, Coordinator
-service/   ChatSyncService (FGS)
-ui/        screens, qr, theme
-di/        AppGraph
+transport/  FrameChannel, Link, FrameCodec, FakeLink, политики
+net/        TcpLink, TcpServer, TcpClient, UdpDiscovery, WifiNetwork
+crypto/     PairingPayload, Handshake, SecureChannel, Hkdf, CryptoPrimitives
+proto/      Message, MessageCodec, MessageSession
+sync/       ClockOffsetEstimator, DriftController, SyncEngine
+chat/       ChatMessage, ChatRepository, ChatTransport, SwitchableTransport
+connect/    ConnectionManager (Wi-Fi → шифр → протокол)
+data/       EncryptedMessageStore, RoomHistoryRepository, SettingsStore
+media/      PlaybackController, RemoteControlGuard, MediaLibraryStore
+notify/     ChatNotifier, NotificationChannels, ReplyReceiver, Coordinator
+service/    ChatSyncService (FGS)
+diag/       DiagnosticsLog
+ui/         screens, qr, theme
+di/         AppGraph
 ```
 
 ---
@@ -215,10 +218,10 @@ kotlinx.serialization CBOR 1.13 · CameraX 1.7 · ZXing 3.5.3 · JCA (ECDH/AES-G
 |---|---|---|---|
 | 0 | Окружение, проект | APK ставится | ✅ |
 | 1 | Тема, навигация, экраны | переходы, Material You | ✅ |
-| 2 | Транспорт, сессия, протокол | 27 JVM-тестов | ✅ |
-| 3 | Шифрование, QR-payload | 43 теста, «в эфире нет текста» | ✅ |
-| 4 | Чат: модель, репозиторий, экран | 51 тест | ✅ |
-| 5 | Wi-Fi подключение + FGS | два AVD в одной виртуальной сети | ✅ (код), ⏳ (тест) |
+| 2 | Транспорт, сессия, протокол | автотесты проходят | ✅ |
+| 3 | Шифрование, QR-payload | 136 тестов, «в эфире нет текста» | ✅ |
+| 4 | Чат: модель, репозиторий, экран | автотесты чата и истории | ✅ |
+| 5 | Wi-Fi подключение + FGS | два телефона в одной сети | ✅ |
 | 6 | **Проверка на Android Emulator** | чат ходит между двумя AVD | ⏳ |
 | 7 | Плеер Media3 + выбор файла | фильм играется локально | ✅ |
 | 8 | Синхронизация (SyncEngine) | расхождение < 50 мс | ✅ (код) |

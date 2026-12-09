@@ -14,6 +14,35 @@ val keystoreProperties = Properties().apply {
     }
 }
 
+// Release без подписи собирался «успешно» и давал APK, который не установится
+// поверх предыдущей версии. Лучше упасть сразу и явно.
+// Проверяем фактический граф задач, а не имена в командной строке: `build`,
+// `assemble` и сокращения Gradle тоже собирают release-вариант.
+val requiredKeystoreKeys = listOf("storeFile", "storePassword", "keyAlias", "keyPassword")
+val failClosedReleaseCheck: () -> Unit = {
+    if (!keystorePropertiesFile.exists()) {
+        throw GradleException(
+            "keystore.properties не найден: release-сборка без подписи запрещена",
+        )
+    }
+    requiredKeystoreKeys.forEach { key ->
+        if (keystoreProperties.getProperty(key).isNullOrBlank()) {
+            throw GradleException("keystore.properties: не задано свойство $key")
+        }
+    }
+    val store = rootProject.file(keystoreProperties.getProperty("storeFile")!!)
+    if (!store.exists()) {
+        throw GradleException("keystore.properties: файл ключа не найден: ${store.path}")
+    }
+}
+
+gradle.taskGraph.whenReady {
+    val packagesRelease = allTasks.any { task ->
+        task.name.startsWith("packageRelease") || task.name.startsWith("bundleRelease")
+    }
+    if (packagesRelease) failClosedReleaseCheck()
+}
+
 android {
     namespace = "dev.trainchat"
     compileSdk = 37
@@ -23,14 +52,17 @@ android {
         applicationId = "dev.trainchat"
         minSdk = 31
         targetSdk = 36
-        versionCode = 30
-        versionName = "2.1.9"
+        versionCode = 31
+        versionName = "2.2.0"
     }
 
     signingConfigs {
         if (keystorePropertiesFile.exists()) {
+            // Полнота свойств проверяется в failClosedReleaseCheck только для
+            // release-задач: неполный файл не должен ломать debug/IDE-синк.
             create("release") {
-                storeFile = rootProject.file(keystoreProperties.getProperty("storeFile"))
+                storeFile = keystoreProperties.getProperty("storeFile")
+                    ?.let { rootProject.file(it) }
                 storePassword = keystoreProperties.getProperty("storePassword")
                 keyAlias = keystoreProperties.getProperty("keyAlias")
                 keyPassword = keystoreProperties.getProperty("keyPassword")

@@ -19,7 +19,18 @@ class ReplyReceiver : BroadcastReceiver() {
             AppGraph.init(context.applicationContext)
         }
 
-        AppGraph.sendFromNotification(text)
-        ChatNotifier.cancel(context)
+        // Держим процесс живым, пока сообщение реально не ушло: иначе система
+        // может убить его сразу после возврата из onReceive, и ответ потеряется.
+        val pending = goAsync()
+        try {
+            AppGraph.sendFromNotification(text) { delivered ->
+                // При ошибке уведомление оставляем: пользователь должен видеть,
+                // что ответ не доставлен, и повторить.
+                if (delivered) ChatNotifier.cancel(context)
+                pending.finish()
+            }
+        } catch (_: Throwable) {
+            pending.finish()
+        }
     }
 }

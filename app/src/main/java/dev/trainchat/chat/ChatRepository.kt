@@ -21,6 +21,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.UUID
 
 /**
@@ -58,15 +59,40 @@ class ChatRepository(
     private var typingExpireJob: Job? = null
     private var lastTypingSentAt = -10_000L
 
+    /** Поколение истории: очистка отменяет устаревшую асинхронную загрузку. */
+    @Volatile
+    private var historyGeneration = 0
+
     fun start() {
         if (job != null) return
 
+        val generation = historyGeneration
         store?.let { messageStore ->
             persistJob = scope.launch(Dispatchers.IO) {
                 val loaded = runCatching { messageStore.load() }.getOrDefault(emptyList())
-                if (loaded.isNotEmpty() && _messages.value.isEmpty()) {
-                    _messages.value = loaded.sortedWith(compareBy({ it.sentAtMillis }, { it.id }))
-                    seen.addAll(loaded.map { it.id })
+                if (loaded.isNotEmpty()) {
+                    withContext(Dispatchers.Main.immediate) {
+                        // Проверяем поколение уже под main: между загрузкой и
+                        // применением мог пройти clear(), и он должен победить.
+                        if (generation != historyGeneration) return@withContext
+                        // Не отбрасываем историю, если пользователь успел
+                        // отправить сообщение: сливаем по id, свежие в памяти
+                        // побеждают загруженные с диска.
+                        val mergedAll = (loaded + _messages.value)
+                            .associateBy { it.id }
+                            .values
+                            .sortedWith(compareBy({ it.sentAtMillis }, { it.id }))
+                        // Окно в памяти должно остаться прежним: иначе после
+                        // восстановления список раздувается до диска + памяти.
+                        val merged = mergedAll.takeLast(MAX_IN_MEMORY)
+                        _messages.value = merged
+                        seen.addAll(merged.map { it.id })
+                        // Восстанавливаем бейдж непрочитанных после смерти процесса.
+                        // Системные события («гость присоединился») не считаем.
+                        _unread.value = merged.count {
+                            !it.isMine && !it.isSystem && it.status != MessageStatus.Read
+                        }
+                    }
                 }
 
                 _messages
@@ -127,6 +153,9 @@ class ChatRepository(
             updateStatus(message.id, MessageStatus.Sent)
             message.copy(status = MessageStatus.Sent)
         } catch (cancelled: CancellationException) {
+            // Отмена (таймаут быстрого ответа/уход из приложения) не должна
+            // оставлять вечный статус «отправляется»: разрешаем retry.
+            updateStatus(message.id, MessageStatus.Failed)
             throw cancelled
         } catch (_: Throwable) {
             updateStatus(message.id, MessageStatus.Failed)
@@ -183,6 +212,7 @@ class ChatRepository(
             updateStatus(message.id, MessageStatus.Sent)
             message.copy(status = MessageStatus.Sent)
         } catch (cancelled: CancellationException) {
+            updateStatus(message.id, MessageStatus.Failed)
             throw cancelled
         } catch (error: Throwable) {
             updateStatus(message.id, MessageStatus.Failed)
@@ -194,7 +224,7 @@ class ChatRepository(
     suspend fun markRead() {
         _unread.value = 0
         _messages.value
-            .filter { !it.isMine && it.status != MessageStatus.Read }
+            .filter { !it.isMine && !it.isSystem && it.status != MessageStatus.Read }
             .forEach { message ->
                 updateStatus(message.id, MessageStatus.Read)
                 bestEffort { transport.send(ChatAck(id = message.id, read = true)) }
@@ -212,6 +242,8 @@ class ChatRepository(
 
     /** Полная очистка истории (файл на диске тоже). */
     fun clear() {
+        // Устаревшая загрузка, начатая до очистки, не должна вернуть историю.
+        historyGeneration += 1
         _messages.value = emptyList()
         _unread.value = 0
         _peerTyping.value = false
@@ -313,6 +345,7 @@ class ChatRepository(
             }
             updateStatus(id, MessageStatus.Sent)
         } catch (cancelled: CancellationException) {
+            updateStatus(id, MessageStatus.Failed)
             throw cancelled
         } catch (_: Throwable) {
             updateStatus(id, MessageStatus.Failed)

@@ -25,7 +25,7 @@ object Handshake {
     val INIT_LABEL: ByteArray = "tc1-init".toByteArray()
     val RESPONSE_LABEL: ByteArray = "tc1-resp".toByteArray()
 
-    enum class Kind(val code: Byte) { INIT(1), RESPONSE(2) }
+    enum class Kind(val code: Byte) { INIT(1), RESPONSE(2), FAIL(3) }
 
     data class Frame(val kind: Kind, val publicKey: ByteArray, val tag: ByteArray)
 
@@ -34,6 +34,13 @@ object Handshake {
 
     fun response(publicKey: ByteArray, psk: ByteArray, peerPublicKey: ByteArray): ByteArray =
         build(Kind.RESPONSE, publicKey, tag(psk, RESPONSE_LABEL, peerPublicKey + publicKey))
+
+    /**
+     * Явный отказ до закрытия сокета: без него гость видит только EOF и не
+     * может отличить неверный ключ от сетевого обрыва. EOF он повторит,
+     * а этот кадр — нет.
+     */
+    fun fail(): ByteArray = build(Kind.FAIL, ByteArray(1), ByteArray(TAG_SIZE))
 
     fun parse(frame: ByteArray): Frame {
         require(frame.size > HEADER_SIZE + TAG_SIZE) { "кадр рукопожатия слишком короткий" }

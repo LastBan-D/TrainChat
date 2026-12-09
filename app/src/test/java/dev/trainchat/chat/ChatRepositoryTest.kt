@@ -8,11 +8,15 @@ import dev.trainchat.proto.ChatMessageWire
 import dev.trainchat.proto.Message
 import dev.trainchat.proto.Typing
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -29,12 +33,17 @@ class ChatRepositoryTest {
 
         val sent = mutableListOf<Message>()
         var failNextSend = false
+        var cancelNextSend = false
 
         suspend fun deliver(message: Message) {
             incomingFlow.emit(message)
         }
 
         override suspend fun send(message: Message) {
+            if (cancelNextSend) {
+                cancelNextSend = false
+                throw kotlinx.coroutines.CancellationException("таймаут быстрого ответа")
+            }
             if (failNextSend) {
                 failNextSend = false
                 error("нет связи")
@@ -603,5 +612,140 @@ class ChatRepositoryTest {
         runCurrent()
 
         assertEquals(listOf("a", "b"), repository.messages.value.map { it.id })
+    }
+
+    @Test
+    fun `restored history ignores system events in unread badge`() = kotlinx.coroutines.runBlocking {
+        kotlinx.coroutines.Dispatchers.setMain(kotlinx.coroutines.Dispatchers.Default)
+        val scope = kotlinx.coroutines.CoroutineScope(
+            kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default,
+        )
+        try {
+            val store = object : dev.trainchat.data.MessageStore {
+                override fun load(): List<ChatMessage> = listOf(
+                    ChatMessage(
+                        id = "peer-1",
+                        text = "привет",
+                        sentAtMillis = 1_000L,
+                        isMine = false,
+                        status = MessageStatus.Delivered,
+                        senderId = "peer",
+                    ),
+                    ChatMessage(
+                        id = "sys-1",
+                        text = "гость присоединился",
+                        sentAtMillis = 2_000L,
+                        isMine = false,
+                        status = MessageStatus.Delivered,
+                        isSystem = true,
+                    ),
+                )
+
+                override fun save(messages: List<ChatMessage>) = Unit
+                override fun clear() = Unit
+            }
+            val repository = ChatRepository(
+                transport = FakeTransport(),
+                scope = scope,
+                store = store,
+            )
+            repository.start()
+
+            // Ждём оба состояния: messages и unread пишутся отдельными
+            // присваиваниями, и проверять бейдж сразу после messages нельзя.
+            kotlinx.coroutines.withTimeout(10_000) {
+                while (repository.messages.value.size != 2 ||
+                    repository.unread.value != 1
+                ) {
+                    kotlinx.coroutines.delay(20)
+                }
+            }
+            assertEquals("системное событие не считается непрочитанным", 1, repository.unread.value)
+            assertEquals(
+                listOf("peer-1", "sys-1"),
+                repository.messages.value.map { it.id },
+            )
+            repository.close()
+        } finally {
+            scope.cancel()
+            kotlinx.coroutines.Dispatchers.resetMain()
+        }
+    }
+
+    @Test
+    fun `message sent during history load is merged not lost`() = kotlinx.coroutines.runBlocking {
+        kotlinx.coroutines.Dispatchers.setMain(kotlinx.coroutines.Dispatchers.Default)
+        val scope = kotlinx.coroutines.CoroutineScope(
+            kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default,
+        )
+        val loadStarted = java.util.concurrent.CountDownLatch(1)
+        try {
+            val store = object : dev.trainchat.data.MessageStore {
+                override fun load(): List<ChatMessage> {
+                    // Загрузка «висит», пока пользователь не отправит сообщение:
+                    // так гарантированно проверяем именно слияние, а не append.
+                    loadStarted.countDown()
+                    Thread.sleep(300)
+                    return listOf(
+                        ChatMessage(
+                            id = "disk-1",
+                            text = "старое",
+                            sentAtMillis = 1_000L,
+                            isMine = false,
+                            status = MessageStatus.Delivered,
+                            senderId = "peer",
+                        ),
+                    )
+                }
+
+                override fun save(messages: List<ChatMessage>) = Unit
+                override fun clear() = Unit
+            }
+            val repository = ChatRepository(
+                transport = FakeTransport(),
+                scope = scope,
+                store = store,
+            )
+            repository.start()
+            assertTrue("загрузка истории должна начаться", loadStarted.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            repository.send("новое")
+
+            kotlinx.coroutines.withTimeout(10_000) {
+                while (repository.messages.value.map { it.text }.sorted() !=
+                    listOf("новое", "старое")
+                ) {
+                    kotlinx.coroutines.delay(20)
+                }
+            }
+            val merged = repository.messages.value
+            assertEquals("дубликатов быть не должно", 2, merged.size)
+            assertEquals(
+                "история с диска идёт раньше нового сообщения",
+                listOf("старое", "новое"),
+                merged.map { it.text },
+            )
+            repository.close()
+        } finally {
+            scope.cancel()
+            kotlinx.coroutines.Dispatchers.resetMain()
+        }
+    }
+
+    @Test
+    fun `cancelled send is marked failed so it can be retried`() = runTest {
+        val transport = FakeTransport()
+        transport.cancelNextSend = true
+        val repository = ChatRepository(transport, backgroundScope)
+        repository.start()
+        runCurrent()
+
+        val outcome = runCatching { repository.send("быстрый ответ") }
+
+        assertTrue(outcome.exceptionOrNull() is kotlinx.coroutines.CancellationException)
+        assertEquals(
+            "отменённая отправка не должна висеть в статусе Sending",
+            MessageStatus.Failed,
+            repository.messages.value.single().status,
+        )
     }
 }

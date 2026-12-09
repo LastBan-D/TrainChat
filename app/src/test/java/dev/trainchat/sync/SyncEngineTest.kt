@@ -342,6 +342,56 @@ class SyncEngineTest {
     }
 
     @Test
+    fun `pings resume after reconnect while playback continues`() = runTest {
+        val transport = FakeTransport()
+        val engine = SyncEngine(
+            transport = transport,
+            scope = backgroundScope,
+            isHost = { false },
+            clockNanos = { 0L },
+            playbackActiveProvider = { true },
+        )
+        engine.start()
+        runCurrent()
+        assertTrue("до реконнекта пинг должен уйти", transport.sent.any { it is Ping })
+
+        // Разрыв связи: AppGraph вызывает stop(), затем start().
+        engine.stop()
+        val before = transport.sent.count { it is Ping }
+        engine.start()
+        runCurrent()
+
+        assertTrue(
+            "после реконнекта пинги должны возобновиться без событий плеера",
+            transport.sent.count { it is Ping } > before,
+        )
+    }
+
+    @Test
+    fun `guest aligns to paused host without clock offset`() = runTest {
+        var now = 6_000_000_000L
+        val transport = FakeTransport()
+        val engine = SyncEngine(
+            transport = transport,
+            scope = backgroundScope,
+            isHost = { false },
+            clockNanos = { now },
+        )
+        engine.start()
+        runCurrent()
+
+        // Ни одного Pong не было: смещение часов ещё неизвестно.
+        transport.deliver(
+            PlaybackAnchorMessage(positionMs = 42_000, hostTimeNanos = now, playing = false),
+        )
+        runCurrent()
+
+        val correction = engine.correctionFor(currentPositionMs = 1_000)
+        assertNotNull("поздний гость должен догнать паузу хоста", correction)
+        assertEquals(42_000L, correction!!.seekToMs)
+    }
+
+    @Test
     fun `host receives playback command from guest`() = runTest {
         val transport = FakeTransport()
         val engine = SyncEngine(

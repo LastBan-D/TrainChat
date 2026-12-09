@@ -178,4 +178,113 @@ class ConnectionManagerTest {
             }
         }
     }
+
+    @Test
+    fun `approved guest reconnects without second approval`() {
+        runBlocking {
+            val hostManager = ConnectionManager(
+                context,
+                scope,
+                "host-pc",
+                SwitchableTransport(scope),
+                localDeviceId = "host-id",
+                requireApproval = true,
+            )
+            val guestManager = ConnectionManager(
+                context,
+                scope,
+                "guest-pc",
+                SwitchableTransport(scope),
+                localDeviceId = "guest-id",
+            )
+            host = hostManager
+            guest = guestManager
+
+            hostManager.startHosting()
+            withTimeout(5_000) { hostManager.status.first { it == ConnectionStatus.Hosting } }
+            val payload = withTimeout(5_000) {
+                while (hostManager.pairing.value == null) kotlinx.coroutines.delay(20)
+                hostManager.pairing.value!!
+            }
+            guestManager.joinAt(payload, "127.0.0.1")
+            withTimeout(5_000) {
+                hostManager.status.first { it == ConnectionStatus.WaitingApproval }
+            }
+            hostManager.approveJoin(true)
+            withTimeout(10_000) { hostManager.status.first { it == ConnectionStatus.Connected } }
+            withTimeout(10_000) { guestManager.status.first { it == ConnectionStatus.Connected } }
+
+            // Обрыв: гость переподключается тем же устройством.
+            guestManager.disconnect()
+            withTimeout(10_000) { hostManager.status.first { it == ConnectionStatus.Hosting } }
+            guestManager.joinAt(payload, "127.0.0.1")
+
+            withTimeout(10_000) { guestManager.status.first { it == ConnectionStatus.Connected } }
+            withTimeout(10_000) { hostManager.status.first { it == ConnectionStatus.Connected } }
+            assertEquals(
+                "повторное подтверждение уже известного гостя не требуется",
+                ConnectionStatus.Connected,
+                hostManager.status.value,
+            )
+            assertEquals("диалог подтверждения не должен появляться", null, hostManager.joinRequest.value)
+        }
+    }
+
+    @Test
+    fun `unknown guest with another id still needs approval`() {
+        runBlocking {
+            val hostManager = ConnectionManager(
+                context,
+                scope,
+                "host-pc",
+                SwitchableTransport(scope),
+                localDeviceId = "host-id",
+                requireApproval = true,
+            )
+            val firstGuest = ConnectionManager(
+                context,
+                scope,
+                "guest-one",
+                SwitchableTransport(scope),
+                localDeviceId = "guest-one-id",
+            )
+            host = hostManager
+            guest = firstGuest
+
+            hostManager.startHosting()
+            withTimeout(5_000) { hostManager.status.first { it == ConnectionStatus.Hosting } }
+            val payload = withTimeout(5_000) {
+                while (hostManager.pairing.value == null) kotlinx.coroutines.delay(20)
+                hostManager.pairing.value!!
+            }
+            firstGuest.joinAt(payload, "127.0.0.1")
+            withTimeout(5_000) {
+                hostManager.status.first { it == ConnectionStatus.WaitingApproval }
+            }
+            hostManager.approveJoin(true)
+            withTimeout(10_000) { hostManager.status.first { it == ConnectionStatus.Connected } }
+            firstGuest.disconnect()
+            withTimeout(10_000) { hostManager.status.first { it == ConnectionStatus.Hosting } }
+
+            // Другое устройство (другой id) не должно проскочить без согласия.
+            val secondGuest = ConnectionManager(
+                context,
+                scope,
+                "guest-two",
+                SwitchableTransport(scope),
+                localDeviceId = "guest-two-id",
+            )
+            guest = secondGuest
+            secondGuest.joinAt(payload, "127.0.0.1")
+            withTimeout(5_000) {
+                hostManager.status.first { it == ConnectionStatus.WaitingApproval }
+            }
+            assertEquals(
+                "новый гость обязан ждать подтверждения",
+                ConnectionStatus.WaitingApproval,
+                hostManager.status.value,
+            )
+            assertNotNull(hostManager.joinRequest.value)
+        }
+    }
 }

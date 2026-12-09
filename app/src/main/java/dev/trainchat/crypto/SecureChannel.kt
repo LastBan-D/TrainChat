@@ -8,6 +8,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
@@ -15,6 +16,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -102,7 +104,13 @@ class SecureChannel(
     override suspend fun send(payload: ByteArray) {
         check(_state.value == SecureChannelState.Ready) { "канал не готов" }
         sendMutex.withLock {
-            raw.send(seal(payload))
+            // Счётчик nonce увеличивается в seal(). Если отменить корутину
+            // между шифрованием и записью, счётчик уйдёт вперёд, а кадр не
+            // уйдёт — получатель перестанет расшифровывать всё подряд.
+            // Поэтому запись, начавшуюся с израсходованным nonce, не бросаем.
+            withContext(NonCancellable) {
+                raw.send(seal(payload))
+            }
             lastActivityNanos = System.nanoTime()
         }
     }
@@ -113,17 +121,29 @@ class SecureChannel(
         _state.value = SecureChannelState.Closed
     }
 
+    /**
+     * Кадр рукопожатия. Закрытие потока — это обычный сетевой обрыв, а не
+     * «неверный ключ»: превращаем молчаливый конец потока в IOException,
+     * чтобы ConnectionManager отнёс его к временным ошибкам и повторил.
+     */
+    private suspend fun awaitFrame(expected: String): ByteArray =
+        raw.incoming.firstOrNull()
+            ?: throw java.io.IOException("канал закрыт собеседником до $expected")
+
     private suspend fun exchange(): Pair<ByteArray, ByteArray> {
         val keyPair = CryptoPrimitives.generateEphemeralKeyPair()
         val myPublic = CryptoPrimitives.encodePublicPoint(keyPair.public as java.security.interfaces.ECPublicKey)
-        DiagnosticsLog.add("шифрование: ключ PSK ${pskFingerprint()}")
 
         val peerPublicBytes = when (role) {
             Role.GUEST -> {
                 DiagnosticsLog.add("шифрование: гость отправляет INIT")
                 raw.send(Handshake.init(myPublic, psk))
-                val response = Handshake.parse(raw.incoming.first())
+                val response = Handshake.parse(awaitFrame("RESPONSE"))
                 DiagnosticsLog.add("шифрование: гость получил ${response.kind}")
+                if (response.kind == Handshake.Kind.FAIL) {
+                    // Хост явно отверг ключ: повторять бессмысленно.
+                    throw IllegalStateException("хост отклонил ключ шифрования")
+                }
                 check(response.kind == Handshake.Kind.RESPONSE) { "ожидался RESPONSE, пришёл ${response.kind}" }
                 check(
                     Handshake.verify(psk, Handshake.RESPONSE_LABEL, myPublic + response.publicKey, response.tag),
@@ -134,12 +154,22 @@ class SecureChannel(
 
             Role.HOST -> {
                 DiagnosticsLog.add("шифрование: хост ждёт INIT")
-                val init = Handshake.parse(raw.incoming.first())
+                val init = try {
+                    Handshake.parse(awaitFrame("INIT"))
+                } catch (closed: java.io.IOException) {
+                    throw closed
+                } catch (malformed: Exception) {
+                    // Несовместимый/битый кадр: сообщаем гостю, что повтор не поможет.
+                    runCatching { raw.send(Handshake.fail()) }
+                    throw malformed
+                }
                 DiagnosticsLog.add("шифрование: хост получил ${init.kind}")
-                check(init.kind == Handshake.Kind.INIT) { "ожидался INIT, пришёл ${init.kind}" }
-                check(
-                    Handshake.verify(psk, Handshake.INIT_LABEL, init.publicKey, init.tag),
-                ) { "неверный PSK или подмена запроса" }
+                if (init.kind != Handshake.Kind.INIT ||
+                    !Handshake.verify(psk, Handshake.INIT_LABEL, init.publicKey, init.tag)
+                ) {
+                    runCatching { raw.send(Handshake.fail()) }
+                    throw IllegalStateException("неверный PSK или тип кадра рукопожатия")
+                }
                 DiagnosticsLog.add("шифрование: тег INIT верный")
                 raw.send(Handshake.response(myPublic, psk, init.publicKey))
                 init.publicKey
@@ -229,7 +259,4 @@ class SecureChannel(
             .distinct()
             .joinToString(" → ")
     }
-
-    private fun pskFingerprint(): String =
-        psk.copyOf(4).joinToString("") { "%02x".format(it) }
 }
