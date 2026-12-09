@@ -357,6 +357,16 @@ object AppGraph {
         _openChatEvents.value += 1
     }
 
+    /**
+     * Отключение по кнопке в постоянном уведомлении. closeRoom отправляет
+     * собеседнику Bye, поэтому сессия завершается у обеих сторон.
+     */
+    fun disconnectFromNotification() {
+        if (!initialized) return
+        DiagnosticsLog.add("уведомление: отключение из шторки")
+        connection.closeRoom()
+    }
+
     /** Быстрый ответ из уведомления. */
     fun sendFromNotification(text: String, onResult: (Boolean) -> Unit = {}) {
         if (!initialized) {

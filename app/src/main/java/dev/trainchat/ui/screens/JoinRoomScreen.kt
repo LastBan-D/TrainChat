@@ -10,10 +10,17 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.exclude
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -33,9 +40,11 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -49,6 +58,8 @@ import dev.trainchat.net.WifiPermissions
 import dev.trainchat.ui.components.TcScreenTopBar
 import dev.trainchat.ui.components.TcStatusPill
 import dev.trainchat.ui.qr.QrScanner
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 @Composable
 fun JoinRoomScreen(
@@ -79,6 +90,23 @@ fun JoinRoomScreen(
     var showAdvanced by remember { mutableStateOf(false) }
     var lastPayload by remember { mutableStateOf<PairingPayload?>(null) }
     var scannerKey by remember { mutableIntStateOf(0) }
+    val scrollScope = rememberCoroutineScope()
+    val ipRequester = remember { BringIntoViewRequester() }
+    val codeRequester = remember { BringIntoViewRequester() }
+
+    // После появления клавиатуры поле нужно прокрутить в видимую область:
+    // imePadding уменьшает вьюпорт, а фокус сам по себе не гарантирует,
+    // что нижнее поле не останется под клавиатурой.
+    fun Modifier.scrollIntoViewOnFocus(requester: BringIntoViewRequester): Modifier =
+        bringIntoViewRequester(requester)
+            .onFocusChanged { state ->
+                if (state.isFocused) {
+                    scrollScope.launch {
+                        delay(250)
+                        requester.bringIntoView()
+                    }
+                }
+            }
 
     fun openAppSettings() {
         try {
@@ -139,14 +167,19 @@ fun JoinRoomScreen(
     val permissionDenied = permissionResolved && !wifiGranted && !hasError
     val manualAddressAllowed = lastPayload?.hasWifi != true
 
-    Column(modifier = Modifier.fillMaxSize()) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .windowInsetsPadding(WindowInsets.ime.exclude(WindowInsets.navigationBars)),
+    ) {
         TcScreenTopBar(title = "Присоединиться", onBack = onBack)
 
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp),
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             if (status == ConnectionStatus.Connected) {
@@ -387,7 +420,9 @@ fun JoinRoomScreen(
                     OutlinedTextField(
                         value = manualIp,
                         onValueChange = { manualIp = it },
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .scrollIntoViewOnFocus(ipRequester),
                         label = { Text("Адрес хоста, например 192.168.43.1") },
                         enabled = manualAddressAllowed,
                         singleLine = true,
@@ -421,7 +456,9 @@ fun JoinRoomScreen(
                     OutlinedTextField(
                         value = roomCode,
                         onValueChange = { roomCode = it },
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .scrollIntoViewOnFocus(codeRequester),
                         label = { Text("Код комнаты") },
                         singleLine = true,
                         shape = RoundedCornerShape(16.dp),

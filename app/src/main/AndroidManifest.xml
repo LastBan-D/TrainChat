@@ -64,6 +64,9 @@
         <receiver
             android:name=".notify.ReplyReceiver"
             android:exported="false" />
+        <receiver
+            android:name=".notify.SessionActionReceiver"
+            android:exported="false" />
 
         <service
             android:name=".service.ChatSyncService"

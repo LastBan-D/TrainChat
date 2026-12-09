@@ -13,6 +13,7 @@ import dev.trainchat.MainActivity
 import dev.trainchat.R
 import dev.trainchat.diag.DiagnosticsLog
 import dev.trainchat.notify.NotificationChannels
+import dev.trainchat.notify.SessionActionReceiver
 
 /**
  * Foreground-сервис, который держит процесс живым, пока есть соединение.
@@ -71,6 +72,13 @@ class ChatSyncService : Service() {
             Intent(this, MainActivity::class.java).putExtra(MainActivity.EXTRA_OPEN_CHAT, true),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
+        val disconnect = PendingIntent.getBroadcast(
+            this,
+            1,
+            Intent(this, SessionActionReceiver::class.java)
+                .setAction(SessionActionReceiver.ACTION_DISCONNECT),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
 
         return NotificationCompat.Builder(this, NotificationChannels.SERVICE)
             .setSmallIcon(R.drawable.ic_launcher_foreground)
@@ -83,6 +91,7 @@ class ChatSyncService : Service() {
             .setOnlyAlertOnce(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setContentIntent(open)
+            .addAction(R.drawable.ic_disconnect, "Отключиться", disconnect)
             .build()
     }
 

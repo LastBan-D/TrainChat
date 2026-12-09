@@ -82,6 +82,36 @@ class ConnectionManagerTest {
     }
 
     @Test
+    fun `guest closeRoom closes host room too`() {
+        runBlocking {
+            val hostManager = ConnectionManager(context, scope, "host-pc", SwitchableTransport(scope))
+            val guestManager = ConnectionManager(context, scope, "guest-pc", SwitchableTransport(scope))
+            host = hostManager
+            guest = guestManager
+
+            hostManager.startHosting()
+            withTimeout(5_000) { hostManager.status.first { it == ConnectionStatus.Hosting } }
+            val payload = withTimeout(5_000) {
+                while (hostManager.pairing.value == null) {
+                    kotlinx.coroutines.delay(20)
+                }
+                hostManager.pairing.value!!
+            }
+
+            guestManager.joinAt(payload, "127.0.0.1")
+            withTimeout(10_000) { guestManager.status.first { it == ConnectionStatus.Connected } }
+            withTimeout(10_000) { hostManager.status.first { it == ConnectionStatus.Connected } }
+
+            guestManager.closeRoom()
+
+            // В сценарии двух телефонов явное «Отключиться» гостя закрывает
+            // комнату и у ведущего, а не оставляет её в режиме ожидания.
+            withTimeout(5_000) { hostManager.status.first { it == ConnectionStatus.Idle } }
+            assertEquals(ConnectionStatus.Idle, hostManager.status.value)
+        }
+    }
+
+    @Test
     fun `host approves guest before connected`() {
         runBlocking {
             val hostManager = ConnectionManager(

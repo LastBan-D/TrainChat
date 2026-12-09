@@ -3,6 +3,7 @@ package dev.trainchat.ui
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.padding
@@ -14,6 +15,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
@@ -76,6 +80,40 @@ fun AppNavHost() {
     LaunchedEffect(openChatTick) {
         if (openChatTick > 0) {
             navController.navigate(Routes.CHAT) { launchSingleTop = true }
+        }
+    }
+
+    // Сессия завершена (кнопка в шторке, закрытие комнаты собеседником или
+    // локальное отключение): возвращаемся на главный экран, а не оставляем
+    // пользователя на экране плеера/комнаты без соединения.
+    var sessionWasActive by remember { mutableStateOf(false) }
+    LaunchedEffect(connectionStatus) {
+        val active = when (connectionStatus) {
+            ConnectionStatus.Idle,
+            ConnectionStatus.RoomClosed,
+            ConnectionStatus.Failed,
+            -> false
+
+            else -> true
+        }
+        if (active) sessionWasActive = true
+        if (connectionStatus == ConnectionStatus.Failed) sessionWasActive = false
+
+        val ended = connectionStatus == ConnectionStatus.RoomClosed ||
+            (connectionStatus == ConnectionStatus.Idle && sessionWasActive)
+        if (ended) {
+            sessionWasActive = false
+            if (connectionStatus == ConnectionStatus.RoomClosed) {
+                Toast.makeText(context, "Собеседник закрыл комнату", Toast.LENGTH_SHORT).show()
+                // RoomClosed нужен был только для сообщения и перехода на главный.
+                // Дальше приложение должно быть в обычном спящем режиме (Idle),
+                // иначе на главной остаётся карточка «Открыть комнату».
+                AppGraph.connection.disconnect()
+            }
+            navController.navigate(Routes.HOME) {
+                popUpTo(Routes.HOME) { inclusive = false }
+                launchSingleTop = true
+            }
         }
     }
 

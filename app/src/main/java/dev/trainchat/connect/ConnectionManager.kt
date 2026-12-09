@@ -461,6 +461,17 @@ class ConnectionManager(
         }
     }
 
+    /**
+     * Локальное завершение сессии по инициативе собеседника: увеличиваем
+     * generation, чтобы цикл accept/join не принял закрытие сокета за обрыв
+     * и не ушёл в Reconnecting, затем гасим всё и возвращаемся в Idle.
+     */
+    private fun endSessionLocally() {
+        generation++
+        SettingsStore.clearSavedSession()
+        disconnect()
+    }
+
     /** Немедленное локальное отключение без сетевого уведомления. */
     fun disconnect() {
         job?.cancel()
@@ -547,6 +558,7 @@ class ConnectionManager(
             DiagnosticsLog.add("хост: ошибка сессии: ${error.message}")
         } finally {
             liveness?.cancel()
+            val closeReason = established?.session?.peerClosed?.value
             established?.let { active ->
                 transport.remove(active.session)
                 transport.broadcastSystem("leave", active.session.peer.value?.name)
@@ -560,7 +572,17 @@ class ConnectionManager(
                     DeviceInfo(role = Role.GUEST, name = it.name, id = it.id)
                 }
                 if (transport.participants.value.size <= 1) {
-                    _status.value = ConnectionStatus.Hosting
+                    val noOtherPeerJobs = synchronized(peerJobs) { peerJobs.size <= 1 }
+                    if (closeReason == "room_closed" && noOtherPeerJobs) {
+                        // Гость нажал «Отключиться»: в сценарии двух телефонов
+                        // комната закрывается у обоих, а не остаётся висеть
+                        // у ведущего в режиме ожидания. Если параллельно ещё
+                        // идёт handshake другого гостя, не обрываем его.
+                        DiagnosticsLog.add("хост: гость закрыл комнату, завершаем сессию")
+                        endSessionLocally()
+                    } else {
+                        _status.value = ConnectionStatus.Hosting
+                    }
                 }
             }
         }
@@ -891,9 +913,11 @@ class ConnectionManager(
             setFailure(ConnectionFailureKind.JOIN_REJECTED, "Ведущий отклонил подключение")
         } else {
             val message = "Ведущий закрыл комнату"
-            _status.value = ConnectionStatus.RoomClosed
+            // Сначала ошибка, потом статус: наблюдатель status.first(RoomClosed)
+            // должен видеть уже заполненную причину, а не null.
             _error.value = message
             _failure.value = ConnectionFailure(ConnectionFailureKind.ROOM_CLOSED, message)
+            _status.value = ConnectionStatus.RoomClosed
             DiagnosticsLog.add("ошибка [ROOM_CLOSED]: $message")
         }
         wifiConnector.release()
