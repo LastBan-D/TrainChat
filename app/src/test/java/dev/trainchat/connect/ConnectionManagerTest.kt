@@ -38,6 +38,7 @@ class ConnectionManagerTest {
     private lateinit var scope: CoroutineScope
     private var host: ConnectionManager? = null
     private var guest: ConnectionManager? = null
+    private val extraManagers = mutableListOf<ConnectionManager>()
 
     @Before
     fun setUp() {
@@ -49,6 +50,8 @@ class ConnectionManagerTest {
     fun tearDown() {
         host?.disconnect()
         guest?.disconnect()
+        extraManagers.forEach { it.disconnect() }
+        extraManagers.clear()
         scope.cancel()
     }
 
@@ -358,6 +361,8 @@ class ConnectionManagerTest {
             )
             host = hostManager
             guest = guest1
+            extraManagers += guest1
+            extraManagers += guest2
 
             hostManager.startHosting(restore = ephemeralPayload("Host"))
             withTimeout(10_000) { hostManager.status.first { it == ConnectionStatus.Hosting } }
@@ -383,11 +388,15 @@ class ConnectionManagerTest {
                 hostManager.joinRequest.first { it != null }
             }
 
-            // Первый (последний подключённый) гость явно закрывает комнату:
+            // Первый (подключённый) гость явно закрывает комнату:
             // пока идёт handshake второго, хост не должен падать в Idle.
             guest1.closeRoom()
 
-            delay(1_000)
+            // Дожидаемся, что closeRoom реально отработал (гость ушёл в Idle —
+            // значит, Bye ушёл и хост его обработал), а не спим вслепую.
+            withTimeout(10_000) { guest1.status.first { it == ConnectionStatus.Idle } }
+            // Handshake второго всё ещё жив: хост ждёт решения пользователя.
+            assertNotNull(hostManager.joinRequest.value)
             val hostStatus = hostManager.status.value
             assertTrue(
                 "хост не закрывает комнату, пока идёт handshake второго гостя, статус=$hostStatus",
@@ -425,6 +434,8 @@ class ConnectionManagerTest {
             )
             host = hostManager
             guest = guest1
+            extraManagers += guest1
+            extraManagers += guest2
 
             hostManager.startHosting(restore = ephemeralPayload("Host"))
             withTimeout(10_000) { hostManager.status.first { it == ConnectionStatus.Hosting } }

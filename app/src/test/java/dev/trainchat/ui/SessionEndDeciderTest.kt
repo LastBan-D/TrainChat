@@ -15,7 +15,6 @@ class SessionEndDeciderTest {
         assertEquals(false, decision.newSessionWasActive)
         assertEquals(true, decision.navigateHome)
         assertEquals(true, decision.showRoomClosedToast)
-        assertEquals(true, decision.doDisconnect)
     }
 
     @Test
@@ -24,7 +23,6 @@ class SessionEndDeciderTest {
         assertEquals(false, decision.newSessionWasActive)
         assertEquals(true, decision.navigateHome)
         assertEquals(false, decision.showRoomClosedToast)
-        assertEquals(false, decision.doDisconnect)
     }
 
     @Test
@@ -33,7 +31,6 @@ class SessionEndDeciderTest {
         assertEquals(false, decision.newSessionWasActive)
         assertEquals(false, decision.navigateHome)
         assertEquals(false, decision.showRoomClosedToast)
-        assertEquals(false, decision.doDisconnect)
     }
 
     @Test
@@ -42,7 +39,6 @@ class SessionEndDeciderTest {
         assertEquals(false, decision.newSessionWasActive)
         assertEquals(false, decision.navigateHome)
         assertEquals(false, decision.showRoomClosedToast)
-        assertEquals(false, decision.doDisconnect)
     }
 
     @Test

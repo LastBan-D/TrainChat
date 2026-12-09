@@ -96,9 +96,7 @@ fun AppNavHost() {
                 // RoomClosed нужен был только для сообщения и перехода на главный.
                 // Дальше приложение должно быть в обычном спящем режиме (Idle),
                 // иначе на главной остаётся карточка «Открыть комнату».
-                if (decision.doDisconnect) {
-                    AppGraph.connection.disconnect()
-                }
+                AppGraph.connection.disconnect()
             }
             navController.navigate(Routes.HOME) {
                 popUpTo(Routes.HOME) { inclusive = false }

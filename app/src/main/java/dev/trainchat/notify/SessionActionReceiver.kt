@@ -13,6 +13,9 @@ import dev.trainchat.di.AppGraph
 class SessionActionReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent) {
+        // Дешёвый no-op для чужого action: граф не поднимаем.
+        if (intent.action != ACTION_DISCONNECT) return
+
         // После смерти процесса AppGraph ещё не создан — поднимаем.
         if (!AppGraph.isInitialized) {
             AppGraph.init(context.applicationContext)

@@ -6,14 +6,14 @@ import dev.trainchat.connect.ConnectionStatus
  * Решение о конце сессии для `AppNavHost`.
  *
  * Вынесено из composable, чтобы покрыть unit-тестами без Compose:
- * какая была активность, нужен ли toast, нужен ли `disconnect()`
- * и уходить ли на Home.
+ * была ли активная сессия и уходить ли на Home. Для `RoomClosed`
+ * навигация всегда сопровождается тостом и `disconnect()` — это один
+ * флаг, а не два независимых решения.
  */
 data class SessionEndDecision(
     val newSessionWasActive: Boolean,
     val navigateHome: Boolean,
     val showRoomClosedToast: Boolean,
-    val doDisconnect: Boolean,
 )
 
 fun decideSessionEnd(
@@ -36,12 +36,10 @@ fun decideSessionEnd(
         (status == ConnectionStatus.Idle && wasActive)
     if (ended) wasActive = false
 
-    val isRoomClosed = status == ConnectionStatus.RoomClosed
     return SessionEndDecision(
         newSessionWasActive = wasActive,
         navigateHome = ended,
-        // RoomClosed всегда считается концом: toast + disconnect + Home.
-        showRoomClosedToast = isRoomClosed,
-        doDisconnect = isRoomClosed,
+        // RoomClosed всегда конец: toast + disconnect + Home.
+        showRoomClosedToast = status == ConnectionStatus.RoomClosed,
     )
 }
