@@ -72,6 +72,7 @@ import dev.trainchat.media.MediaProbe
 import dev.trainchat.media.MediaStoreScanner
 import dev.trainchat.media.MovieLibrary
 import dev.trainchat.media.asUri
+import dev.trainchat.media.autoMatchMovie
 import dev.trainchat.proto.MediaInfo
 import dev.trainchat.ui.components.MovieThumbnail
 import dev.trainchat.ui.components.TcEmptyState
@@ -212,20 +213,19 @@ fun LibraryScreen(
 
     // Если в комнате уже выбран фильм, автоматически подбираем его локально:
     // сначала по SHA-256, затем по размеру и длительности.
+    //
+    // Только пока локально ничего не выбрано. Иначе автоподбор перебивал
+    // явный выбор: при открытии плеера `movies` пересортировывается
+    // (`markPlayed`), эффект перезапускается и возвращает фильм собеседника —
+    // в итоге открывался старый фильм вместо выбранного нового.
     val peerInfo by AppGraph.connection.peer.collectAsState()
     val remoteMedia = peerInfo?.media
     LaunchedEffect(remoteMedia?.sha256, remoteMedia?.sizeBytes, remoteMedia?.durationMs, movies) {
-        val target = remoteMedia?.let { remote ->
-            movies.firstOrNull { movie ->
-                remote.sha256 != null && movie.sha256 == remote.sha256
-            } ?: movies.firstOrNull { movie ->
-                remote.sizeBytes != null &&
-                    remote.durationMs != null &&
-                    movie.sizeBytes == remote.sizeBytes &&
-                    movie.durationMs == remote.durationMs
-            }
-        } ?: return@LaunchedEffect
-        if (selectedUri?.toString() != target.uri) select(target)
+        autoMatchMovie(
+            movies = movies,
+            remote = remoteMedia,
+            localSelection = MovieLibrary.uri.value?.toString(),
+        )?.let { select(it) }
     }
 
     Column(modifier = Modifier.fillMaxSize()) {

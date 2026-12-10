@@ -413,7 +413,7 @@ class SyncEngineTest {
         runCurrent()
 
         assertNull("без смещения часов позицию хоста не посчитать", engine.correctionFor(0))
-        assertEquals(0, engine.clockSampleCount.value)
+        assertEquals(0, engine.pongCount.value)
 
         now += 10_000_000
         transport.deliver(
@@ -427,10 +427,12 @@ class SyncEngineTest {
 
         // Как только смещение появилось, тот же якорь уже даёт позицию —
         // это и есть немедленный догон при позднем подключении.
-        assertEquals(1, engine.clockSampleCount.value)
+        assertEquals(1, engine.pongCount.value)
         val correction = engine.correctionFor(currentPositionMs = 0)
         assertNotNull(correction)
-        assertTrue("должен быть seek", correction!!.seekToMs != null)
+        // 42000 + (10 мс хода + 0.5 мс смещения часов) — точная цель, чтобы
+        // тест ловил и ошибку знака смещения, и потерю пересчёта.
+        assertEquals(42_010L, correction!!.seekToMs)
     }
 
     @Test

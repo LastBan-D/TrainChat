@@ -97,15 +97,20 @@ object AppGraph {
                         appContext.contentResolver.openFileDescriptor(uri, "r")?.use { true } ?: false
                     }.getOrDefault(false)
 
-                    if (readable) {
-                        val name = SettingsStore.movieName
-                        MovieLibrary.select(uri = uri, name = name)
-                        val info = MediaProbe.probe(appContext, uri, name)
-                        MovieLibrary.setInfo(info)
-                        MediaLibraryStore.upsertInfo(uri, name ?: "Фильм", info)
-                    } else {
-                        SettingsStore.movieUri = null
+                    if (!readable) {
+                        // Не затираем выбор, сделанный пользователем за это время.
+                        if (SettingsStore.movieUri == raw) SettingsStore.movieUri = null
+                        return@launch
                     }
+                    // Пока шла проверка, пользователь мог открыть другой фильм —
+                    // тогда позднее восстановление не должно перетирать выбор.
+                    if (MovieLibrary.uri.value != null || SettingsStore.movieUri != raw) return@launch
+
+                    val name = SettingsStore.movieName
+                    MovieLibrary.select(uri = uri, name = name)
+                    val info = MediaProbe.probe(appContext, uri, name)
+                    MovieLibrary.setInfo(info)
+                    MediaLibraryStore.upsertInfo(uri, name ?: "Фильм", info)
                 }
             }
         }
@@ -139,6 +144,19 @@ object AppGraph {
             powerSaving = { SettingsStore.powerSaving },
             playbackActiveProvider = { playbackIntent(PlaybackController.peek()) },
         )
+        // Позднее подключение: пока не пришёл первый Pong, смещение часов
+        // неизвестно и якорь идущего хоста не превращается в позицию. Сразу
+        // пересчитываем после первого Pong, не дожидаясь следующего якоря —
+        // иначе при экономии энергии гость до 8 с играет с начала. Держим
+        // это на уровне приложения, а не в экране плеера: воспроизведение
+        // могли запустить из шторки или другого экрана.
+        scope.launch {
+            sync.pongCount.collect {
+                PlaybackController.peek()?.let { player ->
+                    if (player.currentMediaItem != null) applyRemoteState(player)
+                }
+            }
+        }
         startSyncLoop()
 
         // Команды гостя: хост применяет у себя и сразу шлёт авторитетный якорь.
@@ -275,6 +293,10 @@ object AppGraph {
 
         bestEffort {
             if (anchor.playing && !player.isPlaying) {
+                // play() нельзя откладывать до выяснения цели: он включает
+                // пинги гостя (playbackActive), а первый Pong даёт смещение
+                // часов, без которого якорь идущего хоста не превратить в
+                // позицию. Иначе поздний гость снова ждёт следующий якорь.
                 RemoteControlGuard.markRemoteChange(player.currentPosition)
                 player.play()
             }
