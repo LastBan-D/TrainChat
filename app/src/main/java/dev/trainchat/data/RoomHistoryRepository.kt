@@ -3,6 +3,7 @@ package dev.trainchat.data
 import android.content.Context
 import android.content.SharedPreferences
 import android.security.keystore.KeyPermanentlyInvalidatedException
+import androidx.core.content.edit
 import dev.trainchat.crypto.PairingPayload
 import dev.trainchat.diag.DiagnosticsLog
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -78,6 +79,7 @@ object RoomHistoryRepository {
 
     private var cipher: RoomHistoryCipher = AndroidKeyStoreCipher
 
+    @Volatile
     private var initialized = false
     private lateinit var file: File
 
@@ -286,17 +288,29 @@ object RoomHistoryRepository {
         val role = prefs.getString(LEGACY_KEY_ROLE, null) ?: return
         if (savedAt <= 0L) return
 
+        // Не тащим в «Вернуться» hotspot-сессию (её сеть после перезапуска
+        // недоступна) и мусор, который не декодируется.
+        val decoded = runCatching { PairingPayload.decode(payload) }.getOrNull()
+        if (decoded == null || decoded.hasWifi) {
+            prefs.edit {
+                remove(LEGACY_KEY_ROLE)
+                remove(LEGACY_KEY_PAYLOAD)
+                remove(LEGACY_KEY_AT)
+            }
+            return
+        }
+
         val legacy = LastSession(role = role, payload = payload, savedAt = savedAt)
         val existing = _lastSession.value
         val chosen = if (existing != null && existing.savedAt >= legacy.savedAt) existing else legacy
         _lastSession.value = chosen
         val saved = writeLocked(_entries.value, chosen)
         if (saved) {
-            prefs.edit()
-                .remove(LEGACY_KEY_ROLE)
-                .remove(LEGACY_KEY_PAYLOAD)
-                .remove(LEGACY_KEY_AT)
-                .apply()
+            prefs.edit {
+                remove(LEGACY_KEY_ROLE)
+                remove(LEGACY_KEY_PAYLOAD)
+                remove(LEGACY_KEY_AT)
+            }
         }
     }
 

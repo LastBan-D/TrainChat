@@ -193,7 +193,7 @@ object AppGraph {
                     }
                 } catch (cancelled: CancellationException) {
                     throw cancelled
-                } catch (error: Throwable) {
+                } catch (error: Exception) {
                     DiagnosticsLog.add(
                         "хост: команда ${command.action} не применена: ${error.message}",
                     )

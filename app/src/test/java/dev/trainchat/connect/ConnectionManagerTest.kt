@@ -4,7 +4,12 @@ import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import dev.trainchat.chat.SwitchableTransport
 import dev.trainchat.crypto.PairingPayload
+import dev.trainchat.crypto.SecureChannel
 import dev.trainchat.net.TcpClient
+import dev.trainchat.proto.DeviceInfo
+import dev.trainchat.proto.MessageSession
+import dev.trainchat.proto.Role
+import dev.trainchat.transport.FrameChannel
 import dev.trainchat.transport.Link
 import java.net.ServerSocket
 import java.util.Base64
@@ -19,6 +24,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -436,6 +442,54 @@ class ConnectionManagerTest {
         )
         assertTrue(
             "старая попытка не должна снимать новую сессию с транспорта",
+            guestManager.participants.value.isNotEmpty(),
+        )
+    }
+
+    /** Канал без трафика: нужен только как объект для «чужой» попытки. */
+    private class EmptyFrameChannel : FrameChannel {
+        override val incoming: Flow<ByteArray> = emptyFlow()
+
+        override suspend fun send(payload: ByteArray) = Unit
+    }
+
+    @Test
+    fun `closing a stale established attempt keeps the live session`() = runBlocking {
+        val hostManager = ConnectionManager(context, scope, "host-pc", SwitchableTransport(scope))
+        val guestManager = ConnectionManager(context, scope, "guest-pc", SwitchableTransport(scope))
+        host = hostManager
+        guest = guestManager
+
+        hostManager.startHosting()
+        withTimeout(5_000) { hostManager.status.first { it == ConnectionStatus.Hosting } }
+        val payload = withTimeout(5_000) {
+            while (hostManager.pairing.value == null) delay(20)
+            hostManager.pairing.value!!
+        }
+        guestManager.joinAt(payload, "127.0.0.1")
+        withTimeout(10_000) { guestManager.status.first { it == ConnectionStatus.Connected } }
+        withTimeout(5_000) { guestManager.participants.first { it.isNotEmpty() } }
+
+        // Уже не текущая, но «установленная» попытка: её закрытие не должно
+        // обнулять messages/secure/_peer и снимать живую сессию с транспорта.
+        val staleChannel = SecureChannel(
+            raw = EmptyFrameChannel(),
+            psk = ByteArray(32) { 1 },
+            role = Role.GUEST,
+            scope = scope,
+        )
+        val staleSession = MessageSession(
+            channel = staleChannel,
+            local = DeviceInfo(role = Role.GUEST, name = "old"),
+            scope = scope,
+        )
+        guestManager.closeEstablished(ConnectionManager.Established(staleSession, staleChannel))
+        delay(100)
+
+        assertEquals(ConnectionStatus.Connected, guestManager.status.value)
+        assertNotNull("живой собеседник не должен обнуляться", guestManager.peer.value)
+        assertTrue(
+            "живая сессия не должна сниматься с транспорта",
             guestManager.participants.value.isNotEmpty(),
         )
     }

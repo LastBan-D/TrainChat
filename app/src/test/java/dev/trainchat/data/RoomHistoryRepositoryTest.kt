@@ -14,6 +14,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -34,9 +35,12 @@ class RoomHistoryRepositoryTest {
 
     private class FakeCipher : RoomHistoryCipher {
         private var key: Byte = 0x5A
+        var failWrites = false
 
-        override fun encrypt(plain: ByteArray): ByteArray =
-            byteArrayOf(key) + plain.map { (it.toInt() xor 0x5A).toByte() }
+        override fun encrypt(plain: ByteArray): ByteArray {
+            if (failWrites) throw java.io.IOException("нет места")
+            return byteArrayOf(key) + plain.map { (it.toInt() xor 0x5A).toByte() }
+        }
 
         override fun decrypt(bytes: ByteArray): ByteArray {
             if (bytes.isEmpty() || bytes[0] != key) {
@@ -47,8 +51,13 @@ class RoomHistoryRepositoryTest {
                 .toByteArray()
         }
 
-        override fun resetKey() {
+        /** Тест: ключ сменился (отозван), файл больше не читается. */
+        fun rotateKey() {
             key = 0x33
+        }
+
+        override fun resetKey() {
+            key = 0x77
         }
     }
 
@@ -105,6 +114,8 @@ class RoomHistoryRepositoryTest {
             "payload не должен остаться в открытых prefs",
             prefs.getString("session_payload", null),
         )
+        assertNull(prefs.getString("session_role", null))
+        assertNull(prefs.getString("session_at", null))
         val onDisk = File(context.filesDir, "room_history.enc").readBytes()
         assertFalse(
             "PSK не должен лежать открытым текстом",
@@ -183,5 +194,44 @@ class RoomHistoryRepositoryTest {
         // Повторный вход в ту же комнату обновляет запись, а не добавляет новую.
         RoomHistoryRepository.remember(payload(pskByte = 1), "Телефон", wasHost = false)
         assertEquals(2, RoomHistoryRepository.entries.value.size)
+    }
+
+    @Test
+    fun `unreadable file is quarantined and the key is reset`() {
+        RoomHistoryRepository.init(context)
+        RoomHistoryRepository.remember(payload(), "Телефон", wasHost = false)
+        assertEquals(1, RoomHistoryRepository.entries.value.size)
+
+        // Ключ сменился (отозван): старый файл больше не расшифровывается.
+        cipher.rotateKey()
+        RoomHistoryRepository.resetForTests(cipher)
+        RoomHistoryRepository.init(context)
+
+        assertTrue(
+            "битый файл должен уйти в карантин",
+            File(context.filesDir, "room_history.enc.bak").exists(),
+        )
+        assertTrue(RoomHistoryRepository.entries.value.isEmpty())
+        assertNull(RoomHistoryRepository.lastSession.value)
+    }
+
+    @Test
+    fun `failed migration keeps legacy keys for the next launch`() {
+        val prefs = context.getSharedPreferences("trainchat", Context.MODE_PRIVATE)
+        val saved = payload()
+        prefs.edit()
+            .putString("session_role", "host")
+            .putString("session_payload", saved.encode())
+            .putLong("session_at", System.currentTimeMillis())
+            .commit()
+        cipher.failWrites = true
+
+        RoomHistoryRepository.init(context)
+
+        // В памяти сессия доступна, но из prefs не удалена: запись не удалась.
+        assertNotNull(RoomHistoryRepository.lastSession.value)
+        assertEquals(saved.encode(), prefs.getString("session_payload", null))
+        assertEquals("host", prefs.getString("session_role", null))
+        assertTrue((prefs.getLong("session_at", 0L)) > 0L)
     }
 }

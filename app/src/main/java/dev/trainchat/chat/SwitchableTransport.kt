@@ -98,9 +98,9 @@ class SwitchableTransport(private val scope: CoroutineScope) : ChatTransport {
      * не должно снимать уже подключённую новую.
      */
     fun detach(session: MessageSession) {
+        jobs.remove(session)?.cancel()
         val attached = peers.filter { it.session === session }
         if (attached.isEmpty()) return
-        jobs.remove(session)?.cancel()
         peers.removeAll(attached.toSet())
         if (peers.isEmpty()) {
             hostMode = false

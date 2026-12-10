@@ -179,9 +179,16 @@ fun LibraryScreen(
         ActivityResultContracts.OpenDocument(),
     ) { uri ->
         if (uri != null) {
-            // Колбэк вызывается на Main: обращение к ContentResolver за именем
-            // файла (и за persistable-разрешением) уводим в IO, иначе выбор
-            // облачного документа подвешивает кадр.
+            // Выбор фиксируем сразу и синхронно: если экран закроют до конца
+            // запроса имени, файл всё равно останется выбранным.
+            val placeholder = MediaInfo(name = "Фильм")
+            MovieLibrary.select(uri, "Фильм", placeholder)
+            SettingsStore.movieUri = uri.toString()
+            SettingsStore.movieName = "Фильм"
+            MediaLibraryStore.upsertInfo(uri, "Фильм", placeholder)
+
+            // Колбэк вызывается на Main: persistable-грант и ContentResolver.query
+            // уводим в IO, иначе выбор облачного документа подвешивает кадр.
             scope.launch {
                 try {
                     withContext(Dispatchers.IO) {
@@ -194,11 +201,12 @@ fun LibraryScreen(
                     // некоторые файловые менеджеры не дают persistable-доступ
                 }
                 val name = withContext(Dispatchers.IO) { displayName(context, uri) }
-                val info = MediaInfo(name = name)
-                MovieLibrary.select(uri, name, info)
-                SettingsStore.movieUri = uri.toString()
-                SettingsStore.movieName = name
-                MediaLibraryStore.upsertInfo(uri, name, info)
+                if (MovieLibrary.uri.value == uri) {
+                    val info = MediaInfo(name = name)
+                    MovieLibrary.select(uri, name, info)
+                    SettingsStore.movieName = name
+                    MediaLibraryStore.upsertInfo(uri, name, info)
+                }
                 probeAndStore(uri, name)
             }
         }

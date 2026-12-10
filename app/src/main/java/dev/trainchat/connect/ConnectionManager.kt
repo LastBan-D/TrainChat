@@ -555,7 +555,7 @@ class ConnectionManager(
      * если они всё ещё принадлежат этой попытке: поздний `finally` старого
      * `finishConnection` не должен сносить уже установленную новую сессию.
      */
-    private fun closeEstablished(established: Established?) {
+    internal fun closeEstablished(established: Established?) {
         if (established == null) return
         val ownsMessages = messages === established.session
         val ownsSecure = secure === established.channel
@@ -571,7 +571,7 @@ class ConnectionManager(
         }
     }
 
-    private data class Established(
+    internal data class Established(
         val session: MessageSession,
         val channel: SecureChannel,
     )
@@ -625,7 +625,11 @@ class ConnectionManager(
             val closeReason = established?.session?.peerClosed?.value
             established?.let { active ->
                 transport.remove(active.session)
-                transport.broadcastSystem("leave", active.session.peer.value?.name)
+                // Поздний finally старой хост-попытки не должен рассылать
+                // «гость вышел» участникам уже новой комнаты.
+                if (attemptGeneration == generation) {
+                    transport.broadcastSystem("leave", active.session.peer.value?.name)
+                }
                 bestEffort { active.session.close() }
                 bestEffort { active.channel.close() }
             }
