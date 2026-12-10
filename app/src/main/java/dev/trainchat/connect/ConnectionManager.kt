@@ -114,6 +114,13 @@ class ConnectionManager(
     private val localDeviceId: String = "",
     private val localMedia: () -> MediaInfo? = { null },
     private val requireApproval: Boolean = false,
+    /**
+     * Как гость открывает TCP-соединение. Шов для тестов: позволяет
+     * задержать рукопожатие старой попытки, не меняя продовый путь.
+     */
+    private val openLink: suspend (host: String, port: Int, network: Network?) -> Link = { host, port, network ->
+        TcpClient.connect(host, port, network = network)
+    },
 ) {
 
     private val appContext = context.applicationContext
@@ -385,16 +392,21 @@ class ConnectionManager(
                     DiagnosticsLog.add("гость: подключаемся к $target:${payload.port}")
 
                     try {
-                        val link = TcpClient.connect(target, payload.port, network = network)
+                        val link = openLink(target, payload.port, network)
                         failures = 0
                         val closeReason = finishConnection(
                             link = link,
                             psk = payload.psk(),
                             role = Role.GUEST,
+                            attemptGeneration = attemptGeneration,
                             isStillWanted = {
                                 attemptGeneration == generation && roleOfSession == Role.GUEST
                             },
                         )
+                        // Пока шёл handshake, пользователь мог закрыть комнату
+                        // или начать новую: старая попытка не имеет права
+                        // менять статус и запускать переподключение.
+                        if (attemptGeneration != generation) return@launch
                         if (closeReason == "approval_timeout") {
                             failures++
                             DiagnosticsLog.add("гость: хост не подтвердил вовремя, повтор")
@@ -403,7 +415,7 @@ class ConnectionManager(
                             continue
                         }
                         if (closeReason != null) {
-                            handleGuestClose(closeReason)
+                            handleGuestClose(closeReason, attemptGeneration)
                             return@launch
                         }
                         _status.value = ConnectionStatus.Reconnecting
@@ -412,15 +424,20 @@ class ConnectionManager(
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (closed: PeerClosedException) {
-                        handleGuestClose(closed.reason)
+                        if (attemptGeneration != generation) return@launch
+                        handleGuestClose(closed.reason, attemptGeneration)
                         return@launch
                     } catch (error: ConnectionRejectedException) {
                         // Неверный PSK/версия: повторять бессмысленно, показываем ошибку.
+                        if (attemptGeneration != generation) return@launch
                         fail(error)
                         return@launch
                     } catch (error: Throwable) {
                         failures++
                         DiagnosticsLog.add("гость: попытка не удалась: ${error.message}")
+                        // Ошибка могла всплыть уже после нового join(): тогда
+                        // закрывать общее состояние нельзя.
+                        if (attemptGeneration != generation) return@launch
                         closeChannel()
                         _status.value = ConnectionStatus.Reconnecting
                         // Раз в несколько ошибок переискиваем хост: DHCP мог выдать другой адрес.
@@ -517,6 +534,7 @@ class ConnectionManager(
         _status.value = ConnectionStatus.Idle
     }
 
+    /** Принудительно закрыть всё, что установлено (disconnect/fail). */
     private fun closeChannel() {
         val currentMessages = messages
         val currentSecure = secure
@@ -529,6 +547,27 @@ class ConnectionManager(
                 bestEffort { currentMessages?.close() }
                 bestEffort { currentSecure?.close() }
             }
+        }
+    }
+
+    /**
+     * Закрыть ресурсы одной попытки. Общие поля и транспорт трогаем только
+     * если они всё ещё принадлежат этой попытке: поздний `finally` старого
+     * `finishConnection` не должен сносить уже установленную новую сессию.
+     */
+    private fun closeEstablished(established: Established?) {
+        if (established == null) return
+        val ownsMessages = messages === established.session
+        val ownsSecure = secure === established.channel
+        if (ownsMessages) messages = null
+        if (ownsSecure) secure = null
+        if (ownsMessages || ownsSecure) {
+            _peer.value = null
+            transport.detach(established.session)
+        }
+        scope.launch {
+            bestEffort { established.session.close() }
+            bestEffort { established.channel.close() }
         }
     }
 
@@ -555,7 +594,10 @@ class ConnectionManager(
             _peer.value = session.peer.value
             peerWatch = scope.launch {
                 session.peer.collect { info ->
-                    if (info != null && _status.value == ConnectionStatus.Connected) {
+                    if (info != null &&
+                        attemptGeneration == generation &&
+                        _status.value == ConnectionStatus.Connected
+                    ) {
                         _peer.value = info
                     }
                 }
@@ -617,6 +659,7 @@ class ConnectionManager(
         link: Link,
         psk: ByteArray,
         role: Role,
+        attemptGeneration: Int,
         isStillWanted: () -> Boolean = { true },
     ): String? {
         var established: Established? = null
@@ -624,19 +667,25 @@ class ConnectionManager(
         var peerWatch: Job? = null
         try {
             established = establishConnection(link, psk, role, isStillWanted)
+            // Пока шло рукопожатие, комнату закрыли или начали новое
+            // подключение: не публикуем устаревшее состояние.
+            if (!isStillWanted()) return null
             val session = established.session
             secure = established.channel
             messages = session
             _peer.value = session.peer.value
             peerWatch = scope.launch {
                 session.peer.collect { info ->
-                    if (info != null && _status.value == ConnectionStatus.Connected) {
+                    if (info != null &&
+                        attemptGeneration == generation &&
+                        _status.value == ConnectionStatus.Connected
+                    ) {
                         _peer.value = info
                     }
                 }
             }
             _status.value = ConnectionStatus.Connected
-            saveSession(role)
+            if (isStillWanted()) saveSession(role)
             DiagnosticsLog.add("подключено: ${session.peer.value?.name ?: "собеседник"}")
 
             liveness = scope.launch { livenessLoop(link, session) }
@@ -647,7 +696,7 @@ class ConnectionManager(
         } finally {
             liveness?.cancel()
             peerWatch?.cancel()
-            closeChannel()
+            closeEstablished(established)
             bestEffort { link.close() }
         }
     }
@@ -786,6 +835,11 @@ class ConnectionManager(
             } else {
                 // Гость должен быть подписан на сообщения до Welcome:
                 // хост сразу после Welcome присылает состав комнаты.
+                // Если попытка устарела, `attach()` снёс бы уже подключённую
+                // новую сессию — поэтому проверяем актуальность прямо перед ним.
+                if (!isStillWanted()) {
+                    throw java.io.IOException("Попытка подключения устарела")
+                }
                 transport.attach(session)
                 // Ждём дольше таймаута подтверждения у хоста: иначе гость
                 // сдаётся раньше, чем хост успевает прислать Bye, и повторные
@@ -958,7 +1012,9 @@ class ConnectionManager(
         return true
     }
 
-    private fun handleGuestClose(reason: String) {
+    private fun handleGuestClose(reason: String, attemptGeneration: Int) {
+        // Закрытие относится к уже неактуальной попытке — новую не трогаем.
+        if (attemptGeneration != generation) return
         SettingsStore.clearSavedSession()
         if (reason == "join_rejected") {
             setFailure(ConnectionFailureKind.JOIN_REJECTED, "Ведущий отклонил подключение")

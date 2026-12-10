@@ -4,13 +4,21 @@ import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import dev.trainchat.chat.SwitchableTransport
 import dev.trainchat.crypto.PairingPayload
+import dev.trainchat.net.TcpClient
+import dev.trainchat.transport.Link
 import java.net.ServerSocket
 import java.util.Base64
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -332,6 +340,103 @@ class ConnectionManagerTest {
             port = ServerSocket(0).use { it.localPort },
             pskBase64 = Base64.getEncoder().encodeToString(ByteArray(32) { 7 }),
             displayName = name,
+        )
+    }
+
+    /**
+     * Ссылка, у которой первый `send` блокируется до [gate]: отмена корутины
+     * не прерывает блокирующее ожидание, поэтому старая попытка гарантированно
+     * доигрывает `finally` уже после установки новой сессии.
+     */
+    private class GatedLink(
+        private val delegate: Link,
+        private val gate: CountDownLatch,
+    ) : Link {
+        val closed = CompletableDeferred<Unit>()
+
+        override val incoming: Flow<ByteArray>
+            get() = delegate.incoming
+
+        override suspend fun send(payload: ByteArray) {
+            gate.await(10, TimeUnit.SECONDS)
+            delegate.send(payload)
+        }
+
+        override suspend fun close() {
+            delegate.close()
+            closed.complete(Unit)
+        }
+    }
+
+    @Test
+    fun `late handshake of stale attempt does not close new session`() = runBlocking {
+        val hostManager = ConnectionManager(
+            context,
+            scope,
+            "host-pc",
+            SwitchableTransport(scope),
+            localDeviceId = "host-id",
+        )
+        val gate = CountDownLatch(1)
+        val attempts = AtomicInteger(0)
+        val gatedRef = AtomicReference<GatedLink?>(null)
+        val guestManager = ConnectionManager(
+            context,
+            scope,
+            "guest-pc",
+            SwitchableTransport(scope),
+            localDeviceId = "guest-id",
+            openLink = { host, port, network ->
+                val link = TcpClient.connect(host, port, network = network)
+                if (attempts.getAndIncrement() == 0) {
+                    GatedLink(link, gate).also { gatedRef.set(it) }
+                } else {
+                    link
+                }
+            },
+        )
+        host = hostManager
+        guest = guestManager
+
+        hostManager.startHosting()
+        withTimeout(5_000) { hostManager.status.first { it == ConnectionStatus.Hosting } }
+        val payload = withTimeout(5_000) {
+            while (hostManager.pairing.value == null) delay(20)
+            hostManager.pairing.value!!
+        }
+
+        // Старая попытка: TCP уже открыт, но INIT задержан в GatedLink.
+        guestManager.joinAt(payload, "127.0.0.1")
+        val gated = withTimeout(5_000) {
+            while (gatedRef.get() == null ||
+                guestManager.status.value != ConnectionStatus.Handshaking
+            ) {
+                delay(20)
+            }
+            gatedRef.get()!!
+        }
+
+        // Новое подключение поверх старого: reset() отменяет старую задачу,
+        // но та заблокирована в send() и ещё не дошла до finally.
+        guestManager.joinAt(payload, "127.0.0.1")
+        withTimeout(10_000) { guestManager.status.first { it == ConnectionStatus.Connected } }
+        withTimeout(10_000) { hostManager.status.first { it == ConnectionStatus.Connected } }
+        withTimeout(5_000) { guestManager.participants.first { it.isNotEmpty() } }
+        assertNotNull(guestManager.peer.value)
+
+        // Отпускаем старый handshake: его finally отработает поверх новой сессии.
+        gate.countDown()
+        withTimeout(5_000) { gated.closed.await() }
+        delay(100)
+
+        assertEquals(ConnectionStatus.Connected, guestManager.status.value)
+        assertNotNull(
+            "старая попытка не должна обнулять собеседника",
+            guestManager.peer.value,
+        )
+        assertTrue(
+            "старая попытка не должна снимать новую сессию с транспорта",
+            guestManager.participants.value.isNotEmpty(),
         )
     }
 

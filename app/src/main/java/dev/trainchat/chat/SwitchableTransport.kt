@@ -93,6 +93,24 @@ class SwitchableTransport(private val scope: CoroutineScope) : ChatTransport {
         _participants.value = emptyList()
     }
 
+    /**
+     * Гость: отцепить ровно эту сессию. Позднее закрытие старой попытки
+     * не должно снимать уже подключённую новую.
+     */
+    fun detach(session: MessageSession) {
+        val attached = peers.filter { it.session === session }
+        if (attached.isEmpty()) return
+        jobs.remove(session)?.cancel()
+        peers.removeAll(attached.toSet())
+        if (peers.isEmpty()) {
+            hostMode = false
+            localReady = false
+            _participants.value = emptyList()
+        } else if (hostMode) {
+            publishParticipants()
+        }
+    }
+
     /** Закрыть все живые сессии перед закрытием комнаты. */
     fun closeAll() {
         val snapshot = peers.toList()
