@@ -11,6 +11,9 @@
 .cxx/
 *.apk
 *.aab
+/dist/
+*.log
+*.hprof
 *.keystore
 !debug.keystore
 
