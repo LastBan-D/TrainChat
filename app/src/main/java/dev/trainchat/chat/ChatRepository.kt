@@ -21,6 +21,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.util.UUID
 
@@ -55,51 +57,57 @@ class ChatRepository(
     private val pendingTimeouts = mutableMapOf<String, Job>()
     private var job: Job? = null
     private var persistJob: Job? = null
+    private var loadJob: Job? = null
     private var typingStopJob: Job? = null
     private var typingExpireJob: Job? = null
     private var lastTypingSentAt = -10_000L
 
-    /** Поколение истории: очистка отменяет устаревшую асинхронную загрузку. */
+    /** id входящих, реально полученных в этой сессии: только их подтверждаем прочитанными. */
+    private val receivedThisSession: MutableSet<String> =
+        java.util.concurrent.ConcurrentHashMap.newKeySet()
+
+    /** Файл истории трогаем строго последовательно: load / save / clear. */
+    private val storeMutex = Mutex()
+
+    /** Текущая комната истории; null — комната ещё не выбрана. */
+    @Volatile
+    private var roomId: String? = null
+
+    /**
+     * Пока идёт загрузка истории новой комнаты, не пишем в файл: иначе
+     * очистка при переключении успела бы затереть историю раньше загрузки.
+     */
+    @Volatile
+    private var suppressPersist = false
+
+    /** Поколение истории: очистка/смена комнаты отменяет устаревшую загрузку. */
     @Volatile
     private var historyGeneration = 0
 
     fun start() {
         if (job != null) return
 
-        val generation = historyGeneration
         store?.let { messageStore ->
             persistJob = scope.launch(Dispatchers.IO) {
-                val loaded = runCatching { messageStore.load() }.getOrDefault(emptyList())
-                if (loaded.isNotEmpty()) {
-                    withContext(Dispatchers.Main.immediate) {
-                        // Проверяем поколение уже под main: между загрузкой и
-                        // применением мог пройти clear(), и он должен победить.
-                        if (generation != historyGeneration) return@withContext
-                        // Не отбрасываем историю, если пользователь успел
-                        // отправить сообщение: сливаем по id, свежие в памяти
-                        // побеждают загруженные с диска.
-                        val mergedAll = (loaded + _messages.value)
-                            .associateBy { it.id }
-                            .values
-                            .sortedWith(compareBy({ it.sentAtMillis }, { it.id }))
-                        // Окно в памяти должно остаться прежним: иначе после
-                        // восстановления список раздувается до диска + памяти.
-                        val merged = mergedAll.takeLast(MAX_IN_MEMORY)
-                        _messages.value = merged
-                        seen.addAll(merged.map { it.id })
-                        // Восстанавливаем бейдж непрочитанных после смерти процесса.
-                        // Системные события («гость присоединился») не считаем.
-                        _unread.value = merged.count {
-                            !it.isMine && !it.isSystem && it.status != MessageStatus.Read
-                        }
-                    }
-                }
-
                 _messages
                     .debounce(PERSIST_DEBOUNCE_MS)
                     .collect { snapshot ->
+                        // Без комнаты сохранять некуда: история не должна
+                        // всплывать в следующей комнате.
+                        val room = roomId ?: return@collect
+                        if (suppressPersist) return@collect
                         bestEffort {
-                            messageStore.save(compactImages(snapshot.takeLast(MAX_STORED)))
+                            storeMutex.withLock {
+                                // Пока снапшот ждал debounce, комнату могли
+                                // сменить, а историю — очистить: чужое или
+                                // устаревшее состояние под новым id не пишем.
+                                if (roomId != room || suppressPersist) return@withLock
+                                if (snapshot != _messages.value) return@withLock
+                                messageStore.save(
+                                    roomId = room,
+                                    messages = compactImages(snapshot.takeLast(MAX_STORED)),
+                                )
+                            }
                         }
                     }
             }
@@ -117,6 +125,82 @@ class ChatRepository(
                     is Reaction -> onReaction(message)
                     is SystemEvent -> onSystem(message)
                     else -> Unit
+                }
+            }
+        }
+    }
+
+    /**
+     * Переключение истории на комнату [newRoomId].
+     *
+     * Для той же комнаты (переподключение) ничего не делает. Для другой —
+     * очищает сообщения и непрочитанные и подгружает историю именно этой
+     * комнаты; история прошлой комнаты больше не видна и не подтверждается.
+     */
+    fun switchRoom(newRoomId: String) {
+        val room = newRoomId.trim()
+        if (room.isEmpty() || room == roomId) return
+
+        val messageStore = store
+
+        // Гасим запись ДО смены roomId: иначе «висящая» debounce-эмиссия
+        // прошлой комнаты могла бы сохранить её историю под новым id.
+        if (messageStore != null) suppressPersist = true
+
+        historyGeneration += 1
+        val generation = historyGeneration
+        roomId = room
+        lastTypingSentAt = -10_000L
+        _messages.value = emptyList()
+        _unread.value = 0
+        _peerTyping.value = false
+        seen.clear()
+        receivedThisSession.clear()
+        pendingImages.clear()
+        pendingTimeouts.values.forEach { it.cancel() }
+        pendingTimeouts.clear()
+        typingStopJob?.cancel()
+        typingExpireJob?.cancel()
+
+        if (messageStore == null) return
+        loadJob?.cancel()
+        loadJob = scope.launch(Dispatchers.IO) {
+            val loaded = runCatching {
+                storeMutex.withLock { messageStore.load(room) }
+            }.getOrDefault(emptyList())
+
+            val snapshotToPersist = withContext(Dispatchers.Main.immediate) {
+                // Пока шла загрузка, комнату могли сменить или очистить.
+                if (generation != historyGeneration || roomId != room) return@withContext null
+                // Сообщения, пришедшие за время загрузки, не теряем.
+                val mergedAll = (loaded + _messages.value)
+                    .associateBy { it.id }
+                    .values
+                    .sortedWith(compareBy({ it.sentAtMillis }, { it.id }))
+                val merged = mergedAll.takeLast(MAX_IN_MEMORY)
+                _messages.value = merged
+                seen.addAll(merged.map { it.id })
+                _unread.value = merged.count {
+                    !it.isMine && !it.isSystem && it.status != MessageStatus.Read
+                }
+                suppressPersist = false
+                // Debounce-эмиссия, пришедшая во время загрузки, была
+                // отброшена, а merged может совпасть с текущим значением
+                // (StateFlow не эмитит). Сохраняем принудительно.
+                _messages.value
+            }
+
+            if (snapshotToPersist == null) return@launch
+            bestEffort {
+                storeMutex.withLock {
+                    if (roomId != room || suppressPersist) return@withLock
+                    // За время загрузки состояние могло снова измениться:
+                    // тогда актуальную запись сделает следующая эмиссия.
+                    if (snapshotToPersist != _messages.value) return@withLock
+                    messageStore.save(
+                        roomId = room,
+                        messages = compactImages(snapshotToPersist.takeLast(MAX_STORED)),
+                    )
                 }
             }
         }
@@ -223,38 +307,61 @@ class ChatRepository(
     /** Открыли чат: сбрасываем бейдж и подтверждаем прочтение собеседнику. */
     suspend fun markRead() {
         _unread.value = 0
-        _messages.value
+        // Фиксируем и сообщения, и id для подтверждения до отправки:
+        // switchRoom во время цикла не должен отправить ack другому собеседнику.
+        val toAck = _messages.value
             .filter { !it.isMine && !it.isSystem && it.status != MessageStatus.Read }
-            .forEach { message ->
-                updateStatus(message.id, MessageStatus.Read)
-                bestEffort { transport.send(ChatAck(id = message.id, read = true)) }
+        val ackIds = toAck.filter { it.id in receivedThisSession }.map { it.id }
+        val room = roomId
+        toAck.forEach { message -> updateStatus(message.id, MessageStatus.Read) }
+        // Прочитанное из истории (не полученное в этой сессии) помечаем
+        // локально, но собеседнику не подтверждаем: за его часами мы не
+        // следим, а в новой комнате это вообще другое устройство.
+        ackIds.forEach { id ->
+            if (roomId == room) {
+                bestEffort { transport.send(ChatAck(id = id, read = true)) }
             }
+        }
     }
 
     fun close() {
         job?.cancel()
         persistJob?.cancel()
+        loadJob?.cancel()
         typingStopJob?.cancel()
         typingExpireJob?.cancel()
         job = null
         persistJob = null
+        loadJob = null
+        // Отменённая загрузка не успеет снять флаг; без сброса повторный
+        // start() навсегда перестал бы сохранять историю.
+        suppressPersist = false
     }
 
     /** Полная очистка истории (файл на диске тоже). */
     fun clear() {
         // Устаревшая загрузка, начатая до очистки, не должна вернуть историю.
         historyGeneration += 1
+        loadJob?.cancel()
+        loadJob = null
+        suppressPersist = false
+        lastTypingSentAt = -10_000L
         _messages.value = emptyList()
         _unread.value = 0
         _peerTyping.value = false
         seen.clear()
+        receivedThisSession.clear()
         pendingImages.clear()
         pendingTimeouts.values.forEach { it.cancel() }
         pendingTimeouts.clear()
         typingStopJob?.cancel()
         typingExpireJob?.cancel()
         store?.let { messageStore ->
-            scope.launch(Dispatchers.IO) { bestEffort { messageStore.clear() } }
+            scope.launch(Dispatchers.IO) {
+                bestEffort {
+                    storeMutex.withLock { messageStore.clear() }
+                }
+            }
         }
     }
 
@@ -384,6 +491,7 @@ class ChatRepository(
         val chunkCount = wire.imageChunks?.takeIf { it in 1..MAX_IMAGE_CHUNKS }
 
         if (isNew) {
+            if (wire.senderId != localId) receivedThisSession.add(wire.id)
             append(
                 ChatMessage(
                     id = wire.id,

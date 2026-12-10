@@ -683,7 +683,7 @@ class ChatRepositoryTest {
         )
         try {
             val store = object : dev.trainchat.data.MessageStore {
-                override fun load(): List<ChatMessage> = listOf(
+                override fun load(roomId: String): List<ChatMessage> = listOf(
                     ChatMessage(
                         id = "peer-1",
                         text = "привет",
@@ -702,7 +702,7 @@ class ChatRepositoryTest {
                     ),
                 )
 
-                override fun save(messages: List<ChatMessage>) = Unit
+                override fun save(roomId: String, messages: List<ChatMessage>) = Unit
                 override fun clear() = Unit
             }
             val repository = ChatRepository(
@@ -711,6 +711,7 @@ class ChatRepositoryTest {
                 store = store,
             )
             repository.start()
+            repository.switchRoom("room-1")
 
             // Ждём оба состояния: messages и unread пишутся отдельными
             // присваиваниями, и проверять бейдж сразу после messages нельзя.
@@ -742,7 +743,7 @@ class ChatRepositoryTest {
         val loadStarted = java.util.concurrent.CountDownLatch(1)
         try {
             val store = object : dev.trainchat.data.MessageStore {
-                override fun load(): List<ChatMessage> {
+                override fun load(roomId: String): List<ChatMessage> {
                     // Загрузка «висит», пока пользователь не отправит сообщение:
                     // так гарантированно проверяем именно слияние, а не append.
                     loadStarted.countDown()
@@ -759,7 +760,7 @@ class ChatRepositoryTest {
                     )
                 }
 
-                override fun save(messages: List<ChatMessage>) = Unit
+                override fun save(roomId: String, messages: List<ChatMessage>) = Unit
                 override fun clear() = Unit
             }
             val repository = ChatRepository(
@@ -768,6 +769,7 @@ class ChatRepositoryTest {
                 store = store,
             )
             repository.start()
+            repository.switchRoom("room-1")
             assertTrue("загрузка истории должна начаться", loadStarted.await(5, java.util.concurrent.TimeUnit.SECONDS))
             repository.send("новое")
 
@@ -809,4 +811,140 @@ class ChatRepositoryTest {
             repository.messages.value.single().status,
         )
     }
+
+    private class RoomMemoryStore : dev.trainchat.data.MessageStore {
+        val rooms = mutableMapOf<String, List<ChatMessage>>()
+
+        override fun load(roomId: String): List<ChatMessage> = rooms[roomId].orEmpty()
+
+        override fun save(roomId: String, messages: List<ChatMessage>) {
+            rooms[roomId] = messages
+        }
+
+        override fun clear() {
+            rooms.clear()
+        }
+    }
+
+    @Test
+    fun `history of another room is not shown and not acknowledged`() =
+        kotlinx.coroutines.runBlocking {
+            kotlinx.coroutines.Dispatchers.setMain(kotlinx.coroutines.Dispatchers.Default)
+            val scope = kotlinx.coroutines.CoroutineScope(
+                kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default,
+            )
+            try {
+                val store = RoomMemoryStore().apply {
+                    rooms["room-a"] = listOf(
+                        ChatMessage(
+                            id = "a-1",
+                            text = "из комнаты A",
+                            sentAtMillis = 1_000L,
+                            isMine = false,
+                            status = MessageStatus.Delivered,
+                            senderId = "peer-a",
+                        ),
+                    )
+                }
+                val transport = FakeTransport()
+                val repository = ChatRepository(transport, scope, store = store)
+                repository.start()
+
+                repository.switchRoom("room-a")
+                kotlinx.coroutines.withTimeout(10_000) {
+                    while (repository.messages.value.none { it.id == "a-1" } ||
+                        repository.unread.value != 1
+                    ) {
+                        kotlinx.coroutines.delay(20)
+                    }
+                }
+                assertEquals("история комнаты A загружена", 1, repository.unread.value)
+
+                repository.switchRoom("room-b")
+                assertEquals(
+                    "история комнаты A не видна в комнате B",
+                    emptyList<ChatMessage>(),
+                    repository.messages.value,
+                )
+                kotlinx.coroutines.withTimeout(10_000) {
+                    while (repository.messages.value.isNotEmpty()) {
+                        kotlinx.coroutines.delay(20)
+                    }
+                }
+
+                transport.sent.clear()
+                repository.markRead()
+
+                assertEquals(0, repository.unread.value)
+                assertTrue(
+                    "сообщения комнаты A не подтверждаются в комнате B: ${transport.sent}",
+                    transport.sent.none { it is ChatAck && it.id == "a-1" },
+                )
+            } finally {
+                scope.cancel()
+                kotlinx.coroutines.Dispatchers.resetMain()
+            }
+        }
+
+    @Test
+    fun `mark read acknowledges only messages received in this session`() =
+        kotlinx.coroutines.runBlocking {
+            kotlinx.coroutines.Dispatchers.setMain(kotlinx.coroutines.Dispatchers.Default)
+            val scope = kotlinx.coroutines.CoroutineScope(
+                kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default,
+            )
+            try {
+                val store = RoomMemoryStore().apply {
+                    rooms["room"] = listOf(
+                        ChatMessage(
+                            id = "history",
+                            text = "из прошлого раза",
+                            sentAtMillis = 1_000L,
+                            isMine = false,
+                            status = MessageStatus.Delivered,
+                            senderId = "peer",
+                        ),
+                    )
+                }
+                val transport = FakeTransport()
+                val repository = ChatRepository(transport, scope, store = store)
+                repository.start()
+
+                repository.switchRoom("room")
+                kotlinx.coroutines.withTimeout(10_000) {
+                    while (repository.messages.value.none { it.id == "history" }) {
+                        kotlinx.coroutines.delay(20)
+                    }
+                }
+
+                // Пришло уже в этой сессии, но с «часами» отправителя в прошлом.
+                transport.deliver(ChatMessageWire(id = "live", text = "сейчас", sentAtMillis = 1L))
+                kotlinx.coroutines.withTimeout(10_000) {
+                    while (repository.messages.value.none { it.id == "live" }) {
+                        kotlinx.coroutines.delay(20)
+                    }
+                }
+                // sent не чистим: до markRead подтверждений о прочтении ещё
+                // нет, а clear() на живом коллекторе — лишняя гонка.
+
+                repository.markRead()
+
+                assertEquals(
+                    "локально прочитано всё, что видно",
+                    setOf(MessageStatus.Read),
+                    repository.messages.value.map { it.status }.toSet(),
+                )
+                assertTrue(
+                    "подтверждение полученного в этой сессии ушло",
+                    transport.sent.any { it is ChatAck && it.id == "live" && it.read },
+                )
+                assertTrue(
+                    "загруженная история не подтверждается: ${transport.sent}",
+                    transport.sent.none { it is ChatAck && it.id == "history" && it.read },
+                )
+            } finally {
+                scope.cancel()
+                kotlinx.coroutines.Dispatchers.resetMain()
+            }
+        }
 }

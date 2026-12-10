@@ -7,6 +7,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import dev.trainchat.chat.ChatRepository
 import dev.trainchat.chat.ChatSessionBoundary
 import dev.trainchat.crypto.PairingPayload
+import dev.trainchat.crypto.RoomId
 import dev.trainchat.chat.SwitchableTransport
 import dev.trainchat.connect.ConnectionManager
 import dev.trainchat.connect.ConnectionStatus
@@ -135,6 +136,16 @@ object AppGraph {
             localMedia = { MovieLibrary.info.value },
             requireApproval = true,
         )
+
+        // История чата привязана к комнате: как только появляется QR
+        // (хост) или гость входит по нему, комната становится текущей,
+        // и чужая история из прошлого раза не показывается.
+        scope.launch {
+            connection.lastPayload.collect { payload ->
+                val roomId = payload?.let { runCatching { RoomId.of(it) }.getOrNull() }
+                if (roomId != null) chat.switchRoom(roomId)
+            }
+        }
 
         sync = SyncEngine(
             transport = transport,
