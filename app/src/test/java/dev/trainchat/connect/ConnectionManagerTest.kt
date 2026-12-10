@@ -16,6 +16,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -473,5 +474,36 @@ class ConnectionManagerTest {
                 guest2.status.value != ConnectionStatus.Connected,
             )
         }
+    }
+
+    @Test
+    fun `starting a new room right after closeRoom is not cancelled`() = runBlocking {
+        val hostManager = ConnectionManager(context, scope, "host-pc", SwitchableTransport(scope))
+        host = hostManager
+
+        hostManager.startHosting()
+        withTimeout(5_000) { hostManager.status.first { it == ConnectionStatus.Hosting } }
+        val first = withTimeout(5_000) {
+            while (hostManager.pairing.value == null) delay(20)
+            hostManager.pairing.value
+        }
+        assertNotNull(first)
+
+        // Отложенный disconnect() из closeRoom не должен погасить комнату,
+        // созданную сразу после закрытия.
+        hostManager.closeRoom()
+        hostManager.startHosting()
+
+        // Старое Hosting не считается: дожидаемся нового pairing и проверяем,
+        // что комната жива и не ушла в Idle после отложенного disconnect.
+        val second = withTimeout(5_000) {
+            while (hostManager.pairing.value == null) delay(20)
+            hostManager.pairing.value
+        }
+        assertNotNull(second)
+        // psk генерируется заново на каждый startHosting — payload другой.
+        assertNotEquals(first, second)
+        delay(500)
+        assertEquals(ConnectionStatus.Hosting, hostManager.status.value)
     }
 }

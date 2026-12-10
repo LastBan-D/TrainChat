@@ -293,10 +293,19 @@ class ChatRepository(
         bestEffort { transport.send(ChatEdit(id = id, text = trimmed, senderId = localId)) }
     }
 
-    /** После восстановления связи досылаем всё, что не ушло. */
-    suspend fun retryFailed() {
+    /**
+     * После восстановления связи досылаем всё, что не ушло **в этой сессии**.
+     *
+     * @param sinceMillis начало текущей сессии: сообщения, оставшиеся
+     *        `Failed` с прошлой комнаты, не должны уйти новому собеседнику.
+     */
+    suspend fun retryFailed(sinceMillis: Long = 0L) {
         _messages.value
-            .filter { it.isMine && it.status == MessageStatus.Failed }
+            .filter {
+                it.isMine &&
+                    it.status == MessageStatus.Failed &&
+                    it.sentAtMillis >= sinceMillis
+            }
             .map { it.id }
             .forEach { retry(it) }
     }

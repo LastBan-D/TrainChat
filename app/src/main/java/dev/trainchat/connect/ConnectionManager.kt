@@ -15,6 +15,7 @@ import dev.trainchat.net.TcpServer
 import dev.trainchat.net.UdpDiscovery
 import dev.trainchat.net.WifiConnector
 import dev.trainchat.net.WifiErrorKind
+import dev.trainchat.net.WifiRetryPolicy
 import dev.trainchat.net.WifiHotspotController
 import dev.trainchat.net.WifiSetupException
 import dev.trainchat.proto.Bye
@@ -33,6 +34,7 @@ import dev.trainchat.util.bestEffort
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
@@ -122,6 +124,7 @@ class ConnectionManager(
     private val approvalMutex = Mutex()
 
     private var job: Job? = null
+    private var closeJob: Job? = null
     private var secure: SecureChannel? = null
     private var messages: MessageSession? = null
     private var tcpServer: TcpServer? = null
@@ -305,6 +308,9 @@ class ConnectionManager(
                 var address: String? = manualHost?.takeIf { it.isNotBlank() }
                 var network: Network? = null
                 var failures = 0
+                // Отдельный счётчик именно отказов Wi-Fi: сбрасывается при
+                // успешном подключении к сети комнаты.
+                var wifiFailures = 0
 
                 // Если в QR есть SSID/пароль — сначала подключаемся к точке
                 // доступа хоста и привязываем сокеты именно к этой сети.
@@ -312,15 +318,18 @@ class ConnectionManager(
                     _status.value = ConnectionStatus.Connecting
                     try {
                         network = wifiConnector.connect(payload.wifiSsid!!, payload.wifiPassword!!)
+                        wifiFailures = 0
                         address = wifiConnector.gateway(network) ?: payload.hostAddress
                         DiagnosticsLog.add(
                             "гость: Wi-Fi ${payload.wifiSsid}, адрес ${address ?: "неизвестен"}",
                         )
                     } catch (error: WifiSetupException) {
-                        if (!isTransientWifiError(error)) {
-                            fail(error)
-                            return@launch
-                        }
+                        wifiFailures++
+                        // «Сеть недоступна» — это и реальное отсутствие сети,
+                        // и «Отмена» в системном окне. После нескольких таких
+                        // отказов подряд прекращаем автоповтор, иначе диалог
+                        // всплывает бесконечно и с экрана не уйти.
+                        if (failWifiIfNeeded(error, wifiFailures)) return@launch
                         // Wi-Fi выключили/сеть пропала на секунду — это не повод
                         // сдаваться: продолжаем цикл и пробуем снова.
                         failures++
@@ -340,13 +349,12 @@ class ConnectionManager(
                         _status.value = ConnectionStatus.Connecting
                         try {
                             network = wifiConnector.connect(payload.wifiSsid!!, payload.wifiPassword!!)
+                            wifiFailures = 0
                             address = wifiConnector.gateway(network) ?: payload.hostAddress
                             DiagnosticsLog.add("гость: Wi-Fi переподключён")
                         } catch (error: WifiSetupException) {
-                            if (!isTransientWifiError(error)) {
-                                fail(error)
-                                return@launch
-                            }
+                            wifiFailures++
+                            if (failWifiIfNeeded(error, wifiFailures)) return@launch
                             failures++
                             DiagnosticsLog.add(
                                 "гость: Wi-Fi временно недоступен: ${error.message}",
@@ -450,14 +458,23 @@ class ConnectionManager(
      */
     fun closeRoom() {
         generation++
+        val attemptGeneration = generation
         SettingsStore.clearSavedSession()
         roleOfSession?.let { role ->
             DiagnosticsLog.add("комната: закрытие (${role.name})")
         }
-        scope.launch {
+        // Задача запоминается: если за отложенные 150 мс пользователь уже
+        // создаст новую комнату, reset() её отменит, и `disconnect()` не
+        // погасит только что открытую сессию.
+        closeJob?.cancel()
+        // `Bye` уходит сразу и не в отменяемой задаче: reset() отменяет
+        // closeJob, но собеседник всё равно должен узнать о закрытии.
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
             bestEffort { transport.send(Bye(reason = "room_closed")) }
+        }
+        closeJob = scope.launch {
             delay(150)
-            disconnect()
+            if (attemptGeneration == generation) disconnect()
         }
     }
 
@@ -525,6 +542,7 @@ class ConnectionManager(
     private suspend fun handleHostPeer(link: Link, psk: ByteArray, attemptGeneration: Int) {
         var established: Established? = null
         var liveness: Job? = null
+        var peerWatch: Job? = null
         try {
             established = establishConnection(link, psk, Role.HOST) {
                 attemptGeneration == generation && roleOfSession == Role.HOST
@@ -535,7 +553,7 @@ class ConnectionManager(
             val session = established.session
             transport.attachHostPeer(session)
             _peer.value = session.peer.value
-            scope.launch {
+            peerWatch = scope.launch {
                 session.peer.collect { info ->
                     if (info != null && _status.value == ConnectionStatus.Connected) {
                         _peer.value = info
@@ -558,6 +576,10 @@ class ConnectionManager(
             DiagnosticsLog.add("хост: ошибка сессии: ${error.message}")
         } finally {
             liveness?.cancel()
+            // Коллектор `session.peer` живёт в общем scope приложения;
+            // без отмены при каждом реконнекте оставался бы мёртвый
+            // collector и сама сессия до конца жизни процесса.
+            peerWatch?.cancel()
             val closeReason = established?.session?.peerClosed?.value
             established?.let { active ->
                 transport.remove(active.session)
@@ -599,13 +621,14 @@ class ConnectionManager(
     ): String? {
         var established: Established? = null
         var liveness: Job? = null
+        var peerWatch: Job? = null
         try {
             established = establishConnection(link, psk, role, isStillWanted)
             val session = established.session
             secure = established.channel
             messages = session
             _peer.value = session.peer.value
-            scope.launch {
+            peerWatch = scope.launch {
                 session.peer.collect { info ->
                     if (info != null && _status.value == ConnectionStatus.Connected) {
                         _peer.value = info
@@ -623,6 +646,7 @@ class ConnectionManager(
             return session.peerClosed.value
         } finally {
             liveness?.cancel()
+            peerWatch?.cancel()
             closeChannel()
             bestEffort { link.close() }
         }
@@ -847,6 +871,8 @@ class ConnectionManager(
 
     private fun reset() {
         generation++
+        closeJob?.cancel()
+        closeJob = null
         DiagnosticsLog.clear()
         disconnect()
         clearFailure()
@@ -907,6 +933,31 @@ class ConnectionManager(
         -> false
     }
 
+    /**
+     * @return true, если ошибка Wi-Fi уже переведена в терминальный статус
+     *         `Failed` и цикл подключения должен завершиться.
+     */
+    private fun failWifiIfNeeded(error: WifiSetupException, failures: Int): Boolean {
+        val giveUp = WifiRetryPolicy.shouldGiveUp(error.kind, failures)
+        if (isTransientWifiError(error) && !giveUp) return false
+        if (giveUp) {
+            DiagnosticsLog.add("гость: Wi-Fi недоступен $failures раз(а), автоповтор остановлен")
+            // Исходная формулировка «сеть не найдена или пользователь
+            // отклонил подключение» — техническая; в карточке ошибки
+            // полезнее подсказка, что делать дальше.
+            fail(
+                WifiSetupException(
+                    WIFI_GIVE_UP_MESSAGE,
+                    error,
+                    WifiErrorKind.NETWORK_UNAVAILABLE,
+                ),
+            )
+        } else {
+            fail(error)
+        }
+        return true
+    }
+
     private fun handleGuestClose(reason: String) {
         SettingsStore.clearSavedSession()
         if (reason == "join_rejected") {
@@ -952,5 +1003,8 @@ class ConnectionManager(
         // Заведомо больше APPROVAL_TIMEOUT_MS: гость должен дождаться Bye
         // о таймауте подтверждения и уйти в retry, а не оборвать сессию сам.
         const val GUEST_WELCOME_TIMEOUT_MS = 90_000L
+
+        const val WIFI_GIVE_UP_MESSAGE =
+            "Не удалось подключиться к сети комнаты. Проверьте, что точка доступа хоста рядом"
     }
 }

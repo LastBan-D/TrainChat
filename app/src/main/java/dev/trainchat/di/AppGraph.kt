@@ -5,6 +5,7 @@ import android.os.Build
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import dev.trainchat.chat.ChatRepository
+import dev.trainchat.chat.ChatSessionBoundary
 import dev.trainchat.crypto.PairingPayload
 import dev.trainchat.chat.SwitchableTransport
 import dev.trainchat.connect.ConnectionManager
@@ -54,6 +55,13 @@ object AppGraph {
     private lateinit var notifications: ChatNotificationCoordinator
     private lateinit var appContext: Context
     private var serviceStarted = false
+
+    /**
+     * Начало текущей сессии связи (локальные часы). Нужно, чтобы после
+     * переподключения досылать только сообщения этой сессии, а «хвосты»
+     * прошлых комнат не уходили новому собеседнику.
+     */
+    private var sessionStartedAtMillis = 0L
 
     lateinit var chat: ChatRepository
         private set
@@ -182,6 +190,14 @@ object AppGraph {
 
         scope.launch {
             connection.status.collect { status ->
+                // Граница чат-сессии: Idle/RoomClosed/Failed и «комната без
+                // собеседника» начинают новую; Connected её не сдвигает,
+                // чтобы сообщения, набранные во время подключения, досылались.
+                sessionStartedAtMillis = ChatSessionBoundary.next(
+                    current = sessionStartedAtMillis,
+                    status = status,
+                    now = System.currentTimeMillis(),
+                )
                 when (status) {
                     ConnectionStatus.Idle,
                     ConnectionStatus.RoomClosed,
@@ -202,7 +218,10 @@ object AppGraph {
                             )
                         }
                         // Всё, что не ушло во время обрыва, досылаем после reconnect.
-                        scope.launch { chat.retryFailed() }
+                        // Границу захватываем в val: поле может смениться
+                        // следующей эмиссией статуса раньше старта корутины.
+                        val since = sessionStartedAtMillis
+                        scope.launch { chat.retryFailed(sinceMillis = since) }
                     }
 
                     ConnectionStatus.StartingHotspot,

@@ -392,6 +392,67 @@ class ChatRepositoryTest {
     }
 
     @Test
+    fun `retryFailed skips messages from previous sessions`() = runTest {
+        val transport = FakeTransport()
+        var now = 1_000L
+        var nextId = 0
+        val repository = ChatRepository(
+            transport = transport,
+            scope = backgroundScope,
+            clock = { now },
+            newId = { "old-${++nextId}" },
+        )
+        repository.start()
+        runCurrent()
+
+        // Сообщение не ушло в прошлой комнате.
+        transport.failNextSend = true
+        repository.send("старое")
+        assertEquals(1, repository.messages.value.count { it.status == MessageStatus.Failed })
+
+        // Новая сессия началась позже: старое сообщение досылать нельзя.
+        now = 5_000L
+        repository.retryFailed(sinceMillis = 5_000L)
+
+        assertEquals(1, repository.messages.value.count { it.status == MessageStatus.Failed })
+        assertTrue(transport.sent.none { it is ChatMessageWire })
+    }
+
+    @Test
+    fun `retryFailed resends failures from current session only`() = runTest {
+        val transport = FakeTransport()
+        var now = 1_000L
+        var nextId = 0
+        val repository = ChatRepository(
+            transport = transport,
+            scope = backgroundScope,
+            clock = { now },
+            newId = { "msg-${++nextId}" },
+        )
+        repository.start()
+        runCurrent()
+
+        transport.failNextSend = true
+        repository.send("старое")
+        now = 5_000L
+        transport.failNextSend = true
+        repository.send("новое")
+
+        repository.retryFailed(sinceMillis = 5_000L)
+
+        val resent = transport.sent.filterIsInstance<ChatMessageWire>().map { it.text }
+        assertEquals(listOf("новое"), resent)
+        assertEquals(
+            MessageStatus.Failed,
+            repository.messages.value.first { it.text == "старое" }.status,
+        )
+        assertEquals(
+            MessageStatus.Sent,
+            repository.messages.value.first { it.text == "новое" }.status,
+        )
+    }
+
+    @Test
     fun `typing is sent and remote typing expires`() = runTest {
         val transport = FakeTransport()
         val repository = ChatRepository(transport, backgroundScope, clock = { 0L })

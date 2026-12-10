@@ -1,6 +1,8 @@
 package dev.trainchat.media
 
 import android.content.Context
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.MediaSession
 
@@ -20,7 +22,21 @@ object PlaybackController {
     private var session: MediaSession? = null
 
     fun get(context: Context): ExoPlayer = synchronized(this) {
-        instance ?: ExoPlayer.Builder(context.applicationContext).build().also { instance = it }
+        instance ?: ExoPlayer.Builder(context.applicationContext)
+            // Звонок или системное уведомление со звуком должны ставить фильм
+            // на паузу, а не играть «в трубку». Без этих флагов Media3 по
+            // умолчанию не запрашивает audio focus и не реагирует на
+            // отключение наушников (AUDIO_BECOMING_NOISY).
+            .setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(C.USAGE_MEDIA)
+                    .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+                    .build(),
+                /* handleAudioFocus = */ true,
+            )
+            .setHandleAudioBecomingNoisy(true)
+            .build()
+            .also { instance = it }
     }
 
     /** Медиа-сессия для уведомления и экрана блокировки. */
