@@ -79,8 +79,11 @@ class SwitchableTransport(private val scope: CoroutineScope) : ChatTransport {
 
     fun remove(session: MessageSession) {
         val toRemove = peers.filter { it.session === session }
-        peers.removeAll(toRemove.toSet())
         jobs.remove(session)?.cancel()
+        // Нет такой сессии — нечего публиковать: иначе поздний finally
+        // старой попытки дёргает `publishParticipants()` в новой комнате.
+        if (toRemove.isEmpty()) return
+        peers.removeAll(toRemove.toSet())
         if (hostMode) publishParticipants()
     }
 

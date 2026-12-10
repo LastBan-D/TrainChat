@@ -2,6 +2,7 @@ package dev.trainchat.connect
 
 import android.content.Context
 import android.net.Network
+import androidx.annotation.VisibleForTesting
 import dev.trainchat.chat.SwitchableTransport
 import dev.trainchat.crypto.PairingPayload
 import dev.trainchat.crypto.SecureChannel
@@ -555,6 +556,7 @@ class ConnectionManager(
      * если они всё ещё принадлежат этой попытке: поздний `finally` старого
      * `finishConnection` не должен сносить уже установленную новую сессию.
      */
+    @VisibleForTesting
     internal fun closeEstablished(established: Established?) {
         if (established == null) return
         val ownsMessages = messages === established.session
@@ -571,6 +573,7 @@ class ConnectionManager(
         }
     }
 
+    @VisibleForTesting
     internal data class Established(
         val session: MessageSession,
         val channel: SecureChannel,

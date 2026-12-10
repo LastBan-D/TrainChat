@@ -180,12 +180,12 @@ fun LibraryScreen(
     ) { uri ->
         if (uri != null) {
             // Выбор фиксируем сразу и синхронно: если экран закроют до конца
-            // запроса имени, файл всё равно останется выбранным.
-            val placeholder = MediaInfo(name = "Фильм")
-            MovieLibrary.select(uri, "Фильм", placeholder)
+            // запроса имени, файл всё равно останется выбранным. Имя-заглушку
+            // не сохраняем в настройки: при следующем старте оно разрешится
+            // заново из ContentResolver.
+            MovieLibrary.select(uri, "Фильм", MediaInfo(name = "Фильм"))
             SettingsStore.movieUri = uri.toString()
-            SettingsStore.movieName = "Фильм"
-            MediaLibraryStore.upsertInfo(uri, "Фильм", placeholder)
+            SettingsStore.movieName = null
 
             // Колбэк вызывается на Main: persistable-грант и ContentResolver.query
             // уводим в IO, иначе выбор облачного документа подвешивает кадр.
@@ -206,8 +206,8 @@ fun LibraryScreen(
                     MovieLibrary.select(uri, name, info)
                     SettingsStore.movieName = name
                     MediaLibraryStore.upsertInfo(uri, name, info)
+                    probeAndStore(uri, name)
                 }
-                probeAndStore(uri, name)
             }
         }
     }

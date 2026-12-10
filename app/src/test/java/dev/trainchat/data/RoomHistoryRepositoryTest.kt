@@ -70,6 +70,10 @@ class RoomHistoryRepositoryTest {
 
     @After
     fun tearDown() {
+        context.getSharedPreferences("trainchat", Context.MODE_PRIVATE)
+            .edit().clear().commit()
+        File(context.filesDir, "room_history.enc").delete()
+        File(context.filesDir, "room_history.enc.bak").delete()
         RoomHistoryRepository.resetForTests(FakeCipher())
     }
 
@@ -213,6 +217,26 @@ class RoomHistoryRepositoryTest {
         )
         assertTrue(RoomHistoryRepository.entries.value.isEmpty())
         assertNull(RoomHistoryRepository.lastSession.value)
+    }
+
+    @Test
+    fun `hotspot session in legacy prefs is dropped with the keys`() {
+        val prefs = context.getSharedPreferences("trainchat", Context.MODE_PRIVATE)
+        val saved = payload(wifi = true)
+        prefs.edit()
+            .putString("session_role", "host")
+            .putString("session_payload", saved.encode())
+            .putLong("session_at", System.currentTimeMillis())
+            .commit()
+
+        RoomHistoryRepository.init(context)
+
+        assertNull(
+            "hotspot-сессия не должна предлагаться после перезапуска",
+            RoomHistoryRepository.lastSession.value,
+        )
+        assertNull(prefs.getString("session_payload", null))
+        assertNull(prefs.getString("session_role", null))
     }
 
     @Test

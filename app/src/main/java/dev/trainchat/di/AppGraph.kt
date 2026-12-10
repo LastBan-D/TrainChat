@@ -119,8 +119,15 @@ object AppGraph {
                     val name = SettingsStore.movieName
                     MovieLibrary.select(uri = uri, name = name)
                     val info = MediaProbe.probe(appContext, uri, name)
+                    // Имя могло не сохраниться (выбор прервали до запроса):
+                    // берём его из ContentResolver и запоминаем.
+                    val resolved = name ?: info?.name
+                    if (name == null && resolved != null && MovieLibrary.uri.value == uri) {
+                        MovieLibrary.select(uri = uri, name = resolved)
+                        SettingsStore.movieName = resolved
+                    }
                     MovieLibrary.setInfo(info)
-                    MediaLibraryStore.upsertInfo(uri, name ?: "Фильм", info)
+                    MediaLibraryStore.upsertInfo(uri, resolved ?: "Фильм", info)
                 }
             }
         }
