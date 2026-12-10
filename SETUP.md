@@ -66,5 +66,6 @@ C:\Android\android-studio\bin\studio64.exe
   Emulator сейчас не запустится. Для тестирования по требованию проекта
   нужны только ПК/эмуляторы: включите AMD SVM в BIOS, Windows Hypervisor
   Platform и установите Emulator 36.5+ (см. отчёт по аудиту).
-- Физические телефоны в текущем тестировании не используются.
+- Физические телефоны: 2.3.1 проверена на Samsung SM-A566B и Xiaomi
+  2412DPC0AG (локальная сеть, без интернета).
 - In-file: `local.properties` содержит `sdk.dir=C:\Android\Sdk`.
