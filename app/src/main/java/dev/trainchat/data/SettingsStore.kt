@@ -68,37 +68,6 @@ object SettingsStore {
         prefs?.edit()?.putLong("resume_${uri.hashCode()}", positionMs.coerceAtLeast(0L))?.apply()
     }
 
-    /** Последняя комната: роль, payload и время — для кнопки «Вернуться». */
-    var savedSessionRole: String?
-        get() = prefs?.getString(KEY_SESSION_ROLE, null)
-        set(value) {
-            prefs?.edit()?.putString(KEY_SESSION_ROLE, value)?.apply()
-        }
-
-    var savedSessionPayload: String?
-        get() = prefs?.getString(KEY_SESSION_PAYLOAD, null)
-        set(value) {
-            prefs?.edit()?.putString(KEY_SESSION_PAYLOAD, value)?.apply()
-        }
-
-    var savedSessionAt: Long
-        get() = prefs?.getLong(KEY_SESSION_AT, 0L) ?: 0L
-        set(value) {
-            prefs?.edit()?.putLong(KEY_SESSION_AT, value)?.apply()
-        }
-
-    fun clearSavedSession() {
-        prefs?.edit()
-            ?.remove(KEY_SESSION_ROLE)
-            ?.remove(KEY_SESSION_PAYLOAD)
-            ?.remove(KEY_SESSION_AT)
-            ?.apply()
-    }
-
-    private const val KEY_SESSION_ROLE = "session_role"
-    private const val KEY_SESSION_PAYLOAD = "session_payload"
-    private const val KEY_SESSION_AT = "session_at"
-
     private const val KEY_MOVIE_URI = "movie_uri"
     private const val KEY_MOVIE_NAME = "movie_name"
     private const val KEY_AUDIO_OFFSET = "audio_offset_ms"

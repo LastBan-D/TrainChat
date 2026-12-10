@@ -1,23 +1,22 @@
 package dev.trainchat.data
 
 import android.content.Context
-import android.security.keystore.KeyGenParameterSpec
-import android.security.keystore.KeyProperties
+import android.content.SharedPreferences
+import android.security.keystore.KeyPermanentlyInvalidatedException
 import dev.trainchat.crypto.PairingPayload
+import dev.trainchat.diag.DiagnosticsLog
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.File
-import java.security.KeyStore
 import java.util.UUID
-import javax.crypto.Cipher
-import javax.crypto.KeyGenerator
-import javax.crypto.SecretKey
-import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.AEADBadTagException
+import java.security.UnrecoverableKeyException
 
 @Serializable
 data class RoomHistoryEntry(
@@ -42,103 +41,272 @@ data class RoomHistoryEntry(
     )
 }
 
+/** Последняя комната: кнопка «Вернуться» после перезапуска. */
+@Serializable
+data class LastSession(
+    val role: String,
+    val payload: String,
+    val savedAt: Long,
+)
+
+/** Новый формат файла: история комнат и последняя сессия в одном шифре. */
+@Serializable
+data class RoomHistoryFile(
+    val entries: List<RoomHistoryEntry> = emptyList(),
+    val lastSession: LastSession? = null,
+)
+
 /**
- * История комнат в зашифрованном файле. PSK и Wi-Fi-пароль не лежат
- * открытым текстом; ключ — в Android Keystore.
+ * История комнат и последняя сессия в одном зашифрованном файле.
+ * PSK и Wi-Fi-пароль не лежат открытым текстом; ключ — в Android Keystore.
+ *
+ * Оба поля живут в одном файле, поэтому любой writer пишет их вместе:
+ * иначе `remember()` затирал бы `lastSession` (и наоборот).
  */
 object RoomHistoryRepository {
 
-    private const val PREFS_FILE = "room_history.enc"
-    private const val KEY_ALIAS = "trainchat_room_history"
+    private const val PREFS_NAME = "trainchat"
+    private const val FILE_NAME = "room_history.enc"
+    private const val LEGACY_KEY_ROLE = "session_role"
+    private const val LEGACY_KEY_PAYLOAD = "session_payload"
+    private const val LEGACY_KEY_AT = "session_at"
+
     private val json = Json { ignoreUnknownKeys = true }
+
+    /** Синхронный API (вызывается с Main), поэтому обычный монитор, а не Mutex. */
+    private val lock = Any()
+
+    private var cipher: RoomHistoryCipher = AndroidKeyStoreCipher
 
     private var initialized = false
     private lateinit var file: File
+
     private val _entries = MutableStateFlow<List<RoomHistoryEntry>>(emptyList())
     val entries: StateFlow<List<RoomHistoryEntry>> = _entries.asStateFlow()
 
+    private val _lastSession = MutableStateFlow<LastSession?>(null)
+    val lastSession: StateFlow<LastSession?> = _lastSession.asStateFlow()
+
     fun init(context: Context) {
         if (initialized) return
-        initialized = true
-        file = File(context.applicationContext.filesDir, PREFS_FILE)
-        _entries.value = load()
+        val appContext = context.applicationContext
+        synchronized(lock) {
+            if (initialized) return
+            // Флаг ставится в самом конце: до этого init не считается
+            // завершённым, иначе параллельный вызов увидит lateinit `file`.
+            file = File(appContext.filesDir, FILE_NAME)
+            val loaded = load()
+            _entries.value = loaded.entries
+            _lastSession.value = loaded.lastSession
+            if (loaded.rewrite) {
+                writeLocked(loaded.entries, loaded.lastSession)
+            }
+            migrateLegacyPrefs(appContext)
+            initialized = true
+        }
     }
 
     fun remember(payload: PairingPayload, peerName: String?, wasHost: Boolean) {
         if (payload.pskBase64.isBlank()) return
-        val entry = RoomHistoryEntry(
-            id = UUID.randomUUID().toString(),
-            peerName = peerName,
-            displayName = payload.displayName,
-            hostAddress = payload.hostAddress,
-            port = payload.port,
-            pskBase64 = payload.pskBase64,
-            wifiSsid = payload.wifiSsid,
-            wifiPassword = payload.wifiPassword,
-            lastConnectedAt = System.currentTimeMillis(),
-            wasHost = wasHost,
-        )
-        val existing = _entries.value.firstOrNull {
-            it.port == entry.port &&
-                it.hostAddress == entry.hostAddress &&
-                it.peerName == entry.peerName &&
-                it.wasHost == entry.wasHost
-        }
-        val updated = (_entries.value.filterNot { it.id == existing?.id } + entry)
-            .sortedByDescending { it.lastConnectedAt }
-            .take(20)
-        _entries.value = updated
-        save(updated)
-    }
-
-    fun clear() {
-        _entries.value = emptyList()
-        runCatching { file.delete() }
-    }
-
-    private fun load(): List<RoomHistoryEntry> = runCatching {
-        if (!file.exists()) return emptyList()
-        val bytes = file.readBytes()
-        if (bytes.size <= 12) return emptyList()
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(
-            Cipher.DECRYPT_MODE,
-            key(),
-            GCMParameterSpec(128, bytes.copyOfRange(0, 12)),
-        )
-        val plain = cipher.doFinal(bytes.copyOfRange(12, bytes.size))
-        json.decodeFromString<List<RoomHistoryEntry>>(plain.toString(Charsets.UTF_8))
-    }.getOrDefault(emptyList())
-
-    private fun save(entries: List<RoomHistoryEntry>) {
-        runCatching {
-            val plain = json.encodeToString(entries).toByteArray(Charsets.UTF_8)
-            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-            cipher.init(Cipher.ENCRYPT_MODE, key())
-            val encrypted = cipher.doFinal(plain)
-            val tmp = File(file.parentFile, "${file.name}.tmp")
-            tmp.writeBytes(cipher.iv + encrypted)
-            if (!tmp.renameTo(file)) {
-                file.writeBytes(cipher.iv + encrypted)
-                tmp.delete()
-            }
-        }
-    }
-
-    private fun key(): SecretKey {
-        val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        (store.getEntry(KEY_ALIAS, null) as? KeyStore.SecretKeyEntry)?.let { return it.secretKey }
-        val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
-        generator.init(
-            KeyGenParameterSpec.Builder(
-                KEY_ALIAS,
-                KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
+        synchronized(lock) {
+            if (!initialized) return
+            val entry = RoomHistoryEntry(
+                id = UUID.randomUUID().toString(),
+                peerName = peerName,
+                displayName = payload.displayName,
+                hostAddress = payload.hostAddress,
+                port = payload.port,
+                pskBase64 = payload.pskBase64,
+                wifiSsid = payload.wifiSsid,
+                wifiPassword = payload.wifiPassword,
+                lastConnectedAt = System.currentTimeMillis(),
+                wasHost = wasHost,
             )
-                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-                .setKeySize(256)
-                .build(),
-        )
-        return generator.generateKey()
+            // PSK входит в идентичность комнаты: у двух комнат на одном
+            // адресе и порту ключи разные, и затирать их нельзя.
+            val existing = _entries.value.firstOrNull {
+                it.port == entry.port &&
+                    it.hostAddress == entry.hostAddress &&
+                    it.peerName == entry.peerName &&
+                    it.wasHost == entry.wasHost &&
+                    it.pskBase64 == entry.pskBase64
+            }
+            val updated = (_entries.value.filterNot { it.id == existing?.id } + entry)
+                .sortedByDescending { it.lastConnectedAt }
+                .take(20)
+            _entries.value = updated
+            writeLocked(updated, _lastSession.value)
+        }
+    }
+
+    /**
+     * Запомнить последнюю комнату. Hotspot-комната не сохраняется: SSID
+     * и пароль живут только в этом процессе, после перезапуска «Вернуться»
+     * отправил бы гостя в несуществующую сеть.
+     */
+    fun saveSession(role: String, payload: PairingPayload) {
+        synchronized(lock) {
+            if (!initialized) return
+            _lastSession.value = if (payload.hasWifi) {
+                null
+            } else {
+                LastSession(
+                    role = role,
+                    payload = payload.encode(),
+                    savedAt = System.currentTimeMillis(),
+                )
+            }
+            writeLocked(_entries.value, _lastSession.value)
+        }
+    }
+
+    /** Закрыть комнату, не стирая историю: «Вернуться» больше не предлагается. */
+    fun clearLastSession() {
+        synchronized(lock) {
+            if (!initialized) return
+            if (_lastSession.value == null) return
+            _lastSession.value = null
+            writeLocked(_entries.value, null)
+        }
+    }
+
+    /** Очистить список комнат. Последнюю сессию не трогаем: это не история. */
+    fun clear() {
+        synchronized(lock) {
+            if (!initialized) return
+            _entries.value = emptyList()
+            writeLocked(emptyList(), _lastSession.value)
+        }
+    }
+
+    private data class LoadResult(
+        val entries: List<RoomHistoryEntry>,
+        val lastSession: LastSession?,
+        val rewrite: Boolean = false,
+    )
+
+    private fun load(): LoadResult {
+        if (!file.exists()) return LoadResult(emptyList(), null)
+        val bytes = runCatching { file.readBytes() }.getOrElse {
+            DiagnosticsLog.add("история комнат: файл не прочитан: ${it.message}")
+            return LoadResult(emptyList(), null)
+        }
+        if (bytes.size <= 12) {
+            // Слишком короткий файл — точно битый: карантин, ключ не трогаем.
+            quarantine()
+            return LoadResult(emptyList(), null)
+        }
+        val plain = try {
+            cipher.decrypt(bytes)
+        } catch (error: Throwable) {
+            handleCryptoFailure(error)
+            return LoadResult(emptyList(), null)
+        }
+        val text = plain.toString(Charsets.UTF_8)
+
+        // Новый формат. SerializationException здесь — не повод удалять ключ.
+        try {
+            val parsed = json.decodeFromString<RoomHistoryFile>(text)
+            return LoadResult(parsed.entries, parsed.lastSession)
+        } catch (_: SerializationException) {
+            // ниже пробуем старый формат: List<RoomHistoryEntry>
+        }
+
+        return try {
+            val legacy = json.decodeFromString<List<RoomHistoryEntry>>(text)
+            // Перезаписываем в новый формат, иначе следующее сохранение
+            // истории потеряет её из-за несовместимой структуры.
+            LoadResult(entries = legacy, lastSession = null, rewrite = true)
+        } catch (_: SerializationException) {
+            quarantine()
+            LoadResult(emptyList(), null)
+        }
+    }
+
+    private fun handleCryptoFailure(error: Throwable) {
+        val chain = generateSequence(error) { it.cause }.toList()
+        val keyLost = chain.any {
+            it is KeyPermanentlyInvalidatedException ||
+                it is UnrecoverableKeyException ||
+                it is AEADBadTagException
+        }
+        if (!keyLost) {
+            // I/O и прочее: файл не удаляем — возможно, прочитается позже.
+            DiagnosticsLog.add("история комнат: ошибка чтения: ${error.message}")
+            return
+        }
+        // Сначала убираем битый файл, только потом ключ: иначе карантин
+        // нечего будет делать, а данные потеряются без следа.
+        quarantine()
+        cipher.resetKey()
+        DiagnosticsLog.add("история комнат: ключ или файл повреждён, история сброшена")
+    }
+
+    private fun quarantine() {
+        runCatching {
+            val backup = File(file.parentFile, "$FILE_NAME.bak")
+            if (backup.exists()) backup.delete()
+            if (file.exists() && !file.renameTo(backup)) file.delete()
+        }
+    }
+
+    /**
+     * Единственный writer: оба поля кодируются из состояния, прочитанного
+     * под тем же локом, поэтому lost update невозможен.
+     * @return true — файл записан.
+     */
+    private fun writeLocked(
+        entries: List<RoomHistoryEntry>,
+        lastSession: LastSession?,
+    ): Boolean = runCatching {
+        val plain = json.encodeToString(RoomHistoryFile(entries, lastSession))
+            .toByteArray(Charsets.UTF_8)
+        val encrypted = cipher.encrypt(plain)
+        val tmp = File(file.parentFile, "$FILE_NAME.tmp")
+        tmp.writeBytes(encrypted)
+        if (!tmp.renameTo(file)) {
+            file.writeBytes(encrypted)
+            tmp.delete()
+        }
+        true
+    }.getOrElse {
+        DiagnosticsLog.add("история комнат: не удалось сохранить: ${it.message}")
+        false
+    }
+
+    /**
+     * Перенос из 2.3.1: старые ключи читаются напрямую из prefs, а удаляются
+     * только после успешной зашифрованной записи — при сбое сессия не теряется.
+     */
+    private fun migrateLegacyPrefs(context: Context) {
+        val prefs: SharedPreferences =
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val payload = prefs.getString(LEGACY_KEY_PAYLOAD, null) ?: return
+        val savedAt = prefs.getLong(LEGACY_KEY_AT, 0L)
+        val role = prefs.getString(LEGACY_KEY_ROLE, null) ?: return
+        if (savedAt <= 0L) return
+
+        val legacy = LastSession(role = role, payload = payload, savedAt = savedAt)
+        val existing = _lastSession.value
+        val chosen = if (existing != null && existing.savedAt >= legacy.savedAt) existing else legacy
+        _lastSession.value = chosen
+        val saved = writeLocked(_entries.value, chosen)
+        if (saved) {
+            prefs.edit()
+                .remove(LEGACY_KEY_ROLE)
+                .remove(LEGACY_KEY_PAYLOAD)
+                .remove(LEGACY_KEY_AT)
+                .apply()
+        }
+    }
+
+    /** Только для unit-тестов: подменить шифр и сбросить кэш синглтона. */
+    internal fun resetForTests(testCipher: RoomHistoryCipher) {
+        synchronized(lock) {
+            cipher = testCipher
+            initialized = false
+            _entries.value = emptyList()
+            _lastSession.value = null
+        }
     }
 }

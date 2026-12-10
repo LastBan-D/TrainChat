@@ -6,7 +6,7 @@ import dev.trainchat.chat.SwitchableTransport
 import dev.trainchat.crypto.PairingPayload
 import dev.trainchat.crypto.SecureChannel
 import dev.trainchat.crypto.SecureChannelState
-import dev.trainchat.data.SettingsStore
+import dev.trainchat.data.RoomHistoryRepository
 import dev.trainchat.diag.DiagnosticsLog
 import dev.trainchat.net.HotspotCredentials
 import dev.trainchat.net.LocalAddresses
@@ -476,7 +476,7 @@ class ConnectionManager(
     fun closeRoom() {
         generation++
         val attemptGeneration = generation
-        SettingsStore.clearSavedSession()
+        RoomHistoryRepository.clearLastSession()
         roleOfSession?.let { role ->
             DiagnosticsLog.add("комната: закрытие (${role.name})")
         }
@@ -502,7 +502,7 @@ class ConnectionManager(
      */
     private fun endSessionLocally() {
         generation++
-        SettingsStore.clearSavedSession()
+        RoomHistoryRepository.clearLastSession()
         disconnect()
     }
 
@@ -947,16 +947,7 @@ class ConnectionManager(
     private fun saveSession(role: Role) {
         val payload = if (role == Role.HOST) _pairing.value else _lastPayload.value
         if (payload == null) return
-        // Точка доступа живёт только пока её держит этот процесс: после
-        // перезапуска SSID и пароль будут другими, и «вернуться в комнату»
-        // отправит гостя в несуществующую сеть. Такую сессию не сохраняем.
-        if (payload.hasWifi) {
-            SettingsStore.clearSavedSession()
-            return
-        }
-        SettingsStore.savedSessionRole = role.name.lowercase()
-        SettingsStore.savedSessionPayload = payload.encode()
-        SettingsStore.savedSessionAt = System.currentTimeMillis()
+        RoomHistoryRepository.saveSession(role.name.lowercase(), payload)
     }
 
     private fun isTransientHandshakeError(error: Throwable): Boolean {
@@ -1015,7 +1006,7 @@ class ConnectionManager(
     private fun handleGuestClose(reason: String, attemptGeneration: Int) {
         // Закрытие относится к уже неактуальной попытке — новую не трогаем.
         if (attemptGeneration != generation) return
-        SettingsStore.clearSavedSession()
+        RoomHistoryRepository.clearLastSession()
         if (reason == "join_rejected") {
             setFailure(ConnectionFailureKind.JOIN_REJECTED, "Ведущий отклонил подключение")
         } else {

@@ -1,0 +1,187 @@
+package dev.trainchat.data
+
+import android.content.Context
+import androidx.test.core.app.ApplicationProvider
+import dev.trainchat.crypto.PairingPayload
+import java.io.File
+import java.util.Base64
+import javax.crypto.AEADBadTagException
+import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+/**
+ * A3: последняя сессия живёт в зашифрованном файле вместе с историей комнат.
+ * Android Keystore в Robolectric недоступен, поэтому шифр подменяется фейком.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+class RoomHistoryRepositoryTest {
+
+    private lateinit var context: Context
+    private lateinit var cipher: FakeCipher
+    private val json = Json { ignoreUnknownKeys = true }
+
+    private class FakeCipher : RoomHistoryCipher {
+        private var key: Byte = 0x5A
+
+        override fun encrypt(plain: ByteArray): ByteArray =
+            byteArrayOf(key) + plain.map { (it.toInt() xor 0x5A).toByte() }
+
+        override fun decrypt(bytes: ByteArray): ByteArray {
+            if (bytes.isEmpty() || bytes[0] != key) {
+                throw AEADBadTagException("файл зашифрован другим ключом")
+            }
+            return bytes.copyOfRange(1, bytes.size)
+                .map { (it.toInt() xor 0x5A).toByte() }
+                .toByteArray()
+        }
+
+        override fun resetKey() {
+            key = 0x33
+        }
+    }
+
+    @Before
+    fun setUp() {
+        context = ApplicationProvider.getApplicationContext()
+        cipher = FakeCipher()
+        RoomHistoryRepository.resetForTests(cipher)
+    }
+
+    @After
+    fun tearDown() {
+        RoomHistoryRepository.resetForTests(FakeCipher())
+    }
+
+    private fun payload(pskByte: Int = 7, wifi: Boolean = false) = PairingPayload(
+        port = 8988,
+        pskBase64 = Base64.getEncoder().encodeToString(ByteArray(32) { pskByte.toByte() }),
+        displayName = "Комната",
+        wifiSsid = if (wifi) "TrainChat" else null,
+        wifiPassword = if (wifi) "password123" else null,
+    )
+
+    private fun entry(pskByte: Int = 7) = RoomHistoryEntry(
+        id = "entry-$pskByte",
+        peerName = "Телефон",
+        displayName = "Комната",
+        hostAddress = "192.168.1.5",
+        port = 8988,
+        pskBase64 = payload(pskByte).pskBase64,
+        wifiSsid = null,
+        wifiPassword = null,
+        lastConnectedAt = 1_000L,
+        wasHost = false,
+    )
+
+    @Test
+    fun `legacy shared prefs session is migrated and removed`() {
+        val prefs = context.getSharedPreferences("trainchat", Context.MODE_PRIVATE)
+        val saved = payload()
+        prefs.edit()
+            .putString("session_role", "host")
+            .putString("session_payload", saved.encode())
+            .putLong("session_at", System.currentTimeMillis())
+            .commit()
+
+        RoomHistoryRepository.init(context)
+
+        val restored = RoomHistoryRepository.lastSession.value
+        assertNotNull(restored)
+        assertEquals("host", restored?.role)
+        assertEquals(saved.encode(), restored?.payload)
+        assertNull(
+            "payload не должен остаться в открытых prefs",
+            prefs.getString("session_payload", null),
+        )
+        val onDisk = File(context.filesDir, "room_history.enc").readBytes()
+        assertFalse(
+            "PSK не должен лежать открытым текстом",
+            onDisk.toString(Charsets.UTF_8).contains(saved.pskBase64),
+        )
+    }
+
+    @Test
+    fun `legacy list file is read and rewritten in new format`() {
+        val legacy = listOf(entry(pskByte = 1))
+        val plain = json.encodeToString(legacy).toByteArray(Charsets.UTF_8)
+        File(context.filesDir, "room_history.enc").writeBytes(cipher.encrypt(plain))
+
+        RoomHistoryRepository.init(context)
+
+        assertEquals(legacy, RoomHistoryRepository.entries.value)
+        val rewritten = json.decodeFromString<RoomHistoryFile>(
+            cipher.decrypt(File(context.filesDir, "room_history.enc").readBytes())
+                .toString(Charsets.UTF_8),
+        )
+        assertEquals(legacy, rewritten.entries)
+        assertNull(rewritten.lastSession)
+    }
+
+    @Test
+    fun `last session survives restart with its role`() {
+        RoomHistoryRepository.init(context)
+        RoomHistoryRepository.saveSession("guest", payload())
+
+        // Перезапуск процесса: кэш сброшен, файл остался.
+        RoomHistoryRepository.resetForTests(cipher)
+        RoomHistoryRepository.init(context)
+
+        val restored = RoomHistoryRepository.lastSession.value
+        assertEquals("guest", restored?.role)
+        assertEquals(payload().encode(), restored?.payload)
+    }
+
+    @Test
+    fun `hotspot session is not offered for return`() {
+        RoomHistoryRepository.init(context)
+        RoomHistoryRepository.saveSession("host", payload(wifi = true))
+
+        assertNull(
+            "точка доступа после перезапуска недоступна",
+            RoomHistoryRepository.lastSession.value,
+        )
+    }
+
+    @Test
+    fun `closing session keeps room history`() {
+        RoomHistoryRepository.init(context)
+        RoomHistoryRepository.remember(payload(), "Телефон", wasHost = false)
+        RoomHistoryRepository.saveSession("guest", payload())
+
+        RoomHistoryRepository.clearLastSession()
+
+        assertNull(RoomHistoryRepository.lastSession.value)
+        assertEquals(1, RoomHistoryRepository.entries.value.size)
+
+        // «Очистить историю комнат» не должно заодно стирать последнюю сессию.
+        RoomHistoryRepository.saveSession("guest", payload())
+        RoomHistoryRepository.clear()
+        assertEquals(0, RoomHistoryRepository.entries.value.size)
+        assertNotNull(RoomHistoryRepository.lastSession.value)
+    }
+
+    @Test
+    fun `rooms with the same address but different psk are not merged`() {
+        RoomHistoryRepository.init(context)
+        RoomHistoryRepository.remember(payload(pskByte = 1), "Телефон", wasHost = false)
+        RoomHistoryRepository.remember(payload(pskByte = 2), "Телефон", wasHost = false)
+
+        assertEquals(2, RoomHistoryRepository.entries.value.size)
+
+        // Повторный вход в ту же комнату обновляет запись, а не добавляет новую.
+        RoomHistoryRepository.remember(payload(pskByte = 1), "Телефон", wasHost = false)
+        assertEquals(2, RoomHistoryRepository.entries.value.size)
+    }
+}

@@ -465,10 +465,9 @@ object AppGraph {
     /** Есть сохранённая комната, к которой можно вернуться после перезапуска. */
     fun hasSavedSession(): Boolean {
         if (!initialized) return false
-        val savedAt = SettingsStore.savedSessionAt
-        return SettingsStore.savedSessionPayload != null &&
-            savedAt > 0 &&
-            System.currentTimeMillis() - savedAt < 24 * 60 * 60 * 1000L
+        val saved = RoomHistoryRepository.lastSession.value ?: return false
+        return saved.savedAt > 0 &&
+            System.currentTimeMillis() - saved.savedAt < 24 * 60 * 60 * 1000L
     }
 
     /**
@@ -477,10 +476,10 @@ object AppGraph {
      */
     fun restoreLastSession(): Boolean {
         if (!hasSavedSession()) return false
-        val payload = runCatching {
-            PairingPayload.decode(SettingsStore.savedSessionPayload!!)
-        }.getOrNull() ?: return false
-        val isHost = SettingsStore.savedSessionRole == "host"
+        val saved = RoomHistoryRepository.lastSession.value ?: return false
+        val payload = runCatching { PairingPayload.decode(saved.payload) }.getOrNull()
+            ?: return false
+        val isHost = saved.role == "host"
         if (isHost) {
             connection.startHosting(createHotspot = payload.hasWifi, restore = payload)
         } else {
