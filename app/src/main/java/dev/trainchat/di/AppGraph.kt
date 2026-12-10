@@ -26,6 +26,8 @@ import dev.trainchat.sync.SyncEngine
 import dev.trainchat.proto.MediaUpdate
 import dev.trainchat.proto.PlaybackAction
 import dev.trainchat.util.bestEffort
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -85,7 +87,14 @@ object AppGraph {
         SettingsStore.init(appContext)
         MediaLibraryStore.init(appContext)
         RoomHistoryRepository.init(appContext)
-        scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        // Одна упавшая корутина не должна молча уносить приложение:
+        // пишем причину в диагностику, остальные задачи продолжают работу.
+        val crashHandler = CoroutineExceptionHandler { _, error ->
+            DiagnosticsLog.add(
+                "необработанная ошибка корутины: ${error.message ?: error::class.simpleName}",
+            )
+        }
+        scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + crashHandler)
         val deviceName = Build.MODEL ?: "Android"
         val deviceId = java.util.UUID.randomUUID().toString()
 
@@ -176,10 +185,18 @@ object AppGraph {
                 val player = PlaybackController.peek() ?: return@collect
                 RemoteControlGuard.markRemoteChange(command.positionMs)
 
-                when (command.action) {
-                    PlaybackAction.PLAY -> player.play()
-                    PlaybackAction.PAUSE -> player.pause()
-                    PlaybackAction.SEEK -> player.seekTo(command.positionMs)
+                try {
+                    when (command.action) {
+                        PlaybackAction.PLAY -> player.play()
+                        PlaybackAction.PAUSE -> player.pause()
+                        PlaybackAction.SEEK -> player.seekTo(command.positionMs)
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Throwable) {
+                    DiagnosticsLog.add(
+                        "хост: команда ${command.action} не применена: ${error.message}",
+                    )
                 }
 
                 if (command.action == PlaybackAction.SEEK) {
