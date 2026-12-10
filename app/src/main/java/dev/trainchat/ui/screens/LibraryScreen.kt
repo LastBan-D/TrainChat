@@ -179,21 +179,28 @@ fun LibraryScreen(
         ActivityResultContracts.OpenDocument(),
     ) { uri ->
         if (uri != null) {
-            try {
-                context.contentResolver.takePersistableUriPermission(
-                    uri,
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION,
-                )
-            } catch (_: SecurityException) {
-                // некоторые файловые менеджеры не дают persistable-доступ
+            // Колбэк вызывается на Main: обращение к ContentResolver за именем
+            // файла (и за persistable-разрешением) уводим в IO, иначе выбор
+            // облачного документа подвешивает кадр.
+            scope.launch {
+                try {
+                    withContext(Dispatchers.IO) {
+                        context.contentResolver.takePersistableUriPermission(
+                            uri,
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                        )
+                    }
+                } catch (_: SecurityException) {
+                    // некоторые файловые менеджеры не дают persistable-доступ
+                }
+                val name = withContext(Dispatchers.IO) { displayName(context, uri) }
+                val info = MediaInfo(name = name)
+                MovieLibrary.select(uri, name, info)
+                SettingsStore.movieUri = uri.toString()
+                SettingsStore.movieName = name
+                MediaLibraryStore.upsertInfo(uri, name, info)
+                probeAndStore(uri, name)
             }
-            val name = displayName(context, uri)
-            val info = MediaInfo(name = name)
-            MovieLibrary.select(uri, name, info)
-            SettingsStore.movieUri = uri.toString()
-            SettingsStore.movieName = name
-            MediaLibraryStore.upsertInfo(uri, name, info)
-            probeAndStore(uri, name)
         }
     }
 
