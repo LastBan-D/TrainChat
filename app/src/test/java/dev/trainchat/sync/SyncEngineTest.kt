@@ -392,6 +392,48 @@ class SyncEngineTest {
     }
 
     @Test
+    fun `guest aligns to playing host as soon as first pong arrives`() = runTest {
+        var now = 7_000_000_000L
+        val transport = FakeTransport()
+        val engine = SyncEngine(
+            transport = transport,
+            scope = backgroundScope,
+            isHost = { false },
+            clockNanos = { now },
+        )
+        engine.start()
+        engine.setPlaybackActive(true)
+        runCurrent()
+
+        val ping = transport.sent.filterIsInstance<Ping>().first()
+        // Якорь идущего хоста пришёл раньше первого Pong: цель пока неизвестна.
+        transport.deliver(
+            PlaybackAnchorMessage(positionMs = 42_000, hostTimeNanos = now, playing = true),
+        )
+        runCurrent()
+
+        assertNull("без смещения часов позицию хоста не посчитать", engine.correctionFor(0))
+        assertEquals(0, engine.clockSampleCount.value)
+
+        now += 10_000_000
+        transport.deliver(
+            Pong(
+                nonce = ping.nonce,
+                receivedAtNanos = ping.sentAtNanos + 5_000_000,
+                sentAtNanos = ping.sentAtNanos + 6_000_000,
+            ),
+        )
+        runCurrent()
+
+        // Как только смещение появилось, тот же якорь уже даёт позицию —
+        // это и есть немедленный догон при позднем подключении.
+        assertEquals(1, engine.clockSampleCount.value)
+        val correction = engine.correctionFor(currentPositionMs = 0)
+        assertNotNull(correction)
+        assertTrue("должен быть seek", correction!!.seekToMs != null)
+    }
+
+    @Test
     fun `host receives playback command from guest`() = runTest {
         val transport = FakeTransport()
         val engine = SyncEngine(

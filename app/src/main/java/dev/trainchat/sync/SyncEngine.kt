@@ -54,6 +54,15 @@ class SyncEngine(
     private val _remoteAnchor = MutableStateFlow<PlaybackAnchorMessage?>(null)
     val remoteAnchor: StateFlow<PlaybackAnchorMessage?> = _remoteAnchor.asStateFlow()
 
+    /**
+     * Сколько раз принят годный Pong. Пока смещение часов неизвестно, якорь
+     * идущего хоста нельзя превратить в целевую позицию — гость ждёт первый
+     * Pong. Наблюдатель этого счётчика может сразу пересчитать позицию, не
+     * дожидаясь следующего якоря (при экономии энергии он раз в 8 с).
+     */
+    private val _clockSampleCount = MutableStateFlow(0)
+    val clockSampleCount: StateFlow<Int> = _clockSampleCount.asStateFlow()
+
     private val _commands = MutableSharedFlow<PlaybackCommand>(extraBufferCapacity = 16)
     /** Команды гостя, которые хост должен применить. */
     val commands: SharedFlow<PlaybackCommand> = _commands.asSharedFlow()
@@ -217,6 +226,7 @@ class SyncEngine(
                 val hostSent = message.sentAtNanos
                 val offset = ((hostReceived - sentAt) + (hostSent - receivedAt)) / 2
                 offsets.add(offset)
+                _clockSampleCount.value += 1
             }
 
             else -> Unit

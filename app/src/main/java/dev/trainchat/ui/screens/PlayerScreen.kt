@@ -389,6 +389,16 @@ fun PlayerScreen(
         }
     }
 
+    // Позднее подключение: пока не пришёл первый Pong, смещение часов
+    // неизвестно и якорь идущего хоста не превращается в позицию. Сразу
+    // пересчитываем после первого Pong, не дожидаясь следующего якоря —
+    // иначе при экономии энергии гость до 8 с играет с начала.
+    LaunchedEffect(sync) {
+        sync.clockSampleCount.collect {
+            AppGraph.applyRemoteState(player)
+        }
+    }
+
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
