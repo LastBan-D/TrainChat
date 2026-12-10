@@ -9,6 +9,7 @@ import dev.trainchat.proto.DeviceInfo
 import dev.trainchat.proto.MessageSession
 import dev.trainchat.proto.MessageSessionState
 import dev.trainchat.proto.Role
+import dev.trainchat.proto.SystemEvent
 import dev.trainchat.transport.FakeLinkPair
 import dev.trainchat.transport.Link
 import kotlinx.coroutines.CoroutineDispatcher
@@ -209,6 +210,60 @@ class VirtualPhonesIntegrationTest {
         )
         assertNotNull(guestChat.messages.value.firstOrNull { it.text == "после переподключения" })
         assertTrue(guestChat.messages.value.any { it.imageBase64 != null })
+
+        hostChat.close()
+        guestChat.close()
+    }
+
+    @Test
+    fun `guest cannot spoof system event on host`() = runTest {
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val pair = FakeLinkPair.create()
+        val (hostLink, guestLink) = connectPair(pair.a, pair.b, dispatcher)
+
+        val hostTransport = SwitchableTransport(backgroundScope)
+        val guestTransport = SwitchableTransport(backgroundScope)
+        hostTransport.configureLocal("host-device", "Pixel")
+        guestTransport.configureLocal("guest-device", "Galaxy")
+        val hostChat = ChatRepository(
+            transport = hostTransport,
+            scope = backgroundScope,
+            localId = "host-device",
+            localName = "Pixel",
+        )
+        val guestChat = ChatRepository(
+            transport = guestTransport,
+            scope = backgroundScope,
+            localId = "guest-device",
+            localName = "Galaxy",
+        )
+
+        // Хост — настоящий хост: системные события генерирует только он.
+        hostTransport.attachHostPeer(hostLink.session)
+        guestTransport.attach(guestLink.session)
+        hostChat.start()
+        guestChat.start()
+        runCurrent()
+
+        // Гость шлёт поддельное событие напрямую в транспорт, минуя UI.
+        guestTransport.send(SystemEvent(kind = "join", actorName = "Взломщик", atMillis = 1))
+        runCurrent()
+        assertTrue(
+            "подделка не должна попасть в историю хоста: ${hostChat.messages.value.map { it.text }}",
+            hostChat.messages.value.none { it.isSystem },
+        )
+
+        // Легитимное событие хоста по-прежнему доходит до всех.
+        hostTransport.broadcastSystem("join", "Galaxy")
+        runCurrent()
+        assertTrue(
+            "событие хоста видно у хоста",
+            hostChat.messages.value.any { it.isSystem && it.text.contains("Galaxy") },
+        )
+        assertTrue(
+            "событие хоста доходит до гостя",
+            guestChat.messages.value.any { it.isSystem && it.text.contains("Galaxy") },
+        )
 
         hostChat.close()
         guestChat.close()

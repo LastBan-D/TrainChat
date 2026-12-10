@@ -222,6 +222,10 @@ class SwitchableTransport(private val scope: CoroutineScope) : ChatTransport {
 
             is RoomParticipants -> Unit
 
+            // Системные события приходят только от хоста. Гость не может
+            // записать в историю хоста «X присоединился» с произвольным именем.
+            is SystemEvent -> Unit
+
             is dev.trainchat.proto.MediaUpdate -> {
                 peer.info = peer.info.copy(media = message.media)
                 relay(peer, message)
