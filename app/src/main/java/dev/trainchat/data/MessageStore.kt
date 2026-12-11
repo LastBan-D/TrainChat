@@ -4,6 +4,7 @@ import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import dev.trainchat.chat.ChatMessage
+import dev.trainchat.diag.DiagnosticsLog
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
@@ -169,8 +170,14 @@ class EncryptedMessageStore(context: Context) : MessageStore {
                 file.writeBytes(bytes)
                 tmp.delete()
             }
-        } catch (_: Exception) {
-            // история не должна ронять приложение при ошибке записи
+        } catch (e: Exception) {
+            // История не должна ронять приложение при ошибке записи, но
+            // сбой обязан быть виден: молчаливая «тихая» потеря данных —
+            // худший исход, его нельзя отличить от успешного сохранения.
+            DiagnosticsLog.add(
+                "история: не удалось сохранить комнату $roomId " +
+                    "(${e.javaClass.simpleName}: ${e.message})",
+            )
         }
     }
 

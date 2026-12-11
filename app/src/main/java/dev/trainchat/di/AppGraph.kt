@@ -550,8 +550,11 @@ object AppGraph {
         val token = pickerProbeTokens.next(key)
         // Выбор фиксируем сразу: пользователь мог закрыть экран.
         MovieLibrary.select(uri = uri, name = null, info = null)
-        SettingsStore.movieUri = uri.toString()
-        SettingsStore.movieName = null
+        // Имя прежнего файла не гасим, пока выбор не сменился: повторный
+        // picker того же URI с неудачным probe не должен показывать заглушку
+        // вместо уже известного имени.
+        if (SettingsStore.movieUri != key) SettingsStore.movieName = null
+        SettingsStore.movieUri = key
         MovieLibrary.setProbing(true)
 
         // scope — Main.immediate: публикация и записи в store идут на Main,

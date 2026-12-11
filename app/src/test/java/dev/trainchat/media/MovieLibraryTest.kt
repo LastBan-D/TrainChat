@@ -5,6 +5,8 @@ import dev.trainchat.proto.MediaInfo
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -59,5 +61,35 @@ class MovieLibraryTest {
         MovieLibrary.select(first, "Первый")
 
         assertFalse("Новый выбор не должен оставлять индикатор прошлой пробы", MovieLibrary.probing.value)
+    }
+
+    @Test
+    fun reselectSameUriWithFailedProbeKeepsName() {
+        MovieLibrary.select(first, "Первый", MediaInfo(name = "Первый"))
+
+        // Повторный picker того же файла, у которого probe не удался.
+        MovieLibrary.select(first, null, null)
+
+        assertEquals("Неудачный probe не должен затирать известное имя", "Первый", MovieLibrary.name.value)
+        assertNotNull("Неудачный probe не должен затирать известные параметры", MovieLibrary.info.value)
+    }
+
+    @Test
+    fun updateWithNullKeepsKnownValues() {
+        MovieLibrary.select(first, "Первый", MediaInfo(name = "Первый"))
+
+        MovieLibrary.update(name = null, info = null)
+
+        assertEquals("null в update — это «нет ответа», а не «значения нет»", "Первый", MovieLibrary.name.value)
+        assertNotNull(MovieLibrary.info.value)
+    }
+
+    @Test
+    fun anotherUriClearsPreviousName() {
+        MovieLibrary.select(first, "Первый")
+
+        MovieLibrary.select(second, null)
+
+        assertNull("Имя прежнего фильма не должно показываться у нового", MovieLibrary.name.value)
     }
 }

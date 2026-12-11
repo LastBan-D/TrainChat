@@ -1201,6 +1201,47 @@ class ChatRepositoryTest {
         }
 
     @Test
+    fun `deleting all messages persists empty history`() =
+        kotlinx.coroutines.runBlocking {
+            kotlinx.coroutines.Dispatchers.setMain(kotlinx.coroutines.Dispatchers.Default)
+            val scope = kotlinx.coroutines.CoroutineScope(
+                kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default,
+            )
+            try {
+                val store = SingleFileStore()
+                val repository = ChatRepository(FakeTransport(), scope, store = store)
+                repository.start()
+                repository.switchRoom("room-a")
+                repository.activateRoom()
+                kotlinx.coroutines.withTimeout(10_000) {
+                    while (store.loadCalls < 1) kotlinx.coroutines.delay(20)
+                }
+
+                repository.send("последнее")
+                kotlinx.coroutines.delay(3_500)
+                assertEquals("сообщение должно сохраниться", 1, store.messages.size)
+
+                // Удаляем всё по одному: debounce получит пустой снапшот.
+                // Файл принадлежит комнате (Loaded), поэтому пустота —
+                // результат удалений, а не очистка состояния при
+                // переключении: её надо записать, иначе после рестарта
+                // удалённые сообщения «воскреснут».
+                repository.delete(repository.messages.value.single().id)
+                kotlinx.coroutines.delay(3_500)
+
+                assertEquals(
+                    "удаление последнего сообщения должно записать пустую историю",
+                    emptyList<ChatMessage>(),
+                    store.messages,
+                )
+                repository.close()
+            } finally {
+                scope.cancel()
+                kotlinx.coroutines.Dispatchers.resetMain()
+            }
+        }
+
+    @Test
     fun `history read error never overwrites the file`() =
         kotlinx.coroutines.runBlocking {
             kotlinx.coroutines.Dispatchers.setMain(kotlinx.coroutines.Dispatchers.Default)

@@ -39,10 +39,13 @@ object MovieLibrary {
         // Повторный выбор того же URI (например, тап по только что
         // добавленному фильму, пока ещё считается SHA) не начинает новый
         // выбор и не должен отменять идущий хеш.
-        if (_uri.value != uri) _generation.value += 1
+        val sameUri = _uri.value == uri
+        if (!sameUri) _generation.value += 1
         _uri.value = uri
-        _name.value = name
-        _info.value = info
+        // Неудачный probe того же файла (name/info = null) не должен
+        // затирать уже известные значения: прежний файл — да, они чистятся.
+        _name.value = if (sameUri) name ?: _name.value else name
+        _info.value = if (sameUri) info ?: _info.value else info
         // Новый выбор снимает индикатор прошлой пробы, иначе он может
         // висеть на уже неактуальном фильме.
         _probing.value = false
@@ -54,8 +57,10 @@ object MovieLibrary {
 
     /** Обновить имя/параметры уже выбранного фильма, не меняя выбор и generation. */
     fun update(name: String?, info: MediaInfo?) {
-        _name.value = name
-        _info.value = info
+        // null означает «probe не дал ответа», а не «значения больше нет»:
+        // известное имя/параметры переживают неудачный повторный probe.
+        _name.value = name ?: _name.value
+        _info.value = info ?: _info.value
     }
 
     /** Сбросить выбор фильма (только для тестов). */
