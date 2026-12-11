@@ -1,6 +1,7 @@
 package dev.trainchat.chat
 
 import dev.trainchat.util.bestEffort
+import dev.trainchat.data.HistoryLoad
 import dev.trainchat.data.MessageStore
 import dev.trainchat.proto.ChatAck
 import dev.trainchat.proto.ChatDelete
@@ -21,6 +22,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -41,6 +43,12 @@ class ChatRepository(
     private val store: MessageStore? = null,
     private val localId: String = "local",
     private val localName: String = "Я",
+    /**
+     * A7: если комната меняется, когда связь уже установлена, историю надо
+     * прочитать сразу — второй коллектор в AppGraph может не прислать
+     * повторный `Connected`. В тестах по умолчанию связи нет.
+     */
+    private val isConnected: () -> Boolean = { false },
 ) {
 
     private val _messages = MutableStateFlow<List<ChatMessage>>(emptyList())
@@ -84,6 +92,18 @@ class ChatRepository(
     @Volatile
     private var historyGeneration = 0
 
+    /**
+     * A7: history.enc хранит историю только одной комнаты. Пока комната не
+     * установила соединение, её файл трогать нельзя — иначе чужой QR или
+     * неудачный join затирает историю предыдущей комнаты.
+     */
+    @Volatile
+    private var roomLoaded = false
+
+    /** Чтение истории текущей комнаты не удалось: запись запрещена. */
+    @Volatile
+    private var loadFailed = false
+
     fun start() {
         if (job != null) return
 
@@ -95,13 +115,26 @@ class ChatRepository(
                         // Без комнаты сохранять некуда: история не должна
                         // всплывать в следующей комнате.
                         val room = roomId ?: return@collect
-                        if (suppressPersist) return@collect
+                        if (suppressPersist || loadFailed) return@collect
+
+                        // A7: пустой снапшот может прийти из switchRoom —
+                        // это очистка состояния, а не удаление истории.
+                        // history.enc хранит историю только одной комнаты,
+                        // поэтому writable только если файл уже принадлежит
+                        // этой комнате. Иначе пишем поверх чужой истории.
+                        if (snapshot.isEmpty()) {
+                            val outcome = runCatching {
+                                storeMutex.withLock { messageStore.loadOutcome(room) }
+                            }.getOrDefault(HistoryLoad.Error)
+                            if (outcome !is HistoryLoad.Loaded) return@collect
+                        }
+
                         bestEffort {
                             storeMutex.withLock {
                                 // Пока снапшот ждал debounce, комнату могли
                                 // сменить, а историю — очистить: чужое или
                                 // устаревшее состояние под новым id не пишем.
-                                if (roomId != room || suppressPersist) return@withLock
+                                if (roomId != room || suppressPersist || loadFailed) return@withLock
                                 if (snapshot != _messages.value) return@withLock
                                 messageStore.save(
                                     roomId = room,
@@ -134,22 +167,48 @@ class ChatRepository(
      * Переключение истории на комнату [newRoomId].
      *
      * Для той же комнаты (переподключение) ничего не делает. Для другой —
-     * очищает сообщения и непрочитанные и подгружает историю именно этой
-     * комнаты; история прошлой комнаты больше не видна и не подтверждается.
+     * сохраняет историю старой комнаты **полностью** (debounce 3 с мог не
+     * успеть), очищает сообщения и непрочитанные и ждёт установки связи.
+     * Сам файл новой комнаты не трогается до [activateRoom]: чужой QR или
+     * неудачный join не должны затирать историю предыдущей комнаты.
      */
     fun switchRoom(newRoomId: String) {
         val room = newRoomId.trim()
         if (room.isEmpty() || room == roomId) return
 
         val messageStore = store
+        val oldRoom = roomId
 
-        // Гасим запись ДО смены roomId: иначе «висящая» debounce-эмиссия
-        // прошлой комнаты могла бы сохранить её историю под новым id.
+        // Гасим запись ДО смены roomId и ДО снапшота: иначе «висящая»
+        // debounce-эмиссия прошлой комнаты могла бы сохранить её историю
+        // под новым id, а сообщение между снапшотом и сменой — пропасть.
         if (messageStore != null) suppressPersist = true
+        val oldSnapshot = _messages.value
+        val canSaveOld = messageStore != null && oldRoom != null && roomLoaded && !loadFailed
+
+        // Блокирующая запись здесь — не «синхронный IO ради удобства», а
+        // гарантия порядка: в history.enc только одна комната, поэтому
+        // новая история не должна записаться раньше старой. Debounce мог
+        // не успеть записать последние сообщения, поэтому пишем снапшот
+        // целиком. Пустую историю не сохраняем — это не удаление, а отсутствие
+        // комнаты; настоящая очистка делается в [clear].
+        if (canSaveOld && oldSnapshot.isNotEmpty()) {
+            runBlocking(Dispatchers.IO) {
+                bestEffort {
+                    storeMutex.withLock {
+                        val messages = compactImages(oldSnapshot.takeLast(MAX_STORED))
+                        if (messages.isNotEmpty()) {
+                            messageStore!!.save(oldRoom!!, messages)
+                        }
+                    }
+                }
+            }
+        }
 
         historyGeneration += 1
-        val generation = historyGeneration
         roomId = room
+        roomLoaded = false
+        loadFailed = false
         lastTypingSentAt = -10_000L
         _messages.value = emptyList()
         _unread.value = 0
@@ -161,46 +220,68 @@ class ChatRepository(
         pendingTimeouts.clear()
         typingStopJob?.cancel()
         typingExpireJob?.cancel()
+        loadJob?.cancel()
+        loadJob = null
 
-        if (messageStore == null) return
+        // Комната уже в Connected, а повторного события status может не быть.
+        // Не загружаем историю «в пустоту» — только при реальной связи.
+        if (isConnected()) activateRoom()
+    }
+
+    /**
+     * Комната установила соединение — теперь можно прочитать её историю.
+     * Вызывается из AppGraph при `ConnectionStatus.Connected`.
+     */
+    fun activateRoom() {
+        val messageStore = store ?: return
+        val room = roomId ?: return
+        if (roomLoaded) return
+
+        val generation = historyGeneration
         loadJob?.cancel()
         loadJob = scope.launch(Dispatchers.IO) {
-            val loaded = runCatching {
-                storeMutex.withLock { messageStore.load(room) }
-            }.getOrDefault(emptyList())
+            val outcome = runCatching {
+                storeMutex.withLock { messageStore.loadOutcome(room) }
+            }.getOrDefault(HistoryLoad.Error)
 
-            val snapshotToPersist = withContext(Dispatchers.Main.immediate) {
+            val merged = withContext(Dispatchers.Main.immediate) {
                 // Пока шла загрузка, комнату могли сменить или очистить.
                 if (generation != historyGeneration || roomId != room) return@withContext null
+                if (outcome is HistoryLoad.Error) {
+                    // Файл битый/ключ отозван: не перезаписываем его,
+                    // и запрещаем запись до следующей смены комнаты.
+                    loadFailed = true
+                    suppressPersist = false
+                    return@withContext null
+                }
+                val loaded = (outcome as? HistoryLoad.Loaded)?.messages.orEmpty()
                 // Сообщения, пришедшие за время загрузки, не теряем.
-                val mergedAll = (loaded + _messages.value)
+                val all = (loaded + _messages.value)
                     .associateBy { it.id }
                     .values
                     .sortedWith(compareBy({ it.sentAtMillis }, { it.id }))
-                val merged = mergedAll.takeLast(MAX_IN_MEMORY)
-                _messages.value = merged
-                seen.addAll(merged.map { it.id })
-                _unread.value = merged.count {
+                    .takeLast(MAX_IN_MEMORY)
+                _messages.value = all
+                seen.addAll(all.map { it.id })
+                _unread.value = all.count {
                     !it.isMine && !it.isSystem && it.status != MessageStatus.Read
                 }
+                roomLoaded = true
+                loadFailed = false
                 suppressPersist = false
-                // Debounce-эмиссия, пришедшая во время загрузки, была
-                // отброшена, а merged может совпасть с текущим значением
-                // (StateFlow не эмитит). Сохраняем принудительно.
-                _messages.value
+                all
             }
 
-            if (snapshotToPersist == null) return@launch
+            // Пустая history.enc — это отсутствие истории, а не повод её
+            // создавать: пока в комнате нет сообщений, файл не трогаем.
+            if (merged.isNullOrEmpty()) return@launch
             bestEffort {
                 storeMutex.withLock {
-                    if (roomId != room || suppressPersist) return@withLock
-                    // За время загрузки состояние могло снова измениться:
-                    // тогда актуальную запись сделает следующая эмиссия.
-                    if (snapshotToPersist != _messages.value) return@withLock
-                    messageStore.save(
-                        roomId = room,
-                        messages = compactImages(snapshotToPersist.takeLast(MAX_STORED)),
-                    )
+                    if (generation != historyGeneration || roomId != room || suppressPersist || loadFailed) {
+                        return@withLock
+                    }
+                    if (merged != _messages.value) return@withLock
+                    messageStore.save(room, compactImages(merged.takeLast(MAX_STORED)))
                 }
             }
         }
@@ -333,9 +414,10 @@ class ChatRepository(
         job = null
         persistJob = null
         loadJob = null
-        // Отменённая загрузка не успеет снять флаг; без сброса повторный
+        // Отменённая загрузка не успеет снять флаги; без сброса повторный
         // start() навсегда перестал бы сохранять историю.
         suppressPersist = false
+        loadFailed = false
     }
 
     /** Полная очистка истории (файл на диске тоже). */
@@ -345,6 +427,8 @@ class ChatRepository(
         loadJob?.cancel()
         loadJob = null
         suppressPersist = false
+        loadFailed = false
+        roomLoaded = false
         lastTypingSentAt = -10_000L
         _messages.value = emptyList()
         _unread.value = 0

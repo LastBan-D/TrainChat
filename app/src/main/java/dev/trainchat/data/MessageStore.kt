@@ -14,9 +14,32 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
+/**
+ * Результат чтения истории: важно отличать «пусто» от «не прочитали».
+ *
+ * Если файл битый или ключ отозван, возвращается [Error]; в этом случае
+ * историю нельзя перезаписывать — иначе ошибочное чтение превращается в
+ * потерю данных.
+ */
+sealed interface HistoryLoad {
+    data class Loaded(val messages: List<ChatMessage>) : HistoryLoad
+    /** Файла нет, он пуст или принадлежит другой комнате. */
+    data object Empty : HistoryLoad
+    /** Чтение/дешифрование/разбор не удались: файл трогать нельзя. */
+    data object Error : HistoryLoad
+}
+
 interface MessageStore {
     /** @return историю только этой комнаты; для чужой комнаты — пусто. */
     fun load(roomId: String): List<ChatMessage>
+
+    /**
+     * Аккуратное чтение с различением пустой комнаты и ошибки.
+     * Реализации по умолчанию достаточно для тестовых in-memory сторов.
+     */
+    fun loadOutcome(roomId: String): HistoryLoad = runCatching { load(roomId) }
+        .fold(onSuccess = { HistoryLoad.Loaded(it) }, onFailure = { HistoryLoad.Error })
+
     fun save(roomId: String, messages: List<ChatMessage>)
     fun clear()
 }
@@ -62,21 +85,38 @@ class EncryptedMessageStore(context: Context) : MessageStore {
 
     private val file = File(context.filesDir, "history.enc")
 
-    override fun load(roomId: String): List<ChatMessage> = runCatching {
-        if (!file.exists()) return emptyList()
-        val bytes = file.readBytes()
-        if (bytes.size <= 12) return emptyList()
+    override fun load(roomId: String): List<ChatMessage> = when (val result = loadOutcome(roomId)) {
+        is HistoryLoad.Loaded -> result.messages
+        else -> emptyList()
+    }
 
-        val nonce = bytes.copyOfRange(0, 12)
-        val payload = bytes.copyOfRange(12, bytes.size)
+    /**
+     * A7: пустая комната и ошибка чтения — разные вещи. При [HistoryLoad.Error]
+     * вызывающий обязан оставить файл в покое, иначе битая история затирается.
+     */
+    override fun loadOutcome(roomId: String): HistoryLoad {
+        if (!file.exists()) return HistoryLoad.Empty
+        val bytes = runCatching { file.readBytes() }
+            .getOrElse { return HistoryLoad.Error }
+        if (bytes.size <= 12) return HistoryLoad.Error
 
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, nonce))
-        val plain = cipher.doFinal(payload)
+        val plain = runCatching<ByteArray> {
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(
+                Cipher.DECRYPT_MODE,
+                key(),
+                GCMParameterSpec(128, bytes.copyOfRange(0, 12)),
+            )
+            cipher.doFinal(bytes.copyOfRange(12, bytes.size))
+        }.getOrElse { return HistoryLoad.Error }
 
         // Формат 2.3.2+; старый список сообщений комнате не принадлежит.
-        decodeHistory(roomId, plain)
-    }.getOrDefault(emptyList())
+        val stored = runCatching {
+            historyJson.decodeFromString<StoredHistory>(plain.toString(Charsets.UTF_8))
+        }.getOrElse { return HistoryLoad.Error }
+        if (stored.roomId != roomId) return HistoryLoad.Empty
+        return HistoryLoad.Loaded(stored.messages)
+    }
 
     override fun save(roomId: String, messages: List<ChatMessage>) {
         try {

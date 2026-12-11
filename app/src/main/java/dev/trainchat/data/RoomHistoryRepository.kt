@@ -162,11 +162,14 @@ object RoomHistoryRepository {
         }
     }
 
-    /** Закрыть комнату, не стирая историю: «Вернуться» больше не предлагается. */
+    /**
+     * Закрыть комнату, не стирая историю: «Вернуться» больше не предлагается.
+     * A7: пишем null даже если в памяти уже null — иначе неудачная запись
+     * hotspot-сессии оставляет прежнюю сессию на диске.
+     */
     fun clearLastSession() {
         synchronized(lock) {
             if (!initialized) return
-            if (_lastSession.value == null) return
             _lastSession.value = null
             writeLocked(_entries.value, null)
         }
@@ -178,6 +181,10 @@ object RoomHistoryRepository {
             if (!initialized) return
             _entries.value = emptyList()
             writeLocked(emptyList(), _lastSession.value)
+            // Карантин и временный файл тоже могут содержать старые PSK
+            // и Wi-Fi-пароли: после «Очистить историю» их не должно быть.
+            File(file.parentFile, "$FILE_NAME.bak").delete()
+            File(file.parentFile, "$FILE_NAME.tmp").delete()
         }
     }
 
@@ -283,20 +290,22 @@ object RoomHistoryRepository {
     private fun migrateLegacyPrefs(context: Context) {
         val prefs: SharedPreferences =
             context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val payload = prefs.getString(LEGACY_KEY_PAYLOAD, null) ?: return
+        val payload = prefs.getString(LEGACY_KEY_PAYLOAD, null)
+        val role = prefs.getString(LEGACY_KEY_ROLE, null)
         val savedAt = prefs.getLong(LEGACY_KEY_AT, 0L)
-        val role = prefs.getString(LEGACY_KEY_ROLE, null) ?: return
-        if (savedAt <= 0L) return
+
+        // A7: при любом неполном наборе удаляем ВСЕ три ключа. Раньше
+        // early return оставлял «хвосты» session_* в открытых prefs навсегда.
+        if (payload == null || role == null || savedAt <= 0L) {
+            dropLegacyPrefs(prefs)
+            return
+        }
 
         // Не тащим в «Вернуться» hotspot-сессию (её сеть после перезапуска
         // недоступна) и мусор, который не декодируется.
         val decoded = runCatching { PairingPayload.decode(payload) }.getOrNull()
         if (decoded == null || decoded.hasWifi) {
-            prefs.edit {
-                remove(LEGACY_KEY_ROLE)
-                remove(LEGACY_KEY_PAYLOAD)
-                remove(LEGACY_KEY_AT)
-            }
+            dropLegacyPrefs(prefs)
             return
         }
 
@@ -304,13 +313,16 @@ object RoomHistoryRepository {
         val existing = _lastSession.value
         val chosen = if (existing != null && existing.savedAt >= legacy.savedAt) existing else legacy
         _lastSession.value = chosen
-        val saved = writeLocked(_entries.value, chosen)
-        if (saved) {
-            prefs.edit {
-                remove(LEGACY_KEY_ROLE)
-                remove(LEGACY_KEY_PAYLOAD)
-                remove(LEGACY_KEY_AT)
-            }
+        if (writeLocked(_entries.value, chosen)) dropLegacyPrefs(prefs)
+        // При сбое записи ключи оставляем: так сессия не потеряется,
+        // а миграция повторится при следующем запуске.
+    }
+
+    private fun dropLegacyPrefs(prefs: SharedPreferences) {
+        prefs.edit {
+            remove(LEGACY_KEY_ROLE)
+            remove(LEGACY_KEY_PAYLOAD)
+            remove(LEGACY_KEY_AT)
         }
     }
 

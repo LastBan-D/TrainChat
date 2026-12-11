@@ -140,6 +140,9 @@ object AppGraph {
             store = EncryptedMessageStore(appContext),
             localId = deviceId,
             localName = deviceName,
+            isConnected = {
+                ::connection.isInitialized && connection.status.value == ConnectionStatus.Connected
+            },
         )
         chat.start()
 
@@ -261,6 +264,9 @@ object AppGraph {
                     }
 
                     ConnectionStatus.Connected -> {
+                        // История комнаты читается только после установки связи:
+                        // чужой QR или неудачный join не должны её затирать.
+                        chat.activateRoom()
                         startService(connection.peer.value?.name)
                         sync.start()
                         connection.lastPayload.value?.takeIf { !it.hasWifi }?.let { payload ->

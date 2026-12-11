@@ -36,6 +36,7 @@ class RoomHistoryRepositoryTest {
     private class FakeCipher : RoomHistoryCipher {
         private var key: Byte = 0x5A
         var failWrites = false
+        var resetKeyCalls = 0
 
         override fun encrypt(plain: ByteArray): ByteArray {
             if (failWrites) throw java.io.IOException("нет места")
@@ -57,6 +58,7 @@ class RoomHistoryRepositoryTest {
         }
 
         override fun resetKey() {
+            resetKeyCalls++
             key = 0x77
         }
     }
@@ -217,6 +219,11 @@ class RoomHistoryRepositoryTest {
         )
         assertTrue(RoomHistoryRepository.entries.value.isEmpty())
         assertNull(RoomHistoryRepository.lastSession.value)
+        assertEquals(
+            "ключ должен быть реально сброшен, а не только файл в карантин",
+            1,
+            cipher.resetKeyCalls,
+        )
     }
 
     @Test
@@ -257,5 +264,57 @@ class RoomHistoryRepositoryTest {
         assertEquals(saved.encode(), prefs.getString("session_payload", null))
         assertEquals("host", prefs.getString("session_role", null))
         assertTrue((prefs.getLong("session_at", 0L)) > 0L)
+    }
+
+    @Test
+    fun `hotspot session after guest clears saved session on disk`() {
+        RoomHistoryRepository.init(context)
+        RoomHistoryRepository.saveSession("guest", payload())
+        val file = File(context.filesDir, "room_history.enc")
+        val before = json.decodeFromString<RoomHistoryFile>(
+            cipher.decrypt(file.readBytes()).toString(Charsets.UTF_8),
+        )
+        assertNotNull("гостевая сессия записана", before.lastSession)
+
+        RoomHistoryRepository.saveSession("host", payload(wifi = true))
+        val after = json.decodeFromString<RoomHistoryFile>(
+            cipher.decrypt(file.readBytes()).toString(Charsets.UTF_8),
+        )
+        assertNull("hotspot-сессия стирает сохранённую на диске", after.lastSession)
+        assertNull(RoomHistoryRepository.lastSession.value)
+
+        RoomHistoryRepository.resetForTests(cipher)
+        RoomHistoryRepository.init(context)
+        assertNull("после перезапуска возврат не предлагается", RoomHistoryRepository.lastSession.value)
+    }
+
+    @Test
+    fun `clear removes quarantined backup and temp file`() {
+        val dir = context.filesDir
+        val backup = File(dir, "room_history.enc.bak")
+        val tmp = File(dir, "room_history.enc.tmp")
+        backup.writeBytes(byteArrayOf(1, 2, 3))
+        tmp.writeBytes(byteArrayOf(4, 5, 6))
+
+        RoomHistoryRepository.init(context)
+        RoomHistoryRepository.clear()
+
+        assertFalse("карантин может содержать старый PSK", backup.exists())
+        assertFalse("временный файл тоже может содержать PSK", tmp.exists())
+    }
+
+    @Test
+    fun `incomplete legacy prefs are fully removed`() {
+        val prefs = context.getSharedPreferences("trainchat", Context.MODE_PRIVATE)
+        prefs.edit()
+            .putString("session_role", "host")
+            .putLong("session_at", System.currentTimeMillis())
+            .commit()
+
+        RoomHistoryRepository.init(context)
+
+        assertNull(prefs.getString("session_role", null))
+        assertNull(prefs.getString("session_payload", null))
+        assertEquals(0L, prefs.getLong("session_at", 0L))
     }
 }
