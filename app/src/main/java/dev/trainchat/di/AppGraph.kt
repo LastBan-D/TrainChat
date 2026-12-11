@@ -510,11 +510,16 @@ object AppGraph {
     fun ensureMovieSha(uri: android.net.Uri) {
         if (!initialized) return
         val key = uri.toString()
+        // Только для записей библиотеки: SHA без имени создал бы в библиотеке
+        // безымянную запись.
+        if (MediaLibraryStore.movies.value.none { it.uri == key }) return
         // Picker-probe того же файла уже считает SHA, да и повторный тап по
         // записи не должен запускать второй полный расчёт.
         if (pickerProbeTokens.isActive(key)) return
-        if (!shaProbes.tryStart(key)) return
         scope.launch {
+            // tryStart внутри корутины: отменённый scope не оставит URI
+            // навсегда в guard.
+            if (!shaProbes.tryStart(key)) return@launch
             try {
                 val sha = withContext(Dispatchers.IO) {
                     runCatching { MediaProbe.sha256(appContext, uri) }.getOrNull()
@@ -564,7 +569,15 @@ object AppGraph {
 
                 val resolver = MovieSelectionResolver(
                     probeMetadata = { u, n -> MediaProbe.probe(appContext, u, n) },
-                    probeSha256 = { u -> MediaProbe.sha256(appContext, u) },
+                    probeSha256 = { u ->
+                        // ensureMovieSha/restore уже считает SHA этого файла —
+                        // второй полный проход по большому/облачному файлу не нужен.
+                        if (shaProbes.isActive(u.toString())) {
+                            null
+                        } else {
+                            MediaProbe.sha256(appContext, u)
+                        }
+                    },
                 )
                 val info = try {
                     resolver.resolve(uri, null) { metadata ->
@@ -600,11 +613,29 @@ object AppGraph {
                 if (MovieLibrary.uri.value != uri || SettingsStore.movieUri != uri.toString()) {
                     return@launch
                 }
-                MovieLibrary.setInfo(info)
+                // SHA мог успеть досчитать ensureMovieSha/restore, пока шёл
+                // metadata-probe: не затираем его null-хешем.
+                val storedSha = MediaLibraryStore.movies.value
+                    .firstOrNull { it.uri == key }?.sha256
+                MovieLibrary.setInfo(
+                    if (info?.sha256 == null && storedSha != null) {
+                        info?.copy(sha256 = storedSha)
+                    } else {
+                        info
+                    },
+                )
                 // null-имя не затирает уже известное имя записи в библиотеке.
                 MediaLibraryStore.upsertInfo(uri, MovieLibrary.name.value, info)
             } finally {
                 pickerProbeTokens.finish(key, token)
+                // SHA picker не получился (или был пропущен из-за guard), но
+                // файл уже в библиотеке: досчитываем, чтобы выбор из библиотеки
+                // не остался без хеша. ensureMovieSha сам проверит запись.
+                if (MovieLibrary.uri.value == uri && SettingsStore.movieUri == key &&
+                    MovieLibrary.info.value?.sha256 == null
+                ) {
+                    ensureMovieSha(uri)
+                }
             }
         }
     }
