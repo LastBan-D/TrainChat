@@ -19,6 +19,7 @@ import dev.trainchat.media.MediaLibraryStore
 import dev.trainchat.media.MediaProbe
 import dev.trainchat.media.PlaybackController
 import dev.trainchat.media.MovieLibrary
+import dev.trainchat.media.MovieSelectionResolver
 import dev.trainchat.media.RemoteControlGuard
 import dev.trainchat.notify.ChatNotificationCoordinator
 import dev.trainchat.service.ChatSyncService
@@ -67,9 +68,6 @@ object AppGraph {
      */
     private var sessionStartedAtMillis = 0L
 
-    /** Токен выбора фильма: старый probe не должен перетереть новый выбор. */
-    private var movieSelectionGeneration = 0L
-
     lateinit var chat: ChatRepository
         private set
 
@@ -106,10 +104,14 @@ object AppGraph {
         // к файлу реально сохранился (не все файловые менеджеры дают persistable URI).
         SettingsStore.movieUri?.let { raw ->
             runCatching { android.net.Uri.parse(raw) }.getOrNull()?.let { uri ->
-                scope.launch(Dispatchers.IO) {
-                    val readable = runCatching {
-                        appContext.contentResolver.openFileDescriptor(uri, "r")?.use { true } ?: false
-                    }.getOrDefault(false)
+                // scope — Main.immediate: проверки и записи не гоняются
+                // с выбором пользователя и со сканированием библиотеки.
+                scope.launch {
+                    val readable = withContext(Dispatchers.IO) {
+                        runCatching {
+                            appContext.contentResolver.openFileDescriptor(uri, "r")?.use { true } ?: false
+                        }.getOrDefault(false)
+                    }
 
                     if (!readable) {
                         // Не затираем выбор, сделанный пользователем за это время.
@@ -117,24 +119,27 @@ object AppGraph {
                         return@launch
                     }
                     // Пока шла проверка, пользователь мог открыть другой фильм —
-                    // выбран пользователем — восстановление не должно вклиниться.
+                    // восстановление не должно вклиниться.
                     if (MovieLibrary.uri.value != null || SettingsStore.movieUri != raw) return@launch
 
                     val name = SettingsStore.movieName
                     MovieLibrary.select(uri = uri, name = name)
-                    val info = MediaProbe.probe(appContext, uri, name)
+                    val generation = MovieLibrary.generation.value
+                    MovieLibrary.setProbing(true)
+                    val info = withContext(Dispatchers.IO) {
+                        runCatching { MediaProbe.probe(appContext, uri, name) }.getOrNull()
+                    }
                     // Пользователь мог выбрать другой фильм, пока шёл probe:
                     // info старого файла не должен лечь к новому URI.
-                    if (MovieLibrary.uri.value != uri) return@launch
+                    if (MovieLibrary.generation.value != generation) return@launch
+                    if (MovieLibrary.uri.value != uri || SettingsStore.movieUri != raw) return@launch
+                    MovieLibrary.setProbing(false)
                     // Имя могло не сохраниться (выбор прервали до запроса):
                     // берём его из ContentResolver и запоминаем.
                     val resolved = name ?: info?.name
-                    if (name == null && resolved != null) {
-                        MovieLibrary.select(uri = uri, name = resolved)
-                        SettingsStore.movieName = resolved
-                    }
-                    MovieLibrary.setInfo(info)
-                    MediaLibraryStore.upsertInfo(uri, resolved ?: "Фильм", info)
+                    if (name == null && resolved != null) SettingsStore.movieName = resolved
+                    MovieLibrary.update(name = resolved, info = info)
+                    MediaLibraryStore.upsertInfo(uri, resolved, info)
                 }
             }
         }
@@ -449,49 +454,62 @@ object AppGraph {
     /**
      * Выбор фильма через системный picker.
      *
-     * Резолв имени и probe идут в app-scope, а не в scope экрана: уход из
-     * библиотеки до запроса имени больше не оставляет «Фильм» в настройках
-     * и заглушку в `MovieLibrary.info` (её видят собеседник и плеер). Info
-     * публикуется только после настоящего probe, SHA-256 считается сразу —
-     * иначе ломаются выбор фильма по хешу и проверка расхождения файлов.
+     * Две фазы: сначала быстрые метаданные — имя сразу уходит в UI, настройки
+     * и библиотеку; затем отдельно SHA-256. Так большой/облачный файл не
+     * держит заглушку до конца хеширования, но хеш всё равно считается
+     * (от него зависят выбор фильма по хешу и проверка расхождения файлов).
+     * Резолв идёт в app-scope: уход с экрана не отменяет имя/параметры.
      */
     fun selectPickedMovie(uri: android.net.Uri) {
         if (!initialized) return
-        // Токен выбора: устаревший probe не должен перетереть более новый.
-        val generation = ++movieSelectionGeneration
         // Выбор фиксируем сразу: пользователь мог закрыть экран.
         MovieLibrary.select(uri = uri, name = null, info = null)
+        val generation = MovieLibrary.generation.value
         SettingsStore.movieUri = uri.toString()
         SettingsStore.movieName = null
         MovieLibrary.setProbing(true)
 
-        // scope — Main.immediate: финальные записи идут на Main, поэтому
-        // не гоняются с другими выборами и со сканированием библиотеки.
+        // scope — Main.immediate: публикация и записи в store идут на Main,
+        // поэтому не гоняются с другими выборами и сканированием библиотеки.
         scope.launch {
-            val info = withContext(Dispatchers.IO) {
+            withContext(Dispatchers.IO) {
                 runCatching {
                     appContext.contentResolver.takePersistableUriPermission(
                         uri,
                         android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION,
                     )
                 }
-                runCatching {
-                    MediaProbe.probe(appContext, uri, null, computeSha256 = true)
-                }.getOrNull()
             }
+
+            val resolver = MovieSelectionResolver(
+                probeMetadata = { u, n -> MediaProbe.probe(appContext, u, n) },
+                probeSha256 = { u -> MediaProbe.sha256(appContext, u) },
+            )
+            val info = resolver.resolve(uri, null) { metadata ->
+                if (generation != MovieLibrary.generation.value) return@resolve false
+                if (MovieLibrary.uri.value != uri || SettingsStore.movieUri != uri.toString()) {
+                    return@resolve false
+                }
+                // Имя не подставляем заглушкой: при неудачном probe пусть
+                // восстановление при следующем старте перезапросит его.
+                val name = metadata?.name
+                if (name != null) SettingsStore.movieName = name
+                // update, а не select: generation уже принадлежит этому выбору.
+                MovieLibrary.update(name = name, info = metadata)
+                MediaLibraryStore.upsertInfo(uri, name, metadata)
+                true
+            }
+
             // Индикатор гасим только актуальный выбор: устаревшая корутина
             // не должна скрыть «Проверяем файл…» у нового.
-            if (generation != movieSelectionGeneration) return@launch
+            if (generation != MovieLibrary.generation.value) return@launch
             MovieLibrary.setProbing(false)
             if (MovieLibrary.uri.value != uri || SettingsStore.movieUri != uri.toString()) {
                 return@launch
             }
-            // Имя не подставляем заглушкой: при неудачном probe пусть
-            // восстановление при следующем старте перезапросит его.
-            val name = info?.name
-            if (name != null) SettingsStore.movieName = name
-            MovieLibrary.select(uri = uri, name = name, info = info)
-            MediaLibraryStore.upsertInfo(uri, name ?: uri.lastPathSegment ?: "Фильм", info)
+            MovieLibrary.setInfo(info)
+            // null-имя не затирает уже известное имя записи в библиотеке.
+            MediaLibraryStore.upsertInfo(uri, MovieLibrary.name.value, info)
         }
     }
 

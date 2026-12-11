@@ -22,17 +22,34 @@ object MovieLibrary {
     private val _probing = MutableStateFlow(false)
     val probing: StateFlow<Boolean> = _probing.asStateFlow()
 
+    /**
+     * Номер выбора: растёт при каждом `select`. Долгий probe сверяет его,
+     * чтобы устаревший выбор не перетёр более новый (в том числе из библиотеки).
+     */
+    private val _generation = MutableStateFlow(0L)
+    val generation: StateFlow<Long> = _generation.asStateFlow()
+
     fun setProbing(value: Boolean) {
         _probing.value = value
     }
 
     fun select(uri: Uri, name: String?, info: MediaInfo? = null) {
+        _generation.value += 1
         _uri.value = uri
         _name.value = name
         _info.value = info
+        // Новый выбор снимает индикатор прошлой пробы, иначе он может
+        // висеть на уже неактуальном фильме.
+        _probing.value = false
     }
 
     fun setInfo(info: MediaInfo?) {
+        _info.value = info
+    }
+
+    /** Обновить имя/параметры уже выбранного фильма, не меняя выбор и generation. */
+    fun update(name: String?, info: MediaInfo?) {
+        _name.value = name
         _info.value = info
     }
 }

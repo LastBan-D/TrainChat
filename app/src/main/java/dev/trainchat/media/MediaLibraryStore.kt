@@ -88,13 +88,13 @@ object MediaLibraryStore {
         persist()
     }
 
-    fun upsertInfo(uri: Uri, name: String, info: MediaInfo?) {
+    fun upsertInfo(uri: Uri, name: String?, info: MediaInfo?) {
         val existing = _movies.value.firstOrNull { it.uri == uri.toString() }
         if (existing == null) {
             add(
                 LibraryMovie(
                     uri = uri.toString(),
-                    name = name,
+                    name = name ?: uri.lastPathSegment ?: "Фильм",
                     durationMs = info?.durationMs,
                     sizeBytes = info?.sizeBytes,
                     sha256 = info?.sha256,
@@ -104,7 +104,9 @@ object MediaLibraryStore {
             _movies.value = _movies.value.map {
                 if (it.uri == uri.toString()) {
                     it.copy(
-                        name = name,
+                        // null — имя неизвестно (сбой probe): не затираем прежнее
+                        // хорошее имя заглушкой.
+                        name = name ?: it.name,
                         durationMs = info?.durationMs ?: it.durationMs,
                         sizeBytes = info?.sizeBytes ?: it.sizeBytes,
                         sha256 = info?.sha256 ?: it.sha256,

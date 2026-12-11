@@ -52,12 +52,19 @@ object MediaProbe {
                     name = name,
                     sizeBytes = size,
                     durationMs = duration,
-                    sha256 = if (computeSha256) sha256(context, uri) else null,
+                    sha256 = if (computeSha256) sha256Blocking(context, uri) else null,
                 )
             }
         }
 
-    private fun sha256(context: Context, uri: Uri): String? = runCatching {
+    /**
+     * Только SHA-256 файла — отдельно от метаданных, чтобы имя и размер можно
+     * было показать сразу, не дожидаясь полного чтения большого/облачного файла.
+     */
+    suspend fun sha256(context: Context, uri: Uri): String? =
+        withContext(Dispatchers.IO) { sha256Blocking(context, uri) }
+
+    private fun sha256Blocking(context: Context, uri: Uri): String? = runCatching {
         val digest = MessageDigest.getInstance("SHA-256")
         context.contentResolver.openInputStream(uri)?.use { input ->
             val buffer = ByteArray(64 * 1024)
