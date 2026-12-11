@@ -479,8 +479,10 @@ object AppGraph {
                     MediaProbe.probe(appContext, uri, null, computeSha256 = true)
                 }.getOrNull()
             }
-            MovieLibrary.setProbing(false)
+            // Индикатор гасим только актуальный выбор: устаревшая корутина
+            // не должна скрыть «Проверяем файл…» у нового.
             if (generation != movieSelectionGeneration) return@launch
+            MovieLibrary.setProbing(false)
             if (MovieLibrary.uri.value != uri || SettingsStore.movieUri != uri.toString()) {
                 return@launch
             }
