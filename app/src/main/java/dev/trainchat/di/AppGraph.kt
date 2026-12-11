@@ -508,52 +508,60 @@ object AppGraph {
         // scope — Main.immediate: публикация и записи в store идут на Main,
         // поэтому не гоняются с другими выборами и сканированием библиотеки.
         scope.launch {
-            withContext(Dispatchers.IO) {
-                runCatching {
-                    appContext.contentResolver.takePersistableUriPermission(
-                        uri,
-                        android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION,
-                    )
-                }
-            }
-
-            val resolver = MovieSelectionResolver(
-                probeMetadata = { u, n -> MediaProbe.probe(appContext, u, n) },
-                probeSha256 = { u -> MediaProbe.sha256(appContext, u) },
-            )
-            val info = try {
-                resolver.resolve(uri, null) { metadata ->
-                    if (!pickerProbeTokens.isCurrent(key, token)) return@resolve false
-                    if (MovieLibrary.uri.value != uri || SettingsStore.movieUri != uri.toString()) {
-                        return@resolve false
+            try {
+                withContext(Dispatchers.IO) {
+                    runCatching {
+                        appContext.contentResolver.takePersistableUriPermission(
+                            uri,
+                            android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                        )
                     }
-                    // Имя не подставляем заглушкой: при неудачном probe пусть
-                    // восстановление при следующем старте перезапросит его.
-                    val name = metadata?.name
-                    if (name != null) SettingsStore.movieName = name
-                    // update, а не select: выбор уже зафиксирован в начале.
-                    MovieLibrary.update(name = name, info = metadata)
-                    MediaLibraryStore.upsertInfo(uri, name, metadata)
-                    true
                 }
-            } finally {
-                // Индикатор гасим только у актуального picker-probe: старая
-                // корутина не должна скрыть «Проверяем файл…» у нового выбора.
-                if (pickerProbeTokens.isCurrent(key, token) && MovieLibrary.uri.value == uri) {
-                    MovieLibrary.setProbing(false)
-                }
-            }
 
-            // Хеш того же URI актуален, даже если пользователь успел открыть
-            // этот фильм из библиотеки: файл не изменился. Но A → B → A не
-            // должен дать старой корутине переписать результат.
-            if (!pickerProbeTokens.isCurrent(key, token)) return@launch
-            if (MovieLibrary.uri.value != uri || SettingsStore.movieUri != uri.toString()) {
-                return@launch
+                val resolver = MovieSelectionResolver(
+                    probeMetadata = { u, n -> MediaProbe.probe(appContext, u, n) },
+                    probeSha256 = { u -> MediaProbe.sha256(appContext, u) },
+                )
+                val info = try {
+                    resolver.resolve(uri, null) { metadata ->
+                        if (!pickerProbeTokens.isCurrent(key, token)) return@resolve false
+                        if (MovieLibrary.uri.value != uri || SettingsStore.movieUri != uri.toString()) {
+                            return@resolve false
+                        }
+                        // Имя не подставляем заглушкой: при неудачном probe пусть
+                        // восстановление при следующем старте перезапросит его.
+                        val name = metadata?.name
+                        if (name != null) SettingsStore.movieName = name
+                        // update, а не select: выбор уже зафиксирован в начале.
+                        MovieLibrary.update(name = name, info = metadata)
+                        MediaLibraryStore.upsertInfo(uri, name, metadata)
+                        true
+                    }
+                } finally {
+                    // Индикатор гасим только у актуального picker-probe: старая
+                    // корутина не должна скрыть «Проверяем файл…» у нового выбора.
+                    if (pickerProbeTokens.isCurrent(key, token) && MovieLibrary.uri.value == uri) {
+                        MovieLibrary.setProbing(false)
+                    }
+                }
+
+                // Повторный picker того же URI делает этот результат устаревшим.
+                if (!pickerProbeTokens.isCurrent(key, token)) return@launch
+                // Хеш сохраняем в библиотеку для этого URI, даже если сейчас
+                // выбран другой фильм: вернувшись к A позже, пользователь
+                // получит готовый SHA, а не запись без хеша. Метаданные без
+                // хеша для невыбранного URI не добавляем — иначе фильм попадёт
+                // в библиотеку без SHA и без запущенного probe.
+                if (info?.sha256 != null) MediaLibraryStore.upsertInfo(uri, info.name, info)
+                if (MovieLibrary.uri.value != uri || SettingsStore.movieUri != uri.toString()) {
+                    return@launch
+                }
+                MovieLibrary.setInfo(info)
+                // null-имя не затирает уже известное имя записи в библиотеке.
+                MediaLibraryStore.upsertInfo(uri, MovieLibrary.name.value, info)
+            } finally {
+                pickerProbeTokens.finish(key, token)
             }
-            MovieLibrary.setInfo(info)
-            // null-имя не затирает уже известное имя записи в библиотеке.
-            MediaLibraryStore.upsertInfo(uri, MovieLibrary.name.value, info)
         }
     }
 

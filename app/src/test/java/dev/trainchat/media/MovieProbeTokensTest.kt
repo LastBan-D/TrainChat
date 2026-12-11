@@ -29,4 +29,17 @@ class MovieProbeTokensTest {
         assertFalse(tokens.isCurrent("content://film/a", oldProbe))
         assertTrue(tokens.isCurrent("content://film/a", newProbe))
     }
+
+    @Test
+    fun finishingProbeFreesUriWithoutTokenReuse() {
+        val tokens = MovieProbeTokens()
+        val first = tokens.next("content://film/a")
+        tokens.finish("content://film/a", first)
+
+        assertFalse(tokens.isCurrent("content://film/a", first))
+
+        val second = tokens.next("content://film/a")
+        assertTrue(second > first)
+        assertTrue(tokens.isCurrent("content://film/a", second))
+    }
 }

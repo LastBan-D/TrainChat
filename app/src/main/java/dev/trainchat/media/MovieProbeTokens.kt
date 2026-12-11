@@ -8,13 +8,21 @@ package dev.trainchat.media
  */
 class MovieProbeTokens {
 
+    private var counter = 0L
     private val tokens = mutableMapOf<String, Long>()
 
     fun next(uri: String): Long {
-        val token = (tokens[uri] ?: 0L) + 1
-        tokens[uri] = token
-        return token
+        // Общий счётчик не переиспользует номера после очистки записи:
+        // иначе старый токен мог бы совпасть с новым probe того же URI.
+        counter += 1
+        tokens[uri] = counter
+        return counter
     }
 
     fun isCurrent(uri: String, token: Long): Boolean = tokens[uri] == token
+
+    /** Завершить актуальный probe и не держать URI в памяти процесса. */
+    fun finish(uri: String, token: Long) {
+        if (tokens[uri] == token) tokens.remove(uri)
+    }
 }
