@@ -91,6 +91,7 @@ class MovieLibraryTest {
         MovieLibrary.select(second, null)
 
         assertNull("Имя прежнего фильма не должно показываться у нового", MovieLibrary.name.value)
+        assertNull("Параметры прежнего фильма не должны достаться новому", MovieLibrary.info.value)
     }
 
     @Test

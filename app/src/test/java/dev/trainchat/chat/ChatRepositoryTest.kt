@@ -1300,10 +1300,10 @@ class ChatRepositoryTest {
 
     /** Имитация одного history.enc: файл принадлежит только одной комнате. */
     private class SingleFileStore : dev.trainchat.data.MessageStore {
-        var roomId: String? = null
-        var messages: List<ChatMessage> = emptyList()
-        var emptySaves = 0
-        var loadCalls = 0
+        @Volatile var roomId: String? = null
+        @Volatile var messages: List<ChatMessage> = emptyList()
+        @Volatile var emptySaves = 0
+        @Volatile var loadCalls = 0
 
         override fun load(roomId: String): List<ChatMessage> =
             if (this.roomId == roomId) messages else emptyList()
@@ -1318,9 +1318,10 @@ class ChatRepositoryTest {
         }
 
         override fun save(roomId: String, messages: List<ChatMessage>) {
-            if (messages.isEmpty()) emptySaves++
             this.roomId = roomId
             this.messages = messages
+            // счётчик — последним, чтобы poll по нему не прочитал старый список
+            if (messages.isEmpty()) emptySaves++
         }
 
         override fun clear() {
