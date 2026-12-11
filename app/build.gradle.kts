@@ -66,6 +66,10 @@ android {
                 storePassword = keystoreProperties.getProperty("storePassword")
                 keyAlias = keystoreProperties.getProperty("keyAlias")
                 keyPassword = keystoreProperties.getProperty("keyPassword")
+                // v3: ротация/смена ключа без потери обновлений на Android 9+.
+                // v1 не нужен при minSdk 31, v2/v3 ставим вместе.
+                enableV2Signing = true
+                enableV3Signing = true
             }
         }
     }
