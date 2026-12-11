@@ -4,6 +4,7 @@ import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import dev.trainchat.chat.ChatMessage
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -38,13 +39,14 @@ interface MessageStore {
      * Аккуратное чтение с различением пустой комнаты и ошибки.
      * Реализации по умолчанию достаточно для тестовых in-memory сторов.
      */
-    fun loadOutcome(roomId: String): HistoryLoad = runCatching { load(roomId) }
-        .fold(
-            onSuccess = { messages ->
-                if (messages.isEmpty()) HistoryLoad.Empty else HistoryLoad.Loaded(messages)
-            },
-            onFailure = { HistoryLoad.Error },
-        )
+    fun loadOutcome(roomId: String): HistoryLoad = try {
+        val messages = load(roomId)
+        if (messages.isEmpty()) HistoryLoad.Empty else HistoryLoad.Loaded(messages)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Throwable) {
+        HistoryLoad.Error
+    }
 
     fun save(roomId: String, messages: List<ChatMessage>)
     fun clear()
@@ -77,6 +79,36 @@ internal fun parseHistory(roomId: String, plain: ByteArray): HistoryLoad = runCa
 }.getOrDefault(HistoryLoad.Empty)
 
 /**
+ * Байтовый уровень чтения: отделён от Android Keystore ради тестов.
+ *
+ * [HistoryLoad.Error] — только если не удалось прочитать файл или
+ * расшифровать его. Короткий файл и мусор после расшифровки — [HistoryLoad.Empty].
+ */
+internal fun readHistory(
+    roomId: String,
+    readBytes: () -> ByteArray,
+    decrypt: (ByteArray) -> ByteArray,
+): HistoryLoad {
+    val bytes = try {
+        readBytes()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Throwable) {
+        return HistoryLoad.Error
+    }
+    if (bytes.size <= 12) return HistoryLoad.Empty
+
+    val plain = try {
+        decrypt(bytes)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Throwable) {
+        return HistoryLoad.Error
+    }
+    return parseHistory(roomId, plain)
+}
+
+/**
  * История чата в зашифрованном файле.
  *
  * Ключ AES-256 живёт в Android Keystore и не покидает устройство.
@@ -105,23 +137,19 @@ class EncryptedMessageStore(context: Context) : MessageStore {
      */
     override fun loadOutcome(roomId: String): HistoryLoad {
         if (!file.exists()) return HistoryLoad.Empty
-        val bytes = runCatching { file.readBytes() }
-            .getOrElse { return HistoryLoad.Error }
-        // Слишком короткий файл — точно не история этой комнаты: терять
-        // нечего, но и запрещать запись навсегда нельзя.
-        if (bytes.size <= 12) return HistoryLoad.Empty
-
-        val plain = runCatching<ByteArray> {
-            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-            cipher.init(
-                Cipher.DECRYPT_MODE,
-                key(),
-                GCMParameterSpec(128, bytes.copyOfRange(0, 12)),
-            )
-            cipher.doFinal(bytes.copyOfRange(12, bytes.size))
-        }.getOrElse { return HistoryLoad.Error }
-
-        return parseHistory(roomId, plain)
+        return readHistory(
+            roomId = roomId,
+            readBytes = { file.readBytes() },
+            decrypt = { bytes ->
+                val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+                cipher.init(
+                    Cipher.DECRYPT_MODE,
+                    key(),
+                    GCMParameterSpec(128, bytes.copyOfRange(0, 12)),
+                )
+                cipher.doFinal(bytes.copyOfRange(12, bytes.size))
+            },
+        )
     }
 
     override fun save(roomId: String, messages: List<ChatMessage>) {

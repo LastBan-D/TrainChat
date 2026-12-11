@@ -3,6 +3,7 @@ package dev.trainchat.data
 import dev.trainchat.chat.ChatMessage
 import dev.trainchat.chat.MessageStatus
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Test
 
 /**
@@ -57,8 +58,44 @@ class MessageStoreTest {
     }
 
     @Test
-    fun `empty payload is empty not error`() {
+    fun `empty plaintext is empty not error`() {
         assertEquals(HistoryLoad.Empty, parseHistory("room-a", ByteArray(0)))
+    }
+
+    @Test
+    fun `unreadable file is error`() {
+        val result = readHistory(
+            roomId = "room-a",
+            readBytes = { error("диск недоступен") },
+            decrypt = { it },
+        )
+
+        assertEquals(HistoryLoad.Error, result)
+    }
+
+    @Test
+    fun `short file is empty without decryption`() {
+        var decrypted = false
+
+        val result = readHistory(
+            roomId = "room-a",
+            readBytes = { ByteArray(12) },
+            decrypt = { decrypted = true; it },
+        )
+
+        assertEquals(HistoryLoad.Empty, result)
+        assertFalse("короткий файл не должен расшифровываться", decrypted)
+    }
+
+    @Test
+    fun `failed decryption is error`() {
+        val result = readHistory(
+            roomId = "room-a",
+            readBytes = { ByteArray(13) },
+            decrypt = { error("ключ отозван") },
+        )
+
+        assertEquals(HistoryLoad.Error, result)
     }
 
     @Test

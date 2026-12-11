@@ -12,6 +12,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
@@ -1044,6 +1045,86 @@ class ChatRepositoryTest {
                 assertTrue(
                     "последнее сообщение старой комнаты не потеряно: $saved",
                     saved.any { it != "a-1" },
+                )
+                repository.close()
+            } finally {
+                scope.cancel()
+                kotlinx.coroutines.Dispatchers.resetMain()
+            }
+        }
+
+    private class BlockingSaveStore : dev.trainchat.data.MessageStore {
+        val rooms = mutableMapOf<String, List<ChatMessage>>()
+        val firstSaveStarted = java.util.concurrent.CountDownLatch(1)
+        val releaseFirstSave = java.util.concurrent.CountDownLatch(1)
+        private val saves = java.util.concurrent.atomic.AtomicInteger()
+
+        override fun load(roomId: String): List<ChatMessage> = rooms[roomId].orEmpty()
+
+        override fun save(roomId: String, messages: List<ChatMessage>) {
+            if (saves.incrementAndGet() == 1) {
+                firstSaveStarted.countDown()
+                releaseFirstSave.await(10, java.util.concurrent.TimeUnit.SECONDS)
+            }
+            rooms[roomId] = messages
+        }
+
+        override fun clear() {
+            rooms.clear()
+        }
+    }
+
+    @Test
+    fun `message arriving during save is written to old room too`() =
+        kotlinx.coroutines.runBlocking {
+            kotlinx.coroutines.Dispatchers.setMain(kotlinx.coroutines.Dispatchers.Default)
+            val scope = kotlinx.coroutines.CoroutineScope(
+                kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default,
+            )
+            try {
+                val store = BlockingSaveStore().apply {
+                    rooms["room-a"] = listOf(storedMessage("a-1"))
+                }
+                val transport = FakeTransport()
+                val repository = ChatRepository(transport, scope, store = store)
+                repository.start()
+                repository.switchRoom("room-a")
+                repository.activateRoom()
+                kotlinx.coroutines.withTimeout(10_000) {
+                    while (repository.messages.value.none { it.id == "a-1" }) {
+                        kotlinx.coroutines.delay(20)
+                    }
+                }
+
+                repository.send("перед сменой")
+                val switching = scope.launch(
+                    kotlinx.coroutines.Dispatchers.Default,
+                ) { repository.switchRoom("room-b") }
+                assertTrue(
+                    "первая запись началась",
+                    store.firstSaveStarted.await(10, java.util.concurrent.TimeUnit.SECONDS),
+                )
+
+                // Сообщение приходит, пока снапшот уже пишется.
+                transport.deliver(
+                    ChatMessageWire(id = "during", text = "во время", sentAtMillis = 2L),
+                )
+                kotlinx.coroutines.withTimeout(10_000) {
+                    while (repository.messages.value.none { it.id == "during" }) {
+                        kotlinx.coroutines.delay(10)
+                    }
+                }
+                store.releaseFirstSave.countDown()
+                switching.join()
+
+                val saved = store.rooms["room-a"].orEmpty()
+                assertTrue(
+                    "пришедшее во время записи сообщение потеряно: ${saved.map { it.id }}",
+                    saved.any { it.id == "during" },
+                )
+                assertTrue(
+                    "отправленное перед сменой сообщение потеряно: ${saved.map { it.id }}",
+                    saved.any { it.isMine && it.text == "перед сменой" },
                 )
                 repository.close()
             } finally {

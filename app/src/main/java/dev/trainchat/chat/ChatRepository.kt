@@ -17,7 +17,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -76,6 +78,9 @@ class ChatRepository(
 
     /** Файл истории трогаем строго последовательно: load / save / clear. */
     private val storeMutex = Mutex()
+
+    /** Переключения комнаты сериализованы: у функции есть точки приостановки. */
+    private val switchMutex = Mutex()
 
     /** Текущая комната истории; null — комната ещё не выбрана. */
     @Volatile
@@ -177,60 +182,80 @@ class ChatRepository(
      * память не стабилизируется, и только потом очищается.
      */
     suspend fun switchRoom(newRoomId: String) {
-        val room = newRoomId.trim()
-        if (room.isEmpty() || room == roomId) return
+        // Между снапшотом и очисткой есть точки приостановки (запись в IO),
+        // поэтому две одновременные смены комнаты не должны перемешиваться.
+        switchMutex.withLock {
+            val room = newRoomId.trim()
+            if (room.isEmpty() || room == roomId) return@withLock
 
-        val messageStore = store
-        val oldRoom = roomId
+            val messageStore = store
+            val oldRoom = roomId
 
-        // Гасим запись ДО смены roomId и ДО снапшота: иначе «висящая»
-        // debounce-эмиссия прошлой комнаты могла бы сохранить её историю
-        // под новым id, а сообщение между снапшотом и сменой — пропасть.
-        if (messageStore != null) suppressPersist = true
+            // Гасим запись ДО смены roomId и ДО снапшота: иначе «висящая»
+            // debounce-эмиссия прошлой комнаты могла бы сохранить её историю
+            // под новым id, а сообщение между снапшотом и сменой — пропасть.
+            if (messageStore != null) suppressPersist = true
 
-        // В history.enc только одна комната, поэтому новая история не должна
-        // записаться раньше старой. Debounce мог не успеть сохранить
-        // последние сообщения — пишем снапшот целиком. Пустую историю не
-        // сохраняем: это не удаление, а отсутствие комнаты (очистка — [clear]).
-        if (messageStore != null && oldRoom != null && roomLoaded && !loadFailed) {
-            while (true) {
-                val snapshot = _messages.value
-                if (snapshot.isEmpty()) break
-                val persisted = runCatching {
-                    withContext(Dispatchers.IO) {
-                        storeMutex.withLock {
-                            val messages = compactImages(snapshot.takeLast(MAX_STORED))
-                            if (messages.isNotEmpty()) messageStore.save(oldRoom, messages)
+            // В history.enc только одна комната, поэтому новая история не
+            // должна записаться раньше старой. Debounce мог не успеть
+            // сохранить последние сообщения — пишем снапшот целиком. Пустую
+            // историю не сохраняем: это не удаление, а отсутствие комнаты
+            // (очистка — [clear]).
+            var messagesCleared = false
+            if (messageStore != null && oldRoom != null && roomLoaded && !loadFailed) {
+                while (true) {
+                    currentCoroutineContext().ensureActive()
+                    val snapshot = _messages.value
+                    if (snapshot.isEmpty()) break
+                    val persisted = try {
+                        withContext(Dispatchers.IO) {
+                            storeMutex.withLock {
+                                val messages = compactImages(snapshot.takeLast(MAX_STORED))
+                                if (messages.isNotEmpty()) messageStore.save(oldRoom, messages)
+                            }
                         }
+                        true
+                    } catch (c: CancellationException) {
+                        // Отмена — не сбой записи: комнату не переключаем и
+                        // возвращаем обычную запись старой комнате.
+                        if (roomId == oldRoom) suppressPersist = false
+                        throw c
+                    } catch (_: Throwable) {
+                        false
                     }
-                }.isSuccess
-                // Сбой записи не должен висеть в бесконечном цикле, а новое
-                // сообщение, пришедшее во время записи, надо дописать.
-                if (!persisted || _messages.value == snapshot) break
+                    // Сбой записи не должен висеть в бесконечном цикле.
+                    if (!persisted) break
+                    // Забираем ровно тот снапшот, который записали; если во
+                    // время записи пришло сообщение — цикл допишет и его.
+                    if (_messages.compareAndSet(snapshot, emptyList())) {
+                        messagesCleared = true
+                        break
+                    }
+                }
             }
+
+            historyGeneration += 1
+            roomId = room
+            roomLoaded = false
+            loadFailed = false
+            lastTypingSentAt = -10_000L
+            if (!messagesCleared) _messages.value = emptyList()
+            _unread.value = 0
+            _peerTyping.value = false
+            seen.clear()
+            receivedThisSession.clear()
+            pendingImages.clear()
+            pendingTimeouts.values.forEach { it.cancel() }
+            pendingTimeouts.clear()
+            typingStopJob?.cancel()
+            typingExpireJob?.cancel()
+            loadJob?.cancel()
+            loadJob = null
+
+            // Комната уже в Connected, а повторного события status может не
+            // быть. Не загружаем историю «в пустоту» — только при связи.
+            if (isConnected()) activateRoom()
         }
-
-        historyGeneration += 1
-        roomId = room
-        roomLoaded = false
-        loadFailed = false
-        lastTypingSentAt = -10_000L
-        _messages.value = emptyList()
-        _unread.value = 0
-        _peerTyping.value = false
-        seen.clear()
-        receivedThisSession.clear()
-        pendingImages.clear()
-        pendingTimeouts.values.forEach { it.cancel() }
-        pendingTimeouts.clear()
-        typingStopJob?.cancel()
-        typingExpireJob?.cancel()
-        loadJob?.cancel()
-        loadJob = null
-
-        // Комната уже в Connected, а повторного события status может не быть.
-        // Не загружаем историю «в пустоту» — только при реальной связи.
-        if (isConnected()) activateRoom()
     }
 
     /**
