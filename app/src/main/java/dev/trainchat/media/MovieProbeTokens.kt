@@ -23,6 +23,10 @@ class MovieProbeTokens {
     @Synchronized
     fun isCurrent(uri: String, token: Long): Boolean = tokens[uri] == token
 
+    /** Идёт ли сейчас probe этого URI (любой токен). */
+    @Synchronized
+    fun isActive(uri: String): Boolean = tokens.containsKey(uri)
+
     /** Завершить актуальный probe и не держать URI в памяти процесса. */
     @Synchronized
     fun finish(uri: String, token: Long) {

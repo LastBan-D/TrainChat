@@ -22,6 +22,7 @@ import dev.trainchat.media.MovieLibrary
 import dev.trainchat.media.MovieProbeTokens
 import dev.trainchat.media.MovieSelectionResolver
 import dev.trainchat.media.RemoteControlGuard
+import dev.trainchat.media.ShaProbeGuard
 import dev.trainchat.notify.ChatNotificationCoordinator
 import dev.trainchat.service.ChatSyncService
 import dev.trainchat.sync.SyncEngine
@@ -75,6 +76,9 @@ object AppGraph {
      * библиотеку не должен отменять SHA A, но повторный picker A — должен.
      */
     private val pickerProbeTokens = MovieProbeTokens()
+
+    /** URI, для которых уже идёт фоновый SHA: не запускаем второй. */
+    private val shaProbes = ShaProbeGuard()
 
     lateinit var chat: ChatRepository
         private set
@@ -160,23 +164,30 @@ object AppGraph {
                     if (info?.sha256 == null) {
                         // Хеша нет (процесс убили во время SHA): досчитываем
                         // в фоне, не задерживая восстановление имени и не
-                        // трогая индикатор более нового выбора.
-                        val sha = withContext(Dispatchers.IO) {
-                            runCatching { MediaProbe.sha256(appContext, uri) }.getOrNull()
-                        }
-                        if (sha != null) {
-                            // SHA сохраняем в библиотеку всегда, даже если уже
-                            // выбран другой фильм: вернувшись к этому URI через
-                            // библиотеку, пользователь получит хеш из записи.
-                            // Меняем только хеш, не трогая имя/размер.
-                            MediaLibraryStore.upsertInfo(
-                                uri,
-                                resolved ?: info?.name,
-                                MediaInfo(sha256 = sha),
-                            )
-                            if (MovieLibrary.uri.value == uri && SettingsStore.movieUri == raw) {
-                                val current = MovieLibrary.info.value ?: MediaInfo()
-                                MovieLibrary.setInfo(current.copy(sha256 = sha))
+                        // трогая индикатор более нового выбора. Picker того же
+                        // URI уже считает SHA — второй расчёт не нужен.
+                        val key = uri.toString()
+                        if (!pickerProbeTokens.isActive(key) && shaProbes.tryStart(key)) {
+                            try {
+                                val sha = withContext(Dispatchers.IO) {
+                                    runCatching { MediaProbe.sha256(appContext, uri) }.getOrNull()
+                                }
+                                if (sha != null) {
+                                    // SHA сохраняем в библиотеку всегда, даже если
+                                    // уже выбран другой фильм: вернувшись к этому
+                                    // URI через библиотеку, пользователь получит
+                                    // хеш из записи. Имя не передаём — upsertInfo
+                                    // сохранит существующее.
+                                    MediaLibraryStore.upsertInfo(uri, null, MediaInfo(sha256 = sha))
+                                    if (MovieLibrary.uri.value == uri &&
+                                        SettingsStore.movieUri == raw
+                                    ) {
+                                        val current = MovieLibrary.info.value ?: MediaInfo()
+                                        MovieLibrary.setInfo(current.copy(sha256 = sha))
+                                    }
+                                }
+                            } finally {
+                                shaProbes.finish(key)
                             }
                         }
                     }
@@ -498,14 +509,23 @@ object AppGraph {
      */
     fun ensureMovieSha(uri: android.net.Uri) {
         if (!initialized) return
+        val key = uri.toString()
+        // Picker-probe того же файла уже считает SHA, да и повторный тап по
+        // записи не должен запускать второй полный расчёт.
+        if (pickerProbeTokens.isActive(key)) return
+        if (!shaProbes.tryStart(key)) return
         scope.launch {
-            val sha = withContext(Dispatchers.IO) {
-                runCatching { MediaProbe.sha256(appContext, uri) }.getOrNull()
-            } ?: return@launch
-            MediaLibraryStore.upsertInfo(uri, null, MediaInfo(sha256 = sha))
-            if (MovieLibrary.uri.value == uri) {
-                val current = MovieLibrary.info.value ?: MediaInfo()
-                MovieLibrary.setInfo(current.copy(sha256 = sha))
+            try {
+                val sha = withContext(Dispatchers.IO) {
+                    runCatching { MediaProbe.sha256(appContext, uri) }.getOrNull()
+                } ?: return@launch
+                MediaLibraryStore.upsertInfo(uri, null, MediaInfo(sha256 = sha))
+                if (MovieLibrary.uri.value == uri) {
+                    val current = MovieLibrary.info.value ?: MediaInfo()
+                    MovieLibrary.setInfo(current.copy(sha256 = sha))
+                }
+            } finally {
+                shaProbes.finish(key)
             }
         }
     }
