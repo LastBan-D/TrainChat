@@ -75,7 +75,6 @@ data class TcStatusColors(
     val warning: Color,
     val error: Color,
     val idle: Color,
-    val host: Color,
 )
 
 internal val LightTcStatusColors = TcStatusColors(
@@ -84,7 +83,6 @@ internal val LightTcStatusColors = TcStatusColors(
     warning = Color(0xFF8A5A00),
     error = Color(0xFFB3261E),
     idle = Color(0xFF79747E),
-    host = Color(0xFF6C4CF1),
 )
 
 internal val DarkTcStatusColors = TcStatusColors(
@@ -93,7 +91,6 @@ internal val DarkTcStatusColors = TcStatusColors(
     warning = Color(0xFFFFD27A),
     error = Color(0xFFFFB4AB),
     idle = Color(0xFF938F99),
-    host = Color(0xFFCFBCFF),
 )
 
 val LocalTcStatusColors = staticCompositionLocalOf { LightTcStatusColors }

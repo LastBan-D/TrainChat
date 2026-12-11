@@ -73,8 +73,6 @@ class SecureChannel(
     @Volatile
     private var lastActivityNanos: Long = System.nanoTime()
 
-    fun idleForNanos(now: Long = System.nanoTime()): Long = now - lastActivityNanos
-
     suspend fun handshake() {
         _state.value = SecureChannelState.Handshaking
         try {

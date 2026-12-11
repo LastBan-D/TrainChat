@@ -11,7 +11,7 @@ import kotlinx.coroutines.sync.withLock
  * Два связанных канала в памяти — «два телефона» в одном процессе.
  *
  * Позволяет прогонять протокол (чат, синхронизацию, передачу файлов) в обычных
- * JVM-тестах, без Bluetooth, эмулятора и устройств.
+ * JVM-тестах, без телефонов, эмулятора и устройств.
  */
 class FakeLinkPair private constructor(
     private val left: FakeLink,

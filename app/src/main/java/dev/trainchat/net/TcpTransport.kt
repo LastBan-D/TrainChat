@@ -32,26 +32,6 @@ class TcpServer(private val port: Int) {
         TcpLink(socket)
     }
 
-    /** Совместимый одиночный режим для тестов и старых сценариев. */
-    suspend fun awaitClient(): Link = withContext(Dispatchers.IO) {
-        val server = ServerSocket()
-        server.reuseAddress = true
-        server.bind(InetSocketAddress(port))
-        serverSocket = server
-        try {
-            val socket = server.accept()
-            socket.tcpNoDelay = true
-            TcpLink(socket)
-        } finally {
-            try {
-                server.close()
-            } catch (_: Exception) {
-                // уже закрыт
-            }
-            serverSocket = null
-        }
-    }
-
     /** Прерывает ожидание подключения при закрытии комнаты. */
     fun close() {
         try {
@@ -93,8 +73,6 @@ object TcpClient {
 
 /** Локальные IPv4-адреса — нужны для диагностики и ручного подключения. */
 object LocalAddresses {
-
-    fun ipv4(): List<String> = detailed().map { it.second }
 
     /** Пары «интерфейс → адрес», включая виртуальные: по ним видно, где мы в сети. */
     fun detailed(): List<Pair<String, String>> = runCatching {

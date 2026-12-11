@@ -7,9 +7,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -95,7 +93,6 @@ data class StatusPresentation(
     val title: String,
     val detail: String,
     val color: Color,
-    val active: Boolean,
 )
 
 @Composable
@@ -108,68 +105,57 @@ fun connectionPresentation(
         ConnectionStatus.Idle -> StatusPresentation(
             "Не подключено",
             "Создайте комнату или присоединитесь",
-            colors.idle,
-            false,
+            colors.idle
         )
         ConnectionStatus.StartingHotspot -> StatusPresentation(
             "Создаём точку доступа",
             "Разрешите Nearby Wi-Fi, если система спросит",
-            colors.waiting,
-            true,
+            colors.waiting
         )
         ConnectionStatus.Hosting -> StatusPresentation(
             "Комната открыта",
             "Ждём гостя — покажите QR-код",
-            colors.waiting,
-            true,
+            colors.waiting
         )
         ConnectionStatus.WaitingApproval -> StatusPresentation(
             "Гость просит подключиться",
             "Подтвердите вход",
-            colors.waiting,
-            true,
+            colors.waiting
         )
         ConnectionStatus.Searching -> StatusPresentation(
             "Ищем устройство",
             "Проверьте, что оба телефона в одной Wi-Fi-сети",
-            colors.waiting,
-            true,
+            colors.waiting
         )
         ConnectionStatus.Connecting -> StatusPresentation(
             "Подключаемся",
             "Открываем локальное соединение",
-            colors.waiting,
-            true,
+            colors.waiting
         )
         ConnectionStatus.Handshaking -> StatusPresentation(
             "Проверяем ключи",
             "Устанавливаем защищённый канал",
-            colors.waiting,
-            true,
+            colors.waiting
         )
         ConnectionStatus.Connected -> StatusPresentation(
             "Подключено",
             peerName?.let { "Собеседник: $it" } ?: "Можно смотреть фильм",
-            colors.connected,
-            true,
+            colors.connected
         )
         ConnectionStatus.Reconnecting -> StatusPresentation(
             "Восстанавливаем связь",
             "Соединение пропало, пытаемся вернуться",
-            colors.warning,
-            true,
+            colors.warning
         )
         ConnectionStatus.RoomClosed -> StatusPresentation(
             "Комната закрыта",
             "Ведущий завершил совместный просмотр",
-            colors.error,
-            false,
+            colors.error
         )
         ConnectionStatus.Failed -> StatusPresentation(
             "Ошибка подключения",
             "Проверьте QR-код и повторите",
-            colors.error,
-            false,
+            colors.error
         )
     }
 }
@@ -337,45 +323,6 @@ fun TcLoadingState(
 }
 
 @Composable
-fun TcErrorState(
-    title: String,
-    message: String,
-    modifier: Modifier = Modifier,
-    actionLabel: String? = null,
-    onAction: (() -> Unit)? = null,
-) {
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = 24.dp, vertical = 32.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Text(
-            text = "!",
-            style = MaterialTheme.typography.headlineMedium,
-            color = MaterialTheme.colorScheme.error,
-        )
-        Text(
-            text = title,
-            style = MaterialTheme.typography.titleMedium,
-            textAlign = TextAlign.Center,
-        )
-        Text(
-            text = message,
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            textAlign = TextAlign.Center,
-        )
-        if (actionLabel != null && onAction != null) {
-            OutlinedButton(onClick = onAction) {
-                Text(actionLabel)
-            }
-        }
-    }
-}
-
-@Composable
 fun TcScreenTopBar(
     title: String,
     modifier: Modifier = Modifier,
@@ -440,9 +387,4 @@ fun MovieThumbnail(
             )
         }
     }
-}
-
-@Composable
-fun SpacerH(height: Dp = 12.dp) {
-    Spacer(modifier = Modifier.height(height))
 }

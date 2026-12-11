@@ -33,6 +33,10 @@ class SessionActionReceiver : BroadcastReceiver() {
 /**
  * Чистое решение для теста: true — действие наше, колбэк вызван ровно раз.
  * Сам `AppGraph` сюда не тянуть, чтобы unit-тест не поднимал весь граф.
+ *
+ * Дубль проверки (здесь и в `onReceive`) оставлен сознательно: в receiver
+ * это дешёвый gate до инициализации графа, а здесь — защита прямых
+ * вызывающих и тестов.
  */
 fun handleSessionAction(action: String?, disconnect: () -> Unit): Boolean {
     if (action != SessionActionReceiver.ACTION_DISCONNECT) return false

@@ -65,7 +65,7 @@ data class MediaInfo(
 
 /**
  * Сообщения протокола. Кодируются в CBOR (компактный бинарный формат),
- * упаковываются в кадр [dev.trainchat.transport.FrameCodec] и уходят по Bluetooth.
+ * упаковываются в кадр [dev.trainchat.transport.FrameCodec] и уходят по Wi-Fi.
  *
  * Полиморфизм: kotlinx.serialization пишет тип в поле `t`, поэтому добавление
  * новых сообщений не ломает старые версии приложения.

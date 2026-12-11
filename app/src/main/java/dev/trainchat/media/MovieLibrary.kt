@@ -27,10 +27,4 @@ object MovieLibrary {
     fun setInfo(info: MediaInfo?) {
         _info.value = info
     }
-
-    fun clear() {
-        _uri.value = null
-        _name.value = null
-        _info.value = null
-    }
 }

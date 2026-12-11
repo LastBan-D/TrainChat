@@ -6,8 +6,8 @@ import kotlinx.coroutines.flow.Flow
  * Канал обмена кадрами между двумя устройствами.
  *
  * Единственная точка, где код знает про способ доставки. Реализации:
- * - [RfcommLink] — реальный Bluetooth Classic;
- * - [FakeLink] — пара в памяти, для тестов без телефонов.
+ * - TcpLink — реальный канал по Wi-Fi;
+ * - пара в памяти для тестов без телефонов.
  */
 interface Link : FrameChannel {
 
@@ -16,13 +16,4 @@ interface Link : FrameChannel {
 
     /** Закрыть канал. Идемпотентно. */
     suspend fun close()
-}
-
-/** Состояние соединения — для индикатора в UI и счётчиков в диагностике. */
-enum class LinkState {
-    Idle,
-    Connecting,
-    Connected,
-    Reconnecting,
-    Closed,
 }

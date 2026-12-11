@@ -29,7 +29,7 @@ import java.util.Base64
 
 /**
  * Два «телефона» в одном процессе: реальный шифрованный канал, рукопожатие
- * протокола, чат и переподключение. Никакого Bluetooth, Wi-Fi и устройств.
+ * протокола, чат и переподключение. Никаких телефонов, сети и устройств.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class VirtualPhonesIntegrationTest {

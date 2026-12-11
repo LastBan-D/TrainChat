@@ -187,9 +187,6 @@ class ConnectionManager(
     val localParticipantId: String
         get() = localDeviceId
 
-    val localDisplayName: String
-        get() = deviceName
-
     /**
      * @param createHotspot true — поднять LocalOnlyHotspot и положить SSID/пароль
      *        в QR; false — работать в уже существующей общей сети.

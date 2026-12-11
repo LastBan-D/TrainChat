@@ -13,7 +13,7 @@ import org.junit.Test
 
 /**
  * Проверяет, что два «виртуальных телефона» обмениваются кадрами так же,
- * как это будет происходить по Bluetooth.
+ * как по Wi-Fi между двумя телефонами.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class FakeLinkTest {

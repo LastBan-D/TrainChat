@@ -47,13 +47,4 @@ object PlaybackController {
     }
 
     fun peek(): ExoPlayer? = instance
-
-    fun release() {
-        synchronized(this) {
-            session?.release()
-            session = null
-            instance?.release()
-            instance = null
-        }
-    }
 }
