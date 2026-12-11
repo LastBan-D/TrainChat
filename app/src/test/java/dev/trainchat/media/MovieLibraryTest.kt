@@ -92,4 +92,16 @@ class MovieLibraryTest {
 
         assertNull("Имя прежнего фильма не должно показываться у нового", MovieLibrary.name.value)
     }
+
+    @Test
+    fun setInfoWithNullKeepsKnownValues() {
+        MovieLibrary.select(first, "Первый", MediaInfo(name = "Первый", sizeBytes = 42L))
+
+        // Так делает selectPickedMovie, когда повторный probe того же файла
+        // не дал метаданных: параметры уже известного фильма должны выжить.
+        MovieLibrary.setInfo(null)
+
+        assertNotNull("setInfo(null) — «ответа нет», а не сброс параметров", MovieLibrary.info.value)
+        assertEquals(42L, MovieLibrary.info.value?.sizeBytes)
+    }
 }

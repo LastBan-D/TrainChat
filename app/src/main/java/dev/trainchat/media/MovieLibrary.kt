@@ -52,7 +52,9 @@ object MovieLibrary {
     }
 
     fun setInfo(info: MediaInfo?) {
-        _info.value = info
+        // null — «ответа нет», а не «значений больше нет»: неудачный probe
+        // не должен стирать уже известные параметры. Сброс — только clear().
+        _info.value = info ?: _info.value
     }
 
     /** Обновить имя/параметры уже выбранного фильма, не меняя выбор и generation. */

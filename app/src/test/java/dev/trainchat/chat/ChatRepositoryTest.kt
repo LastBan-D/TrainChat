@@ -1218,7 +1218,10 @@ class ChatRepositoryTest {
                 }
 
                 repository.send("последнее")
-                kotlinx.coroutines.delay(3_500)
+                // Ждём запись, а не фиксированные 3,5 с: debounce 3 с плюс запас.
+                kotlinx.coroutines.withTimeout(10_000) {
+                    while (store.messages.size < 1) kotlinx.coroutines.delay(20)
+                }
                 assertEquals("сообщение должно сохраниться", 1, store.messages.size)
 
                 // Удаляем всё по одному: debounce получит пустой снапшот.
@@ -1226,8 +1229,11 @@ class ChatRepositoryTest {
                 // результат удалений, а не очистка состояния при
                 // переключении: её надо записать, иначе после рестарта
                 // удалённые сообщения «воскреснут».
+                val emptyBefore = store.emptySaves
                 repository.delete(repository.messages.value.single().id)
-                kotlinx.coroutines.delay(3_500)
+                kotlinx.coroutines.withTimeout(10_000) {
+                    while (store.emptySaves <= emptyBefore) kotlinx.coroutines.delay(20)
+                }
 
                 assertEquals(
                     "удаление последнего сообщения должно записать пустую историю",
