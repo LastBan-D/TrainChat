@@ -2,11 +2,13 @@ package dev.trainchat.media
 
 import android.net.Uri
 import dev.trainchat.proto.MediaInfo
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -68,5 +70,51 @@ class MovieSelectionResolverTest {
 
         assertEquals("film.mp4", result?.name)
         assertNull(result?.sha256)
+    }
+
+    @Test
+    fun metadataFailureStillPublishesAndCountsSha() = runBlocking {
+        var published = false
+        val resolver = MovieSelectionResolver(
+            probeMetadata = { _, _ -> throw IllegalStateException("probe сломался") },
+            probeSha256 = { "abc" },
+        )
+
+        val result = resolver.resolve(Uri.parse("content://film/3"), null) {
+            published = true
+            true
+        }
+
+        assertTrue("Сбой probe не должен срывать публикацию", published)
+        assertEquals("abc", result?.sha256)
+    }
+
+    @Test
+    fun shaExceptionKeepsMetadata() = runBlocking {
+        val resolver = MovieSelectionResolver(
+            probeMetadata = { _, _ -> MediaInfo(name = "film.mp4", sizeBytes = 42) },
+            probeSha256 = { throw IllegalStateException("чтение сломалось") },
+        )
+
+        val result = resolver.resolve(Uri.parse("content://film/4"), null) { true }
+
+        assertEquals("film.mp4", result?.name)
+        assertEquals(42L, result?.sizeBytes)
+        assertNull(result?.sha256)
+    }
+
+    @Test
+    fun cancellationIsNotSwallowed() = runBlocking {
+        val resolver = MovieSelectionResolver(
+            probeMetadata = { _, _ -> MediaInfo(name = "film.mp4") },
+            probeSha256 = { throw CancellationException("отмена") },
+        )
+
+        try {
+            resolver.resolve(Uri.parse("content://film/5"), null) { true }
+            fail("CancellationException должен пробрасываться")
+        } catch (_: CancellationException) {
+            // ожидаемо
+        }
     }
 }

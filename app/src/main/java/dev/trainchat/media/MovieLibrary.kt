@@ -23,8 +23,10 @@ object MovieLibrary {
     val probing: StateFlow<Boolean> = _probing.asStateFlow()
 
     /**
-     * Номер выбора: растёт при каждом `select`. Долгий probe сверяет его,
-     * чтобы устаревший выбор не перетёр более новый (в том числе из библиотеки).
+     * Номер выбора: растёт при смене URI и очистке. Долгий probe сверяет его,
+     * чтобы устаревший выбор не перетёр более новый. Повторный выбор того же
+     * URI (тап по фильму в библиотеке) поколение не меняет — идущий SHA
+     * остаётся актуальным.
      */
     private val _generation = MutableStateFlow(0L)
     val generation: StateFlow<Long> = _generation.asStateFlow()
@@ -56,7 +58,7 @@ object MovieLibrary {
         _info.value = info
     }
 
-    /** Сбросить выбор фильма (в тестах и при явной очистке). */
+    /** Сбросить выбор фильма (только для тестов). */
     fun clear() {
         _generation.value += 1
         _uri.value = null

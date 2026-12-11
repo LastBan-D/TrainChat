@@ -69,6 +69,12 @@ object AppGraph {
      */
     private var sessionStartedAtMillis = 0L
 
+    /**
+     * Токен текущего picker-probe: выбор A → B → A с тем же URI не должен
+     * позволить старой корутине снять индикатор или переписать результат.
+     */
+    private var pickerProbeToken = 0L
+
     lateinit var chat: ChatRepository
         private set
 
@@ -149,24 +155,28 @@ object AppGraph {
                     if (name == null && resolved != null) SettingsStore.movieName = resolved
                     MovieLibrary.update(name = resolved, info = info)
                     MediaLibraryStore.upsertInfo(uri, resolved, info)
+                    if (MovieLibrary.generation.value == generation &&
+                        MovieLibrary.uri.value == uri
+                    ) {
+                        MovieLibrary.setProbing(false)
+                    }
                     if (info?.sha256 == null) {
                         // Хеша нет (процесс убили во время SHA): досчитываем
-                        // в фоне, не задерживая восстановление имени.
+                        // в фоне, не задерживая восстановление имени и не
+                        // трогая индикатор более нового выбора.
                         val sha = withContext(Dispatchers.IO) {
                             runCatching { MediaProbe.sha256(appContext, uri) }.getOrNull()
                         }
                         if (sha != null && MovieLibrary.uri.value == uri &&
                             SettingsStore.movieUri == raw
                         ) {
-                            val withSha = (info ?: MediaInfo()).copy(sha256 = sha)
+                            // Обновляем только хеш: имя/метаданные могли уже
+                            // обновить повторным выбором того же файла.
+                            val current = MovieLibrary.info.value ?: MediaInfo()
+                            val withSha = current.copy(sha256 = sha)
                             MovieLibrary.setInfo(withSha)
-                            MediaLibraryStore.upsertInfo(uri, resolved, withSha)
+                            MediaLibraryStore.upsertInfo(uri, MovieLibrary.name.value, withSha)
                         }
-                    }
-                    if (MovieLibrary.generation.value == generation &&
-                        MovieLibrary.uri.value == uri
-                    ) {
-                        MovieLibrary.setProbing(false)
                     }
                 }
             }
@@ -490,6 +500,7 @@ object AppGraph {
      */
     fun selectPickedMovie(uri: android.net.Uri) {
         if (!initialized) return
+        val token = ++pickerProbeToken
         // Выбор фиксируем сразу: пользователь мог закрыть экран.
         MovieLibrary.select(uri = uri, name = null, info = null)
         SettingsStore.movieUri = uri.toString()
@@ -514,6 +525,7 @@ object AppGraph {
             )
             val info = try {
                 resolver.resolve(uri, null) { metadata ->
+                    if (token != pickerProbeToken) return@resolve false
                     if (MovieLibrary.uri.value != uri || SettingsStore.movieUri != uri.toString()) {
                         return@resolve false
                     }
@@ -527,13 +539,17 @@ object AppGraph {
                     true
                 }
             } finally {
-                // Индикатор гасим только у того же файла: устаревшая корутина
-                // не должна скрыть «Проверяем файл…» у другого выбора.
-                if (MovieLibrary.uri.value == uri) MovieLibrary.setProbing(false)
+                // Индикатор гасим только у актуального picker-probe: старая
+                // корутина не должна скрыть «Проверяем файл…» у нового выбора.
+                if (token == pickerProbeToken && MovieLibrary.uri.value == uri) {
+                    MovieLibrary.setProbing(false)
+                }
             }
 
             // Хеш того же URI актуален, даже если пользователь успел открыть
-            // этот фильм из библиотеки: файл не изменился.
+            // этот фильм из библиотеки: файл не изменился. Но A → B → A не
+            // должен дать старой корутине переписать результат.
+            if (token != pickerProbeToken) return@launch
             if (MovieLibrary.uri.value != uri || SettingsStore.movieUri != uri.toString()) {
                 return@launch
             }
