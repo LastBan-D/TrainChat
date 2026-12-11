@@ -10,7 +10,7 @@
 | JDK (JBR) | `C:\Android\android-studio\jbr` — OpenJDK 25.0.4.1 |
 | Android SDK | `C:\Android\Sdk` |
 | Platform-Tools (adb) | `C:\Android\Sdk\platform-tools` — 37.0.3 |
-| Android Platform | `C:\Android\Sdk\platforms\android-37.0` |
+| Android Platform | `C:\Android\Sdk\platforms\android-37.1` |
 | Build-Tools | `C:\Android\Sdk\build-tools\37.0.0` |
 | Command-line tools | `C:\Android\Sdk\cmdline-tools\latest` |
 | Gradle | `C:\Android\gradle-9.9.3` + wrapper 9.9.3 в проекте |
@@ -45,6 +45,14 @@ cd C:\Dev\TrainChat
 .\gradlew.bat :app:assembleDebug
 # APK: app\build\outputs\apk\debug\app-debug.apk
 
+# Тесты и lint
+.\gradlew.bat :app:testDebugUnitTest --rerun-tasks
+.\gradlew.bat :app:lintDebug --rerun-tasks
+
+# Release APK (нужен keystore.properties, иначе Gradle упадёт)
+.\gradlew.bat :app:assembleRelease
+# APK: app\build\outputs\apk\release\app-release.apk
+
 # Установить на подключённый телефон
 adb install -r app\build\outputs\apk\debug\app-debug.apk
 
@@ -65,7 +73,8 @@ C:\Android\android-studio\bin\studio64.exe
 - Виртуализация в BIOS выключена, Hypervisor Platform отключён — Android
   Emulator сейчас не запустится. Для тестирования по требованию проекта
   нужны только ПК/эмуляторы: включите AMD SVM в BIOS, Windows Hypervisor
-  Platform и установите Emulator 36.5+ (см. отчёт по аудиту).
+  Platform и установите Emulator 36.5+.
 - Физические телефоны: 2.3.1 проверена на Samsung SM-A566B и Xiaomi
-  2412DPC0AG (локальная сеть, без интернета).
-- In-file: `local.properties` содержит `sdk.dir=C:\Android\Sdk`.
+  2412DPC0AG (локальная сеть, без интернета), кроме сценария 5
+  (отключение из шторки у гостя).
+- `local.properties` содержит `sdk.dir=C:\Android\Sdk` и не коммитится.

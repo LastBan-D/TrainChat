@@ -31,7 +31,8 @@ Wi-Fi-сети. Хост может поднять `LocalOnlyHotspot` и пок�
   расхождение в индикаторе ±50 мс (единичные замеры, p95 не собирался).
 - **Отдельная кнопка чата** в плеере, бейджи, полный экран.
 - **Уведомления в фоне**: foreground-сервис + `MessagingStyle` + быстрый ответ.
-- **Батарея**: liveness-проверка каждые 3 с (таймаут 9 с), без поиска сетей.
+- **Батарея**: liveness-проверка каждые 3 с (таймаут 9 с). UDP-поиск
+  выполняется только при подключении в уже существующей общей сети.
 
 Подробности: [PLAN-2026-12-11.md](PLAN-2026-12-11.md). Окружение: [SETUP.md](SETUP.md).
 
@@ -65,7 +66,8 @@ Wi-Fi-сети. Хост может поднять `LocalOnlyHotspot` и пок�
 - проверено на двух телефонах: позднее подключение, переключение фильма в
   обе стороны, возврат в комнату после остановки приложения, отключение из
   шторки, клавиатура на экране кода, сообщение после 10+ минут с
-  погашенными экранами.
+  погашенными экранами. Сценарий 5 (отключение из шторки **у гостя**) в
+  2.3.1 отдельно не проверялся.
 
 ### 2.3.0 — ввод без клавиатуры под полем, отключение из шторки, новая иконка
 
@@ -257,14 +259,33 @@ cd C:\Dev\TrainChat
 adb install -r app\build\outputs\apk\debug\app-debug.apk
 ```
 
-Требования: JDK 21+, Android SDK 37, Android 12+.
+Требования: JDK 25 (JBR из Android Studio), Android SDK 37.1
+(`compileSdk 37`, minor 1), Android 12+. `targetSdk 36`, Java 17.
+Release-сборка требует `keystore.properties`; без него Gradle падает.
+Готовые сборки — [GitHub Releases](https://github.com/LastBan-D/TrainChat/releases).
 Для проверки без физических устройств нужен Android Emulator 36.5+
 и включённая виртуализация (AMD SVM / Hyper-V). См. [SETUP.md](SETUP.md).
 
+## Ограничения
+
+- Приложение работает без интернета: оба телефона должны быть в одной
+  локальной сети (точка доступа хоста или общий роутер).
+- `history.enc` хранит историю только одной комнаты. Файл версии 2.3.1
+  (простой список сообщений) не мигрирует: после обновления старая история
+  не показывается, новая пишется с первой комнаты.
+- Android 12+; на Android 13+ Wi-Fi-разрешения запрашиваются при создании
+  комнаты или входе, а не при старте.
+
 ## Разрешения
 
-Фактически в manifest: `INTERNET` (локальные сокеты), `ACCESS_NETWORK_STATE`,
+Фактически в manifest 16 имён (сверено с `AndroidManifest.xml`):
+`INTERNET` (локальные сокеты), `ACCESS_NETWORK_STATE`,
+`CHANGE_NETWORK_STATE` (нужен `requestNetwork()` на HyperOS),
 `ACCESS_WIFI_STATE`, `CHANGE_WIFI_STATE`, `NEARBY_WIFI_DEVICES`
-(Android 13+, `neverForLocation`), `ACCESS_COARSE_LOCATION`/`ACCESS_FINE_LOCATION`
-(maxSdk 32), `CAMERA` (сканер QR), `POST_NOTIFICATIONS`, foreground-сервис.
+(Android 13+, `neverForLocation`), `ACCESS_COARSE_LOCATION` /
+`ACCESS_FINE_LOCATION` (maxSdk 32), `POST_NOTIFICATIONS`,
+`FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_MEDIA_PLAYBACK`,
+`FOREGROUND_SERVICE_SPECIAL_USE`, `CAMERA` (сканер QR), `READ_MEDIA_VIDEO`,
+`READ_MEDIA_VISUAL_USER_SELECTED` (Android 14+, частичный доступ) и
+`READ_EXTERNAL_STORAGE` (maxSdk 32). `WAKE_LOCK` не запрашивается.
 Разрешения на Wi-Fi запрашиваются при создании комнаты/входе, а не при старте.
