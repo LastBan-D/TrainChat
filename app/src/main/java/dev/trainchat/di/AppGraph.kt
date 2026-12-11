@@ -19,6 +19,7 @@ import dev.trainchat.media.MediaLibraryStore
 import dev.trainchat.media.MediaProbe
 import dev.trainchat.media.PlaybackController
 import dev.trainchat.media.MovieLibrary
+import dev.trainchat.media.MovieProbeTokens
 import dev.trainchat.media.MovieSelectionResolver
 import dev.trainchat.media.RemoteControlGuard
 import dev.trainchat.notify.ChatNotificationCoordinator
@@ -70,10 +71,10 @@ object AppGraph {
     private var sessionStartedAtMillis = 0L
 
     /**
-     * Токен текущего picker-probe: выбор A → B → A с тем же URI не должен
-     * позволить старой корутине снять индикатор или переписать результат.
+     * Токены текущих picker-probe по URI: выбор A → B и возврат к A через
+     * библиотеку не должен отменять SHA A, но повторный picker A — должен.
      */
-    private var pickerProbeToken = 0L
+    private val pickerProbeTokens = MovieProbeTokens()
 
     lateinit var chat: ChatRepository
         private set
@@ -132,7 +133,8 @@ object AppGraph {
                     val name = SettingsStore.movieName
                     MovieLibrary.select(uri = uri, name = name)
                     val generation = MovieLibrary.generation.value
-                    MovieLibrary.setProbing(true)
+                    // Индикатор здесь не ставим: восстановление идёт на старте,
+                    // а более новый picker того же URI не должен его потерять.
                     // Хеш из библиотеки переживает перезапуск: подставляем его,
                     // чтобы не «терять» SHA до нового probe.
                     val storedSha = MediaLibraryStore.movies.value
@@ -155,11 +157,6 @@ object AppGraph {
                     if (name == null && resolved != null) SettingsStore.movieName = resolved
                     MovieLibrary.update(name = resolved, info = info)
                     MediaLibraryStore.upsertInfo(uri, resolved, info)
-                    if (MovieLibrary.generation.value == generation &&
-                        MovieLibrary.uri.value == uri
-                    ) {
-                        MovieLibrary.setProbing(false)
-                    }
                     if (info?.sha256 == null) {
                         // Хеша нет (процесс убили во время SHA): досчитываем
                         // в фоне, не задерживая восстановление имени и не
@@ -500,7 +497,8 @@ object AppGraph {
      */
     fun selectPickedMovie(uri: android.net.Uri) {
         if (!initialized) return
-        val token = ++pickerProbeToken
+        val key = uri.toString()
+        val token = pickerProbeTokens.next(key)
         // Выбор фиксируем сразу: пользователь мог закрыть экран.
         MovieLibrary.select(uri = uri, name = null, info = null)
         SettingsStore.movieUri = uri.toString()
@@ -525,7 +523,7 @@ object AppGraph {
             )
             val info = try {
                 resolver.resolve(uri, null) { metadata ->
-                    if (token != pickerProbeToken) return@resolve false
+                    if (!pickerProbeTokens.isCurrent(key, token)) return@resolve false
                     if (MovieLibrary.uri.value != uri || SettingsStore.movieUri != uri.toString()) {
                         return@resolve false
                     }
@@ -541,7 +539,7 @@ object AppGraph {
             } finally {
                 // Индикатор гасим только у актуального picker-probe: старая
                 // корутина не должна скрыть «Проверяем файл…» у нового выбора.
-                if (token == pickerProbeToken && MovieLibrary.uri.value == uri) {
+                if (pickerProbeTokens.isCurrent(key, token) && MovieLibrary.uri.value == uri) {
                     MovieLibrary.setProbing(false)
                 }
             }
@@ -549,7 +547,7 @@ object AppGraph {
             // Хеш того же URI актуален, даже если пользователь успел открыть
             // этот фильм из библиотеки: файл не изменился. Но A → B → A не
             // должен дать старой корутине переписать результат.
-            if (token != pickerProbeToken) return@launch
+            if (!pickerProbeTokens.isCurrent(key, token)) return@launch
             if (MovieLibrary.uri.value != uri || SettingsStore.movieUri != uri.toString()) {
                 return@launch
             }
