@@ -1,11 +1,9 @@
 package dev.trainchat.ui.screens
 
 import android.content.Context
-import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
-import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -187,36 +185,10 @@ fun LibraryScreen(
         ActivityResultContracts.OpenDocument(),
     ) { uri ->
         if (uri != null) {
-            // Выбор фиксируем сразу и синхронно: если экран закроют до конца
-            // запроса имени, файл всё равно останется выбранным. Имя-заглушку
-            // не сохраняем в настройки: при следующем старте оно разрешится
-            // заново из ContentResolver.
-            MovieLibrary.select(uri, "Фильм", MediaInfo(name = "Фильм"))
-            SettingsStore.movieUri = uri.toString()
-            SettingsStore.movieName = null
-
-            // Колбэк вызывается на Main: persistable-грант и ContentResolver.query
-            // уводим в IO, иначе выбор облачного документа подвешивает кадр.
-            scope.launch {
-                try {
-                    withContext(Dispatchers.IO) {
-                        context.contentResolver.takePersistableUriPermission(
-                            uri,
-                            Intent.FLAG_GRANT_READ_URI_PERMISSION,
-                        )
-                    }
-                } catch (_: SecurityException) {
-                    // некоторые файловые менеджеры не дают persistable-доступ
-                }
-                val name = withContext(Dispatchers.IO) { displayName(context, uri) }
-                if (MovieLibrary.uri.value == uri) {
-                    val info = MediaInfo(name = name)
-                    MovieLibrary.select(uri, name, info)
-                    SettingsStore.movieName = name
-                    MediaLibraryStore.upsertInfo(uri, name, info)
-                    probeAndStore(uri, name)
-                }
-            }
+            // Всё разрешение имени/параметров — в app-scope (A6b): закрытие
+            // экрана больше не оставляет «Фильм» в настройках, а заглушка в
+            // MovieLibrary.info не уходит собеседнику.
+            AppGraph.selectPickedMovie(uri)
         }
     }
 
@@ -499,18 +471,6 @@ private fun MovieListRow(
             }
         }
     }
-}
-
-private fun displayName(context: android.content.Context, uri: Uri): String {
-    val cursor = context.contentResolver.query(
-        uri,
-        arrayOf(OpenableColumns.DISPLAY_NAME),
-        null,
-        null,
-        null,
-    )
-    cursor?.use { if (it.moveToFirst()) return it.getString(0) }
-    return uri.lastPathSegment ?: "Фильм"
 }
 
 /** Существует ли ещё файл по URI (MediaStore или SAF). */

@@ -440,6 +440,40 @@ object AppGraph {
     }
 
     /**
+     * Выбор фильма через системный picker.
+     *
+     * Резолв имени и probe идут в app-scope, а не в scope экрана: уход из
+     * библиотеки до `displayName()` больше не оставляет «Фильм» в настройках
+     * и заглушку в `MovieLibrary.info` (её видят собеседник и плеер). Info
+     * публикуется только после настоящего probe.
+     */
+    fun selectPickedMovie(uri: android.net.Uri) {
+        if (!initialized) return
+        // Выбор фиксируем сразу: пользователь мог закрыть экран. Заглушку в
+        // info не кладём — иначе собеседнику уйдёт «Фильм» вместо имени.
+        MovieLibrary.select(uri = uri, name = null, info = null)
+        SettingsStore.movieUri = uri.toString()
+        SettingsStore.movieName = null
+
+        scope.launch(Dispatchers.IO) {
+            runCatching {
+                appContext.contentResolver.takePersistableUriPermission(
+                    uri,
+                    android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                )
+            }
+            // Пока шёл probe, пользователь мог выбрать другой фильм.
+            if (MovieLibrary.uri.value != uri) return@launch
+            val info = runCatching { MediaProbe.probe(appContext, uri, null) }.getOrNull()
+            val name = info?.name ?: "Фильм"
+            if (MovieLibrary.uri.value != uri) return@launch
+            MovieLibrary.select(uri = uri, name = name, info = info)
+            SettingsStore.movieName = name
+            if (info != null) MediaLibraryStore.upsertInfo(uri, name, info)
+        }
+    }
+
+    /**
      * Отключение по кнопке в постоянном уведомлении. closeRoom отправляет
      * собеседнику Bye, поэтому сессия завершается у обеих сторон.
      */
