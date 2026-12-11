@@ -1,6 +1,5 @@
 package dev.trainchat.ui.screens
 
-import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -72,6 +71,7 @@ import dev.trainchat.data.SettingsStore
 import dev.trainchat.di.AppGraph
 import dev.trainchat.media.LibraryMovie
 import dev.trainchat.media.MediaLibraryStore
+import dev.trainchat.media.MediaPermissions
 import dev.trainchat.media.MediaProbe
 import dev.trainchat.media.MediaStoreScanner
 import dev.trainchat.media.MovieLibrary
@@ -137,11 +137,17 @@ fun LibraryScreen(
             error = null
             val found = MediaStoreScanner.scan(context)
             MediaLibraryStore.addAll(found)
-            // Убираем записи, файлы которых уже удалены с телефона.
-            val stale = withContext(Dispatchers.IO) {
-                MediaLibraryStore.movies.value
-                    .filterNot { fileExists(context, it.uri) }
-                    .map { it.uri }
+            // При частичном доступе MediaStore отдаёт только выбранные видео:
+            // остальные записи не «удалены с телефона», их просто не видно.
+            // Чистить библиотеку в этом режиме нельзя.
+            val stale = if (fullMediaAccess(context)) {
+                withContext(Dispatchers.IO) {
+                    MediaLibraryStore.movies.value
+                        .filterNot { fileExists(context, it.uri) }
+                        .map { it.uri }
+                }
+            } else {
+                emptyList()
             }
             stale.forEach { uri ->
                 try {
@@ -515,16 +521,7 @@ private fun fileExists(context: Context, uri: String): Boolean = runCatching {
 }.getOrDefault(false)
 
 /** Android 14+ понимает частичный доступ отдельным разрешением. */
-private fun mediaPermissions(): Array<String> = when {
-    Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE -> arrayOf(
-        Manifest.permission.READ_MEDIA_VIDEO,
-        Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED,
-    )
-    Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> arrayOf(
-        Manifest.permission.READ_MEDIA_VIDEO,
-    )
-    else -> arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
-}
+private fun mediaPermissions(): Array<String> = MediaPermissions.required()
 
 /**
  * Полный или частичный доступ к видео. При частичном доступе на Android 14+
@@ -534,19 +531,16 @@ private fun mediaPermissions(): Array<String> = when {
 private fun hasMediaAccess(
     context: Context,
     grants: Map<String, Boolean>? = null,
-): Boolean {
-    fun granted(permission: String): Boolean =
-        grants?.get(permission) ?: (
-            ContextCompat.checkSelfPermission(context, permission) ==
-                PackageManager.PERMISSION_GRANTED
-            )
-
-    return when {
-        Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE ->
-            granted(Manifest.permission.READ_MEDIA_VIDEO) ||
-                granted(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
-        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU ->
-            granted(Manifest.permission.READ_MEDIA_VIDEO)
-        else -> granted(Manifest.permission.READ_EXTERNAL_STORAGE)
-    }
+): Boolean = MediaPermissions.hasAccess(Build.VERSION.SDK_INT) { permission ->
+    grants?.get(permission) ?: (
+        ContextCompat.checkSelfPermission(context, permission) ==
+            PackageManager.PERMISSION_GRANTED
+        )
 }
+
+/** Полный доступ (не только к выбранным файлам): только он позволяет чистить библиотеку. */
+private fun fullMediaAccess(context: Context): Boolean =
+    MediaPermissions.hasFullAccess(Build.VERSION.SDK_INT) { permission ->
+        ContextCompat.checkSelfPermission(context, permission) ==
+            PackageManager.PERMISSION_GRANTED
+    }
