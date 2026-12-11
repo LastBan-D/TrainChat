@@ -47,6 +47,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -64,6 +65,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.net.toUri
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import dev.trainchat.data.SettingsStore
 import dev.trainchat.di.AppGraph
 import dev.trainchat.media.LibraryMovie
@@ -127,7 +131,7 @@ fun LibraryScreen(
         }
     }
 
-    fun startScan() {
+    fun startScan(silent: Boolean = false) {
         scope.launch {
             scanning = true
             error = null
@@ -146,32 +150,30 @@ fun LibraryScreen(
                     // запись уже удалена
                 }
             }
-            if (found.isEmpty()) {
+            // Повторный запрос при возврате в приложение не должен ругаться
+            // «видео не найдены»: пользователь мог ещё ничего не выбрать.
+            if (found.isEmpty() && !silent) {
                 error = "Видео не найдены. Добавьте файл вручную."
             }
             scanning = false
         }
     }
 
-    val mediaPermission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-        Manifest.permission.READ_MEDIA_VIDEO
-    } else {
-        Manifest.permission.READ_EXTERNAL_STORAGE
-    }
-
     val scanPermissionLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission(),
-    ) { granted ->
-        if (granted) startScan() else error = "Нет доступа к видео. Разрешите чтение медиа."
+        ActivityResultContracts.RequestMultiplePermissions(),
+    ) { grants ->
+        if (hasMediaAccess(context, grants)) {
+            startScan()
+        } else {
+            error = "Нет доступа к видео. Разрешите чтение медиа."
+        }
     }
 
     fun scanWithPermission() {
-        if (ContextCompat.checkSelfPermission(context, mediaPermission) ==
-            PackageManager.PERMISSION_GRANTED
-        ) {
+        if (hasMediaAccess(context)) {
             startScan()
         } else {
-            scanPermissionLauncher.launch(mediaPermission)
+            scanPermissionLauncher.launch(mediaPermissions())
         }
     }
 
@@ -210,6 +212,20 @@ fun LibraryScreen(
                 }
             }
         }
+    }
+
+    // Возврат в приложение: обновляем список из MediaStore, если доступ уже
+    // выдан (в том числе частичный). Новый запрос разрешений здесь не
+    // запускается — только по кнопке «Сканировать».
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(lifecycle) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME && hasMediaAccess(context)) {
+                startScan(silent = true)
+            }
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
     }
 
     val filtered = movies
@@ -497,3 +513,40 @@ private fun fileExists(context: Context, uri: String): Boolean = runCatching {
         .openAssetFileDescriptor(uri.toUri(), "r")
         ?.use { true } ?: false
 }.getOrDefault(false)
+
+/** Android 14+ понимает частичный доступ отдельным разрешением. */
+private fun mediaPermissions(): Array<String> = when {
+    Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE -> arrayOf(
+        Manifest.permission.READ_MEDIA_VIDEO,
+        Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED,
+    )
+    Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> arrayOf(
+        Manifest.permission.READ_MEDIA_VIDEO,
+    )
+    else -> arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+}
+
+/**
+ * Полный или частичный доступ к видео. При частичном доступе на Android 14+
+ * `READ_MEDIA_VIDEO` остаётся DENIED, а `READ_MEDIA_VISUAL_USER_SELECTED`
+ * выдан — проверять нужно оба.
+ */
+private fun hasMediaAccess(
+    context: Context,
+    grants: Map<String, Boolean>? = null,
+): Boolean {
+    fun granted(permission: String): Boolean =
+        grants?.get(permission) ?: (
+            ContextCompat.checkSelfPermission(context, permission) ==
+                PackageManager.PERMISSION_GRANTED
+            )
+
+    return when {
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE ->
+            granted(Manifest.permission.READ_MEDIA_VIDEO) ||
+                granted(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU ->
+            granted(Manifest.permission.READ_MEDIA_VIDEO)
+        else -> granted(Manifest.permission.READ_EXTERNAL_STORAGE)
+    }
+}
