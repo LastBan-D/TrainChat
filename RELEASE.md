@@ -1,0 +1,65 @@
+# Порядок выпуска TrainChat
+
+Один план на релиз — `PLAN-2026-12-11.md` (раздел 5 и фаза E). Здесь —
+рабочий чек-лист без скриптов из `C:\Temp`. Команды — PowerShell, из корня
+репозитория; `&&` в PowerShell не работает, задачи Gradle — по одной.
+
+## 0. Подготовка
+
+- `keystore.properties` и `trainchat-release.jks` лежат вне git; перед
+  тегом убедиться, что копия ключа существует и открывается:
+  `& "$env:JAVA_HOME\bin\keytool.exe" -list -v -keystore trainchat-release.jks`.
+- Версия в `app/build.gradle.kts` (`versionCode`/`versionName`) поднята
+  отдельным коммитом до сборки.
+- Рабочее дерево чистое: `git status --short`.
+
+## 1. Без телефонов
+
+```powershell
+.\gradlew.bat :app:testDebugUnitTest
+.\gradlew.bat :app:lintDebug
+.\gradlew.bat :app:assembleRelease
+```
+
+Проверить:
+
+- тесты: 0 failures/errors; число не меньше зафиксированного в плане;
+- lint: 0 errors, предупреждений не больше зафиксированного;
+- APK: `aapt2 dump badging` — ожидаемые `versionCode`/`versionName`;
+- `aapt2 dump permissions` — 16 `android.permission.*`, без `WAKE_LOCK`
+  (служебное `dev.trainchat.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION` не
+  входит);
+- `sdkDependencies.txt` — ожидаемые версии ключевых библиотек
+  (coroutines 1.11.0);
+- `apksigner verify --verbose` — v2 + v3, сертификат `CN=TrainChat`;
+- SHA-256 и размер записать в план.
+
+## 2. Телефоны
+
+- Те же два устройства и одна сеть, что в предыдущем прогоне.
+- Установка поверх предыдущей версии (проверка обновления), затем полный
+  набор сценариев из плана.
+- Без полного прогона тег не ставится, «проверено на двух телефонах» не
+  пишется.
+
+## 3. Публикация
+
+```powershell
+Copy-Item app\build\outputs\apk\release\app-release.apk dist\TrainChat-<версия>-release.apk
+git checkout master
+git merge --ff-only feature/<версия>
+git tag v<версия>
+git push origin master
+git push origin v<версия>
+```
+
+- GitHub Release: приложить APK из `dist/`, тело — из `docs/releases/<версия>.md`
+  без SHA, versionCode и числа тестов.
+- После релиза: README «<версия> — текущий», запись в `CHANGELOG.md`, план
+  отмечен как выпущенный.
+
+## 4. Откат
+
+- До тега: `git revert` проблемного коммита, пересборка и повторный прогон.
+- После тега: новый патч-релиз, тег не переставлять; историю не
+  переписывать.
