@@ -34,7 +34,10 @@ object MovieLibrary {
     }
 
     fun select(uri: Uri, name: String?, info: MediaInfo? = null) {
-        _generation.value += 1
+        // Повторный выбор того же URI (например, тап по только что
+        // добавленному фильму, пока ещё считается SHA) не начинает новый
+        // выбор и не должен отменять идущий хеш.
+        if (_uri.value != uri) _generation.value += 1
         _uri.value = uri
         _name.value = name
         _info.value = info
@@ -51,5 +54,14 @@ object MovieLibrary {
     fun update(name: String?, info: MediaInfo?) {
         _name.value = name
         _info.value = info
+    }
+
+    /** Сбросить выбор фильма (в тестах и при явной очистке). */
+    fun clear() {
+        _generation.value += 1
+        _uri.value = null
+        _name.value = null
+        _info.value = null
+        _probing.value = false
     }
 }

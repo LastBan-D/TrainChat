@@ -24,6 +24,7 @@ import dev.trainchat.media.RemoteControlGuard
 import dev.trainchat.notify.ChatNotificationCoordinator
 import dev.trainchat.service.ChatSyncService
 import dev.trainchat.sync.SyncEngine
+import dev.trainchat.proto.MediaInfo
 import dev.trainchat.proto.MediaUpdate
 import dev.trainchat.proto.PlaybackAction
 import dev.trainchat.util.bestEffort
@@ -126,20 +127,47 @@ object AppGraph {
                     MovieLibrary.select(uri = uri, name = name)
                     val generation = MovieLibrary.generation.value
                     MovieLibrary.setProbing(true)
-                    val info = withContext(Dispatchers.IO) {
+                    // Хеш из библиотеки переживает перезапуск: подставляем его,
+                    // чтобы не «терять» SHA до нового probe.
+                    val storedSha = MediaLibraryStore.movies.value
+                        .firstOrNull { it.uri == uri.toString() }?.sha256
+                    val probed = withContext(Dispatchers.IO) {
                         runCatching { MediaProbe.probe(appContext, uri, name) }.getOrNull()
+                    }
+                    val info = when {
+                        probed == null -> null
+                        probed.sha256 == null && storedSha != null -> probed.copy(sha256 = storedSha)
+                        else -> probed
                     }
                     // Пользователь мог выбрать другой фильм, пока шёл probe:
                     // info старого файла не должен лечь к новому URI.
                     if (MovieLibrary.generation.value != generation) return@launch
                     if (MovieLibrary.uri.value != uri || SettingsStore.movieUri != raw) return@launch
-                    MovieLibrary.setProbing(false)
                     // Имя могло не сохраниться (выбор прервали до запроса):
                     // берём его из ContentResolver и запоминаем.
                     val resolved = name ?: info?.name
                     if (name == null && resolved != null) SettingsStore.movieName = resolved
                     MovieLibrary.update(name = resolved, info = info)
                     MediaLibraryStore.upsertInfo(uri, resolved, info)
+                    if (info?.sha256 == null) {
+                        // Хеша нет (процесс убили во время SHA): досчитываем
+                        // в фоне, не задерживая восстановление имени.
+                        val sha = withContext(Dispatchers.IO) {
+                            runCatching { MediaProbe.sha256(appContext, uri) }.getOrNull()
+                        }
+                        if (sha != null && MovieLibrary.uri.value == uri &&
+                            SettingsStore.movieUri == raw
+                        ) {
+                            val withSha = (info ?: MediaInfo()).copy(sha256 = sha)
+                            MovieLibrary.setInfo(withSha)
+                            MediaLibraryStore.upsertInfo(uri, resolved, withSha)
+                        }
+                    }
+                    if (MovieLibrary.generation.value == generation &&
+                        MovieLibrary.uri.value == uri
+                    ) {
+                        MovieLibrary.setProbing(false)
+                    }
                 }
             }
         }
@@ -464,7 +492,6 @@ object AppGraph {
         if (!initialized) return
         // Выбор фиксируем сразу: пользователь мог закрыть экран.
         MovieLibrary.select(uri = uri, name = null, info = null)
-        val generation = MovieLibrary.generation.value
         SettingsStore.movieUri = uri.toString()
         SettingsStore.movieName = null
         MovieLibrary.setProbing(true)
@@ -487,7 +514,6 @@ object AppGraph {
             )
             val info = try {
                 resolver.resolve(uri, null) { metadata ->
-                    if (generation != MovieLibrary.generation.value) return@resolve false
                     if (MovieLibrary.uri.value != uri || SettingsStore.movieUri != uri.toString()) {
                         return@resolve false
                     }
@@ -495,18 +521,19 @@ object AppGraph {
                     // восстановление при следующем старте перезапросит его.
                     val name = metadata?.name
                     if (name != null) SettingsStore.movieName = name
-                    // update, а не select: generation уже принадлежит этому выбору.
+                    // update, а не select: выбор уже зафиксирован в начале.
                     MovieLibrary.update(name = name, info = metadata)
                     MediaLibraryStore.upsertInfo(uri, name, metadata)
                     true
                 }
             } finally {
-                // Индикатор гасим только у актуального выбора: устаревшая
-                // корутина не должна скрыть «Проверяем файл…» у нового.
-                if (generation == MovieLibrary.generation.value) MovieLibrary.setProbing(false)
+                // Индикатор гасим только у того же файла: устаревшая корутина
+                // не должна скрыть «Проверяем файл…» у другого выбора.
+                if (MovieLibrary.uri.value == uri) MovieLibrary.setProbing(false)
             }
 
-            if (generation != MovieLibrary.generation.value) return@launch
+            // Хеш того же URI актуален, даже если пользователь успел открыть
+            // этот фильм из библиотеки: файл не изменился.
             if (MovieLibrary.uri.value != uri || SettingsStore.movieUri != uri.toString()) {
                 return@launch
             }

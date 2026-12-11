@@ -2,6 +2,7 @@ package dev.trainchat.media
 
 import android.net.Uri
 import dev.trainchat.proto.MediaInfo
+import kotlinx.coroutines.CancellationException
 
 /**
  * Двухфазный резолв выбранного фильма: сначала дешёвые метаданные (имя,
@@ -26,9 +27,18 @@ class MovieSelectionResolver(
         name: String?,
         onMetadata: suspend (MediaInfo?) -> Boolean,
     ): MediaInfo? {
-        val metadata = probeMetadata(uri, name)
+        val metadata = safely { probeMetadata(uri, name) }
         if (!onMetadata(metadata)) return metadata
-        val sha = probeSha256(uri) ?: return metadata
+        val sha = safely { probeSha256(uri) } ?: return metadata
         return (metadata ?: MediaInfo()).copy(sha256 = sha)
+    }
+
+    /** Probe не должен ронять выбор целиком; отмену пробрасываем дальше. */
+    private suspend fun <T> safely(block: suspend () -> T): T? = try {
+        block()
+    } catch (c: CancellationException) {
+        throw c
+    } catch (_: Exception) {
+        null
     }
 }
