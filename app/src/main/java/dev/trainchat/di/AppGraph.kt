@@ -164,15 +164,20 @@ object AppGraph {
                         val sha = withContext(Dispatchers.IO) {
                             runCatching { MediaProbe.sha256(appContext, uri) }.getOrNull()
                         }
-                        if (sha != null && MovieLibrary.uri.value == uri &&
-                            SettingsStore.movieUri == raw
-                        ) {
-                            // Обновляем только хеш: имя/метаданные могли уже
-                            // обновить повторным выбором того же файла.
-                            val current = MovieLibrary.info.value ?: MediaInfo()
-                            val withSha = current.copy(sha256 = sha)
-                            MovieLibrary.setInfo(withSha)
-                            MediaLibraryStore.upsertInfo(uri, MovieLibrary.name.value, withSha)
+                        if (sha != null) {
+                            // SHA сохраняем в библиотеку всегда, даже если уже
+                            // выбран другой фильм: вернувшись к этому URI через
+                            // библиотеку, пользователь получит хеш из записи.
+                            // Меняем только хеш, не трогая имя/размер.
+                            MediaLibraryStore.upsertInfo(
+                                uri,
+                                resolved ?: info?.name,
+                                MediaInfo(sha256 = sha),
+                            )
+                            if (MovieLibrary.uri.value == uri && SettingsStore.movieUri == raw) {
+                                val current = MovieLibrary.info.value ?: MediaInfo()
+                                MovieLibrary.setInfo(current.copy(sha256 = sha))
+                            }
                         }
                     }
                 }
@@ -484,6 +489,25 @@ object AppGraph {
     fun requestOpenChat() {
         if (!initialized) return
         _openChatEvents.value += 1
+    }
+
+    /**
+     * Досчитать SHA-256 для фильма, выбранного из библиотеки, если хеша нет
+     * (старая запись, прерванный probe, сбой чтения в прошлой сессии).
+     * Имя и метаданные не трогаем — только хеш.
+     */
+    fun ensureMovieSha(uri: android.net.Uri) {
+        if (!initialized) return
+        scope.launch {
+            val sha = withContext(Dispatchers.IO) {
+                runCatching { MediaProbe.sha256(appContext, uri) }.getOrNull()
+            } ?: return@launch
+            MediaLibraryStore.upsertInfo(uri, null, MediaInfo(sha256 = sha))
+            if (MovieLibrary.uri.value == uri) {
+                val current = MovieLibrary.info.value ?: MediaInfo()
+                MovieLibrary.setInfo(current.copy(sha256 = sha))
+            }
+        }
     }
 
     /**

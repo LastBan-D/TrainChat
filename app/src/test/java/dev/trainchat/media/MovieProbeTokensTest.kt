@@ -42,4 +42,16 @@ class MovieProbeTokensTest {
         assertTrue(second > first)
         assertTrue(tokens.isCurrent("content://film/a", second))
     }
+
+    @Test
+    fun oldFinishDoesNotRemoveNewProbe() {
+        val tokens = MovieProbeTokens()
+        val old = tokens.next("content://film/a")
+        val new = tokens.next("content://film/a")
+
+        tokens.finish("content://film/a", old)
+
+        assertFalse(tokens.isCurrent("content://film/a", old))
+        assertTrue(tokens.isCurrent("content://film/a", new))
+    }
 }

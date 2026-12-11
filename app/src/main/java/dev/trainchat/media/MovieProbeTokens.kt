@@ -11,6 +11,7 @@ class MovieProbeTokens {
     private var counter = 0L
     private val tokens = mutableMapOf<String, Long>()
 
+    @Synchronized
     fun next(uri: String): Long {
         // Общий счётчик не переиспользует номера после очистки записи:
         // иначе старый токен мог бы совпасть с новым probe того же URI.
@@ -19,9 +20,11 @@ class MovieProbeTokens {
         return counter
     }
 
+    @Synchronized
     fun isCurrent(uri: String, token: Long): Boolean = tokens[uri] == token
 
     /** Завершить актуальный probe и не держать URI в памяти процесса. */
+    @Synchronized
     fun finish(uri: String, token: Long) {
         if (tokens[uri] == token) tokens.remove(uri)
     }

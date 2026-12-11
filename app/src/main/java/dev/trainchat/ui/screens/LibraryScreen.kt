@@ -111,6 +111,9 @@ fun LibraryScreen(
         MovieLibrary.select(movie.asUri(), movie.name, info)
         SettingsStore.movieUri = movie.uri
         SettingsStore.movieName = movie.name
+        // Запись без хеша (старая, прерванный probe) досчитываем в фоне:
+        // иначе предупреждение «Файлы отличаются» и выбор по хешу не работают.
+        if (movie.sha256 == null) AppGraph.ensureMovieSha(movie.asUri())
     }
 
     fun startScan(silent: Boolean = false) {
