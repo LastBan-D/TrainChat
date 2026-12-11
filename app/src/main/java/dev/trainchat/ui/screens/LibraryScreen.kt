@@ -70,7 +70,6 @@ import dev.trainchat.di.AppGraph
 import dev.trainchat.media.LibraryMovie
 import dev.trainchat.media.MediaLibraryStore
 import dev.trainchat.media.MediaPermissions
-import dev.trainchat.media.MediaProbe
 import dev.trainchat.media.MediaStoreScanner
 import dev.trainchat.media.MovieLibrary
 import dev.trainchat.media.asUri
@@ -96,12 +95,12 @@ fun LibraryScreen(
     val scope = rememberCoroutineScope()
     val movies by MediaLibraryStore.movies.collectAsState()
     val selectedUri by MovieLibrary.uri.collectAsState()
+    val probing by MovieLibrary.probing.collectAsState()
 
     var query by remember { mutableStateOf("") }
     var view by remember { mutableStateOf(LibraryView.List) }
     var scanning by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
-    var probeInProgress by remember { mutableStateOf(false) }
 
     fun select(movie: LibraryMovie) {
         val info = MediaInfo(
@@ -113,20 +112,6 @@ fun LibraryScreen(
         MovieLibrary.select(movie.asUri(), movie.name, info)
         SettingsStore.movieUri = movie.uri
         SettingsStore.movieName = movie.name
-    }
-
-    fun probeAndStore(uri: Uri, name: String) {
-        scope.launch {
-            probeInProgress = true
-            val info = withContext(Dispatchers.IO) {
-                MediaProbe.probe(context, uri, name, computeSha256 = true)
-            }
-            if (MovieLibrary.uri.value == uri) {
-                MovieLibrary.setInfo(info)
-            }
-            MediaLibraryStore.upsertInfo(uri, name, info)
-            probeInProgress = false
-        }
     }
 
     fun startScan(silent: Boolean = false) {
@@ -295,7 +280,7 @@ fun LibraryScreen(
             )
         }
 
-        if (scanning || probeInProgress) {
+        if (scanning || probing) {
             TcLoadingState(
                 message = if (scanning) "Ищем видео в памяти…" else "Проверяем файл…",
                 modifier = Modifier.fillMaxWidth(),

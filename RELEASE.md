@@ -31,7 +31,9 @@
   входит);
 - `sdkDependencies.txt` — ожидаемые версии ключевых библиотек
   (coroutines 1.11.0);
-- `apksigner verify --verbose` — v2 + v3, сертификат `CN=TrainChat`;
+- `apksigner verify --verbose --min-sdk-version 24` — v2 + v3, сертификат
+  `CN=TrainChat` (при minSdk 31 из манифеста apksigner сообщает только об
+  используемой v3 — это не отсутствие v2);
 - SHA-256 и размер записать в план.
 
 ## 2. Телефоны

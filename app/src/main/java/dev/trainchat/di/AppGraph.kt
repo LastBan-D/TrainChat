@@ -38,6 +38,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Ручная сборка зависимостей — пока без Hilt.
@@ -65,6 +66,9 @@ object AppGraph {
      * прошлых комнат не уходили новому собеседнику.
      */
     private var sessionStartedAtMillis = 0L
+
+    /** Токен выбора фильма: старый probe не должен перетереть новый выбор. */
+    private var movieSelectionGeneration = 0L
 
     lateinit var chat: ChatRepository
         private set
@@ -113,16 +117,19 @@ object AppGraph {
                         return@launch
                     }
                     // Пока шла проверка, пользователь мог открыть другой фильм —
-                    // тогда позднее восстановление не должно перетирать выбор.
+                    // выбран пользователем — восстановление не должно вклиниться.
                     if (MovieLibrary.uri.value != null || SettingsStore.movieUri != raw) return@launch
 
                     val name = SettingsStore.movieName
                     MovieLibrary.select(uri = uri, name = name)
                     val info = MediaProbe.probe(appContext, uri, name)
+                    // Пользователь мог выбрать другой фильм, пока шёл probe:
+                    // info старого файла не должен лечь к новому URI.
+                    if (MovieLibrary.uri.value != uri) return@launch
                     // Имя могло не сохраниться (выбор прервали до запроса):
                     // берём его из ContentResolver и запоминаем.
                     val resolved = name ?: info?.name
-                    if (name == null && resolved != null && MovieLibrary.uri.value == uri) {
+                    if (name == null && resolved != null) {
                         MovieLibrary.select(uri = uri, name = resolved)
                         SettingsStore.movieName = resolved
                     }
@@ -443,33 +450,46 @@ object AppGraph {
      * Выбор фильма через системный picker.
      *
      * Резолв имени и probe идут в app-scope, а не в scope экрана: уход из
-     * библиотеки до `displayName()` больше не оставляет «Фильм» в настройках
+     * библиотеки до запроса имени больше не оставляет «Фильм» в настройках
      * и заглушку в `MovieLibrary.info` (её видят собеседник и плеер). Info
-     * публикуется только после настоящего probe.
+     * публикуется только после настоящего probe, SHA-256 считается сразу —
+     * иначе ломаются выбор фильма по хешу и проверка расхождения файлов.
      */
     fun selectPickedMovie(uri: android.net.Uri) {
         if (!initialized) return
-        // Выбор фиксируем сразу: пользователь мог закрыть экран. Заглушку в
-        // info не кладём — иначе собеседнику уйдёт «Фильм» вместо имени.
+        // Токен выбора: устаревший probe не должен перетереть более новый.
+        val generation = ++movieSelectionGeneration
+        // Выбор фиксируем сразу: пользователь мог закрыть экран.
         MovieLibrary.select(uri = uri, name = null, info = null)
         SettingsStore.movieUri = uri.toString()
         SettingsStore.movieName = null
+        MovieLibrary.setProbing(true)
 
-        scope.launch(Dispatchers.IO) {
-            runCatching {
-                appContext.contentResolver.takePersistableUriPermission(
-                    uri,
-                    android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION,
-                )
+        // scope — Main.immediate: финальные записи идут на Main, поэтому
+        // не гоняются с другими выборами и со сканированием библиотеки.
+        scope.launch {
+            val info = withContext(Dispatchers.IO) {
+                runCatching {
+                    appContext.contentResolver.takePersistableUriPermission(
+                        uri,
+                        android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                    )
+                }
+                runCatching {
+                    MediaProbe.probe(appContext, uri, null, computeSha256 = true)
+                }.getOrNull()
             }
-            // Пока шёл probe, пользователь мог выбрать другой фильм.
-            if (MovieLibrary.uri.value != uri) return@launch
-            val info = runCatching { MediaProbe.probe(appContext, uri, null) }.getOrNull()
-            val name = info?.name ?: "Фильм"
-            if (MovieLibrary.uri.value != uri) return@launch
+            MovieLibrary.setProbing(false)
+            if (generation != movieSelectionGeneration) return@launch
+            if (MovieLibrary.uri.value != uri || SettingsStore.movieUri != uri.toString()) {
+                return@launch
+            }
+            // Имя не подставляем заглушкой: при неудачном probe пусть
+            // восстановление при следующем старте перезапросит его.
+            val name = info?.name
+            if (name != null) SettingsStore.movieName = name
             MovieLibrary.select(uri = uri, name = name, info = info)
-            SettingsStore.movieName = name
-            if (info != null) MediaLibraryStore.upsertInfo(uri, name, info)
+            MediaLibraryStore.upsertInfo(uri, name ?: uri.lastPathSegment ?: "Фильм", info)
         }
     }
 
