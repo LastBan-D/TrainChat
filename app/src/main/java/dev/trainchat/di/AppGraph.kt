@@ -485,25 +485,28 @@ object AppGraph {
                 probeMetadata = { u, n -> MediaProbe.probe(appContext, u, n) },
                 probeSha256 = { u -> MediaProbe.sha256(appContext, u) },
             )
-            val info = resolver.resolve(uri, null) { metadata ->
-                if (generation != MovieLibrary.generation.value) return@resolve false
-                if (MovieLibrary.uri.value != uri || SettingsStore.movieUri != uri.toString()) {
-                    return@resolve false
+            val info = try {
+                resolver.resolve(uri, null) { metadata ->
+                    if (generation != MovieLibrary.generation.value) return@resolve false
+                    if (MovieLibrary.uri.value != uri || SettingsStore.movieUri != uri.toString()) {
+                        return@resolve false
+                    }
+                    // Имя не подставляем заглушкой: при неудачном probe пусть
+                    // восстановление при следующем старте перезапросит его.
+                    val name = metadata?.name
+                    if (name != null) SettingsStore.movieName = name
+                    // update, а не select: generation уже принадлежит этому выбору.
+                    MovieLibrary.update(name = name, info = metadata)
+                    MediaLibraryStore.upsertInfo(uri, name, metadata)
+                    true
                 }
-                // Имя не подставляем заглушкой: при неудачном probe пусть
-                // восстановление при следующем старте перезапросит его.
-                val name = metadata?.name
-                if (name != null) SettingsStore.movieName = name
-                // update, а не select: generation уже принадлежит этому выбору.
-                MovieLibrary.update(name = name, info = metadata)
-                MediaLibraryStore.upsertInfo(uri, name, metadata)
-                true
+            } finally {
+                // Индикатор гасим только у актуального выбора: устаревшая
+                // корутина не должна скрыть «Проверяем файл…» у нового.
+                if (generation == MovieLibrary.generation.value) MovieLibrary.setProbing(false)
             }
 
-            // Индикатор гасим только актуальный выбор: устаревшая корутина
-            // не должна скрыть «Проверяем файл…» у нового.
             if (generation != MovieLibrary.generation.value) return@launch
-            MovieLibrary.setProbing(false)
             if (MovieLibrary.uri.value != uri || SettingsStore.movieUri != uri.toString()) {
                 return@launch
             }
