@@ -17,15 +17,16 @@ import javax.crypto.spec.GCMParameterSpec
 /**
  * Результат чтения истории: важно отличать «пусто» от «не прочитали».
  *
- * Если файл битый или ключ отозван, возвращается [Error]; в этом случае
- * историю нельзя перезаписывать — иначе ошибочное чтение превращается в
- * потерю данных.
+ * [Error] — только настоящий сбой чтения, доступа к ключу или расшифровки:
+ * в этом случае файл нельзя перезаписывать, иначе ошибочное чтение
+ * превращается в потерю данных. Старый формат, мусор и короткий файл — это
+ * [Empty]: данных текущей комнаты там заведомо нет.
  */
 sealed interface HistoryLoad {
     data class Loaded(val messages: List<ChatMessage>) : HistoryLoad
-    /** Файла нет, он пуст или принадлежит другой комнате. */
+    /** Файла нет, он пуст, не разобрался или принадлежит другой комнате. */
     data object Empty : HistoryLoad
-    /** Чтение/дешифрование/разбор не удались: файл трогать нельзя. */
+    /** Чтение/дешифрование не удались: файл трогать нельзя. */
     data object Error : HistoryLoad
 }
 
@@ -38,7 +39,12 @@ interface MessageStore {
      * Реализации по умолчанию достаточно для тестовых in-memory сторов.
      */
     fun loadOutcome(roomId: String): HistoryLoad = runCatching { load(roomId) }
-        .fold(onSuccess = { HistoryLoad.Loaded(it) }, onFailure = { HistoryLoad.Error })
+        .fold(
+            onSuccess = { messages ->
+                if (messages.isEmpty()) HistoryLoad.Empty else HistoryLoad.Loaded(messages)
+            },
+            onFailure = { HistoryLoad.Error },
+        )
 
     fun save(roomId: String, messages: List<ChatMessage>)
     fun clear()
@@ -59,13 +65,16 @@ internal fun encodeHistory(roomId: String, messages: List<ChatMessage>): ByteArr
         .toByteArray(Charsets.UTF_8)
 
 /**
- * Возвращает сообщения, только если файл принадлежит [roomId].
- * Старый формат 2.3.1 (просто список) и битые данные дают пустую историю.
+ * Разбор расшифрованного файла. Один путь для продакшна и тестов.
+ *
+ * Старый формат 2.3.1 (просто список сообщений), мусор и файл без roomId
+ * дают [HistoryLoad.Empty]: они не принадлежат никакой комнате. Настоящая
+ * ошибка чтения/ключа сюда не попадает — её обрабатывает [EncryptedMessageStore].
  */
-internal fun decodeHistory(roomId: String, plain: ByteArray): List<ChatMessage> = runCatching {
+internal fun parseHistory(roomId: String, plain: ByteArray): HistoryLoad = runCatching {
     val stored = historyJson.decodeFromString<StoredHistory>(plain.toString(Charsets.UTF_8))
-    if (stored.roomId == roomId) stored.messages else emptyList()
-}.getOrDefault(emptyList())
+    if (stored.roomId == roomId) HistoryLoad.Loaded(stored.messages) else HistoryLoad.Empty
+}.getOrDefault(HistoryLoad.Empty)
 
 /**
  * История чата в зашифрованном файле.
@@ -98,7 +107,9 @@ class EncryptedMessageStore(context: Context) : MessageStore {
         if (!file.exists()) return HistoryLoad.Empty
         val bytes = runCatching { file.readBytes() }
             .getOrElse { return HistoryLoad.Error }
-        if (bytes.size <= 12) return HistoryLoad.Error
+        // Слишком короткий файл — точно не история этой комнаты: терять
+        // нечего, но и запрещать запись навсегда нельзя.
+        if (bytes.size <= 12) return HistoryLoad.Empty
 
         val plain = runCatching<ByteArray> {
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
@@ -110,12 +121,7 @@ class EncryptedMessageStore(context: Context) : MessageStore {
             cipher.doFinal(bytes.copyOfRange(12, bytes.size))
         }.getOrElse { return HistoryLoad.Error }
 
-        // Формат 2.3.2+; старый список сообщений комнате не принадлежит.
-        val stored = runCatching {
-            historyJson.decodeFromString<StoredHistory>(plain.toString(Charsets.UTF_8))
-        }.getOrElse { return HistoryLoad.Error }
-        if (stored.roomId != roomId) return HistoryLoad.Empty
-        return HistoryLoad.Loaded(stored.messages)
+        return parseHistory(roomId, plain)
     }
 
     override fun save(roomId: String, messages: List<ChatMessage>) {

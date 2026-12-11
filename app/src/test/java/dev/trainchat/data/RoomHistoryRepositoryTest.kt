@@ -190,6 +190,27 @@ class RoomHistoryRepositoryTest {
     }
 
     @Test
+    fun `closing session rewrites null even when memory was already null`() {
+        RoomHistoryRepository.init(context)
+        RoomHistoryRepository.saveSession("guest", payload())
+
+        // На диске сессия есть, в памяти уже null. Прежний early return
+        // оставлял её на диске, и «Вернуться» предлагалась после перезапуска.
+        val field = RoomHistoryRepository::class.java.getDeclaredField("_lastSession")
+        field.isAccessible = true
+        @Suppress("UNCHECKED_CAST")
+        val lastSession = field.get(RoomHistoryRepository)
+            as kotlinx.coroutines.flow.MutableStateFlow<LastSession?>
+        lastSession.value = null
+
+        RoomHistoryRepository.clearLastSession()
+
+        RoomHistoryRepository.resetForTests(cipher)
+        RoomHistoryRepository.init(context)
+        assertNull(RoomHistoryRepository.lastSession.value)
+    }
+
+    @Test
     fun `rooms with the same address but different psk are not merged`() {
         RoomHistoryRepository.init(context)
         RoomHistoryRepository.remember(payload(pskByte = 1), "Телефон", wasHost = false)

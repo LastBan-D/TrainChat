@@ -1053,6 +1053,73 @@ class ChatRepositoryTest {
         }
 
     @Test
+    fun `switching room while connected loads its history`() =
+        kotlinx.coroutines.runBlocking {
+            kotlinx.coroutines.Dispatchers.setMain(kotlinx.coroutines.Dispatchers.Default)
+            val scope = kotlinx.coroutines.CoroutineScope(
+                kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default,
+            )
+            try {
+                val store = SingleFileStore().apply {
+                    roomId = "room-a"
+                    messages = listOf(storedMessage("a-1"))
+                }
+                val repository = ChatRepository(
+                    FakeTransport(),
+                    scope,
+                    store = store,
+                    isConnected = { true },
+                )
+                repository.start()
+
+                // Второй коллектор AppGraph может не прислать Connected повторно:
+                // switchRoom обязан сам прочитать историю уже подключённой комнаты.
+                repository.switchRoom("room-a")
+                kotlinx.coroutines.withTimeout(10_000) {
+                    while (repository.messages.value.none { it.id == "a-1" }) {
+                        kotlinx.coroutines.delay(20)
+                    }
+                }
+
+                assertEquals(listOf("a-1"), repository.messages.value.map { it.id })
+                repository.close()
+            } finally {
+                scope.cancel()
+                kotlinx.coroutines.Dispatchers.resetMain()
+            }
+        }
+
+    @Test
+    fun `empty history outcome does not block saving`() =
+        kotlinx.coroutines.runBlocking {
+            kotlinx.coroutines.Dispatchers.setMain(kotlinx.coroutines.Dispatchers.Default)
+            val scope = kotlinx.coroutines.CoroutineScope(
+                kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default,
+            )
+            try {
+                // Файла нет: Empty, а не Error. Запись должна остаться разрешённой.
+                val store = SingleFileStore()
+                val repository = ChatRepository(FakeTransport(), scope, store = store)
+                repository.start()
+                repository.switchRoom("room-a")
+                repository.activateRoom()
+                kotlinx.coroutines.withTimeout(10_000) {
+                    while (store.loadCalls < 1) kotlinx.coroutines.delay(20)
+                }
+
+                repository.send("новое")
+                kotlinx.coroutines.delay(3_500)
+
+                assertEquals("Empty не должен запрещать запись", "room-a", store.roomId)
+                assertEquals(1, store.messages.size)
+                repository.close()
+            } finally {
+                scope.cancel()
+                kotlinx.coroutines.Dispatchers.resetMain()
+            }
+        }
+
+    @Test
     fun `history read error never overwrites the file`() =
         kotlinx.coroutines.runBlocking {
             kotlinx.coroutines.Dispatchers.setMain(kotlinx.coroutines.Dispatchers.Default)

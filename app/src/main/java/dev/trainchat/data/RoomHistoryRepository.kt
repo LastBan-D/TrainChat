@@ -319,6 +319,12 @@ object RoomHistoryRepository {
     }
 
     private fun dropLegacyPrefs(prefs: SharedPreferences) {
+        if (!prefs.contains(LEGACY_KEY_ROLE) &&
+            !prefs.contains(LEGACY_KEY_PAYLOAD) &&
+            !prefs.contains(LEGACY_KEY_AT)
+        ) {
+            return
+        }
         prefs.edit {
             remove(LEGACY_KEY_ROLE)
             remove(LEGACY_KEY_PAYLOAD)

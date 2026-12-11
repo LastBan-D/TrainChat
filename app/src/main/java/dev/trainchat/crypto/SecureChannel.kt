@@ -69,10 +69,6 @@ class SecureChannel(
     private var receiveCounter: Long = 0
     private var decryptJob: Job? = null
 
-    /** Время последней сетевой активности — чтобы heartbeat не будил радио зря. */
-    @Volatile
-    private var lastActivityNanos: Long = System.nanoTime()
-
     suspend fun handshake() {
         _state.value = SecureChannelState.Handshaking
         try {
@@ -109,7 +105,6 @@ class SecureChannel(
             withContext(NonCancellable) {
                 raw.send(seal(payload))
             }
-            lastActivityNanos = System.nanoTime()
         }
     }
 
@@ -232,7 +227,6 @@ class SecureChannel(
                     return@collect
                 }
 
-                lastActivityNanos = System.nanoTime()
                 frames.send(plaintext)
             }
         } catch (cancelled: CancellationException) {

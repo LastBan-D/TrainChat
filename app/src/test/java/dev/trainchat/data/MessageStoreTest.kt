@@ -3,7 +3,6 @@ package dev.trainchat.data
 import dev.trainchat.chat.ChatMessage
 import dev.trainchat.chat.MessageStatus
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -29,22 +28,43 @@ class MessageStoreTest {
 
         val plain = encodeHistory("room-a", messages)
 
-        assertEquals(messages, decodeHistory("room-a", plain))
+        assertEquals(HistoryLoad.Loaded(messages), parseHistory("room-a", plain))
     }
 
     @Test
     fun `history of another room is empty`() {
         val plain = encodeHistory("room-a", listOf(message("a")))
 
-        assertTrue(decodeHistory("room-b", plain).isEmpty())
+        assertEquals(HistoryLoad.Empty, parseHistory("room-b", plain))
     }
 
     @Test
-    fun `legacy 2_3_1 history without room id is ignored`() {
-        // До 2.3.2 в файле лежал просто JSON-массив сообщений.
+    fun `legacy 2_3_1 history without room id is empty not error`() {
+        // До 2.3.2 в файле лежал просто JSON-массив сообщений. Это не сбой
+        // чтения: данных текущей комнаты там нет, запись запрещать нельзя.
         val legacy = """[{"id":"old","text":"2.3.1","sentAtMillis":1}]"""
             .toByteArray(Charsets.UTF_8)
 
-        assertTrue(decodeHistory("room-a", legacy).isEmpty())
+        assertEquals(HistoryLoad.Empty, parseHistory("room-a", legacy))
+    }
+
+    @Test
+    fun `garbage history is empty not error`() {
+        assertEquals(
+            HistoryLoad.Empty,
+            parseHistory("room-a", "не json".toByteArray(Charsets.UTF_8)),
+        )
+    }
+
+    @Test
+    fun `empty payload is empty not error`() {
+        assertEquals(HistoryLoad.Empty, parseHistory("room-a", ByteArray(0)))
+    }
+
+    @Test
+    fun `history without room id belongs to no room`() {
+        val noRoom = """{"messages":[]}""".toByteArray(Charsets.UTF_8)
+
+        assertEquals(HistoryLoad.Empty, parseHistory("room-a", noRoom))
     }
 }

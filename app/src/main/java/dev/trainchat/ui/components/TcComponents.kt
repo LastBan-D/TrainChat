@@ -105,57 +105,57 @@ fun connectionPresentation(
         ConnectionStatus.Idle -> StatusPresentation(
             "Не подключено",
             "Создайте комнату или присоединитесь",
-            colors.idle
+            colors.idle,
         )
         ConnectionStatus.StartingHotspot -> StatusPresentation(
             "Создаём точку доступа",
             "Разрешите Nearby Wi-Fi, если система спросит",
-            colors.waiting
+            colors.waiting,
         )
         ConnectionStatus.Hosting -> StatusPresentation(
             "Комната открыта",
             "Ждём гостя — покажите QR-код",
-            colors.waiting
+            colors.waiting,
         )
         ConnectionStatus.WaitingApproval -> StatusPresentation(
             "Гость просит подключиться",
             "Подтвердите вход",
-            colors.waiting
+            colors.waiting,
         )
         ConnectionStatus.Searching -> StatusPresentation(
             "Ищем устройство",
             "Проверьте, что оба телефона в одной Wi-Fi-сети",
-            colors.waiting
+            colors.waiting,
         )
         ConnectionStatus.Connecting -> StatusPresentation(
             "Подключаемся",
             "Открываем локальное соединение",
-            colors.waiting
+            colors.waiting,
         )
         ConnectionStatus.Handshaking -> StatusPresentation(
             "Проверяем ключи",
             "Устанавливаем защищённый канал",
-            colors.waiting
+            colors.waiting,
         )
         ConnectionStatus.Connected -> StatusPresentation(
             "Подключено",
             peerName?.let { "Собеседник: $it" } ?: "Можно смотреть фильм",
-            colors.connected
+            colors.connected,
         )
         ConnectionStatus.Reconnecting -> StatusPresentation(
             "Восстанавливаем связь",
             "Соединение пропало, пытаемся вернуться",
-            colors.warning
+            colors.warning,
         )
         ConnectionStatus.RoomClosed -> StatusPresentation(
             "Комната закрыта",
             "Ведущий завершил совместный просмотр",
-            colors.error
+            colors.error,
         )
         ConnectionStatus.Failed -> StatusPresentation(
             "Ошибка подключения",
             "Проверьте QR-код и повторите",
-            colors.error
+            colors.error,
         )
     }
 }
