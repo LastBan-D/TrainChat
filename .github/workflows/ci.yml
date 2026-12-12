@@ -24,7 +24,7 @@ jobs:
           # Пакеты — по одному в строке: sdkmanager получает каждый
           # аргументом, а не одной строкой с ';'.
           packages: |
-            platforms;android-37
+            platforms;android-37.1
             build-tools;37.0.0
 
       - name: Cache Gradle
