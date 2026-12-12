@@ -1,5 +1,6 @@
 package dev.trainchat.media
 
+import androidx.annotation.VisibleForTesting
 import kotlin.math.abs
 
 /**
@@ -37,6 +38,8 @@ object RemoteControlGuard {
         return abs(positionMs - expected) <= POSITION_TOLERANCE_MS
     }
 
+    /** Сброс состояния между тестами: в приложении окно подавления живёт до таймаута. */
+    @VisibleForTesting
     fun clear() {
         suppressUntilNanos = 0L
         expectedPositionMs = -1L

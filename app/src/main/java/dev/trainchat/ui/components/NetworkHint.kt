@@ -14,6 +14,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import dev.trainchat.R
 
 private data class LocalNetworkState(
     val hasLocalNetwork: Boolean,
@@ -62,9 +64,9 @@ fun LocalNetworkHint(modifier: Modifier = Modifier) {
     }
 
     val text = when {
-        state.hasLocalNetwork && state.wifi -> "Локальная Wi-Fi-сеть · интернет не нужен"
-        state.hasLocalNetwork -> "Локальная сеть доступна · интернет не нужен"
-        else -> "Нет локальной сети — подключитесь к Wi-Fi"
+        state.hasLocalNetwork && state.wifi -> stringResource(R.string.hint_wifi_local)
+        state.hasLocalNetwork -> stringResource(R.string.hint_local_available)
+        else -> stringResource(R.string.hint_no_local_network)
     }
     Text(
         text = text,

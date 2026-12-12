@@ -48,13 +48,14 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -64,6 +65,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -101,6 +103,49 @@ import kotlinx.coroutines.launch
 
 private enum class ChatDockState { Hidden, Peek, Half, Full }
 
+/**
+ * Тик плеера: позиция, длительность, «играем» и ошибка синхронизации.
+ *
+ * Значения живут в отдельном holder'е, а не в состояниях PlayerScreen:
+ * чтение state-переменной в теле композабла инвалидирует его целиком, а тик
+ * каждые 500 мс в корне ~1100-строчного экрана пересобирал бы весь UI —
+ * включая LazyColumn чата. Идентичность holder'а не меняется, поэтому
+ * рекомпозицию от тика получают только те композаблы, которые читают
+ * `.value` в своём теле (PlayerControls, PlayerTopBar), а корень и чат — нет.
+ */
+@Stable
+private class PlaybackTicker {
+    val positionMs = mutableStateOf(0L)
+    val durationMs = mutableStateOf(0L)
+    val isPlaying = mutableStateOf(false)
+    val syncErrorMs = mutableStateOf<Long?>(null)
+}
+
+/**
+ * Тик каждые 500 мс: те же значения и та же периодичность, что были
+ * в `LaunchedEffect(player)` у корня PlayerScreen, только изолированные
+ * от остального экрана. Холдер и цикл живут по ключу `player` — он не
+ * меняется, пока открыт экран, поэтому поведение не отличается от
+ * прежних `remember`-состояний в корне.
+ */
+@Composable
+private fun rememberPlaybackTicker(player: ExoPlayer): PlaybackTicker {
+    val ticker = remember { PlaybackTicker() }
+    LaunchedEffect(player) {
+        while (isActive) {
+            ticker.positionMs.value = player.currentPosition.coerceAtLeast(0L)
+            ticker.durationMs.value = player.duration.takeIf { it > 0 } ?: 0L
+            ticker.syncErrorMs.value = if (AppGraph.connection.isHost) {
+                null
+            } else {
+                AppGraph.sync.errorMsFor(ticker.positionMs.value)
+            }
+            delay(500)
+        }
+    }
+    return ticker
+}
+
 @OptIn(UnstableApi::class)
 @Composable
 fun PlayerScreen(
@@ -124,30 +169,39 @@ fun PlayerScreen(
         peer?.media != null &&
         !localMedia!!.sameAs(peer!!.media!!)
     val mismatchLabel = if (mediaMismatch) {
-        peer?.media?.name?.takeIf { it.isNotBlank() }?.let { "У собеседника другой фильм: $it" }
-            ?: "Файлы отличаются — синхронизация может не совпасть"
+        val namedPeer = peer?.media?.name?.takeIf { it.isNotBlank() }
+        if (namedPeer != null) {
+            stringResource(R.string.player_mismatch_peer, namedPeer)
+        } else {
+            stringResource(R.string.player_mismatch_generic)
+        }
     } else {
         null
     }
 
     var menuVisible by remember { mutableStateOf(false) }
-    var isPlaying by remember { mutableStateOf(false) }
-    var positionMs by remember { mutableStateOf(0L) }
-    var durationMs by remember { mutableStateOf(0L) }
     var playerError by remember { mutableStateOf<String?>(null) }
+    // Строки читаем в composable: `context.getString` внутри `remember`
+    // и колбэков плеера не учитывает смену конфигурации
+    // (LocalContextGetResourceValueCall).
+    val playbackChannelName = stringResource(R.string.player_channel_name)
+    val playerFileErrorText = stringResource(R.string.player_error_file)
     var chatState by remember { mutableStateOf(ChatDockState.Peek) }
     var controlsVisible by remember { mutableStateOf(true) }
     var fullscreen by remember { mutableStateOf(false) }
-    var syncErrorMs by remember { mutableStateOf<Long?>(null) }
     val player = remember { PlaybackController.get(context) }
+    // Тик позиции изолирован в holder: корень не читает бегущие секунды,
+    // иначе весь экран (включая чат) пересобирался бы каждые 500 мс.
+    val playbackTicker = rememberPlaybackTicker(player)
+    val isPlaying by playbackTicker.isPlaying
     val mediaSession = remember { PlaybackController.mediaSession(context) }
-    val playbackNotification = remember {
+    val playbackNotification = remember(playbackChannelName) {
         val channelId = "playback"
         context.getSystemService(android.app.NotificationManager::class.java)
             ?.createNotificationChannel(
                 android.app.NotificationChannel(
                     channelId,
-                    "Воспроизведение",
+                    playbackChannelName,
                     android.app.NotificationManager.IMPORTANCE_LOW,
                 ),
             )
@@ -231,7 +285,7 @@ fun PlayerScreen(
     DisposableEffect(player) {
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) {
-                isPlaying = playing
+                playbackTicker.isPlaying.value = playing
                 sync.setPlaybackActive(playbackIntent())
                 // Буферизация закончилась — сообщаем партнёру актуальное
                 // состояние, иначе он останется на паузе из-за ложного якоря.
@@ -265,7 +319,7 @@ fun PlayerScreen(
             }
 
             override fun onPlayerError(error: PlaybackException) {
-                playerError = "Файл повреждён или формат не поддерживается. Выберите другой фильм."
+                playerError = playerFileErrorText
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
@@ -301,8 +355,8 @@ fun PlayerScreen(
             }
         }
         player.addListener(listener)
-        isPlaying = player.isPlaying
-        durationMs = player.duration.takeIf { it > 0 } ?: 0L
+        playbackTicker.isPlaying.value = player.isPlaying
+        playbackTicker.durationMs.value = player.duration.takeIf { it > 0 } ?: 0L
         sync.setPlaybackActive(playbackIntent())
         onDispose { player.removeListener(listener) }
     }
@@ -340,18 +394,8 @@ fun PlayerScreen(
         onDispose { lifecycle.removeObserver(observer) }
     }
 
-    LaunchedEffect(player) {
-        while (isActive) {
-            positionMs = player.currentPosition.coerceAtLeast(0L)
-            durationMs = player.duration.takeIf { it > 0 } ?: 0L
-            syncErrorMs = if (AppGraph.connection.isHost) {
-                null
-            } else {
-                sync.errorMsFor(positionMs)
-            }
-            delay(500)
-        }
-    }
+    // Тик позиции живёт в rememberPlaybackTicker(player) выше: корень
+    // не читает позицию, чтобы бегущие секунды не инвалидировали весь экран.
 
     LaunchedEffect(uri) {
         val selected = uri ?: return@LaunchedEffect
@@ -398,15 +442,20 @@ fun PlayerScreen(
     }
     // Без связи панель всё равно открывается: внутри неё видно «Нет связи»,
     // иначе нажатие на конверт молча ничего не делало.
-    val onChatClicked: () -> Unit = {
-        chatState = when {
-            !inRoom -> ChatDockState.Hidden
-            connectionStatus != ConnectionStatus.Connected &&
-                chatState == ChatDockState.Hidden -> ChatDockState.Half
-            chatState == ChatDockState.Hidden -> ChatDockState.Peek
-            chatState == ChatDockState.Peek -> ChatDockState.Half
-            chatState == ChatDockState.Half -> ChatDockState.Full
-            else -> ChatDockState.Hidden
+    // Лямбда запоминается по ключам: переданная «голой» она создавалась бы
+    // заново при каждой рекомпозиции корня, и дочерние композаблы не смогли
+    // бы пропустить обновление (см. M5 — стабильность колбэков).
+    val onChatClicked: () -> Unit = remember(inRoom, connectionStatus, chatState) {
+        {
+            chatState = when {
+                !inRoom -> ChatDockState.Hidden
+                connectionStatus != ConnectionStatus.Connected &&
+                    chatState == ChatDockState.Hidden -> ChatDockState.Half
+                chatState == ChatDockState.Hidden -> ChatDockState.Peek
+                chatState == ChatDockState.Peek -> ChatDockState.Half
+                chatState == ChatDockState.Half -> ChatDockState.Full
+                else -> ChatDockState.Hidden
+            }
         }
     }
 
@@ -428,10 +477,10 @@ fun PlayerScreen(
                 Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
                     if (controlsVisible) {
                         PlayerTopBar(
-                            title = movieName ?: "Совместный просмотр",
+                            title = movieName ?: stringResource(R.string.player_default_title),
                             status = connectionStatus,
                             participantCount = if (participants.size > 2) participants.size else 0,
-                            syncErrorMs = syncErrorMs,
+                            syncError = playbackTicker.syncErrorMs,
                             isHost = AppGraph.connection.isHost,
                             onBack = onBack,
                             onMenu = { menuVisible = true },
@@ -444,9 +493,7 @@ fun PlayerScreen(
                         uri = uri,
                         mismatchLabel = mismatchLabel,
                         playerError = playerError,
-                        isPlaying = isPlaying,
-                        positionMs = positionMs,
-                        durationMs = durationMs,
+                        ticker = playbackTicker,
                         controlsVisible = controlsVisible,
                         onTap = { controlsVisible = !controlsVisible },
                         onTogglePlay = {
@@ -480,10 +527,10 @@ fun PlayerScreen(
             Column(modifier = Modifier.fillMaxSize()) {
                 if (controlsVisible) {
                     PlayerTopBar(
-                        title = movieName ?: "Совместный просмотр",
+                        title = movieName ?: stringResource(R.string.player_default_title),
                         status = connectionStatus,
                         participantCount = if (participants.size > 2) participants.size else 0,
-                            syncErrorMs = syncErrorMs,
+                        syncError = playbackTicker.syncErrorMs,
                         isHost = AppGraph.connection.isHost,
                         onBack = onBack,
                         onMenu = { menuVisible = true },
@@ -496,9 +543,7 @@ fun PlayerScreen(
                     uri = uri,
                     mismatchLabel = mismatchLabel,
                     playerError = playerError,
-                    isPlaying = isPlaying,
-                    positionMs = positionMs,
-                    durationMs = durationMs,
+                    ticker = playbackTicker,
                     controlsVisible = controlsVisible,
                     onTap = { controlsVisible = !controlsVisible },
                     onTogglePlay = {
@@ -539,7 +584,7 @@ fun PlayerScreen(
                 onDismissRequest = { menuVisible = false },
             ) {
                 DropdownMenuItem(
-                    text = { Text(if (fullscreen) "Выйти из полного экрана" else "Полный экран") },
+                    text = { Text(if (fullscreen) stringResource(R.string.player_menu_exit_fullscreen) else stringResource(R.string.player_menu_fullscreen)) },
                     onClick = {
                         menuVisible = false
                         fullscreen = !fullscreen
@@ -547,21 +592,21 @@ fun PlayerScreen(
                     },
                 )
                 DropdownMenuItem(
-                    text = { Text("Звук и калибровка") },
+                    text = { Text(stringResource(R.string.player_menu_settings)) },
                     onClick = {
                         menuVisible = false
                         onOpenSettings()
                     },
                 )
                 DropdownMenuItem(
-                    text = { Text("Диагностика") },
+                    text = { Text(stringResource(R.string.common_diagnostics)) },
                     onClick = {
                         menuVisible = false
                         onOpenDiagnostics()
                     },
                 )
                 DropdownMenuItem(
-                    text = { Text("Открыть библиотеку") },
+                    text = { Text(stringResource(R.string.common_open_library)) },
                     onClick = {
                         menuVisible = false
                         onOpenLibrary()
@@ -577,27 +622,32 @@ private fun PlayerTopBar(
     title: String,
     status: ConnectionStatus,
     participantCount: Int,
-    syncErrorMs: Long?,
+    // State, а не готовое значение: корень не должен читать тик синхронизации,
+    // иначе 500-мс обновление снова пересобирало бы весь экран.
+    syncError: State<Long?>,
     isHost: Boolean,
     onBack: () -> Unit,
     onMenu: () -> Unit,
     onChat: () -> Unit,
     unread: Int,
 ) {
+    // Обычное val, а не делегат: локальный val даёт smart cast (значение
+    // Long? проверяется на null ниже), у делегированного свойства его нет.
+    val syncErrorMs = syncError.value
     val colors = LocalTcStatusColors.current
     val hasRoom = status != ConnectionStatus.Idle
     val (syncLabel, syncColor) = when {
         status == ConnectionStatus.Connected && !isHost && syncErrorMs == null ->
             // Якоря/смещения ещё нет: честно показываем, что данных нет,
             // вместо «Синхронно» при возможном расхождении.
-            "Синхронизация…" to colors.warning
+            stringResource(R.string.player_sync_pending) to colors.warning
 
-        status == ConnectionStatus.Connected -> "Синхронно" to colors.connected
+        status == ConnectionStatus.Connected -> stringResource(R.string.player_sync_ok) to colors.connected
         status == ConnectionStatus.Reconnecting ||
             status == ConnectionStatus.Connecting ||
-            status == ConnectionStatus.Handshaking -> "Догоняем" to colors.warning
+            status == ConnectionStatus.Handshaking -> stringResource(R.string.player_sync_catching) to colors.warning
 
-        else -> "Нет связи" to colors.error
+        else -> stringResource(R.string.common_no_connection) to colors.error
     }
     Row(
         modifier = Modifier
@@ -607,7 +657,7 @@ private fun PlayerTopBar(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         TextButton(onClick = onBack) {
-            Text("Назад", color = Color.White)
+            Text(stringResource(R.string.common_back), color = Color.White)
         }
         Text(
             text = title,
@@ -635,7 +685,7 @@ private fun PlayerTopBar(
             val driftLabel = if (status == ConnectionStatus.Connected && syncErrorMs != null) {
                 val value = syncErrorMs
                 val sign = if (value > 0) "+" else ""
-                "$syncLabel · $sign${value} мс"
+                stringResource(R.string.player_sync_drift, syncLabel, sign, value)
             } else {
                 syncLabel
             }
@@ -649,7 +699,7 @@ private fun PlayerTopBar(
         if (hasRoom) {
         IconButton(onClick = onChat) {
             Box {
-                Icon(Icons.Filled.Email, contentDescription = "Чат", tint = Color.White)
+                Icon(Icons.Filled.Email, contentDescription = stringResource(R.string.common_chat), tint = Color.White)
                 if (unread > 0) {
                     Text(
                         text = unread.toString(),
@@ -666,7 +716,7 @@ private fun PlayerTopBar(
         }
         }
         IconButton(onClick = onMenu) {
-            Icon(Icons.Filled.MoreVert, contentDescription = "Ещё", tint = Color.White)
+            Icon(Icons.Filled.MoreVert, contentDescription = stringResource(R.string.common_more), tint = Color.White)
         }
     }
 }
@@ -678,9 +728,9 @@ private fun VideoArea(
     uri: android.net.Uri?,
     mismatchLabel: String?,
     playerError: String?,
-    isPlaying: Boolean,
-    positionMs: Long,
-    durationMs: Long,
+    // Holder вместо трёх значений: сама область видео не читает позицию в теле
+    // композабла и не рекомпозуется каждые 500 мс вместе с тиком.
+    ticker: PlaybackTicker,
     controlsVisible: Boolean,
     onTap: () -> Unit,
     onTogglePlay: () -> Unit,
@@ -689,8 +739,6 @@ private fun VideoArea(
     landscape: Boolean,
     modifier: Modifier = Modifier,
 ) {
-    val latestPosition by rememberUpdatedState(positionMs)
-    val latestDuration by rememberUpdatedState(durationMs)
     Column(modifier = modifier) {
         Box(
             modifier = if (landscape) {
@@ -702,8 +750,8 @@ private fun VideoArea(
         ) {
             if (uri == null) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text("Выберите фильм", color = Color.White, style = MaterialTheme.typography.titleLarge)
-                    TextButton(onClick = onOpenLibrary) { Text("Открыть библиотеку") }
+                    Text(stringResource(R.string.common_choose_movie), color = Color.White, style = MaterialTheme.typography.titleLarge)
+                    TextButton(onClick = onOpenLibrary) { Text(stringResource(R.string.common_open_library)) }
                 }
             } else {
                 AndroidView(
@@ -724,8 +772,14 @@ private fun VideoArea(
                                 onTap = { onTap() },
                                 onDoubleTap = { offset ->
                                     val delta = if (offset.x > size.width / 2f) 10_000L else -10_000L
-                                    val max = latestDuration.takeIf { it > 0 } ?: Long.MAX_VALUE
-                                    onSeek((latestPosition + delta).coerceIn(0L, max))
+                                    // Читаем состояние прямо в обработчике жеста:
+                                    // подписка на State здесь не создаётся, поэтому
+                                    // двойной тап не инвалидирует видео-область, а
+                                    // значения всегда свежие (без rememberUpdatedState).
+                                    val position = ticker.positionMs.value
+                                    val duration = ticker.durationMs.value
+                                    val max = duration.takeIf { it > 0 } ?: Long.MAX_VALUE
+                                    onSeek((position + delta).coerceIn(0L, max))
                                 },
                             )
                         },
@@ -757,7 +811,7 @@ private fun VideoArea(
                     ) {
                         Column(modifier = Modifier.padding(14.dp)) {
                             Text(
-                                text = "Ошибка воспроизведения",
+                                text = stringResource(R.string.player_error_title),
                                 style = MaterialTheme.typography.titleMedium,
                             )
                             Text(
@@ -773,9 +827,7 @@ private fun VideoArea(
         }
         if (controlsVisible) {
             PlayerControls(
-                isPlaying = isPlaying,
-                positionMs = positionMs,
-                durationMs = durationMs,
+                ticker = ticker,
                 onTogglePlay = onTogglePlay,
                 onSeek = onSeek,
             )
@@ -786,12 +838,15 @@ private fun VideoArea(
 @Suppress("DEPRECATION")
 @Composable
 private fun PlayerControls(
-    isPlaying: Boolean,
-    positionMs: Long,
-    durationMs: Long,
+    ticker: PlaybackTicker,
     onTogglePlay: () -> Unit,
     onSeek: (Long) -> Unit,
 ) {
+    // Единственное место, читающее тик в теле: инвалидация каждые 500 мс
+    // остаётся внутри панели управления и не задевает остальной экран.
+    val isPlaying by ticker.isPlaying
+    val positionMs by ticker.positionMs
+    val durationMs by ticker.durationMs
     var scrub by remember { mutableFloatStateOf(-1f) }
     val sliderValue = if (scrub >= 0f) scrub else positionMs.toFloat()
     Column(
@@ -818,27 +873,27 @@ private fun PlayerControls(
             )
             Spacer(Modifier.weight(1f))
             TextButton(onClick = { onSeek((positionMs - 10_000).coerceAtLeast(0)) }) {
-                Text("−10", color = Color.White)
+                Text(stringResource(R.string.player_seek_back), color = Color.White)
             }
             IconButton(onClick = onTogglePlay) {
                 if (isPlaying) {
                     Icon(
                         painter = painterResource(R.drawable.ic_pause),
-                        contentDescription = "Пауза",
+                        contentDescription = stringResource(R.string.player_cd_pause),
                         tint = Color.White,
                         modifier = Modifier.size(32.dp),
                     )
                 } else {
                     Icon(
                         imageVector = Icons.Filled.PlayArrow,
-                        contentDescription = "Играть",
+                        contentDescription = stringResource(R.string.player_cd_play),
                         tint = Color.White,
                         modifier = Modifier.size(32.dp),
                     )
                 }
             }
             TextButton(onClick = { onSeek(positionMs + 10_000) }) {
-                Text("+10", color = Color.White)
+                Text(stringResource(R.string.player_seek_forward), color = Color.White)
             }
             Spacer(Modifier.weight(1f))
             Text(
@@ -864,6 +919,7 @@ private fun ChatDock(
     var draft by remember { mutableStateOf("") }
     var dragTotal by remember { mutableFloatStateOf(0f) }
     val scope = rememberCoroutineScope()
+    val photoLabel = stringResource(R.string.common_photo)
 
     // Как в ChatScreen: следуем за новыми сообщениями, пока пользователь не
     // отлистал вверх. Иначе док дёргал список вниз при каждом сообщении.
@@ -949,14 +1005,14 @@ private fun ChatDock(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = if (unread > 0) "Чат · $unread" else "Чат",
+                        text = if (unread > 0) stringResource(R.string.common_chat_unread, unread) else stringResource(R.string.common_chat),
                         style = MaterialTheme.typography.titleMedium,
                     )
                     Text(
                         text = if (!connected) {
-                            "Нет связи — отправка недоступна"
+                            stringResource(R.string.player_chat_offline)
                         } else {
-                            messages.lastOrNull()?.text ?: "Пока нет сообщений"
+                            messages.lastOrNull()?.text ?: stringResource(R.string.common_no_messages)
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = if (connected) {
@@ -970,10 +1026,10 @@ private fun ChatDock(
                 }
                 Text(
                     text = when (state) {
-                        ChatDockState.Hidden -> "Открыть"
-                        ChatDockState.Peek -> "Развернуть чат"
-                        ChatDockState.Half -> "Ещё"
-                        ChatDockState.Full -> "Свернуть"
+                        ChatDockState.Hidden -> stringResource(R.string.player_dock_open)
+                        ChatDockState.Peek -> stringResource(R.string.player_dock_expand)
+                        ChatDockState.Half -> stringResource(R.string.common_more)
+                        ChatDockState.Full -> stringResource(R.string.player_dock_collapse)
                     },
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.primary,
@@ -1026,7 +1082,7 @@ private fun ChatDock(
                                         ),
                                     ) {
                                         Text(
-                                            text = message.text.ifBlank { "Фото" },
+                                            text = message.text.ifBlank { photoLabel },
                                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
                                             style = MaterialTheme.typography.bodyMedium,
                                         )
@@ -1051,7 +1107,7 @@ private fun ChatDock(
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Text(
-                            text = "Нет связи. Отправка станет доступна после подключения.",
+                            text = stringResource(R.string.player_chat_offline_hint),
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onErrorContainer,
@@ -1068,7 +1124,15 @@ private fun ChatDock(
                         value = draft,
                         onValueChange = { draft = it.take(dev.trainchat.chat.ChatRepository.MAX_TEXT_CHARS) },
                         modifier = Modifier.weight(1f),
-                        placeholder = { Text(if (connected) "Сообщение" else "Нет связи") },
+                        placeholder = {
+                            Text(
+                                if (connected) {
+                                    stringResource(R.string.common_message)
+                                } else {
+                                    stringResource(R.string.common_no_connection)
+                                },
+                            )
+                        },
                         maxLines = 3,
                     )
                     IconButton(
@@ -1082,7 +1146,7 @@ private fun ChatDock(
                         },
                         enabled = draft.isNotBlank() && connected,
                     ) {
-                        Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Отправить")
+                        Icon(Icons.AutoMirrored.Filled.Send, contentDescription = stringResource(R.string.common_send))
                     }
                 }
                 Row(
@@ -1091,7 +1155,7 @@ private fun ChatDock(
                         .padding(horizontal = 12.dp, vertical = 4.dp),
                     horizontalArrangement = Arrangement.End,
                 ) {
-                    TextButton(onClick = onOpenFull) { Text("Открыть полный чат") }
+                    TextButton(onClick = onOpenFull) { Text(stringResource(R.string.player_open_full_chat)) }
                 }
             } else if (state == ChatDockState.Peek) {
                 Row(
@@ -1100,7 +1164,7 @@ private fun ChatDock(
                         .padding(horizontal = 16.dp, vertical = 4.dp),
                     horizontalArrangement = Arrangement.End,
                 ) {
-                    TextButton(onClick = onOpenFull) { Text("Открыть чат") }
+                    TextButton(onClick = onOpenFull) { Text(stringResource(R.string.player_open_chat)) }
                 }
             }
         }

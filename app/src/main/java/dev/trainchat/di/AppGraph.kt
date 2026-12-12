@@ -111,7 +111,9 @@ object AppGraph {
         }
         scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + crashHandler)
         val deviceName = Build.MODEL ?: "Android"
-        val deviceId = java.util.UUID.randomUUID().toString()
+        // Стабильный id установки: без него после перезапуска собеседник
+        // считал бы устройство новым и отвергал правки старых сообщений.
+        val deviceId = SettingsStore.installDeviceId()
 
         // Возвращаем выбранный фильм после перезапуска, но только если доступ
         // к файлу реально сохранился (не все файловые менеджеры дают persistable URI).

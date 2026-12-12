@@ -9,6 +9,7 @@ import dev.trainchat.proto.Message
 import dev.trainchat.proto.Typing
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.first
@@ -18,6 +19,7 @@ import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -171,13 +173,15 @@ class ChatRepositoryTest {
         repository.start()
         runCurrent()
 
-        transport.deliver(ChatMessageWire(id = "their", text = "старое", sentAtMillis = 1L))
+        transport.deliver(
+            ChatMessageWire(id = "their", text = "старое", sentAtMillis = 1L, senderId = "peer"),
+        )
         runCurrent()
-        transport.deliver(ChatEdit(id = "their", text = "новое"))
+        transport.deliver(ChatEdit(id = "their", text = "новое", senderId = "peer"))
         runCurrent()
         assertEquals("новое", repository.messages.value.single().text)
 
-        transport.deliver(ChatDelete(id = "their"))
+        transport.deliver(ChatDelete(id = "their", senderId = "peer"))
         runCurrent()
         assertTrue(repository.messages.value.isEmpty())
     }
@@ -289,8 +293,13 @@ class ChatRepositoryTest {
             scope = backgroundScope,
             clock = { 1_000L },
             newId = { "img-1" },
+            imageDispatcher = UnconfinedTestDispatcher(testScheduler),
         )
-        val receiver = ChatRepository(receiverTransport, backgroundScope)
+        val receiver = ChatRepository(
+            receiverTransport,
+            backgroundScope,
+            imageDispatcher = UnconfinedTestDispatcher(testScheduler),
+        )
 
         sender.start()
         receiver.start()
@@ -311,7 +320,11 @@ class ChatRepositoryTest {
     @Test
     fun `image retry repairs photo after timeout`() = runTest {
         val transport = FakeTransport()
-        val repository = ChatRepository(transport, backgroundScope)
+        val repository = ChatRepository(
+            transport,
+            backgroundScope,
+            imageDispatcher = UnconfinedTestDispatcher(testScheduler),
+        )
         repository.start()
         runCurrent()
 
@@ -537,9 +550,9 @@ class ChatRepositoryTest {
         repository.start()
         runCurrent()
 
-        transport.deliver(ChatMessageWire(id = "m1", text = "старое", sentAtMillis = 1L))
+        transport.deliver(ChatMessageWire(id = "m1", text = "старое", sentAtMillis = 1L, senderId = "peer"))
         runCurrent()
-        transport.deliver(ChatEdit(id = "m1", text = "исправлено"))
+        transport.deliver(ChatEdit(id = "m1", text = "исправлено", senderId = "peer"))
         runCurrent()
 
         assertEquals("исправлено", repository.messages.value.single().text)
@@ -552,9 +565,9 @@ class ChatRepositoryTest {
         repository.start()
         runCurrent()
 
-        transport.deliver(ChatMessageWire(id = "m1", text = "удалится", sentAtMillis = 1L))
+        transport.deliver(ChatMessageWire(id = "m1", text = "удалится", sentAtMillis = 1L, senderId = "peer"))
         runCurrent()
-        transport.deliver(ChatDelete(id = "m1"))
+        transport.deliver(ChatDelete(id = "m1", senderId = "peer"))
         runCurrent()
 
         assertTrue(repository.messages.value.isEmpty())
@@ -692,9 +705,190 @@ class ChatRepositoryTest {
     }
 
     @Test
-    fun `image chunk from another sender is ignored`() = runTest {
+    fun `reaction with too long message id is ignored`() = runTest {
         val transport = FakeTransport()
         val repository = ChatRepository(transport, backgroundScope)
+        repository.start()
+        runCurrent()
+
+        transport.deliver(
+            ChatMessageWire(id = "m1", text = "t", sentAtMillis = 1L, senderId = "peer"),
+        )
+        transport.deliver(
+            dev.trainchat.proto.Reaction(
+                messageId = "x".repeat(200),
+                emoji = "👍",
+                senderId = "peer",
+            ),
+        )
+        runCurrent()
+
+        assertEquals("длинный id не должен занимать бюджет", 0, repository.trackedReactionCount())
+        assertTrue(repository.messages.value.single().reactions.isEmpty())
+    }
+
+    @Test
+    fun `reaction with too long sender id is ignored`() = runTest {
+        val transport = FakeTransport()
+        val repository = ChatRepository(transport, backgroundScope)
+        repository.start()
+        runCurrent()
+
+        transport.deliver(
+            ChatMessageWire(id = "m1", text = "t", sentAtMillis = 1L, senderId = "peer"),
+        )
+        transport.deliver(
+            dev.trainchat.proto.Reaction(
+                messageId = "m1",
+                emoji = "👍",
+                senderId = "p".repeat(200),
+            ),
+        )
+        runCurrent()
+
+        assertEquals(0, repository.trackedReactionCount())
+        assertTrue(repository.messages.value.single().reactions.isEmpty())
+    }
+
+    @Test
+    fun `unknown reaction id does not consume dedup budget`() = runTest {
+        val transport = FakeTransport()
+        val repository = ChatRepository(transport, backgroundScope)
+        repository.start()
+        runCurrent()
+
+        repeat(5) { index ->
+            transport.deliver(
+                dev.trainchat.proto.Reaction(
+                    messageId = "ghost-$index",
+                    emoji = "👍",
+                    senderId = "peer",
+                ),
+            )
+        }
+        runCurrent()
+
+        assertEquals(
+            "реакция на неизвестный id не должна занимать слот",
+            0,
+            repository.trackedReactionCount(),
+        )
+    }
+
+    @Test
+    fun `clear resets reaction dedup`() = runTest {
+        val transport = FakeTransport()
+        val repository = ChatRepository(transport, backgroundScope, maxTrackedIds = 4)
+        repository.start()
+        runCurrent()
+
+        transport.deliver(
+            ChatMessageWire(id = "m1", text = "t", sentAtMillis = 1L, senderId = "peer"),
+        )
+        transport.deliver(
+            dev.trainchat.proto.Reaction(messageId = "m1", emoji = "👍", senderId = "peer"),
+        )
+        runCurrent()
+        assertEquals(1, repository.trackedReactionCount())
+
+        repository.clear()
+
+        assertEquals("очистка истории сбрасывает и реакции", 0, repository.trackedReactionCount())
+    }
+
+    @Test
+    fun `legacy message without author cannot be edited or deleted from the network`() = runTest {
+        val transport = FakeTransport()
+        val repository = ChatRepository(transport, backgroundScope)
+        repository.start()
+        runCurrent()
+
+        // Сообщение из старой истории без senderId: автора проверить нельзя.
+        transport.deliver(ChatMessageWire(id = "legacy", text = "старое", sentAtMillis = 1L))
+        transport.deliver(ChatEdit(id = "legacy", text = "подделка", senderId = "чужой"))
+        transport.deliver(ChatDelete(id = "legacy", senderId = "чужой"))
+        runCurrent()
+
+        val message = repository.messages.value.single()
+        assertEquals("текст не подделан", "старое", message.text)
+    }
+
+    @Test
+    fun `react ignores unknown id and overlong emoji`() = runTest {
+        val transport = FakeTransport()
+        val repository = ChatRepository(transport, backgroundScope)
+        repository.start()
+        runCurrent()
+
+        repository.react("нет-такого", "👍")
+        repository.react("m1", "abcdefghijk")
+        runCurrent()
+
+        assertTrue(
+            "ничего не должно уйти в сеть",
+            transport.sent.none { it is dev.trainchat.proto.Reaction },
+        )
+    }
+
+    @Test
+    fun `image is split into frames of the size limit`() = runTest {
+        val transport = FakeTransport()
+        val repository = ChatRepository(
+            transport,
+            backgroundScope,
+            imageDispatcher = UnconfinedTestDispatcher(testScheduler),
+        )
+        repository.start()
+        runCurrent()
+
+        val base64 = "A".repeat(100_000)
+        repository.sendImage(base64, caption = "подпись")
+
+        val wire = transport.sent.filterIsInstance<ChatMessageWire>().single()
+        assertEquals("100000 / 40000 = 3 кадра", 3, wire.imageChunks)
+
+        val chunks = transport.sent.filterIsInstance<ChatImageChunk>()
+        assertEquals(3, chunks.size)
+        assertTrue(
+            "кадр не больше лимита",
+            chunks.all { it.data.length <= ChatRepository.IMAGE_CHUNK_BYTES },
+        )
+        assertEquals("фото собирается обратно без потерь", base64, chunks.joinToString("") { it.data })
+    }
+
+    @Test
+    fun `non-ascii image payload is split by bytes not chars`() = runTest {
+        val transport = FakeTransport()
+        val repository = ChatRepository(
+            transport,
+            backgroundScope,
+            imageDispatcher = UnconfinedTestDispatcher(testScheduler),
+        )
+        repository.start()
+        runCurrent()
+
+        // «Ф» — 2 байта в UTF-8: посимвольная нарезка дала бы кадр вдвое
+        // больше лимита, и кадр не поместился бы в 65535 байт.
+        val payload = "Ф".repeat(30_000)
+        repository.sendImage(payload)
+
+        val chunks = transport.sent.filterIsInstance<ChatImageChunk>()
+        assertEquals("60_000 байт / 40_000 = 2 кадра", 2, chunks.size)
+        assertTrue(
+            "кадр не больше лимита в байтах",
+            chunks.all { it.data.length <= ChatRepository.IMAGE_CHUNK_BYTES },
+        )
+        assertEquals(payload, chunks.joinToString("") { it.data })
+    }
+
+    @Test
+    fun `image chunk from another sender is ignored`() = runTest {
+        val transport = FakeTransport()
+        val repository = ChatRepository(
+            transport,
+            backgroundScope,
+            imageDispatcher = UnconfinedTestDispatcher(testScheduler),
+        )
         repository.start()
         runCurrent()
 
@@ -729,8 +923,13 @@ class ChatRepositoryTest {
             scope = backgroundScope,
             clock = { 1L },
             newId = { "img-2" },
+            imageDispatcher = UnconfinedTestDispatcher(testScheduler),
         )
-        val receiver = ChatRepository(receiverTransport, backgroundScope)
+        val receiver = ChatRepository(
+            receiverTransport,
+            backgroundScope,
+            imageDispatcher = UnconfinedTestDispatcher(testScheduler),
+        )
 
         sender.start()
         receiver.start()
@@ -917,13 +1116,14 @@ class ChatRepositoryTest {
             kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default,
         )
         val loadStarted = java.util.concurrent.CountDownLatch(1)
+        val releaseLoad = java.util.concurrent.CountDownLatch(1)
         try {
             val store = object : dev.trainchat.data.MessageStore {
                 override fun load(roomId: String): List<ChatMessage> {
-                    // Загрузка «висит», пока пользователь не отправит сообщение:
+                    // Загрузка «висит», пока тест не отправит сообщение:
                     // так гарантированно проверяем именно слияние, а не append.
                     loadStarted.countDown()
-                    Thread.sleep(300)
+                    releaseLoad.await(5, java.util.concurrent.TimeUnit.SECONDS)
                     return listOf(
                         ChatMessage(
                             id = "disk-1",
@@ -949,6 +1149,8 @@ class ChatRepositoryTest {
             repository.activateRoom()
             assertTrue("загрузка истории должна начаться", loadStarted.await(5, java.util.concurrent.TimeUnit.SECONDS))
             repository.send("новое")
+            // Отпускаем чтение только после отправки: порядок гарантирован.
+            releaseLoad.countDown()
 
             kotlinx.coroutines.withTimeout(10_000) {
                 while (repository.messages.value.map { it.text }.sorted() !=
@@ -1112,6 +1314,110 @@ class ChatRepositoryTest {
             }
         }
 
+    @Test
+    fun `cancelled image send does not leave message stuck in sending`() = runBlocking {
+        kotlinx.coroutines.Dispatchers.setMain(kotlinx.coroutines.Dispatchers.Default)
+        val scope = kotlinx.coroutines.CoroutineScope(
+            kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default,
+        )
+        // Нарезка ждёт «затвор» на отдельном потоке: отмена приходит ровно на
+        // `withContext(imageDispatcher)` — точке, которая раньше была вне try.
+        val gate = java.util.concurrent.CountDownLatch(1)
+        val executor = java.util.concurrent.Executors.newSingleThreadExecutor()
+        val gated = object : kotlinx.coroutines.CoroutineDispatcher() {
+            override fun dispatch(context: kotlin.coroutines.CoroutineContext, block: Runnable) {
+                executor.execute {
+                    gate.await(5, java.util.concurrent.TimeUnit.SECONDS)
+                    block.run()
+                }
+            }
+        }
+        try {
+            val repository = ChatRepository(
+                FakeTransport(),
+                scope,
+                imageDispatcher = gated,
+            )
+            repository.start()
+            val job = launch(kotlinx.coroutines.Dispatchers.Default) {
+                repository.sendImage("A".repeat(1_000))
+            }
+            kotlinx.coroutines.withTimeout(5_000) {
+                while (repository.messages.value.isEmpty()) kotlinx.coroutines.delay(10)
+            }
+            assertEquals(
+                MessageStatus.Sending,
+                repository.messages.value.single().status,
+            )
+
+            job.cancel()
+            gate.countDown()
+            job.join()
+
+            assertEquals(
+                "отмена нарезки не должна оставлять сообщение в Sending",
+                MessageStatus.Failed,
+                repository.messages.value.single().status,
+            )
+        } finally {
+            gate.countDown()
+            executor.shutdownNow()
+            scope.cancel()
+            kotlinx.coroutines.Dispatchers.resetMain()
+        }
+    }
+
+    @Test
+    fun `clear followed by switchRoom still removes stored history`() = runBlocking {
+        kotlinx.coroutines.Dispatchers.setMain(kotlinx.coroutines.Dispatchers.Default)
+        val scope = kotlinx.coroutines.CoroutineScope(
+            kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default,
+        )
+        try {
+            // История уже есть: её загрузка снимает suppressPersist, и
+            // последующая запись гарантированно доходит до хранилища.
+            val store = RoomMemoryStore().apply {
+                rooms["room-1"] = listOf(
+                    ChatMessage(
+                        id = "old",
+                        text = "old",
+                        sentAtMillis = 1L,
+                        isMine = false,
+                        status = MessageStatus.Read,
+                    ),
+                )
+            }
+            val repository = ChatRepository(
+                FakeTransport(),
+                scope,
+                store = store,
+                isConnected = { true },
+            )
+            repository.start()
+            repository.switchRoom("room-1")
+            repository.activateRoom()
+            kotlinx.coroutines.withTimeout(5_000) {
+                while (repository.messages.value.isEmpty()) kotlinx.coroutines.delay(10)
+            }
+            repository.send("старое")
+            repository.flushNow()
+            assertTrue(store.rooms["room-1"].orEmpty().any { it.text == "старое" })
+
+            // Очистка идёт в IO: раньше смена комнаты успевала поднять
+            // поколение, очистка его отбрасывала и файл оставался.
+            repository.clear()
+            repository.switchRoom("room-2")
+
+            assertTrue(
+                "очистка не должна теряться при смене комнаты",
+                store.rooms.isEmpty(),
+            )
+        } finally {
+            scope.cancel()
+            kotlinx.coroutines.Dispatchers.resetMain()
+        }
+    }
+
     private class RoomMemoryStore : dev.trainchat.data.MessageStore {
         val rooms = mutableMapOf<String, List<ChatMessage>>()
 
@@ -1272,7 +1578,12 @@ class ChatRepositoryTest {
                     roomId = "room-a"
                     messages = listOf(storedMessage("a-1"))
                 }
-                val repository = ChatRepository(FakeTransport(), scope, store = store)
+                val repository = ChatRepository(
+                    FakeTransport(),
+                    scope,
+                    store = store,
+                    persistDebounceMs = 100,
+                )
                 repository.start()
                 repository.switchRoom("room-a")
                 repository.activateRoom()
@@ -1300,7 +1611,9 @@ class ChatRepositoryTest {
                         kotlinx.coroutines.delay(20)
                     }
                 }
-                kotlinx.coroutines.delay(3_500)
+                // debounce в тесте 100 мс: 600 мс — более чем достаточно,
+                // чтобы пустой снапшот успел бы записаться, если бы мог.
+                kotlinx.coroutines.delay(600)
 
                 assertEquals("история room-a осталась на диске", "room-a", store.roomId)
                 assertEquals(listOf("a-1"), store.messages.map { it.id })
@@ -1477,7 +1790,12 @@ class ChatRepositoryTest {
             try {
                 // Файла нет: Empty, а не Error. Запись должна остаться разрешённой.
                 val store = SingleFileStore()
-                val repository = ChatRepository(FakeTransport(), scope, store = store)
+                val repository = ChatRepository(
+                    FakeTransport(),
+                    scope,
+                    store = store,
+                    persistDebounceMs = 100,
+                )
                 repository.start()
                 repository.switchRoom("room-a")
                 repository.activateRoom()
@@ -1486,7 +1804,10 @@ class ChatRepositoryTest {
                 }
 
                 repository.send("новое")
-                kotlinx.coroutines.delay(3_500)
+                // Ждём саму запись, а не фиксированное время.
+                kotlinx.coroutines.withTimeout(10_000) {
+                    while (store.messages.size < 1) kotlinx.coroutines.delay(20)
+                }
 
                 assertEquals("Empty не должен запрещать запись", "room-a", store.roomId)
                 assertEquals(1, store.messages.size)
@@ -1571,7 +1892,12 @@ class ChatRepositoryTest {
                     }
                     override fun clear() = Unit
                 }
-                val repository = ChatRepository(FakeTransport(), scope, store = store)
+                val repository = ChatRepository(
+                    FakeTransport(),
+                    scope,
+                    store = store,
+                    persistDebounceMs = 100,
+                )
                 repository.start()
                 repository.switchRoom("room-a")
                 repository.activateRoom()
@@ -1586,7 +1912,7 @@ class ChatRepositoryTest {
                     loadFinished.await(5, java.util.concurrent.TimeUnit.SECONDS),
                 )
                 // Дольше debounce: без запрета запись уже произошла бы.
-                kotlinx.coroutines.delay(3_500)
+                kotlinx.coroutines.delay(600)
                 assertEquals("битый файл не перезаписывается", 0, saves)
                 repository.close()
             } finally {

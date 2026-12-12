@@ -82,14 +82,17 @@ data class Hello(
     /** Стабильный идентификатор участника в комнате. */
     val deviceId: String? = null,
     /**
-     * Секрет установки приложения. Хост запоминает его после одобрения и
-     * больше не спрашивает: id из Hello подделать может любой участник,
-     * а этот токен другим гостям не передаётся.
+     * Секрет установки ГОСТЯ: хост запоминает его после одобрения и больше
+     * не спрашивает — по нему работает reconnect без повторного approve.
+     * id из Hello подделать может любой участник, а этот токен другим
+     * гостям не передаётся.
+     *
+     * Для роли [Role.HOST] поле всегда null: хост не отправляет свой
+     * install-секрет вообще, иначе install-wide токен читал бы любой
+     * подключившийся до одобрения.
      */
     val authToken: String? = null,
-    /** SHA-256 выбранного фильма, если он уже выбран. */
-    val fileSha256: String? = null,
-    /** Имя/размер/длительность выбранного фильма. */
+    /** Имя/размер/длительность и SHA-256 выбранного фильма. */
     val media: MediaInfo? = null,
 ) : Message()
 
@@ -98,14 +101,12 @@ data class Hello(
 data class Welcome(
     val protocolVersion: Int = PROTOCOL_VERSION,
     val deviceName: String,
-    val fileSha256: String? = null,
     val media: MediaInfo? = null,
 ) : Message()
 
 @Serializable
 @SerialName("media_update")
 data class MediaUpdate(
-    val fileSha256: String? = null,
     val media: MediaInfo? = null,
 ) : Message()
 
@@ -123,11 +124,6 @@ data class Pong(
     val receivedAtNanos: Long,
     val sentAtNanos: Long,
 ) : Message()
-
-/** Пустой heartbeat: держит канал живым в простое. */
-@Serializable
-@SerialName("keepalive")
-data object Keepalive : Message()
 
 @Serializable
 @SerialName("bye")

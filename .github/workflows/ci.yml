@@ -5,33 +5,42 @@ on:
     branches: [master, "feature/**"]
   pull_request:
 
+# Workflow только читает репозиторий: отдельных прав на запись не нужно.
+permissions:
+  contents: read
+
+# Прогон того же ref, начатый раньше, уже не нужен — отменяем его,
+# чтобы не тратить минуты CI на устаревшие коммиты.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      # Все экшены ниже — Node 24-поколения: старые v4 гонялись на Node 20,
+      # GitHub принудительно переводит их на Node 24 и шлёт warning в лог.
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-java@v4
+      # setup-java@v4 объявлен deprecated; Temurin 21 — та же JDK, что в CI.
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: "21"
 
-      - uses: android-actions/setup-android@v3
+      - uses: android-actions/setup-android@v4
         with:
           # Не полагаемся на автодокачку AGP: на чистой машине CI нужны
           # ровно те platform/build-tools, что зафиксированы в проекте.
           # Экшн разделяет packages пробелом: каждый пакет — отдельный
           # аргумент sdkmanager, ';' внутри названия пакета не разделитель.
-          packages: "platforms;android-37.1 build-tools;37.0.0"
+          packages: "platform-tools platforms;android-37.1 build-tools;37.0.0"
 
-      - name: Cache Gradle
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.gradle/caches
-            ~/.gradle/wrapper
-          key: gradle-${{ hashFiles('**/*.gradle.kts', 'gradle/libs.versions.toml', 'gradle/wrapper/gradle-wrapper.properties') }}
+      # Кэш Gradle вместо actions/cache: setup-gradle@v6 сам кэширует
+      # ~/.gradle, чистит устаревшие записи и пишет сводку кэша в лог шага.
+      - uses: gradle/actions/setup-gradle@v6
 
       - name: Unit tests
         run: bash ./gradlew :app:testDebugUnitTest --no-daemon
@@ -39,11 +48,87 @@ jobs:
       - name: Lint
         run: bash ./gradlew :app:lintDebug --no-daemon
 
-      - name: Upload reports
+      # Сборка проверяется отдельно: поломка assemble не видна в тестах/lint.
+      - name: Assemble debug
+        run: bash ./gradlew :app:assembleDebug --no-daemon
+
+      # Release-путь (R8 + shrinkResources + fail-closed подпись) в CI тоже
+      # проверяем: поломка minify видна только здесь. Ключ — одноразовый,
+      # для публикации не используется; настоящий keystore в CI не хранится.
+      - name: Assemble release (R8, временный ключ)
+        run: |
+          # keytool требует пароль минимум из 6 символов: с коротким «ci»
+          # команда падает ещё до сборки. Ключ одноразовый, не для публикации.
+          keytool -genkeypair -keystore ci-release.jks -alias ci \
+            -keyalg RSA -keysize 2048 -validity 1 \
+            -storepass citrainchat -keypass citrainchat \
+            -dname "CN=TrainChat CI" -noprompt
+          printf 'storeFile=ci-release.jks\nstorePassword=citrainchat\nkeyAlias=ci\nkeyPassword=citrainchat\n' > keystore.properties
+          bash ./gradlew :app:assembleRelease --no-daemon
+
+      # Отчёты (JUnit XML, HTML) и APK нужны даже после падения шагов.
+      - name: Upload artifacts
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
-          name: reports
+          name: ci-artifacts
           path: |
-            app/build/reports/tests/**
-            app/build/reports/lint-results-*.html
+            app/build/test-results/**
+            app/build/reports/**
+            app/build/outputs/apk/**
+
+  # Compose UI-тесты на настоящем Android: Robolectric проверяет композицию
+  # на подменённой платформе, здесь важно, что Activity реально создаётся.
+  instrumentation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    # minSdk — 31, а edge-to-edge и права меняются к 36: проверяем оба края,
+    # иначе тест проходит на одном API и падает на другом.
+    strategy:
+      fail-fast: false
+      matrix:
+        api-level: [31, 36]
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: "platform-tools platforms;android-37.1 build-tools;37.0.0"
+
+      - uses: gradle/actions/setup-gradle@v6
+
+      # GitHub-hosted раннер не состоит в группе kvm: без udev-правила
+      # эмулятор стартует без аппаратной акселерации и виснет.
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Instrumentation tests on emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.api-level }}
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          # Проверяем и код возврата, и файл результатов: AGP может отчитаться
+          # об успехе, даже если APK не установился.
+          script: |
+            # AGP 9.5.3 не может сериализовать navigationJsons в конфигурационный
+            # кэш для androidTest — без флага задача падает до запуска тестов.
+            bash ./gradlew :app:connectedDebugAndroidTest --no-daemon --no-configuration-cache
+            test -f app/build/outputs/androidTest-results/connected/debug/test-result-exit-code.txt
+            test "$(cat app/build/outputs/androidTest-results/connected/debug/test-result-exit-code.txt)" = "0"
+
+      - name: Upload instrumentation results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: instrumentation-results
+          path: app/build/outputs/androidTest-results/**

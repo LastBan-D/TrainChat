@@ -28,9 +28,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import dev.trainchat.BuildConfig
+import dev.trainchat.R
 import dev.trainchat.connect.ConnectionStatus
 import dev.trainchat.data.RoomHistoryRepository
 import dev.trainchat.data.SettingsStore
@@ -64,7 +66,7 @@ fun SettingsScreen(
             contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp, 4.dp, 16.dp, 32.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            item { TcSectionHeader("Звук") }
+            item { TcSectionHeader(stringResource(R.string.settings_section_sound)) }
             item {
                 Card(shape = RoundedCornerShape(18.dp)) {
                     Column(modifier = Modifier.padding(16.dp)) {
@@ -85,7 +87,7 @@ fun SettingsScreen(
                             valueRange = -500f..500f,
                         )
                         Text(
-                            text = "Подберите на слух, чтобы звук в наушниках совпадал у обоих.",
+                            text = stringResource(R.string.settings_audio_offset_hint),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -93,12 +95,12 @@ fun SettingsScreen(
                 }
             }
 
-            item { TcSectionHeader("Уведомления") }
+            item { TcSectionHeader(stringResource(R.string.settings_section_notifications)) }
             item {
                 Card(shape = RoundedCornerShape(18.dp)) {
                     SettingRow(
-                        title = "Текст в уведомлениях",
-                        subtitle = "Показывать сообщение на экране блокировки",
+                        title = stringResource(R.string.settings_show_text_title),
+                        subtitle = stringResource(R.string.settings_show_text_subtitle),
                         checked = showText,
                         onCheckedChange = {
                             showText = it
@@ -108,13 +110,13 @@ fun SettingsScreen(
                 }
             }
 
-            item { TcSectionHeader("Просмотр и энергия") }
+            item { TcSectionHeader(stringResource(R.string.settings_section_playback)) }
             item {
                 Card(shape = RoundedCornerShape(18.dp)) {
                     Column {
                         SettingRow(
-                            title = "Не гасить экран в плеере",
-                            subtitle = "Пока идёт воспроизведение",
+                            title = stringResource(R.string.settings_keep_awake_title),
+                            subtitle = stringResource(R.string.settings_keep_awake_subtitle),
                             checked = keepAwake,
                             onCheckedChange = {
                                 keepAwake = it
@@ -122,8 +124,8 @@ fun SettingsScreen(
                             },
                         )
                         SettingRow(
-                            title = "Экономия батареи",
-                            subtitle = "Реже якоря и пинги во время просмотра",
+                            title = stringResource(R.string.settings_power_saving_title),
+                            subtitle = stringResource(R.string.settings_power_saving_subtitle),
                             checked = powerSaving,
                             onCheckedChange = {
                                 powerSaving = it
@@ -131,8 +133,8 @@ fun SettingsScreen(
                             },
                         )
                         SettingRow(
-                            title = "Пауза в фоне",
-                            subtitle = "Останавливать видео при сворачивании приложения",
+                            title = stringResource(R.string.settings_pause_background_title),
+                            subtitle = stringResource(R.string.settings_pause_background_subtitle),
                             checked = pauseInBackground,
                             onCheckedChange = {
                                 pauseInBackground = it
@@ -143,24 +145,23 @@ fun SettingsScreen(
                 }
             }
 
-            item { TcSectionHeader("Безопасность") }
+            item { TcSectionHeader(stringResource(R.string.settings_section_security)) }
             item {
                 Card(shape = RoundedCornerShape(18.dp)) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(
-                                text = "Переписка защищена",
+                                text = stringResource(R.string.settings_crypto_title),
                                 modifier = Modifier.weight(1f),
                                 style = MaterialTheme.typography.bodyMedium,
                             )
                             TextButton(onClick = { showCrypto = !showCrypto }) {
-                                Text(if (showCrypto) "Скрыть" else "Подробнее")
+                                Text(if (showCrypto) stringResource(R.string.common_hide) else stringResource(R.string.common_details))
                             }
                         }
                         if (showCrypto) {
                             Text(
-                                text = "AES-256-GCM. Ключ выводится из QR-кода или кода комнаты " +
-                                    "и эфемерных ключей ECDH и не передаётся по сети.",
+                                text = stringResource(R.string.settings_crypto_body),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -169,7 +170,7 @@ fun SettingsScreen(
                 }
             }
 
-            item { TcSectionHeader("Данные") }
+            item { TcSectionHeader(stringResource(R.string.settings_section_data)) }
             item {
                 Card(shape = RoundedCornerShape(18.dp)) {
                     Column(modifier = Modifier.padding(8.dp)) {
@@ -190,19 +191,19 @@ fun SettingsScreen(
                                 onClick = { confirmDisconnect = true },
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
-                                Text("Отключиться от собеседника", color = MaterialTheme.colorScheme.error)
+                                Text(stringResource(R.string.common_disconnect_peer), color = MaterialTheme.colorScheme.error)
                             }
                         }
                     }
                 }
             }
 
-            item { TcSectionHeader("Диагностика") }
+            item { TcSectionHeader(stringResource(R.string.common_diagnostics)) }
             item {
                 Card(shape = RoundedCornerShape(18.dp)) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
-                            text = "Журнал подключения, адреса и смещение часов.",
+                            text = stringResource(R.string.settings_diagnostics_hint),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -219,7 +220,7 @@ fun SettingsScreen(
             item {
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    text = "TrainChat ${BuildConfig.VERSION_NAME} · локальная сеть без интернета",
+                    text = stringResource(R.string.settings_footer, BuildConfig.VERSION_NAME),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -230,16 +231,16 @@ fun SettingsScreen(
     if (confirmClear) {
         AlertDialog(
             onDismissRequest = { confirmClear = false },
-            title = { Text("Очистить историю?") },
-            text = { Text("Сообщения будут удалены с этого телефона безвозвратно.") },
+            title = { Text(stringResource(R.string.dialog_clear_history_title)) },
+            text = { Text(stringResource(R.string.dialog_clear_history_message)) },
             confirmButton = {
                 TextButton(onClick = {
                     AppGraph.chat.clear()
                     confirmClear = false
-                }) { Text("Очистить") }
+                }) { Text(stringResource(R.string.common_clear)) }
             },
             dismissButton = {
-                TextButton(onClick = { confirmClear = false }) { Text("Отмена") }
+                TextButton(onClick = { confirmClear = false }) { Text(stringResource(R.string.common_cancel)) }
             },
         )
     }
@@ -247,16 +248,16 @@ fun SettingsScreen(
     if (confirmRooms) {
         AlertDialog(
             onDismissRequest = { confirmRooms = false },
-            title = { Text("Очистить историю комнат?") },
-            text = { Text("Список недавних комнат будет удалён с этого телефона.") },
+            title = { Text(stringResource(R.string.dialog_clear_rooms_title)) },
+            text = { Text(stringResource(R.string.dialog_clear_rooms_message)) },
             confirmButton = {
                 TextButton(onClick = {
                     RoomHistoryRepository.clearAsync()
                     confirmRooms = false
-                }) { Text("Очистить") }
+                }) { Text(stringResource(R.string.common_clear)) }
             },
             dismissButton = {
-                TextButton(onClick = { confirmRooms = false }) { Text("Отмена") }
+                TextButton(onClick = { confirmRooms = false }) { Text(stringResource(R.string.common_cancel)) }
             },
         )
     }
@@ -264,16 +265,16 @@ fun SettingsScreen(
     if (confirmDisconnect) {
         AlertDialog(
             onDismissRequest = { confirmDisconnect = false },
-            title = { Text("Отключиться?") },
-            text = { Text("Комната закроется для всех участников.") },
+            title = { Text(stringResource(R.string.dialog_disconnect_title)) },
+            text = { Text(stringResource(R.string.dialog_disconnect_message)) },
             confirmButton = {
                 TextButton(onClick = {
                     AppGraph.connection.closeRoom()
                     confirmDisconnect = false
-                }) { Text("Отключиться") }
+                }) { Text(stringResource(R.string.common_disconnect)) }
             },
             dismissButton = {
-                TextButton(onClick = { confirmDisconnect = false }) { Text("Отмена") }
+                TextButton(onClick = { confirmDisconnect = false }) { Text(stringResource(R.string.common_cancel)) }
             },
         )
     }

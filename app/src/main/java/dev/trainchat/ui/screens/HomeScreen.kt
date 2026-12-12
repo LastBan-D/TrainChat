@@ -42,10 +42,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.trainchat.BuildConfig
+import dev.trainchat.R
 import dev.trainchat.connect.ConnectionStatus
 import dev.trainchat.di.AppGraph
 import dev.trainchat.media.MovieLibrary
@@ -104,7 +106,7 @@ fun HomeScreen(
                         fontWeight = FontWeight.Bold,
                     )
                     Text(
-                        text = "Кино рядом, без интернета",
+                        text = stringResource(R.string.home_tagline),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -132,7 +134,7 @@ fun HomeScreen(
                     onClick = onRestoreSession,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text("Вернуться в комнату")
+                    Text(stringResource(R.string.home_restore_session))
                 }
             }
         }
@@ -140,8 +142,8 @@ fun HomeScreen(
         if (movieUri != null) {
             item {
                 TcSectionHeader(
-                    title = "Сейчас смотрите",
-                    actionLabel = "В библиотеку",
+                    title = stringResource(R.string.home_now_watching),
+                    actionLabel = stringResource(R.string.home_to_library),
                     onAction = onLibrary,
                 )
             }
@@ -176,7 +178,7 @@ fun HomeScreen(
                         }
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = movieName ?: "Выбранный фильм",
+                                text = movieName ?: stringResource(R.string.home_no_movie),
                                 style = MaterialTheme.typography.titleMedium,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -197,7 +199,7 @@ fun HomeScreen(
                             onClick = onWatch,
                             modifier = Modifier.height(40.dp),
                         ) {
-                            Text("Смотреть")
+                            Text(stringResource(R.string.common_watch))
                         }
                     }
                 }
@@ -224,9 +226,9 @@ fun HomeScreen(
                             tint = MaterialTheme.colorScheme.primary,
                         )
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Выберите фильм", style = MaterialTheme.typography.titleMedium)
+                            Text(stringResource(R.string.common_choose_movie), style = MaterialTheme.typography.titleMedium)
                             Text(
-                                "Файл должен быть на обоих устройствах",
+                                stringResource(R.string.home_file_on_both),
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -253,7 +255,7 @@ fun HomeScreen(
                     fontWeight = FontWeight.SemiBold,
                 )
                 Text(
-                    text = "Создайте комнату на этом телефоне или присоединитесь к уже открытой.",
+                    text = stringResource(R.string.home_start_sheet_hint),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -309,16 +311,16 @@ private fun HomeHeroCard(
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Text(
-                text = if (isConnected) "Комната открыта" else "Смотреть вместе",
+                text = if (isConnected) stringResource(R.string.common_room_open) else "Смотреть вместе",
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.onPrimaryContainer,
             )
             Text(
                 text = when {
-                    isConnected && peerName != null -> "Собеседник: $peerName"
+                    isConnected && peerName != null -> stringResource(R.string.common_peer_name, peerName)
                     isConnected && participantCount > 2 ->
-                        "Участников: $participantCount · ${presentation.detail}"
+                        stringResource(R.string.home_participants, participantCount, presentation.detail)
                     else -> presentation.detail
                 },
                 style = MaterialTheme.typography.bodyMedium,
@@ -328,16 +330,16 @@ private fun HomeHeroCard(
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 when {
                     isConnected -> {
-                        Button(onClick = onWatch) { Text("Открыть просмотр") }
+                        Button(onClick = onWatch) { Text(stringResource(R.string.action_open_player)) }
                         FilledTonalButton(onClick = onOpenChat) {
-                            Text(if (unread > 0) "Чат · $unread" else "Чат")
+                            Text(if (unread > 0) stringResource(R.string.common_chat_unread, unread) else stringResource(R.string.common_chat))
                         }
                     }
                     status == ConnectionStatus.Idle -> {
                         Button(onClick = onStartTogether) { Text("Начать") }
                     }
                     else -> {
-                        Button(onClick = onRooms) { Text("Открыть комнату") }
+                        Button(onClick = onRooms) { Text(stringResource(R.string.common_open_room)) }
                     }
                 }
             }

@@ -1,5 +1,10 @@
 # TrainChat
 
+[![CI](https://github.com/LastBan-D/TrainChat/actions/workflows/ci.yml/badge.svg)](https://github.com/LastBan-D/TrainChat/actions/workflows/ci.yml)
+[![Release v2.3.3](https://img.shields.io/badge/release-v2.3.3-blue)](https://github.com/LastBan-D/TrainChat/releases/tag/v2.3.3)
+[![License: MIT](https://img.shields.io/badge/license-MIT-yellow)](LICENSE)
+[![Android API 31+](https://img.shields.io/badge/API-31%2B-brightgreen)](#совместимость)
+
 Чат и совместный просмотр фильма **без интернета** в одной локальной
 Wi-Fi-сети. Хост может поднять `LocalOnlyHotspot` и показать QR с SSID/паролем;
 гость подключится к сети автоматически. Режим общей существующей сети
@@ -16,7 +21,8 @@ Wi-Fi-сети. Хост может поднять `LocalOnlyHotspot` и пок�
 ## Ключевые решения
 
 - **Общая Wi-Fi-сеть**: оба телефона в одной сети (точка доступа или роутер).
-  Хост находится автоматически по UDP, обмен идёт по TCP — 20–50 Мбит/с.
+  Хост находится автоматически по UDP, обмен идёт по TCP; скорость зависит
+  от Wi-Fi, пиковая пропускная способность не измерялась.
 - **Подключение по QR**: v4 содержит порт, PSK, имя, SSID/пароль точки
   доступа и адрес хоста. Гость использует `WifiNetworkSpecifier`; при отказе
   от разрешений можно работать в уже настроенной общей сети.
@@ -30,12 +36,16 @@ Wi-Fi-сети. Хост может поднять `LocalOnlyHotspot` и пок�
   скорость/позицию. Цель — p95 ≤ 100 мс; наблюдаемое расхождение в
   индикаторе ±50 мс (единичные замеры, p95 не собирался).
 - **Отдельная кнопка чата** в плеере, бейджи, полный экран.
-- **Уведомления в фоне**: foreground-сервис + `MessagingStyle` + быстрый ответ.
+- **Уведомления в фоне**: foreground-сервис + `MessagingStyle` + быстрый
+  ответ; канал и уведомление — `PRIVATE` (текст не показывается на экране
+  блокировки).
 - **Батарея**: liveness-проверка каждые 3 с (таймаут 9 с). UDP-поиск
   используется только когда адрес хоста неизвестен: в общей сети — всегда,
   с точкой доступа — если не удалось узнать шлюз.
 
-Подробности: [PLAN-2026-12-12.md](PLAN-2026-12-12.md). Окружение: [SETUP.md](SETUP.md).
+Подробности: [PLAN-2026-12-13.md](PLAN-2026-12-13.md) (активный план),
+[итоги ревью 12.12](docs/reviews/2026-12-12-deep-review.md). Окружение:
+[SETUP.md](SETUP.md).
 
 ## Статус
 
@@ -69,9 +79,11 @@ Wi-Fi-сети. Хост может поднять `LocalOnlyHotspot` и пок�
 - служебные сообщения защищены от правок и удаления из сети; статусы,
   реакции и части фото привязаны к отправителю;
 - QR-экран `FLAG_SECURE`, sensitive-клипборд с очисткой, `PRIVATE`-уведомления;
-- release с R8 + `shrinkResources`: ~8,3 МБ; dependency locking,
-  verification-metadata, CI (unit + lint);
-- unit-тесты и lint зелёные; полный прогон E-б выполнен на двух
+- release с R8 + `shrinkResources`: ~8,3 МБ в 2.3.3 (после сужения
+  `-keep`-правил R8 сжимает и Media3/ZXing — сборка стала ~6,4 МБ);
+  dependency locking, verification-metadata, CI (unit + lint + debug/release
+  + инструментированные тесты);
+- unit-тесты и lint зелёные; полный прогон E2E выполнен на двух
   эмуляторах API 36 (физические телефоны не участвовали).
 
 **Несовместимость:** автопоиск в общей сети не работает между 2.3.2 и 2.3.3 —
@@ -85,20 +97,78 @@ Wi-Fi-сети. Хост может поднять `LocalOnlyHotspot` и пок�
 
 История предыдущих версий — `CHANGELOG.md`.
 
-## Сборка
+## Скриншоты
+
+Сняты на эмуляторе API 36.
+
+| Главная | Комната |
+|---|---|
+| ![Главная](docs/screenshots/home.png) | ![Комната](docs/screenshots/rooms.png) |
+
+| Библиотека | Настройки |
+|---|---|
+| ![Библиотека](docs/screenshots/library.png) | ![Настройки](docs/screenshots/settings.png) |
+
+## Установка
+
+1. Скачать APK из [GitHub Releases](https://github.com/LastBan-D/TrainChat/releases)
+   (последний релиз — 2.3.3).
+2. Разрешить установку из неизвестных источников для приложения, из которого
+   открывается APK (браузер или файловый менеджер спросят разово).
+3. Установить APK и открыть приложение.
+
+Debug-сборка и установка через gradle — в разделе «Тесты и сборка».
+
+## Использование
+
+1. Один из телефонов создаёт комнату: поднимается локальная точка доступа
+   (`LocalOnlyHotspot`) или выбирается общая существующая сеть.
+2. На экране комнаты показывается QR с адресом, портом, ключом (PSK)
+   и параметрами сети; есть и ввод кода комнаты вручную.
+3. Гость подключается: система присоединит телефон к точке доступа,
+   хост подтверждает вход.
+4. Каждый выбирает фильм в библиотеке — файл должен лежать в памяти обоих
+   устройств, по сети он не передаётся.
+5. Дальше — плеер с синхронизацией позиции и чат: текст, ответы, фото,
+   статусы доставки и прочтения.
+6. В фоне работают уведомления: постоянное уведомление о соединении и
+   уведомления о сообщениях с быстрым ответом из шторки.
+
+## Совместимость
+
+- `minSdk 31` — Android 12 и выше; `targetSdk 36`.
+- Проверено на двух эмуляторах Android API 36; на API 31–33 не проверялось.
+- Автопоиск в общей сети несовместим между версиями 2.3.2 и 2.3.3 —
+  обновляйте оба устройства; ручной адрес хоста работает.
+
+## Тесты и сборка
 
 ```powershell
-cd C:\Dev\TrainChat
+cd <repo>
+.\gradlew.bat :app:testDebugUnitTest
+.\gradlew.bat :app:lintDebug
 .\gradlew.bat :app:assembleDebug
-adb install -r app\build\outputs\apk\debug\app-debug.apk
+.\gradlew.bat :app:assembleRelease
 ```
 
-Требования: JDK 25 (JBR из Android Studio), Android SDK 37.1
-(`compileSdk 37`, minor 1), Android 12+. `targetSdk 36`, Java 17.
+Инструментированные тесты (Compose UI на настоящем Android) — на
+подключённом устройстве или эмуляторе:
+
+```powershell
+.\gradlew.bat :app:connectedDebugAndroidTest
+```
+
+Требования: JDK 21+ (локально проверено на JBR 25; CI — Temurin 21),
+Android SDK 37.1 (`compileSdk 37`, minor 1), Java 17 (`jvmTarget`).
 Release-сборка требует `keystore.properties`; без него Gradle падает.
 Готовые сборки — [GitHub Releases](https://github.com/LastBan-D/TrainChat/releases).
+Установка отладочной сборки:
+`adb install -r app\build\outputs\apk\debug\app-debug.apk`.
 Для проверки без физических устройств нужен Android Emulator 36.5+
 и включённая виртуализация (AMD SVM / Hyper-V). См. [SETUP.md](SETUP.md).
+CI на каждый push/PR запускает unit-тесты, lint, debug- и release-сборку
+и отдельным job'ом — инструментированные тесты на эмуляторе
+(`.github/workflows/ci.yml`).
 
 ## Ограничения
 
@@ -112,7 +182,8 @@ Release-сборка требует `keystore.properties`; без него Gradl
 
 ## Разрешения
 
-Фактически в manifest 16 имён (сверено с `AndroidManifest.xml`):
+В merged-манифесте 16 разрешений (в исходнике 17 узлов, `WAKE_LOCK`
+удаляется через `tools:node="remove"`; сверено с `AndroidManifest.xml`):
 `INTERNET` (локальные сокеты), `ACCESS_NETWORK_STATE`,
 `CHANGE_NETWORK_STATE` (нужен `requestNetwork()` на HyperOS),
 `ACCESS_WIFI_STATE`, `CHANGE_WIFI_STATE`, `NEARBY_WIFI_DEVICES`
@@ -121,8 +192,18 @@ Release-сборка требует `keystore.properties`; без него Gradl
 `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_MEDIA_PLAYBACK`,
 `FOREGROUND_SERVICE_SPECIAL_USE`, `CAMERA` (сканер QR), `READ_MEDIA_VIDEO`,
 `READ_MEDIA_VISUAL_USER_SELECTED` (Android 14+, частичный доступ) и
-`READ_EXTERNAL_STORAGE` (maxSdk 32). `WAKE_LOCK` не запрашивается.
+`READ_EXTERNAL_STORAGE` (maxSdk 32). `WAKE_LOCK` приложению не нужен:
+media3 приносит его в merged-манифест, и узел в исходнике удаляет его.
 Разрешения на Wi-Fi запрашиваются при создании комнаты/входе, а не при старте.
+
+## Замечание о репозитории
+
+В истории git остаётся один старый APK (`dist/TrainChat-0.5.0-wifi-apk`,
+~50 МБ): он попал в коммиты до появления правил о бинарниках. Текущий
+`.gitignore` APK не отслеживает, но для чистого клона `.git` всё ещё весит
+больше, чем код. Переписывание истории сознательно не делается — оно ломает
+хеши существующих клонов и теги; при необходимости историю можно урезать
+отдельным решением (например, `git filter-repo`).
 
 ## Лицензия
 

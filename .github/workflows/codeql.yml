@@ -1,0 +1,47 @@
+name: CodeQL
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+  schedule:
+    - cron: "27 5 * * 1"
+
+# Анализ только читает код и публикует результаты в Security-вкладку.
+permissions:
+  contents: read
+  security-events: write
+
+concurrency:
+  group: codeql-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  analyze:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: "platforms;android-37.1 build-tools;37.0.0"
+
+      - uses: gradle/actions/setup-gradle@v6
+
+      - uses: github/codeql-action/init@v4
+        with:
+          languages: java-kotlin
+
+      # autobuild у Android-проекта может потянуть release-задачу, которой
+      # нужен keystore.properties; собираем ровно debug-вариант явно.
+      - name: Build for analysis
+        run: bash ./gradlew :app:assembleDebug --no-daemon
+
+      - uses: github/codeql-action/analyze@v4

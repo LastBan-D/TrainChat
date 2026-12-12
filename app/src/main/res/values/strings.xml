@@ -1,4 +1,260 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">TrainChat</string>
+
+    <!-- Общие действия и подписи, одинаковые на нескольких экранах. -->
+    <string name="common_back">Назад</string>
+    <string name="common_cancel">Отмена</string>
+    <string name="common_close">Закрыть</string>
+    <string name="common_retry">Повторить</string>
+    <string name="common_chat">Чат</string>
+    <string name="common_chat_unread">Чат · %1$d</string>
+    <string name="common_message">Сообщение</string>
+    <string name="common_no_messages">Пока нет сообщений</string>
+    <string name="common_peer">Собеседник</string>
+    <string name="common_peer_name">Собеседник: %1$s</string>
+    <string name="common_choose_movie">Выберите фильм</string>
+    <string name="common_photo">Фото</string>
+    <string name="common_diagnostics">Диагностика</string>
+    <string name="common_error_join_failed">Не удалось подключиться</string>
+    <string name="common_watch">Смотреть</string>
+    <string name="common_open_room">Открыть комнату</string>
+    <string name="common_open_settings">Открыть настройки</string>
+    <string name="common_disconnect_peer">Отключиться от собеседника</string>
+    <string name="common_disconnect">Отключиться</string>
+    <string name="common_clear">Очистить</string>
+    <string name="common_create">Создать</string>
+    <string name="common_join">Подключиться</string>
+    <string name="common_copy">Копировать</string>
+    <string name="common_edit">Изменить</string>
+    <string name="common_send">Отправить</string>
+    <string name="common_hide">Скрыть</string>
+    <string name="common_details">Подробнее</string>
+    <string name="common_more">Ещё</string>
+    <string name="common_allow">Разрешить</string>
+    <string name="common_open_library">Открыть библиотеку</string>
+    <string name="common_no_connection">Нет связи</string>
+    <string name="common_connected">Подключено</string>
+    <string name="common_room_open">Комната открыта</string>
+
+    <!-- Статусы соединения (карточка на главной, пилюли, подписи). -->
+    <string name="status_idle">Не подключено</string>
+    <string name="status_idle_detail">Создайте комнату или присоединитесь</string>
+    <string name="status_starting_hotspot">Создаём точку доступа</string>
+    <string name="status_starting_hotspot_detail">Разрешите Nearby Wi-Fi, если система спросит</string>
+    <string name="status_hosting_detail">Ждём гостя — покажите QR-код</string>
+    <string name="status_waiting_approval">Гость просит подключиться</string>
+    <string name="status_waiting_approval_detail">Подтвердите вход</string>
+    <string name="status_searching">Ищем устройство</string>
+    <string name="status_searching_detail">Проверьте, что оба телефона в одной Wi-Fi-сети</string>
+    <string name="status_connecting">Подключаемся</string>
+    <string name="status_connecting_detail">Открываем локальное соединение</string>
+    <string name="status_handshaking">Проверяем ключи</string>
+    <string name="status_handshaking_detail">Устанавливаем защищённый канал</string>
+    <string name="status_connected_detail">Можно смотреть фильм</string>
+    <string name="status_reconnecting">Восстанавливаем связь</string>
+    <string name="status_reconnecting_detail">Соединение пропало, пытаемся вернуться</string>
+    <string name="status_room_closed">Комната закрыта</string>
+    <string name="status_room_closed_detail">Ведущий завершил совместный просмотр</string>
+    <string name="status_failed">Ошибка подключения</string>
+    <string name="status_failed_detail">Проверьте QR-код и повторите</string>
+
+    <!-- Главный экран. -->
+    <string name="home_tagline">Кино рядом, без интернета</string>
+    <string name="home_restore_session">Вернуться в комнату</string>
+    <string name="home_now_watching">Сейчас смотрите</string>
+    <string name="home_to_library">В библиотеку</string>
+    <string name="home_no_movie">Выбранный фильм</string>
+    <string name="home_file_on_both">Файл должен быть на обоих устройствах</string>
+    <string name="home_start_sheet_hint">Создайте комнату на этом телефоне или присоединитесь к уже открытой.</string>
+    <string name="home_participants">Участников: %1$d · %2$s</string>
+    <string name="action_open_player">Открыть просмотр</string>
+
+    <!-- Чат. -->
+    <string name="chat_room_title">Комната · %1$d</string>
+    <string name="chat_subtitle_not_connected">не подключено</string>
+    <string name="chat_subtitle_typing">печатает…</string>
+    <string name="chat_subtitle_participants">участников: %1$d</string>
+    <string name="chat_editing_label">Изменение</string>
+    <string name="chat_char_counter">%1$d/%2$d</string>
+    <string name="chat_reconnecting">Связь потеряна. Сообщения отправятся после восстановления.</string>
+    <string name="chat_no_connection">Нет соединения с комнатой.</string>
+    <string name="chat_empty_hint">Напишите первым — сообщение появится у собеседника.</string>
+    <string name="chat_send_greeting">Отправить «Привет!»</string>
+    <string name="chat_date_today">Сегодня</string>
+    <string name="chat_date_yesterday">Вчера</string>
+    <string name="chat_reply_you">Вы</string>
+    <string name="chat_status_not_sent">не отправлено</string>
+    <string name="chat_status_read">✓✓ прочитано</string>
+
+    <!-- Плеер. -->
+    <string name="player_default_title">Совместный просмотр</string>
+    <string name="player_mismatch_peer">У собеседника другой фильм: %1$s</string>
+    <string name="player_mismatch_generic">Файлы отличаются — синхронизация может не совпасть</string>
+    <string name="player_channel_name">Воспроизведение</string>
+    <string name="player_error_file">Файл повреждён или формат не поддерживается. Выберите другой фильм.</string>
+    <string name="player_error_title">Ошибка воспроизведения</string>
+    <string name="player_menu_fullscreen">Полный экран</string>
+    <string name="player_menu_exit_fullscreen">Выйти из полного экрана</string>
+    <string name="player_menu_settings">Звук и калибровка</string>
+    <string name="player_sync_pending">Синхронизация…</string>
+    <string name="player_sync_ok">Синхронно</string>
+    <string name="player_sync_catching">Догоняем</string>
+    <string name="player_sync_drift">%1$s · %2$s%3$d мс</string>
+    <string name="player_cd_pause">Пауза</string>
+    <string name="player_cd_play">Играть</string>
+    <string name="player_seek_back">−10</string>
+    <string name="player_seek_forward">+10</string>
+    <string name="player_chat_offline">Нет связи — отправка недоступна</string>
+    <string name="player_chat_offline_hint">Нет связи. Отправка станет доступна после подключения.</string>
+    <string name="player_dock_open">Открыть</string>
+    <string name="player_dock_expand">Развернуть чат</string>
+    <string name="player_dock_collapse">Свернуть</string>
+    <string name="player_open_full_chat">Открыть полный чат</string>
+    <string name="player_open_chat">Открыть чат</string>
+
+    <!-- Присоединение к комнате. -->
+    <string name="join_camera_denied">Без камеры QR не отсканировать. Подключитесь вручную или разрешите камеру.</string>
+    <string name="join_history_warning">История чата хранится только для одной комнаты: при подключении к другой комнате история текущей будет заменена.</string>
+    <string name="join_hotspot_room">Комната с локальной точкой доступа Wi-Fi</string>
+    <string name="join_shared_wifi">Общая Wi-Fi-сеть</string>
+    <string name="join_reconnecting">Восстанавливаем соединение…</string>
+    <string name="join_searching">Ищем устройство и подключаемся…</string>
+    <string name="join_wifi_prompt">Если система спросит подключение к Wi-Fi, подтвердите его.</string>
+    <string name="join_wifi_permission_title">Нужен доступ к Wi-Fi</string>
+    <string name="join_wifi_permission_body">Приложение подключается к локальной сети через Nearby Wi-Fi. Без разрешения гость не сможет войти в комнату.</string>
+    <string name="join_checking_permissions">Проверяем разрешения…</string>
+    <string name="join_scan_hint">Наведите камеру на QR-код ведущего</string>
+    <string name="join_show_advanced">Другие способы подключения</string>
+    <string name="join_hide_advanced">Скрыть дополнительные способы</string>
+    <string name="join_host_address_label">Адрес хоста, например 192.168.43.1</string>
+    <string name="join_invalid_address">Некорректный адрес: IPv4/IPv6 (192.168.43.1) или имя (raspberrypi.local)</string>
+    <string name="join_by_address">Подключиться по адресу</string>
+    <string name="join_address_hint_shared">Адрес нужен, если хост в общей Wi-Fi-сети, а поиск не сработал.</string>
+    <string name="join_address_hint_hotspot">Для комнаты с точкой доступа подключитесь по QR — адрес без сети Wi-Fi не поможет.</string>
+    <string name="join_no_camera_hint">Нет камеры? Вставьте код комнаты с экрана ведущего.</string>
+    <string name="join_room_code_label">Код комнаты</string>
+    <string name="join_bad_code">Код комнаты не распознан</string>
+    <string name="join_by_code">Подключиться по коду</string>
+
+    <!-- Экран комнат. -->
+    <string name="rooms_subtitle">Локальная сеть, без интернета</string>
+    <string name="rooms_error_fallback">Проверьте подключение и попробуйте снова.</string>
+    <string name="rooms_recent_title">Недавние комнаты</string>
+    <string name="rooms_empty_history">Здесь появятся комнаты, к которым вы подключались.</string>
+    <string name="rooms_reconnect_hint">Нажмите на комнату, чтобы подключиться снова.</string>
+    <string name="rooms_key_label">" · #%1$s"</string>
+    <string name="rooms_key_suffix">" (комната #%1$s)"</string>
+    <string name="rooms_reconnect_host">Вы были ведущим комнаты «%1$s»%2$s. Создайте новую комнату — старый QR уже недействителен.\n\nИстория чата хранится только для одной комнаты: при переходе в другую комнату история текущей будет заменена.</string>
+    <string name="rooms_reconnect_guest">Повторное подключение к «%1$s»%2$s выполнится вручную. Устройство должно быть в той же сети.\n\nИстория чата хранится только для одной комнаты: при переходе в другую комнату история текущей будет заменена.</string>
+    <string name="rooms_you_host">Вы — ведущий</string>
+    <string name="rooms_you_guest">Вы — участник</string>
+    <string name="rooms_waiting_participant">Ожидаем участника</string>
+    <string name="rooms_ready">Готов</string>
+    <string name="rooms_not_ready">Не готов</string>
+    <string name="rooms_i_ready">Я готов</string>
+    <string name="rooms_i_not_ready">Я не готов</string>
+    <string name="rooms_was_host">Вы были ведущим</string>
+    <string name="rooms_was_guest">Вы были гостем</string>
+    <string name="rooms_history_meta">%1$s%2$s · %3$s</string>
+    <string name="dialog_close_room_title">Закрыть комнату?</string>
+    <string name="dialog_close_room_message">Участники потеряют соединение с вами.</string>
+    <string name="dialog_reconnect_title">Подключиться снова?</string>
+
+    <!-- Создание комнаты. -->
+    <string name="create_title">Новая комната</string>
+    <string name="create_intro">Создайте комнату и покажите QR-код второму устройству.</string>
+    <string name="create_how_to_title">Как подключить гостя</string>
+    <string name="create_how_to_body">Точка доступа — приложение само создаст локальную Wi-Fi-сеть. Общая сеть — оба устройства уже подключены к одному роутеру или точке доступа.</string>
+    <string name="create_hotspot">Создать точку доступа</string>
+    <string name="create_shared_network">Использовать общую сеть</string>
+    <string name="create_no_wifi_permission">Нет доступа к Nearby Wi-Fi. Комната будет работать в общей сети.</string>
+    <string name="create_waiting_approval">Гость просит подключиться. Подтвердите вход в диалоге.</string>
+    <string name="create_failed_title">Не удалось создать комнату</string>
+    <string name="create_failed_fallback">Попробуйте общую сеть или проверьте разрешения.</string>
+    <string name="create_qr_caption">Покажите этот код гостю</string>
+    <string name="create_key_label">Ключ: %1$s</string>
+    <string name="create_wifi_label">Wi-Fi: %1$s</string>
+    <string name="create_copy_code">Скопировать код комнаты</string>
+    <string name="create_code_warning">Код содержит ключ шифрования — отправляйте его только гостю.</string>
+    <string name="create_hide_code">Скрыть код</string>
+    <string name="create_show_code">Показать код</string>
+    <string name="create_manual_code_hint">Если камера недоступна, отправьте гостю этот код и попросите вставить его на экране «Присоединиться».</string>
+    <string name="create_guest_connected">Гость подключён</string>
+    <string name="create_guest_connected_body">Можно переходить к совместному просмотру.</string>
+    <string name="action_close_room">Закрыть комнату</string>
+    <string name="create_close_dialog_message">Гость потеряет соединение.</string>
+
+    <!-- Диагностика. -->
+    <string name="diag_row_connection">Соединение</string>
+    <string name="diag_row_peer">Собеседник</string>
+    <string name="diag_row_role">Роль</string>
+    <string name="diag_role_host">хост</string>
+    <string name="diag_role_guest">гость</string>
+    <string name="diag_row_addresses">Адреса</string>
+    <string name="diag_row_error">Ошибка</string>
+    <string name="diag_row_clock_offset">Смещение часов</string>
+    <string name="diag_no_samples">нет замеров</string>
+    <string name="diag_row_samples">Замеров</string>
+    <string name="diag_row_messages">Сообщений</string>
+    <string name="diag_row_unread">Непрочитанных</string>
+    <string name="diag_no_connection_hint">Если соединения нет: оба телефона должны быть в одной Wi-Fi-сети. Проверьте, что точка доступа включена и второй телефон к ней подключён.</string>
+    <string name="diag_log_title">Журнал</string>
+    <string name="diag_log_empty">Пока пусто</string>
+    <string name="diag_share_log">Поделиться журналом</string>
+    <string name="diag_share_subject">TrainChat: журнал подключения</string>
+    <string name="diag_share_chooser">Отправить журнал</string>
+
+    <!-- Библиотека. -->
+    <string name="lib_cd_as_list">Показать списком</string>
+    <string name="lib_cd_as_grid">Показать сеткой</string>
+    <string name="lib_search_hint">Поиск по библиотеке</string>
+    <string name="lib_scanning">Сканируем…</string>
+    <string name="lib_no_videos">Нет видео</string>
+    <string name="lib_video_count">%1$d видео</string>
+    <string name="lib_scan">Сканировать</string>
+    <string name="lib_error_not_found">Видео не найдены. Добавьте файл вручную.</string>
+    <string name="lib_error_no_permission">Нет доступа к видео. Разрешите чтение медиа.</string>
+    <string name="lib_loading_scanning">Ищем видео в памяти…</string>
+    <string name="lib_loading_probe">Проверяем файл…</string>
+    <string name="lib_empty_message">Добавьте видео вручную или найдите файлы в памяти устройства.</string>
+    <string name="lib_recent">Недавно</string>
+
+    <!-- Настройки. -->
+    <string name="settings_section_sound">Звук</string>
+    <string name="settings_audio_offset_hint">Подберите на слух, чтобы звук в наушниках совпадал у обоих.</string>
+    <string name="settings_section_notifications">Уведомления</string>
+    <string name="settings_show_text_title">Текст в уведомлениях</string>
+    <string name="settings_show_text_subtitle">Показывать текст сообщения в уведомлении</string>
+    <string name="settings_section_playback">Просмотр и энергия</string>
+    <string name="settings_keep_awake_title">Не гасить экран в плеере</string>
+    <string name="settings_keep_awake_subtitle">Пока идёт воспроизведение</string>
+    <string name="settings_power_saving_title">Экономия батареи</string>
+    <string name="settings_power_saving_subtitle">Реже якоря и пинги во время просмотра</string>
+    <string name="settings_pause_background_title">Пауза в фоне</string>
+    <string name="settings_pause_background_subtitle">Останавливать видео при сворачивании приложения</string>
+    <string name="settings_section_security">Безопасность</string>
+    <string name="settings_crypto_title">Переписка защищена</string>
+    <string name="settings_crypto_body">AES-256-GCM. Ключ выводится из QR-кода или кода комнаты и эфемерных ключей ECDH и не передаётся по сети.</string>
+    <string name="settings_section_data">Данные</string>
+    <string name="settings_diagnostics_hint">Журнал подключения, адреса и смещение часов.</string>
+    <string name="settings_footer">TrainChat %1$s · локальная сеть без интернета</string>
+    <string name="dialog_clear_history_title">Очистить историю?</string>
+    <string name="dialog_clear_history_message">Сообщения будут удалены с этого телефона безвозвратно.</string>
+    <string name="dialog_clear_rooms_title">Очистить историю комнат?</string>
+    <string name="dialog_clear_rooms_message">Список недавних комнат будет удалён с этого телефона.</string>
+    <string name="dialog_disconnect_title">Отключиться?</string>
+    <string name="dialog_disconnect_message">Комната закроется для всех участников.</string>
+
+    <!-- Диалог подтверждения входа и тосты. -->
+    <string name="dialog_join_request_title">Подключиться?</string>
+    <string name="dialog_join_request_message">%1$s просит войти в комнату.</string>
+    <string name="action_approve">Пустить</string>
+    <string name="action_reject">Отклонить</string>
+    <string name="toast_room_closed">Собеседник закрыл комнату</string>
+
+    <!-- Подсказка о локальной сети на главной. -->
+    <string name="hint_wifi_local">Локальная Wi-Fi-сеть · интернет не нужен</string>
+    <string name="hint_local_available">Локальная сеть доступна · интернет не нужен</string>
+    <string name="hint_no_local_network">Нет локальной сети — подключитесь к Wi-Fi</string>
 </resources>

@@ -36,10 +36,12 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import dev.trainchat.R
 import dev.trainchat.connect.ConnectionStatus
 import dev.trainchat.media.ThumbnailLoader
 import dev.trainchat.ui.theme.LocalTcStatusColors
@@ -103,58 +105,58 @@ fun connectionPresentation(
     val colors = LocalTcStatusColors.current
     return when (status) {
         ConnectionStatus.Idle -> StatusPresentation(
-            "Не подключено",
-            "Создайте комнату или присоединитесь",
+            stringResource(R.string.status_idle),
+            stringResource(R.string.status_idle_detail),
             colors.idle,
         )
         ConnectionStatus.StartingHotspot -> StatusPresentation(
-            "Создаём точку доступа",
-            "Разрешите Nearby Wi-Fi, если система спросит",
+            stringResource(R.string.status_starting_hotspot),
+            stringResource(R.string.status_starting_hotspot_detail),
             colors.waiting,
         )
         ConnectionStatus.Hosting -> StatusPresentation(
-            "Комната открыта",
-            "Ждём гостя — покажите QR-код",
+            stringResource(R.string.common_room_open),
+            stringResource(R.string.status_hosting_detail),
             colors.waiting,
         )
         ConnectionStatus.WaitingApproval -> StatusPresentation(
-            "Гость просит подключиться",
-            "Подтвердите вход",
+            stringResource(R.string.status_waiting_approval),
+            stringResource(R.string.status_waiting_approval_detail),
             colors.waiting,
         )
         ConnectionStatus.Searching -> StatusPresentation(
-            "Ищем устройство",
-            "Проверьте, что оба телефона в одной Wi-Fi-сети",
+            stringResource(R.string.status_searching),
+            stringResource(R.string.status_searching_detail),
             colors.waiting,
         )
         ConnectionStatus.Connecting -> StatusPresentation(
-            "Подключаемся",
-            "Открываем локальное соединение",
+            stringResource(R.string.status_connecting),
+            stringResource(R.string.status_connecting_detail),
             colors.waiting,
         )
         ConnectionStatus.Handshaking -> StatusPresentation(
-            "Проверяем ключи",
-            "Устанавливаем защищённый канал",
+            stringResource(R.string.status_handshaking),
+            stringResource(R.string.status_handshaking_detail),
             colors.waiting,
         )
         ConnectionStatus.Connected -> StatusPresentation(
-            "Подключено",
-            peerName?.let { "Собеседник: $it" } ?: "Можно смотреть фильм",
+            stringResource(R.string.common_connected),
+            if (peerName != null) stringResource(R.string.common_peer_name, peerName) else stringResource(R.string.status_connected_detail),
             colors.connected,
         )
         ConnectionStatus.Reconnecting -> StatusPresentation(
-            "Восстанавливаем связь",
-            "Соединение пропало, пытаемся вернуться",
+            stringResource(R.string.status_reconnecting),
+            stringResource(R.string.status_reconnecting_detail),
             colors.warning,
         )
         ConnectionStatus.RoomClosed -> StatusPresentation(
-            "Комната закрыта",
-            "Ведущий завершил совместный просмотр",
+            stringResource(R.string.status_room_closed),
+            stringResource(R.string.status_room_closed_detail),
             colors.error,
         )
         ConnectionStatus.Failed -> StatusPresentation(
-            "Ошибка подключения",
-            "Проверьте QR-код и повторите",
+            stringResource(R.string.status_failed),
+            stringResource(R.string.status_failed_detail),
             colors.error,
         )
     }
@@ -337,7 +339,7 @@ fun TcScreenTopBar(
     ) {
         if (onBack != null) {
             TextButton(onClick = onBack) {
-                Text("Назад")
+                Text(stringResource(R.string.common_back))
             }
         }
         Text(

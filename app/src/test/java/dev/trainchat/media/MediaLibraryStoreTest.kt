@@ -179,4 +179,65 @@ class MediaLibraryStoreTest {
         assertEquals(mediaUri, MediaLibraryStore.movies.value.firstOrNull()?.uri ?: mediaUri)
         assertNull(MediaLibraryStore.movies.value.firstOrNull())
     }
+
+    @Test
+    fun `broken json in prefs does not crash init`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        // Битые данные в SharedPreferences: init обязан пережить их через
+        // runCatching и открыть пустую библиотеку, а не упасть.
+        context.getSharedPreferences("trainchat_library", Context.MODE_PRIVATE)
+            .edit().putString("movies_json", "{ это не JSON [").commit()
+        MediaLibraryStore.resetForTests()
+
+        MediaLibraryStore.init(context)
+
+        assertTrue(MediaLibraryStore.movies.value.isEmpty())
+    }
+
+    @Test
+    fun `library never grows past max items`() {
+        // 101 уникальная запись: без метаданных ключ — URI, слиться не с чем,
+        // поэтому список упирается в MAX_ITEMS (100), а не в дедупликацию.
+        repeat(101) { index ->
+            MediaLibraryStore.add(
+                LibraryMovie(
+                    uri = "content://media/external/video/media/$index",
+                    name = "movie_$index.mp4",
+                ),
+            )
+        }
+
+        assertEquals(100, MediaLibraryStore.movies.value.size)
+        // Лимит не «съедает» повторы: каждая запись уникальна.
+        assertEquals(100, MediaLibraryStore.movies.value.map { it.uri }.distinct().size)
+    }
+
+    @Test
+    fun `repeated upsert keeps one record and stable order`() {
+        MediaLibraryStore.add(
+            LibraryMovie(uri = mediaUri, name = "first.mp4", sizeBytes = 10L, addedAt = 1_000L),
+        )
+        MediaLibraryStore.add(
+            LibraryMovie(uri = documentUri, name = "second.mp4", sizeBytes = 20L, addedAt = 2_000L),
+        )
+
+        repeat(3) {
+            MediaLibraryStore.upsertInfo(
+                Uri.parse(mediaUri),
+                name = "first.mp4",
+                info = MediaInfo(sizeBytes = 10L, durationMs = 5_000L, sha256 = "aaa"),
+            )
+        }
+
+        val movies = MediaLibraryStore.movies.value
+        // Повторный upsert не плодит дублей и не меняет состав списка.
+        assertEquals(2, movies.size)
+        // Сортировка по свежести: second.mp4 новее (addedAt=2000) и идёт первым.
+        assertEquals(documentUri, movies[0].uri)
+        assertEquals(mediaUri, movies[1].uri)
+        // Данные обновились ровно один раз, addedAt исходной записи сохранён.
+        assertEquals(5_000L, movies[1].durationMs)
+        assertEquals(1_000L, movies[1].addedAt)
+        assertEquals("aaa", movies[1].sha256)
+    }
 }

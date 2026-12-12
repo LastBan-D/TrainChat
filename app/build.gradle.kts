@@ -60,6 +60,9 @@ android {
         targetSdk = 36
         versionCode = 35
         versionName = "2.3.3"
+        // Инструментированные тесты (app/src/androidTest) гоняются на
+        // эмуляторе; runner нужен androidx.test:runner на androidTest-classpath.
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
     signingConfigs {
@@ -158,4 +161,12 @@ dependencies {
     testImplementation(libs.androidx.compose.ui.test.junit4)
     testImplementation(libs.robolectric)
     debugImplementation(libs.androidx.compose.ui.test.manifest)
+
+    // Инструментированные тесты: Compose UI на настоящем устройстве/эмуляторе.
+    // BOM нужен явно: androidTestImplementation не наследует platform() из
+    // implementation, и ui-test-junit4 остаётся без версии.
+    androidTestImplementation(platform(libs.androidx.compose.bom))
+    androidTestImplementation(libs.androidx.test.ext.junit)
+    androidTestImplementation(libs.androidx.test.runner)
+    androidTestImplementation(libs.androidx.compose.ui.test.junit4)
 }

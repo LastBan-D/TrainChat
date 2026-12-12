@@ -37,9 +37,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.trainchat.R
 import dev.trainchat.connect.ConnectionStatus
 import dev.trainchat.data.RoomHistoryEntry
 import dev.trainchat.proto.Participant
@@ -86,7 +88,7 @@ fun RoomsScreen(
                 fontWeight = FontWeight.Bold,
             )
             Text(
-                text = "Локальная сеть, без интернета",
+                text = stringResource(R.string.rooms_subtitle),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -139,12 +141,12 @@ fun RoomsScreen(
                 ) {
                     Column(modifier = Modifier.padding(16.dp)) {
                         Text(
-                            text = "Не удалось подключиться",
+                            text = stringResource(R.string.common_error_join_failed),
                             style = MaterialTheme.typography.titleMedium,
                         )
                         Text(
                             text = AppGraph.connection.error.value
-                                ?: "Проверьте подключение и попробуйте снова.",
+                                ?: stringResource(R.string.rooms_error_fallback),
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onErrorContainer,
                         )
@@ -155,8 +157,8 @@ fun RoomsScreen(
 
         item {
             TcSectionHeader(
-                title = "Недавние комнаты",
-                actionLabel = if (history.isNotEmpty()) "Очистить" else null,
+                title = stringResource(R.string.rooms_recent_title),
+                actionLabel = if (history.isNotEmpty()) stringResource(R.string.common_clear) else null,
                 onAction = if (history.isNotEmpty()) {
                     { RoomHistoryRepository.clearAsync() }
                 } else {
@@ -168,7 +170,7 @@ fun RoomsScreen(
         if (history.isEmpty()) {
             item {
                 Text(
-                    text = "Здесь появятся комнаты, к которым вы подключались.",
+                    text = stringResource(R.string.rooms_empty_history),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -186,7 +188,7 @@ fun RoomsScreen(
         item {
             Spacer(Modifier.height(8.dp))
             Text(
-                text = "Нажмите на комнату, чтобы подключиться снова.",
+                text = stringResource(R.string.rooms_reconnect_hint),
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -196,16 +198,16 @@ fun RoomsScreen(
     if (confirmClose) {
         AlertDialog(
             onDismissRequest = { confirmClose = false },
-            title = { Text("Закрыть комнату?") },
-            text = { Text("Участники потеряют соединение с вами.") },
+            title = { Text(stringResource(R.string.dialog_close_room_title)) },
+            text = { Text(stringResource(R.string.dialog_close_room_message)) },
             confirmButton = {
                 TextButton(onClick = {
                     confirmClose = false
                     AppGraph.connection.closeRoom()
-                }) { Text("Закрыть") }
+                }) { Text(stringResource(R.string.common_close)) }
             },
             dismissButton = {
-                TextButton(onClick = { confirmClose = false }) { Text("Отмена") }
+                TextButton(onClick = { confirmClose = false }) { Text(stringResource(R.string.common_cancel)) }
             },
         )
     }
@@ -213,15 +215,15 @@ fun RoomsScreen(
     reconnectEntry?.let { entry ->
         AlertDialog(
             onDismissRequest = { reconnectEntry = null },
-            title = { Text("Подключиться снова?") },
+            title = { Text(stringResource(R.string.dialog_reconnect_title)) },
             text = {
                 val key = runCatching { dev.trainchat.crypto.RoomId.of(entry.toPayload()) }.getOrNull()
-                val suffix = key?.let { " (комната #$it)" } ?: ""
+                val suffix = if (key != null) stringResource(R.string.rooms_key_suffix, key) else ""
                 Text(
                     if (entry.wasHost) {
-                        "Вы были ведущим комнаты «${entry.displayName}»$suffix. Создайте новую комнату — старый QR уже недействителен.\n\nИстория чата хранится только для одной комнаты: при переходе в другую комнату история текущей будет заменена."
+                        stringResource(R.string.rooms_reconnect_host, entry.displayName, suffix)
                     } else {
-                        "Повторное подключение к «${entry.peerName ?: entry.displayName}»$suffix выполнится вручную. Устройство должно быть в той же сети.\n\nИстория чата хранится только для одной комнаты: при переходе в другую комнату история текущей будет заменена."
+                        stringResource(R.string.rooms_reconnect_guest, entry.peerName ?: entry.displayName, suffix)
                     },
                 )
             },
@@ -233,10 +235,10 @@ fun RoomsScreen(
                     } else {
                         AppGraph.connection.join(entry.toPayload())
                     }
-                }) { Text(if (entry.wasHost) "Создать" else "Подключиться") }
+                }) { Text(if (entry.wasHost) stringResource(R.string.common_create) else stringResource(R.string.common_join)) }
             },
             dismissButton = {
-                TextButton(onClick = { reconnectEntry = null }) { Text("Отмена") }
+                TextButton(onClick = { reconnectEntry = null }) { Text(stringResource(R.string.common_cancel)) }
             },
         )
     }
@@ -275,12 +277,12 @@ private fun ActiveRoomCard(
                 )
                 Column(modifier = Modifier.weight(1f).padding(start = 12.dp)) {
                     Text(
-                        text = if (isHost) "Вы — ведущий" else "Вы — участник",
+                        text = if (isHost) stringResource(R.string.rooms_you_host) else stringResource(R.string.rooms_you_guest),
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.primary,
                     )
                     Text(
-                        text = peerName ?: "Ожидаем участника",
+                        text = peerName ?: stringResource(R.string.rooms_waiting_participant),
                         style = MaterialTheme.typography.titleLarge,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -315,7 +317,7 @@ private fun ActiveRoomCard(
                                 style = MaterialTheme.typography.bodyMedium,
                             )
                             Text(
-                                text = if (participant.ready) "Готов" else "Не готов",
+                                text = if (participant.ready) stringResource(R.string.rooms_ready) else stringResource(R.string.rooms_not_ready),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = if (participant.ready) {
                                     MaterialTheme.colorScheme.primary
@@ -331,7 +333,7 @@ private fun ActiveRoomCard(
                     onClick = onToggleReady,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text(if (me?.ready == true) "Я не готов" else "Я готов")
+                    Text(if (me?.ready == true) stringResource(R.string.rooms_i_not_ready) else stringResource(R.string.rooms_i_ready))
                 }
             }
 
@@ -339,13 +341,13 @@ private fun ActiveRoomCard(
                 if (status == ConnectionStatus.Connected) {
                     Button(onClick = onOpenWatch) {
                         Icon(Icons.Filled.PlayArrow, contentDescription = null)
-                        Text("Смотреть", modifier = Modifier.padding(start = 6.dp))
+                        Text(stringResource(R.string.common_watch), modifier = Modifier.padding(start = 6.dp))
                     }
                     FilledTonalButton(onClick = onOpenChat) {
-                        Text("Чат")
+                        Text(stringResource(R.string.common_chat))
                     }
                 }
-                TextButton(onClick = onClose) { Text("Закрыть") }
+                TextButton(onClick = onClose) { Text(stringResource(R.string.common_close)) }
             }
         }
     }
@@ -387,10 +389,10 @@ private fun HistoryRow(entry: RoomHistoryEntry, roomKey: String?, onClick: () ->
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                val role = if (entry.wasHost) "Вы были ведущим" else "Вы были гостем"
-                val roomLabel = roomKey?.let { " · #$it" } ?: ""
+                val role = if (entry.wasHost) stringResource(R.string.rooms_was_host) else stringResource(R.string.rooms_was_guest)
+                val roomLabel = if (roomKey != null) stringResource(R.string.rooms_key_label, roomKey) else ""
                 Text(
-                    text = "$role$roomLabel · ${formatRelativeTime(entry.lastConnectedAt)}",
+                    text = stringResource(R.string.rooms_history_meta, role, roomLabel, formatRelativeTime(entry.lastConnectedAt)),
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

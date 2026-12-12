@@ -118,7 +118,8 @@ class ConnectionManager(
     private val requireApproval: Boolean = false,
     /**
      * Секрет установки для повторного входа без подтверждения. Пустой —
-     * берётся из настроек (в тестах — новый на каждый менеджер).
+     * берётся из настроек и привязывается к комнате хоста (в тестах —
+     * новый на каждый менеджер).
      */
     authToken: String = "",
     /**
@@ -132,7 +133,12 @@ class ConnectionManager(
 
     private val appContext = context.applicationContext
     private val secureRandom = SecureRandom()
-    private val localAuthToken: String = authToken.ifBlank { SettingsStore.installToken() }
+
+    /** Явно переданный токен: используется как есть, без привязки к комнате. */
+    private val explicitAuthToken: String? = authToken.takeIf { it.isNotBlank() }
+
+    /** Секрет установки: из него выводится токен, который шлёт гость в Hello. */
+    private val localAuthToken: String = explicitAuthToken ?: SettingsStore.installToken()
     private val backoff = BackoffPolicy()
     private val hotspot = WifiHotspotController(appContext)
     private val wifiConnector = WifiConnector(appContext)
@@ -149,6 +155,12 @@ class ConnectionManager(
     private val peerJobs = java.util.Collections.synchronizedSet(mutableSetOf<Job>())
 
     /**
+     * Лимит соединений до проверки PSK: без него клиент из локальной сети
+     * занимал бы все слоты и комната была бы недоступна легальным гостям.
+     */
+    private val preAuthLimiter = PreAuthLimiter()
+
+    /**
      * Секреты установки гостей, уже допущенных в эту комнату: после обрыва
      * связи их сессия создаётся заново, и повторное подтверждение мешает.
      *
@@ -156,6 +168,10 @@ class ConnectionManager(
      * поэтому по нему чужой гость мог бы пройти подтверждение, назвавшись
      * уже одобренным устройством. Гости 2.3.2 токена не присылают — им
      * подтверждение нужно каждый раз.
+     *
+     * Список живёт до reset()/disconnect(): при смене комнаты (новый
+     * startHosting) одобрения сбрасываются, а токен гостя к тому же
+     * пересчитывается от нового PSK — старый токен не действует.
      */
     private val approvedGuestTokens = java.util.Collections.synchronizedSet(mutableSetOf<String>())
 
@@ -203,7 +219,11 @@ class ConnectionManager(
      * @param createHotspot true — поднять LocalOnlyHotspot и положить SSID/пароль
      *        в QR; false — работать в уже существующей общей сети.
      */
-    fun startHosting(createHotspot: Boolean = false, restore: PairingPayload? = null) {
+    /**
+     * @param port конкретный порт вместо стандартного: в тестах нужен
+     *        эфемерный порт, чтобы параллельные классы не конфликтовали.
+     */
+    fun startHosting(createHotspot: Boolean = false, restore: PairingPayload? = null, port: Int? = null) {
         reset()
         roleOfSession = Role.HOST
         val attemptGeneration = generation
@@ -215,7 +235,7 @@ class ConnectionManager(
             }
             try {
                 val psk = restore?.psk() ?: ByteArray(32).also(secureRandom::nextBytes)
-                val port = restore?.port ?: PairingPayload.DEFAULT_PORT
+                val listenPort = port ?: restore?.port ?: PairingPayload.DEFAULT_PORT
 
                 val hotspotCredentials: HotspotCredentials? = if (createHotspot) {
                     try {
@@ -239,7 +259,7 @@ class ConnectionManager(
                 DiagnosticsLog.add("хост: адреса ${_localAddresses.value.joinToString(", ")}")
 
                 _pairing.value = PairingPayload(
-                    port = port,
+                    port = listenPort,
                     pskBase64 = Base64.getEncoder().encodeToString(psk),
                     displayName = deviceName.take(32),
                     wifiSsid = hotspotCredentials?.ssid,
@@ -261,15 +281,19 @@ class ConnectionManager(
                 _lastPayload.value = _pairing.value
                 saveSession(Role.HOST)
                 _status.value = ConnectionStatus.Hosting
-                DiagnosticsLog.add("хост: комната создана, порт $port")
+                DiagnosticsLog.add("хост: комната создана, порт $listenPort")
 
                 launch {
                     DiagnosticsLog.add("хост: UDP-ответчик запущен")
-                    bestEffort { UdpDiscovery.respond(port, deviceName, psk) }
+                    bestEffort { UdpDiscovery.respond(listenPort, deviceName, psk) }
                 }
 
                 var failures = 0
-                val server = TcpServer(port)
+                val server = TcpServer(
+                    port = listenPort,
+                    firstFrameReadTimeoutMs = PREAUTH_FIRST_FRAME_TIMEOUT_MS,
+                    handshakeReadTimeoutMs = HANDSHAKE_READ_TIMEOUT_MS,
+                )
                 tcpServer = server
                 server.start()
 
@@ -304,8 +328,31 @@ class ConnectionManager(
                         bestEffort { link.close() }
                         continue
                     }
+                    // Лимит до аутентификации: слот занимается при приёме и
+                    // освобождается сразу после рукопожатия, а не по окончании
+                    // сессии. Иначе 8 молчащих клиентов закрыли бы комнату.
+                    val remoteIp = (link as? dev.trainchat.net.TcpLink)?.remoteIp
+                    if (!preAuthLimiter.tryAcquire(remoteIp)) {
+                        DiagnosticsLog.add(
+                            "хост: отклонено до аутентификации " +
+                                "(${preAuthLimiter.activeCount()}/${PreAuthLimiter.MAX_TOTAL}, $remoteIp)",
+                        )
+                        bestEffort { link.close() }
+                        continue
+                    }
+                    // Слот освобождается один раз — сразу после рукопожатия.
+                    val released = java.util.concurrent.atomic.AtomicBoolean(false)
+                    val releaseSlot = {
+                        if (released.compareAndSet(false, true)) {
+                            preAuthLimiter.release(remoteIp)
+                        }
+                    }
                     val peerJob = scope.launch {
-                        handleHostPeer(link, psk, attemptGeneration)
+                        try {
+                            handleHostPeer(link, psk, attemptGeneration, releaseSlot)
+                        } finally {
+                            releaseSlot()
+                        }
                     }
                     peerJobs.add(peerJob)
                     peerJob.invokeOnCompletion { peerJobs.remove(peerJob) }
@@ -599,13 +646,24 @@ class ConnectionManager(
 
     private class PeerClosedException(val reason: String) : Exception(reason)
 
-    private suspend fun handleHostPeer(link: Link, psk: ByteArray, attemptGeneration: Int) {
+    private suspend fun handleHostPeer(
+        link: Link,
+        psk: ByteArray,
+        attemptGeneration: Int,
+        onHandshakeFinished: () -> Unit = {},
+    ) {
         var established: Established? = null
         var liveness: Job? = null
         var peerWatch: Job? = null
         try {
-            established = establishConnection(link, psk, Role.HOST) {
-                attemptGeneration == generation && roleOfSession == Role.HOST
+            established = try {
+                establishConnection(link, psk, Role.HOST) {
+                    attemptGeneration == generation && roleOfSession == Role.HOST
+                }
+            } finally {
+                // Рукопожатие завершено (успехом или отказом): pre-auth слот
+                // больше не нужен, его нельзя держать до конца сессии.
+                onHandshakeFinished()
             }
             if (attemptGeneration != generation || roleOfSession != Role.HOST) {
                 return
@@ -726,6 +784,24 @@ class ConnectionManager(
         }
     }
 
+    /**
+     * Что кладём в `Hello.authToken`.
+     *
+     * Хост не отправляет свой install-секрет вообще: до одобрения его
+     * прочитал бы любой подключившийся, а хосту для approve/reconnect
+     * нужен токен ГОСТЯ — он и так приходит в Hello. Гость шлёт токен,
+     * привязанный к конкретной комнате (PSK из QR): утечка такой
+     * производной действует только на эту комнату и умирает вместе с
+     * PSK при смене комнаты. Явный токен из конструктора не привязываем —
+     * на нём проверяются границы длины 31/32 символа в тестах протокола.
+     */
+    private fun authTokenForHello(role: Role, psk: ByteArray): String {
+        if (role == Role.HOST) return ""
+        explicitAuthToken?.let { return it }
+        val roomKey = Base64.getEncoder().encodeToString(psk)
+        return SettingsStore.hostScopedToken(localAuthToken, roomKey)
+    }
+
     private suspend fun establishConnection(
         link: Link,
         psk: ByteArray,
@@ -737,7 +813,11 @@ class ConnectionManager(
         }
         DiagnosticsLog.add("шифрование: начало (${role.name})")
         // D: гость, который подключился и молчит, не держит слот вечно.
-        (link as? dev.trainchat.net.TcpLink)?.setReadTimeout(HANDSHAKE_READ_TIMEOUT_MS)
+        // Хост уже получил короткий таймаут на первый кадр из TcpServer;
+        // перетирать его основным нельзя — иначе лимит не сработает.
+        if (role == Role.GUEST) {
+            (link as? dev.trainchat.net.TcpLink)?.setReadTimeout(HANDSHAKE_READ_TIMEOUT_MS)
+        }
 
         val channel = SecureChannel(
             raw = link,
@@ -772,7 +852,7 @@ class ConnectionManager(
                     name = deviceName,
                     media = localMedia(),
                     id = localDeviceId,
-                    authToken = localAuthToken,
+                    authToken = authTokenForHello(role, psk),
                 ),
                 scope = scope,
             )
@@ -1076,6 +1156,12 @@ class ConnectionManager(
     private companion object {
         const val MAX_CONCURRENT_SESSIONS = 8
         const val HANDSHAKE_READ_TIMEOUT_MS = 10_000
+
+        /**
+         * Таймаут на первый кадр до аутентификации. Молчащий клиент не должен
+         * держать слот 10 с: легальный гость шлёт INIT сразу после connect.
+         */
+        const val PREAUTH_FIRST_FRAME_TIMEOUT_MS = 2_000
 
         const val LIVENESS_INTERVAL_MS = 3_000L
         const val LIVENESS_TIMEOUT_MS = 9_000L

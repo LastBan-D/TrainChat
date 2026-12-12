@@ -1,0 +1,11 @@
+# Нормализация окончаний строк и бинарных файлов при коммите.
+* text=auto
+
+# Скрипты должны запускаться как есть: gradlew — LF, обёртка Windows — CRLF.
+gradlew text eol=lf
+*.bat text eol=crlf
+
+# Бинарники не нормализуем: иначе git ломает содержимое.
+*.jar binary
+*.png binary
+*.apk binary

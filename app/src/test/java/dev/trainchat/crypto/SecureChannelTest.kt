@@ -7,6 +7,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -184,6 +185,35 @@ class SecureChannelTest {
         runCurrent()
 
         assertEquals(SecureChannelState.Failed, host.state.value)
+        host.close()
+        guest.close()
+    }
+
+    @Test
+    fun `corrupt frame fails the channel closed instead of hanging`() = runTest {
+        val pair = FakeLinkPair.create()
+        val host = SecureChannel(pair.a, psk.copyOf(), Role.HOST, backgroundScope, workDispatcher = UnconfinedTestDispatcher(testScheduler))
+        val guest = SecureChannel(pair.b, psk.copyOf(), Role.GUEST, backgroundScope, workDispatcher = UnconfinedTestDispatcher(testScheduler))
+
+        val hostJob = launch { host.handshake() }
+        val guestJob = launch { guest.handshake() }
+        hostJob.join()
+        guestJob.join()
+
+        guest.send("до поломки".toByteArray())
+        val ok = withTimeout(1_000) { host.incoming.first() }
+        assertArrayEquals("до поломки".toByteArray(), ok)
+
+        // Кто-то шлёт мусор: дальше расшифровывать нельзя (nonce ушёл вперёд).
+        pair.b.send(byteArrayOf(9, 9, 9, 9))
+        runCurrent()
+
+        assertEquals(SecureChannelState.Failed, host.state.value)
+
+        // Очередь закрыта: следующий подписчик завершается, а не висит вечно.
+        val rest = withTimeout(1_000) { host.incoming.firstOrNull() }
+        assertEquals("канал должен быть закрыт после битого кадра", null, rest)
+
         host.close()
         guest.close()
     }

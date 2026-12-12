@@ -1,5 +1,6 @@
 package dev.trainchat.chat
 
+import androidx.compose.runtime.Immutable
 import kotlinx.serialization.Serializable
 
 /** Статус доставки моего сообщения. */
@@ -11,7 +12,17 @@ enum class MessageStatus {
     Failed,
 }
 
-/** Сообщение в интерфейсе чата. */
+/**
+ * Сообщение в интерфейсе чата.
+ *
+ * Помечено `@Immutable`, чтобы Compose мог пропускать рекомпозицию, когда
+ * сообщение пришло из кэша без изменений. Поле `reactions` — обычный
+ * `Map<String, Int>`, но это безопасно: маппа никогда не мутируется на месте,
+ * `ChatRepository` всегда строит копию (`toMutableMap()`) и подставляет её
+ * через `copy(reactions = ...)`. То есть идентичность объекта означает
+ * неизменность всех полей, включая реакции.
+ */
+@Immutable
 @Serializable
 data class ChatMessage(
     val id: String,

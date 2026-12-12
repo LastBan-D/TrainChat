@@ -2,6 +2,7 @@ package dev.trainchat.crypto
 
 import dev.trainchat.diag.DiagnosticsLog
 import dev.trainchat.transport.FrameChannel
+import dev.trainchat.transport.Link
 import dev.trainchat.proto.Role
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.cancelAndJoin
@@ -229,23 +230,23 @@ class SecureChannel(
     }
 
     private suspend fun decryptLoop() {
-        var failed = false
         try {
             raw.incoming.collect { frame ->
-                if (failed) return@collect
-
                 val plaintext = try {
                     open(frame)
-                } catch (_: Throwable) {
-                    failed = true
-                    _state.value = SecureChannelState.Failed
-                    return@collect
+                } catch (error: Throwable) {
+                    // Fail-closed: один битый кадр означает, что дальше
+                    // расшифровывать нечего (счётчик nonce ушёл вперёд).
+                    failClosed(error)
+                    throw CorruptFrame()
                 }
 
                 frames.send(plaintext)
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
+        } catch (_: CorruptFrame) {
+            // Уже закрыты в failClosed(); дальше кадры не читаем.
         } finally {
             // Закрываем очередь всегда: иначе MessageSession не узнает об обрыве.
             if (_state.value == SecureChannelState.Ready) {
@@ -254,6 +255,25 @@ class SecureChannel(
             frames.close()
         }
     }
+
+    /**
+     * Аварийное закрытие канала после ошибки расшифровки.
+     *
+     * Закрываем и очередь, и сырой канал: без этого MessageSession продолжал
+     * бы ждать кадры, UI оставался в «Connected» до liveness-таймаута, а
+     * слот сессии висел бы зря.
+     */
+    private suspend fun failClosed(error: Throwable) {
+        _state.value = SecureChannelState.Failed
+        DiagnosticsLog.add(
+            "шифрование: битый кадр (${role.name}): ${errorChain(error)} — канал закрыт",
+        )
+        frames.close()
+        (raw as? Link)?.let { link -> runCatching { link.close() } }
+    }
+
+    /** Выбрасывается из decryptLoop после fail-closed, чтобы не читать дальше. */
+    private class CorruptFrame : Exception("битый кадр")
 
     private companion object {
         val INFO: ByteArray = "trainchat/v1/session".toByteArray()

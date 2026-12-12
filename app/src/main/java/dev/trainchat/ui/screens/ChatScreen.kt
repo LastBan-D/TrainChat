@@ -61,13 +61,16 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import dev.trainchat.R
 import dev.trainchat.chat.ChatMessage
 import dev.trainchat.chat.ChatRepository
 import dev.trainchat.chat.MessageStatus
@@ -193,15 +196,15 @@ fun ChatScreen(
                     Column {
                         Text(
                             if (participants.size > 2) {
-                                "Комната · ${participants.size}"
+                                stringResource(R.string.chat_room_title, participants.size)
                             } else {
-                                peer?.name ?: "Чат"
+                                peer?.name ?: stringResource(R.string.common_chat)
                             },
                         )
                         val subtitle = when {
-                            connectionState != ConnectionStatus.Connected -> "не подключено"
-                            peerTyping -> "печатает…"
-                            participants.size > 2 -> "участников: ${participants.size}"
+                            connectionState != ConnectionStatus.Connected -> stringResource(R.string.chat_subtitle_not_connected)
+                            peerTyping -> stringResource(R.string.chat_subtitle_typing)
+                            participants.size > 2 -> stringResource(R.string.chat_subtitle_participants, participants.size)
                             else -> null
                         }
                         if (subtitle != null) {
@@ -213,7 +216,7 @@ fun ChatScreen(
                         }
                     }
                 },
-                navigationIcon = { TextButton(onClick = onBack) { Text("Назад") } },
+                navigationIcon = { TextButton(onClick = onBack) { Text(stringResource(R.string.common_back)) } },
                 actions = {
                     Box {
                         IconButton(onClick = { menuOpen = true }) { Text("⋮") }
@@ -222,7 +225,7 @@ fun ChatScreen(
                             onDismissRequest = { menuOpen = false },
                         ) {
                             DropdownMenuItem(
-                                text = { Text("Отключиться от собеседника") },
+                                text = { Text(stringResource(R.string.common_disconnect_peer)) },
                                 onClick = {
                                     menuOpen = false
                                     AppGraph.connection.closeRoom()
@@ -244,7 +247,7 @@ fun ChatScreen(
                 }
                 editing?.let { message ->
                     ComposerBanner(
-                        label = "Изменение",
+                        label = stringResource(R.string.chat_editing_label),
                         message = message,
                         onClose = {
                             editing = null
@@ -277,7 +280,7 @@ fun ChatScreen(
                         supportingText = if (draft.length > ChatRepository.MAX_TEXT_CHARS - 500) {
                             {
                                 Text(
-                                    text = "${draft.length}/${ChatRepository.MAX_TEXT_CHARS}",
+                                    text = stringResource(R.string.chat_char_counter, draft.length, ChatRepository.MAX_TEXT_CHARS),
                                     style = MaterialTheme.typography.labelSmall,
                                 )
                             }
@@ -324,9 +327,9 @@ fun ChatScreen(
                 ) {
                     Text(
                         text = if (connectionState == ConnectionStatus.Reconnecting) {
-                            "Связь потеряна. Сообщения отправятся после восстановления."
+                            stringResource(R.string.chat_reconnecting)
                         } else {
-                            "Нет соединения с комнатой."
+                            stringResource(R.string.chat_no_connection)
                         },
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                         style = MaterialTheme.typography.labelMedium,
@@ -347,7 +350,7 @@ fun ChatScreen(
                             style = MaterialTheme.typography.titleMedium,
                         )
                         Text(
-                            text = "Напишите первым — сообщение появится у собеседника.",
+                            text = stringResource(R.string.chat_empty_hint),
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = TextAlign.Center,
@@ -357,7 +360,7 @@ fun ChatScreen(
                                 onClick = { scope.launch { repository.send("Привет!") } },
                                 modifier = Modifier.padding(top = 4.dp),
                             ) {
-                                Text("Отправить «Привет!»")
+                                Text(stringResource(R.string.chat_send_greeting))
                             }
                         }
                     }
@@ -435,13 +438,19 @@ private val chatDayFormat = SimpleDateFormat("yyyyMMdd", Locale.US)
 private fun sameDay(first: Long, second: Long): Boolean =
     chatDayFormat.format(Date(first)) == chatDayFormat.format(Date(second))
 
+@Composable
 private fun chatDateLabel(millis: Long): String {
     val today = chatDayFormat.format(Date())
     val day = chatDayFormat.format(Date(millis))
     return when (day) {
-        today -> "Сегодня"
-        chatDayFormat.format(Date(System.currentTimeMillis() - 86_400_000L)) -> "Вчера"
-        else -> SimpleDateFormat("d MMMM yyyy", Locale.getDefault()).format(Date(millis))
+        today -> stringResource(R.string.chat_date_today)
+        chatDayFormat.format(Date(System.currentTimeMillis() - 86_400_000L)) ->
+            stringResource(R.string.chat_date_yesterday)
+        // Локаль берём из конфигурации: Locale.getDefault() в composable
+        // не наблюдается Compose и даёт устаревший язык до перезапуска
+        // (lint: NonObservableLocale).
+        else -> SimpleDateFormat("d MMMM yyyy", LocalConfiguration.current.locales[0])
+            .format(Date(millis))
     }
 }
 
@@ -451,6 +460,7 @@ private fun ComposerBanner(
     message: ChatMessage,
     onClose: () -> Unit,
 ) {
+    val photoLabel = stringResource(R.string.common_photo)
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -464,7 +474,7 @@ private fun ComposerBanner(
                 color = MaterialTheme.colorScheme.primary,
             )
             Text(
-                text = message.text.ifBlank { if (message.imageBase64 != null) "Фото" else "Сообщение" },
+                text = message.text.ifBlank { if (message.imageBase64 != null) photoLabel else "Сообщение" },
                 style = MaterialTheme.typography.bodySmall,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -489,6 +499,7 @@ private fun MessageBubble(
 ) {
     var menuVisible by remember { mutableStateOf(false) }
     var showPhoto by remember { mutableStateOf(false) }
+    val photoLabel = stringResource(R.string.common_photo)
 
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -532,13 +543,13 @@ private fun MessageBubble(
                         ) {
                             Column(modifier = Modifier.padding(6.dp)) {
                                 Text(
-                                    text = if (quoted.isMine) "Вы" else "Собеседник",
+                                    text = if (quoted.isMine) stringResource(R.string.chat_reply_you) else stringResource(R.string.common_peer),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.primary,
                                 )
                                 Text(
                                     text = quoted.text.ifBlank {
-                                        if (quoted.imageBase64 != null) "Фото" else "Сообщение"
+                                        if (quoted.imageBase64 != null) photoLabel else "Сообщение"
                                     },
                                     style = MaterialTheme.typography.bodySmall,
                                     maxLines = 2,
@@ -574,7 +585,7 @@ private fun MessageBubble(
                         if (bitmap != null) {
                             Image(
                                 bitmap = bitmap.asImageBitmap(),
-                                contentDescription = "Фото",
+                                contentDescription = photoLabel,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .heightIn(max = 240.dp)
@@ -596,7 +607,7 @@ private fun MessageBubble(
                                 ) {
                                     Image(
                                         bitmap = bitmap.asImageBitmap(),
-                                        contentDescription = "Фото",
+                                        contentDescription = photoLabel,
                                         modifier = Modifier.fillMaxWidth(),
                                         contentScale = ContentScale.Fit,
                                     )
@@ -669,7 +680,7 @@ private fun MessageBubble(
                 )
                 if (message.text.isNotBlank()) {
                     DropdownMenuItem(
-                        text = { Text("Копировать") },
+                        text = { Text(stringResource(R.string.common_copy)) },
                         onClick = {
                             menuVisible = false
                             onCopy()
@@ -678,7 +689,7 @@ private fun MessageBubble(
                 }
                 if (onEdit != null) {
                     DropdownMenuItem(
-                        text = { Text("Изменить") },
+                        text = { Text(stringResource(R.string.common_edit)) },
                         onClick = {
                             menuVisible = false
                             onEdit()
@@ -687,7 +698,7 @@ private fun MessageBubble(
                 }
                 if (onRetry != null) {
                     DropdownMenuItem(
-                        text = { Text("Повторить") },
+                        text = { Text(stringResource(R.string.common_retry)) },
                         onClick = {
                             menuVisible = false
                             onRetry()
@@ -715,13 +726,14 @@ private fun MessageBubble(
     }
 }
 
+@Composable
 private fun statusLabel(message: ChatMessage): String = when {
     !message.isMine -> ""
     message.status == MessageStatus.Sending -> "…"
-    message.status == MessageStatus.Failed -> "не отправлено"
+    message.status == MessageStatus.Failed -> stringResource(R.string.chat_status_not_sent)
     message.status == MessageStatus.Sent -> "✓"
     message.status == MessageStatus.Delivered -> "✓✓"
-    else -> "✓✓ прочитано"
+    else -> stringResource(R.string.chat_status_read)
 }
 
 /** Кэш декодированных фото в байтах, а не в количестве: иначе 16 крупных фото — это OOM. */

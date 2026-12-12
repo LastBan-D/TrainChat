@@ -10,7 +10,15 @@ import java.net.ServerSocket
 import java.net.Socket
 
 /** TCP-сервер на хосте: принимает гостей, в том числе несколько подряд. */
-class TcpServer(private val port: Int) {
+class TcpServer(
+    private val port: Int,
+    /**
+     * Короткий таймаут на первый кадр: хост не должен держать слот сессии
+     * из-за молчащего подключения (см. pre-auth лимиты в ConnectionManager).
+     */
+    private val firstFrameReadTimeoutMs: Int = 0,
+    private val handshakeReadTimeoutMs: Int = 0,
+) {
 
     @Volatile
     private var serverSocket: ServerSocket? = null
@@ -29,7 +37,7 @@ class TcpServer(private val port: Int) {
         val server = serverSocket ?: error("TCP-сервер не запущен")
         val socket = server.accept()
         socket.tcpNoDelay = true
-        TcpLink(socket)
+        TcpLink(socket, firstFrameReadTimeoutMs, handshakeReadTimeoutMs)
     }
 
     /** Прерывает ожидание подключения при закрытии комнаты. */

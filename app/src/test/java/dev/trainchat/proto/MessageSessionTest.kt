@@ -9,8 +9,12 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.time.Duration.Companion.seconds
 
@@ -146,5 +150,286 @@ class MessageSessionTest {
         assertEquals(7L, pong.nonce)
         assertEquals(1_234L, pong.receivedAtNanos)
         assertEquals(1_234L, pong.sentAtNanos)
+    }
+
+    @Test
+    fun `welcome after handshake sets welcomeReceived on both sides`() = runTest {
+        val pair = FakeLinkPair.create()
+        val host = MessageSession(
+            channel = pair.a,
+            local = DeviceInfo(Role.HOST, "Pixel 7"),
+            scope = backgroundScope,
+            workDispatcher = UnconfinedTestDispatcher(testScheduler),
+        )
+        val guest = MessageSession(
+            channel = pair.b,
+            local = DeviceInfo(Role.GUEST, "Galaxy S23"),
+            scope = backgroundScope,
+            workDispatcher = UnconfinedTestDispatcher(testScheduler),
+        )
+
+        host.start()
+        guest.start()
+        runCurrent()
+        assertEquals(MessageSessionState.Ready, host.state.value)
+        // Подтверждения ещё не было.
+        assertFalse(host.welcomeReceived.value)
+        assertFalse(guest.welcomeReceived.value)
+
+        // Welcome шлёт ConnectionManager после рукопожатия: здесь проверяем
+        // приём подтверждения обеими сторонами.
+        guest.send(Welcome(deviceName = "Galaxy S23"))
+        host.send(Welcome(deviceName = "Pixel 7"))
+        runCurrent()
+
+        assertTrue(host.welcomeReceived.value)
+        assertTrue(guest.welcomeReceived.value)
+        // Само подтверждение не роняет и не переключает сессию.
+        assertEquals(MessageSessionState.Ready, host.state.value)
+        assertEquals(MessageSessionState.Ready, guest.state.value)
+    }
+
+    @Test
+    fun `media update refreshes peer media after handshake`() = runTest {
+        val pair = FakeLinkPair.create()
+        val host = MessageSession(
+            channel = pair.a,
+            local = DeviceInfo(Role.HOST, "Pixel 7"),
+            scope = backgroundScope,
+            workDispatcher = UnconfinedTestDispatcher(testScheduler),
+        )
+        val guest = MessageSession(
+            channel = pair.b,
+            local = DeviceInfo(Role.GUEST, "Galaxy S23"),
+            scope = backgroundScope,
+            workDispatcher = UnconfinedTestDispatcher(testScheduler),
+        )
+
+        host.start()
+        guest.start()
+        runCurrent()
+        assertEquals(MessageSessionState.Ready, host.state.value)
+        assertNull(host.peer.value?.media)
+
+        val media = MediaInfo(
+            name = "film.mp4",
+            sizeBytes = 1_000_000L,
+            durationMs = 60_000L,
+            sha256 = "abc",
+        )
+        guest.send(MediaUpdate(media = media))
+        runCurrent()
+
+        // MediaUpdate обновляет медиа у уже известного собеседника.
+        assertEquals(media, host.peer.value?.media)
+        assertEquals("Galaxy S23", host.peer.value?.name)
+        assertEquals(MessageSessionState.Ready, host.state.value)
+    }
+
+    @Test
+    fun `protocol error from peer fails the session`() = runTest {
+        val pair = FakeLinkPair.create()
+        val session = MessageSession(
+            channel = pair.a,
+            local = DeviceInfo(Role.HOST, "Pixel 7"),
+            scope = backgroundScope,
+            workDispatcher = UnconfinedTestDispatcher(testScheduler),
+        )
+
+        session.start()
+        runCurrent()
+        assertEquals(MessageSessionState.Handshaking, session.state.value)
+
+        pair.b.send(MessageCodec.encode(ProtocolError(code = "banned")))
+        runCurrent()
+
+        assertEquals(MessageSessionState.Failed, session.state.value)
+    }
+
+    @Test
+    fun `long device name is trimmed when sent`() = runTest {
+        val pair = FakeLinkPair.create()
+        val longName = "Пиксель".repeat(MAX_DEVICE_NAME_CHARS) // длиннее лимита
+        val host = MessageSession(
+            channel = pair.a,
+            local = DeviceInfo(Role.HOST, "Pixel 7"),
+            scope = backgroundScope,
+            workDispatcher = UnconfinedTestDispatcher(testScheduler),
+        )
+        val guest = MessageSession(
+            channel = pair.b,
+            local = DeviceInfo(Role.GUEST, longName),
+            scope = backgroundScope,
+            workDispatcher = UnconfinedTestDispatcher(testScheduler),
+        )
+
+        host.start()
+        guest.start()
+        runCurrent()
+
+        assertEquals(MessageSessionState.Ready, host.state.value)
+        // Имя обрезается при отправке (take(MAX_DEVICE_NAME_CHARS)).
+        assertEquals(MAX_DEVICE_NAME_CHARS, host.peer.value?.name?.length)
+        assertEquals(longName.take(MAX_DEVICE_NAME_CHARS), host.peer.value?.name)
+    }
+
+    @Test
+    fun `long incoming device fields are trimmed on receive`() = runTest {
+        val pair = FakeLinkPair.create()
+        val session = MessageSession(
+            channel = pair.a,
+            local = DeviceInfo(Role.HOST, "Pixel 7"),
+            scope = backgroundScope,
+            workDispatcher = UnconfinedTestDispatcher(testScheduler),
+        )
+
+        session.start()
+        runCurrent()
+
+        // Кадр от «чужой» стороны: все поля длиннее лимитов из MessageSession.
+        pair.b.send(
+            MessageCodec.encode(
+                Hello(
+                    protocolVersion = PROTOCOL_VERSION,
+                    role = Role.GUEST,
+                    deviceName = "x".repeat(MAX_DEVICE_NAME_CHARS + 16),
+                    deviceId = "d".repeat(MAX_DEVICE_ID_CHARS + 8),
+                    authToken = "t".repeat(MAX_AUTH_TOKEN_CHARS + 8),
+                ),
+            ),
+        )
+        runCurrent()
+
+        assertEquals(MessageSessionState.Ready, session.state.value)
+        val peer = session.peer.value
+        assertNotNull(peer)
+        assertEquals(MAX_DEVICE_NAME_CHARS, peer!!.name.length)
+        assertEquals(MAX_DEVICE_ID_CHARS, peer.id.length)
+        assertEquals(MAX_AUTH_TOKEN_CHARS, peer.authToken.length)
+    }
+
+    @Test
+    fun `garbage frame is ignored and session stays alive`() = runTest {
+        val pair = FakeLinkPair.create()
+        val session = MessageSession(
+            channel = pair.a,
+            local = DeviceInfo(Role.HOST, "Pixel 7"),
+            scope = backgroundScope,
+            workDispatcher = UnconfinedTestDispatcher(testScheduler),
+        )
+
+        session.start()
+        runCurrent()
+        assertEquals(MessageSessionState.Handshaking, session.state.value)
+
+        // Мусор вместо CBOR-кадра: декодер бросает исключение, но оно
+        // проглатывается в handleFrame — сессия не падает.
+        pair.b.send(byteArrayOf(0xFF.toByte()))
+        pair.b.send(byteArrayOf())
+        runCurrent()
+        assertEquals(MessageSessionState.Handshaking, session.state.value)
+
+        // Канал по-прежнему работает: обычный Ping получает Pong.
+        pair.b.send(MessageCodec.encode(Ping(nonce = 42L, sentAtNanos = 7L)))
+        runCurrent()
+        val pong = withTimeout(1_000) {
+            pair.b.incoming.map { MessageCodec.decode(it) }.first { it is Pong }
+        } as Pong
+        assertEquals(42L, pong.nonce)
+    }
+
+    @Test
+    fun `close is idempotent`() = runTest {
+        val pair = FakeLinkPair.create()
+        val session = MessageSession(
+            channel = pair.a,
+            local = DeviceInfo(Role.HOST, "Pixel 7"),
+            scope = backgroundScope,
+            workDispatcher = UnconfinedTestDispatcher(testScheduler),
+        )
+
+        session.start()
+        runCurrent()
+
+        session.close()
+        // Повторный вызов не должен падать и не должен менять состояние.
+        session.close()
+        assertEquals(MessageSessionState.Closed, session.state.value)
+    }
+
+    @Test
+    fun `second start does not create another session`() = runTest {
+        val pair = FakeLinkPair.create()
+        val session = MessageSession(
+            channel = pair.a,
+            local = DeviceInfo(Role.HOST, "Pixel 7"),
+            scope = backgroundScope,
+            workDispatcher = UnconfinedTestDispatcher(testScheduler),
+        )
+
+        session.start()
+        // Повторный start() игнорируется: job уже запущен.
+        session.start()
+        runCurrent()
+
+        assertEquals(MessageSessionState.Handshaking, session.state.value)
+
+        // Ровно один Hello уходит в канал: второго кадра от сессии нет.
+        val firstFrame = withTimeout(1_000) { pair.b.incoming.first() }
+        assertNotNull(firstFrame)
+        assertTrue("первый кадр — Hello", MessageCodec.decode(firstFrame) is Hello)
+        assertNull(withTimeoutOrNull(500) { pair.b.incoming.first() })
+    }
+
+    @Test
+    fun `host hello does not contain auth token`() = runTest {
+        val pair = FakeLinkPair.create()
+        val host = MessageSession(
+            channel = pair.a,
+            local = DeviceInfo(Role.HOST, "Pixel 7", authToken = "h".repeat(64)),
+            scope = backgroundScope,
+            workDispatcher = UnconfinedTestDispatcher(testScheduler),
+        )
+
+        host.start()
+        runCurrent()
+
+        // Гостя в паре нет: читаем кадр прямо с провода, чтобы проверить поле
+        // Hello, а не его производную в DeviceInfo.
+        val hello = withTimeout(1_000) {
+            pair.b.incoming.map { MessageCodec.decode(it) }.first { it is Hello }
+        } as Hello
+
+        assertEquals(Role.HOST, hello.role)
+        assertNull(
+            "хост не должен раскрывать install-секрет в Hello",
+            hello.authToken,
+        )
+    }
+
+    @Test
+    fun `guest hello carries its auth token to the host`() = runTest {
+        val pair = FakeLinkPair.create()
+        val token = "g".repeat(64)
+        val host = MessageSession(
+            channel = pair.a,
+            local = DeviceInfo(Role.HOST, "Pixel 7"),
+            scope = backgroundScope,
+            workDispatcher = UnconfinedTestDispatcher(testScheduler),
+        )
+        val guest = MessageSession(
+            channel = pair.b,
+            local = DeviceInfo(Role.GUEST, "Galaxy S23", authToken = token),
+            scope = backgroundScope,
+            workDispatcher = UnconfinedTestDispatcher(testScheduler),
+        )
+
+        host.start()
+        guest.start()
+        runCurrent()
+
+        // Гостевой токен нужен хосту для approve/reconnect и доходит целиком.
+        assertEquals(MessageSessionState.Ready, host.state.value)
+        assertEquals(token, host.peer.value?.authToken)
     }
 }

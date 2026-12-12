@@ -20,11 +20,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.core.content.ContextCompat
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import dev.trainchat.R
 import dev.trainchat.connect.ConnectionStatus
 import dev.trainchat.di.AppGraph
 import dev.trainchat.ui.components.TcBottomNav
@@ -60,6 +62,10 @@ fun AppNavHost() {
     val currentRoute = backStackEntry?.destination?.route
     val showBottomBar = TcRootTabs.any { it.route == currentRoute }
     val context = LocalContext.current
+    // Строку берём в composable-скоупе: `context.getString` внутри
+    // LaunchedEffect не учитывает смену конфигурации (lint:
+    // LocalContextGetResourceValueCall) и даёт устаревший язык.
+    val roomClosedText = stringResource(R.string.toast_room_closed)
     val connectionStatus by AppGraph.connection.status.collectAsState()
     val notificationPermission = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
@@ -92,7 +98,7 @@ fun AppNavHost() {
         sessionWasActive = decision.newSessionWasActive
         if (decision.navigateHome) {
             if (decision.showRoomClosedToast) {
-                Toast.makeText(context, "Собеседник закрыл комнату", Toast.LENGTH_SHORT).show()
+                Toast.makeText(context, roomClosedText, Toast.LENGTH_SHORT).show()
                 // RoomClosed нужен был только для сообщения и перехода на главный.
                 // Дальше приложение должно быть в обычном спящем режиме (Idle),
                 // иначе на главной остаётся карточка «Открыть комнату».
@@ -203,16 +209,16 @@ fun AppNavHost() {
     joinRequest?.let { request ->
         AlertDialog(
             onDismissRequest = { AppGraph.connection.approveJoin(false) },
-            title = { Text("Подключиться?") },
-            text = { Text("${request.peer.name} просит войти в комнату.") },
+            title = { Text(stringResource(R.string.dialog_join_request_title)) },
+            text = { Text(stringResource(R.string.dialog_join_request_message, request.peer.name)) },
             confirmButton = {
                 TextButton(onClick = { AppGraph.connection.approveJoin(true) }) {
-                    Text("Пустить")
+                    Text(stringResource(R.string.action_approve))
                 }
             },
             dismissButton = {
                 TextButton(onClick = { AppGraph.connection.approveJoin(false) }) {
-                    Text("Отклонить")
+                    Text(stringResource(R.string.action_reject))
                 }
             },
         )

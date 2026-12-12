@@ -1,5 +1,9 @@
 package dev.trainchat.ui
 
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -19,6 +23,8 @@ import dev.trainchat.ui.screens.LibraryScreen
 import dev.trainchat.ui.screens.RoomsScreen
 import dev.trainchat.ui.screens.SettingsScreen
 import dev.trainchat.ui.theme.TrainChatTheme
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -43,11 +49,13 @@ class UiSmokeTest {
 
     @Test
     fun `home screen shows title and cards`() {
+        var createRoomClicked = false
+        var joinRoomClicked = false
         composeTestRule.setContent {
             TrainChatTheme {
                 HomeScreen(
-                    onCreateRoom = {},
-                    onJoinRoom = {},
+                    onCreateRoom = { createRoomClicked = true },
+                    onJoinRoom = { joinRoomClicked = true },
                     onLibrary = {},
                     onRooms = {},
                     onWatch = {},
@@ -58,10 +66,26 @@ class UiSmokeTest {
         }
 
         composeTestRule.onNodeWithText("TrainChat").fetchSemanticsNode()
+        // Заголовок реально виден на экране и текст совпадает дословно.
+        composeTestRule.onNodeWithText("TrainChat").assertIsDisplayed()
+        composeTestRule.onNodeWithText("TrainChat").assertTextEquals("TrainChat")
         composeTestRule.onNodeWithText("Смотреть вместе").fetchSemanticsNode()
+        composeTestRule.onNodeWithText("Смотреть вместе").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Смотреть вместе").assertTextEquals("Смотреть вместе")
+        // «Начать» — рабочая кнопка, а не декоративный текст.
+        composeTestRule.onNodeWithText("Начать").assertIsEnabled()
         composeTestRule.onNodeWithText("Начать").performClick()
         composeTestRule.onNodeWithText("Создать комнату").fetchSemanticsNode()
+        composeTestRule.onNodeWithText("Создать комнату").assertIsEnabled()
+        // Клик по кнопке действительно вызывает колбэк, а не просто рисуется.
+        composeTestRule.onNodeWithText("Создать комнату").performClick()
+        assertTrue("onCreateRoom должен сработать", createRoomClicked)
+        // Лист закрылся — открываем заново, чтобы проверить второе действие.
+        composeTestRule.onNodeWithText("Начать").performClick()
         composeTestRule.onNodeWithText("Присоединиться").fetchSemanticsNode()
+        composeTestRule.onNodeWithText("Присоединиться").assertIsEnabled()
+        composeTestRule.onNodeWithText("Присоединиться").performClick()
+        assertTrue("onJoinRoom должен сработать", joinRoomClicked)
         composeTestRule.onNodeWithText("Библиотека").fetchSemanticsNode()
     }
 
@@ -82,29 +106,47 @@ class UiSmokeTest {
         }
 
         composeTestRule.onNodeWithText("TrainChat").fetchSemanticsNode()
+        composeTestRule.onNodeWithText("TrainChat").assertIsDisplayed()
+        composeTestRule.onNodeWithText("TrainChat").assertTextEquals("TrainChat")
         composeTestRule.onNodeWithText("Смотреть вместе").fetchSemanticsNode()
+        composeTestRule.onNodeWithText("Смотреть вместе").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Смотреть вместе").assertTextEquals("Смотреть вместе")
     }
 
     @Test
     fun `bottom nav exposes four root sections`() {
+        var navigatedTo: String? = null
         composeTestRule.setContent {
             TrainChatTheme {
-                TcBottomNav(currentRoute = "home", onNavigate = {})
+                TcBottomNav(currentRoute = "home", onNavigate = { navigatedTo = it })
             }
         }
 
         composeTestRule.onNodeWithText("Главная").fetchSemanticsNode()
+        composeTestRule.onNodeWithText("Главная").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Главная").assertTextEquals("Главная")
         composeTestRule.onNodeWithText("Библиотека").fetchSemanticsNode()
+        composeTestRule.onNodeWithText("Библиотека").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Библиотека").assertTextEquals("Библиотека")
         composeTestRule.onNodeWithText("Комнаты").fetchSemanticsNode()
+        composeTestRule.onNodeWithText("Комнаты").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Комнаты").assertTextEquals("Комнаты")
         composeTestRule.onNodeWithText("Настройки").fetchSemanticsNode()
+        composeTestRule.onNodeWithText("Настройки").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Настройки").assertTextEquals("Настройки")
+
+        // Клик по вкладке отдаёт её маршрут, а не только подсвечивает иконку.
+        composeTestRule.onNodeWithText("Комнаты").performClick()
+        assertEquals("rooms", navigatedTo)
     }
 
     @Test
     fun `join screen renders without starting a connection`() {
+        var backClicked = false
         composeTestRule.setContent {
             TrainChatTheme {
                 JoinRoomScreen(
-                    onBack = {},
+                    onBack = { backClicked = true },
                     onOpenChat = {},
                     onOpenWatch = {},
                 )
@@ -112,6 +154,15 @@ class UiSmokeTest {
         }
 
         composeTestRule.onNodeWithText("Присоединиться").fetchSemanticsNode()
+        // Заголовок в топбаре виден и не совпадает с подзаголовками.
+        composeTestRule.onNodeWithText("Присоединиться").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Присоединиться").assertTextEquals("Присоединиться")
+        // «Назад» — рабочая кнопка: колбэк вызывается по клику.
+        composeTestRule.onNodeWithText("Назад").fetchSemanticsNode()
+        composeTestRule.onNodeWithText("Назад").assertIsEnabled()
+        composeTestRule.onNodeWithText("Назад").assertTextEquals("Назад")
+        composeTestRule.onNodeWithText("Назад").performClick()
+        assertTrue("onBack должен сработать", backClicked)
     }
 
     @Test
@@ -123,16 +174,24 @@ class UiSmokeTest {
         }
 
         composeTestRule.onNodeWithText("Библиотека пуста").fetchSemanticsNode()
+        composeTestRule.onNodeWithText("Библиотека пуста").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Библиотека пуста").assertTextEquals("Библиотека пуста")
         composeTestRule.onNodeWithText("Добавить фильм").fetchSemanticsNode()
+        // Кнопка действия пустого состояния — активна ( SAF-пикер по клику ).
+        composeTestRule.onNodeWithText("Добавить фильм").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Добавить фильм").assertIsEnabled()
+        composeTestRule.onNodeWithText("Добавить фильм").assertTextEquals("Добавить фильм")
     }
 
     @Test
     fun `rooms screen offers create and join`() {
+        var createRoomClicked = false
+        var joinRoomClicked = false
         composeTestRule.setContent {
             TrainChatTheme {
                 RoomsScreen(
-                    onCreateRoom = {},
-                    onJoinRoom = {},
+                    onCreateRoom = { createRoomClicked = true },
+                    onJoinRoom = { joinRoomClicked = true },
                     onOpenWatch = {},
                     onOpenChat = {},
                 )
@@ -140,7 +199,19 @@ class UiSmokeTest {
         }
 
         composeTestRule.onNodeWithText("Создать комнату").fetchSemanticsNode()
+        composeTestRule.onNodeWithText("Создать комнату").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Создать комнату").assertTextEquals("Создать комнату")
         composeTestRule.onNodeWithText("Присоединиться").fetchSemanticsNode()
+        composeTestRule.onNodeWithText("Присоединиться").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Присоединиться").assertTextEquals("Присоединиться")
+
+        // Обе кнопки активны и по клику отдают свои колбэки.
+        composeTestRule.onNodeWithText("Создать комнату").assertIsEnabled()
+        composeTestRule.onNodeWithText("Создать комнату").performClick()
+        assertTrue("onCreateRoom должен сработать", createRoomClicked)
+        composeTestRule.onNodeWithText("Присоединиться").assertIsEnabled()
+        composeTestRule.onNodeWithText("Присоединиться").performClick()
+        assertTrue("onJoinRoom должен сработать", joinRoomClicked)
     }
 
     @Test
@@ -152,11 +223,23 @@ class UiSmokeTest {
         }
 
         composeTestRule.onNodeWithText("Пока нет сообщений").fetchSemanticsNode()
+        composeTestRule.onNodeWithText("Пока нет сообщений").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Пока нет сообщений")
+            .assertTextEquals("Пока нет сообщений")
+
+        // Отправка заблокирована, пока в поле пусто.
+        composeTestRule.onNodeWithText("→").assertIsNotEnabled()
 
         composeTestRule.onNodeWithText("Сообщение").performTextInput("привет")
+        // После ввода текста кнопка отправки разблокируется.
+        composeTestRule.onNodeWithText("→").assertIsEnabled()
         composeTestRule.onNodeWithText("→").performClick()
 
+        // Клик реально отправил сообщение: оно появилось в ленте.
         composeTestRule.onNodeWithText("привет").fetchSemanticsNode()
+        composeTestRule.onNodeWithText("привет").assertIsDisplayed()
+        // Поле очищается после отправки.
+        composeTestRule.onNodeWithText("Сообщение").fetchSemanticsNode()
     }
 
     @Test
@@ -172,26 +255,42 @@ class UiSmokeTest {
 
         composeTestRule.onNodeWithText("привет").performTouchInput { longClick() }
         composeTestRule.onNodeWithText("Ответить").fetchSemanticsNode()
+        composeTestRule.onNodeWithText("Ответить").assertIsEnabled()
         composeTestRule.onNodeWithText("Удалить").fetchSemanticsNode()
+        composeTestRule.onNodeWithText("Удалить").assertIsEnabled()
 
         composeTestRule.onNodeWithText("Ответить").performClick()
         composeTestRule.onNodeWithText("Ответ").fetchSemanticsNode()
+        // Баннер ответа открыт и подписан ровно «Ответ».
+        composeTestRule.onNodeWithText("Ответ").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Ответ").assertTextEquals("Ответ")
     }
 
     @Test
     fun `settings screen exposes actions`() {
+        var diagnosticsOpened = false
         composeTestRule.setContent {
             TrainChatTheme {
-                SettingsScreen(onDiagnostics = {})
+                SettingsScreen(onDiagnostics = { diagnosticsOpened = true })
             }
         }
 
         composeTestRule.onNodeWithText("Сдвиг звука").fetchSemanticsNode()
+        composeTestRule.onNodeWithText("Сдвиг звука").assertIsDisplayed()
         composeTestRule.onNodeWithText("0 мс").fetchSemanticsNode()
+        composeTestRule.onNodeWithText("0 мс").assertIsDisplayed()
+        composeTestRule.onNodeWithText("0 мс").assertTextEquals("0 мс")
         composeTestRule.onNode(hasScrollAction())
             .performScrollToNode(hasText("Открыть диагностику"))
         composeTestRule.onNodeWithText("Очистить историю сообщений").fetchSemanticsNode()
+        composeTestRule.onNodeWithText("Очистить историю сообщений").assertIsEnabled()
         composeTestRule.onNodeWithText("Очистить историю комнат").fetchSemanticsNode()
+        composeTestRule.onNodeWithText("Очистить историю комнат").assertIsEnabled()
         composeTestRule.onNodeWithText("Открыть диагностику").fetchSemanticsNode()
+        // После прокрутки кнопка видна и нажимается: колбэк вызывается.
+        composeTestRule.onNodeWithText("Открыть диагностику").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Открыть диагностику").assertIsEnabled()
+        composeTestRule.onNodeWithText("Открыть диагностику").performClick()
+        assertTrue("onDiagnostics должен сработать", diagnosticsOpened)
     }
 }

@@ -76,6 +76,8 @@ object SettingsStore {
      * Если настройки ещё не инициализированы (тесты), каждый вызов получает
      * свой случайный токен: молчаливое одобрение между разными менеджерами
      * недопустимо.
+     *
+     * Для токена, привязанного к конкретному хосту/комнате, см. [hostScopedToken].
      */
     fun installToken(): String {
         val store = prefs ?: return newInstallToken()
@@ -91,6 +93,59 @@ object SettingsStore {
         return bytes.joinToString("") { "%02x".format(it.toInt() and 0xFF) }
     }
 
+    /**
+     * Токен установки, привязанный к конкретному хосту: HMAC-SHA256
+     * от install-секрета и [hostId] в hex (64 символа).
+     *
+     * Зачем: install-токен — install-wide bearer-секрет, утёкший однажды
+     * он даёт молчаливое одобрение везде, где его увидели, и не ротируется.
+     * Производная невыводима из [hostId] (например, PSK комнаты) без знания
+     * install-секрета, но детерминирована для пары «установка + хост»: гость
+     * шлёт её при каждом переподключении, а при смене комнаты (новый PSK)
+     * значение меняется — старый токен перестаёт действовать.
+     *
+     * Если настройки не инициализированы (тесты), [installToken] каждый раз
+     * новый случайный, поэтому готовые производные кэшируются по hostId:
+     * повторный вызов в одном процессе отдаёт то же значение, а разные
+     * процессы («устройства») получают разные токены.
+     */
+    fun hostScopedToken(hostId: String): String =
+        hostScopedTokens.getOrPut(hostId) { hostScopedToken(installToken(), hostId) }
+
+    /**
+     * То же, но с явным install-секретом: `ConnectionManager` привязывает
+     * токен гостя к своему локальному секрету, чтобы менеджеры в одном
+     * тестовом процессе не выглядели одной установкой. В проде локальный
+     * секрет совпадает с [installToken], и обе функции дают одно значение.
+     */
+    fun hostScopedToken(installSecret: String, hostId: String): String {
+        val mac = javax.crypto.Mac.getInstance("HmacSHA256")
+        mac.init(javax.crypto.spec.SecretKeySpec(installSecret.toByteArray(Charsets.UTF_8), "HmacSHA256"))
+        return mac.doFinal(hostId.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it.toInt() and 0xFF) }
+    }
+
+    /** Кэш производных для [hostScopedToken]: детерминизм при prefs == null. */
+    private val hostScopedTokens = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    /**
+     * Стабильный id установки для `Hello.deviceId`.
+     *
+     * Раньше id генерировался `UUID.randomUUID()` на каждый запуск процесса:
+     * после перезапуска собеседник считал устройство новым и отвергал правки
+     * и удаления старых сообщений, а авторство в истории менялось.
+     *
+     * Если настройки ещё не инициализированы (тесты), каждый вызов получает
+     * свой случайный id: разные менеджеры не должны выглядеть одним устройством.
+     */
+    fun installDeviceId(): String {
+        val store = prefs ?: return java.util.UUID.randomUUID().toString()
+        store.getString(KEY_INSTALL_DEVICE_ID, null)?.takeIf { it.isNotBlank() }?.let { return it }
+        val id = java.util.UUID.randomUUID().toString()
+        store.edit().putString(KEY_INSTALL_DEVICE_ID, id).apply()
+        return id
+    }
+
     private const val KEY_MOVIE_URI = "movie_uri"
     private const val KEY_MOVIE_NAME = "movie_name"
     private const val KEY_AUDIO_OFFSET = "audio_offset_ms"
@@ -99,6 +154,7 @@ object SettingsStore {
     private const val KEY_POWER_SAVING = "power_saving"
     private const val KEY_PAUSE_BACKGROUND = "pause_background"
     private const val KEY_INSTALL_TOKEN = "install_token"
+    private const val KEY_INSTALL_DEVICE_ID = "install_device_id"
 }
 
 /**

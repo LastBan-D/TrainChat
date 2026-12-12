@@ -196,8 +196,16 @@ class WifiConnector(context: Context) {
     private val connectivityManager =
         appContext.getSystemService(ConnectivityManager::class.java)
 
+    @Volatile
     private var callback: ConnectivityManager.NetworkCallback? = null
+
+    // Пишутся в callback-потоке ConnectivityManager, читаются с Main:
+    // без volatile Main мог бы видеть устаревшее значение и уходить
+    // в лишнее переподключение.
+    @Volatile
     private var currentNetwork: Network? = null
+
+    @Volatile
     private var available = false
 
     @SuppressLint("MissingPermission")

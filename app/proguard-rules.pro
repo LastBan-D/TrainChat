@@ -17,14 +17,14 @@
     kotlinx.serialization.KSerializer serializer(...);
 }
 
-# Media3: правила поставляются consumer-правилами; оставляем только
-# ServiceLoader-точки, которые R8 иногда вырезает.
--keep class androidx.media3.exoplayer.** { *; }
--keep class androidx.media3.session.** { *; }
-
-# ZXing: генерация QR в рантайме через reflection-free API, но имена
-# классов нужны для парсинга форматов.
--keep class com.google.zxing.** { *; }
-
-# Keystore/крипто: не переименовываем исключения, которые мы разбираем по типу.
--keep class android.security.keystore.** { *; }
+# Media3: правила поставляются consumer-правилами самого AAR, поэтому
+# собственные широкие `-keep` здесь не нужны — они отключали сжатие
+# библиотеки целиком и раздували APK. Классы из манифеста
+# (MediaSessionService) R8 сохраняет автоматически.
+#
+# ZXing используется только напрямую (QRCodeWriter, MultiFormatReader,
+# PlanarYUVLuminanceSource): без reflection, поэтому R8 может его сжимать.
+#
+# android.security.keystore.** — классы платформы, в APK их нет;
+# Keystore-исключения (`KeyPermanentlyInvalidatedException` и др.)
+# разбираются по типу из коробки и не требуют keep-правил.

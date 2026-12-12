@@ -34,9 +34,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
+import dev.trainchat.R
 import dev.trainchat.connect.ConnectionFailureKind
 import dev.trainchat.connect.ConnectionStatus
 import dev.trainchat.di.AppGraph
@@ -62,6 +64,9 @@ fun CreateRoomScreen(onBack: () -> Unit) {
     var confirmClose by remember { mutableStateOf(false) }
     var pendingHotspot by remember { mutableStateOf(false) }
     var showCode by remember { mutableStateOf(false) }
+    // Текст ошибки фиксируем в composable: `context.getString` из колбэка
+    // не учитывает смену конфигурации (LocalContextGetResourceValueCall).
+    val noWifiPermissionText = stringResource(R.string.create_no_wifi_permission)
 
     val wifiPermission = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
@@ -70,7 +75,7 @@ fun CreateRoomScreen(onBack: () -> Unit) {
             notice = null
             connection.startHosting(createHotspot = true)
         } else {
-            notice = "Нет доступа к Nearby Wi-Fi. Комната будет работать в общей сети."
+            notice = noWifiPermissionText
             connection.startHosting(createHotspot = false)
         }
         pendingHotspot = false
@@ -86,7 +91,7 @@ fun CreateRoomScreen(onBack: () -> Unit) {
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        TcScreenTopBar(title = "Новая комната", onBack = onBack)
+        TcScreenTopBar(title = stringResource(R.string.create_title), onBack = onBack)
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
             contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp, 8.dp, 16.dp, 32.dp),
@@ -94,7 +99,7 @@ fun CreateRoomScreen(onBack: () -> Unit) {
         ) {
             item {
                 Text(
-                    text = "Создайте комнату и покажите QR-код второму устройству.",
+                    text = stringResource(R.string.create_intro),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -113,12 +118,11 @@ fun CreateRoomScreen(onBack: () -> Unit) {
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Text(
-                                text = "Как подключить гостя",
+                                text = stringResource(R.string.create_how_to_title),
                                 style = MaterialTheme.typography.titleMedium,
                             )
                             Text(
-                                text = "Точка доступа — приложение само создаст локальную Wi-Fi-сеть. " +
-                                    "Общая сеть — оба устройства уже подключены к одному роутеру или точке доступа.",
+                                text = stringResource(R.string.create_how_to_body),
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -130,7 +134,7 @@ fun CreateRoomScreen(onBack: () -> Unit) {
                         onClick = { startHotspot() },
                         modifier = Modifier.fillMaxWidth().height(48.dp),
                     ) {
-                        Text("Создать точку доступа")
+                        Text(stringResource(R.string.create_hotspot))
                     }
                 }
                 item {
@@ -138,7 +142,7 @@ fun CreateRoomScreen(onBack: () -> Unit) {
                         onClick = { connection.startHosting(createHotspot = false) },
                         modifier = Modifier.fillMaxWidth().height(48.dp),
                     ) {
-                        Text("Использовать общую сеть")
+                        Text(stringResource(R.string.create_shared_network))
                     }
                 }
                 notice?.let { message ->
@@ -168,7 +172,7 @@ fun CreateRoomScreen(onBack: () -> Unit) {
             if (status == ConnectionStatus.WaitingApproval) {
                 item {
                     Text(
-                        text = "Гость просит подключиться. Подтвердите вход в диалоге.",
+                        text = stringResource(R.string.create_waiting_approval),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.primary,
                         textAlign = TextAlign.Center,
@@ -188,13 +192,13 @@ fun CreateRoomScreen(onBack: () -> Unit) {
                     ) {
                         Column(modifier = Modifier.padding(16.dp)) {
                             Text(
-                                text = "Не удалось создать комнату",
+                                text = stringResource(R.string.create_failed_title),
                                 style = MaterialTheme.typography.titleMedium,
                             )
                             Text(
                                 text = failure?.message
                                     ?: error
-                                    ?: "Попробуйте общую сеть или проверьте разрешения.",
+                                    ?: stringResource(R.string.create_failed_fallback),
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onErrorContainer,
                             )
@@ -219,7 +223,7 @@ fun CreateRoomScreen(onBack: () -> Unit) {
                                     },
                                     modifier = Modifier.fillMaxWidth(),
                                 ) {
-                                    Text("Открыть настройки")
+                                    Text(stringResource(R.string.common_open_settings))
                                 }
                             }
                         }
@@ -242,18 +246,18 @@ fun CreateRoomScreen(onBack: () -> Unit) {
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Text(
-                                text = "Покажите этот код гостю",
+                                text = stringResource(R.string.create_qr_caption),
                                 style = MaterialTheme.typography.titleMedium,
                             )
                             QrCode(content = data.encode(), modifier = Modifier.size(240.dp))
                             Text(
-                                text = "Ключ: ${data.fingerprint()}",
+                                text = stringResource(R.string.create_key_label, data.fingerprint()),
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                             data.wifiSsid?.let {
                                 Text(
-                                    text = "Wi-Fi: $it",
+                                    text = stringResource(R.string.create_wifi_label, it),
                                     style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -275,21 +279,20 @@ fun CreateRoomScreen(onBack: () -> Unit) {
                                     copySensitiveClipboard(context, data.encode())
                                 },
                             ) {
-                                Text("Скопировать код комнаты")
+                                Text(stringResource(R.string.create_copy_code))
                             }
                             Text(
-                                text = "Код содержит ключ шифрования — отправляйте его только гостю.",
+                                text = stringResource(R.string.create_code_warning),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 textAlign = TextAlign.Center,
                             )
                             TextButton(onClick = { showCode = !showCode }) {
-                                Text(if (showCode) "Скрыть код" else "Показать код")
+                                Text(if (showCode) stringResource(R.string.create_hide_code) else stringResource(R.string.create_show_code))
                             }
                             if (showCode) {
                                 Text(
-                                    text = "Если камера недоступна, отправьте гостю этот код " +
-                                        "и попросите вставить его на экране «Присоединиться».",
+                                    text = stringResource(R.string.create_manual_code_hint),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     textAlign = TextAlign.Center,
@@ -319,14 +322,14 @@ fun CreateRoomScreen(onBack: () -> Unit) {
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             Text(
-                                text = "Гость подключён",
+                                text = stringResource(R.string.create_guest_connected),
                                 style = MaterialTheme.typography.titleMedium,
                             )
                             Text(
-                                text = "Можно переходить к совместному просмотру.",
+                                text = stringResource(R.string.create_guest_connected_body),
                                 style = MaterialTheme.typography.bodyMedium,
                             )
-                            TextButton(onClick = onBack) { Text("Открыть комнату") }
+                            TextButton(onClick = onBack) { Text(stringResource(R.string.common_open_room)) }
                         }
                     }
                 }
@@ -338,7 +341,7 @@ fun CreateRoomScreen(onBack: () -> Unit) {
                         onClick = { confirmClose = true },
                         modifier = Modifier.fillMaxWidth().height(48.dp),
                     ) {
-                        Text("Закрыть комнату")
+                        Text(stringResource(R.string.action_close_room))
                     }
                 }
             }
@@ -348,17 +351,17 @@ fun CreateRoomScreen(onBack: () -> Unit) {
     if (confirmClose) {
         AlertDialog(
             onDismissRequest = { confirmClose = false },
-            title = { Text("Закрыть комнату?") },
-            text = { Text("Гость потеряет соединение.") },
+            title = { Text(stringResource(R.string.dialog_close_room_title)) },
+            text = { Text(stringResource(R.string.create_close_dialog_message)) },
             confirmButton = {
                 TextButton(onClick = {
                     confirmClose = false
                     connection.closeRoom()
                     onBack()
-                }) { Text("Закрыть") }
+                }) { Text(stringResource(R.string.common_close)) }
             },
             dismissButton = {
-                TextButton(onClick = { confirmClose = false }) { Text("Отмена") }
+                TextButton(onClick = { confirmClose = false }) { Text(stringResource(R.string.common_cancel)) }
             },
         )
     }

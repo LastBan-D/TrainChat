@@ -14,6 +14,7 @@ import dev.trainchat.proto.Reaction
 import dev.trainchat.proto.SystemEvent
 import dev.trainchat.proto.Typing
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
@@ -54,6 +55,17 @@ class ChatRepository(
      * повторный `Connected`. В тестах по умолчанию связи нет.
      */
     private val isConnected: () -> Boolean = { false },
+    /**
+     * Пауза перед записью истории на диск. В тестах уменьшается, чтобы не
+     * ждать реальные 3 с на каждый прогон (см. PERSIST_DEBOUNCE_MS).
+     */
+    private val persistDebounceMs: Long = PERSIST_DEBOUNCE_MS,
+    /**
+     * Диспетчер для тяжёлых операций с фото (нарезка/склейка base64).
+     * По умолчанию `Dispatchers.Default`, в тестах — тестовый, чтобы
+     * `runCurrent()` видел результат без гонки по реальному времени.
+     */
+    private val imageDispatcher: CoroutineDispatcher = Dispatchers.Default,
     /**
      * Лимит дедуп-множеств (см. [MAX_TRACKED_IDS]). В тестах уменьшается,
      * чтобы проверить вытеснение без гонки десятков тысяч сообщений.
@@ -142,6 +154,16 @@ class ChatRepository(
     private var job: Job? = null
     private var persistJob: Job? = null
     private var loadJob: Job? = null
+    /**
+     * Удаление файла истории, запущенное [clear].
+     *
+     * Записи обязаны дождаться его завершения: иначе очистка на диске,
+     * поставленная в очередь раньше, но выполнившаяся позже, стирала бы уже
+     * сохранённые новые сообщения (флак `clear keeps the room writable`).
+     * Поле пишется на Main, читается из IO-корутин — нужна видимость.
+     */
+    @Volatile
+    private var storeClearJob: Job? = null
     private var typingStopJob: Job? = null
     private var typingExpireJob: Job? = null
     private var lastTypingSentAt = -10_000L
@@ -201,7 +223,7 @@ class ChatRepository(
         store?.let { messageStore ->
             persistJob = scope.launch(Dispatchers.IO) {
                 _messages
-                    .debounce(PERSIST_DEBOUNCE_MS)
+                    .debounce(persistDebounceMs)
                     .collect { snapshot ->
                         // Без комнаты сохранять некуда: история не должна
                         // всплывать в следующей комнате.
@@ -225,6 +247,9 @@ class ChatRepository(
                             if (outcome !is HistoryLoad.Loaded) return@collect
                         }
 
+                        // Сначала завершаем очистку диска: иначе она может
+                        // выполниться после этой записи и стереть историю.
+                        storeClearJob?.join()
                         bestEffort {
                             storeMutex.withLock {
                                 // Пока снапшот ждал debounce, комнату могли
@@ -288,6 +313,12 @@ class ChatRepository(
             // под новым id, а сообщение между снапшотом и сменой — пропасть.
             if (messageStore != null) suppressPersist = true
 
+            // Очистку ждём до любых проверок состояния: `clear()` сбрасывает
+            // `roomLoaded`, и раньше join внутри условия ниже пропускался.
+            // Тогда очистка видела уже новое поколение и молча ничего не
+            // удаляла — «Очистить историю» + смена комнаты не работали.
+            storeClearJob?.join()
+
             // В history.enc только одна комната, поэтому новая история не
             // должна записаться раньше старой. Debounce мог не успеть
             // сохранить последние сообщения — пишем снапшот целиком. Пустую
@@ -297,6 +328,9 @@ class ChatRepository(
             if (messageStore != null && oldRoom != null && roomLoaded && !loadFailed) {
                 while (true) {
                     currentCoroutineContext().ensureActive()
+                    // Смена комнаты пишет под тем же файлом: очистка,
+                    // запущенная раньше, не должна стереть этот снапшот.
+                    storeClearJob?.join()
                     val snapshot = _messages.value
                     if (snapshot.isEmpty()) break
                     val persisted = try {
@@ -367,6 +401,9 @@ class ChatRepository(
         val generation = historyGeneration
         loadJob?.cancel()
         loadJob = scope.launch(Dispatchers.IO) {
+            // Сначала завершаем очистку: иначе чтение вернёт только что
+            // удалённую историю (поколение при этом ещё не менялось).
+            storeClearJob?.join()
             val outcome = runCatching {
                 storeMutex.withLock { messageStore.loadOutcome(room) }
             }.getOrDefault(HistoryLoad.Error)
@@ -416,6 +453,8 @@ class ChatRepository(
             // создавать: пока в комнате нет сообщений, файл не трогаем.
             // Если за время загрузки ничего не пришло, перезапись не нужна.
             if (merged.isNullOrEmpty() || merged == loaded) return@launch
+            // Очистка диска должна завершиться до перезаписи истории.
+            storeClearJob?.join()
             bestEffort {
                 storeMutex.withLock {
                     if (generation != historyGeneration || roomId != room || suppressPersist || loadFailed) {
@@ -491,9 +530,12 @@ class ChatRepository(
         )
         append(message)
 
-        val chunks = splitByUtf8Bytes(base64, IMAGE_CHUNK_BYTES)
-
         return try {
+            // Тяжёлая нарезка уходит с главного потока: 2 МБ текста на Main —
+            // jank. Она внутри try: отмена на этой точке не должна оставлять
+            // сообщение навсегда в `Sending` (повтор доступен только для Failed).
+            val chunks = withContext(imageDispatcher) { splitByUtf8Bytes(base64, IMAGE_CHUNK_BYTES) }
+
             transport.send(
                 ChatMessageWire(
                     id = message.id,
@@ -577,6 +619,9 @@ class ChatRepository(
         val generation = historyGeneration
         scope.launch(Dispatchers.IO) {
             withContext(NonCancellable) {
+                // Сначала дожидаемся удаления файла: запись не должна
+                // проиграть гонку очистке, поставленной раньше.
+                storeClearJob?.join()
                 bestEffort {
                     storeMutex.withLock {
                         if (generation != historyGeneration) return@withLock
@@ -592,18 +637,33 @@ class ChatRepository(
         }
     }
 
-    /** Подождать финальную запись (тесты и явные сценарии выхода). */
+    /**
+     * Дождаться финальной записи. Не дублирует [requestFlush]: тот лишь
+     * планирует запись без блокировки, а этот нужен тестам debounce и явным
+     * сценариям выхода, где важно дождаться результата на диске.
+     */
     suspend fun flushNow() {
         val messageStore = store ?: return
         val room = roomId ?: return
-        val snapshot = _messages.value
-        if (snapshot.isEmpty()) return
+        if (_messages.value.isEmpty()) return
         if (loadFailed || (!roomLoaded && !roomActive)) return
-        val generation = historyGeneration
         withContext(Dispatchers.IO + NonCancellable) {
+            // Очистка диска, запущенная раньше, должна завершиться до новой
+            // записи: иначе она сотрёт только что сохранённые сообщения.
+            // join — внутри NonCancellable: отмена вызывающего не должна
+            // оставить «полузаписанное» состояние.
+            storeClearJob?.join()
+            // Поколение и снапшот читаем после join: clear() между ними
+            // иначе пропустил бы снапшот «до очистки» на диск.
+            val generation = historyGeneration
+            val snapshot = _messages.value
+            if (snapshot.isEmpty()) return@withContext
             storeMutex.withLock {
                 if (generation != historyGeneration) return@withLock
                 if (roomId != room || suppressPersist || loadFailed) return@withLock
+                // Пока ждали лок, могло прийти новое сообщение: старый
+                // снапшот не должен затереть более свежий.
+                if (snapshot != _messages.value) return@withLock
                 messageStore.save(room, compactImages(snapshot.takeLast(MAX_STORED)))
             }
         }
@@ -628,13 +688,14 @@ class ChatRepository(
         _unread.value = 0
         _peerTyping.value = false
         seen.clear()
+        seenReactions.clear()
         receivedThisSession.clear()
         pendingImages.clear()
         pendingTimeouts.values.forEach { it.cancel() }
         pendingTimeouts.clear()
         typingStopJob?.cancel()
         typingExpireJob?.cancel()
-        store?.let { messageStore ->
+        storeClearJob = store?.let { messageStore ->
             scope.launch(Dispatchers.IO) {
                 bestEffort {
                     storeMutex.withLock {
@@ -708,7 +769,9 @@ class ChatRepository(
         updateStatus(id, MessageStatus.Sending)
         try {
             if (message.imageBase64 != null) {
-                val chunks = splitByUtf8Bytes(message.imageBase64, IMAGE_CHUNK_BYTES)
+                val chunks = withContext(imageDispatcher) {
+                    splitByUtf8Bytes(message.imageBase64, IMAGE_CHUNK_BYTES)
+                }
                 transport.send(
                     ChatMessageWire(
                         id = message.id,
@@ -843,9 +906,12 @@ class ChatRepository(
     private fun onEdit(edit: ChatEdit) {
         if (edit.id.isBlank() || edit.id.length > MAX_ID_CHARS) return
         if (edit.text.length > MAX_WIRE_TEXT_CHARS) return
+        if (edit.senderId != null && edit.senderId.length > MAX_ID_CHARS) return
         val message = _messages.value.firstOrNull { it.id == edit.id } ?: return
         if (message.isMine || message.isSystem) return
-        if (edit.senderId != null && message.senderId != null && edit.senderId != message.senderId) return
+        // Правку подтверждает только автор: legacy-сообщения без senderId
+        // из сети не редактируются, иначе любой участник переписал бы их всем.
+        if (message.senderId.isNullOrBlank() || edit.senderId != message.senderId) return
         _messages.value = _messages.value.map {
             if (it.id == edit.id) it.copy(text = edit.text) else it
         }
@@ -853,11 +919,13 @@ class ChatRepository(
 
     private fun onDelete(id: String, senderId: String?) {
         if (id.isBlank() || id.length > MAX_ID_CHARS) return
+        if (senderId != null && senderId.length > MAX_ID_CHARS) return
         val message = _messages.value.firstOrNull { it.id == id } ?: return
         // Служебные сообщения («X присоединился») созданы без senderId:
         // иначе любой участник мог бы удалить или переписать их всем.
         if (message.isMine || message.isSystem) return
-        if (senderId != null && message.senderId != null && senderId != message.senderId) return
+        // Удаление подтверждает только автор; без автора из сети — не удаляем.
+        if (message.senderId.isNullOrBlank() || senderId != message.senderId) return
         removeMessage(id)
     }
 
@@ -880,19 +948,23 @@ class ChatRepository(
     }
 
     private fun onReaction(reaction: Reaction) {
-        if (reaction.messageId.isBlank() || reaction.emoji.isBlank() || reaction.emoji.length > 8) return
+        if (reaction.messageId.isBlank() || reaction.messageId.length > MAX_ID_CHARS) return
+        if (reaction.emoji.isBlank() || reaction.emoji.length > 8) return
+        // Длина senderId ограничивается до построения ключа: иначе длинный id
+        // из сети съедает бюджет seenReactions и приводит к OOM.
+        val senderId = reaction.senderId.orEmpty()
+        if (senderId.length > MAX_ID_CHARS) return
+        // Сначала ищем сообщение: реакция на неизвестный id не должна занимать
+        // слот дедуп-множества, иначе флуд несуществующими id снова растит память.
+        val message = _messages.value.firstOrNull { it.id == reaction.messageId } ?: return
         // Один участник — один голос: иначе повтор той же реакции бесконечно
         // накручивает счётчик.
-        val key = "${reaction.senderId.orEmpty()}|${reaction.messageId}|${reaction.emoji}"
+        val key = "$senderId|${reaction.messageId}|${reaction.emoji}"
         if (!seenReactions.add(key)) return
-        _messages.value = _messages.value.map { message ->
-            if (message.id == reaction.messageId) {
-                val next = message.reactions.toMutableMap()
-                next[reaction.emoji] = (next[reaction.emoji] ?: 0) + 1
-                message.copy(reactions = next)
-            } else {
-                message
-            }
+        val next = message.reactions.toMutableMap()
+        next[reaction.emoji] = (next[reaction.emoji] ?: 0) + 1
+        _messages.value = _messages.value.map {
+            if (it.id == reaction.messageId) it.copy(reactions = next) else it
         }
     }
 
@@ -918,7 +990,7 @@ class ChatRepository(
         )
     }
 
-    private fun onImageChunk(chunk: ChatImageChunk) {
+    private suspend fun onImageChunk(chunk: ChatImageChunk) {
         val pending = pendingImages[chunk.messageId] ?: return
         // Чанк должен прийти от автора заголовка: иначе другой участник,
         // узнав id, мог бы подмешать свои данные в чужое фото.
@@ -934,7 +1006,11 @@ class ChatRepository(
 
         slots[chunk.index] = chunk.data
         if (slots.all { it != null }) {
-            val assembled = slots.joinToString(separator = "") { it.orEmpty() }
+            // Склейка до 2 МБ base64 — не на Main: иначе отправка/приём
+            // фото вызывает jank или ANR.
+            val assembled = withContext(imageDispatcher) {
+                slots.joinToString(separator = "") { it.orEmpty() }
+            }
             if (assembled.length > MAX_IMAGE_BASE64) {
                 pendingImages.remove(chunk.messageId)
                 pendingTimeouts.remove(chunk.messageId)?.cancel()
@@ -1003,23 +1079,39 @@ class ChatRepository(
     @VisibleForTesting
     internal fun trackedReactionCount(): Int = seenReactions.size()
 
-    /** Нарезка по байтам: кадр ограничен байтами, а не числом символов. */
+    /**
+     * Нарезка строки на кадры по лимиту байт.
+     *
+     * Кадр ограничен байтами, а не символами: `Ф` в UTF-8 — 2 байта, и
+     * посимвольная нарезка (или `chunked`) дала бы кадр больше лимита.
+     * Идём по code point'ам и считаем байты без аллокаций на символ —
+     * старая версия делала `toString().toByteArray()` на каждый символ
+     * и на 2 МБ текста вызывала jank/ANR на главном потоке.
+     */
     private fun splitByUtf8Bytes(value: String, maxBytes: Int): List<String> {
+        if (value.isEmpty()) return emptyList()
         val parts = mutableListOf<String>()
-        val current = StringBuilder()
+        var start = 0
         var used = 0
-
-        for (char in value) {
-            val size = char.toString().toByteArray(Charsets.UTF_8).size
-            if (used + size > maxBytes && current.isNotEmpty()) {
-                parts += current.toString()
-                current.setLength(0)
+        var index = 0
+        while (index < value.length) {
+            val codePoint = value.codePointAt(index)
+            val charCount = Character.charCount(codePoint)
+            val size = when {
+                codePoint < 0x80 -> 1
+                codePoint < 0x800 -> 2
+                codePoint < 0x1_0000 -> 3
+                else -> 4
+            }
+            if (used + size > maxBytes && index > start) {
+                parts += value.substring(start, index)
+                start = index
                 used = 0
             }
-            current.append(char)
             used += size
+            index += charCount
         }
-        if (current.isNotEmpty()) parts += current.toString()
+        if (start < value.length) parts += value.substring(start)
         return parts
     }
 

@@ -24,7 +24,9 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.Timeout
 import java.util.Base64
 
 /**
@@ -33,6 +35,10 @@ import java.util.Base64
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class VirtualPhonesIntegrationTest {
+
+    @Rule
+    @JvmField
+    val testTimeout: Timeout = Timeout.seconds(120)
 
     private val psk = ByteArray(32) { it.toByte() }
     private val pskBase64 = Base64.getEncoder().encodeToString(psk)
@@ -117,6 +123,7 @@ class VirtualPhonesIntegrationTest {
             newId = { "h-${++hostId}" },
             localId = "host-device",
             localName = "Pixel",
+            imageDispatcher = UnconfinedTestDispatcher(testScheduler),
         )
         val guestChat = ChatRepository(
             transport = guestTransport,
@@ -125,6 +132,7 @@ class VirtualPhonesIntegrationTest {
             newId = { "g-${++guestId}" },
             localId = "guest-device",
             localName = "Galaxy",
+            imageDispatcher = UnconfinedTestDispatcher(testScheduler),
         )
         hostTransport.attach(hostLink.session)
         guestTransport.attach(guestLink.session)
@@ -230,12 +238,14 @@ class VirtualPhonesIntegrationTest {
             scope = backgroundScope,
             localId = "host-device",
             localName = "Pixel",
+            imageDispatcher = UnconfinedTestDispatcher(testScheduler),
         )
         val guestChat = ChatRepository(
             transport = guestTransport,
             scope = backgroundScope,
             localId = "guest-device",
             localName = "Galaxy",
+            imageDispatcher = UnconfinedTestDispatcher(testScheduler),
         )
 
         // Хост — настоящий хост: системные события генерирует только он.

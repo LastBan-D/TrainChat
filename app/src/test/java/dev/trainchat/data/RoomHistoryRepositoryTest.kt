@@ -4,12 +4,14 @@ import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import dev.trainchat.crypto.PairingPayload
 import java.io.File
+import java.io.IOException
 import java.util.Base64
 import javax.crypto.AEADBadTagException
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import org.junit.After
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -81,6 +83,9 @@ class RoomHistoryRepositoryTest {
             .edit().clear().commit()
         File(context.filesDir, "room_history.enc").delete()
         File(context.filesDir, "room_history.enc.bak").delete()
+        // Неудачный rename оставляет tmp как единственную копию данных:
+        // без очистки он протёк бы в следующий тест.
+        File(context.filesDir, "room_history.enc.tmp").delete()
         RoomHistoryRepository.resetForTests(FakeCipher())
     }
 
@@ -103,6 +108,14 @@ class RoomHistoryRepositoryTest {
         wifiPassword = null,
         lastConnectedAt = 1_000L,
         wasHost = false,
+    )
+
+    private val historyFile get() = File(context.filesDir, "room_history.enc")
+    private val tmpFile get() = File(context.filesDir, "room_history.enc.tmp")
+
+    /** Расшифрованный основной файл: «что реально лежит на диске». */
+    private fun readHistoryFile(): RoomHistoryFile = json.decodeFromString(
+        cipher.decrypt(historyFile.readBytes()).toString(Charsets.UTF_8),
     )
 
     @Test
@@ -355,5 +368,129 @@ class RoomHistoryRepositoryTest {
         assertNull(prefs.getString("session_role", null))
         assertNull(prefs.getString("session_payload", null))
         assertEquals(0L, prefs.getLong("session_at", 0L))
+    }
+
+    @Test
+    fun `atomic write succeeds and replaces the file`() {
+        RoomHistoryRepository.init(context)
+        RoomHistoryRepository.remember(payload(pskByte = 1), "Телефон", wasHost = false)
+        val oldBytes = historyFile.readBytes()
+
+        val written = RoomHistoryRepository.writeForTests(listOf(entry(pskByte = 2)), null)
+
+        assertTrue("успешная запись должна вернуть true", written)
+        assertFalse("после успешного rename tmp не должен остаться", tmpFile.exists())
+        assertFalse(
+            "старый файл должен быть заменён",
+            historyFile.readBytes().contentEquals(oldBytes),
+        )
+        assertEquals(
+            "в файле — новые данные",
+            listOf(entry(pskByte = 2)),
+            readHistoryFile().entries,
+        )
+    }
+
+    @Test
+    fun `failed rename keeps the old file and the tmp copy`() {
+        RoomHistoryRepository.init(context)
+        RoomHistoryRepository.remember(payload(pskByte = 1), "Телефон", wasHost = false)
+        val oldBytes = historyFile.readBytes()
+
+        // Rename всегда падает, удаление старого файла тоже: типичный сбой ФС.
+        RoomHistoryRepository.resetForTests(
+            cipher,
+            AtomicFileWriter(rename = { _, _ -> false }, delete = { false }),
+        )
+        val written = RoomHistoryRepository.writeForTests(listOf(entry(pskByte = 2)), null)
+
+        assertFalse("неудачный rename — не успех", written)
+        assertTrue(
+            "старый файл должен остаться нетронутым",
+            historyFile.readBytes().contentEquals(oldBytes),
+        )
+        assertTrue(
+            "tmp — единственная копия новых данных, его нельзя удалять",
+            tmpFile.exists(),
+        )
+        assertEquals(
+            "tmp содержит именно новые данные",
+            listOf(entry(pskByte = 2)),
+            json.decodeFromString<RoomHistoryFile>(
+                cipher.decrypt(tmpFile.readBytes()).toString(Charsets.UTF_8),
+            ).entries,
+        )
+    }
+
+    @Test
+    fun `failed tmp write deletes the partial tmp and keeps the old file`() {
+        RoomHistoryRepository.init(context)
+        RoomHistoryRepository.remember(payload(pskByte = 1), "Телефон", wasHost = false)
+        val oldBytes = historyFile.readBytes()
+
+        RoomHistoryRepository.resetForTests(
+            cipher,
+            AtomicFileWriter(
+                // Запись оборвалась на середине: на диске неполный tmp.
+                write = { target, _ ->
+                    target.writeBytes(byteArrayOf(1, 2, 3))
+                    throw IOException("нет места")
+                },
+            ),
+        )
+        val written = RoomHistoryRepository.writeForTests(listOf(entry(pskByte = 2)), null)
+
+        assertFalse("сбой записи — не успех", written)
+        assertFalse("неполный tmp не должен остаться на диске", tmpFile.exists())
+        assertTrue(
+            "старый файл должен остаться нетронутым",
+            historyFile.readBytes().contentEquals(oldBytes),
+        )
+    }
+
+    @Test
+    fun `no direct write to the main file`() {
+        RoomHistoryRepository.init(context)
+        RoomHistoryRepository.remember(payload(pskByte = 1), "Телефон", wasHost = false)
+        val oldBytes = historyFile.readBytes()
+        val oldHash = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(oldBytes)
+
+        // Rename падает исключением: раньше за этим шёл file.writeBytes.
+        RoomHistoryRepository.resetForTests(
+            cipher,
+            AtomicFileWriter(rename = { _, _ -> throw IOException("rename недоступен") }),
+        )
+        val written = RoomHistoryRepository.writeForTests(listOf(entry(pskByte = 2)), null)
+
+        assertFalse("при сбое rename записи нет", written)
+        val nowHash = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(historyFile.readBytes())
+        assertArrayEquals(
+            "основной файл не должен меняться: прямой записи быть не может",
+            oldHash,
+            nowHash,
+        )
+    }
+
+    @Test
+    fun `rename retries after deleting the existing target`() {
+        // Некоторые ФС не умеют rename поверх существующего файла:
+        // после удаления старого повтор должен пройти.
+        historyFile.writeBytes(byteArrayOf(9, 9, 9))
+        var attempts = 0
+        val writer = AtomicFileWriter(
+            rename = { from, to ->
+                attempts += 1
+                if (attempts == 1) false else from.renameTo(to)
+            },
+        )
+
+        val written = writer.writeAtomic(historyFile, byteArrayOf(1, 2, 3))
+
+        assertTrue(written)
+        assertEquals("первый rename упал, второй прошёл", 2, attempts)
+        assertArrayEquals(byteArrayOf(1, 2, 3), historyFile.readBytes())
+        assertFalse("после успешного rename tmp подчищается", tmpFile.exists())
     }
 }

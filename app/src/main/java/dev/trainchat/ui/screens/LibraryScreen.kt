@@ -56,6 +56,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -64,6 +65,7 @@ import androidx.core.net.toUri
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import dev.trainchat.R
 import dev.trainchat.data.SettingsStore
 import dev.trainchat.di.AppGraph
 import dev.trainchat.media.LibraryMovie
@@ -100,6 +102,11 @@ fun LibraryScreen(
     var view by remember { mutableStateOf(LibraryView.List) }
     var scanning by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    // Строки ошибок для корутин и permission-колбэков: внутри них
+    // `context.getString` не учитывает смену конфигурации
+    // (LocalContextGetResourceValueCall).
+    val notFoundText = stringResource(R.string.lib_error_not_found)
+    val noMediaPermissionText = stringResource(R.string.lib_error_no_permission)
 
     fun select(movie: LibraryMovie) {
         val info = MediaInfo(
@@ -144,7 +151,7 @@ fun LibraryScreen(
             // Повторный запрос при возврате в приложение не должен ругаться
             // «видео не найдены»: пользователь мог ещё ничего не выбрать.
             if (found.isEmpty() && !silent) {
-                error = "Видео не найдены. Добавьте файл вручную."
+                error = notFoundText
             }
             scanning = false
         }
@@ -156,7 +163,7 @@ fun LibraryScreen(
         if (hasMediaAccess(context, grants)) {
             startScan()
         } else {
-            error = "Нет доступа к видео. Разрешите чтение медиа."
+            error = noMediaPermissionText
         }
     }
 
@@ -231,7 +238,7 @@ fun LibraryScreen(
                 IconButton(onClick = { view = if (view == LibraryView.Grid) LibraryView.List else LibraryView.Grid }) {
                     Icon(
                         imageVector = if (view == LibraryView.Grid) Icons.Filled.Menu else Icons.AutoMirrored.Filled.List,
-                        contentDescription = if (view == LibraryView.Grid) "Показать списком" else "Показать сеткой",
+                        contentDescription = if (view == LibraryView.Grid) stringResource(R.string.lib_cd_as_list) else stringResource(R.string.lib_cd_as_grid),
                     )
                 }
                 IconButton(onClick = { picker.launch(arrayOf("video/*")) }) {
@@ -246,7 +253,7 @@ fun LibraryScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp),
-            placeholder = { Text("Поиск по библиотеке") },
+            placeholder = { Text(stringResource(R.string.lib_search_hint)) },
             leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
             singleLine = true,
             shape = RoundedCornerShape(16.dp),
@@ -260,16 +267,16 @@ fun LibraryScreen(
         ) {
             Text(
                 text = when {
-                    scanning -> "Сканируем…"
-                    filtered.isEmpty() -> "Нет видео"
-                    else -> "${filtered.size} видео"
+                    scanning -> stringResource(R.string.lib_scanning)
+                    filtered.isEmpty() -> stringResource(R.string.lib_no_videos)
+                    else -> stringResource(R.string.lib_video_count, filtered.size)
                 },
                 modifier = Modifier.weight(1f),
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             TextButton(onClick = { scanWithPermission() }, enabled = !scanning) {
-                Text("Сканировать")
+                Text(stringResource(R.string.lib_scan))
             }
         }
 
@@ -284,7 +291,7 @@ fun LibraryScreen(
 
         if (scanning || probing) {
             TcLoadingState(
-                message = if (scanning) "Ищем видео в памяти…" else "Проверяем файл…",
+                message = if (scanning) stringResource(R.string.lib_loading_scanning) else stringResource(R.string.lib_loading_probe),
                 modifier = Modifier.fillMaxWidth(),
             )
         }
@@ -293,7 +300,7 @@ fun LibraryScreen(
             when {
                 filtered.isEmpty() && !scanning -> TcEmptyState(
                     title = "Библиотека пуста",
-                    message = "Добавьте видео вручную или найдите файлы в памяти устройства.",
+                    message = stringResource(R.string.lib_empty_message),
                     modifier = Modifier.fillMaxSize(),
                     actionLabel = "Добавить фильм",
                     onAction = { picker.launch(arrayOf("video/*")) },
@@ -442,7 +449,7 @@ private fun MovieListRow(
                 }
                 movie.lastPlayedAt?.let {
                     Text(
-                        text = "Недавно",
+                        text = stringResource(R.string.lib_recent),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.primary,
                         fontWeight = FontWeight.Medium,

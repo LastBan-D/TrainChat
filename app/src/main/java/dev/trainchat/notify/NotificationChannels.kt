@@ -19,7 +19,9 @@ object NotificationChannels {
             NotificationManager.IMPORTANCE_HIGH,
         ).apply {
             description = "Новые сообщения от собеседника"
-            lockscreenVisibility = android.app.Notification.VISIBILITY_PUBLIC
+            // Канал задаёт потолок видимости: PUBLIC на канале разрешил бы
+            // текст на локскрине вопреки замыслу ChatNotifier (PRIVATE).
+            lockscreenVisibility = android.app.Notification.VISIBILITY_PRIVATE
         }
 
         val service = NotificationChannel(

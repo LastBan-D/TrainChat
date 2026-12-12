@@ -19,3 +19,17 @@
 
 *.jks
 keystore.properties
+
+# Системные файлы и редакторы
+Thumbs.db
+desktop.ini
+.vscode/
+.fleet/
+out/
+
+# Ключи, сертификаты и секреты
+*.p12
+*.pem
+*.key
+.env*
+

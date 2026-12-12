@@ -25,7 +25,19 @@ import java.net.Socket
  * два читателя могли одновременно читать один сокет и «съедать» кадры.
  * Теперь кадры складываются в очередь, а подписчиков может быть сколько угодно.
  */
-class TcpLink(private val socket: Socket) : Link {
+class TcpLink(
+    private val socket: Socket,
+    /**
+     * Таймаут на первый кадр (фаза до аутентификации). Хосту нужен короткий
+     * дедлайн: иначе «тихий» клиент держит слот сессии до основного таймаута.
+     */
+    private val firstFrameReadTimeoutMs: Int = 0,
+    /** Таймаут остальных кадров рукопожатия после первого. */
+    private val followUpReadTimeoutMs: Int = 0,
+) : Link {
+
+    /** Адрес подключившегося — для лимитов до аутентификации. */
+    val remoteIp: String? = runCatching { socket.inetAddress?.hostAddress }.getOrNull()
 
     private val reader = FrameReader(socket.getInputStream())
     private val writer = FrameWriter(socket.getOutputStream())
@@ -40,10 +52,22 @@ class TcpLink(private val socket: Socket) : Link {
     override val incoming: Flow<ByteArray> = frames.receiveAsFlow()
 
     init {
+        if (firstFrameReadTimeoutMs > 0) {
+            runCatching { socket.soTimeout = firstFrameReadTimeoutMs }
+        }
         readerScope.launch {
+            var firstFrame = firstFrameReadTimeoutMs > 0
             try {
                 while (true) {
                     val frame = reader.readFrame() ?: break
+                    if (firstFrame) {
+                        // Первый кадр получен — переходим к обычному
+                        // таймауту рукопожатия, дальше читаем без спешки.
+                        firstFrame = false
+                        if (followUpReadTimeoutMs > 0) {
+                            runCatching { socket.soTimeout = followUpReadTimeoutMs }
+                        }
+                    }
                     frames.send(frame)
                 }
             } catch (_: Throwable) {

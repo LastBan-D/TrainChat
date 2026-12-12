@@ -101,6 +101,13 @@ object RoomHistoryRepository {
 
     private var cipher: RoomHistoryCipher = AndroidKeyStoreCipher
 
+    /**
+     * Атомарная запись файла истории. Выделен в [AtomicFileWriter] и
+     * подменяется через [resetForTests]: тесты должны моделировать сбой
+     * rename/записи, не завися от поведения реальной ФС.
+     */
+    private var writer: AtomicFileWriter = AtomicFileWriter()
+
     @Volatile
     private var initialized = false
     private lateinit var file: File
@@ -332,29 +339,31 @@ object RoomHistoryRepository {
     /**
      * Единственный writer: оба поля кодируются из состояния, прочитанного
      * под тем же локом, поэтому lost update невозможен.
+     *
+     * Запись идёт через [AtomicFileWriter.writeAtomic]: прямой записи в
+     * основной файл здесь нет, поэтому сбой не оставит битую историю
+     * поверх старой. При неудачном rename старый файл остаётся нетронутым,
+     * а новые данные — в `*.tmp` (они могут быть их единственной копией).
      * @return true — файл записан.
      */
     private fun writeLocked(
         entries: List<RoomHistoryEntry>,
         lastSession: LastSession?,
-    ): Boolean = runCatching {
+    ): Boolean = try {
         val plain = json.encodeToString(RoomHistoryFile(entries, lastSession))
             .toByteArray(Charsets.UTF_8)
         val encrypted = cipher.encrypt(plain)
-        val tmp = File(file.parentFile, "$FILE_NAME.tmp")
-        try {
-            tmp.writeBytes(encrypted)
-            if (!tmp.renameTo(file)) {
-                file.writeBytes(encrypted)
-            }
-        } finally {
-            // При любом исходе временный файл не должен оставаться на диске:
-            // в нём лежат зашифрованные PSK и Wi-Fi-пароли.
-            tmp.delete()
+        val written = writer.writeAtomic(file, encrypted)
+        if (!written) {
+            // Файл не заменён, но данные не потеряны: лежат в tmp.
+            DiagnosticsLog.add(
+                "история комнат: не удалось заменить файл, " +
+                    "новые данные сохранены в ${file.name}.tmp",
+            )
         }
-        true
-    }.getOrElse {
-        DiagnosticsLog.add("история комнат: не удалось сохранить: ${it.message}")
+        written
+    } catch (error: Throwable) {
+        DiagnosticsLog.add("история комнат: не удалось сохранить: ${error.message}")
         false
     }
 
@@ -412,8 +421,14 @@ object RoomHistoryRepository {
         synchronized(lock) { _lastSession.value = null }
     }
 
-    /** Только для unit-тестов: подменить шифр и сбросить кэш синглтона. */
-    internal fun resetForTests(testCipher: RoomHistoryCipher) {
+    /**
+     * Только для unit-тестов: подменить шифр и атомарную запись,
+     * сбросив кэш синглтона. Без аргумента writer возвращается дефолтный.
+     */
+    internal fun resetForTests(
+        testCipher: RoomHistoryCipher,
+        testWriter: AtomicFileWriter = AtomicFileWriter(),
+    ) {
         // Сначала доигрываем очередь: иначе запись, поставленная предыдущим
         // тестом, могла бы выполниться уже поверх нового состояния и файла.
         kotlinx.coroutines.runBlocking {
@@ -421,6 +436,7 @@ object RoomHistoryRepository {
             writeQueue.send {
                 synchronized(lock) {
                     cipher = testCipher
+                    writer = testWriter
                     initialized = false
                     _entries.value = emptyList()
                     _lastSession.value = null
@@ -430,4 +446,13 @@ object RoomHistoryRepository {
             kotlinx.coroutines.withTimeout(5_000) { done.await() }
         }
     }
+
+    /**
+     * Только для unit-тестов: результат записи напрямую, когда продовый
+     * API возвращает Unit и не даёт проверить, заменился ли файл.
+     */
+    internal fun writeForTests(
+        entries: List<RoomHistoryEntry>,
+        lastSession: LastSession?,
+    ): Boolean = synchronized(lock) { writeLocked(entries, lastSession) }
 }

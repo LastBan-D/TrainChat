@@ -1,11 +1,14 @@
 package dev.trainchat.proto
 
+import kotlinx.serialization.ExperimentalSerializationApi
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assert.assertThrows
 import org.junit.Test
 
+@OptIn(ExperimentalSerializationApi::class)
 class MessageCodecTest {
 
     @Test
@@ -26,7 +29,7 @@ class MessageCodecTest {
 
     @Test
     fun `hello round trip`() {
-        val original = Hello(role = Role.HOST, deviceName = "Pixel 7", fileSha256 = "abc123")
+        val original = Hello(role = Role.HOST, deviceName = "Pixel 7")
 
         val restored = MessageCodec.decode(MessageCodec.encode(original))
 
@@ -50,7 +53,7 @@ class MessageCodecTest {
 
     @Test
     fun `welcome round trip`() {
-        val original = Welcome(deviceName = "Galaxy S23", fileSha256 = null)
+        val original = Welcome(deviceName = "Galaxy S23")
 
         assertEquals(original, MessageCodec.decode(MessageCodec.encode(original)))
     }
@@ -60,11 +63,6 @@ class MessageCodecTest {
         val ping = Ping(nonce = 42L, sentAtNanos = 1_000_000L)
 
         assertEquals(ping, MessageCodec.decode(MessageCodec.encode(ping)))
-    }
-
-    @Test
-    fun `keepalive is a singleton`() {
-        assertEquals(Keepalive, MessageCodec.decode(MessageCodec.encode(Keepalive)))
     }
 
     @Test
@@ -86,5 +84,71 @@ class MessageCodecTest {
         val original = Bye(reason = "done")
 
         assertEquals(original, MessageCodec.decode(MessageCodec.encode(original)))
+    }
+
+    /**
+     * 2.3.3 отправлял `fileSha256` прямо в `Hello`/`Welcome`/`MediaUpdate`.
+     * Поле удалено, но старый пир не должен из-за этого рвать сессию.
+     */
+    @Test
+    fun `hello from older version with removed field still decodes`() {
+        val body = LegacyHello(role = Role.GUEST, deviceName = "Old Pixel", fileSha256 = "abc123")
+
+        val decoded = MessageCodec.decode(
+            polymorphic("hello", Cbor.encodeToByteArray(LegacyHello.serializer(), body)),
+        )
+
+        assertEquals(Hello(role = Role.GUEST, deviceName = "Old Pixel"), decoded)
+    }
+
+    @Test
+    fun `media update from older version with removed field still decodes`() {
+        val body = LegacyMediaUpdate(
+            fileSha256 = "abc123",
+            media = MediaInfo(name = "movie.mp4", sizeBytes = 1_000L),
+        )
+
+        val decoded = MessageCodec.decode(
+            polymorphic("media_update", Cbor.encodeToByteArray(LegacyMediaUpdate.serializer(), body)),
+        )
+
+        assertEquals(
+            MediaUpdate(media = MediaInfo(name = "movie.mp4", sizeBytes = 1_000L)),
+            decoded,
+        )
+    }
+
+    /** Полиморфный CBOR — массив из двух элементов: [имя подтипа, тело]. */
+    private fun polymorphic(type: String, body: ByteArray): ByteArray {
+        val name = type.toByteArray()
+        val header = when {
+            name.size < 24 -> byteArrayOf((0x60 + name.size).toByte())
+            name.size < 256 -> byteArrayOf(0x78.toByte(), name.size.toByte())
+            else -> byteArrayOf(
+                0x79.toByte(),
+                (name.size shr 8).toByte(),
+                name.size.toByte(),
+            )
+        }
+        return byteArrayOf(0x82.toByte()) + header + name + body
+    }
+
+    @Serializable
+    private data class LegacyHello(
+        val role: Role,
+        val deviceName: String,
+        val fileSha256: String? = null,
+    )
+
+    @Serializable
+    private data class LegacyMediaUpdate(
+        val fileSha256: String? = null,
+        val media: MediaInfo? = null,
+    )
+
+    private companion object {
+        val Cbor = kotlinx.serialization.cbor.Cbor {
+            ignoreUnknownKeys = true
+        }
     }
 }

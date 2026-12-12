@@ -27,12 +27,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
+import dev.trainchat.R
 import dev.trainchat.di.AppGraph
 import dev.trainchat.diag.DiagnosticsLog
 import dev.trainchat.net.LocalAddresses
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -53,16 +57,28 @@ fun DiagnosticsScreen(onBack: () -> Unit) {
         while (true) {
             offsetMs = AppGraph.sync.offsetMs()
             samples = AppGraph.sync.sampleCount()
-            localAddresses = LocalAddresses.detailed().map { (iface, ip) -> "$iface: $ip" }
             delay(1_000)
+        }
+    }
+
+    // Перечисление NetworkInterface — блокирующий IO. Раньше оно звалось на
+    // Main раз в секунду вместе с обновлением метрик; вынесли в IO и
+    // уменьшили частоту до 5 с: адреса меняются редко, а экран перестал
+    // подтормаживать.
+    LaunchedEffect(Unit) {
+        while (true) {
+            localAddresses = withContext(Dispatchers.IO) {
+                LocalAddresses.detailed().map { (iface, ip) -> "$iface: $ip" }
+            }
+            delay(5_000)
         }
     }
 
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Диагностика") },
-                navigationIcon = { TextButton(onClick = onBack) { Text("Назад") } },
+                title = { Text(stringResource(R.string.common_diagnostics)) },
+                navigationIcon = { TextButton(onClick = onBack) { Text(stringResource(R.string.common_back)) } },
             )
         },
     ) { innerPadding ->
@@ -78,27 +94,26 @@ fun DiagnosticsScreen(onBack: () -> Unit) {
 
             InfoCard(
                 rows = listOf(
-                    "Соединение" to status.name,
-                    "Собеседник" to (peer?.name ?: "—"),
-                    "Роль" to if (AppGraph.connection.isHost) "хост" else "гость",
-                    "Адреса" to localAddresses.joinToString(", ").ifBlank { "—" },
-                    "Ошибка" to (error ?: "—"),
+                    stringResource(R.string.diag_row_connection) to status.name,
+                    stringResource(R.string.diag_row_peer) to (peer?.name ?: "—"),
+                    stringResource(R.string.diag_row_role) to if (AppGraph.connection.isHost) stringResource(R.string.diag_role_host) else stringResource(R.string.diag_role_guest),
+                    stringResource(R.string.diag_row_addresses) to localAddresses.joinToString(", ").ifBlank { "—" },
+                    stringResource(R.string.diag_row_error) to (error ?: "—"),
                 ),
             )
 
             InfoCard(
                 rows = listOf(
-                    "Смещение часов" to (offsetMs?.let { "$it мс" } ?: "нет замеров"),
-                    "Замеров" to samples.toString(),
-                    "Сообщений" to messages.size.toString(),
-                    "Непрочитанных" to unread.toString(),
+                    stringResource(R.string.diag_row_clock_offset) to (offsetMs?.let { "$it мс" } ?: stringResource(R.string.diag_no_samples)),
+                    stringResource(R.string.diag_row_samples) to samples.toString(),
+                    stringResource(R.string.diag_row_messages) to messages.size.toString(),
+                    stringResource(R.string.diag_row_unread) to unread.toString(),
                     "Сдвиг звука" to "${dev.trainchat.data.SettingsStore.audioOffsetMs} мс",
                 ),
             )
 
             Text(
-                text = "Если соединения нет: оба телефона должны быть в одной Wi-Fi-сети. " +
-                    "Проверьте, что точка доступа включена и второй телефон к ней подключён.",
+                text = stringResource(R.string.diag_no_connection_hint),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -106,11 +121,11 @@ fun DiagnosticsScreen(onBack: () -> Unit) {
             Spacer(Modifier.height(8.dp))
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp)) {
-                    Text(text = "Журнал", style = MaterialTheme.typography.titleSmall)
+                    Text(text = stringResource(R.string.diag_log_title), style = MaterialTheme.typography.titleSmall)
                     Spacer(Modifier.height(8.dp))
                     if (log.isEmpty()) {
                         Text(
-                            text = "Пока пусто",
+                            text = stringResource(R.string.diag_log_empty),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -132,7 +147,7 @@ fun DiagnosticsScreen(onBack: () -> Unit) {
                 onClick = { shareLog(context) },
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Text("Поделиться журналом")
+                Text(stringResource(R.string.diag_share_log))
             }
             Spacer(Modifier.height(16.dp))
         }
@@ -142,11 +157,11 @@ fun DiagnosticsScreen(onBack: () -> Unit) {
 private fun shareLog(context: android.content.Context) {
     val intent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
         type = "text/plain"
-        putExtra(android.content.Intent.EXTRA_SUBJECT, "TrainChat: журнал подключения")
+        putExtra(android.content.Intent.EXTRA_SUBJECT, context.getString(R.string.diag_share_subject))
         putExtra(android.content.Intent.EXTRA_TEXT, DiagnosticsLog.asText())
     }
     context.startActivity(
-        android.content.Intent.createChooser(intent, "Отправить журнал"),
+        android.content.Intent.createChooser(intent, context.getString(R.string.diag_share_chooser)),
     )
 }
 

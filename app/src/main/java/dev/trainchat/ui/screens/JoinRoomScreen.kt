@@ -46,10 +46,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.net.toUri
+import dev.trainchat.R
 import dev.trainchat.connect.ConnectionFailureKind
 import dev.trainchat.connect.ConnectionStatus
 import dev.trainchat.crypto.PairingPayload
@@ -121,12 +123,18 @@ fun JoinRoomScreen(
         }
     }
 
+    // Строки для колбэков запрашиваем в composable: `context.getString`
+    // внутри лямбды не реагирует на смену конфигурации
+    // (LocalContextGetResourceValueCall).
+    val cameraDeniedText = stringResource(R.string.join_camera_denied)
+    val badCodeText = stringResource(R.string.join_bad_code)
+
     val cameraPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
         cameraGranted = granted
         if (!granted) {
-            scanError = "Без камеры QR не отсканировать. Подключитесь вручную или разрешите камеру."
+            scanError = cameraDeniedText
         }
     }
 
@@ -186,8 +194,7 @@ fun JoinRoomScreen(
         ) {
             if (status != ConnectionStatus.Idle) {
                 Text(
-                    text = "История чата хранится только для одной комнаты: " +
-                        "при подключении к другой комнате история текущей будет заменена.",
+                    text = stringResource(R.string.join_history_warning),
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.error,
                     modifier = Modifier.fillMaxWidth(),
@@ -206,16 +213,16 @@ fun JoinRoomScreen(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Text(
-                            text = "Подключено",
+                            text = stringResource(R.string.common_connected),
                             style = MaterialTheme.typography.titleLarge,
                         )
                         Text(
-                            text = peer?.name ?: "Собеседник",
+                            text = peer?.name ?: stringResource(R.string.common_peer),
                             style = MaterialTheme.typography.bodyMedium,
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(onClick = onOpenWatch) { Text("Смотреть") }
-                            OutlinedButton(onClick = onOpenChat) { Text("Чат") }
+                            Button(onClick = onOpenWatch) { Text(stringResource(R.string.common_watch)) }
+                            OutlinedButton(onClick = onOpenChat) { Text(stringResource(R.string.common_chat)) }
                         }
                     }
                 }
@@ -230,9 +237,9 @@ fun JoinRoomScreen(
                 lastPayload?.let { payload ->
                     Text(
                         text = if (payload.hasWifi) {
-                            "Комната с локальной точкой доступа Wi-Fi"
+                            stringResource(R.string.join_hotspot_room)
                         } else {
-                            "Общая Wi-Fi-сеть"
+                            stringResource(R.string.join_shared_wifi)
                         },
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -244,15 +251,15 @@ fun JoinRoomScreen(
                 if (connecting) {
                     Text(
                         text = when (status) {
-                            ConnectionStatus.Reconnecting -> "Восстанавливаем соединение…"
-                            else -> "Ищем устройство и подключаемся…"
+                            ConnectionStatus.Reconnecting -> stringResource(R.string.join_reconnecting)
+                            else -> stringResource(R.string.join_searching)
                         },
                         style = MaterialTheme.typography.titleMedium,
                         textAlign = TextAlign.Center,
                         modifier = Modifier.fillMaxWidth(),
                     )
                     Text(
-                        text = "Если система спросит подключение к Wi-Fi, подтвердите его.",
+                        text = stringResource(R.string.join_wifi_prompt),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center,
@@ -273,12 +280,11 @@ fun JoinRoomScreen(
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Text(
-                                text = "Нужен доступ к Wi-Fi",
+                                text = stringResource(R.string.join_wifi_permission_title),
                                 style = MaterialTheme.typography.titleMedium,
                             )
                             Text(
-                                text = "Приложение подключается к локальной сети через Nearby Wi-Fi. " +
-                                    "Без разрешения гость не сможет войти в комнату.",
+                                text = stringResource(R.string.join_wifi_permission_body),
                                 style = MaterialTheme.typography.bodyMedium,
                             )
                             Button(
@@ -288,13 +294,13 @@ fun JoinRoomScreen(
                                 },
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
-                                Text("Разрешить")
+                                Text(stringResource(R.string.common_allow))
                             }
                             OutlinedButton(
                                 onClick = { openAppSettings() },
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
-                                Text("Открыть настройки")
+                                Text(stringResource(R.string.common_open_settings))
                             }
                         }
                     }
@@ -302,7 +308,7 @@ fun JoinRoomScreen(
 
                 if (!connecting && !hasError && !permissionDenied && !permissionResolved) {
                     Text(
-                        text = "Проверяем разрешения…",
+                        text = stringResource(R.string.join_checking_permissions),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center,
@@ -314,7 +320,7 @@ fun JoinRoomScreen(
                     wifiGranted && cameraGranted
                 ) {
                     Text(
-                        text = "Наведите камеру на QR-код ведущего",
+                        text = stringResource(R.string.join_scan_hint),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center,
@@ -359,7 +365,7 @@ fun JoinRoomScreen(
                 }
 
                 if (hasError) {
-                    val message = failure?.message ?: error ?: "Не удалось подключиться"
+                    val message = failure?.message ?: error ?: stringResource(R.string.common_error_join_failed)
                     val needsPermission = failure?.kind in setOf(
                         ConnectionFailureKind.PERMISSION,
                         ConnectionFailureKind.LOCATION_OFF,
@@ -407,7 +413,7 @@ fun JoinRoomScreen(
                                     enabled = lastPayload != null,
                                     modifier = Modifier.weight(1f),
                                 ) {
-                                    Text("Повторить")
+                                    Text(stringResource(R.string.common_retry))
                                 }
                             }
                         }
@@ -420,9 +426,9 @@ fun JoinRoomScreen(
                 ) {
                     Text(
                         if (showAdvanced) {
-                            "Скрыть дополнительные способы"
+                            stringResource(R.string.join_hide_advanced)
                         } else {
-                            "Другие способы подключения"
+                            stringResource(R.string.join_show_advanced)
                         },
                     )
                 }
@@ -438,7 +444,7 @@ fun JoinRoomScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .scrollIntoViewOnFocus(ipRequester),
-                        label = { Text("Адрес хоста, например 192.168.43.1") },
+                        label = { Text(stringResource(R.string.join_host_address_label)) },
                         enabled = manualAddressAllowed,
                         isError = manualIpInvalid,
                         singleLine = true,
@@ -446,7 +452,7 @@ fun JoinRoomScreen(
                     )
                     if (manualIpInvalid) {
                         Text(
-                            text = "Некорректный адрес: IPv4/IPv6 (192.168.43.1) или имя (raspberrypi.local)",
+                            text = stringResource(R.string.join_invalid_address),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.error,
                             textAlign = TextAlign.Center,
@@ -462,20 +468,20 @@ fun JoinRoomScreen(
                             manualAddressAllowed,
                         modifier = Modifier.fillMaxWidth().height(48.dp),
                     ) {
-                        Text("Подключиться по адресу")
+                        Text(stringResource(R.string.join_by_address))
                     }
                     Text(
                         text = if (manualAddressAllowed) {
-                            "Адрес нужен, если хост в общей Wi-Fi-сети, а поиск не сработал."
+                            stringResource(R.string.join_address_hint_shared)
                         } else {
-                            "Для комнаты с точкой доступа подключитесь по QR — адрес без сети Wi-Fi не поможет."
+                            stringResource(R.string.join_address_hint_hotspot)
                         },
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
 
                     Text(
-                        text = "Нет камеры? Вставьте код комнаты с экрана ведущего.",
+                        text = stringResource(R.string.join_no_camera_hint),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -485,7 +491,7 @@ fun JoinRoomScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .scrollIntoViewOnFocus(codeRequester),
-                        label = { Text("Код комнаты") },
+                        label = { Text(stringResource(R.string.join_room_code_label)) },
                         singleLine = true,
                         shape = RoundedCornerShape(16.dp),
                     )
@@ -499,13 +505,13 @@ fun JoinRoomScreen(
                                     connection.join(it)
                                 }
                                 .onFailure {
-                                    scanError = "Код комнаты не распознан"
+                                    scanError = badCodeText
                                 }
                         },
                         enabled = roomCode.isNotBlank(),
                         modifier = Modifier.fillMaxWidth().height(48.dp),
                     ) {
-                        Text("Подключиться по коду")
+                        Text(stringResource(R.string.join_by_code))
                     }
                 }
             }

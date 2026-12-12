@@ -27,7 +27,10 @@ data class DeviceInfo(
     val name: String,
     val media: MediaInfo? = null,
     val id: String = "",
-    /** Секрет установки; в список участников не публикуется. */
+    /**
+     * Секрет установки; в список участников не публикуется.
+     * Хост своё значение в `Hello` не отправляет (см. [Hello.authToken]).
+     */
     val authToken: String = "",
 )
 
@@ -107,7 +110,11 @@ class MessageSession(
                             role = local.role,
                             deviceName = local.name.take(MAX_DEVICE_NAME_CHARS),
                             deviceId = local.id,
-                            authToken = local.authToken.ifBlank { null },
+                            // Хост свой токен не шлёт вовсе: install-секрет хоста
+                            // читал бы любой подключившийся до одобрения. Гостю токен
+                            // хоста не нужен — approve/reconnect работают по токену гостя.
+                            authToken = local.authToken
+                                .takeIf { local.role == Role.GUEST && it.isNotBlank() },
                             media = local.media,
                         ),
                     )
@@ -166,8 +173,14 @@ class MessageSession(
                             name = message.deviceName.take(MAX_DEVICE_NAME_CHARS),
                             media = message.media,
                             id = message.deviceId.orEmpty().take(MAX_DEVICE_ID_CHARS),
-                            authToken = message.authToken.orEmpty()
-                                .take(MAX_AUTH_TOKEN_CHARS),
+                            // Токен из Hello роли HOST не сохраняем: старые версии
+                            // присылали install-секрет хоста, и гость не должен
+                            // его запоминать — чужой секрет нам ни к чему.
+                            authToken = if (message.role == Role.GUEST) {
+                                message.authToken.orEmpty().take(MAX_AUTH_TOKEN_CHARS)
+                            } else {
+                                ""
+                            },
                         ),
                     )
                 }
@@ -191,8 +204,6 @@ class MessageSession(
             is MediaUpdate -> {
                 _peer.value = _peer.value?.copy(media = message.media)
             }
-
-            is Keepalive -> Unit
 
             is Bye -> {
                 _peerClosed.value = message.reason ?: "closed"

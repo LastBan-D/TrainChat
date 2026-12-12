@@ -73,7 +73,13 @@ object MediaLibraryStore {
         _movies.value = emptyList()
     }
 
-    fun add(movie: LibraryMovie) {
+    /**
+     * Добавить одну запись. В приложении библиотека наполняется только
+     * через [addAll] (сканирование MediaStore); этот метод используется
+     * тестами и остаётся частью API хранилища.
+     */
+    @VisibleForTesting
+    internal fun add(movie: LibraryMovie) {
         val normalized = movie.copy(
             addedAt = if (movie.addedAt > 0) movie.addedAt else System.currentTimeMillis(),
         )
