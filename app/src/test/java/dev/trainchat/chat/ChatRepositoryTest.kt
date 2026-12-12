@@ -643,6 +643,55 @@ class ChatRepositoryTest {
     }
 
     @Test
+    fun `reaction keys are bounded with oldest evicted`() = runTest {
+        val transport = FakeTransport()
+        val repository = ChatRepository(transport, backgroundScope, maxTrackedIds = 4)
+        repository.start()
+        runCurrent()
+
+        repeat(6) { index ->
+            transport.deliver(
+                ChatMessageWire(id = "m$index", text = "t$index", sentAtMillis = index.toLong()),
+            )
+        }
+        runCurrent()
+        // Флуд уникальных ключей не растит память сверх лимита.
+        repeat(6) { index ->
+            transport.deliver(
+                dev.trainchat.proto.Reaction(
+                    messageId = "m$index",
+                    emoji = "👍",
+                    senderId = "peer-$index",
+                ),
+            )
+        }
+        runCurrent()
+        assertEquals("ключи реакций ограничены лимитом", 4, repository.trackedReactionCount())
+
+        // Повтор той же реакции для текущего сообщения по-прежнему игнорируется.
+        transport.deliver(
+            dev.trainchat.proto.Reaction(messageId = "m5", emoji = "👍", senderId = "peer-5"),
+        )
+        runCurrent()
+        assertEquals(
+            "повтор реакции не накручивает счётчик",
+            1,
+            repository.messages.value.first { it.id == "m5" }.reactions["👍"],
+        )
+
+        // Ключ вытеснен флудом — при повторной доставке снова считается новым.
+        transport.deliver(
+            dev.trainchat.proto.Reaction(messageId = "m0", emoji = "👍", senderId = "peer-0"),
+        )
+        runCurrent()
+        assertEquals(
+            "вытесненный ключ снова считается новым",
+            2,
+            repository.messages.value.first { it.id == "m0" }.reactions["👍"],
+        )
+    }
+
+    @Test
     fun `image chunk from another sender is ignored`() = runTest {
         val transport = FakeTransport()
         val repository = ChatRepository(transport, backgroundScope)
@@ -749,6 +798,42 @@ class ChatRepositoryTest {
 
         assertEquals(1_000, repository.messages.value.size)
         assertEquals("сообщение 1199", repository.messages.value.last().text)
+    }
+
+    @Test
+    fun `seen ids are bounded with oldest evicted`() = runTest {
+        val transport = FakeTransport()
+        val repository = ChatRepository(transport, backgroundScope, maxTrackedIds = 4)
+        repository.start()
+        runCurrent()
+
+        repeat(6) { index ->
+            transport.deliver(
+                ChatMessageWire(id = "m$index", text = "t$index", sentAtMillis = index.toLong()),
+            )
+        }
+        runCurrent()
+        // Флуд уникальных id не растит дедуп сверх лимита.
+        assertEquals("seen ограничен лимитом", 4, repository.trackedSeenIdCount())
+
+        // Свежий id по-прежнему дедуплицируется: повтор не создаёт сообщение.
+        transport.deliver(ChatMessageWire(id = "m5", text = "повтор", sentAtMillis = 6L))
+        runCurrent()
+        assertEquals(
+            "свежий id дедуплицируется",
+            1,
+            repository.messages.value.count { it.id == "m5" },
+        )
+
+        // Самый старый id вытеснен, но сообщение ещё в списке: повтор
+        // не должен создать вторую строку с тем же id.
+        transport.deliver(ChatMessageWire(id = "m0", text = "повтор", sentAtMillis = 7L))
+        runCurrent()
+        assertEquals(
+            "вытесненный id не создаёт дубликат",
+            1,
+            repository.messages.value.count { it.id == "m0" },
+        )
     }
 
     @Test

@@ -341,6 +341,115 @@ class ConnectionManagerTest {
         }
     }
 
+    @Test
+    fun `guest with short authToken needs approval again after reconnect`() {
+        runBlocking {
+            val hostManager = ConnectionManager(
+                context,
+                scope,
+                "host-pc",
+                SwitchableTransport(scope),
+                localDeviceId = "host-id",
+                requireApproval = true,
+            )
+            // Токен короче 32 символов не считается секретом установки:
+            // хост не должен запоминать его в approvedGuestTokens.
+            val guestManager = ConnectionManager(
+                context,
+                scope,
+                "guest-pc",
+                SwitchableTransport(scope),
+                localDeviceId = "guest-id",
+                authToken = "a".repeat(31),
+            )
+            host = hostManager
+            guest = guestManager
+
+            hostManager.startHosting()
+            withTimeout(5_000) { hostManager.status.first { it == ConnectionStatus.Hosting } }
+            val payload = withTimeout(5_000) {
+                while (hostManager.pairing.value == null) kotlinx.coroutines.delay(20)
+                hostManager.pairing.value!!
+            }
+            guestManager.joinAt(payload, "127.0.0.1")
+            withTimeout(5_000) {
+                hostManager.status.first { it == ConnectionStatus.WaitingApproval }
+            }
+            hostManager.approveJoin(true)
+            withTimeout(10_000) { hostManager.status.first { it == ConnectionStatus.Connected } }
+            withTimeout(10_000) { guestManager.status.first { it == ConnectionStatus.Connected } }
+
+            // Обрыв: тот же гость переподключается тем же коротким токеном.
+            guestManager.disconnect()
+            withTimeout(10_000) { hostManager.status.first { it == ConnectionStatus.Hosting } }
+            guestManager.joinAt(payload, "127.0.0.1")
+
+            withTimeout(5_000) {
+                hostManager.status.first { it == ConnectionStatus.WaitingApproval }
+            }
+            assertEquals(
+                "короткий authToken не должен считаться одобренным",
+                ConnectionStatus.WaitingApproval,
+                hostManager.status.value,
+            )
+            assertNotNull("гость с коротким токеном обязан ждать подтверждения", hostManager.joinRequest.value)
+        }
+    }
+
+    @Test
+    fun `guest with exactly 32 char authToken reconnects without second approval`() {
+        runBlocking {
+            val hostManager = ConnectionManager(
+                context,
+                scope,
+                "host-pc",
+                SwitchableTransport(scope),
+                localDeviceId = "host-id",
+                requireApproval = true,
+            )
+            // Граница условия `length >= 32`: ровно 32 символа — уже секрет
+            // установки, хост запоминает его после первого подтверждения.
+            val guestManager = ConnectionManager(
+                context,
+                scope,
+                "guest-pc",
+                SwitchableTransport(scope),
+                localDeviceId = "guest-id",
+                authToken = "b".repeat(32),
+            )
+            host = hostManager
+            guest = guestManager
+
+            hostManager.startHosting()
+            withTimeout(5_000) { hostManager.status.first { it == ConnectionStatus.Hosting } }
+            val payload = withTimeout(5_000) {
+                while (hostManager.pairing.value == null) kotlinx.coroutines.delay(20)
+                hostManager.pairing.value!!
+            }
+            guestManager.joinAt(payload, "127.0.0.1")
+            withTimeout(5_000) {
+                hostManager.status.first { it == ConnectionStatus.WaitingApproval }
+            }
+            hostManager.approveJoin(true)
+            withTimeout(10_000) { hostManager.status.first { it == ConnectionStatus.Connected } }
+            withTimeout(10_000) { guestManager.status.first { it == ConnectionStatus.Connected } }
+
+            // Обрыв: повторного подтверждения не требуется.
+            guestManager.disconnect()
+            withTimeout(10_000) { hostManager.status.first { it == ConnectionStatus.Hosting } }
+            guestManager.joinAt(payload, "127.0.0.1")
+
+            withTimeout(10_000) { guestManager.status.first { it == ConnectionStatus.Connected } }
+            withTimeout(10_000) { hostManager.status.first { it == ConnectionStatus.Connected } }
+            assertEquals(
+                "подтверждение токена длиной 32 символа действует для переподключения",
+                ConnectionStatus.Connected,
+                hostManager.status.value,
+            )
+            assertEquals("диалог подтверждения не должен появляться", null, hostManager.joinRequest.value)
+        }
+    }
+
     private fun ephemeralPayload(name: String): PairingPayload {
         return PairingPayload(
             port = ServerSocket(0).use { it.localPort },

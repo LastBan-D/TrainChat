@@ -428,6 +428,10 @@ fun JoinRoomScreen(
                 }
 
                 if (showAdvanced) {
+                    // Та же схема валидации, что у кнопок ниже: поле красным,
+                    // кнопка заблокирована, пока адрес не стал валидным.
+                    val manualIpInvalid =
+                        manualIp.isNotBlank() && !PairingPayload.isValidManualHost(manualIp)
                     OutlinedTextField(
                         value = manualIp,
                         onValueChange = { manualIp = it },
@@ -436,14 +440,25 @@ fun JoinRoomScreen(
                             .scrollIntoViewOnFocus(ipRequester),
                         label = { Text("Адрес хоста, например 192.168.43.1") },
                         enabled = manualAddressAllowed,
+                        isError = manualIpInvalid,
                         singleLine = true,
                         shape = RoundedCornerShape(16.dp),
                     )
+                    if (manualIpInvalid) {
+                        Text(
+                            text = "Некорректный адрес: IPv4/IPv6 (192.168.43.1) или имя (raspberrypi.local)",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
                     OutlinedButton(
                         onClick = {
                             lastPayload?.let { connection.joinAt(it, manualIp) }
                         },
-                        enabled = manualIp.isNotBlank() && lastPayload != null &&
+                        enabled = manualIp.isNotBlank() && !manualIpInvalid &&
+                            lastPayload != null &&
                             manualAddressAllowed,
                         modifier = Modifier.fillMaxWidth().height(48.dp),
                     ) {

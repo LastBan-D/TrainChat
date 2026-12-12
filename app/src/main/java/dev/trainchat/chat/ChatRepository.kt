@@ -1,5 +1,6 @@
 package dev.trainchat.chat
 
+import androidx.annotation.VisibleForTesting
 import dev.trainchat.util.bestEffort
 import dev.trainchat.data.HistoryLoad
 import dev.trainchat.data.MessageStore
@@ -53,7 +54,16 @@ class ChatRepository(
      * повторный `Connected`. В тестах по умолчанию связи нет.
      */
     private val isConnected: () -> Boolean = { false },
+    /**
+     * Лимит дедуп-множеств (см. [MAX_TRACKED_IDS]). В тестах уменьшается,
+     * чтобы проверить вытеснение без гонки десятков тысяч сообщений.
+     */
+    private val maxTrackedIds: Int = MAX_TRACKED_IDS,
 ) {
+    init {
+        require(maxTrackedIds > 0) { "maxTrackedIds должен быть положительным" }
+    }
+
 
     private val _messages = MutableStateFlow<List<ChatMessage>>(emptyList())
     val messages: StateFlow<List<ChatMessage>> = _messages.asStateFlow()
@@ -64,7 +74,59 @@ class ChatRepository(
     private val _peerTyping = MutableStateFlow(false)
     val peerTyping: StateFlow<Boolean> = _peerTyping.asStateFlow()
 
-    private val seen = mutableSetOf<String>()
+    /**
+     * Множество строк с жёстким лимитом размера.
+     *
+     * Дедуп-множества растут от числа принятых сообщений: участник с PSK
+     * может флудить уникальными id и реакциями, поэтому без лимита они
+     * съедают память, пока `_messages` ограничен MAX_IN_MEMORY.
+     *
+     * Вытеснение — самого старого элемента: [LinkedHashSet], вставка в
+     * конец, при превышении лимита удаляется первый через итератор
+     * (порядок вставки, FIFO — повтор уже имеющегося элемента позицию
+     * не обновляет).
+     *
+     * Методы синхронизированы: `seenReactions` и `receivedThisSession`
+     * были `ConcurrentHashMap.newKeySet` и доступны из разных потоков,
+     * поэтому один потокобезопасный класс закрывает все три множества.
+     */
+    private class BoundedStringSet(private val limit: Int) {
+        private val items = LinkedHashSet<String>()
+
+        /** @return true, если элемент новый; повтор уже имеющегося — false. */
+        @Synchronized
+        fun add(value: String): Boolean {
+            if (!items.add(value)) return false
+            // Вытесняем самое старое, пока не уложились в лимит.
+            while (items.size > limit) {
+                val oldest = items.iterator()
+                if (!oldest.hasNext()) break
+                oldest.next()
+                oldest.remove()
+            }
+            return true
+        }
+
+        @Synchronized
+        fun addAll(values: Collection<String>): Boolean {
+            var added = false
+            for (value in values) added = add(value) || added
+            return added
+        }
+
+        @Synchronized
+        operator fun contains(value: String): Boolean = items.contains(value)
+
+        @Synchronized
+        fun size(): Int = items.size
+
+        @Synchronized
+        fun clear() {
+            items.clear()
+        }
+    }
+
+    private val seen = BoundedStringSet(maxTrackedIds)
 
     /** Сборка фото: слоты плюс автор заголовка, чтобы чанки не подмешались. */
     private class PendingImage(
@@ -75,7 +137,7 @@ class ChatRepository(
     private val pendingImages = mutableMapOf<String, PendingImage>()
 
     /** Реакции уже учтены: повтор от того же участника не накручивает счётчик. */
-    private val seenReactions = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val seenReactions = BoundedStringSet(maxTrackedIds)
     private val pendingTimeouts = mutableMapOf<String, Job>()
     private var job: Job? = null
     private var persistJob: Job? = null
@@ -84,9 +146,12 @@ class ChatRepository(
     private var typingExpireJob: Job? = null
     private var lastTypingSentAt = -10_000L
 
-    /** id входящих, реально полученных в этой сессии: только их подтверждаем прочитанными. */
-    private val receivedThisSession: MutableSet<String> =
-        java.util.concurrent.ConcurrentHashMap.newKeySet()
+    /**
+     * id входящих, реально полученных в этой сессии: только их подтверждаем прочитанными.
+     * При вытеснении за лимит ack для старых id не отправляется — статус у
+     * собеседника останется Delivered; на лимит памяти это не влияет.
+     */
+    private val receivedThisSession = BoundedStringSet(maxTrackedIds)
 
     /** Файл истории трогаем строго последовательно: load / save / clear. */
     private val storeMutex = Mutex()
@@ -700,15 +765,18 @@ class ChatRepository(
         if (wire.text.length > MAX_WIRE_TEXT_CHARS) return
 
         val isNew = seen.add(wire.id)
-        val existing = if (isNew) null else _messages.value.firstOrNull { it.id == wire.id }
+        // Ищем всегда: id мог быть вытеснен из seen лимитом, а сообщение
+        // всё ещё лежать в _messages — повтор не должен создать вторую строку.
+        val existing = _messages.value.firstOrNull { it.id == wire.id }
+        val fresh = isNew && existing == null
 
         // Повтор уже доставленного сообщения игнорируем. Исключение — фото,
         // которое не собралось: retry должен иметь право заново создать слоты.
-        if (!isNew && (existing == null || existing.imageBase64 != null)) return
+        if (!fresh && (existing == null || existing.imageBase64 != null)) return
 
         val chunkCount = wire.imageChunks?.takeIf { it in 1..MAX_IMAGE_CHUNKS }
 
-        if (isNew) {
+        if (fresh) {
             if (wire.senderId != localId) receivedThisSession.add(wire.id)
             append(
                 ChatMessage(
@@ -927,6 +995,14 @@ class ChatRepository(
     /** Количество незавершённых сборок фото — для диагностики. */
     fun pendingImageCount(): Int = pendingImages.size
 
+    /** Размер дедуп-множества seen — для тестов на ограничение памяти. */
+    @VisibleForTesting
+    internal fun trackedSeenIdCount(): Int = seen.size()
+
+    /** Размер множества учтённых реакций — для тестов на ограничение памяти. */
+    @VisibleForTesting
+    internal fun trackedReactionCount(): Int = seenReactions.size()
+
     /** Нарезка по байтам: кадр ограничен байтами, а не числом символов. */
     private fun splitByUtf8Bytes(value: String, maxBytes: Int): List<String> {
         val parts = mutableListOf<String>()
@@ -968,11 +1044,25 @@ class ChatRepository(
         private const val MAX_STORED = 200
         private const val MAX_IN_MEMORY = 1_000
 
-    /**
-     * Бюджет base64-картинок в памяти (≈24 МБ текста). Старые вытесняются
-     * первыми; на диске действует отдельный лимит MAX_STORED_IMAGES.
-     */
-    private const val MAX_IN_MEMORY_IMAGE_CHARS = 32_000_000
+        /**
+         * Лимит дедуп-множеств (seen / seenReactions / receivedThisSession).
+         *
+         * В 4 раза больше MAX_IN_MEMORY: дедуп должен покрывать всё, что
+         * реально лежит в `_messages` (≤1000), с запасом на вытеснение из
+         * списка сообщений. Ключ реакции включает отправителя и id, поэтому
+         * при 1000 видимых сообщениях лимит реакций может исчерпаться раньше —
+         * повтор старой реакции после вытеснения снова накрутит счётчик;
+         * защита от бесконечного роста важнее точности старых реакций.
+         * Старые id за лимитом при повторной доставке не создают дубликат:
+         * `onIncoming` проверяет `_messages` по id (см. `fresh`).
+         */
+        private const val MAX_TRACKED_IDS = 4_096
+
+        /**
+         * Бюджет base64-картинок в памяти (≈24 МБ текста). Старые вытесняются
+         * первыми; на диске действует отдельный лимит MAX_STORED_IMAGES.
+         */
+        private const val MAX_IN_MEMORY_IMAGE_CHARS = 32_000_000
         private const val IMAGE_TRANSFER_TIMEOUT_MS = 120_000L
         const val MAX_STORED_IMAGES = 10
         const val PERSIST_DEBOUNCE_MS = 3_000L

@@ -2,6 +2,7 @@ package dev.trainchat.crypto
 
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -109,5 +110,54 @@ class PairingPayloadTest {
         val restored = PairingPayload.decode("  ${original.encode()}\n")
 
         assertEquals(original, restored)
+    }
+
+    @Test
+    fun `valid host addresses are accepted`() {
+        // IPv4 — четыре октета 0–255, IPv6 — литералы; пустой строке
+        // отдаём true: без адреса гость ищет хост по UDP (автоопределение).
+        listOf(
+            "192.168.43.1", "127.0.0.1", "10.0.0.255",
+            "::1", "fe80::1", "2001:DB8::1", "::192.168.1.1",
+            "::1:2:192.168.1.1", "::1:2:3:192.168.1.1", "::FFFF:192.168.1.1", "",
+        ).forEach {
+            assertTrue("$it должен быть валидным адресом", PairingPayload.isValidHostAddress(it))
+        }
+    }
+
+    @Test
+    fun `invalid host addresses are rejected`() {
+        listOf(
+            "999.1.1.1",
+            "256.0.0.1",
+            "1.2.3",
+            "example.com",
+            "192.168.1.1;rm -rf",
+            "192.168.1.1:8988",
+            "1:2:3:4:5:6:7:8:9",
+            "fe80::1%wlan0",
+            "мусор-строка",
+        ).forEach {
+            assertFalse("$it не должен быть валидным адресом", PairingPayload.isValidHostAddress(it))
+        }
+    }
+
+    @Test
+    fun `manual host accepts mDNS names but rejects garbage`() {
+        listOf("192.168.43.1", "::1", "raspberrypi.local", "host-1", " 192.168.1.1 ").forEach {
+            assertTrue("$it должен быть валидным ручным адресом", PairingPayload.isValidManualHost(it))
+        }
+        listOf("192.168.1.1;rm -rf", "999.1.1.1", "мусор-строка", "a b").forEach {
+            assertFalse("$it не должен быть валидным ручным адресом", PairingPayload.isValidManualHost(it))
+        }
+    }
+
+    @Test
+    fun `payload with invalid host address is rejected`() {
+        // Адрес из QR уходит в InetSocketAddress: мусор в декодере,
+        // а не в цикле ретраев.
+        val text = payload().copy(hostAddress = "example.com").encode()
+
+        assertThrows(IllegalArgumentException::class.java) { PairingPayload.decode(text) }
     }
 }

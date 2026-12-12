@@ -28,6 +28,7 @@ import com.google.zxing.MultiFormatReader
 import com.google.zxing.PlanarYUVLuminanceSource
 import com.google.zxing.common.HybridBinarizer
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Сканер QR-кодов на CameraX + ZXing.
@@ -46,9 +47,14 @@ fun QrScanner(
     var cameraProvider by remember { mutableStateOf<ProcessCameraProvider?>(null) }
     val decodeExecutor = remember { Executors.newSingleThreadExecutor() }
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
+    // Флаг «экран ушёл»: выставляется в onDispose (main thread), читается
+    // в listener'е камеры и mainHandler.post (main), а также в analyzer'е —
+    // тот работает на decodeExecutor, поэтому AtomicBoolean, а не var.
+    val disposed = remember { AtomicBoolean(false) }
 
     DisposableEffect(Unit) {
         onDispose {
+            disposed.set(true)
             cameraProvider?.unbindAll()
             cameraProvider = null
             decodeExecutor.shutdown()
@@ -62,6 +68,8 @@ fun QrScanner(
             val providerFuture = ProcessCameraProvider.getInstance(ctx)
 
             providerFuture.addListener({
+                // Экран мог уйти, пока резолвился provider — не привязываем камеру.
+                if (disposed.get()) return@addListener
                 val provider = providerFuture.get()
                 cameraProvider = provider
                 val preview = Preview.Builder().build().also {
@@ -73,11 +81,17 @@ fun QrScanner(
                     .build()
 
                 analysis.setAnalyzer(decodeExecutor) { image ->
+                    // Кадр пришёл во время/после shutdown — просто закрываем его.
+                    if (disposed.get()) {
+                        image.close()
+                        return@setAnalyzer
+                    }
                     if (!handled) {
                         val text = decode(image)
                         if (text != null) {
                             mainHandler.post {
-                                if (!handled) {
+                                // onResult не должен вызваться после dispose
+                                if (!disposed.get() && !handled) {
                                     handled = true
                                     onResult(text)
                                 }
@@ -97,6 +111,13 @@ fun QrScanner(
                     )
                 } catch (_: Exception) {
                     // камера занята или нет разрешения — экран останется пустым
+                }
+                // Страховка на будущее: сегодня listener и dispose — один
+                // main-поток (ранний return выше уже достаточен). Если
+                // привязку перенесут на другой поток, проверка убережёт
+                // от камеры без UI.
+                if (disposed.get()) {
+                    provider.unbindAll()
                 }
             }, ContextCompat.getMainExecutor(ctx))
 

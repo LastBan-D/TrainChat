@@ -2,8 +2,18 @@ package dev.trainchat.data
 
 import dev.trainchat.chat.ChatMessage
 import dev.trainchat.chat.MessageStatus
+import dev.trainchat.diag.DiagnosticsLog
+import java.io.File
+import java.io.IOException
+import java.nio.file.Files
+import java.security.UnrecoverableKeyException
+import javax.crypto.AEADBadTagException
+import org.junit.After
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 
 /**
@@ -11,8 +21,25 @@ import org.junit.Test
  * тесты [dev.trainchat.chat.ChatRepositoryTest] используют фейковое
  * хранилище и не заметят, если [EncryptedMessageStore] перестанет
  * проверять roomId.
+ *
+ * Карантин битого файла проверяется на реальных файлах во временной
+ * папке: Android Keystore в JVM недоступен, поэтому шифр подменяется
+ * фейком (по образцу RoomHistoryRepositoryTest).
  */
 class MessageStoreTest {
+
+    private lateinit var dir: File
+
+    @Before
+    fun setUp() {
+        DiagnosticsLog.clear()
+        dir = Files.createTempDirectory("message-store").toFile()
+    }
+
+    @After
+    fun tearDown() {
+        dir.deleteRecursively()
+    }
 
     private fun message(id: String) = ChatMessage(
         id = id,
@@ -21,6 +48,43 @@ class MessageStoreTest {
         isMine = false,
         status = MessageStatus.Delivered,
         senderId = "peer",
+    )
+
+    /** Байтовый фейк шифра — по образцу RoomHistoryRepositoryTest.FakeCipher. */
+    private class FakeHistoryCipher : HistoryFileCipher {
+        private val key: Byte = 0x5A
+        var failDecrypt = false
+        var transientDecryptFailure: Throwable? = null
+        var resetKeyCalls = 0
+
+        override fun encrypt(plain: ByteArray): ByteArray =
+            byteArrayOf(key) + plain.map { (it.toInt() xor 0x5A).toByte() }.toByteArray()
+
+        override fun decrypt(bytes: ByteArray): ByteArray {
+            transientDecryptFailure?.let { throw it }
+            if (failDecrypt || bytes.isEmpty() || bytes[0] != key) {
+                throw AEADBadTagException("файл зашифрован другим ключом")
+            }
+            return bytes.copyOfRange(1, bytes.size)
+                .map { (it.toInt() xor 0x5A).toByte() }
+                .toByteArray()
+        }
+
+        override fun resetKey() {
+            resetKeyCalls += 1
+        }
+    }
+
+    private fun newStore(
+        file: File,
+        cipher: HistoryFileCipher = FakeHistoryCipher(),
+        rename: (File, File) -> Boolean = { from, to -> from.renameTo(to) },
+        readBytes: () -> ByteArray = { file.readBytes() },
+    ) = EncryptedMessageStore(
+        file = file,
+        cipher = cipher,
+        rename = rename,
+        readBytes = readBytes,
     )
 
     @Test
@@ -85,13 +149,33 @@ class MessageStoreTest {
 
         assertEquals(HistoryLoad.Empty, result)
         assertFalse("короткий файл не должен расшифровываться", decrypted)
+
+        // 27 байт — ещё короткий; 28 (IV + тег) — уже идёт в decrypt.
+        var decrypted27 = false
+        readHistory(
+            roomId = "room-a",
+            readBytes = { ByteArray(27) { 7 } },
+            decrypt = { decrypted27 = true; it },
+        )
+        assertFalse("27 байт — всё ещё короткий файл", decrypted27)
+
+        var decrypted28 = false
+        val atBoundary = readHistory(
+            roomId = "room-a",
+            readBytes = { ByteArray(28) { 7 } },
+            decrypt = { decrypted28 = true; it },
+        )
+        assertTrue("28 байт — порог расшифровки", decrypted28)
+        assertEquals(HistoryLoad.Empty, atBoundary)
     }
 
     @Test
     fun `failed decryption is error`() {
+        // readHistory — чистая функция без файловых последствий: судьбу
+        // битого файла решает только EncryptedMessageStore (тесты ниже).
         val result = readHistory(
             roomId = "room-a",
-            readBytes = { ByteArray(13) },
+            readBytes = { ByteArray(32) { 7 } },
             decrypt = { error("ключ отозван") },
         )
 
@@ -103,5 +187,178 @@ class MessageStoreTest {
         val noRoom = """{"messages":[]}""".toByteArray(Charsets.UTF_8)
 
         assertEquals(HistoryLoad.Empty, parseHistory("room-a", noRoom))
+    }
+
+    @Test
+    fun `failed decryption is quarantined and saving continues`() {
+        val file = File(dir, "history.enc")
+        val corrupt = ByteArray(32) { 9 }
+        file.writeBytes(corrupt)
+        // Устаревший карантин должен освободить имя под новый.
+        File(dir, "history.enc.bak").writeBytes(byteArrayOf(1))
+        val cipher = FakeHistoryCipher().apply { failDecrypt = true }
+        val store = newStore(file, cipher)
+
+        assertEquals(HistoryLoad.Empty, store.loadOutcome("room-a"))
+
+        val backup = File(dir, "history.enc.bak")
+        assertTrue("битый файл уходит в карантин", backup.exists())
+        assertArrayEquals("старый .bak заменён новым", corrupt, backup.readBytes())
+        assertFalse("основной файл переименован, а не потерян", file.exists())
+        assertEquals("ключ исправен — не сбрасываем, .bak остаётся читаемым", 0, cipher.resetKeyCalls)
+        assertTrue(DiagnosticsLog.asText().contains("карантин"))
+
+        // Ключ снова годится: запись продолжается новым файлом.
+        cipher.failDecrypt = false
+        store.save("room-a", listOf(message("new")))
+
+        assertTrue("save создаёт новый файл", file.exists())
+        assertEquals(
+            HistoryLoad.Loaded(listOf(message("new"))),
+            store.loadOutcome("room-a"),
+        )
+    }
+
+    @Test
+    fun `decrypt failure without quarantine is error and keeps the file`() {
+        val file = File(dir, "history.enc")
+        file.writeBytes(ByteArray(32) { 9 })
+        val cipher = FakeHistoryCipher().apply { failDecrypt = true }
+        val store = newStore(file, cipher, rename = { _, _ -> false })
+
+        assertEquals(HistoryLoad.Error, store.loadOutcome("room-a"))
+
+        assertTrue("непонятное состояние нельзя трогать", file.exists())
+        assertFalse(File(dir, "history.enc.bak").exists())
+        assertEquals("ключ не сбрасывается без карантина", 0, cipher.resetKeyCalls)
+        assertTrue(DiagnosticsLog.asText().contains("карантин не удался"))
+    }
+
+    @Test
+    fun `read failure is error and keeps the file`() {
+        val file = File(dir, "history.enc")
+        file.writeBytes(ByteArray(32) { 9 })
+        val store = newStore(file, readBytes = { throw IOException("диск недоступен") })
+
+        assertEquals(HistoryLoad.Error, store.loadOutcome("room-a"))
+
+        assertTrue("файл может прочитаться позже", file.exists())
+        assertFalse("ошибка чтения не отправляет файл в карантин", File(dir, "history.enc.bak").exists())
+        assertTrue(DiagnosticsLog.asText().contains("не удалось прочитать"))
+    }
+
+    @Test
+    fun `save rewrites through rename without falling back to direct write`() {
+        val file = File(dir, "history.enc")
+        file.writeBytes(byteArrayOf(1, 2, 3))
+        var renameCalls = 0
+        // ФС, на которой rename поверх существующего файла не проходит.
+        val store = newStore(
+            file,
+            rename = { from, to ->
+                renameCalls += 1
+                if (to.exists()) false else from.renameTo(to)
+            },
+        )
+
+        store.save("room-a", listOf(message("new")))
+
+        assertEquals("после удаления нужен повторный rename", 2, renameCalls)
+        assertArrayEquals(
+            "файл обновлён только через rename, без прямой записи",
+            FakeHistoryCipher().encrypt(encodeHistory("room-a", listOf(message("new")))),
+            file.readBytes(),
+        )
+        assertFalse("временный файл убирается", File(dir, "history.enc.tmp").exists())
+    }
+
+    @Test
+    fun `save leaves the old file when rename cannot succeed`() {
+        // «Файл» — непустой каталог: и rename, и delete на него не пройдут.
+        val target = File(dir, "history.enc")
+        target.mkdirs()
+        File(target, "keep").writeBytes(byteArrayOf(7))
+        val store = newStore(target, rename = { _, _ -> false })
+
+        store.save("room-a", listOf(message("new")))
+
+        assertTrue("основной файл не трогаем", target.isDirectory)
+        assertArrayEquals("старая история на месте", byteArrayOf(7), File(target, "keep").readBytes())
+        assertFalse("временный файл убирается", File(dir, "history.enc.tmp").exists())
+    }
+
+    @Test
+    fun `invalid key is quarantined and resets key`() {
+        // Негодный ключ — не транзиентный сбой: файл в карантин и ключ
+        // удаляется, иначе следующий save снова возьмёт негодный ключ.
+        val file = File(dir, "history.enc")
+        val cipher = FakeHistoryCipher().apply {
+            transientDecryptFailure = UnrecoverableKeyException("ключ отозван")
+        }
+        file.writeBytes(ByteArray(32) { 9 })
+
+        assertEquals(HistoryLoad.Empty, newStore(file, cipher).loadOutcome("room-a"))
+
+        assertTrue(File(dir, "history.enc.bak").exists())
+        assertFalse("основной файл ушёл в карантин", file.exists())
+        assertEquals("ключ сброшен", 1, cipher.resetKeyCalls)
+    }
+
+    @Test
+    fun `legacy file is quarantined without deleting the key`() {
+        // Незашифрованный JSON 2.3.1 длиннее минимального файла, поэтому
+        // продовый путь видит несовпадение тега. Файл уходит в .bak, ключ
+        // остаётся — старая копия остаётся расшифруемой при возврате формата.
+        val file = File(dir, "history.enc")
+        val legacy = """[{"id":"old","text":"2.3.1","sentAtMillis":1}]"""
+            .toByteArray(Charsets.UTF_8)
+        file.writeBytes(legacy)
+        val cipher = FakeHistoryCipher()
+
+        assertEquals(HistoryLoad.Empty, newStore(file, cipher).loadOutcome("room-a"))
+
+        assertArrayEquals(legacy, File(dir, "history.enc.bak").readBytes())
+        assertEquals("ключ не удаляем", 0, cipher.resetKeyCalls)
+    }
+
+    @Test
+    fun `transient decrypt failure keeps the file without quarantine`() {
+        // Несовпадение тега — карантин, а временный сбой Keystore/OOM — нет:
+        // валидная история не должна уезжать в .bak из-за транзиентной ошибки.
+        val file = File(dir, "history.enc")
+        val cipher = FakeHistoryCipher().apply {
+            transientDecryptFailure = IllegalStateException("keystore временно недоступен")
+        }
+        file.writeBytes(cipher.encrypt(encodeHistory("room-a", listOf(message("keep")))))
+
+        assertEquals(HistoryLoad.Error, newStore(file, cipher).loadOutcome("room-a"))
+
+        assertTrue("файл на месте", file.exists())
+        assertFalse(".bak не создаётся", File(dir, "history.enc.bak").exists())
+        assertEquals("ключ не сбрасываем", 0, cipher.resetKeyCalls)
+    }
+
+    @Test
+    fun `save keeps tmp when commit lost the old file`() {
+        // rename поверх не проходит; delete проходит; повторный rename — нет.
+        // tmp остаётся единственной копией новых данных и не удаляется.
+        val file = File(dir, "history.enc")
+        file.writeBytes(byteArrayOf(7))
+        val store = newStore(
+            file,
+            rename = { from, to ->
+                if (to.exists()) {
+                    to.delete()
+                    false
+                } else {
+                    false
+                }
+            },
+        )
+
+        store.save("room-a", listOf(message("new")))
+
+        assertFalse("основной файл удалён", file.exists())
+        assertTrue("tmp — единственная копия, не удаляем", File(dir, "history.enc.tmp").exists())
     }
 }
