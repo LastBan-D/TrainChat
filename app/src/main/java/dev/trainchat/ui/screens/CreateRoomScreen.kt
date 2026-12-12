@@ -33,9 +33,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
@@ -46,11 +44,14 @@ import dev.trainchat.net.WifiPermissions
 import dev.trainchat.ui.components.TcScreenTopBar
 import dev.trainchat.ui.components.TcStatusPill
 import dev.trainchat.ui.qr.QrCode
+import dev.trainchat.ui.util.SecureScreen
+import dev.trainchat.ui.util.copySensitiveClipboard
 
 @Composable
 fun CreateRoomScreen(onBack: () -> Unit) {
+    // Экран показывает QR с PSK: без скриншотов и превью в списке задач.
+    SecureScreen()
     val context = LocalContext.current
-    val clipboard = LocalClipboardManager.current
     val connection = AppGraph.connection
     val status by connection.status.collectAsState()
     val payload by connection.pairing.collectAsState()
@@ -270,7 +271,8 @@ fun CreateRoomScreen(onBack: () -> Unit) {
                             }
                             TextButton(
                                 onClick = {
-                                    clipboard.setText(AnnotatedString(data.encode()))
+                                    // Код содержит PSK: sensitive-клип + автоочистка.
+                                    copySensitiveClipboard(context, data.encode())
                                 },
                             ) {
                                 Text("Скопировать код комнаты")

@@ -65,16 +65,7 @@ fun RoomsScreen(
     val localId = AppGraph.connection.localParticipantId
     val history by RoomHistoryRepository.entries.collectAsState()
 
-    val groupedHistory = remember(history) {
-        history
-            .groupBy { "${it.peerName ?: it.displayName}|${it.wasHost}" }
-            .values
-            .map { sessions ->
-                val latest = sessions.maxByOrNull { it.lastConnectedAt } ?: sessions.first()
-                latest to sessions.size
-            }
-            .sortedByDescending { it.first.lastConnectedAt }
-    }
+    val recentRooms = remember(history) { buildRecentRoomRows(history) }
 
     var confirmClose by remember { mutableStateOf(false) }
     var reconnectEntry by remember { mutableStateOf<RoomHistoryEntry?>(null) }
@@ -167,7 +158,7 @@ fun RoomsScreen(
                 title = "Недавние комнаты",
                 actionLabel = if (history.isNotEmpty()) "Очистить" else null,
                 onAction = if (history.isNotEmpty()) {
-                    { RoomHistoryRepository.clear() }
+                    { RoomHistoryRepository.clearAsync() }
                 } else {
                     null
                 },
@@ -183,11 +174,11 @@ fun RoomsScreen(
                 )
             }
         } else {
-            items(groupedHistory, key = { it.first.id }) { (entry, sessions) ->
+            items(recentRooms, key = { it.entry.id }) { row ->
                 HistoryRow(
-                    entry = entry,
-                    sessions = sessions,
-                    onClick = { reconnectEntry = entry },
+                    entry = row.entry,
+                    roomKey = row.roomKey,
+                    onClick = { reconnectEntry = row.entry },
                 )
             }
         }
@@ -224,11 +215,13 @@ fun RoomsScreen(
             onDismissRequest = { reconnectEntry = null },
             title = { Text("Подключиться снова?") },
             text = {
+                val key = runCatching { dev.trainchat.crypto.RoomId.of(entry.toPayload()) }.getOrNull()
+                val suffix = key?.let { " (комната #$it)" } ?: ""
                 Text(
                     if (entry.wasHost) {
-                        "Вы были ведущим комнаты «${entry.displayName}». Создайте новую комнату — старый QR уже недействителен."
+                        "Вы были ведущим комнаты «${entry.displayName}»$suffix. Создайте новую комнату — старый QR уже недействителен.\n\nИстория чата хранится только для одной комнаты: при переходе в другую комнату история текущей будет заменена."
                     } else {
-                        "Повторное подключение к «${entry.peerName ?: entry.displayName}» выполнится вручную. Устройство должно быть в той же сети."
+                        "Повторное подключение к «${entry.peerName ?: entry.displayName}»$suffix выполнится вручную. Устройство должно быть в той же сети.\n\nИстория чата хранится только для одной комнаты: при переходе в другую комнату история текущей будет заменена."
                     },
                 )
             },
@@ -359,7 +352,7 @@ private fun ActiveRoomCard(
 }
 
 @Composable
-private fun HistoryRow(entry: RoomHistoryEntry, sessions: Int, onClick: () -> Unit) {
+private fun HistoryRow(entry: RoomHistoryEntry, roomKey: String?, onClick: () -> Unit) {
     Card(
         modifier = Modifier
             .fillMaxWidth()
@@ -395,9 +388,9 @@ private fun HistoryRow(entry: RoomHistoryEntry, sessions: Int, onClick: () -> Un
                     overflow = TextOverflow.Ellipsis,
                 )
                 val role = if (entry.wasHost) "Вы были ведущим" else "Вы были гостем"
-                val sessionsLabel = if (sessions > 1) " · $sessions сеанса" else ""
+                val roomLabel = roomKey?.let { " · #$it" } ?: ""
                 Text(
-                    text = "$role$sessionsLabel · ${formatRelativeTime(entry.lastConnectedAt)}",
+                    text = "$role$roomLabel · ${formatRelativeTime(entry.lastConnectedAt)}",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

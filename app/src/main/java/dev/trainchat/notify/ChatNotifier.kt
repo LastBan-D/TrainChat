@@ -15,7 +15,8 @@ import dev.trainchat.data.SettingsStore
 /**
  * Уведомление о новых сообщениях.
  *
- * Текст виден на экране блокировки (`VISIBILITY_PUBLIC`) — так решил владелец.
+ * На экране блокировки уведомление всегда `VISIBILITY_PRIVATE`: текст
+ * сообщения не должен быть виден без разблокировки.
  * Есть быстрый ответ: `RemoteInput` → [ReplyReceiver], приложение открывать
  * не нужно.
  */
@@ -85,7 +86,7 @@ object ChatNotifier {
         if (SettingsStore.showTextInNotifications) {
             builder
                 .setStyle(style)
-                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
                 .addAction(replyAction)
         } else {
             builder

@@ -251,7 +251,7 @@ fun SettingsScreen(
             text = { Text("Список недавних комнат будет удалён с этого телефона.") },
             confirmButton = {
                 TextButton(onClick = {
-                    RoomHistoryRepository.clear()
+                    RoomHistoryRepository.clearAsync()
                     confirmRooms = false
                 }) { Text("Очистить") }
             },

@@ -253,7 +253,7 @@ class ConnectionManager(
 
                 launch {
                     DiagnosticsLog.add("хост: UDP-ответчик запущен")
-                    bestEffort { UdpDiscovery.respond(port, deviceName) }
+                    bestEffort { UdpDiscovery.respond(port, deviceName, psk) }
                 }
 
                 var failures = 0
@@ -283,6 +283,15 @@ class ConnectionManager(
 
                     DiagnosticsLog.add("хост: клиент подключился")
                     failures = 0
+                    // D: не даём одному сканеру занять все ресурсы комнаты.
+                    val activeSessions = synchronized(peerJobs) { peerJobs.size }
+                    if (activeSessions >= MAX_CONCURRENT_SESSIONS) {
+                        DiagnosticsLog.add(
+                            "хост: отклонено лишнее подключение ($activeSessions/$MAX_CONCURRENT_SESSIONS)",
+                        )
+                        bestEffort { link.close() }
+                        continue
+                    }
                     val peerJob = scope.launch {
                         handleHostPeer(link, psk, attemptGeneration)
                     }
@@ -373,7 +382,7 @@ class ConnectionManager(
                     if (address == null) {
                         _status.value = ConnectionStatus.Searching
                         DiagnosticsLog.add("гость: ищем хост по UDP")
-                        val found = UdpDiscovery.find(payload.port, network = network)
+                        val found = UdpDiscovery.find(payload.port, payload.psk(), network = network)
                         if (found == null) {
                             failures++
                             _status.value = ConnectionStatus.Reconnecting
@@ -474,7 +483,7 @@ class ConnectionManager(
     fun closeRoom() {
         generation++
         val attemptGeneration = generation
-        RoomHistoryRepository.clearLastSession()
+        RoomHistoryRepository.clearLastSessionAsync()
         roleOfSession?.let { role ->
             DiagnosticsLog.add("комната: закрытие (${role.name})")
         }
@@ -500,7 +509,7 @@ class ConnectionManager(
      */
     private fun endSessionLocally() {
         generation++
-        RoomHistoryRepository.clearLastSession()
+        RoomHistoryRepository.clearLastSessionAsync()
         disconnect()
     }
 
@@ -715,6 +724,8 @@ class ConnectionManager(
             _status.value = ConnectionStatus.Handshaking
         }
         DiagnosticsLog.add("шифрование: начало (${role.name})")
+        // D: гость, который подключился и молчит, не держит слот вечно.
+        (link as? dev.trainchat.net.TcpLink)?.setReadTimeout(HANDSHAKE_READ_TIMEOUT_MS)
 
         val channel = SecureChannel(
             raw = link,
@@ -739,6 +750,8 @@ class ConnectionManager(
             if (channel.state.value != SecureChannelState.Ready) {
                 throw ConnectionRejectedException("Шифрованный канал не готов")
             }
+            // Дальше работает liveness/пинги, а не таймаут сокета.
+            (link as? dev.trainchat.net.TcpLink)?.setReadTimeout(0)
 
             val session = MessageSession(
                 channel = channel,
@@ -951,7 +964,7 @@ class ConnectionManager(
     private fun saveSession(role: Role) {
         val payload = if (role == Role.HOST) _pairing.value else _lastPayload.value
         if (payload == null) return
-        RoomHistoryRepository.saveSession(role.name.lowercase(), payload)
+        RoomHistoryRepository.saveSessionAsync(role.name.lowercase(), payload)
     }
 
     private fun isTransientHandshakeError(error: Throwable): Boolean {
@@ -1010,7 +1023,7 @@ class ConnectionManager(
     private fun handleGuestClose(reason: String, attemptGeneration: Int) {
         // Закрытие относится к уже неактуальной попытке — новую не трогаем.
         if (attemptGeneration != generation) return
-        RoomHistoryRepository.clearLastSession()
+        RoomHistoryRepository.clearLastSessionAsync()
         if (reason == "join_rejected") {
             setFailure(ConnectionFailureKind.JOIN_REJECTED, "Ведущий отклонил подключение")
         } else {
@@ -1047,6 +1060,9 @@ class ConnectionManager(
     }
 
     private companion object {
+        const val MAX_CONCURRENT_SESSIONS = 8
+        const val HANDSHAKE_READ_TIMEOUT_MS = 10_000
+
         const val LIVENESS_INTERVAL_MS = 3_000L
         const val LIVENESS_TIMEOUT_MS = 9_000L
         const val LIVENESS_TIMEOUT_NANOS = LIVENESS_TIMEOUT_MS * 1_000_000L

@@ -76,3 +76,10 @@ object SettingsStore {
     private const val KEY_POWER_SAVING = "power_saving"
     private const val KEY_PAUSE_BACKGROUND = "pause_background"
 }
+
+/**
+ * Имя фильма относится к конкретному URI. При выборе другого файла его
+ * нужно погасить; при повторном выборе того же URI — сохранить (probe мог
+ * не успеть, и заглушка затёрла бы уже известное имя).
+ */
+fun shouldClearMovieName(currentUri: String?, newUri: String?): Boolean = currentUri != newUri

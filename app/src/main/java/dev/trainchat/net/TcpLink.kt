@@ -29,7 +29,9 @@ class TcpLink(private val socket: Socket) : Link {
     private val reader = FrameReader(socket.getInputStream())
     private val writer = FrameWriter(socket.getOutputStream())
     private val writeMutex = Mutex()
-    private val frames = Channel<ByteArray>(capacity = 64)
+    // 2–4 кадра: медленный потребитель должен тормозить чтение сокета,
+    // а не копить очередь (DoS буфером).
+    private val frames = Channel<ByteArray>(capacity = 4)
     private val readerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     override val incoming: Flow<ByteArray> = frames.receiveAsFlow()
@@ -55,6 +57,14 @@ class TcpLink(private val socket: Socket) : Link {
         withContext(Dispatchers.IO) {
             writeMutex.withLock { writer.writeFrame(payload) }
         }
+    }
+
+    /**
+     * Таймаут чтения для фазы рукопожатия: «тихий» сокет не должен занимать
+     * поток и слот бесконечно. 0 — без ограничения (обычная работа).
+     */
+    fun setReadTimeout(timeoutMs: Int) {
+        runCatching { socket.soTimeout = timeoutMs }
     }
 
     override suspend fun close() {

@@ -8,8 +8,8 @@ import org.junit.Test
 class RoomIdTest {
 
     @Test
-    fun `room id is first four bytes of sha256`() {
-        assertEquals("66687aad", RoomId.ofPsk(ByteArray(32)))
+    fun `room id is first eight bytes of sha256`() {
+        assertEquals("66687aadf862bd77", RoomId.ofPsk(ByteArray(32)))
     }
 
     @Test
@@ -35,6 +35,6 @@ class RoomIdTest {
             displayName = "Pixel",
         )
         assertEquals(RoomId.ofPsk(psk), RoomId.of(payload))
-        assertEquals(8, RoomId.of(payload).length)
+        assertEquals(16, RoomId.of(payload).length)
     }
 }

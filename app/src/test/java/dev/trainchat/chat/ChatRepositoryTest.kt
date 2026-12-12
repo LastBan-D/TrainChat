@@ -815,6 +815,93 @@ class ChatRepositoryTest {
         )
     }
 
+    @Test
+    fun `close flushes last message without waiting for debounce`() =
+        kotlinx.coroutines.runBlocking {
+            kotlinx.coroutines.Dispatchers.setMain(kotlinx.coroutines.Dispatchers.Default)
+            val scope = kotlinx.coroutines.CoroutineScope(
+                kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default,
+            )
+            try {
+                val store = RoomMemoryStore()
+                val repository = ChatRepository(FakeTransport(), scope, store = store)
+                repository.start()
+                repository.switchRoom("room-1")
+                repository.activateRoom()
+                repository.send("последнее")
+
+                repository.close()
+
+                kotlinx.coroutines.withTimeout(5_000) {
+                    while (store.rooms["room-1"].isNullOrEmpty()) {
+                        kotlinx.coroutines.delay(10)
+                    }
+                }
+                assertEquals(
+                    listOf("последнее"),
+                    store.rooms.getValue("room-1").map { it.text },
+                )
+            } finally {
+                scope.cancel()
+                kotlinx.coroutines.Dispatchers.resetMain()
+            }
+        }
+
+    @Test
+    fun `flushNow persists message before debounce and is idempotent`() =
+        kotlinx.coroutines.runBlocking {
+            kotlinx.coroutines.Dispatchers.setMain(kotlinx.coroutines.Dispatchers.Default)
+            val scope = kotlinx.coroutines.CoroutineScope(
+                kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default,
+            )
+            try {
+                val store = RoomMemoryStore()
+                val repository = ChatRepository(FakeTransport(), scope, store = store)
+                repository.start()
+                repository.switchRoom("room-1")
+                repository.activateRoom()
+                repository.send("первое")
+
+                repository.flushNow()
+                repository.flushNow()
+
+                assertEquals(
+                    listOf("первое"),
+                    store.rooms.getValue("room-1").map { it.text },
+                )
+            } finally {
+                scope.cancel()
+                kotlinx.coroutines.Dispatchers.resetMain()
+            }
+        }
+
+    @Test
+    fun `flush does not write history of a room that was never activated`() =
+        kotlinx.coroutines.runBlocking {
+            kotlinx.coroutines.Dispatchers.setMain(kotlinx.coroutines.Dispatchers.Default)
+            val scope = kotlinx.coroutines.CoroutineScope(
+                kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default,
+            )
+            try {
+                val store = RoomMemoryStore()
+                val repository = ChatRepository(FakeTransport(), scope, store = store)
+                repository.start()
+                // Только switchRoom, без activateRoom: соединения не было.
+                repository.switchRoom("room-1")
+                repository.send("не должно сохраниться")
+
+                repository.flushNow()
+
+                assertTrue(
+                    "файл комнаты, к которой не подключились, трогать нельзя",
+                    store.rooms.isEmpty(),
+                )
+            } finally {
+                scope.cancel()
+                kotlinx.coroutines.Dispatchers.resetMain()
+            }
+        }
+
     private class RoomMemoryStore : dev.trainchat.data.MessageStore {
         val rooms = mutableMapOf<String, List<ChatMessage>>()
 

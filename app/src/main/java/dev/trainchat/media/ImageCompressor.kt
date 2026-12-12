@@ -18,6 +18,10 @@ import kotlin.math.min
  */
 object ImageCompressor {
 
+    /** 80 МП и 20 000 px по стороне — с большим запасом к реальным камерам. */
+    private const val MAX_SOURCE_PIXELS = 80_000_000L
+    private const val MAX_SOURCE_SIDE = 20_000
+
     fun toBase64Jpeg(
         context: Context,
         uri: Uri,
@@ -32,6 +36,10 @@ object ImageCompressor {
             return null
         }
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        // Защита от «бомбы»: огромные картинки не декодируем даже с
+        // inSampleSize — это OOM задолго до сжатия.
+        if (bounds.outWidth > MAX_SOURCE_SIDE || bounds.outHeight > MAX_SOURCE_SIDE) return null
+        if (bounds.outWidth.toLong() * bounds.outHeight > MAX_SOURCE_PIXELS) return null
 
         val sample = sampleSize(bounds.outWidth, bounds.outHeight, maxSide)
         val decoded = runCatching {

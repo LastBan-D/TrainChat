@@ -103,7 +103,7 @@ class MessageSession(
                     send(
                         Hello(
                             role = local.role,
-                            deviceName = local.name,
+                            deviceName = local.name.take(MAX_DEVICE_NAME_CHARS),
                             deviceId = local.id,
                             media = local.media,
                         ),
@@ -160,9 +160,9 @@ class MessageSession(
                     handshake.complete(
                         DeviceInfo(
                             role = message.role,
-                            name = message.deviceName,
+                            name = message.deviceName.take(MAX_DEVICE_NAME_CHARS),
                             media = message.media,
-                            id = message.deviceId.orEmpty(),
+                            id = message.deviceId.orEmpty().take(MAX_DEVICE_ID_CHARS),
                         ),
                     )
                 }
@@ -203,3 +203,7 @@ class MessageSession(
         }
     }
 }
+
+/** Имя и id устройства приходят из сети: ограничиваем до показа в UI. */
+internal const val MAX_DEVICE_NAME_CHARS = 32
+internal const val MAX_DEVICE_ID_CHARS = 64

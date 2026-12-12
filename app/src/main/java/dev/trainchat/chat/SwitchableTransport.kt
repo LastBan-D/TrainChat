@@ -77,6 +77,18 @@ class SwitchableTransport(private val scope: CoroutineScope) : ChatTransport {
         addPeer(newSession)
     }
 
+    /**
+     * Хост выдаёт идентификатор сам: id из Hello нельзя принимать на веру.
+     * Гость мог назваться хостом или другим гостем и подменить автора
+     * сообщений, правок и реакций.
+     */
+    private fun hostAssignedId(raw: String?): String {
+        val candidate = raw?.trim()?.takeIf { it.isNotEmpty() }
+        val taken = peers.map { it.info.id }.toSet() + localId
+        return if (candidate != null && candidate !in taken) candidate
+        else "peer-${java.util.UUID.randomUUID()}"
+    }
+
     fun remove(session: MessageSession) {
         val toRemove = peers.filter { it.session === session }
         jobs.remove(session)?.cancel()
@@ -173,8 +185,12 @@ class SwitchableTransport(private val scope: CoroutineScope) : ChatTransport {
     }
 
     private fun addPeer(session: MessageSession) {
-        val info = session.peer.value
+        val raw = session.peer.value
             ?: dev.trainchat.proto.DeviceInfo(role = dev.trainchat.proto.Role.GUEST, name = "Гость")
+        val info = raw.copy(
+            name = raw.name.take(dev.trainchat.proto.MAX_DEVICE_NAME_CHARS),
+            id = if (hostMode) hostAssignedId(raw.id) else raw.id,
+        )
         val peer = Peer(session = session, info = info)
         peers.add(peer)
         jobs[session] = scope.launch {

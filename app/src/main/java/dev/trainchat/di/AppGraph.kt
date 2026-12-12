@@ -100,7 +100,8 @@ object AppGraph {
         this.appContext = appContext
         SettingsStore.init(appContext)
         MediaLibraryStore.init(appContext)
-        RoomHistoryRepository.init(appContext)
+        // Keystore + файл истории комнат читаются в IO-акторе, не на Main.
+        RoomHistoryRepository.initAsync(appContext)
         // Одна упавшая корутина не должна молча уносить приложение:
         // пишем причину в диагностику, остальные задачи продолжают работу.
         val crashHandler = CoroutineExceptionHandler { _, error ->
@@ -127,7 +128,12 @@ object AppGraph {
 
                     if (!readable) {
                         // Не затираем выбор, сделанный пользователем за это время.
-                        if (SettingsStore.movieUri == raw) SettingsStore.movieUri = null
+                        if (SettingsStore.movieUri == raw) {
+                            SettingsStore.movieUri = null
+                            // B: имя без URI — «висячая» карточка фильма,
+                            // который больше нельзя открыть.
+                            SettingsStore.movieName = null
+                        }
                         return@launch
                     }
                     // Пока шла проверка, пользователь мог открыть другой фильм —
@@ -333,7 +339,7 @@ object AppGraph {
                         startService(connection.peer.value?.name)
                         sync.start()
                         connection.lastPayload.value?.takeIf { !it.hasWifi }?.let { payload ->
-                            RoomHistoryRepository.remember(
+                            RoomHistoryRepository.rememberAsync(
                                 payload = payload,
                                 peerName = connection.peer.value?.name,
                                 wasHost = connection.isHost,
@@ -553,7 +559,9 @@ object AppGraph {
         // Имя прежнего файла не гасим, пока выбор не сменился: повторный
         // picker того же URI с неудачным probe не должен показывать заглушку
         // вместо уже известного имени.
-        if (SettingsStore.movieUri != key) SettingsStore.movieName = null
+        if (dev.trainchat.data.shouldClearMovieName(SettingsStore.movieUri, key)) {
+            SettingsStore.movieName = null
+        }
         SettingsStore.movieUri = key
         MovieLibrary.setProbing(true)
 
@@ -677,6 +685,9 @@ object AppGraph {
         // Возврат в приложение — единственная надёжная точка снятия фоновой
         // паузы: экран плеера мог быть уничтожен в фоне и не прислать ON_START.
         if (visible) sync.backgroundPaused = false
+        // B: при уходе в фон не ждём 3-секундного debounce — сбрасываем
+        // историю на диск, иначе последние сообщения теряются при kill.
+        if (!visible && initialized) chat.requestFlush()
     }
 
     /** Есть сохранённая комната, к которой можно вернуться после перезапуска. */

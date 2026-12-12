@@ -184,6 +184,15 @@ fun JoinRoomScreen(
                 .padding(bottom = 16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            if (status != ConnectionStatus.Idle) {
+                Text(
+                    text = "История чата хранится только для одной комнаты: " +
+                        "при подключении к другой комнате история текущей будет заменена.",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
             if (status == ConnectionStatus.Connected) {
                 Card(
                     modifier = Modifier.fillMaxWidth(),

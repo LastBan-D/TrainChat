@@ -75,7 +75,10 @@ fun HomeScreen(
     val movieName by MovieLibrary.name.collectAsState()
     val movieInfo by MovieLibrary.info.collectAsState()
     var showStartSheet by remember { mutableStateOf(false) }
-    val canRestore = remember(status) {
+    // initAsync читает зашифрованный файл в IO: ждём flow, иначе кнопка
+    // «Вернуться» может не появиться на первом кадре после старта.
+    val lastSession by dev.trainchat.data.RoomHistoryRepository.lastSession.collectAsState()
+    val canRestore = remember(status, lastSession) {
         status == ConnectionStatus.Idle && AppGraph.hasSavedSession()
     }
 

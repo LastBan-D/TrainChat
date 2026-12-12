@@ -1,0 +1,56 @@
+package dev.trainchat.notify
+
+import android.content.ComponentName
+import android.content.Context
+import android.content.pm.PackageManager
+import androidx.test.core.app.ApplicationProvider
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+/**
+ * Манифест 2.3.3: частичный доступ к медиа есть, WAKE_LOCK не возвращается
+ * транзитивно, сервис синхронизации не экспортирован.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+class ManifestContractTest {
+
+    @Test
+    fun `partial media access is declared and wake lock is not merged`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val requested = context.packageManager
+            .getPackageInfo(context.packageName, PackageManager.GET_PERMISSIONS)
+            .requestedPermissions
+            .orEmpty()
+            .toList()
+
+        assertTrue(
+            "READ_MEDIA_VISUAL_USER_SELECTED нужен для частичного доступа",
+            "android.permission.READ_MEDIA_VISUAL_USER_SELECTED" in requested,
+        )
+        assertFalse("WAKE_LOCK не должен попадать в APK", "android.permission.WAKE_LOCK" in requested)
+        assertTrue("READ_MEDIA_VIDEO нужен для библиотеки", "android.permission.READ_MEDIA_VIDEO" in requested)
+    }
+
+    @Test
+    fun `sync service is not exported`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val info = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+            context.packageManager.getServiceInfo(
+                ComponentName(context, dev.trainchat.service.ChatSyncService::class.java),
+                PackageManager.ComponentInfoFlags.of(0),
+            )
+        } else {
+            @Suppress("DEPRECATION")
+            context.packageManager.getServiceInfo(
+                ComponentName(context, dev.trainchat.service.ChatSyncService::class.java),
+                0,
+            )
+        }
+        assertFalse("ChatSyncService должен быть exported=false", info.exported)
+    }
+}

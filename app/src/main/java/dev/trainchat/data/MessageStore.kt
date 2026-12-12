@@ -127,6 +127,10 @@ class EncryptedMessageStore(context: Context) : MessageStore {
 
     private val file = File(context.filesDir, "history.enc")
 
+    /** Keystore-загрузка — дорогая операция; ключ кэшируется на процесс. */
+    @Volatile
+    private var cachedKey: SecretKey? = null
+
     override fun load(roomId: String): List<ChatMessage> = when (val result = loadOutcome(roomId)) {
         is HistoryLoad.Loaded -> result.messages
         else -> emptyList()
@@ -165,19 +169,17 @@ class EncryptedMessageStore(context: Context) : MessageStore {
             // Пишем во временный файл и переименовываем: обрыв записи
             // не должен оставить битую историю.
             val tmp = File(file.parentFile, "${file.name}.tmp")
-            tmp.writeBytes(bytes)
-            if (!tmp.renameTo(file)) {
-                file.writeBytes(bytes)
+            try {
+                tmp.writeBytes(bytes)
+                if (!tmp.renameTo(file)) {
+                    file.writeBytes(bytes)
+                }
+            } finally {
+                // Не оставляем зашифрованный «мусор» после сбоя записи.
                 tmp.delete()
             }
         } catch (e: Exception) {
-            // История не должна ронять приложение при ошибке записи, но
-            // сбой обязан быть виден: молчаливая «тихая» потеря данных —
-            // худший исход, его нельзя отличить от успешного сохранения.
-            DiagnosticsLog.add(
-                "история: не удалось сохранить комнату $roomId " +
-                    "(${e.javaClass.simpleName}: ${e.message})",
-            )
+            logSaveFailure(roomId, e)
         }
     }
 
@@ -185,12 +187,45 @@ class EncryptedMessageStore(context: Context) : MessageStore {
         try {
             file.delete()
             File(file.parentFile, "${file.name}.tmp").delete()
+            File(file.parentFile, "${file.name}.bak").delete()
         } catch (_: Exception) {
             // файл мог уже отсутствовать
         }
     }
 
+    /**
+     * Троттлинг: сбой записи может повторяться каждые 3 секунды, и без
+     * ограничения диагностика разрастается до тысяч одинаковых строк.
+     */
+    private fun logSaveFailure(roomId: String, e: Exception) {
+        val now = System.currentTimeMillis()
+        synchronized(LOG_LOCK) {
+            if (now - lastSaveErrorLogAt < SAVE_ERROR_LOG_INTERVAL_MS) {
+                suppressedSaveErrors++
+                return
+            }
+            val suppressed = if (suppressedSaveErrors > 0) {
+                " (подавлено повторов: $suppressedSaveErrors)"
+            } else {
+                ""
+            }
+            DiagnosticsLog.add(
+                "история: не удалось сохранить комнату $roomId " +
+                    "(${e.javaClass.simpleName}: ${e.message})$suppressed",
+            )
+            lastSaveErrorLogAt = now
+            suppressedSaveErrors = 0
+        }
+    }
+
     private fun key(): SecretKey {
+        cachedKey?.let { return it }
+        return synchronized(this) {
+            cachedKey ?: loadKey().also { cachedKey = it }
+        }
+    }
+
+    private fun loadKey(): SecretKey {
         val store = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
         (store.getEntry(KEY_ALIAS, null) as? KeyStore.SecretKeyEntry)?.let { return it.secretKey }
 
@@ -211,5 +246,13 @@ class EncryptedMessageStore(context: Context) : MessageStore {
     private companion object {
         const val ANDROID_KEYSTORE = "AndroidKeyStore"
         const val KEY_ALIAS = "trainchat_history"
+        const val SAVE_ERROR_LOG_INTERVAL_MS = 60_000L
+        val LOG_LOCK = Any()
+
+        @Volatile
+        var lastSaveErrorLogAt = 0L
+
+        @Volatile
+        var suppressedSaveErrors = 0
     }
 }

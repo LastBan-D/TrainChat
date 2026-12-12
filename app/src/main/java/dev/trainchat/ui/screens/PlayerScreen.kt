@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -389,6 +390,21 @@ fun PlayerScreen(
         }
     }
 
+    val inRoom = connectionStatus != ConnectionStatus.Idle
+    // Без связи панель всё равно открывается: внутри неё видно «Нет связи»,
+    // иначе нажатие на конверт молча ничего не делало.
+    val onChatClicked: () -> Unit = {
+        chatState = when {
+            !inRoom -> ChatDockState.Hidden
+            connectionStatus != ConnectionStatus.Connected &&
+                chatState == ChatDockState.Hidden -> ChatDockState.Half
+            chatState == ChatDockState.Hidden -> ChatDockState.Peek
+            chatState == ChatDockState.Peek -> ChatDockState.Half
+            chatState == ChatDockState.Half -> ChatDockState.Full
+            else -> ChatDockState.Hidden
+        }
+    }
+
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
@@ -414,7 +430,7 @@ fun PlayerScreen(
                             isHost = AppGraph.connection.isHost,
                             onBack = onBack,
                             onMenu = { menuVisible = true },
-                            onChat = { chatState = if (chatState == ChatDockState.Hidden) ChatDockState.Peek else ChatDockState.Hidden },
+                            onChat = onChatClicked,
                             unread = unread,
                         )
                     }
@@ -441,13 +457,12 @@ fun PlayerScreen(
                         modifier = Modifier.weight(1f),
                     )
                 }
-                if (connectionStatus == ConnectionStatus.Connected &&
-                    chatState != ChatDockState.Hidden
-                ) {
+                if (inRoom && chatState != ChatDockState.Hidden) {
                 ChatDock(
                     messages = messages,
                     unread = unread,
                     state = chatState,
+                    connected = connectionStatus == ConnectionStatus.Connected,
                     onStateChange = { chatState = it },
                     onOpenFull = onOpenChat,
                     modifier = Modifier
@@ -467,14 +482,7 @@ fun PlayerScreen(
                         isHost = AppGraph.connection.isHost,
                         onBack = onBack,
                         onMenu = { menuVisible = true },
-                        onChat = {
-                            chatState = when (chatState) {
-                                ChatDockState.Hidden -> ChatDockState.Peek
-                                ChatDockState.Peek -> ChatDockState.Half
-                                ChatDockState.Half -> ChatDockState.Full
-                                ChatDockState.Full -> ChatDockState.Hidden
-                            }
-                        },
+                        onChat = onChatClicked,
                         unread = unread,
                     )
                 }
@@ -503,11 +511,12 @@ fun PlayerScreen(
                         .weight(1f),
                 )
                 val animatedChatHeight by animateDpAsState(chatHeight, label = "chat-height")
-                if (connectionStatus == ConnectionStatus.Connected) {
+                if (inRoom) {
                 ChatDock(
                     messages = messages,
                     unread = unread,
                     state = chatState,
+                    connected = connectionStatus == ConnectionStatus.Connected,
                     onStateChange = { chatState = it },
                     onOpenFull = onOpenChat,
                     modifier = Modifier
@@ -841,6 +850,7 @@ private fun ChatDock(
     messages: List<ChatMessage>,
     unread: Int,
     state: ChatDockState,
+    connected: Boolean,
     onStateChange: (ChatDockState) -> Unit,
     onOpenFull: () -> Unit,
     modifier: Modifier = Modifier,
@@ -850,10 +860,23 @@ private fun ChatDock(
     var dragTotal by remember { mutableFloatStateOf(0f) }
     val scope = rememberCoroutineScope()
 
-    LaunchedEffect(messages.size, state) {
-        if (messages.isNotEmpty() && state != ChatDockState.Hidden) {
-            listState.animateScrollToItem(messages.lastIndex)
+    // Как в ChatScreen: следуем за новыми сообщениями, пока пользователь не
+    // отлистал вверх. Иначе док дёргал список вниз при каждом сообщении.
+    var followBottom by remember { mutableStateOf(true) }
+    val isDragged by listState.interactionSource.collectIsDraggedAsState()
+    var dragInProgress by remember { mutableStateOf(false) }
+    LaunchedEffect(isDragged) {
+        if (isDragged) {
+            dragInProgress = true
+        } else if (dragInProgress) {
+            followBottom = ChatAutoscrollPolicy.followBottomAfterDrag(listState.canScrollForward)
+            dragInProgress = false
         }
+    }
+    LaunchedEffect(messages.size, messages.lastOrNull()?.id, state) {
+        if (state == ChatDockState.Hidden || state == ChatDockState.Peek) return@LaunchedEffect
+        if (!ChatAutoscrollPolicy.shouldScroll(messages.size, followBottom)) return@LaunchedEffect
+        listState.animateScrollToItem(messages.lastIndex)
     }
 
     Surface(
@@ -925,9 +948,17 @@ private fun ChatDock(
                         style = MaterialTheme.typography.titleMedium,
                     )
                     Text(
-                        text = messages.lastOrNull()?.text ?: "Пока нет сообщений",
+                        text = if (!connected) {
+                            "Нет связи — отправка недоступна"
+                        } else {
+                            messages.lastOrNull()?.text ?: "Пока нет сообщений"
+                        },
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = if (connected) {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        } else {
+                            MaterialTheme.colorScheme.error
+                        },
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -1009,6 +1040,19 @@ private fun ChatDock(
                         }
                     }
                 }
+                if (!connected) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = "Нет связи. Отправка станет доступна после подключения.",
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                        )
+                    }
+                }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1019,18 +1063,19 @@ private fun ChatDock(
                         value = draft,
                         onValueChange = { draft = it.take(dev.trainchat.chat.ChatRepository.MAX_TEXT_CHARS) },
                         modifier = Modifier.weight(1f),
-                        placeholder = { Text("Сообщение") },
+                        placeholder = { Text(if (connected) "Сообщение" else "Нет связи") },
                         maxLines = 3,
                     )
                     IconButton(
                         onClick = {
                             val text = draft
-                            if (text.isNotBlank()) {
+                            if (text.isNotBlank() && connected) {
                                 draft = ""
+                                followBottom = true
                                 scope.launch { AppGraph.chat.send(text) }
                             }
                         },
-                        enabled = draft.isNotBlank(),
+                        enabled = draft.isNotBlank() && connected,
                     ) {
                         Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Отправить")
                     }

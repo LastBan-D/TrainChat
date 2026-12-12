@@ -6,9 +6,14 @@ import android.security.keystore.KeyPermanentlyInvalidatedException
 import androidx.core.content.edit
 import dev.trainchat.crypto.PairingPayload
 import dev.trainchat.diag.DiagnosticsLog
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.decodeFromString
@@ -77,6 +82,23 @@ object RoomHistoryRepository {
     /** Синхронный API (вызывается с Main), поэтому обычный монитор, а не Mutex. */
     private val lock = Any()
 
+    /**
+     * App-scoped IO-актор. Все записи (init/remember/saveSession/clear) идут
+     * строго по очереди в IO: Keystore, AES и файл больше не трогают Main.
+     * Синхронные методы оставлены для тестов и для чтения сразу после
+     * записи; продовый код вызывает *Async-варианты.
+     */
+    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val writeQueue = Channel<() -> Unit>(Channel.UNLIMITED)
+
+    init {
+        ioScope.launch {
+            for (task in writeQueue) {
+                runCatching { task() }
+            }
+        }
+    }
+
     private var cipher: RoomHistoryCipher = AndroidKeyStoreCipher
 
     @Volatile
@@ -106,6 +128,36 @@ object RoomHistoryRepository {
             migrateLegacyPrefs(appContext)
             initialized = true
         }
+    }
+
+    /** Инициализация вне Main: вызывается из AppGraph на старте приложения. */
+    fun initAsync(context: Context) {
+        writeQueue.trySend { init(context) }
+    }
+
+    /** Постановка записи в IO-актор без блокировки вызывающего потока. */
+    private fun enqueue(task: () -> Unit) {
+        if (!writeQueue.trySend(task).isSuccess) {
+            // Очередь не ограничена, сюда попадаем только после закрытия;
+            // тогда лучше выполнить синхронно, чем потерять изменение.
+            task()
+        }
+    }
+
+    fun rememberAsync(payload: PairingPayload, peerName: String?, wasHost: Boolean) {
+        enqueue { remember(payload, peerName, wasHost) }
+    }
+
+    fun saveSessionAsync(role: String, payload: PairingPayload) {
+        enqueue { saveSession(role, payload) }
+    }
+
+    fun clearLastSessionAsync() {
+        enqueue { clearLastSession() }
+    }
+
+    fun clearAsync() {
+        enqueue { clear() }
     }
 
     fun remember(payload: PairingPayload, peerName: String?, wasHost: Boolean) {
@@ -212,17 +264,21 @@ object RoomHistoryRepository {
             return LoadResult(emptyList(), null)
         }
         val text = plain.toString(Charsets.UTF_8)
+        val legacyFormat = cipher.needsRewrite(bytes)
 
         // Новый формат. SerializationException здесь — не повод удалять ключ.
         try {
             val parsed = json.decodeFromString<RoomHistoryFile>(text)
-            return LoadResult(parsed.entries, parsed.lastSession)
+            // Успешная загрузка: карантинный .bak больше не нужен.
+            deleteQuarantine()
+            return LoadResult(parsed.entries, parsed.lastSession, rewrite = legacyFormat)
         } catch (_: SerializationException) {
             // ниже пробуем старый формат: List<RoomHistoryEntry>
         }
 
         return try {
             val legacy = json.decodeFromString<List<RoomHistoryEntry>>(text)
+            deleteQuarantine()
             // Перезаписываем в новый формат, иначе следующее сохранение
             // истории потеряет её из-за несовместимой структуры.
             LoadResult(entries = legacy, lastSession = null, rewrite = true)
@@ -251,6 +307,10 @@ object RoomHistoryRepository {
         DiagnosticsLog.add("история комнат: ключ или файл повреждён, история сброшена")
     }
 
+    private fun deleteQuarantine() {
+        runCatching { File(file.parentFile, "$FILE_NAME.bak").delete() }
+    }
+
     private fun quarantine() {
         runCatching {
             val backup = File(file.parentFile, "$FILE_NAME.bak")
@@ -272,9 +332,14 @@ object RoomHistoryRepository {
             .toByteArray(Charsets.UTF_8)
         val encrypted = cipher.encrypt(plain)
         val tmp = File(file.parentFile, "$FILE_NAME.tmp")
-        tmp.writeBytes(encrypted)
-        if (!tmp.renameTo(file)) {
-            file.writeBytes(encrypted)
+        try {
+            tmp.writeBytes(encrypted)
+            if (!tmp.renameTo(file)) {
+                file.writeBytes(encrypted)
+            }
+        } finally {
+            // При любом исходе временный файл не должен оставаться на диске:
+            // в нём лежат зашифрованные PSK и Wi-Fi-пароли.
             tmp.delete()
         }
         true
@@ -330,6 +395,11 @@ object RoomHistoryRepository {
             remove(LEGACY_KEY_PAYLOAD)
             remove(LEGACY_KEY_AT)
         }
+    }
+
+    /** Только для unit-тестов: эмулировать потерянное состояние в памяти. */
+    internal fun clearLastSessionInMemoryForTests() {
+        synchronized(lock) { _lastSession.value = null }
     }
 
     /** Только для unit-тестов: подменить шифр и сбросить кэш синглтона. */

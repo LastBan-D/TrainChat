@@ -196,12 +196,7 @@ class RoomHistoryRepositoryTest {
 
         // На диске сессия есть, в памяти уже null. Прежний early return
         // оставлял её на диске, и «Вернуться» предлагалась после перезапуска.
-        val field = RoomHistoryRepository::class.java.getDeclaredField("_lastSession")
-        field.isAccessible = true
-        @Suppress("UNCHECKED_CAST")
-        val lastSession = field.get(RoomHistoryRepository)
-            as kotlinx.coroutines.flow.MutableStateFlow<LastSession?>
-        lastSession.value = null
+        RoomHistoryRepository.clearLastSessionInMemoryForTests()
 
         RoomHistoryRepository.clearLastSession()
 

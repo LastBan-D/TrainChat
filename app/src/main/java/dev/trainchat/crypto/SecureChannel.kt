@@ -59,7 +59,9 @@ class SecureChannel(
     private val _state = MutableStateFlow(SecureChannelState.Idle)
     val state: StateFlow<SecureChannelState> = _state.asStateFlow()
 
-    private val frames = Channel<ByteArray>(Channel.UNLIMITED)
+    // Ограниченная очередь: медленный потребитель притормаживает расшифровку,
+    // а TCP-окно — отправителя. Без лимита поток кадров мог съесть память.
+    private val frames = Channel<ByteArray>(capacity = 64)
     override val incoming: Flow<ByteArray> = frames.receiveAsFlow()
 
     private val sendMutex = Mutex()
@@ -111,6 +113,9 @@ class SecureChannel(
     suspend fun close() {
         decryptJob?.cancel()
         frames.close()
+        // Ключи больше не нужны: зануляем, чтобы не оставались в куче.
+        sendKey.fill(0)
+        receiveKey.fill(0)
         _state.value = SecureChannelState.Closed
     }
 
@@ -184,6 +189,9 @@ class SecureChannel(
 
         val guestToHost = keyMaterial.copyOfRange(0, 32)
         val hostToGuest = keyMaterial.copyOfRange(32, 64)
+        // Промежуточные секреты в куче не оставляем.
+        keyMaterial.fill(0)
+        sharedSecret.fill(0)
 
         return if (role == Role.GUEST) {
             guestToHost to hostToGuest

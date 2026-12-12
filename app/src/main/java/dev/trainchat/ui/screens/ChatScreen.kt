@@ -52,6 +52,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -119,34 +120,38 @@ fun ChatScreen(
         if (isDragged) {
             dragInProgress = true
         } else if (dragInProgress) {
-            followBottom = !listState.canScrollForward
+            followBottom = ChatAutoscrollPolicy.followBottomAfterDrag(listState.canScrollForward)
             dragInProgress = false
         }
     }
 
-    LaunchedEffect(messages.size, messages.lastOrNull()?.id) {
-        if (messages.isEmpty() || !followBottom) return@LaunchedEffect
-        // Даём кадр на layout нового элемента: без этого animateScrollToItem
-        // успевает дойти только до прежнего «дна», и сообщение остаётся ниже.
-        delay(60)
-        try {
-            listState.animateScrollToItem(messages.lastIndex)
-        } catch (_: Exception) {
-            // список мог измениться между кадром и прокруткой
-        }
-    }
-
-    LaunchedEffect(Unit) {
-        if (messages.isNotEmpty()) {
-            // После поворота/пересоздания экрана список ещё не измерен:
-            // без паузы scrollToItem иногда остаётся в самом верху.
-            delay(80)
-            try {
-                listState.scrollToItem(messages.lastIndex)
-            } catch (_: Exception) {
-                // список успел измениться
+    // Первый непустой список (восстановленная история или «Вернуться в
+    // комнату») всегда открываем на последнем сообщении. История приходит
+    // асинхронно, поэтому ждём именно первого непустого состояния, а не
+    // первого кадра экрана.
+    var initialScrollDone by remember { mutableStateOf(false) }
+    val lastMessageId = messages.lastOrNull()?.id
+    LaunchedEffect(messages.size, lastMessageId) {
+        if (messages.isEmpty()) return@LaunchedEffect
+        if (!initialScrollDone) {
+            initialScrollDone = true
+            followBottom = true
+            // LazyColumn измеряется не сразу: прокручиваем после кадра и
+            // повторяем, если список не доехал до конца (большая история).
+            repeat(3) {
+                withFrameNanos { }
+                runCatching { listState.scrollToItem(messages.lastIndex) }
+                if (!listState.canScrollForward) return@LaunchedEffect
             }
+            return@LaunchedEffect
         }
+        if (!ChatAutoscrollPolicy.shouldScroll(messages.size, followBottom)) {
+            return@LaunchedEffect
+        }
+        // Даём кадр на layout нового элемента: без этого прокрутка успевает
+        // дойти только до прежнего «дна», и сообщение остаётся ниже.
+        withFrameNanos { }
+        runCatching { listState.animateScrollToItem(messages.lastIndex) }
     }
 
     val photoPicker = rememberLauncherForActivityResult(

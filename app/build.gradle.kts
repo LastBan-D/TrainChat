@@ -47,13 +47,15 @@ android {
     namespace = "dev.trainchat"
     compileSdk = 37
     compileSdkMinor = 1
+    // Фиксируем build-tools: apksigner/aapt2 не должны меняться незаметно.
+    buildToolsVersion = "37.0.0"
 
     defaultConfig {
         applicationId = "dev.trainchat"
         minSdk = 31
         targetSdk = 36
-        versionCode = 34
-        versionName = "2.3.2"
+        versionCode = 35
+        versionName = "2.3.3"
     }
 
     signingConfigs {
@@ -76,7 +78,10 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            // G: R8 + shrinkResources. Правила — в proguard-rules.pro;
+            // после включения обязателен полный E2E на устройстве.
+            isMinifyEnabled = true
+            isShrinkResources = true
             signingConfig = if (keystorePropertiesFile.exists()) {
                 signingConfigs.getByName("release")
             } else {
@@ -92,6 +97,20 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    // Явный jvmTarget: без него Kotlin и Java могут разъехаться по версии
+    // байткода при смене toolchain в IDE/CI.
+    kotlin {
+        compilerOptions {
+            jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
+        }
+    }
+
+    lint {
+        abortOnError = true
+        warningsAsErrors = false
+        checkReleaseBuilds = true
     }
 
     testOptions {

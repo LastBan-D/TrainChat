@@ -7,11 +7,11 @@ import java.security.MessageDigest
  *
  * Выводится из PSK: у хоста и гостя одной комнаты он одинаковый, у разных
  * комнат — разный. Сам PSK в идентификатор не попадает: только первые
- * 4 байта SHA-256, восстановить ключ по ним нельзя.
+ * 8 байт SHA-256, восстановить ключ по ним нельзя.
  */
 object RoomId {
 
-    private const val ID_BYTES = 4
+    private const val ID_BYTES = 8
 
     fun of(payload: PairingPayload): String = ofPsk(payload.psk())
 

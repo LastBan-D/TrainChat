@@ -27,6 +27,7 @@ import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import java.util.UUID
 
@@ -105,6 +106,15 @@ class ChatRepository(
     @Volatile
     private var roomLoaded = false
 
+    /**
+     * Комната уже была активирована в этом процессе. Позволяет писать
+     * историю, даже если повторная загрузка ещё идёт (roomLoaded временно
+     * false), и при этом не трогать файл чужой комнаты, к которой не было
+     * ни одного успешного activateRoom.
+     */
+    @Volatile
+    private var roomActive = false
+
     /** Чтение истории текущей комнаты не удалось: запись запрещена. */
     @Volatile
     private var loadFailed = false
@@ -121,6 +131,11 @@ class ChatRepository(
                         // всплывать в следующей комнате.
                         val room = roomId ?: return@collect
                         if (suppressPersist || loadFailed) return@collect
+                        // Файл принадлежит комнате только после успешной
+                        // активации. Для уже активной комнаты писать можно
+                        // и во время перезагрузки истории (roomLoaded=false).
+                        if (!roomLoaded && !roomActive) return@collect
+                        val generation = historyGeneration
 
                         // A7: пустой снапшот может прийти из switchRoom —
                         // это очистка состояния, а не удаление истории.
@@ -139,6 +154,7 @@ class ChatRepository(
                                 // Пока снапшот ждал debounce, комнату могли
                                 // сменить, а историю — очистить: чужое или
                                 // устаревшее состояние под новым id не пишем.
+                                if (generation != historyGeneration) return@withLock
                                 if (roomId != room || suppressPersist || loadFailed) return@withLock
                                 if (snapshot != _messages.value) return@withLock
                                 messageStore.save(
@@ -237,6 +253,7 @@ class ChatRepository(
             historyGeneration += 1
             roomId = room
             roomLoaded = false
+            roomActive = false
             loadFailed = false
             lastTypingSentAt = -10_000L
             if (!messagesCleared) _messages.value = emptyList()
@@ -266,6 +283,9 @@ class ChatRepository(
         val messageStore = store ?: return
         val room = roomId ?: return
         if (roomLoaded) return
+        // Загрузка началась — комната считается активной: сообщения,
+        // пришедшие во время чтения файла, можно сохранять.
+        roomActive = true
 
         val generation = historyGeneration
         loadJob?.cancel()
@@ -282,6 +302,7 @@ class ChatRepository(
                     // Файл битый/ключ отозван: не перезаписываем его,
                     // и запрещаем запись до следующей смены комнаты.
                     loadFailed = true
+                    roomActive = false
                     suppressPersist = false
                     DiagnosticsLog.add(
                         "история: файл комнаты $room не прочитан — запись отключена до «Очистить историю»",
@@ -441,6 +462,8 @@ class ChatRepository(
     }
 
     fun close() {
+        // B: сначала фиксируем последние сообщения, потом отменяем задачи.
+        requestFlush()
         job?.cancel()
         persistJob?.cancel()
         loadJob?.cancel()
@@ -453,6 +476,48 @@ class ChatRepository(
         // start() навсегда перестал бы сохранять историю.
         suppressPersist = false
         loadFailed = false
+        roomActive = false
+    }
+
+    /**
+     * B: немедленно сбросить историю на диск, не дожидаясь debounce.
+     * Вызывается при уходе в фон (ON_STOP/onPause) и в [close].
+     */
+    fun requestFlush() {
+        val messageStore = store ?: return
+        val room = roomId ?: return
+        val snapshot = _messages.value
+        if (snapshot.isEmpty()) return
+        if (loadFailed || (!roomLoaded && !roomActive)) return
+        val generation = historyGeneration
+        scope.launch(Dispatchers.IO) {
+            withContext(NonCancellable) {
+                bestEffort {
+                    storeMutex.withLock {
+                        if (generation != historyGeneration) return@withLock
+                        if (roomId != room || suppressPersist || loadFailed) return@withLock
+                        messageStore.save(room, compactImages(snapshot.takeLast(MAX_STORED)))
+                    }
+                }
+            }
+        }
+    }
+
+    /** Подождать финальную запись (тесты и явные сценарии выхода). */
+    suspend fun flushNow() {
+        val messageStore = store ?: return
+        val room = roomId ?: return
+        val snapshot = _messages.value
+        if (snapshot.isEmpty()) return
+        if (loadFailed || (!roomLoaded && !roomActive)) return
+        val generation = historyGeneration
+        withContext(Dispatchers.IO + NonCancellable) {
+            storeMutex.withLock {
+                if (generation != historyGeneration) return@withLock
+                if (roomId != room || suppressPersist || loadFailed) return@withLock
+                messageStore.save(room, compactImages(snapshot.takeLast(MAX_STORED)))
+            }
+        }
     }
 
     /** Полная очистка истории (файл на диске тоже). */
@@ -464,6 +529,8 @@ class ChatRepository(
         suppressPersist = false
         loadFailed = false
         roomLoaded = false
+        roomActive = false
+        val generation = historyGeneration
         lastTypingSentAt = -10_000L
         _messages.value = emptyList()
         _unread.value = 0
@@ -478,7 +545,12 @@ class ChatRepository(
         store?.let { messageStore ->
             scope.launch(Dispatchers.IO) {
                 bestEffort {
-                    storeMutex.withLock { messageStore.clear() }
+                    storeMutex.withLock {
+                        // Запись, поставленная в очередь до очистки, не должна
+                        // воскресить историю после удаления файла.
+                        if (generation != historyGeneration) return@withLock
+                        messageStore.clear()
+                    }
                 }
             }
         }
@@ -616,12 +688,15 @@ class ChatRepository(
                     id = wire.id,
                     text = wire.text,
                     sentAtMillis = wire.sentAtMillis,
-                    isMine = wire.senderId == localId,
+                    // E: «моё» определяется тем, что сообщение создано
+                    // локально, а не полем senderId из сети. Иначе гость
+                    // мог подставить чужой id и выдать себя за собеседника.
+                    isMine = false,
                     status = MessageStatus.Delivered,
                     replyTo = wire.replyTo,
                     imageBase64 = wire.imageBase64,
                     senderId = wire.senderId,
-                    senderName = wire.senderName,
+                    senderName = wire.senderName?.take(dev.trainchat.proto.MAX_DEVICE_NAME_CHARS),
                 ),
             )
             _unread.value += 1
@@ -767,11 +842,30 @@ class ChatRepository(
             .sortedWith(compareBy({ it.sentAtMillis }, { it.id }))
 
         // Держим в памяти ограниченное окно, иначе долгая сессия съест RAM.
-        _messages.value = if (updated.size > MAX_IN_MEMORY) {
+        val limited = if (updated.size > MAX_IN_MEMORY) {
             updated.takeLast(MAX_IN_MEMORY)
         } else {
             updated
         }
+        _messages.value = capImageMemory(limited)
+    }
+
+    /**
+     * Фото в памяти ограничены не только количеством сообщений: base64 от
+     * 1000 сообщений — это гигабайты. Старые картинки вытесняем, текст и
+     * метаданные сообщений остаются.
+     */
+    private fun capImageMemory(messages: List<ChatMessage>): List<ChatMessage> {
+        var total = messages.sumOf { it.imageBase64?.length ?: 0 }
+        if (total <= MAX_IN_MEMORY_IMAGE_CHARS) return messages
+        val result = messages.toMutableList()
+        for (index in result.indices) {
+            val image = result[index].imageBase64 ?: continue
+            if (total <= MAX_IN_MEMORY_IMAGE_CHARS) break
+            total -= image.length
+            result[index] = result[index].copy(imageBase64 = null)
+        }
+        return result
     }
 
     private fun updateStatus(id: String, status: MessageStatus) {
@@ -823,6 +917,12 @@ class ChatRepository(
         private const val MAX_ID_CHARS = 128
         private const val MAX_STORED = 200
         private const val MAX_IN_MEMORY = 1_000
+
+    /**
+     * Бюджет base64-картинок в памяти (≈24 МБ текста). Старые вытесняются
+     * первыми; на диске действует отдельный лимит MAX_STORED_IMAGES.
+     */
+    private const val MAX_IN_MEMORY_IMAGE_CHARS = 32_000_000
         private const val IMAGE_TRANSFER_TIMEOUT_MS = 120_000L
         const val MAX_STORED_IMAGES = 10
         const val PERSIST_DEBOUNCE_MS = 3_000L
