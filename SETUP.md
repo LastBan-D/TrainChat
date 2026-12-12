@@ -70,10 +70,9 @@ C:\Android\android-studio\bin\studio64.exe
 
 - `winget` в системе отсутствует (Windows 11 IoT LTSC), поэтому всё ставилось
   прямыми архивами: Android Studio zip, cmdline-tools, platform-tools, Gradle.
-- Виртуализация в BIOS выключена, Hypervisor Platform отключён — Android
-  Emulator сейчас не запустится. Для тестирования по требованию проекта
-  нужны только ПК/эмуляторы: включите AMD SVM в BIOS, Windows Hypervisor
-  Platform и установите Emulator 36.5+.
+- Для прогона E-б нужны два эмулятора: включите AMD SVM в BIOS,
+  Windows Hypervisor Platform и установите Emulator 36.5+. На двух
+  эмуляторах API 36 отработаны полные прогоны 2.3.2 и 2.3.3.
 - Физические телефоны: 2.3.1 проверена на Samsung SM-A566B и Xiaomi
   2412DPC0AG (локальная сеть, без интернета), кроме сценария 5
   (отключение из шторки у гостя).
