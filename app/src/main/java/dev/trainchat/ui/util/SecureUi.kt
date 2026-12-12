@@ -1,5 +1,6 @@
 package dev.trainchat.ui.util
 
+import android.app.Activity
 import android.content.ClipData
 import android.content.ClipDescription
 import android.content.ClipboardManager
@@ -9,11 +10,10 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.PersistableBundle
+import android.view.WindowManager
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.platform.LocalContext
-import android.app.Activity
-import android.view.WindowManager
 
 /**
  * Код комнаты содержит PSK. Копируем его как sensitive-клип и сами чистим

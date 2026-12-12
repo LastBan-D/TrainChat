@@ -84,8 +84,11 @@ class ChatSyncService : Service() {
             .setSmallIcon(R.drawable.ic_launcher_foreground)
             .setContentTitle("TrainChat")
             .setContentText(
-                if (peerName.isNullOrBlank()) "Подключено к собеседнику"
-                else "Подключено к $peerName",
+                if (peerName.isNullOrBlank()) {
+                    "Подключено к собеседнику"
+                } else {
+                    "Подключено к $peerName"
+                },
             )
             .setOngoing(true)
             .setOnlyAlertOnce(true)

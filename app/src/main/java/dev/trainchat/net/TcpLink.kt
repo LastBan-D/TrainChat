@@ -3,6 +3,7 @@ package dev.trainchat.net
 import dev.trainchat.transport.FrameReader
 import dev.trainchat.transport.FrameWriter
 import dev.trainchat.transport.Link
+import java.net.Socket
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -15,7 +16,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import java.net.Socket
 
 /**
  * Канал поверх TCP-сокета.
@@ -42,11 +42,13 @@ class TcpLink(
     private val reader = FrameReader(socket.getInputStream())
     private val writer = FrameWriter(socket.getOutputStream())
     private val writeMutex = Mutex()
+
     // 2–4 кадра: медленный потребитель должен тормозить чтение сокета,
     // а не копить очередь (DoS буфером).
     private val frames = Channel<ByteArray>(capacity = 4)
+
     // Кадр — не больше 64 КиБ; 15 секунд хватает даже медленному Wi-Fi.
-    private val WRITE_TIMEOUT_MS = 15_000L
+    private val writeTimeoutMs = 15_000L
     private val readerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     override val incoming: Flow<ByteArray> = frames.receiveAsFlow()
@@ -89,7 +91,7 @@ class TcpLink(
                 // лучше разорвать зависшее соединение, чем занять поток и
                 // слот сессии навсегда (DoS медленным читателем).
                 val watchdog = readerScope.launch {
-                    delay(WRITE_TIMEOUT_MS)
+                    delay(writeTimeoutMs)
                     runCatching { socket.close() }
                 }
                 try {

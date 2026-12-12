@@ -1,9 +1,9 @@
 package dev.trainchat.proto
 
-import org.junit.Assert.fail
-import org.junit.Test
 import java.security.SecureRandom
 import kotlinx.serialization.SerializationException
+import org.junit.Assert.fail
+import org.junit.Test
 
 /** Любые байты на входе декодера не должны ронять процесс. */
 class MessageCodecFuzzTest {

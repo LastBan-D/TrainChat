@@ -48,6 +48,14 @@ jobs:
       - name: Lint
         run: bash ./gradlew :app:lintDebug --no-daemon
 
+      # Стиль и статический анализ вне Android Lint. Baseline detekt
+      # фиксирует уже существующие замечания, новые — валят сборку.
+      - name: ktlint
+        run: bash ./gradlew :app:ktlintCheck --no-daemon
+
+      - name: detekt
+        run: bash ./gradlew :app:detekt --no-daemon
+
       # Сборка проверяется отдельно: поломка assemble не видна в тестах/lint.
       - name: Assemble debug
         run: bash ./gradlew :app:assembleDebug --no-daemon

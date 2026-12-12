@@ -73,8 +73,7 @@ object CryptoPrimitives {
         return java.security.KeyFactory.getInstance("EC").generatePublic(spec)
     }
 
-    fun paramsOf(privateKey: PrivateKey): ECParameterSpec =
-        (privateKey as ECPrivateKey).params
+    fun paramsOf(privateKey: PrivateKey): ECParameterSpec = (privateKey as ECPrivateKey).params
 
     private fun BigInteger.toFixed32(): ByteArray {
         val raw = toByteArray()

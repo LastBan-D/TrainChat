@@ -15,8 +15,10 @@ class RemoteControlGuardTest {
         RemoteControlGuard.markRemoteChange(10_000)
 
         assertTrue(RemoteControlGuard.shouldSuppress(10_050))
-        assertFalse("перемотка пользователя в другую позицию не должна теряться",
-            RemoteControlGuard.shouldSuppress(30_000))
+        assertFalse(
+            "перемотка пользователя в другую позицию не должна теряться",
+            RemoteControlGuard.shouldSuppress(30_000),
+        )
     }
 
     @Test

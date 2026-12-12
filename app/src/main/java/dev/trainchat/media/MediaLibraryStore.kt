@@ -120,7 +120,8 @@ object MediaLibraryStore {
         // Тот же файл уже может быть в списке под другим URI: не затираем
         // его хорошее имя именем-заглушкой из пути документа.
         val knownName = existing?.name ?: _movies.value.firstOrNull {
-            newSha != null && !newSha.isBlank() &&
+            newSha != null &&
+                !newSha.isBlank() &&
                 it.sha256?.trim()?.lowercase(Locale.ROOT) == newSha
         }?.name
         val incoming = LibraryMovie(
@@ -155,8 +156,7 @@ object MediaLibraryStore {
 
     private fun normalizedName(name: String): String = name.trim().lowercase(Locale.ROOT)
 
-    private fun shaOrNull(movie: LibraryMovie): String? =
-        movie.sha256?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() }
+    private fun shaOrNull(movie: LibraryMovie): String? = movie.sha256?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() }
 
     /**
      * Две записи описывают один файл, если совпал хотя бы один известный

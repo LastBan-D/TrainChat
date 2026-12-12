@@ -1,0 +1,24 @@
+complexity:
+  LongMethod:
+    allowedLines: 120
+  LargeClass:
+    allowedLines: 1200
+  LongParameterList:
+    allowedFunctionParameters: 10
+    allowedConstructorParameters: 12
+  CyclomaticComplexMethod:
+    allowedComplexity: 25
+  TooManyFunctions:
+    allowedFunctionsPerFile: 40
+    allowedFunctionsPerClass: 40
+
+style:
+  MaxLineLength:
+    maxLineLength: 140
+    excludePackageStatements: true
+    excludeImportStatements: true
+    excludeCommentStatements: true
+  ReturnCount:
+    max: 6
+  MagicNumber:
+    active: false

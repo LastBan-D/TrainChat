@@ -15,7 +15,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -37,8 +36,8 @@ import dev.trainchat.connect.ConnectionStatus
 import dev.trainchat.data.RoomHistoryRepository
 import dev.trainchat.data.SettingsStore
 import dev.trainchat.di.AppGraph
-import dev.trainchat.ui.components.TcSectionHeader
 import dev.trainchat.ui.components.TcScreenTopBar
+import dev.trainchat.ui.components.TcSectionHeader
 
 @Suppress("DEPRECATION")
 @Composable

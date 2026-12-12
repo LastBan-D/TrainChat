@@ -44,9 +44,9 @@ import androidx.compose.ui.unit.dp
 import dev.trainchat.R
 import dev.trainchat.connect.ConnectionStatus
 import dev.trainchat.data.RoomHistoryEntry
-import dev.trainchat.proto.Participant
 import dev.trainchat.data.RoomHistoryRepository
 import dev.trainchat.di.AppGraph
+import dev.trainchat.proto.Participant
 import dev.trainchat.ui.components.TcAvatar
 import dev.trainchat.ui.components.TcSectionHeader
 import dev.trainchat.ui.components.TcStatusPill
@@ -242,7 +242,6 @@ fun RoomsScreen(
             },
         )
     }
-
 }
 
 @Composable

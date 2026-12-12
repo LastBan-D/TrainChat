@@ -1,5 +1,6 @@
 package dev.trainchat.chat
 
+import dev.trainchat.crypto.MessageSigner
 import dev.trainchat.proto.ChatAck
 import dev.trainchat.proto.ChatDelete
 import dev.trainchat.proto.ChatEdit
@@ -13,9 +14,15 @@ import dev.trainchat.proto.RoomParticipants
 import dev.trainchat.proto.SystemEvent
 import dev.trainchat.proto.Typing
 import dev.trainchat.util.bestEffort
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
+import kotlin.coroutines.ContinuationInterceptor
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.MainCoroutineDispatcher
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -23,8 +30,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
-import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.CopyOnWriteArrayList
 
 /**
  * Транспорт комнаты. На хосте держит несколько сессий и ретранслирует
@@ -59,6 +64,27 @@ class SwitchableTransport(private val scope: CoroutineScope) : ChatTransport {
     @Volatile
     private var localReady: Boolean = false
 
+    /** Комната, к которой привязаны подписи; выставляет ChatRepository. */
+    @Volatile
+    private var roomId: String = ""
+
+    /**
+     * Проверка подписи — ECDSA + SHA-256. В проде scope живёт на Main,
+     * поэтому выносим разбор кадров в Default; в тестах — на планировщик
+     * scope, иначе `runCurrent()` не видит результат.
+     */
+    private val workDispatcher: CoroutineDispatcher =
+        (scope.coroutineContext[ContinuationInterceptor] as? CoroutineDispatcher)
+            ?.takeUnless { it is MainCoroutineDispatcher }
+            ?: Dispatchers.Default
+
+    /** Гость: первый увиденный ключ закрепляется за senderId (TOFU). */
+    private val pinnedKeys = ConcurrentHashMap<String, String>()
+
+    override fun setRoomId(id: String) {
+        roomId = id
+    }
+
     fun configureLocal(id: String, name: String) {
         localId = id
         localName = name
@@ -71,28 +97,31 @@ class SwitchableTransport(private val scope: CoroutineScope) : ChatTransport {
         addPeer(newSession)
     }
 
-    /** Хост: добавить ещё одного гостя. */
-    fun attachHostPeer(newSession: MessageSession) {
-        hostMode = true
-        addPeer(newSession)
-    }
-
     /**
-     * Хост не даёт двум сессиям один id: иначе правки/удаления одного гостя
-     * применялись бы к сообщениям другого. Стабильность id между
-     * переподключениями сохраняется, чтобы автор мог править свои прежние
-     * сообщения.
+     * Хост: добавить ещё одного гостя.
      *
-     * Это защита от коллизий, а не аутентификация: комнату открывают по PSK,
-     * и участник, знающий ключ, теоретически может назваться id другого
-     * гостя, пока тот отключён. Настоящая проверка личности устройства
-     * (подпись сообщений ключом, выданным при подтверждении) — задача 2.4.
+     * id гостя больше не переписывается: подпись покрывает `senderId`, и
+     * подмена id сделала бы подписанные сообщения неотличимыми от чужих.
+     *
+     * @return false — id занят другой установкой; тот же ключ означает
+     *   переподключение той же установки, и устаревшая сессия снимается.
      */
-    private fun hostAssignedId(raw: String?): String {
-        val candidate = raw?.trim()?.takeIf { it.isNotEmpty() }
-        val taken = peers.map { it.info.id }.toSet() + localId
-        return if (candidate != null && candidate !in taken) candidate
-        else "peer-${java.util.UUID.randomUUID()}"
+    @Synchronized
+    fun attachHostPeer(newSession: MessageSession): Boolean {
+        val raw = newSession.peer.value ?: return false
+        val claimed = raw.id.trim()
+        if (claimed.isEmpty() || claimed == localId) return false
+        val conflicts = peers.filter { it.info.id == claimed }
+        if (conflicts.isNotEmpty()) {
+            val sameInstall = raw.signingKey.isNotBlank() &&
+                conflicts.all { it.info.signingKey == raw.signingKey }
+            if (!sameInstall) return false
+            // Полуоткрытая старая сессия того же устройства: новая её заменяет.
+            conflicts.forEach { remove(it.session) }
+        }
+        hostMode = true
+        addPeer(newSession, assignedId = claimed)
+        return true
     }
 
     fun remove(session: MessageSession) {
@@ -111,6 +140,7 @@ class SwitchableTransport(private val scope: CoroutineScope) : ChatTransport {
         peers.clear()
         hostMode = false
         localReady = false
+        pinnedKeys.clear()
         _participants.value = emptyList()
     }
 
@@ -126,6 +156,7 @@ class SwitchableTransport(private val scope: CoroutineScope) : ChatTransport {
         if (peers.isEmpty()) {
             hostMode = false
             localReady = false
+            pinnedKeys.clear()
             _participants.value = emptyList()
         } else if (hostMode) {
             publishParticipants()
@@ -190,16 +221,18 @@ class SwitchableTransport(private val scope: CoroutineScope) : ChatTransport {
         }
     }
 
-    private fun addPeer(session: MessageSession) {
+    private fun addPeer(session: MessageSession, assignedId: String? = null) {
         val raw = session.peer.value
             ?: dev.trainchat.proto.DeviceInfo(role = dev.trainchat.proto.Role.GUEST, name = "Гость")
         val info = raw.copy(
             name = raw.name.take(dev.trainchat.proto.MAX_DEVICE_NAME_CHARS),
-            id = if (hostMode) hostAssignedId(raw.id) else raw.id,
+            id = assignedId ?: raw.id,
         )
         val peer = Peer(session = session, info = info)
         peers.add(peer)
-        jobs[session] = scope.launch {
+        // Проверка подписи — ECDSA + SHA-256: на Main она складывалась бы
+        // с потоком кадров фото и вешала интерфейс.
+        jobs[session] = scope.launch(workDispatcher) {
             session.messages.collect { message -> handle(peer, message) }
         }
         if (hostMode) publishParticipants()
@@ -211,30 +244,83 @@ class SwitchableTransport(private val scope: CoroutineScope) : ChatTransport {
                 _participants.value = message.participants
                 return
             }
-            _incoming.emit(message)
+            val accepted = verifyFromHost(message) ?: return
+            _incoming.emit(accepted)
             return
         }
 
         when (message) {
             is ChatMessageWire -> {
+                val accepted = signedFromPeerAccepted(
+                    senderId = message.senderId,
+                    senderKey = message.senderKey,
+                    signature = message.signature,
+                    expectedId = peer.info.id,
+                    expectedKey = peer.info.signingKey,
+                    payload = MessageSigner.chatPayload(
+                        roomId = roomId,
+                        senderId = message.senderId.orEmpty(),
+                        id = message.id,
+                        sentAtMillis = message.sentAtMillis,
+                        replyTo = message.replyTo,
+                        text = message.text,
+                        imageBase64 = message.imageBase64,
+                        imageChunks = message.imageChunks,
+                    ),
+                )
+                if (!accepted) return
                 // Идентичность всегда берём из аутентифицированной сессии:
                 // подставленный гостем senderId иначе выдал бы его за другого.
                 val enriched = message.copy(
                     senderId = peer.info.id,
                     senderName = peer.info.name,
+                    senderKey = peer.info.signingKey.takeIf { it.isNotBlank() },
                 )
                 _incoming.emit(enriched)
                 relay(peer, enriched)
             }
 
             is ChatEdit -> {
-                val enriched = message.copy(senderId = peer.info.id)
+                val accepted = signedFromPeerAccepted(
+                    senderId = message.senderId,
+                    senderKey = message.senderKey,
+                    signature = message.signature,
+                    expectedId = peer.info.id,
+                    expectedKey = peer.info.signingKey,
+                    payload = MessageSigner.editPayload(
+                        roomId = roomId,
+                        senderId = message.senderId.orEmpty(),
+                        id = message.id,
+                        text = message.text,
+                    ),
+                )
+                if (!accepted) return
+                val enriched = message.copy(
+                    senderId = peer.info.id,
+                    senderKey = peer.info.signingKey.takeIf { it.isNotBlank() },
+                )
                 _incoming.emit(enriched)
                 relay(peer, enriched)
             }
 
             is ChatDelete -> {
-                val enriched = message.copy(senderId = peer.info.id)
+                val accepted = signedFromPeerAccepted(
+                    senderId = message.senderId,
+                    senderKey = message.senderKey,
+                    signature = message.signature,
+                    expectedId = peer.info.id,
+                    expectedKey = peer.info.signingKey,
+                    payload = MessageSigner.deletePayload(
+                        roomId = roomId,
+                        senderId = message.senderId.orEmpty(),
+                        id = message.id,
+                    ),
+                )
+                if (!accepted) return
+                val enriched = message.copy(
+                    senderId = peer.info.id,
+                    senderKey = peer.info.signingKey.takeIf { it.isNotBlank() },
+                )
                 _incoming.emit(enriched)
                 relay(peer, enriched)
             }
@@ -246,7 +332,25 @@ class SwitchableTransport(private val scope: CoroutineScope) : ChatTransport {
             }
 
             is Reaction -> {
-                val enriched = message.copy(senderId = peer.info.id, senderName = peer.info.name)
+                val accepted = signedFromPeerAccepted(
+                    senderId = message.senderId,
+                    senderKey = message.senderKey,
+                    signature = message.signature,
+                    expectedId = peer.info.id,
+                    expectedKey = peer.info.signingKey,
+                    payload = MessageSigner.reactionPayload(
+                        roomId = roomId,
+                        senderId = message.senderId.orEmpty(),
+                        messageId = message.messageId,
+                        emoji = message.emoji,
+                    ),
+                )
+                if (!accepted) return
+                val enriched = message.copy(
+                    senderId = peer.info.id,
+                    senderName = peer.info.name,
+                    senderKey = peer.info.signingKey.takeIf { it.isNotBlank() },
+                )
                 _incoming.emit(enriched)
                 relay(peer, enriched)
             }
@@ -260,7 +364,26 @@ class SwitchableTransport(private val scope: CoroutineScope) : ChatTransport {
                 // Заголовок фото уже ушёл всем; без ретрансляции чанков
                 // второй гость получал карточку без картинки. Автора берём
                 // из сессии, чтобы чанк нельзя было подмешать в чужое фото.
-                val enriched = message.copy(senderId = peer.info.id)
+                val accepted = signedFromPeerAccepted(
+                    senderId = message.senderId,
+                    senderKey = message.senderKey,
+                    signature = message.signature,
+                    expectedId = peer.info.id,
+                    expectedKey = peer.info.signingKey,
+                    payload = MessageSigner.chunkPayload(
+                        roomId = roomId,
+                        senderId = message.senderId.orEmpty(),
+                        messageId = message.messageId,
+                        index = message.index,
+                        total = message.total,
+                        data = message.data,
+                    ),
+                )
+                if (!accepted) return
+                val enriched = message.copy(
+                    senderId = peer.info.id,
+                    senderKey = peer.info.signingKey.takeIf { it.isNotBlank() },
+                )
                 _incoming.emit(enriched)
                 relay(peer, enriched)
             }
@@ -283,6 +406,118 @@ class SwitchableTransport(private val scope: CoroutineScope) : ChatTransport {
 
             else -> _incoming.emit(message)
         }
+    }
+
+    /**
+     * Подписанное сообщение от гостя: подпись должна сходиться с ключом,
+     * выданным при подтверждении, а id — совпадать с id сессии. Неподписанные
+     * сообщения принимаем от legacy-пиров и атрибутируем по сессии.
+     */
+    private fun signedFromPeerAccepted(
+        senderId: String?,
+        senderKey: String?,
+        signature: String?,
+        expectedId: String,
+        expectedKey: String,
+        payload: ByteArray,
+    ): Boolean {
+        if (signature.isNullOrBlank()) return false
+        if (expectedKey.isBlank()) return false
+        if (senderId != expectedId) return false
+        if (senderKey != expectedKey) return false
+        return MessageSigner.verify(expectedKey, payload, signature)
+    }
+
+    /**
+     * Гость проверяет подпись ключом, который приписал хост, и закрепляет
+     * первый валидный ключ за senderId в пределах текущей сессии. При новом
+     * attach (реконнект) закрепление начинается заново: гарантия ограничена
+     * сессией, а стабильность id между реконнектами обеспечивает хост.
+     */
+    private fun verifyFromHost(message: Message): Message? {
+        val senderId: String?
+        val senderKey: String?
+        val signature: String?
+        val payload: ByteArray
+        when (message) {
+            is ChatMessageWire -> {
+                senderId = message.senderId
+                senderKey = message.senderKey
+                signature = message.signature
+                payload = MessageSigner.chatPayload(
+                    roomId = roomId,
+                    senderId = message.senderId.orEmpty(),
+                    id = message.id,
+                    sentAtMillis = message.sentAtMillis,
+                    replyTo = message.replyTo,
+                    text = message.text,
+                    imageBase64 = message.imageBase64,
+                    imageChunks = message.imageChunks,
+                )
+            }
+
+            is ChatEdit -> {
+                senderId = message.senderId
+                senderKey = message.senderKey
+                signature = message.signature
+                payload = MessageSigner.editPayload(
+                    roomId = roomId,
+                    senderId = message.senderId.orEmpty(),
+                    id = message.id,
+                    text = message.text,
+                )
+            }
+
+            is ChatDelete -> {
+                senderId = message.senderId
+                senderKey = message.senderKey
+                signature = message.signature
+                payload = MessageSigner.deletePayload(
+                    roomId = roomId,
+                    senderId = message.senderId.orEmpty(),
+                    id = message.id,
+                )
+            }
+
+            is Reaction -> {
+                senderId = message.senderId
+                senderKey = message.senderKey
+                signature = message.signature
+                payload = MessageSigner.reactionPayload(
+                    roomId = roomId,
+                    senderId = message.senderId.orEmpty(),
+                    messageId = message.messageId,
+                    emoji = message.emoji,
+                )
+            }
+
+            is ChatImageChunk -> {
+                senderId = message.senderId
+                senderKey = message.senderKey
+                signature = message.signature
+                payload = MessageSigner.chunkPayload(
+                    roomId = roomId,
+                    senderId = message.senderId.orEmpty(),
+                    messageId = message.messageId,
+                    index = message.index,
+                    total = message.total,
+                    data = message.data,
+                )
+            }
+
+            else -> return message
+        }
+        if (signature.isNullOrBlank()) {
+            // v4 всегда подписывает; неподписанное — отбрасываем.
+            return null
+        }
+        val id = senderId.orEmpty()
+        val key = senderKey.orEmpty()
+        if (id.isBlank() || key.isBlank()) return null
+        if (!MessageSigner.verify(key, payload, signature)) return null
+        val pinned = pinnedKeys.putIfAbsent(id, key)
+        if (pinned != null && pinned != key) return null
+        return message
     }
 
     private fun relay(origin: Peer, message: Message) {

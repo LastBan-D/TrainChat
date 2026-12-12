@@ -37,8 +37,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
-import org.junit.runner.RunWith
 import org.junit.rules.Timeout
+import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
@@ -81,34 +81,34 @@ class ConnectionManagerTest {
     @Test
     fun `host closeRoom delivers bye and stops guest reconnect`() {
         runBlocking {
-        val hostManager = ConnectionManager(context, scope, "host-pc", SwitchableTransport(scope))
-        val guestManager = ConnectionManager(context, scope, "guest-pc", SwitchableTransport(scope))
-        host = hostManager
-        guest = guestManager
+            val hostManager = ConnectionManager(context, scope, "host-pc", SwitchableTransport(scope))
+            val guestManager = ConnectionManager(context, scope, "guest-pc", SwitchableTransport(scope))
+            host = hostManager
+            guest = guestManager
 
-        hostManager.startHosting(port = ephemeralPort())
-        withTimeout(5_000) { hostManager.status.first { it == ConnectionStatus.Hosting } }
-        val payload = withTimeout(5_000) {
-            while (hostManager.pairing.value == null) {
-                kotlinx.coroutines.delay(20)
+            hostManager.startHosting(port = ephemeralPort(), bindHost = "127.0.0.1")
+            withTimeout(5_000) { hostManager.status.first { it == ConnectionStatus.Hosting } }
+            val payload = withTimeout(5_000) {
+                while (hostManager.pairing.value == null) {
+                    kotlinx.coroutines.delay(20)
+                }
+                hostManager.pairing.value
             }
-            hostManager.pairing.value
-        }
-        assertNotNull(payload)
+            assertNotNull(payload)
 
-        guestManager.joinAt(payload!!, "127.0.0.1")
-        withTimeout(10_000) { guestManager.status.first { it == ConnectionStatus.Connected } }
-        withTimeout(5_000) { hostManager.status.first { it == ConnectionStatus.Connected } }
+            guestManager.joinAt(payload!!, "127.0.0.1")
+            withTimeout(10_000) { guestManager.status.first { it == ConnectionStatus.Connected } }
+            withTimeout(5_000) { hostManager.status.first { it == ConnectionStatus.Connected } }
 
-        hostManager.closeRoom()
+            hostManager.closeRoom()
 
-        withTimeout(5_000) {
-            guestManager.status.first { it == ConnectionStatus.RoomClosed }
-        }
-        assertEquals(ConnectionStatus.RoomClosed, guestManager.status.value)
-        assertEquals("Ведущий закрыл комнату", guestManager.error.value)
+            withTimeout(5_000) {
+                guestManager.status.first { it == ConnectionStatus.RoomClosed }
+            }
+            assertEquals(ConnectionStatus.RoomClosed, guestManager.status.value)
+            assertEquals("Ведущий закрыл комнату", guestManager.error.value)
 
-        withTimeout(5_000) { hostManager.status.first { it == ConnectionStatus.Idle } }
+            withTimeout(5_000) { hostManager.status.first { it == ConnectionStatus.Idle } }
         }
     }
 
@@ -120,7 +120,7 @@ class ConnectionManagerTest {
             host = hostManager
             guest = guestManager
 
-            hostManager.startHosting(port = ephemeralPort())
+            hostManager.startHosting(port = ephemeralPort(), bindHost = "127.0.0.1")
             withTimeout(5_000) { hostManager.status.first { it == ConnectionStatus.Hosting } }
             val payload = withTimeout(5_000) {
                 while (hostManager.pairing.value == null) {
@@ -156,7 +156,7 @@ class ConnectionManagerTest {
             host = hostManager
             guest = guestManager
 
-            hostManager.startHosting(port = ephemeralPort())
+            hostManager.startHosting(port = ephemeralPort(), bindHost = "127.0.0.1")
             withTimeout(5_000) { hostManager.status.first { it == ConnectionStatus.Hosting } }
             val payload = withTimeout(5_000) {
                 while (hostManager.pairing.value == null) kotlinx.coroutines.delay(20)
@@ -193,7 +193,7 @@ class ConnectionManagerTest {
             host = hostManager
             guest = guestManager
 
-            hostManager.startHosting(port = ephemeralPort())
+            hostManager.startHosting(port = ephemeralPort(), bindHost = "127.0.0.1")
             withTimeout(5_000) { hostManager.status.first { it == ConnectionStatus.Hosting } }
             val payload = withTimeout(5_000) {
                 while (hostManager.pairing.value == null) kotlinx.coroutines.delay(20)
@@ -221,7 +221,7 @@ class ConnectionManagerTest {
             host = hostManager
             guest = guestManager
 
-            hostManager.startHosting(port = ephemeralPort())
+            hostManager.startHosting(port = ephemeralPort(), bindHost = "127.0.0.1")
             withTimeout(5_000) { hostManager.status.first { it == ConnectionStatus.Hosting } }
             val payload = withTimeout(5_000) {
                 while (hostManager.pairing.value == null) kotlinx.coroutines.delay(20)
@@ -261,7 +261,7 @@ class ConnectionManagerTest {
             host = hostManager
             guest = guestManager
 
-            hostManager.startHosting(port = ephemeralPort())
+            hostManager.startHosting(port = ephemeralPort(), bindHost = "127.0.0.1")
             withTimeout(5_000) { hostManager.status.first { it == ConnectionStatus.Hosting } }
             val payload = withTimeout(5_000) {
                 while (hostManager.pairing.value == null) kotlinx.coroutines.delay(20)
@@ -312,7 +312,7 @@ class ConnectionManagerTest {
             host = hostManager
             guest = firstGuest
 
-            hostManager.startHosting(port = ephemeralPort())
+            hostManager.startHosting(port = ephemeralPort(), bindHost = "127.0.0.1")
             withTimeout(5_000) { hostManager.status.first { it == ConnectionStatus.Hosting } }
             val payload = withTimeout(5_000) {
                 while (hostManager.pairing.value == null) kotlinx.coroutines.delay(20)
@@ -373,7 +373,7 @@ class ConnectionManagerTest {
             host = hostManager
             guest = guestManager
 
-            hostManager.startHosting(port = ephemeralPort())
+            hostManager.startHosting(port = ephemeralPort(), bindHost = "127.0.0.1")
             withTimeout(5_000) { hostManager.status.first { it == ConnectionStatus.Hosting } }
             val payload = withTimeout(5_000) {
                 while (hostManager.pairing.value == null) kotlinx.coroutines.delay(20)
@@ -428,7 +428,7 @@ class ConnectionManagerTest {
             host = hostManager
             guest = guestManager
 
-            hostManager.startHosting(port = ephemeralPort())
+            hostManager.startHosting(port = ephemeralPort(), bindHost = "127.0.0.1")
             withTimeout(5_000) { hostManager.status.first { it == ConnectionStatus.Hosting } }
             val payload = withTimeout(5_000) {
                 while (hostManager.pairing.value == null) kotlinx.coroutines.delay(20)
@@ -466,7 +466,7 @@ class ConnectionManagerTest {
             host = hostManager
             guest = guestManager
 
-            hostManager.startHosting(port = ephemeralPort())
+            hostManager.startHosting(port = ephemeralPort(), bindHost = "127.0.0.1")
             withTimeout(5_000) { hostManager.status.first { it == ConnectionStatus.Hosting } }
             val payload = withTimeout(5_000) {
                 while (hostManager.pairing.value == null) kotlinx.coroutines.delay(20)
@@ -506,7 +506,7 @@ class ConnectionManagerTest {
             host = hostManager
             guest = guestManager
 
-            hostManager.startHosting(port = ephemeralPort())
+            hostManager.startHosting(port = ephemeralPort(), bindHost = "127.0.0.1")
             withTimeout(5_000) { hostManager.status.first { it == ConnectionStatus.Hosting } }
             val firstPayload = withTimeout(5_000) {
                 while (hostManager.pairing.value == null) kotlinx.coroutines.delay(20)
@@ -525,7 +525,7 @@ class ConnectionManagerTest {
             // от нового PSK — старое одобрение не действует.
             hostManager.closeRoom()
             withTimeout(5_000) { hostManager.status.first { it == ConnectionStatus.Idle } }
-            hostManager.startHosting(port = ephemeralPort())
+            hostManager.startHosting(port = ephemeralPort(), bindHost = "127.0.0.1")
             withTimeout(5_000) { hostManager.status.first { it == ConnectionStatus.Hosting } }
             val secondPayload = withTimeout(5_000) {
                 while (hostManager.pairing.value == null) kotlinx.coroutines.delay(20)
@@ -574,7 +574,7 @@ class ConnectionManagerTest {
             host = hostManager
             guest = firstGuest
 
-            hostManager.startHosting(port = ephemeralPort())
+            hostManager.startHosting(port = ephemeralPort(), bindHost = "127.0.0.1")
             withTimeout(5_000) { hostManager.status.first { it == ConnectionStatus.Hosting } }
             val payload = withTimeout(5_000) {
                 while (hostManager.pairing.value == null) kotlinx.coroutines.delay(20)
@@ -633,13 +633,11 @@ class ConnectionManagerTest {
         assertEquals(thisInstall, SettingsStore.hostScopedToken("install-secret-0001", hostId))
     }
 
-    private fun ephemeralPayload(name: String): PairingPayload {
-        return PairingPayload(
-            port = ServerSocket(0).use { it.localPort },
-            pskBase64 = Base64.getEncoder().encodeToString(ByteArray(32) { 7 }),
-            displayName = name,
-        )
-    }
+    private fun ephemeralPayload(name: String): PairingPayload = PairingPayload(
+        port = ServerSocket(0).use { it.localPort },
+        pskBase64 = Base64.getEncoder().encodeToString(ByteArray(32) { 7 }),
+        displayName = name,
+    )
 
     /**
      * Эфемерный порт вместо стандартного 8988: тесты не должны зависеть от
@@ -702,7 +700,7 @@ class ConnectionManagerTest {
         host = hostManager
         guest = guestManager
 
-        hostManager.startHosting(port = ephemeralPort())
+        hostManager.startHosting(port = ephemeralPort(), bindHost = "127.0.0.1")
         withTimeout(5_000) { hostManager.status.first { it == ConnectionStatus.Hosting } }
         val payload = withTimeout(5_000) {
             while (hostManager.pairing.value == null) delay(20)
@@ -758,7 +756,7 @@ class ConnectionManagerTest {
         host = hostManager
         guest = guestManager
 
-        hostManager.startHosting(port = ephemeralPort())
+        hostManager.startHosting(port = ephemeralPort(), bindHost = "127.0.0.1")
         withTimeout(5_000) { hostManager.status.first { it == ConnectionStatus.Hosting } }
         val payload = withTimeout(5_000) {
             while (hostManager.pairing.value == null) delay(20)
@@ -822,7 +820,7 @@ class ConnectionManagerTest {
             extraManagers += guest1
             extraManagers += guest2
 
-            hostManager.startHosting(restore = ephemeralPayload("Host"))
+            hostManager.startHosting(restore = ephemeralPayload("Host"), bindHost = "127.0.0.1")
             withTimeout(10_000) { hostManager.status.first { it == ConnectionStatus.Hosting } }
             val payload = withTimeout(10_000) {
                 while (hostManager.pairing.value == null) delay(20)
@@ -895,7 +893,7 @@ class ConnectionManagerTest {
             extraManagers += guest1
             extraManagers += guest2
 
-            hostManager.startHosting(restore = ephemeralPayload("Host"))
+            hostManager.startHosting(restore = ephemeralPayload("Host"), bindHost = "127.0.0.1")
             withTimeout(10_000) { hostManager.status.first { it == ConnectionStatus.Hosting } }
             val payload = withTimeout(10_000) {
                 while (hostManager.pairing.value == null) delay(20)
@@ -938,7 +936,7 @@ class ConnectionManagerTest {
         val hostManager = ConnectionManager(context, scope, "host-pc", SwitchableTransport(scope))
         host = hostManager
 
-        hostManager.startHosting(port = ephemeralPort())
+        hostManager.startHosting(port = ephemeralPort(), bindHost = "127.0.0.1")
         withTimeout(5_000) { hostManager.status.first { it == ConnectionStatus.Hosting } }
         val first = withTimeout(5_000) {
             while (hostManager.pairing.value == null) delay(20)
@@ -949,7 +947,7 @@ class ConnectionManagerTest {
         // Отложенный disconnect() из closeRoom не должен погасить комнату,
         // созданную сразу после закрытия.
         hostManager.closeRoom()
-        hostManager.startHosting(port = ephemeralPort())
+        hostManager.startHosting(port = ephemeralPort(), bindHost = "127.0.0.1")
 
         // Старое Hosting не считается: дожидаемся нового pairing и проверяем,
         // что комната жива и не ушла в Idle после отложенного disconnect.
@@ -962,5 +960,115 @@ class ConnectionManagerTest {
         assertNotEquals(first, second)
         delay(500)
         assertEquals(ConnectionStatus.Hosting, hostManager.status.value)
+    }
+
+    @Test
+    fun `signed chat crosses the room with its author`() = runBlocking {
+        val hostTransport = SwitchableTransport(scope)
+        val guestTransport = SwitchableTransport(scope)
+        val hostManager = ConnectionManager(
+            context,
+            scope,
+            "host-pc",
+            hostTransport,
+            localDeviceId = "host-id",
+        )
+        val guestManager = ConnectionManager(
+            context,
+            scope,
+            "guest-pc",
+            guestTransport,
+            localDeviceId = "guest-id",
+        )
+        host = hostManager
+        guest = guestManager
+        val hostChat = dev.trainchat.chat.ChatRepository(
+            hostTransport,
+            scope,
+            localId = "host-id",
+            localName = "Host",
+        )
+        val guestChat = dev.trainchat.chat.ChatRepository(
+            guestTransport,
+            scope,
+            localId = "guest-id",
+            localName = "Guest",
+        )
+        hostChat.start()
+        guestChat.start()
+
+        hostManager.startHosting(port = ephemeralPort(), bindHost = "127.0.0.1")
+        withTimeout(5_000) { hostManager.status.first { it == ConnectionStatus.Hosting } }
+        val payload = withTimeout(5_000) {
+            while (hostManager.pairing.value == null) delay(20)
+            hostManager.pairing.value!!
+        }
+        guestManager.joinAt(payload, "127.0.0.1")
+        withTimeout(10_000) { guestManager.status.first { it == ConnectionStatus.Connected } }
+
+        hostChat.switchRoom("room-1")
+        guestChat.switchRoom("room-1")
+        guestChat.send("привет")
+
+        val received = withTimeout(10_000) {
+            hostChat.messages.first { list -> list.any { it.text == "привет" } }
+        }.first { it.text == "привет" }
+        assertEquals("автор определяется ключом, а не подставленным id", "guest-id", received.senderId)
+    }
+
+    @Test
+    fun `unsigned chat from a signed peer is dropped`() = runBlocking {
+        val hostTransport = SwitchableTransport(scope)
+        val guestTransport = SwitchableTransport(scope)
+        val hostManager = ConnectionManager(
+            context,
+            scope,
+            "host-pc",
+            hostTransport,
+            localDeviceId = "host-id",
+        )
+        val guestManager = ConnectionManager(
+            context,
+            scope,
+            "guest-pc",
+            guestTransport,
+            localDeviceId = "guest-id",
+        )
+        host = hostManager
+        guest = guestManager
+        val hostChat = dev.trainchat.chat.ChatRepository(
+            hostTransport,
+            scope,
+            localId = "host-id",
+            localName = "Host",
+        )
+        hostChat.start()
+
+        hostManager.startHosting(port = ephemeralPort(), bindHost = "127.0.0.1")
+        withTimeout(5_000) { hostManager.status.first { it == ConnectionStatus.Hosting } }
+        val payload = withTimeout(5_000) {
+            while (hostManager.pairing.value == null) delay(20)
+            hostManager.pairing.value!!
+        }
+        guestManager.joinAt(payload, "127.0.0.1")
+        withTimeout(10_000) { guestManager.status.first { it == ConnectionStatus.Connected } }
+        hostChat.switchRoom("room-1")
+
+        // v4-гость обязан подписывать: без подписи сообщение не принимается,
+        // даже если senderId выглядит как id хоста.
+        guestTransport.send(
+            dev.trainchat.proto.ChatMessageWire(
+                id = "spoof",
+                text = "я хост",
+                sentAtMillis = 1L,
+                senderId = "host-id",
+            ),
+        )
+        delay(1_000)
+
+        assertTrue(
+            "неподписанное сообщение v4-пира не должно попасть в чат",
+            hostChat.messages.value.none { it.text == "я хост" },
+        )
     }
 }

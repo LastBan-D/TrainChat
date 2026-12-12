@@ -42,7 +42,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalContext
@@ -99,16 +98,15 @@ fun JoinRoomScreen(
     // После появления клавиатуры поле нужно прокрутить в видимую область:
     // imePadding уменьшает вьюпорт, а фокус сам по себе не гарантирует,
     // что нижнее поле не останется под клавиатурой.
-    fun Modifier.scrollIntoViewOnFocus(requester: BringIntoViewRequester): Modifier =
-        bringIntoViewRequester(requester)
-            .onFocusChanged { state ->
-                if (state.isFocused) {
-                    scrollScope.launch {
-                        delay(250)
-                        requester.bringIntoView()
-                    }
+    fun Modifier.scrollIntoViewOnFocus(requester: BringIntoViewRequester): Modifier = bringIntoViewRequester(requester)
+        .onFocusChanged { state ->
+            if (state.isFocused) {
+                scrollScope.launch {
+                    delay(250)
+                    requester.bringIntoView()
                 }
             }
+        }
 
     fun openAppSettings() {
         try {
@@ -316,8 +314,12 @@ fun JoinRoomScreen(
                     )
                 }
 
-                if (!connecting && !hasError && !permissionDenied && permissionResolved &&
-                    wifiGranted && cameraGranted
+                if (!connecting &&
+                    !hasError &&
+                    !permissionDenied &&
+                    permissionResolved &&
+                    wifiGranted &&
+                    cameraGranted
                 ) {
                     Text(
                         text = stringResource(R.string.join_scan_hint),
@@ -463,7 +465,8 @@ fun JoinRoomScreen(
                         onClick = {
                             lastPayload?.let { connection.joinAt(it, manualIp) }
                         },
-                        enabled = manualIp.isNotBlank() && !manualIpInvalid &&
+                        enabled = manualIp.isNotBlank() &&
+                            !manualIpInvalid &&
                             lastPayload != null &&
                             manualAddressAllowed,
                         modifier = Modifier.fillMaxWidth().height(48.dp),

@@ -12,6 +12,7 @@ import dev.trainchat.proto.Role
 import dev.trainchat.proto.SystemEvent
 import dev.trainchat.transport.FakeLinkPair
 import dev.trainchat.transport.Link
+import java.util.Base64
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
@@ -27,7 +28,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.Timeout
-import java.util.Base64
 
 /**
  * Два «телефона» в одном процессе: реальный шифрованный канал, рукопожатие
@@ -81,13 +81,13 @@ class VirtualPhonesIntegrationTest {
 
         val hostSession = MessageSession(
             channel = hostChannel,
-            local = DeviceInfo(role = Role.HOST, name = "Pixel"),
+            local = DeviceInfo(role = Role.HOST, name = "Pixel", id = "host-device"),
             scope = backgroundScope,
             workDispatcher = dispatcher,
         )
         val guestSession = MessageSession(
             channel = guestChannel,
-            local = DeviceInfo(role = Role.GUEST, name = "Galaxy"),
+            local = DeviceInfo(role = Role.GUEST, name = "Galaxy", id = "guest-device"),
             scope = backgroundScope,
             workDispatcher = dispatcher,
         )

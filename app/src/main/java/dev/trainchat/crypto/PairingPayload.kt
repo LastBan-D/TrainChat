@@ -75,7 +75,7 @@ data class PairingPayload(
                 ":((:[0-9A-Fa-f]{1,4}){1,7}|:)|" +
                 "([0-9A-Fa-f]{1,4}:){6}${IPV4_OCTET}(\\.${IPV4_OCTET}){3}|" +
                 "::(ffff(:0{1,4}){0,1}:)?([0-9A-Fa-f]{1,4}:){0,4}" +
-                    "${IPV4_OCTET}(\\.${IPV4_OCTET}){3}|" +
+                "${IPV4_OCTET}(\\.${IPV4_OCTET}){3}|" +
                 "([0-9A-Fa-f]{1,4}:){1,4}:${IPV4_OCTET}(\\.${IPV4_OCTET}){3})",
         )
 
@@ -167,13 +167,11 @@ data class PairingPayload(
             )
         }
 
-        private fun decodePsk(encoded: String): ByteArray =
-            runCatching { Base64.getDecoder().decode(encoded) }
-                .getOrElse { throw IllegalArgumentException("PSK не декодируется") }
+        private fun decodePsk(encoded: String): ByteArray = runCatching { Base64.getDecoder().decode(encoded) }
+            .getOrElse { throw IllegalArgumentException("PSK не декодируется") }
 
-        private fun encodeText(value: String): String =
-            Base64.getUrlEncoder().withoutPadding()
-                .encodeToString(value.toByteArray(StandardCharsets.UTF_8))
+        private fun encodeText(value: String): String = Base64.getUrlEncoder().withoutPadding()
+            .encodeToString(value.toByteArray(StandardCharsets.UTF_8))
 
         private fun decodeText(value: String): String = runCatching {
             String(Base64.getUrlDecoder().decode(value), StandardCharsets.UTF_8)

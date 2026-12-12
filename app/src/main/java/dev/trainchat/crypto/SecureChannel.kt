@@ -1,16 +1,18 @@
 package dev.trainchat.crypto
 
 import dev.trainchat.diag.DiagnosticsLog
+import dev.trainchat.proto.Role
 import dev.trainchat.transport.FrameChannel
 import dev.trainchat.transport.Link
-import dev.trainchat.proto.Role
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -24,8 +26,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
-import kotlin.time.Duration
-import kotlin.time.Duration.Companion.seconds
 
 enum class SecureChannelState {
     Idle,
@@ -132,9 +132,8 @@ class SecureChannel(
      * «неверный ключ»: превращаем молчаливый конец потока в IOException,
      * чтобы ConnectionManager отнёс его к временным ошибкам и повторил.
      */
-    private suspend fun awaitFrame(expected: String): ByteArray =
-        raw.incoming.firstOrNull()
-            ?: throw java.io.IOException("канал закрыт собеседником до $expected")
+    private suspend fun awaitFrame(expected: String): ByteArray = raw.incoming.firstOrNull()
+        ?: throw java.io.IOException("канал закрыт собеседником до $expected")
 
     private suspend fun exchange(): Pair<ByteArray, ByteArray> {
         val keyPair = CryptoPrimitives.generateEphemeralKeyPair()

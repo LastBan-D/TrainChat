@@ -1,9 +1,9 @@
 package dev.trainchat.crypto
 
+import javax.crypto.AEADBadTagException
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertThrows
 import org.junit.Test
-import javax.crypto.AEADBadTagException
 
 class CryptoPrimitivesTest {
 

@@ -6,29 +6,29 @@ import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import dev.trainchat.chat.ChatRepository
 import dev.trainchat.chat.ChatSessionBoundary
-import dev.trainchat.crypto.PairingPayload
-import dev.trainchat.crypto.RoomId
 import dev.trainchat.chat.SwitchableTransport
 import dev.trainchat.connect.ConnectionManager
 import dev.trainchat.connect.ConnectionStatus
+import dev.trainchat.crypto.AndroidKeyStoreDeviceIdentity
+import dev.trainchat.crypto.PairingPayload
+import dev.trainchat.crypto.RoomId
 import dev.trainchat.data.EncryptedMessageStore
 import dev.trainchat.data.RoomHistoryRepository
-import dev.trainchat.diag.DiagnosticsLog
 import dev.trainchat.data.SettingsStore
+import dev.trainchat.diag.DiagnosticsLog
 import dev.trainchat.media.MediaLibraryStore
 import dev.trainchat.media.MediaProbe
-import dev.trainchat.media.PlaybackController
 import dev.trainchat.media.MovieLibrary
 import dev.trainchat.media.MovieProbeTokens
-import dev.trainchat.media.MovieSelectionResolver
+import dev.trainchat.media.PlaybackController
 import dev.trainchat.media.RemoteControlGuard
 import dev.trainchat.media.ShaProbeGuard
 import dev.trainchat.notify.ChatNotificationCoordinator
-import dev.trainchat.service.ChatSyncService
-import dev.trainchat.sync.SyncEngine
 import dev.trainchat.proto.MediaInfo
 import dev.trainchat.proto.MediaUpdate
 import dev.trainchat.proto.PlaybackAction
+import dev.trainchat.service.ChatSyncService
+import dev.trainchat.sync.SyncEngine
 import dev.trainchat.util.bestEffort
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
@@ -80,6 +80,9 @@ object AppGraph {
     /** URI, для которых уже идёт фоновый SHA: не запускаем второй. */
     private val shaProbes = ShaProbeGuard()
 
+    /** Выбор фильма и SHA-256 вынесены из графа (см. [MovieSelectionCoordinator]). */
+    private lateinit var movieSelection: MovieSelectionCoordinator
+
     lateinit var chat: ChatRepository
         private set
 
@@ -110,6 +113,7 @@ object AppGraph {
             )
         }
         scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + crashHandler)
+        movieSelection = MovieSelectionCoordinator(appContext, scope, pickerProbeTokens, shaProbes)
         val deviceName = Build.MODEL ?: "Android"
         // Стабильный id установки: без него после перезапуска собеседник
         // считал бы устройство новым и отвергал правки старых сообщений.
@@ -205,12 +209,14 @@ object AppGraph {
 
         transport = SwitchableTransport(scope)
         transport.configureLocal(deviceId, deviceName)
+        val identity = AndroidKeyStoreDeviceIdentity
         chat = ChatRepository(
             transport = transport,
             scope = scope,
             store = EncryptedMessageStore(appContext),
             localId = deviceId,
             localName = deviceName,
+            identity = identity,
             isConnected = {
                 ::connection.isInitialized && connection.status.value == ConnectionStatus.Connected
             },
@@ -222,6 +228,7 @@ object AppGraph {
             scope = scope,
             deviceName = deviceName,
             localDeviceId = deviceId,
+            identity = identity,
             transport = transport,
             localMedia = { MovieLibrary.info.value },
             requireApproval = true,
@@ -423,7 +430,8 @@ object AppGraph {
                     // Иначе «null» означает «нет свежего якоря/смещения», и
                     // сброс скорости ломал начатую коррекцию.
                     val error = sync.errorMsFor(player.currentPosition)
-                    if (error != null && kotlin.math.abs(error) < SPEED_RESET_DEAD_ZONE_MS &&
+                    if (error != null &&
+                        kotlin.math.abs(error) < SPEED_RESET_DEAD_ZONE_MS &&
                         player.playbackParameters.speed != 1f
                     ) {
                         player.setPlaybackSpeed(1f)
@@ -451,11 +459,10 @@ object AppGraph {
      * Намерение играть, а не «кадры прямо сейчас идут»: при буферизации
      * `isPlaying == false`, хотя пользователь паузу не нажимал.
      */
-    private fun playbackIntent(player: ExoPlayer?): Boolean =
-        player != null &&
-            player.currentMediaItem != null &&
-            player.playWhenReady &&
-            player.playbackState != Player.STATE_ENDED
+    private fun playbackIntent(player: ExoPlayer?): Boolean = player != null &&
+        player.currentMediaItem != null &&
+        player.playWhenReady &&
+        player.playbackState != Player.STATE_ENDED
 
     /**
      * Периодическая синхронизация на уровне приложения: продолжает работать,
@@ -510,147 +517,16 @@ object AppGraph {
         _openChatEvents.value += 1
     }
 
-    /**
-     * Досчитать SHA-256 для фильма, выбранного из библиотеки, если хеша нет
-     * (старая запись, прерванный probe, сбой чтения в прошлой сессии).
-     * Имя и метаданные не трогаем — только хеш.
-     */
+    /** Досчитать SHA-256 выбранного фильма (см. [MovieSelectionCoordinator]). */
     fun ensureMovieSha(uri: android.net.Uri) {
         if (!initialized) return
-        val key = uri.toString()
-        // Только для записей библиотеки: SHA без имени создал бы в библиотеке
-        // безымянную запись.
-        if (MediaLibraryStore.movies.value.none { it.uri == key }) return
-        // Picker-probe того же файла уже считает SHA, да и повторный тап по
-        // записи не должен запускать второй полный расчёт.
-        if (pickerProbeTokens.isActive(key)) return
-        scope.launch {
-            // tryStart внутри корутины: отменённый scope не оставит URI
-            // навсегда в guard.
-            if (!shaProbes.tryStart(key)) return@launch
-            try {
-                val sha = withContext(Dispatchers.IO) {
-                    runCatching { MediaProbe.sha256(appContext, uri) }.getOrNull()
-                } ?: return@launch
-                MediaLibraryStore.upsertInfo(uri, null, MediaInfo(sha256 = sha))
-                if (MovieLibrary.uri.value == uri) {
-                    val current = MovieLibrary.info.value ?: MediaInfo()
-                    MovieLibrary.setInfo(current.copy(sha256 = sha))
-                }
-            } finally {
-                shaProbes.finish(key)
-            }
-        }
+        movieSelection.ensureMovieSha(uri)
     }
 
-    /**
-     * Выбор фильма через системный picker.
-     *
-     * Две фазы: сначала быстрые метаданные — имя сразу уходит в UI, настройки
-     * и библиотеку; затем отдельно SHA-256. Так большой/облачный файл не
-     * держит заглушку до конца хеширования, но хеш всё равно считается
-     * (от него зависят выбор фильма по хешу и проверка расхождения файлов).
-     * Резолв идёт в app-scope: уход с экрана не отменяет имя/параметры.
-     */
+    /** Выбор фильма через системный picker (см. [MovieSelectionCoordinator]). */
     fun selectPickedMovie(uri: android.net.Uri) {
         if (!initialized) return
-        val key = uri.toString()
-        val token = pickerProbeTokens.next(key)
-        // Выбор фиксируем сразу: пользователь мог закрыть экран.
-        MovieLibrary.select(uri = uri, name = null, info = null)
-        // Имя прежнего файла не гасим, пока выбор не сменился: повторный
-        // picker того же URI с неудачным probe не должен показывать заглушку
-        // вместо уже известного имени.
-        if (dev.trainchat.data.shouldClearMovieName(SettingsStore.movieUri, key)) {
-            SettingsStore.movieName = null
-        }
-        SettingsStore.movieUri = key
-        MovieLibrary.setProbing(true)
-
-        // scope — Main.immediate: публикация и записи в store идут на Main,
-        // поэтому не гоняются с другими выборами и сканированием библиотеки.
-        scope.launch {
-            try {
-                withContext(Dispatchers.IO) {
-                    runCatching {
-                        appContext.contentResolver.takePersistableUriPermission(
-                            uri,
-                            android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION,
-                        )
-                    }
-                }
-
-                val resolver = MovieSelectionResolver(
-                    probeMetadata = { u, n -> MediaProbe.probe(appContext, u, n) },
-                    probeSha256 = { u ->
-                        // ensureMovieSha/restore уже считает SHA этого файла —
-                        // второй полный проход по большому/облачному файлу не нужен.
-                        if (shaProbes.isActive(u.toString())) {
-                            null
-                        } else {
-                            MediaProbe.sha256(appContext, u)
-                        }
-                    },
-                )
-                val info = try {
-                    resolver.resolve(uri, null) { metadata ->
-                        if (!pickerProbeTokens.isCurrent(key, token)) return@resolve false
-                        if (MovieLibrary.uri.value != uri || SettingsStore.movieUri != uri.toString()) {
-                            return@resolve false
-                        }
-                        // Имя не подставляем заглушкой: при неудачном probe пусть
-                        // восстановление при следующем старте перезапросит его.
-                        val name = metadata?.name
-                        if (name != null) SettingsStore.movieName = name
-                        // update, а не select: выбор уже зафиксирован в начале.
-                        MovieLibrary.update(name = name, info = metadata)
-                        MediaLibraryStore.upsertInfo(uri, name, metadata)
-                        true
-                    }
-                } finally {
-                    // Индикатор гасим только у актуального picker-probe: старая
-                    // корутина не должна скрыть «Проверяем файл…» у нового выбора.
-                    if (pickerProbeTokens.isCurrent(key, token) && MovieLibrary.uri.value == uri) {
-                        MovieLibrary.setProbing(false)
-                    }
-                }
-
-                // Повторный picker того же URI делает этот результат устаревшим.
-                if (!pickerProbeTokens.isCurrent(key, token)) return@launch
-                // Хеш сохраняем в библиотеку для этого URI, даже если сейчас
-                // выбран другой фильм: вернувшись к A позже, пользователь
-                // получит готовый SHA, а не запись без хеша. Метаданные без
-                // хеша для невыбранного URI не добавляем — иначе фильм попадёт
-                // в библиотеку без SHA и без запущенного probe.
-                if (info?.sha256 != null) MediaLibraryStore.upsertInfo(uri, info.name, info)
-                if (MovieLibrary.uri.value != uri || SettingsStore.movieUri != uri.toString()) {
-                    return@launch
-                }
-                // SHA мог успеть досчитать ensureMovieSha/restore, пока шёл
-                // metadata-probe: не затираем его null-хешем.
-                val storedSha = MediaLibraryStore.movies.value
-                    .firstOrNull { it.uri == key }?.sha256
-                MovieLibrary.setInfo(
-                    if (info?.sha256 == null && storedSha != null) {
-                        info?.copy(sha256 = storedSha)
-                    } else {
-                        info
-                    },
-                )
-                // null-имя не затирает уже известное имя записи в библиотеке.
-                MediaLibraryStore.upsertInfo(uri, MovieLibrary.name.value, info)
-            } finally {
-                pickerProbeTokens.finish(key, token)
-                // SHA picker не получился (или был пропущен из-за guard), но
-                // файл уже в библиотеке: досчитываем, чтобы выбор из библиотеки
-                // не остался без хеша. ensureMovieSha сам проверит запись.
-                if (MovieLibrary.uri.value == uri && SettingsStore.movieUri == key &&
-                    MovieLibrary.info.value?.sha256 == null
-                ) {
-                    ensureMovieSha(uri)
-                }
-            }
-        }
+        movieSelection.selectPickedMovie(uri)
     }
 
     /**

@@ -2,10 +2,11 @@ package dev.trainchat.data
 
 import android.content.Context
 import android.content.SharedPreferences
-import android.security.keystore.KeyPermanentlyInvalidatedException
 import androidx.core.content.edit
 import dev.trainchat.crypto.PairingPayload
 import dev.trainchat.diag.DiagnosticsLog
+import java.io.File
+import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -19,10 +20,6 @@ import kotlinx.serialization.SerializationException
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
-import java.io.File
-import java.util.UUID
-import javax.crypto.AEADBadTagException
-import java.security.UnrecoverableKeyException
 
 @Serializable
 data class RoomHistoryEntry(
@@ -110,6 +107,11 @@ object RoomHistoryRepository {
 
     @Volatile
     private var initialized = false
+
+    /** Файл не прочитан (I/O/KeyStore): до успешного чтения писать нельзя. */
+    @Volatile
+    private var readFailed = false
+
     private lateinit var file: File
 
     private val _entries = MutableStateFlow<List<RoomHistoryEntry>>(emptyList())
@@ -129,6 +131,13 @@ object RoomHistoryRepository {
             val loaded = load()
             _entries.value = loaded.entries
             _lastSession.value = loaded.lastSession
+            readFailed = loaded.readFailed
+            if (loaded.readFailed) {
+                // Файл не прочитан: не перезаписываем его и не мигрируем
+                // legacy-prefs, иначе транзиентный сбой станет потерей.
+                initialized = true
+                return
+            }
             if (loaded.rewrite) {
                 writeLocked(loaded.entries, loaded.lastSession)
             }
@@ -251,15 +260,17 @@ object RoomHistoryRepository {
         val entries: List<RoomHistoryEntry>,
         val lastSession: LastSession?,
         val rewrite: Boolean = false,
+        /** Файл не прочитан (I/O/KeyStore): писать поверх нельзя. */
+        val readFailed: Boolean = false,
     )
 
     private fun load(): LoadResult {
         if (!file.exists()) return LoadResult(emptyList(), null)
         val bytes = runCatching { file.readBytes() }.getOrElse {
             DiagnosticsLog.add("история комнат: файл не прочитан: ${it.message}")
-            return LoadResult(emptyList(), null)
+            return LoadResult(emptyList(), null, readFailed = true)
         }
-        if (bytes.size <= 12) {
+        if (bytes.size <= EncryptedFileFormat.IV_BYTES) {
             // Слишком короткий файл — точно битый: карантин, ключ не трогаем.
             quarantine()
             return LoadResult(emptyList(), null)
@@ -267,8 +278,7 @@ object RoomHistoryRepository {
         val plain = try {
             cipher.decrypt(bytes)
         } catch (error: Throwable) {
-            handleCryptoFailure(error)
-            return LoadResult(emptyList(), null)
+            return LoadResult(emptyList(), null, readFailed = handleCryptoFailure(error))
         }
         val text = plain.toString(Charsets.UTF_8)
         val legacyFormat = cipher.needsRewrite(bytes)
@@ -295,10 +305,12 @@ object RoomHistoryRepository {
         }
     }
 
-    private fun handleCryptoFailure(error: Throwable) {
-        val chain = generateSequence(error) { it.cause }.toList()
-        val badTag = chain.any { it is AEADBadTagException }
-        if (badTag) {
+    /**
+     * @return true — файл оставлен на месте (транзиентный сбой), писать
+     *   поверх него нельзя.
+     */
+    private fun handleCryptoFailure(error: Throwable): Boolean {
+        if (error.isCorruptCiphertext()) {
             // Несовпадение тега — это может быть битый файл, а не потерянный
             // ключ. Карантин сохраняем, ключ НЕ удаляем: иначе повреждённый
             // файл (или подменённый, или со снятым AAD-префиксом) уничтожал
@@ -306,22 +318,19 @@ object RoomHistoryRepository {
             // сам сообщает, что он непригоден.
             quarantine()
             DiagnosticsLog.add("история комнат: файл повреждён, копия сохранена в .bak")
-            return
+            return false
         }
-        val keyLost = chain.any {
-            it is KeyPermanentlyInvalidatedException ||
-                it is UnrecoverableKeyException
-        }
-        if (!keyLost) {
+        if (!error.isLostKey()) {
             // I/O и прочее: файл не удаляем — возможно, прочитается позже.
             DiagnosticsLog.add("история комнат: ошибка чтения: ${error.message}")
-            return
+            return true
         }
         // Сначала убираем битый файл, только потом ключ: иначе карантин
         // нечего будет делать, а данные потеряются без следа.
         quarantine()
         cipher.resetKey()
         DiagnosticsLog.add("история комнат: ключ повреждён, история сброшена")
+        return false
     }
 
     private fun deleteQuarantine() {
@@ -350,6 +359,12 @@ object RoomHistoryRepository {
         entries: List<RoomHistoryEntry>,
         lastSession: LastSession?,
     ): Boolean = try {
+        if (readFailed) {
+            // Файл не прочитан: запись поверх могла бы уничтожить список
+            // комнат и PSK. Пробуем снова только при следующем запуске.
+            DiagnosticsLog.add("история комнат: запись отложена — файл не прочитан")
+            return false
+        }
         val plain = json.encodeToString(RoomHistoryFile(entries, lastSession))
             .toByteArray(Charsets.UTF_8)
         val encrypted = cipher.encrypt(plain)
@@ -438,6 +453,7 @@ object RoomHistoryRepository {
                     cipher = testCipher
                     writer = testWriter
                     initialized = false
+                    readFailed = false
                     _entries.value = emptyList()
                     _lastSession.value = null
                 }

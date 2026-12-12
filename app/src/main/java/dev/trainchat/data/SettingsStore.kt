@@ -61,8 +61,7 @@ object SettingsStore {
         }
 
     /** Позиция просмотра для конкретного фильма (0 — начинать сначала). */
-    fun resumePosition(uri: String): Long =
-        prefs?.getLong("resume_${uri.hashCode()}", 0L) ?: 0L
+    fun resumePosition(uri: String): Long = prefs?.getLong("resume_${uri.hashCode()}", 0L) ?: 0L
 
     fun setResumePosition(uri: String, positionMs: Long) {
         prefs?.edit()?.putLong("resume_${uri.hashCode()}", positionMs.coerceAtLeast(0L))?.apply()
@@ -109,8 +108,7 @@ object SettingsStore {
      * повторный вызов в одном процессе отдаёт то же значение, а разные
      * процессы («устройства») получают разные токены.
      */
-    fun hostScopedToken(hostId: String): String =
-        hostScopedTokens.getOrPut(hostId) { hostScopedToken(installToken(), hostId) }
+    fun hostScopedToken(hostId: String): String = hostScopedTokens.getOrPut(hostId) { hostScopedToken(installToken(), hostId) }
 
     /**
      * То же, но с явным install-секретом: `ConnectionManager` привязывает

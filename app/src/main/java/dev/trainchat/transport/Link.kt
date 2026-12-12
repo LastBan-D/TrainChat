@@ -1,7 +1,5 @@
 package dev.trainchat.transport
 
-import kotlinx.coroutines.flow.Flow
-
 /**
  * Канал обмена кадрами между двумя устройствами.
  *

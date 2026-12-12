@@ -2,6 +2,11 @@ package dev.trainchat.net
 
 import android.net.Network
 import dev.trainchat.util.bestEffort
+import java.net.DatagramPacket
+import java.net.DatagramSocket
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.SocketTimeoutException
 import java.security.MessageDigest
 import java.security.SecureRandom
 import javax.crypto.Mac
@@ -10,11 +15,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
-import java.net.DatagramPacket
-import java.net.DatagramSocket
-import java.net.InetAddress
-import java.net.InetSocketAddress
-import java.net.SocketTimeoutException
 
 data class DiscoveredHost(
     val address: String,
@@ -96,46 +96,45 @@ object UdpDiscovery {
         psk: ByteArray,
         timeoutMs: Long = 15_000,
         network: Network? = null,
-    ): DiscoveredHost? =
-        withContext(Dispatchers.IO) {
-            DatagramSocket().use { socket ->
-                network?.bindSocket(socket)
-                socket.broadcast = true
-                socket.soTimeout = 1_000
+    ): DiscoveredHost? = withContext(Dispatchers.IO) {
+        DatagramSocket().use { socket ->
+            network?.bindSocket(socket)
+            socket.broadcast = true
+            socket.soTimeout = 1_000
 
-                val broadcast = runCatching { InetAddress.getByName("255.255.255.255") }.getOrNull()
-                    ?: return@withContext null
+            val broadcast = runCatching { InetAddress.getByName("255.255.255.255") }.getOrNull()
+                ?: return@withContext null
 
-                val deadline = System.currentTimeMillis() + timeoutMs
-                var nonce: String? = null
+            val deadline = System.currentTimeMillis() + timeoutMs
+            var nonce: String? = null
 
-                while (System.currentTimeMillis() < deadline) {
-                    if (nonce == null) {
-                        nonce = newNonce()
-                        val query = buildQuery(nonce, psk).toByteArray()
-                        bestEffort {
-                            socket.send(DatagramPacket(query, query.size, broadcast, port))
-                        }
+            while (System.currentTimeMillis() < deadline) {
+                if (nonce == null) {
+                    nonce = newNonce()
+                    val query = buildQuery(nonce, psk).toByteArray()
+                    bestEffort {
+                        socket.send(DatagramPacket(query, query.size, broadcast, port))
                     }
-
-                    val buffer = ByteArray(MAX_PACKET)
-                    val packet = DatagramPacket(buffer, buffer.size)
-                    try {
-                        socket.receive(packet)
-                    } catch (_: SocketTimeoutException) {
-                        // Повторяем запрос с новым nonce: ответ на старый уже не ждём.
-                        nonce = null
-                        continue
-                    }
-
-                    val text = String(packet.data, 0, packet.length)
-                    val source = packet.address ?: continue
-                    parseAnswer(psk, nonce, text, source.hostAddress ?: continue)
-                        ?.let { return@withContext it }
                 }
-                null
+
+                val buffer = ByteArray(MAX_PACKET)
+                val packet = DatagramPacket(buffer, buffer.size)
+                try {
+                    socket.receive(packet)
+                } catch (_: SocketTimeoutException) {
+                    // Повторяем запрос с новым nonce: ответ на старый уже не ждём.
+                    nonce = null
+                    continue
+                }
+
+                val text = String(packet.data, 0, packet.length)
+                val source = packet.address ?: continue
+                parseAnswer(psk, nonce, text, source.hostAddress ?: continue)
+                    ?.let { return@withContext it }
             }
+            null
         }
+    }
 
     internal fun buildQuery(nonce: String, psk: ByteArray): String {
         val mac = hmac(psk, "$QUERY_PREFIX|$nonce")
@@ -209,6 +208,5 @@ object UdpDiscovery {
     }
 
     /** Сравнение без раннего выхода по времени. */
-    private fun constantTimeEquals(a: String, b: String): Boolean =
-        MessageDigest.isEqual(a.toByteArray(Charsets.UTF_8), b.toByteArray(Charsets.UTF_8))
+    private fun constantTimeEquals(a: String, b: String): Boolean = MessageDigest.isEqual(a.toByteArray(Charsets.UTF_8), b.toByteArray(Charsets.UTF_8))
 }

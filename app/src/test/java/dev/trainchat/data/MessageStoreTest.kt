@@ -56,9 +56,13 @@ class MessageStoreTest {
         var failDecrypt = false
         var transientDecryptFailure: Throwable? = null
         var resetKeyCalls = 0
+        var legacyFormat = false
+        var encryptCalls = 0
 
-        override fun encrypt(plain: ByteArray): ByteArray =
-            byteArrayOf(key) + plain.map { (it.toInt() xor 0x5A).toByte() }.toByteArray()
+        override fun encrypt(plain: ByteArray): ByteArray {
+            encryptCalls += 1
+            return byteArrayOf(key) + plain.map { (it.toInt() xor 0x5A).toByte() }.toByteArray()
+        }
 
         override fun decrypt(bytes: ByteArray): ByteArray {
             transientDecryptFailure?.let { throw it }
@@ -69,6 +73,8 @@ class MessageStoreTest {
                 .map { (it.toInt() xor 0x5A).toByte() }
                 .toByteArray()
         }
+
+        override fun needsRewrite(bytes: ByteArray): Boolean = legacyFormat
 
         override fun resetKey() {
             resetKeyCalls += 1
@@ -144,7 +150,10 @@ class MessageStoreTest {
         val result = readHistory(
             roomId = "room-a",
             readBytes = { ByteArray(12) },
-            decrypt = { decrypted = true; it },
+            decrypt = {
+                decrypted = true
+                it
+            },
         )
 
         assertEquals(HistoryLoad.Empty, result)
@@ -155,7 +164,10 @@ class MessageStoreTest {
         readHistory(
             roomId = "room-a",
             readBytes = { ByteArray(27) { 7 } },
-            decrypt = { decrypted27 = true; it },
+            decrypt = {
+                decrypted27 = true
+                it
+            },
         )
         assertFalse("27 байт — всё ещё короткий файл", decrypted27)
 
@@ -163,7 +175,10 @@ class MessageStoreTest {
         val atBoundary = readHistory(
             roomId = "room-a",
             readBytes = { ByteArray(28) { 7 } },
-            decrypt = { decrypted28 = true; it },
+            decrypt = {
+                decrypted28 = true
+                it
+            },
         )
         assertTrue("28 байт — порог расшифровки", decrypted28)
         assertEquals(HistoryLoad.Empty, atBoundary)
@@ -284,7 +299,28 @@ class MessageStoreTest {
 
         assertTrue("основной файл не трогаем", target.isDirectory)
         assertArrayEquals("старая история на месте", byteArrayOf(7), File(target, "keep").readBytes())
-        assertFalse("временный файл убирается", File(dir, "history.enc.tmp").exists())
+        // Новые данные не потеряны: tmp — их единственная копия, поэтому
+        // атомарный писатель оставляет его до следующего запуска.
+        assertTrue("tmp остаётся единственной копией", File(dir, "history.enc.tmp").exists())
+    }
+
+    @Test
+    fun `legacy file is rewritten in the current format after a successful load`() {
+        val file = File(dir, "history.enc")
+        val cipher = FakeHistoryCipher()
+        val messages = listOf(message("keep"))
+        file.writeBytes(cipher.encrypt(encodeHistory("room-a", messages)))
+        cipher.encryptCalls = 0
+        cipher.legacyFormat = true
+        val store = newStore(file, cipher)
+
+        assertEquals(HistoryLoad.Loaded(messages), store.loadOutcome("room-a"))
+        assertEquals("легаси-файл переписан сразу после чтения", 1, cipher.encryptCalls)
+
+        // Повторное чтение уже нового формата не пишет файл.
+        cipher.legacyFormat = false
+        assertEquals(HistoryLoad.Loaded(messages), store.loadOutcome("room-a"))
+        assertEquals(1, cipher.encryptCalls)
     }
 
     @Test

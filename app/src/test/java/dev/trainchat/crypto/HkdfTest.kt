@@ -7,8 +7,7 @@ import org.junit.Test
 /** Официальные тест-векторы RFC 5869, приложение A. */
 class HkdfTest {
 
-    private fun hex(value: String): ByteArray =
-        value.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+    private fun hex(value: String): ByteArray = value.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
 
     @Test
     fun `rfc 5869 test case 1`() {
@@ -44,8 +43,10 @@ class HkdfTest {
             prk,
         )
         assertArrayEquals(
-            hex("8da4e775a563c18f715f802a063c5a31b8a11f5c5ee1879ec3454e5f3c738d2d" +
-                "9d201395faa4b61a96c8"),
+            hex(
+                "8da4e775a563c18f715f802a063c5a31b8a11f5c5ee1879ec3454e5f3c738d2d" +
+                    "9d201395faa4b61a96c8",
+            ),
             okm,
         )
     }

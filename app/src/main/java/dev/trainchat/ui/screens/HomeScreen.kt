@@ -14,8 +14,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.List
@@ -46,14 +44,12 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import dev.trainchat.BuildConfig
 import dev.trainchat.R
 import dev.trainchat.connect.ConnectionStatus
 import dev.trainchat.di.AppGraph
 import dev.trainchat.media.MovieLibrary
 import dev.trainchat.ui.components.LocalNetworkHint
 import dev.trainchat.ui.components.TcSectionHeader
-import dev.trainchat.ui.components.TcStatusPill
 import dev.trainchat.ui.components.connectionPresentation
 import dev.trainchat.ui.util.formatDuration
 import dev.trainchat.ui.util.formatFileSize

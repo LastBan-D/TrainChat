@@ -2,25 +2,21 @@ package dev.trainchat.data
 
 import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
-import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
 import dev.trainchat.chat.ChatMessage
 import dev.trainchat.diag.DiagnosticsLog
+import java.io.File
+import java.io.IOException
+import java.security.KeyStore
+import javax.crypto.AEADBadTagException
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
-import java.io.File
-import java.io.IOException
-import java.security.KeyStore
-import java.security.UnrecoverableKeyException
-import javax.crypto.AEADBadTagException
-import javax.crypto.BadPaddingException
-import javax.crypto.Cipher
-import javax.crypto.IllegalBlockSizeException
-import javax.crypto.KeyGenerator
-import javax.crypto.SecretKey
-import javax.crypto.spec.GCMParameterSpec
 
 /**
  * Результат чтения истории: важно отличать «пусто» от «не прочитали».
@@ -33,8 +29,10 @@ import javax.crypto.spec.GCMParameterSpec
  */
 sealed interface HistoryLoad {
     data class Loaded(val messages: List<ChatMessage>) : HistoryLoad
+
     /** Файла нет, он пуст, не разобрался, ушёл в карантин или чужой комнаты. */
     data object Empty : HistoryLoad
+
     /** Чтение не удалось или карантин не удался: файл трогать нельзя. */
     data object Error : HistoryLoad
 }
@@ -70,9 +68,8 @@ internal data class StoredHistory(
 private val historyJson = Json { ignoreUnknownKeys = true }
 
 /** Сериализация истории в байты: вынесено из [EncryptedMessageStore] ради тестов скоупинга. */
-internal fun encodeHistory(roomId: String, messages: List<ChatMessage>): ByteArray =
-    historyJson.encodeToString(StoredHistory(roomId = roomId, messages = messages))
-        .toByteArray(Charsets.UTF_8)
+internal fun encodeHistory(roomId: String, messages: List<ChatMessage>): ByteArray = historyJson.encodeToString(StoredHistory(roomId = roomId, messages = messages))
+    .toByteArray(Charsets.UTF_8)
 
 /**
  * Разбор расшифрованного файла. Один путь для продакшна и тестов.
@@ -103,6 +100,7 @@ internal fun readHistory(
     decrypt: (ByteArray) -> ByteArray,
     onReadError: (Throwable) -> HistoryLoad = { HistoryLoad.Error },
     onDecryptError: (Throwable) -> HistoryLoad = { HistoryLoad.Error },
+    onLoaded: (raw: ByteArray, messages: List<ChatMessage>) -> Unit = { _, _ -> },
 ): HistoryLoad {
     val bytes = try {
         readBytes()
@@ -120,7 +118,9 @@ internal fun readHistory(
     } catch (e: Throwable) {
         return onDecryptError(e)
     }
-    return parseHistory(roomId, plain)
+    val parsed = parseHistory(roomId, plain)
+    if (parsed is HistoryLoad.Loaded) onLoaded(bytes, parsed.messages)
+    return parsed
 }
 
 /**
@@ -132,10 +132,16 @@ internal fun readHistory(
  */
 internal interface HistoryFileCipher {
 
-    /** @return IV (12 байт) + AES-GCM-шифротекст. */
+    /** @return контейнер `[TCF][version][IV][GCM]` с AAD. */
     fun encrypt(plain: ByteArray): ByteArray
 
     fun decrypt(bytes: ByteArray): ByteArray
+
+    /**
+     * true — файл записан старым форматом (IV + шифротекст без AAD/magic).
+     * После успешного чтения его нужно переписать в текущий формат.
+     */
+    fun needsRewrite(bytes: ByteArray): Boolean = false
 
     /**
      * Расшифровка не удалась (битый файл или отозванный ключ): сбросить
@@ -150,18 +156,46 @@ internal object AndroidKeyStoreHistoryFileCipher : HistoryFileCipher {
     override fun encrypt(plain: ByteArray): ByteArray {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, key())
-        return cipher.iv + cipher.doFinal(plain)
+        cipher.updateAAD(EncryptedFileFormat.aad(EncryptedFileFormat.CHAT_HISTORY))
+        return EncryptedFileFormat.wrap(cipher.iv, cipher.doFinal(plain))
     }
 
     override fun decrypt(bytes: ByteArray): ByteArray {
+        if (EncryptedFileFormat.isCurrent(bytes)) {
+            try {
+                val body = EncryptedFileFormat.parseCurrent(bytes)
+                val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+                cipher.init(
+                    Cipher.DECRYPT_MODE,
+                    key(),
+                    GCMParameterSpec(128, body.iv),
+                )
+                cipher.updateAAD(EncryptedFileFormat.aad(EncryptedFileFormat.CHAT_HISTORY))
+                return cipher.doFinal(body.ciphertext)
+            } catch (badTag: AEADBadTagException) {
+                // Совпадение первых байт с заголовком у легаси-файла — редкая,
+                // но возможная случайность. Пробуем старый формат ниже.
+            }
+        } else if (EncryptedFileFormat.hasMagic(bytes)) {
+            // Заголовок наш, а версия/длина не сходятся: это повреждение,
+            // а не легаси. parseCurrent бросит CiphertextCorruptedException.
+            EncryptedFileFormat.parseCurrent(bytes)
+        }
+        // Легаси 2.3.x: [IV 12][шифротекст+тег] без AAD. Читаем, чтобы не
+        // потерять историю при обновлении; store перепишет файл сразу после.
+        if (bytes.size <= EncryptedFileFormat.IV_BYTES) {
+            throw CiphertextCorruptedException("файл истории обрезан")
+        }
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(
             Cipher.DECRYPT_MODE,
             key(),
-            GCMParameterSpec(128, bytes.copyOfRange(0, 12)),
+            GCMParameterSpec(128, bytes.copyOfRange(0, EncryptedFileFormat.IV_BYTES)),
         )
-        return cipher.doFinal(bytes.copyOfRange(12, bytes.size))
+        return cipher.doFinal(bytes.copyOfRange(EncryptedFileFormat.IV_BYTES, bytes.size))
     }
+
+    override fun needsRewrite(bytes: ByteArray): Boolean = !EncryptedFileFormat.isCurrent(bytes)
 
     override fun resetKey() {
         // Как в RoomHistoryCipher: чистим и кэш, и саму запись Keystore —
@@ -210,7 +244,9 @@ internal object AndroidKeyStoreHistoryFileCipher : HistoryFileCipher {
  *
  * Ключ AES-256 живёт в Android Keystore и не покидает устройство
  * (см. [AndroidKeyStoreHistoryFileCipher]).
- * Файл: `[12 байт IV][AES-GCM шифротекст]`, внутри — [StoredHistory].
+ * Файл: `[TCF][version][IV 12][AES-GCM шифротекст+тег]` с AAD
+ * `trainchat/file/v2/chat-history`, внутри — [StoredHistory].
+ * Файлы 2.3.x читаются легаси-веткой и сразу переписываются в новый формат.
  *
  * История принадлежит одной комнате: при входе в другую комнату файл
  * перезаписывается. Файлы версии 2.3.1 (просто список сообщений) не
@@ -228,12 +264,15 @@ internal object AndroidKeyStoreHistoryFileCipher : HistoryFileCipher {
  * @param cipher выделен, чтобы тесты подменяли Android Keystore.
  * @param rename шов для renameTo: на разных ФС он ведёт себя по-разному.
  * @param readBytes шов для чтения: тесты подменяют сбой ввода-вывода.
+ * @param writer атомарная запись (tmp + fsync + rename); по умолчанию
+ *   использует тот же шов [rename].
  */
 class EncryptedMessageStore internal constructor(
     private val file: File,
     private val cipher: HistoryFileCipher = AndroidKeyStoreHistoryFileCipher,
     private val rename: (File, File) -> Boolean = { from, to -> from.renameTo(to) },
     private val readBytes: () -> ByteArray = { file.readBytes() },
+    private val writer: AtomicFileWriter = AtomicFileWriter(rename = rename),
 ) : MessageStore {
 
     constructor(context: Context) : this(File(context.filesDir, "history.enc"))
@@ -266,6 +305,14 @@ class EncryptedMessageStore internal constructor(
                 HistoryLoad.Error
             },
             onDecryptError = { e -> decryptFailure(e) },
+            onLoaded = { raw, messages ->
+                // Легаси-файл прочитан: сразу переписываем его в формат с
+                // magic/версией/AAD, иначе он останется без защиты формата.
+                if (cipher.needsRewrite(raw)) {
+                    DiagnosticsLog.add("история: старый формат файла, переписываем")
+                    save(roomId, messages)
+                }
+            },
         )
     }
 
@@ -280,14 +327,8 @@ class EncryptedMessageStore internal constructor(
      * и его удаление сделало бы `.bak` нерасшифруемым.
      */
     private fun decryptFailure(error: Throwable): HistoryLoad {
-        val chain = generateSequence(error) { it.cause }.toList()
-        val damaged = chain.any {
-            it is AEADBadTagException || it is BadPaddingException ||
-                it is IllegalBlockSizeException
-        }
-        val keyLost = chain.any {
-            it is KeyPermanentlyInvalidatedException || it is UnrecoverableKeyException
-        }
+        val damaged = error.isCorruptCiphertext()
+        val keyLost = error.isLostKey()
         if (!damaged && !keyLost) {
             DiagnosticsLog.add(
                 "история: сбой расшифровки (${error.javaClass.simpleName}) — файл не трогаем",
@@ -336,41 +377,14 @@ class EncryptedMessageStore internal constructor(
             val plain = encodeHistory(roomId, messages)
             val bytes = cipher.encrypt(plain)
 
-            // Пишем во временный файл и переименовываем: обрыв записи
-            // не должен оставить битую историю.
-            val tmp = File(file.parentFile, "${file.name}.tmp")
-            var committed = false
-            var tmpWritten = false
-            try {
-                tmp.writeBytes(bytes)
-                tmpWritten = true
-                committed = commit(tmp)
-                if (!committed) {
-                    logSaveFailure(roomId, IOException("не удалось заменить ${file.name}"))
-                }
-            } finally {
-                // Если commit не прошёл после удаления основного файла, tmp —
-                // единственная копия новых данных: оставляем её. При сбое
-                // самой записи tmp частичный и удаляется.
-                if (committed || file.exists() || !tmpWritten) tmp.delete()
+            // Атомарная замена: tmp + fsync + rename. Прямой записи в
+            // основной файл нет — обрыв не оставит битую историю.
+            if (!writer.writeAtomic(file, bytes)) {
+                logSaveFailure(roomId, IOException("не удалось заменить ${file.name}"))
             }
         } catch (e: Exception) {
             logSaveFailure(roomId, e)
         }
-    }
-
-    /**
-     * Замена основного файла временным через rename.
-     *
-     * Повторяем после удаления: rename поверх существующего файла работает
-     * не на всех файловых системах. Прямая запись основного файла
-     * запрещена: сбой записи оставил бы битую историю поверх старой.
-     * @return true — файл записан.
-     */
-    private fun commit(tmp: File): Boolean {
-        if (rename(tmp, file)) return true
-        file.delete()
-        return rename(tmp, file)
     }
 
     override fun clear() {

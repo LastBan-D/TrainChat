@@ -13,11 +13,9 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -31,9 +29,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Menu
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
@@ -341,8 +337,6 @@ fun LibraryScreen(
                 }
             }
         }
-
-
     }
 }
 
@@ -493,8 +487,7 @@ private fun hasMediaAccess(
 }
 
 /** Полный доступ (не только к выбранным файлам): только он позволяет чистить библиотеку. */
-private fun fullMediaAccess(context: Context): Boolean =
-    MediaPermissions.hasFullAccess(Build.VERSION.SDK_INT) { permission ->
-        ContextCompat.checkSelfPermission(context, permission) ==
-            PackageManager.PERMISSION_GRANTED
-    }
+private fun fullMediaAccess(context: Context): Boolean = MediaPermissions.hasFullAccess(Build.VERSION.SDK_INT) { permission ->
+    ContextCompat.checkSelfPermission(context, permission) ==
+        PackageManager.PERMISSION_GRANTED
+}

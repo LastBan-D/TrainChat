@@ -7,8 +7,7 @@ package dev.trainchat.ui.screens
 internal object ChatAutoscrollPolicy {
 
     /** Нужно ли ехать к последнему сообщению. */
-    fun shouldScroll(messageCount: Int, followBottom: Boolean): Boolean =
-        messageCount > 0 && followBottom
+    fun shouldScroll(messageCount: Int, followBottom: Boolean): Boolean = messageCount > 0 && followBottom
 
     /**
      * После жеста пользователя следуем за новыми сообщениями, только если

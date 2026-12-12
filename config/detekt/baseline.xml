@@ -1,0 +1,128 @@
+<?xml version="1.0" ?>
+<SmellBaseline>
+  <ManuallySuppressedIssues/>
+  <CurrentIssues>
+    <ID>ComplexCondition:ChatRepository.kt:ChatRepository$generation != historyGeneration || roomId != room || suppressPersist || loadFailed</ID>
+    <ID>ComplexCondition:ChatRepository.kt:ChatRepository$messageStore != null &amp;&amp; oldRoom != null &amp;&amp; roomLoaded &amp;&amp; !loadFailed</ID>
+    <ID>ComplexCondition:ConnectionManager.kt:ConnectionManager$manualHost == null &amp;&amp; payload.hasWifi &amp;&amp; (network == null || !wifiConnector.isAvailable(network))</ID>
+    <ID>ComplexCondition:JoinRoomScreen.kt:!connecting &amp;&amp; !hasError &amp;&amp; !permissionDenied &amp;&amp; !permissionResolved</ID>
+    <ID>ComplexCondition:JoinRoomScreen.kt:!connecting &amp;&amp; !hasError &amp;&amp; !permissionDenied &amp;&amp; permissionResolved &amp;&amp; wifiGranted &amp;&amp; cameraGranted</ID>
+    <ID>ComplexCondition:PlayerScreen.kt:&lt;no name provided&gt;$( reason == Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST || reason == Player.PLAY_WHEN_READY_CHANGE_REASON_REMOTE ) &amp;&amp; !sync.backgroundPaused &amp;&amp; !RemoteControlGuard.shouldSuppress(player.currentPosition)</ID>
+    <ID>CyclomaticComplexMethod:AppGraph.kt:AppGraph$fun init</ID>
+    <ID>CyclomaticComplexMethod:ChatDock.kt:@Composable internal fun ChatDock</ID>
+    <ID>CyclomaticComplexMethod:ChatScreen.kt:@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class) @Suppress("DEPRECATION") @Composable fun ChatScreen</ID>
+    <ID>CyclomaticComplexMethod:ConnectionManager.kt:ConnectionManager$fun startHosting</ID>
+    <ID>CyclomaticComplexMethod:ConnectionManager.kt:ConnectionManager$private fun connectAsGuest</ID>
+    <ID>CyclomaticComplexMethod:ConnectionManager.kt:ConnectionManager$private suspend fun establishConnection: Established</ID>
+    <ID>CyclomaticComplexMethod:CreateRoomScreen.kt:@Composable fun CreateRoomScreen</ID>
+    <ID>CyclomaticComplexMethod:JoinRoomScreen.kt:@Composable fun JoinRoomScreen</ID>
+    <ID>CyclomaticComplexMethod:LibraryScreen.kt:@Composable fun LibraryScreen</ID>
+    <ID>CyclomaticComplexMethod:PlayerScreen.kt:@OptIn(UnstableApi::class) @Composable fun PlayerScreen</ID>
+    <ID>FunctionNaming:AppNavHost.kt:@Composable fun AppNavHost</ID>
+    <ID>FunctionNaming:ChatDock.kt:@Composable internal fun ChatDock</ID>
+    <ID>FunctionNaming:ChatScreen.kt:@Composable private fun ComposerBanner</ID>
+    <ID>FunctionNaming:ChatScreen.kt:@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class) @Suppress("DEPRECATION") @Composable fun ChatScreen</ID>
+    <ID>FunctionNaming:CreateRoomScreen.kt:@Composable fun CreateRoomScreen</ID>
+    <ID>FunctionNaming:DiagnosticsScreen.kt:@Composable private fun InfoCard</ID>
+    <ID>FunctionNaming:DiagnosticsScreen.kt:@OptIn(ExperimentalMaterial3Api::class) @Composable fun DiagnosticsScreen</ID>
+    <ID>FunctionNaming:HomeScreen.kt:@Composable private fun HomeHeroCard</ID>
+    <ID>FunctionNaming:HomeScreen.kt:@OptIn(ExperimentalMaterial3Api::class) @Composable fun HomeScreen</ID>
+    <ID>FunctionNaming:JoinRoomScreen.kt:@Composable fun JoinRoomScreen</ID>
+    <ID>FunctionNaming:LibraryScreen.kt:@Composable fun LibraryScreen</ID>
+    <ID>FunctionNaming:LibraryScreen.kt:@Composable private fun MovieGridCard</ID>
+    <ID>FunctionNaming:LibraryScreen.kt:@Composable private fun MovieListRow</ID>
+    <ID>FunctionNaming:MessageBubble.kt:@OptIn(ExperimentalFoundationApi::class) @Composable internal fun MessageBubble</ID>
+    <ID>FunctionNaming:NetworkHint.kt:@Composable fun LocalNetworkHint</ID>
+    <ID>FunctionNaming:PlayerScreen.kt:@Composable private fun PlayerTopBar</ID>
+    <ID>FunctionNaming:PlayerScreen.kt:@OptIn(UnstableApi::class) @Composable fun PlayerScreen</ID>
+    <ID>FunctionNaming:PlayerScreen.kt:@OptIn(UnstableApi::class) @Composable private fun VideoArea</ID>
+    <ID>FunctionNaming:PlayerScreen.kt:@Suppress("DEPRECATION") @Composable private fun PlayerControls</ID>
+    <ID>FunctionNaming:QrCode.kt:@Composable fun QrCode</ID>
+    <ID>FunctionNaming:QrScanner.kt:@Composable fun QrScanner</ID>
+    <ID>FunctionNaming:RoomsScreen.kt:@Composable fun RoomsScreen</ID>
+    <ID>FunctionNaming:RoomsScreen.kt:@Composable private fun ActiveRoomCard</ID>
+    <ID>FunctionNaming:RoomsScreen.kt:@Composable private fun HistoryRow</ID>
+    <ID>FunctionNaming:SecureUi.kt:@Composable fun SecureScreen</ID>
+    <ID>FunctionNaming:SettingsScreen.kt:@Composable private fun SettingRow</ID>
+    <ID>FunctionNaming:SettingsScreen.kt:@Suppress("DEPRECATION") @Composable fun SettingsScreen</ID>
+    <ID>FunctionNaming:TcComponents.kt:@Composable fun MovieThumbnail</ID>
+    <ID>FunctionNaming:TcComponents.kt:@Composable fun TcAvatar</ID>
+    <ID>FunctionNaming:TcComponents.kt:@Composable fun TcBottomNav</ID>
+    <ID>FunctionNaming:TcComponents.kt:@Composable fun TcEmptyState</ID>
+    <ID>FunctionNaming:TcComponents.kt:@Composable fun TcLoadingState</ID>
+    <ID>FunctionNaming:TcComponents.kt:@Composable fun TcScreenTopBar</ID>
+    <ID>FunctionNaming:TcComponents.kt:@Composable fun TcSectionHeader</ID>
+    <ID>FunctionNaming:TcComponents.kt:@Composable fun TcStatusPill</ID>
+    <ID>FunctionNaming:Theme.kt:@Composable fun TrainChatTheme</ID>
+    <ID>LargeClass:ChatRepositoryTest.kt:ChatRepositoryTest</ID>
+    <ID>LongMethod:AppGraph.kt:AppGraph$fun init</ID>
+    <ID>LongMethod:AppNavHost.kt:@Composable fun AppNavHost</ID>
+    <ID>LongMethod:ChatDock.kt:@Composable internal fun ChatDock</ID>
+    <ID>LongMethod:ChatScreen.kt:@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class) @Suppress("DEPRECATION") @Composable fun ChatScreen</ID>
+    <ID>LongMethod:ConnectionManager.kt:ConnectionManager$fun startHosting</ID>
+    <ID>LongMethod:ConnectionManager.kt:ConnectionManager$private fun connectAsGuest</ID>
+    <ID>LongMethod:ConnectionManager.kt:ConnectionManager$private suspend fun establishConnection: Established</ID>
+    <ID>LongMethod:CreateRoomScreen.kt:@Composable fun CreateRoomScreen</ID>
+    <ID>LongMethod:HomeScreen.kt:@OptIn(ExperimentalMaterial3Api::class) @Composable fun HomeScreen</ID>
+    <ID>LongMethod:JoinRoomScreen.kt:@Composable fun JoinRoomScreen</ID>
+    <ID>LongMethod:LibraryScreen.kt:@Composable fun LibraryScreen</ID>
+    <ID>LongMethod:MessageBubble.kt:@OptIn(ExperimentalFoundationApi::class) @Composable internal fun MessageBubble</ID>
+    <ID>LongMethod:PlayerScreen.kt:@OptIn(UnstableApi::class) @Composable fun PlayerScreen</ID>
+    <ID>LongMethod:RoomsScreen.kt:@Composable fun RoomsScreen</ID>
+    <ID>LongMethod:SettingsScreen.kt:@Suppress("DEPRECATION") @Composable fun SettingsScreen</ID>
+    <ID>LongMethod:SwitchableTransport.kt:SwitchableTransport$private suspend fun handle</ID>
+    <ID>LoopWithTooManyJumpStatements:ChatRepository.kt:ChatRepository$for</ID>
+    <ID>LoopWithTooManyJumpStatements:ChatRepository.kt:ChatRepository$while</ID>
+    <ID>LoopWithTooManyJumpStatements:ConnectionManager.kt:ConnectionManager$while</ID>
+    <ID>LoopWithTooManyJumpStatements:UdpDiscovery.kt:UdpDiscovery$while</ID>
+    <ID>MatchingDeclarationName:AppNavHost.kt:Routes</ID>
+    <ID>MatchingDeclarationName:ChatDock.kt:ChatDockState</ID>
+    <ID>MaxLineLength:ChatDock.kt:text = if (unread &gt; 0) stringResource(R.string.common_chat_unread, unread) else stringResource(R.string.common_chat)</ID>
+    <ID>MaxLineLength:DiagnosticsScreen.kt:stringResource(R.string.diag_row_clock_offset) to (offsetMs?.let { "$it мс" } ?: stringResource(R.string.diag_no_samples))</ID>
+    <ID>MaxLineLength:DiagnosticsScreen.kt:stringResource(R.string.diag_row_role) to if (AppGraph.connection.isHost) stringResource(R.string.diag_role_host) else stringResource(R.string.diag_role_guest)</ID>
+    <ID>MaxLineLength:Handshake.kt:Handshake$fun response: ByteArray</ID>
+    <ID>MaxLineLength:Handshake.kt:Handshake$private fun tag: ByteArray</ID>
+    <ID>MaxLineLength:HomeScreen.kt:Text(if (unread &gt; 0) stringResource(R.string.common_chat_unread, unread) else stringResource(R.string.common_chat))</ID>
+    <ID>MaxLineLength:LibraryScreen.kt:contentDescription = if (view == LibraryView.Grid) stringResource(R.string.lib_cd_as_list) else stringResource(R.string.lib_cd_as_grid)</ID>
+    <ID>MaxLineLength:MessageBubble.kt:text = if (quoted.isMine) stringResource(R.string.chat_reply_you) else stringResource(R.string.common_peer)</ID>
+    <ID>MaxLineLength:MessageStore.kt:internal</ID>
+    <ID>MaxLineLength:PlayerScreen.kt:if (player.isPlaying || (player.playWhenReady &amp;&amp; player.playbackState != Player.STATE_ENDED)) player.pause() else player.play()</ID>
+    <ID>MaxLineLength:PlayerScreen.kt:text = { Text(if (fullscreen) stringResource(R.string.player_menu_exit_fullscreen) else stringResource(R.string.player_menu_fullscreen)) }</ID>
+    <ID>MaxLineLength:RoomsScreen.kt:text = if (participant.ready) stringResource(R.string.rooms_ready) else stringResource(R.string.rooms_not_ready)</ID>
+    <ID>MaxLineLength:SecureChannelTest.kt:SecureChannelTest$val guest = SecureChannel(pair.b, ByteArray(32) { 2 }, Role.GUEST, backgroundScope, workDispatcher = UnconfinedTestDispatcher(testScheduler))</ID>
+    <ID>MaxLineLength:SecureChannelTest.kt:SecureChannelTest$val guest = SecureChannel(pair.b, psk.copyOf(), Role.GUEST, backgroundScope, workDispatcher = UnconfinedTestDispatcher(testScheduler))</ID>
+    <ID>MaxLineLength:SecureChannelTest.kt:SecureChannelTest$val host = SecureChannel(pair.a, ByteArray(32) { 1 }, Role.HOST, backgroundScope, workDispatcher = UnconfinedTestDispatcher(testScheduler))</ID>
+    <ID>MaxLineLength:UdpDiscovery.kt:UdpDiscovery$private</ID>
+    <ID>MaxLineLength:VirtualPhonesIntegrationTest.kt:VirtualPhonesIntegrationTest$"фото должно собраться: ${guestChat.messages.value.map { it.imageBase64?.length }}, незавершённых: ${guestChat.pendingImageCount()}"</ID>
+    <ID>RethrowCaughtException:MessageSession.kt:MessageSession$throw cancelled</ID>
+    <ID>ReturnCount:ImageCompressor.kt:ImageCompressor$fun toBase64Jpeg: String?</ID>
+    <ID>ReturnCount:SwitchableTransport.kt:SwitchableTransport$private suspend fun handle</ID>
+    <ID>ReturnCount:SyncEngine.kt:SyncEngine$fun correctionFor: Correction?</ID>
+    <ID>StringShouldBeRawString:PairingPayload.kt:PairingPayload.Companion$"(([0-9A-Fa-f]{1,4}:){7}[0-9A-Fa-f]{1,4}|" + "([0-9A-Fa-f]{1,4}:){1,7}:|" + "([0-9A-Fa-f]{1,4}:){1,6}:[0-9A-Fa-f]{1,4}|" + "([0-9A-Fa-f]{1,4}:){1,5}(:[0-9A-Fa-f]{1,4}){1,2}|" + "([0-9A-Fa-f]{1,4}:){1,4}(:[0-9A-Fa-f]{1,4}){1,3}|" + "([0-9A-Fa-f]{1,4}:){1,3}(:[0-9A-Fa-f]{1,4}){1,4}|" + "([0-9A-Fa-f]{1,4}:){1,2}(:[0-9A-Fa-f]{1,4}){1,5}|" + "[0-9A-Fa-f]{1,4}:((:[0-9A-Fa-f]{1,4}){1,6})|" + ":((:[0-9A-Fa-f]{1,4}){1,7}|:)|" + "([0-9A-Fa-f]{1,4}:){6}${IPV4_OCTET}(\\.${IPV4_OCTET}){3}|" + "::(ffff(:0{1,4}){0,1}:)?([0-9A-Fa-f]{1,4}:){0,4}" + "${IPV4_OCTET}(\\.${IPV4_OCTET}){3}|" + "([0-9A-Fa-f]{1,4}:){1,4}:${IPV4_OCTET}(\\.${IPV4_OCTET}){3})"</ID>
+    <ID>SwallowedException:ChatRepository.kt:ChatRepository$error: Throwable</ID>
+    <ID>SwallowedException:MessageStore.kt:AndroidKeyStoreHistoryFileCipher$badTag: AEADBadTagException</ID>
+    <ID>SwallowedException:RoomHistoryCipher.kt:AndroidKeyStoreCipher$badTag: AEADBadTagException</ID>
+    <ID>ThrowsCount:ConnectionManager.kt:ConnectionManager$fun startHosting</ID>
+    <ID>ThrowsCount:ConnectionManager.kt:ConnectionManager$private suspend fun establishConnection: Established</ID>
+    <ID>ThrowsCount:EncryptedFileFormat.kt:EncryptedFileFormat$fun parseCurrent: Body</ID>
+    <ID>ThrowsCount:SecureChannel.kt:SecureChannel$private suspend fun exchange: Pair&lt;ByteArray, ByteArray&gt;</ID>
+    <ID>ThrowsCount:SecureChannel.kt:SecureChannel$suspend fun handshake</ID>
+    <ID>ThrowsCount:WifiNetwork.kt:WifiConnector$@SuppressLint("MissingPermission") suspend fun connect: Network</ID>
+    <ID>ThrowsCount:WifiNetwork.kt:WifiHotspotController$@SuppressLint("MissingPermission") suspend fun start: HotspotCredentials</ID>
+    <ID>TooGenericExceptionCaught:AppGraph.kt:AppGraph$error: Exception</ID>
+    <ID>TooGenericExceptionCaught:ChatRepository.kt:ChatRepository$error: Throwable</ID>
+    <ID>TooGenericExceptionCaught:ConnectionManager.kt:ConnectionManager$error: Throwable</ID>
+    <ID>TooGenericExceptionCaught:MessageStore.kt:EncryptedMessageStore$e: Exception</ID>
+    <ID>TooGenericExceptionCaught:MessageStore.kt:e: Throwable</ID>
+    <ID>TooGenericExceptionCaught:RoomHistoryRepository.kt:RoomHistoryRepository$error: Throwable</ID>
+    <ID>TooGenericExceptionCaught:SecureChannel.kt:SecureChannel$error: Throwable</ID>
+    <ID>TooGenericExceptionCaught:SecureChannel.kt:SecureChannel$malformed: Exception</ID>
+    <ID>TooGenericExceptionCaught:SwitchableTransport.kt:SwitchableTransport$error: Throwable</ID>
+    <ID>TooGenericExceptionCaught:TcpTransport.kt:TcpClient$error: Throwable</ID>
+    <ID>TooGenericExceptionCaught:WifiNetwork.kt:WifiConnector$error: Throwable</ID>
+    <ID>TooGenericExceptionCaught:WifiNetwork.kt:WifiHotspotController$error: Throwable</ID>
+    <ID>TooManyFunctions:AppGraph.kt:AppGraph</ID>
+    <ID>TooManyFunctions:MediaLibraryStore.kt:MediaLibraryStore</ID>
+    <ID>TooManyFunctions:RoomHistoryRepository.kt:RoomHistoryRepository</ID>
+  </CurrentIssues>
+</SmellBaseline>

@@ -1,7 +1,12 @@
 package dev.trainchat.proto
 
-import dev.trainchat.util.bestEffort
+import dev.trainchat.crypto.DeviceIdentity
+import dev.trainchat.crypto.MessageSigner
+import dev.trainchat.crypto.SoftwareDeviceIdentity
 import dev.trainchat.transport.FrameChannel
+import dev.trainchat.util.bestEffort
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
@@ -18,8 +23,6 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
-import kotlin.time.Duration
-import kotlin.time.Duration.Companion.seconds
 
 /** Кто собеседник: роль и отображаемое имя. */
 data class DeviceInfo(
@@ -32,6 +35,8 @@ data class DeviceInfo(
      * Хост своё значение в `Hello` не отправляет (см. [Hello.authToken]).
      */
     val authToken: String = "",
+    /** Публичный ключ подписи собеседника (X.509 DER, base64). */
+    val signingKey: String = "",
 )
 
 enum class MessageSessionState {
@@ -59,6 +64,10 @@ class MessageSession(
     private val handshakeTimeout: Duration = 5.seconds,
     private val protocolVersion: Int = PROTOCOL_VERSION,
     private val workDispatcher: CoroutineDispatcher = Dispatchers.Default,
+    /** Ключ подписи установки; proof строится внутри из Hello. */
+    private val identity: DeviceIdentity = SoftwareDeviceIdentity,
+    /** Комната, к которой привязаны подписи. */
+    private val roomId: String = "",
 ) {
 
     private val _state = MutableStateFlow(MessageSessionState.Idle)
@@ -98,6 +107,20 @@ class MessageSession(
     private suspend fun run() {
         _state.value = MessageSessionState.Handshaking
 
+        // Hello подписывается ключом установки: authToken гостя привязан к
+        // комнате, поэтому proof доказывает и владение ключом, и установку.
+        val helloAuthToken = local.authToken
+            .takeIf { local.role == Role.GUEST && it.isNotBlank() }
+        val helloSigningKey = identity.publicKeyBase64()
+        val helloKeyProof = identity.sign(
+            MessageSigner.helloPayload(
+                roomId = roomId,
+                deviceId = local.id,
+                authToken = helloAuthToken.orEmpty(),
+                role = local.role.name,
+            ),
+        )
+
         try {
             coroutineScope {
                 val inbound = launch(workDispatcher) {
@@ -113,9 +136,10 @@ class MessageSession(
                             // Хост свой токен не шлёт вовсе: install-секрет хоста
                             // читал бы любой подключившийся до одобрения. Гостю токен
                             // хоста не нужен — approve/reconnect работают по токену гостя.
-                            authToken = local.authToken
-                                .takeIf { local.role == Role.GUEST && it.isNotBlank() },
+                            authToken = helloAuthToken,
                             media = local.media,
+                            signingKey = helloSigningKey,
+                            keyProof = helloKeyProof,
                         ),
                     )
                 }
@@ -158,6 +182,9 @@ class MessageSession(
 
         when (message) {
             is Hello -> {
+                // Повторный Hello после готовности не должен превращать
+                // штатное закрытие в Failed.
+                if (handshake.isCompleted) return
                 if (message.protocolVersion != protocolVersion) {
                     failure = "protocol ${message.protocolVersion} != $protocolVersion"
                     bestEffort {
@@ -166,24 +193,46 @@ class MessageSession(
                     handshake.completeExceptionally(HandshakeException(failure!!))
                     return
                 }
-                if (!handshake.isCompleted) {
-                    handshake.complete(
-                        DeviceInfo(
-                            role = message.role,
-                            name = message.deviceName.take(MAX_DEVICE_NAME_CHARS),
-                            media = message.media,
-                            id = message.deviceId.orEmpty().take(MAX_DEVICE_ID_CHARS),
-                            // Токен из Hello роли HOST не сохраняем: старые версии
-                            // присылали install-секрет хоста, и гость не должен
-                            // его запоминать — чужой секрет нам ни к чему.
-                            authToken = if (message.role == Role.GUEST) {
-                                message.authToken.orEmpty().take(MAX_AUTH_TOKEN_CHARS)
-                            } else {
-                                ""
-                            },
+                // v4 требует доказательства владения ключом: иначе авторство
+                // снова доказывалось бы строкой id из сети.
+                val peerKey = message.signingKey.orEmpty()
+                val proof = message.keyProof.orEmpty()
+                val identityValid = peerKey.isNotBlank() &&
+                    MessageSigner.verify(
+                        publicKeyBase64 = peerKey,
+                        payload = MessageSigner.helloPayload(
+                            roomId = roomId,
+                            deviceId = message.deviceId.orEmpty(),
+                            authToken = message.authToken.orEmpty(),
+                            role = message.role.name,
                         ),
+                        signatureBase64 = proof,
                     )
+                if (!identityValid) {
+                    failure = "identity"
+                    bestEffort {
+                        send(ProtocolError(code = "identity", detail = "bad key proof"))
+                    }
+                    handshake.completeExceptionally(HandshakeException(failure!!))
+                    return
                 }
+                handshake.complete(
+                    DeviceInfo(
+                        role = message.role,
+                        name = message.deviceName.take(MAX_DEVICE_NAME_CHARS),
+                        media = message.media,
+                        id = message.deviceId.orEmpty().take(MAX_DEVICE_ID_CHARS),
+                        // Токен из Hello роли HOST не сохраняем: старые версии
+                        // присылали install-секрет хоста, и гость не должен
+                        // его запоминать — чужой секрет нам ни к чему.
+                        authToken = if (message.role == Role.GUEST) {
+                            message.authToken.orEmpty().take(MAX_AUTH_TOKEN_CHARS)
+                        } else {
+                            ""
+                        },
+                        signingKey = peerKey.take(MAX_SIGNING_KEY_CHARS),
+                    ),
+                )
             }
 
             is Ping -> {
@@ -224,3 +273,6 @@ class MessageSession(
 internal const val MAX_DEVICE_NAME_CHARS = 32
 internal const val MAX_DEVICE_ID_CHARS = 64
 internal const val MAX_AUTH_TOKEN_CHARS = 64
+
+/** X.509 DER P-256 ≈ 91 байт → base64 ≈ 124 символа; запас на будущее. */
+internal const val MAX_SIGNING_KEY_CHARS = 512

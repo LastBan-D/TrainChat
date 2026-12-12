@@ -1,8 +1,8 @@
 package dev.trainchat.crypto
 
+import java.security.SecureRandom
 import org.junit.Assert.fail
 import org.junit.Test
-import java.security.SecureRandom
 
 /**
  * Фаззинг QR-данных: любая случайная строка должна давать

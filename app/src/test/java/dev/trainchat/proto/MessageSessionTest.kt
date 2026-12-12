@@ -1,13 +1,14 @@
 package dev.trainchat.proto
 
 import dev.trainchat.transport.FakeLinkPair
+import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
-import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.Assert.assertEquals
@@ -16,7 +17,6 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import kotlin.time.Duration.Companion.seconds
 
 /**
  * Рукопожатие двух «телефонов» целиком: Hello → проверка версии → Ready,
@@ -68,6 +68,29 @@ class MessageSessionTest {
         pair.b.send(
             MessageCodec.encode(
                 Hello(protocolVersion = 999, role = Role.GUEST, deviceName = "Ancient"),
+            ),
+        )
+        runCurrent()
+
+        assertEquals(MessageSessionState.Failed, session.state.value)
+    }
+
+    @Test
+    fun `protocol v3 is rejected instead of downgrading signatures`() = runTest {
+        val pair = FakeLinkPair.create()
+        val session = MessageSession(
+            channel = pair.a,
+            local = DeviceInfo(Role.HOST, "Pixel 7"),
+            scope = backgroundScope,
+            workDispatcher = UnconfinedTestDispatcher(testScheduler),
+        )
+
+        session.start()
+        runCurrent()
+
+        pair.b.send(
+            MessageCodec.encode(
+                Hello(protocolVersion = 3, role = Role.GUEST, deviceName = "Old v3"),
             ),
         )
         runCurrent()
@@ -287,14 +310,27 @@ class MessageSessionTest {
         runCurrent()
 
         // Кадр от «чужой» стороны: все поля длиннее лимитов из MessageSession.
+        val longId = "d".repeat(MAX_DEVICE_ID_CHARS + 8)
+        val longToken = "t".repeat(MAX_AUTH_TOKEN_CHARS + 8)
+        val key = dev.trainchat.crypto.SoftwareDeviceIdentity.publicKeyBase64()
+        val proof = dev.trainchat.crypto.SoftwareDeviceIdentity.sign(
+            dev.trainchat.crypto.MessageSigner.helloPayload(
+                roomId = "",
+                deviceId = longId,
+                authToken = longToken,
+                role = Role.GUEST.name,
+            ),
+        )
         pair.b.send(
             MessageCodec.encode(
                 Hello(
                     protocolVersion = PROTOCOL_VERSION,
                     role = Role.GUEST,
                     deviceName = "x".repeat(MAX_DEVICE_NAME_CHARS + 16),
-                    deviceId = "d".repeat(MAX_DEVICE_ID_CHARS + 8),
-                    authToken = "t".repeat(MAX_AUTH_TOKEN_CHARS + 8),
+                    deviceId = longId,
+                    authToken = longToken,
+                    signingKey = key,
+                    keyProof = proof,
                 ),
             ),
         )
@@ -431,5 +467,63 @@ class MessageSessionTest {
         // Гостевой токен нужен хосту для approve/reconnect и доходит целиком.
         assertEquals(MessageSessionState.Ready, host.state.value)
         assertEquals(token, host.peer.value?.authToken)
+    }
+
+    @Test
+    fun `signed hello proves key possession on both sides`() = runTest {
+        val pair = FakeLinkPair.create()
+        val key = dev.trainchat.crypto.SoftwareDeviceIdentity.publicKeyBase64()
+        val room = "room-1"
+
+        val host = MessageSession(
+            channel = pair.a,
+            local = DeviceInfo(Role.HOST, "Pixel 7", id = "host"),
+            scope = backgroundScope,
+            workDispatcher = UnconfinedTestDispatcher(testScheduler),
+            roomId = room,
+        )
+        val guest = MessageSession(
+            channel = pair.b,
+            local = DeviceInfo(Role.GUEST, "Galaxy S23", id = "guest", authToken = "t"),
+            scope = backgroundScope,
+            workDispatcher = UnconfinedTestDispatcher(testScheduler),
+            roomId = room,
+        )
+
+        host.start()
+        guest.start()
+        runCurrent()
+
+        assertEquals(MessageSessionState.Ready, host.state.value)
+        assertEquals(MessageSessionState.Ready, guest.state.value)
+        assertEquals(key, host.peer.value?.signingKey)
+        assertEquals(key, guest.peer.value?.signingKey)
+    }
+
+    @Test
+    fun `hello with a proof for another room is rejected`() = runTest {
+        val pair = FakeLinkPair.create()
+
+        val host = MessageSession(
+            channel = pair.a,
+            local = DeviceInfo(Role.HOST, "Pixel 7", id = "host"),
+            scope = backgroundScope,
+            workDispatcher = UnconfinedTestDispatcher(testScheduler),
+            roomId = "room-1",
+        )
+        val guest = MessageSession(
+            channel = pair.b,
+            local = DeviceInfo(Role.GUEST, "Galaxy S23", id = "guest", authToken = "t"),
+            scope = backgroundScope,
+            workDispatcher = UnconfinedTestDispatcher(testScheduler),
+            // Proof подписывает именно эту комнату: хост с room-1 его отвергнет.
+            roomId = "room-2",
+        )
+
+        host.start()
+        guest.start()
+        runCurrent()
+
+        assertEquals(MessageSessionState.Failed, host.state.value)
     }
 }

@@ -3,7 +3,7 @@ package dev.trainchat.proto
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
-const val PROTOCOL_VERSION: Int = 3
+const val PROTOCOL_VERSION: Int = 4
 
 enum class Role { HOST, GUEST }
 
@@ -32,6 +32,10 @@ data class Reaction(
     val emoji: String,
     val senderId: String? = null,
     val senderName: String? = null,
+    /** Публичный ключ автора реакции (X.509 DER, base64). */
+    val senderKey: String? = null,
+    /** SHA256withECDSA по [MessageSigner.reactionPayload]. */
+    val signature: String? = null,
 ) : Message()
 
 @Serializable
@@ -94,6 +98,10 @@ data class Hello(
     val authToken: String? = null,
     /** Имя/размер/длительность и SHA-256 выбранного фильма. */
     val media: MediaInfo? = null,
+    /** Публичный ключ подписи установки (X.509 DER, base64). */
+    val signingKey: String? = null,
+    /** Владение ключом: подпись канонического Hello. */
+    val keyProof: String? = null,
 ) : Message()
 
 @Serializable
@@ -141,6 +149,9 @@ data class ChatMessageWire(
     val imageChunks: Int? = null,
     val senderId: String? = null,
     val senderName: String? = null,
+    val senderKey: String? = null,
+    /** Подпись по [dev.trainchat.crypto.MessageSigner.chatPayload]. */
+    val signature: String? = null,
 ) : Message()
 
 @Serializable
@@ -152,6 +163,9 @@ data class ChatImageChunk(
     val data: String,
     /** Автор заголовка; хост проставляет его при ретрансляции. */
     val senderId: String? = null,
+    val senderKey: String? = null,
+    /** Подпись по [dev.trainchat.crypto.MessageSigner.chunkPayload]. */
+    val signature: String? = null,
 ) : Message()
 
 @Serializable
@@ -175,6 +189,9 @@ data class ChatEdit(
     val id: String,
     val text: String,
     val senderId: String? = null,
+    val senderKey: String? = null,
+    /** Подпись по [dev.trainchat.crypto.MessageSigner.editPayload]. */
+    val signature: String? = null,
 ) : Message()
 
 @Serializable
@@ -182,6 +199,9 @@ data class ChatEdit(
 data class ChatDelete(
     val id: String,
     val senderId: String? = null,
+    val senderKey: String? = null,
+    /** Подпись по [dev.trainchat.crypto.MessageSigner.deletePayload]. */
+    val signature: String? = null,
 ) : Message()
 
 @Serializable

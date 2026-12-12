@@ -16,13 +16,11 @@ object MessageCodec {
         ignoreUnknownKeys = true
     }
 
-    fun encode(message: Message): ByteArray =
-        cbor.encodeToByteArray(Message.serializer(), message)
+    fun encode(message: Message): ByteArray = cbor.encodeToByteArray(Message.serializer(), message)
 
     /**
      * @throws kotlinx.serialization.SerializationException если кадр повреждён
      * или пришёл от несовместимой версии протокола.
      */
-    fun decode(bytes: ByteArray): Message =
-        cbor.decodeFromByteArray(Message.serializer(), bytes)
+    fun decode(bytes: ByteArray): Message = cbor.decodeFromByteArray(Message.serializer(), bytes)
 }

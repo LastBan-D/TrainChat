@@ -37,10 +37,9 @@ object MediaPermissions {
     }
 
     /** Только полный доступ: при частичном видимы не все записи библиотеки. */
-    fun hasFullAccess(sdk: Int, granted: (String) -> Boolean): Boolean =
-        if (sdk >= Build.VERSION_CODES.TIRAMISU) {
-            granted(Manifest.permission.READ_MEDIA_VIDEO)
-        } else {
-            granted(Manifest.permission.READ_EXTERNAL_STORAGE)
-        }
+    fun hasFullAccess(sdk: Int, granted: (String) -> Boolean): Boolean = if (sdk >= Build.VERSION_CODES.TIRAMISU) {
+        granted(Manifest.permission.READ_MEDIA_VIDEO)
+    } else {
+        granted(Manifest.permission.READ_EXTERNAL_STORAGE)
+    }
 }

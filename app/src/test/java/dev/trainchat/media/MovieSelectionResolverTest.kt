@@ -27,7 +27,10 @@ class MovieSelectionResolverTest {
         var shaRequested = false
         val resolver = MovieSelectionResolver(
             probeMetadata = { _, _ -> MediaInfo(name = "film.mp4", sizeBytes = 10) },
-            probeSha256 = { shaRequested = true; "abc123" },
+            probeSha256 = {
+                shaRequested = true
+                "abc123"
+            },
         )
 
         var published: MediaInfo? = null
@@ -49,7 +52,10 @@ class MovieSelectionResolverTest {
         var shaRequested = false
         val resolver = MovieSelectionResolver(
             probeMetadata = { _, _ -> MediaInfo(name = "old.mp4") },
-            probeSha256 = { shaRequested = true; "abc" },
+            probeSha256 = {
+                shaRequested = true
+                "abc"
+            },
         )
 
         val result = resolver.resolve(Uri.parse("content://film/old"), null) { false }

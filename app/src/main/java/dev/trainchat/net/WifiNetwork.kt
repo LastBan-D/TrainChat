@@ -4,12 +4,12 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.pm.PackageManager
+import android.location.LocationManager
 import android.net.ConnectivityManager
 import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
-import android.location.LocationManager
 import android.net.wifi.SoftApConfiguration
 import android.net.wifi.WifiManager
 import android.net.wifi.WifiNetworkSpecifier
@@ -17,10 +17,10 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import androidx.core.content.ContextCompat
-import kotlinx.coroutines.suspendCancellableCoroutine
 import java.net.Inet4Address
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
+import kotlinx.coroutines.suspendCancellableCoroutine
 
 enum class WifiErrorKind {
     PERMISSION,
@@ -45,15 +45,14 @@ data class HotspotCredentials(
 /** Какие runtime-разрешения нужны для Wi-Fi API на этой версии Android. */
 object WifiPermissions {
 
-    fun required(): Array<String> =
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            arrayOf(Manifest.permission.NEARBY_WIFI_DEVICES)
-        } else {
-            arrayOf(
-                Manifest.permission.ACCESS_COARSE_LOCATION,
-                Manifest.permission.ACCESS_FINE_LOCATION,
-            )
-        }
+    fun required(): Array<String> = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        arrayOf(Manifest.permission.NEARBY_WIFI_DEVICES)
+    } else {
+        arrayOf(
+            Manifest.permission.ACCESS_COARSE_LOCATION,
+            Manifest.permission.ACCESS_FINE_LOCATION,
+        )
+    }
 
     fun allGranted(context: Context): Boolean = required().all {
         ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED
@@ -167,12 +166,11 @@ class WifiHotspotController(context: Context) {
     }
 
     @Suppress("DEPRECATION")
-    private fun ssidOf(configuration: SoftApConfiguration): String? =
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            configuration.wifiSsid?.bytes?.toString(Charsets.UTF_8)
-        } else {
-            configuration.ssid
-        }
+    private fun ssidOf(configuration: SoftApConfiguration): String? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        configuration.wifiSsid?.bytes?.toString(Charsets.UTF_8)
+    } else {
+        configuration.ssid
+    }
 
     fun stop() {
         try {

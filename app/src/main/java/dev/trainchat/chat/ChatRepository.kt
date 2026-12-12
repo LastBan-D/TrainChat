@@ -1,7 +1,9 @@
 package dev.trainchat.chat
 
 import androidx.annotation.VisibleForTesting
-import dev.trainchat.util.bestEffort
+import dev.trainchat.crypto.DeviceIdentity
+import dev.trainchat.crypto.MessageSigner
+import dev.trainchat.crypto.SoftwareDeviceIdentity
 import dev.trainchat.data.HistoryLoad
 import dev.trainchat.data.MessageStore
 import dev.trainchat.diag.DiagnosticsLog
@@ -13,26 +15,27 @@ import dev.trainchat.proto.ChatMessageWire
 import dev.trainchat.proto.Reaction
 import dev.trainchat.proto.SystemEvent
 import dev.trainchat.proto.Typing
+import dev.trainchat.util.bestEffort
+import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
-import java.util.UUID
 
 /**
  * Состояние переписки: отправка, приём, статусы доставки и непрочитанные.
@@ -49,6 +52,8 @@ class ChatRepository(
     private val store: MessageStore? = null,
     private val localId: String = "local",
     private val localName: String = "Я",
+    /** Ключ подписи установки: авторство подтверждается им, а не id из сети. */
+    private val identity: DeviceIdentity = SoftwareDeviceIdentity,
     /**
      * A7: если комната меняется, когда связь уже установлена, историю надо
      * прочитать сразу — второй коллектор в AppGraph может не прислать
@@ -75,7 +80,6 @@ class ChatRepository(
     init {
         require(maxTrackedIds > 0) { "maxTrackedIds должен быть положительным" }
     }
-
 
     private val _messages = MutableStateFlow<List<ChatMessage>>(emptyList())
     val messages: StateFlow<List<ChatMessage>> = _messages.asStateFlow()
@@ -154,6 +158,7 @@ class ChatRepository(
     private var job: Job? = null
     private var persistJob: Job? = null
     private var loadJob: Job? = null
+
     /**
      * Удаление файла истории, запущенное [clear].
      *
@@ -362,6 +367,8 @@ class ChatRepository(
 
             historyGeneration += 1
             roomId = room
+            // Подписи привязаны к комнате: транспорт проверяет их тем же id.
+            transport.setRoomId(room)
             roomLoaded = false
             roomActive = false
             loadFailed = false
@@ -486,13 +493,15 @@ class ChatRepository(
 
         return try {
             transport.send(
-                ChatMessageWire(
-                    id = message.id,
-                    text = message.text,
-                    sentAtMillis = message.sentAtMillis,
-                    replyTo = replyTo,
-                    senderId = localId,
-                    senderName = localName,
+                signChatMessage(
+                    ChatMessageWire(
+                        id = message.id,
+                        text = message.text,
+                        sentAtMillis = message.sentAtMillis,
+                        replyTo = replyTo,
+                        senderId = localId,
+                        senderName = localName,
+                    ),
                 ),
             )
             updateStatus(message.id, MessageStatus.Sent)
@@ -531,31 +540,39 @@ class ChatRepository(
         append(message)
 
         return try {
-            // Тяжёлая нарезка уходит с главного потока: 2 МБ текста на Main —
-            // jank. Она внутри try: отмена на этой точке не должна оставлять
-            // сообщение навсегда в `Sending` (повтор доступен только для Failed).
-            val chunks = withContext(imageDispatcher) { splitByUtf8Bytes(base64, IMAGE_CHUNK_BYTES) }
+            // Тяжёлая нарезка и подпись чанков (Keystore — IPC) уходят с
+            // главного потока: 2 МБ текста на Main — jank. Внутри try:
+            // отмена на этой точке не должна оставлять сообщение в `Sending`.
+            val chunks = withContext(imageDispatcher) {
+                val parts = splitByUtf8Bytes(base64, IMAGE_CHUNK_BYTES)
+                parts.mapIndexed { index, part ->
+                    signChunk(
+                        ChatImageChunk(
+                            messageId = message.id,
+                            index = index,
+                            total = parts.size,
+                            data = part,
+                            senderId = localId,
+                        ),
+                    )
+                }
+            }
 
             transport.send(
-                ChatMessageWire(
-                    id = message.id,
-                    text = text,
-                    sentAtMillis = message.sentAtMillis,
-                    replyTo = replyTo,
-                    imageChunks = chunks.size,
-                    senderId = localId,
-                    senderName = localName,
+                signChatMessage(
+                    ChatMessageWire(
+                        id = message.id,
+                        text = text,
+                        sentAtMillis = message.sentAtMillis,
+                        replyTo = replyTo,
+                        imageChunks = chunks.size,
+                        senderId = localId,
+                        senderName = localName,
+                    ),
                 ),
             )
-            chunks.forEachIndexed { index, part ->
-                transport.send(
-                    ChatImageChunk(
-                        messageId = message.id,
-                        index = index,
-                        total = chunks.size,
-                        data = part,
-                    ),
-                )
+            chunks.forEach { chunk ->
+                transport.send(chunk)
             }
             updateStatus(message.id, MessageStatus.Sent)
             message.copy(status = MessageStatus.Sent)
@@ -741,7 +758,11 @@ class ChatRepository(
         _messages.value = _messages.value.map {
             if (it.id == id) it.copy(text = trimmed) else it
         }
-        bestEffort { transport.send(ChatEdit(id = id, text = trimmed, senderId = localId)) }
+        bestEffort {
+            transport.send(
+                signEdit(ChatEdit(id = id, text = trimmed, senderId = localId)),
+            )
+        }
     }
 
     /**
@@ -770,38 +791,46 @@ class ChatRepository(
         try {
             if (message.imageBase64 != null) {
                 val chunks = withContext(imageDispatcher) {
-                    splitByUtf8Bytes(message.imageBase64, IMAGE_CHUNK_BYTES)
+                    val parts = splitByUtf8Bytes(message.imageBase64, IMAGE_CHUNK_BYTES)
+                    parts.mapIndexed { index, part ->
+                        signChunk(
+                            ChatImageChunk(
+                                messageId = message.id,
+                                index = index,
+                                total = parts.size,
+                                data = part,
+                                senderId = localId,
+                            ),
+                        )
+                    }
                 }
                 transport.send(
-                    ChatMessageWire(
-                        id = message.id,
-                        text = message.text,
-                        sentAtMillis = message.sentAtMillis,
-                        replyTo = message.replyTo,
-                        imageChunks = chunks.size,
-                        senderId = localId,
-                        senderName = localName,
+                    signChatMessage(
+                        ChatMessageWire(
+                            id = message.id,
+                            text = message.text,
+                            sentAtMillis = message.sentAtMillis,
+                            replyTo = message.replyTo,
+                            imageChunks = chunks.size,
+                            senderId = localId,
+                            senderName = localName,
+                        ),
                     ),
                 )
-                chunks.forEachIndexed { index, part ->
-                    transport.send(
-                        ChatImageChunk(
-                            messageId = message.id,
-                            index = index,
-                            total = chunks.size,
-                            data = part,
-                        ),
-                    )
+                chunks.forEach { chunk ->
+                    transport.send(chunk)
                 }
             } else {
                 transport.send(
-                    ChatMessageWire(
-                        id = message.id,
-                        text = message.text,
-                        sentAtMillis = message.sentAtMillis,
-                        replyTo = message.replyTo,
-                        senderId = localId,
-                        senderName = localName,
+                    signChatMessage(
+                        ChatMessageWire(
+                            id = message.id,
+                            text = message.text,
+                            sentAtMillis = message.sentAtMillis,
+                            replyTo = message.replyTo,
+                            senderId = localId,
+                            senderName = localName,
+                        ),
                     ),
                 )
             }
@@ -819,7 +848,11 @@ class ChatRepository(
         val message = _messages.value.firstOrNull { it.id == id } ?: return
         removeMessage(id)
         if (message.isMine) {
-            bestEffort { transport.send(ChatDelete(id = id, senderId = localId)) }
+            bestEffort {
+                transport.send(
+                    signDelete(ChatDelete(id = id, senderId = localId)),
+                )
+            }
         }
     }
 
@@ -929,6 +962,71 @@ class ChatRepository(
         removeMessage(id)
     }
 
+    private fun signChatMessage(wire: ChatMessageWire): ChatMessageWire = wire.copy(
+        senderKey = identity.publicKeyBase64(),
+        signature = identity.sign(
+            MessageSigner.chatPayload(
+                roomId = roomId.orEmpty(),
+                senderId = wire.senderId.orEmpty(),
+                id = wire.id,
+                sentAtMillis = wire.sentAtMillis,
+                replyTo = wire.replyTo,
+                text = wire.text,
+                imageBase64 = wire.imageBase64,
+                imageChunks = wire.imageChunks,
+            ),
+        ),
+    )
+
+    private fun signChunk(chunk: ChatImageChunk): ChatImageChunk = chunk.copy(
+        senderKey = identity.publicKeyBase64(),
+        signature = identity.sign(
+            MessageSigner.chunkPayload(
+                roomId = roomId.orEmpty(),
+                senderId = chunk.senderId.orEmpty(),
+                messageId = chunk.messageId,
+                index = chunk.index,
+                total = chunk.total,
+                data = chunk.data,
+            ),
+        ),
+    )
+
+    private fun signEdit(edit: ChatEdit): ChatEdit = edit.copy(
+        senderKey = identity.publicKeyBase64(),
+        signature = identity.sign(
+            MessageSigner.editPayload(
+                roomId = roomId.orEmpty(),
+                senderId = edit.senderId.orEmpty(),
+                id = edit.id,
+                text = edit.text,
+            ),
+        ),
+    )
+
+    private fun signDelete(delete: ChatDelete): ChatDelete = delete.copy(
+        senderKey = identity.publicKeyBase64(),
+        signature = identity.sign(
+            MessageSigner.deletePayload(
+                roomId = roomId.orEmpty(),
+                senderId = delete.senderId.orEmpty(),
+                id = delete.id,
+            ),
+        ),
+    )
+
+    private fun signReaction(reaction: Reaction): Reaction = reaction.copy(
+        senderKey = identity.publicKeyBase64(),
+        signature = identity.sign(
+            MessageSigner.reactionPayload(
+                roomId = roomId.orEmpty(),
+                senderId = reaction.senderId.orEmpty(),
+                messageId = reaction.messageId,
+                emoji = reaction.emoji,
+            ),
+        ),
+    )
+
     private fun removeMessage(id: String) {
         _messages.value = _messages.value.filterNot { it.id == id }
         pendingImages.remove(id)
@@ -943,7 +1041,9 @@ class ChatRepository(
             if (it.id == id) it.copy(reactions = updated) else it
         }
         bestEffort {
-            transport.send(Reaction(id, emoji, senderId = localId, senderName = localName))
+            transport.send(
+                signReaction(Reaction(id, emoji, senderId = localId, senderName = localName)),
+            )
         }
     }
 
@@ -994,7 +1094,8 @@ class ChatRepository(
         val pending = pendingImages[chunk.messageId] ?: return
         // Чанк должен прийти от автора заголовка: иначе другой участник,
         // узнав id, мог бы подмешать свои данные в чужое фото.
-        if (chunk.senderId != null && pending.senderId != null &&
+        if (chunk.senderId != null &&
+            pending.senderId != null &&
             chunk.senderId != pending.senderId
         ) {
             return

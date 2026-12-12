@@ -5,9 +5,9 @@ import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.provider.OpenableColumns
 import dev.trainchat.proto.MediaInfo
+import java.security.MessageDigest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import java.security.MessageDigest
 
 /**
  * Дешёвая идентичность фильма для предупреждения «файлы не совпадают».
@@ -24,45 +24,44 @@ object MediaProbe {
         displayName: String?,
         computeSha256: Boolean = false,
     ): MediaInfo? = withContext(Dispatchers.IO) {
-            val resolver = context.contentResolver
-            val name = displayName ?: queryName(context, uri)
-            val size = runCatching {
-                resolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { cursor ->
-                    if (cursor.moveToFirst()) {
-                        val index = cursor.getColumnIndex(OpenableColumns.SIZE)
-                        if (index >= 0 && !cursor.isNull(index)) cursor.getLong(index) else null
-                    } else {
-                        null
-                    }
+        val resolver = context.contentResolver
+        val name = displayName ?: queryName(context, uri)
+        val size = runCatching {
+            resolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val index = cursor.getColumnIndex(OpenableColumns.SIZE)
+                    if (index >= 0 && !cursor.isNull(index)) cursor.getLong(index) else null
+                } else {
+                    null
                 }
-            }.getOrNull()
-
-            val duration = runCatching {
-                MediaMetadataRetriever().use { retriever ->
-                    retriever.setDataSource(context, uri)
-                    retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
-                        ?.toLongOrNull()
-                }
-            }.getOrNull()
-
-            if (name == null && size == null && duration == null) {
-                null
-            } else {
-                MediaInfo(
-                    name = name,
-                    sizeBytes = size,
-                    durationMs = duration,
-                    sha256 = if (computeSha256) sha256Blocking(context, uri) else null,
-                )
             }
+        }.getOrNull()
+
+        val duration = runCatching {
+            MediaMetadataRetriever().use { retriever ->
+                retriever.setDataSource(context, uri)
+                retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                    ?.toLongOrNull()
+            }
+        }.getOrNull()
+
+        if (name == null && size == null && duration == null) {
+            null
+        } else {
+            MediaInfo(
+                name = name,
+                sizeBytes = size,
+                durationMs = duration,
+                sha256 = if (computeSha256) sha256Blocking(context, uri) else null,
+            )
         }
+    }
 
     /**
      * Только SHA-256 файла — отдельно от метаданных, чтобы имя и размер можно
      * было показать сразу, не дожидаясь полного чтения большого/облачного файла.
      */
-    suspend fun sha256(context: Context, uri: Uri): String? =
-        withContext(Dispatchers.IO) { sha256Blocking(context, uri) }
+    suspend fun sha256(context: Context, uri: Uri): String? = withContext(Dispatchers.IO) { sha256Blocking(context, uri) }
 
     private fun sha256Blocking(context: Context, uri: Uri): String? = runCatching {
         val digest = MessageDigest.getInstance("SHA-256")

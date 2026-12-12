@@ -17,7 +17,6 @@ object WifiRetryPolicy {
     /** Сколько подряд отказов «сеть недоступна» терпим до остановки. */
     const val MAX_CONSECUTIVE_UNAVAILABLE = 2
 
-    fun shouldGiveUp(kind: WifiErrorKind, consecutiveFailures: Int): Boolean =
-        kind == WifiErrorKind.NETWORK_UNAVAILABLE &&
-            consecutiveFailures >= MAX_CONSECUTIVE_UNAVAILABLE
+    fun shouldGiveUp(kind: WifiErrorKind, consecutiveFailures: Int): Boolean = kind == WifiErrorKind.NETWORK_UNAVAILABLE &&
+        consecutiveFailures >= MAX_CONSECUTIVE_UNAVAILABLE
 }

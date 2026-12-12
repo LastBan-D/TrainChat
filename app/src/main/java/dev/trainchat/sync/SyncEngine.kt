@@ -3,8 +3,8 @@ package dev.trainchat.sync
 import dev.trainchat.chat.ChatTransport
 import dev.trainchat.proto.Message
 import dev.trainchat.proto.Ping
-import dev.trainchat.proto.PlaybackAnchorMessage
 import dev.trainchat.proto.PlaybackAction
+import dev.trainchat.proto.PlaybackAnchorMessage
 import dev.trainchat.proto.PlaybackCommand
 import dev.trainchat.proto.Pong
 import dev.trainchat.util.bestEffort
@@ -68,6 +68,7 @@ class SyncEngine(
     val pongCount: StateFlow<Int> = _pongCount.asStateFlow()
 
     private val _commands = MutableSharedFlow<PlaybackCommand>(extraBufferCapacity = 16)
+
     /** Команды гостя, которые хост должен применить. */
     val commands: SharedFlow<PlaybackCommand> = _commands.asSharedFlow()
 
@@ -149,8 +150,7 @@ class SyncEngine(
     }
 
     /** Есть якорь, полученный после последнего локального действия. */
-    fun anchorIsFresh(): Boolean =
-        _remoteAnchor.value != null && anchorReceivedAtNanos > localChangeAtNanos
+    fun anchorIsFresh(): Boolean = _remoteAnchor.value != null && anchorReceivedAtNanos > localChangeAtNanos
 
     /**
      * Гость: посчитать, что делать с текущей позицией.

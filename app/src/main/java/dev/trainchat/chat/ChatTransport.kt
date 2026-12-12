@@ -12,4 +12,7 @@ import kotlinx.coroutines.flow.Flow
 interface ChatTransport {
     val incoming: Flow<Message>
     suspend fun send(message: Message)
+
+    /** Привязка подписей к комнате; тестовым транспортам можно не реализовывать. */
+    fun setRoomId(roomId: String) = Unit
 }
