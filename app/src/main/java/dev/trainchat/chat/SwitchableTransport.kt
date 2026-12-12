@@ -78,9 +78,15 @@ class SwitchableTransport(private val scope: CoroutineScope) : ChatTransport {
     }
 
     /**
-     * Хост выдаёт идентификатор сам: id из Hello нельзя принимать на веру.
-     * Гость мог назваться хостом или другим гостем и подменить автора
-     * сообщений, правок и реакций.
+     * Хост не даёт двум сессиям один id: иначе правки/удаления одного гостя
+     * применялись бы к сообщениям другого. Стабильность id между
+     * переподключениями сохраняется, чтобы автор мог править свои прежние
+     * сообщения.
+     *
+     * Это защита от коллизий, а не аутентификация: комнату открывают по PSK,
+     * и участник, знающий ключ, теоретически может назваться id другого
+     * гостя, пока тот отключён. Настоящая проверка личности устройства
+     * (подпись сообщений ключом, выданным при подтверждении) — задача 2.4.
      */
     private fun hostAssignedId(raw: String?): String {
         val candidate = raw?.trim()?.takeIf { it.isNotEmpty() }
@@ -252,9 +258,11 @@ class SwitchableTransport(private val scope: CoroutineScope) : ChatTransport {
 
             is ChatImageChunk -> {
                 // Заголовок фото уже ушёл всем; без ретрансляции чанков
-                // второй гость получал карточку без картинки.
-                _incoming.emit(message)
-                relay(peer, message)
+                // второй гость получал карточку без картинки. Автора берём
+                // из сессии, чтобы чанк нельзя было подмешать в чужое фото.
+                val enriched = message.copy(senderId = peer.info.id)
+                _incoming.emit(enriched)
+                relay(peer, enriched)
             }
 
             is RoomParticipants -> Unit

@@ -4,11 +4,11 @@ import dev.trainchat.diag.DiagnosticsLog
 import dev.trainchat.transport.FrameChannel
 import dev.trainchat.proto.Role
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
@@ -100,23 +100,30 @@ class SecureChannel(
     override suspend fun send(payload: ByteArray) {
         check(_state.value == SecureChannelState.Ready) { "канал не готов" }
         sendMutex.withLock {
-            // Счётчик nonce увеличивается в seal(). Если отменить корутину
-            // между шифрованием и записью, счётчик уйдёт вперёд, а кадр не
-            // уйдёт — получатель перестанет расшифровывать всё подряд.
-            // Поэтому запись, начавшуюся с израсходованным nonce, не бросаем.
-            withContext(NonCancellable) {
-                raw.send(seal(payload))
-            }
+            // Счётчик nonce увеличивается в seal(). Если отмена придёт между
+            // шифрованием и записью, счётчик уйдёт вперёд, но канал уже
+            // разрывается: продолжать расшифровку на нём всё равно нельзя.
+            // Держать запись NonCancellable нельзя — зависший получатель
+            // тогда навсегда занимает поток и слот сессии. Зависшую запись
+            // разрывает сторожевой таймер TcpLink.
+            raw.send(seal(payload))
         }
     }
 
     suspend fun close() {
-        decryptJob?.cancel()
+        _state.value = SecureChannelState.Closed
+        // Дожидаемся расшифровки: иначе она может читать ключ, который мы
+        // уже занулили, и после Closed выставит Failed.
+        decryptJob?.cancelAndJoin()
         frames.close()
         // Ключи больше не нужны: зануляем, чтобы не оставались в куче.
-        sendKey.fill(0)
-        receiveKey.fill(0)
-        _state.value = SecureChannelState.Closed
+        // Лок держим, чтобы не перепутать с идущей отправкой.
+        withContext(kotlinx.coroutines.NonCancellable) {
+            sendMutex.withLock {
+                sendKey.fill(0)
+                receiveKey.fill(0)
+            }
+        }
     }
 
     /**

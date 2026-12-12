@@ -81,6 +81,12 @@ data class Hello(
     val deviceName: String,
     /** Стабильный идентификатор участника в комнате. */
     val deviceId: String? = null,
+    /**
+     * Секрет установки приложения. Хост запоминает его после одобрения и
+     * больше не спрашивает: id из Hello подделать может любой участник,
+     * а этот токен другим гостям не передаётся.
+     */
+    val authToken: String? = null,
     /** SHA-256 выбранного фильма, если он уже выбран. */
     val fileSha256: String? = null,
     /** Имя/размер/длительность выбранного фильма. */
@@ -148,6 +154,8 @@ data class ChatImageChunk(
     val index: Int,
     val total: Int,
     val data: String,
+    /** Автор заголовка; хост проставляет его при ретрансляции. */
+    val senderId: String? = null,
 ) : Message()
 
 @Serializable

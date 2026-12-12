@@ -27,6 +27,8 @@ data class DeviceInfo(
     val name: String,
     val media: MediaInfo? = null,
     val id: String = "",
+    /** Секрет установки; в список участников не публикуется. */
+    val authToken: String = "",
 )
 
 enum class MessageSessionState {
@@ -105,6 +107,7 @@ class MessageSession(
                             role = local.role,
                             deviceName = local.name.take(MAX_DEVICE_NAME_CHARS),
                             deviceId = local.id,
+                            authToken = local.authToken.ifBlank { null },
                             media = local.media,
                         ),
                     )
@@ -163,6 +166,8 @@ class MessageSession(
                             name = message.deviceName.take(MAX_DEVICE_NAME_CHARS),
                             media = message.media,
                             id = message.deviceId.orEmpty().take(MAX_DEVICE_ID_CHARS),
+                            authToken = message.authToken.orEmpty()
+                                .take(MAX_AUTH_TOKEN_CHARS),
                         ),
                     )
                 }
@@ -207,3 +212,4 @@ class MessageSession(
 /** Имя и id устройства приходят из сети: ограничиваем до показа в UI. */
 internal const val MAX_DEVICE_NAME_CHARS = 32
 internal const val MAX_DEVICE_ID_CHARS = 64
+internal const val MAX_AUTH_TOKEN_CHARS = 64

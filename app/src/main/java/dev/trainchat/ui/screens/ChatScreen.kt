@@ -75,7 +75,6 @@ import dev.trainchat.connect.ConnectionStatus
 import dev.trainchat.di.AppGraph
 import dev.trainchat.media.ImageCompressor
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat

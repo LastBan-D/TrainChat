@@ -29,10 +29,15 @@ fun copySensitiveClipboard(context: Context, text: String, clearAfterMs: Long = 
     }
     manager.setPrimaryClip(clip)
     Handler(Looper.getMainLooper()).postDelayed({
+        // В фоне Android не отдаёт содержимое буфера (возвращает null),
+        // поэтому «не смог прочитать» нельзя трактовать как «клип уже
+        // заменили»: иначе секрет остался бы в буфере навсегда.
+        // Чистим, если прочитать не удалось или там всё ещё наш код;
+        // чужой клип, который удалось прочитать, не трогаем.
         val current = runCatching {
             manager.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString()
         }.getOrNull()
-        if (current == text) {
+        if (current == null || current == text) {
             runCatching { manager.clearPrimaryClip() }
         }
     }, clearAfterMs)

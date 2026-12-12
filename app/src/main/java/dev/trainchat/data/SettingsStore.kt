@@ -68,6 +68,29 @@ object SettingsStore {
         prefs?.edit()?.putLong("resume_${uri.hashCode()}", positionMs.coerceAtLeast(0L))?.apply()
     }
 
+    /**
+     * Секрет установки: по нему хост узнаёт уже одобренного гостя после
+     * переподключения. id устройства для этого не годится — его видит любой
+     * участник комнаты и может назваться чужим.
+     *
+     * Если настройки ещё не инициализированы (тесты), каждый вызов получает
+     * свой случайный токен: молчаливое одобрение между разными менеджерами
+     * недопустимо.
+     */
+    fun installToken(): String {
+        val store = prefs ?: return newInstallToken()
+        store.getString(KEY_INSTALL_TOKEN, null)?.takeIf { it.length >= 32 }?.let { return it }
+        val token = newInstallToken()
+        store.edit().putString(KEY_INSTALL_TOKEN, token).apply()
+        return token
+    }
+
+    private fun newInstallToken(): String {
+        val bytes = ByteArray(16)
+        java.security.SecureRandom().nextBytes(bytes)
+        return bytes.joinToString("") { "%02x".format(it.toInt() and 0xFF) }
+    }
+
     private const val KEY_MOVIE_URI = "movie_uri"
     private const val KEY_MOVIE_NAME = "movie_name"
     private const val KEY_AUDIO_OFFSET = "audio_offset_ms"
@@ -75,6 +98,7 @@ object SettingsStore {
     private const val KEY_KEEP_SCREEN_ON = "keep_screen_on_player"
     private const val KEY_POWER_SAVING = "power_saving"
     private const val KEY_PAUSE_BACKGROUND = "pause_background"
+    private const val KEY_INSTALL_TOKEN = "install_token"
 }
 
 /**

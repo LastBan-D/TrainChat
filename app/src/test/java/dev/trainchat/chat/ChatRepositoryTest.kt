@@ -583,6 +583,95 @@ class ChatRepositoryTest {
     }
 
     @Test
+    fun `system message cannot be deleted or edited by a peer`() = runTest {
+        val transport = FakeTransport()
+        val repository = ChatRepository(transport, backgroundScope)
+        repository.start()
+        runCurrent()
+
+        transport.deliver(dev.trainchat.proto.SystemEvent(kind = "join", actorName = "Гость"))
+        runCurrent()
+        val system = repository.messages.value.single()
+        assertTrue(system.isSystem)
+
+        transport.deliver(ChatDelete(id = system.id, senderId = "someone"))
+        transport.deliver(ChatEdit(id = system.id, text = "подмена", senderId = "someone"))
+        runCurrent()
+
+        val after = repository.messages.value.single()
+        assertEquals(system.text, after.text)
+    }
+
+    @Test
+    fun `ack for a message of the peer does not change its status`() = runTest {
+        val transport = FakeTransport()
+        val repository = ChatRepository(transport, backgroundScope)
+        repository.start()
+        runCurrent()
+
+        transport.deliver(
+            ChatMessageWire(id = "peer-1", text = "привет", sentAtMillis = 1L, senderId = "peer"),
+        )
+        transport.deliver(ChatAck(id = "peer-1", read = true))
+        runCurrent()
+
+        val message = repository.messages.value.single()
+        assertEquals(MessageStatus.Delivered, message.status)
+    }
+
+    @Test
+    fun `repeated reaction from the same sender counts once`() = runTest {
+        val transport = FakeTransport()
+        val repository = ChatRepository(transport, backgroundScope)
+        repository.start()
+        runCurrent()
+
+        transport.deliver(
+            ChatMessageWire(id = "peer-2", text = "привет", sentAtMillis = 1L, senderId = "peer"),
+        )
+        val reaction = dev.trainchat.proto.Reaction(
+            messageId = "peer-2",
+            emoji = "👍",
+            senderId = "peer",
+            senderName = "Гость",
+        )
+        transport.deliver(reaction)
+        transport.deliver(reaction)
+        runCurrent()
+
+        assertEquals(1, repository.messages.value.single().reactions["👍"])
+    }
+
+    @Test
+    fun `image chunk from another sender is ignored`() = runTest {
+        val transport = FakeTransport()
+        val repository = ChatRepository(transport, backgroundScope)
+        repository.start()
+        runCurrent()
+
+        transport.deliver(
+            ChatMessageWire(
+                id = "photo-1",
+                text = "",
+                sentAtMillis = 1L,
+                senderId = "author",
+                imageChunks = 1,
+            ),
+        )
+        transport.deliver(
+            ChatImageChunk(messageId = "photo-1", index = 0, total = 1, data = "AAAA", senderId = "other"),
+        )
+        runCurrent()
+        assertEquals(null, repository.messages.value.single().imageBase64)
+
+        transport.deliver(
+            ChatImageChunk(messageId = "photo-1", index = 0, total = 1, data = "BBBB", senderId = "author"),
+        )
+        runCurrent()
+        assertEquals("BBBB", repository.messages.value.single().imageBase64)
+    }
+
+    @Test
     fun `lost image chunk leaves message without photo`() = runTest {
         val senderTransport = FakeTransport()
         val receiverTransport = FakeTransport()
@@ -895,6 +984,42 @@ class ChatRepositoryTest {
                 assertTrue(
                     "файл комнаты, к которой не подключились, трогать нельзя",
                     store.rooms.isEmpty(),
+                )
+            } finally {
+                scope.cancel()
+                kotlinx.coroutines.Dispatchers.resetMain()
+            }
+        }
+
+    @Test
+    fun `clear keeps the room writable while connected`() =
+        kotlinx.coroutines.runBlocking {
+            kotlinx.coroutines.Dispatchers.setMain(kotlinx.coroutines.Dispatchers.Default)
+            val scope = kotlinx.coroutines.CoroutineScope(
+                kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default,
+            )
+            try {
+                val store = RoomMemoryStore()
+                val repository = ChatRepository(
+                    FakeTransport(),
+                    scope,
+                    store = store,
+                    isConnected = { true },
+                )
+                repository.start()
+                repository.switchRoom("room-1")
+                repository.activateRoom()
+                repository.send("до очистки")
+                repository.flushNow()
+
+                repository.clear()
+                repository.send("после очистки")
+                repository.flushNow()
+
+                assertEquals(
+                    "после очистки при живом соединении история должна писаться дальше",
+                    listOf("после очистки"),
+                    store.rooms["room-1"].orEmpty().map { it.text },
                 )
             } finally {
                 scope.cancel()

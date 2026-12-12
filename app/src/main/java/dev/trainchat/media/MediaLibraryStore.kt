@@ -62,8 +62,9 @@ object MediaLibraryStore {
         } ?: emptyList()
         // Одноразовая чистка уже сохранённых дублей (разные URI одного файла).
         val deduped = stored.fold(emptyList<LibraryMovie>()) { acc, movie -> mergeInto(acc, movie) }
-        _movies.value = deduped.sortedByDescending { it.lastPlayedAt ?: it.addedAt }.take(MAX_ITEMS)
-        if (deduped.size != stored.size) persist()
+        val ordered = deduped.sortedByDescending { it.lastPlayedAt ?: it.addedAt }.take(MAX_ITEMS)
+        _movies.value = ordered
+        if (ordered != stored) persist()
     }
 
     @VisibleForTesting
@@ -109,12 +110,19 @@ object MediaLibraryStore {
     fun upsertInfo(uri: Uri, name: String?, info: MediaInfo?) {
         val key = uri.toString()
         val existing = _movies.value.firstOrNull { it.uri == key }
+        val newSha = info?.sha256?.trim()?.lowercase(Locale.ROOT)
+        // Тот же файл уже может быть в списке под другим URI: не затираем
+        // его хорошее имя именем-заглушкой из пути документа.
+        val knownName = existing?.name ?: _movies.value.firstOrNull {
+            newSha != null && !newSha.isBlank() &&
+                it.sha256?.trim()?.lowercase(Locale.ROOT) == newSha
+        }?.name
         val incoming = LibraryMovie(
             uri = key,
             // null/пусто — имя неизвестно (сбой probe): не затираем прежнее
             // хорошее имя заглушкой.
             name = name?.takeIf { it.isNotBlank() }
-                ?: existing?.name
+                ?: knownName
                 ?: uri.lastPathSegment
                 ?: "Фильм",
             durationMs = info?.durationMs ?: existing?.durationMs,

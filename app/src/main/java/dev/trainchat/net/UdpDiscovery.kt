@@ -29,13 +29,14 @@ data class DiscoveredHost(
  * именем — дальше они соединяются по TCP.
  *
  * Ответы аутентифицируются HMAC(PSK): без ключа комнаты нельзя ни ответить
- * на запрос, ни подсунуть гостю чужой адрес. Неверный MAC — не терминальная
- * ошибка: продолжаем слушать, пока не ответит настоящий хост.
+ * на запрос, ни подсунуть гостю чужой адрес. MAC покрывает и адрес, с
+ * которого пришёл ответ: иначе записанный ответ можно было бы повторить
+ * с другого адреса и увести гостя к себе. Неверный MAC или несовпадение
+ * адреса — не терминальная ошибка: продолжаем слушать, пока не ответит
+ * настоящий хост.
  */
 object UdpDiscovery {
 
-    private const val LEGACY_QUERY = "TRAINCHAT_DISCOVER"
-    private const val LEGACY_ANSWER = "TRAINCHAT_HERE"
     private const val QUERY_PREFIX = "TC2Q"
     private const val ANSWER_PREFIX = "TC2A"
     private const val MAC_ALGORITHM = "HmacSHA256"
@@ -69,14 +70,14 @@ object UdpDiscovery {
                 }
 
                 val text = String(packet.data, 0, packet.length)
-                val reply = when {
-                    // Совместимость со старыми гостями 2.3.2.
-                    text == LEGACY_QUERY -> "$LEGACY_ANSWER|$safeName"
-                    else -> parseQuery(text, psk)?.let { nonce ->
-                        val mac = hmac(psk, "$ANSWER_PREFIX|$nonce|$safeName")
-                        "$ANSWER_PREFIX|$nonce|$safeName|$mac"
-                    }
-                } ?: continue
+                val nonce = parseQuery(text, psk) ?: continue
+                // Адрес, который увидит гость, — это локальный адрес сокета
+                // на маршруте до него. Пробуем подключённым пробным сокетом;
+                // если не вышло — отвечаем без адреса (гость такой ответ
+                // отклонит и повторит запрос), но никогда не подставляем
+                // произвольный адрес.
+                val localAddress = localAddressToward(packet.address) ?: continue
+                val reply = buildAnswer(psk, nonce, safeName, localAddress)
 
                 val bytes = reply.toByteArray()
                 bestEffort {
@@ -128,38 +129,71 @@ object UdpDiscovery {
                     }
 
                     val text = String(packet.data, 0, packet.length)
-                    if (!text.startsWith(ANSWER_PREFIX)) continue
-                    val parts = text.split('|')
-                    if (parts.size != 4) continue
-                    val answerNonce = parts[1]
-                    val name = parts[2]
-                    val mac = parts[3]
-                    if (answerNonce != nonce) continue
-                    val expected = hmac(psk, "$ANSWER_PREFIX|$answerNonce|$name")
-                    if (!constantTimeEquals(expected, mac)) {
-                        // Подделка/чужой ключ: не терминальная ошибка, ждём дальше.
-                        continue
-                    }
-                    val address = packet.address?.hostAddress ?: continue
-                    return@withContext DiscoveredHost(address = address, name = name)
+                    val source = packet.address ?: continue
+                    parseAnswer(psk, nonce, text, source.hostAddress ?: continue)
+                        ?.let { return@withContext it }
                 }
                 null
             }
         }
 
-    private fun buildQuery(nonce: String, psk: ByteArray): String {
+    internal fun buildQuery(nonce: String, psk: ByteArray): String {
         val mac = hmac(psk, "$QUERY_PREFIX|$nonce")
         return "$QUERY_PREFIX|$nonce|$mac"
     }
 
-    /** @return nonce, если MAC запроса верный. Legacy-запрос не проходит. */
-    private fun parseQuery(text: String, psk: ByteArray): String? {
+    /** @return nonce, если MAC запроса верный. */
+    internal fun parseQuery(text: String, psk: ByteArray): String? {
         val parts = text.split('|')
         if (parts.size != 3 || parts[0] != QUERY_PREFIX) return null
         val nonce = parts[1]
         val expected = hmac(psk, "$QUERY_PREFIX|$nonce")
         return nonce.takeIf { constantTimeEquals(expected, parts[2]) }
     }
+
+    internal fun buildAnswer(
+        psk: ByteArray,
+        nonce: String,
+        name: String,
+        address: String,
+    ): String {
+        val mac = hmac(psk, "$ANSWER_PREFIX|$nonce|$name|$address")
+        return "$ANSWER_PREFIX|$nonce|$name|$address|$mac"
+    }
+
+    /**
+     * Проверяет ответ и привязку к адресу источника.
+     * @param source адрес, с которого реально пришёл пакет.
+     */
+    internal fun parseAnswer(
+        psk: ByteArray,
+        expectedNonce: String?,
+        text: String,
+        source: String,
+    ): DiscoveredHost? {
+        if (expectedNonce == null) return null
+        val parts = text.split('|')
+        if (parts.size != 5 || parts[0] != ANSWER_PREFIX) return null
+        val nonce = parts[1]
+        if (nonce != expectedNonce) return null
+        val name = parts[2].take(32)
+        val address = parts[3]
+        // Отвечать должен именно тот адрес, который хост назвал в MAC:
+        // иначе записанный ответ можно повторить с чужого адреса.
+        if (address != source) return null
+        val expected = hmac(psk, "$ANSWER_PREFIX|$nonce|$name|$address")
+        if (!constantTimeEquals(expected, parts[4])) return null
+        return DiscoveredHost(address = address, name = name)
+    }
+
+    /** Локальный адрес, который увидит получатель [remote]. */
+    private fun localAddressToward(remote: InetAddress): String? = runCatching {
+        DatagramSocket().use { probe ->
+            // connect() на UDP не шлёт пакетов, но выбирает маршрут и адрес.
+            probe.connect(remote, 9)
+            probe.localAddress?.hostAddress
+        }
+    }.getOrNull()
 
     private fun newNonce(): String {
         val bytes = ByteArray(NONCE_BYTES)

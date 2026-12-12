@@ -8,6 +8,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
@@ -32,6 +33,8 @@ class TcpLink(private val socket: Socket) : Link {
     // 2–4 кадра: медленный потребитель должен тормозить чтение сокета,
     // а не копить очередь (DoS буфером).
     private val frames = Channel<ByteArray>(capacity = 4)
+    // Кадр — не больше 64 КиБ; 15 секунд хватает даже медленному Wi-Fi.
+    private val WRITE_TIMEOUT_MS = 15_000L
     private val readerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     override val incoming: Flow<ByteArray> = frames.receiveAsFlow()
@@ -55,7 +58,22 @@ class TcpLink(private val socket: Socket) : Link {
         // Сеть строго в IO: раньше запись шла с главного потока и падала
         // с NetworkOnMainThreadException на реальных устройствах.
         withContext(Dispatchers.IO) {
-            writeMutex.withLock { writer.writeFrame(payload) }
+            writeMutex.withLock {
+                // У сокета нет таймаута записи: если собеседник перестал
+                // читать (нулевое окно), write() висит вечно и не реагирует
+                // на отмену корутины. Закрываем сокет сторожевым таймером:
+                // лучше разорвать зависшее соединение, чем занять поток и
+                // слот сессии навсегда (DoS медленным читателем).
+                val watchdog = readerScope.launch {
+                    delay(WRITE_TIMEOUT_MS)
+                    runCatching { socket.close() }
+                }
+                try {
+                    writer.writeFrame(payload)
+                } finally {
+                    watchdog.cancel()
+                }
+            }
         }
     }
 

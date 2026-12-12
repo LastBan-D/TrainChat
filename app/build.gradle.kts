@@ -43,6 +43,10 @@ gradle.taskGraph.whenReady {
     if (packagesRelease) failClosedReleaseCheck()
 }
 
+dependencyLocking {
+    lockAllConfigurations()
+}
+
 android {
     namespace = "dev.trainchat"
     compileSdk = 37

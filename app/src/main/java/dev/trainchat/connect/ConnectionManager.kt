@@ -8,6 +8,7 @@ import dev.trainchat.crypto.PairingPayload
 import dev.trainchat.crypto.SecureChannel
 import dev.trainchat.crypto.SecureChannelState
 import dev.trainchat.data.RoomHistoryRepository
+import dev.trainchat.data.SettingsStore
 import dev.trainchat.diag.DiagnosticsLog
 import dev.trainchat.net.HotspotCredentials
 import dev.trainchat.net.LocalAddresses
@@ -116,6 +117,11 @@ class ConnectionManager(
     private val localMedia: () -> MediaInfo? = { null },
     private val requireApproval: Boolean = false,
     /**
+     * Секрет установки для повторного входа без подтверждения. Пустой —
+     * берётся из настроек (в тестах — новый на каждый менеджер).
+     */
+    authToken: String = "",
+    /**
      * Как гость открывает TCP-соединение. Шов для тестов: позволяет
      * задержать рукопожатие старой попытки, не меняя продовый путь.
      */
@@ -126,6 +132,7 @@ class ConnectionManager(
 
     private val appContext = context.applicationContext
     private val secureRandom = SecureRandom()
+    private val localAuthToken: String = authToken.ifBlank { SettingsStore.installToken() }
     private val backoff = BackoffPolicy()
     private val hotspot = WifiHotspotController(appContext)
     private val wifiConnector = WifiConnector(appContext)
@@ -142,10 +149,15 @@ class ConnectionManager(
     private val peerJobs = java.util.Collections.synchronizedSet(mutableSetOf<Job>())
 
     /**
-     * Гости, уже допущенные в эту комнату: после обрыва связи их сессия
-     * создаётся заново, и повторное подтверждение каждый раз только мешает.
+     * Секреты установки гостей, уже допущенных в эту комнату: после обрыва
+     * связи их сессия создаётся заново, и повторное подтверждение мешает.
+     *
+     * Держим именно токен, а не id из Hello: id транслируется всем участникам,
+     * поэтому по нему чужой гость мог бы пройти подтверждение, назвавшись
+     * уже одобренным устройством. Гости 2.3.2 токена не присылают — им
+     * подтверждение нужно каждый раз.
      */
-    private val approvedGuestIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+    private val approvedGuestTokens = java.util.Collections.synchronizedSet(mutableSetOf<String>())
 
     private val _status = MutableStateFlow(ConnectionStatus.Idle)
     val status: StateFlow<ConnectionStatus> = _status.asStateFlow()
@@ -522,7 +534,7 @@ class ConnectionManager(
         val peersToCancel = synchronized(peerJobs) { peerJobs.toList() }
         peersToCancel.forEach { it.cancel() }
         peerJobs.clear()
-        approvedGuestIds.clear()
+        approvedGuestTokens.clear()
         tcpServer?.close()
         tcpServer = null
         hotspot.stop()
@@ -760,6 +772,7 @@ class ConnectionManager(
                     name = deviceName,
                     media = localMedia(),
                     id = localDeviceId,
+                    authToken = localAuthToken,
                 ),
                 scope = scope,
             )
@@ -782,8 +795,9 @@ class ConnectionManager(
             if (role == Role.HOST) {
                 // Пустой id не идентифицирует устройство: иначе первый же
                 // одобренный «безымянный» гость открывал бы вход любому.
-                val peerId = session.peer.value?.id?.takeIf { it.isNotBlank() }
-                val alreadyApproved = peerId != null && peerId in approvedGuestIds
+                val peerToken = session.peer.value?.authToken
+                    ?.takeIf { it.length >= 32 }
+                val alreadyApproved = peerToken != null && peerToken in approvedGuestTokens
                 if (requireApproval && !alreadyApproved) {
                     approvalMutex.withLock {
                         val decision = CompletableDeferred<Boolean>()
@@ -823,7 +837,7 @@ class ConnectionManager(
                             bestEffort { session.send(Bye(reason = "join_rejected")) }
                             throw ConnectionRejectedException("Подключение гостя отклонено")
                         }
-                        if (peerId != null) approvedGuestIds.add(peerId)
+                        if (peerToken != null) approvedGuestTokens.add(peerToken)
                     }
                 }
                 if (!isStillWanted()) {

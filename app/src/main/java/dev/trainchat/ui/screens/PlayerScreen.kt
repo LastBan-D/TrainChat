@@ -391,6 +391,11 @@ fun PlayerScreen(
     }
 
     val inRoom = connectionStatus != ConnectionStatus.Idle
+    // Новая комната открывается в том же составе экрана: не показываем
+    // панель в состоянии, оставшемся от прошлой комнаты.
+    LaunchedEffect(inRoom) {
+        if (!inRoom) chatState = ChatDockState.Peek
+    }
     // Без связи панель всё равно открывается: внутри неё видно «Нет связи»,
     // иначе нажатие на конверт молча ничего не делало.
     val onChatClicked: () -> Unit = {

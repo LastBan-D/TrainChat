@@ -290,10 +290,20 @@ object RoomHistoryRepository {
 
     private fun handleCryptoFailure(error: Throwable) {
         val chain = generateSequence(error) { it.cause }.toList()
+        val badTag = chain.any { it is AEADBadTagException }
+        if (badTag) {
+            // Несовпадение тега — это может быть битый файл, а не потерянный
+            // ключ. Карантин сохраняем, ключ НЕ удаляем: иначе повреждённый
+            // файл (или подменённый, или со снятым AAD-префиксом) уничтожал
+            // бы историю навсегда. Ключ сбрасываем только когда Keystore
+            // сам сообщает, что он непригоден.
+            quarantine()
+            DiagnosticsLog.add("история комнат: файл повреждён, копия сохранена в .bak")
+            return
+        }
         val keyLost = chain.any {
             it is KeyPermanentlyInvalidatedException ||
-                it is UnrecoverableKeyException ||
-                it is AEADBadTagException
+                it is UnrecoverableKeyException
         }
         if (!keyLost) {
             // I/O и прочее: файл не удаляем — возможно, прочитается позже.
@@ -304,7 +314,7 @@ object RoomHistoryRepository {
         // нечего будет делать, а данные потеряются без следа.
         quarantine()
         cipher.resetKey()
-        DiagnosticsLog.add("история комнат: ключ или файл повреждён, история сброшена")
+        DiagnosticsLog.add("история комнат: ключ повреждён, история сброшена")
     }
 
     private fun deleteQuarantine() {
@@ -404,11 +414,20 @@ object RoomHistoryRepository {
 
     /** Только для unit-тестов: подменить шифр и сбросить кэш синглтона. */
     internal fun resetForTests(testCipher: RoomHistoryCipher) {
-        synchronized(lock) {
-            cipher = testCipher
-            initialized = false
-            _entries.value = emptyList()
-            _lastSession.value = null
+        // Сначала доигрываем очередь: иначе запись, поставленная предыдущим
+        // тестом, могла бы выполниться уже поверх нового состояния и файла.
+        kotlinx.coroutines.runBlocking {
+            val done = kotlinx.coroutines.CompletableDeferred<Unit>()
+            writeQueue.send {
+                synchronized(lock) {
+                    cipher = testCipher
+                    initialized = false
+                    _entries.value = emptyList()
+                    _lastSession.value = null
+                }
+                done.complete(Unit)
+            }
+            kotlinx.coroutines.withTimeout(5_000) { done.await() }
         }
     }
 }

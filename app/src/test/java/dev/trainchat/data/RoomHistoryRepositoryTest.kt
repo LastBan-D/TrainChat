@@ -37,11 +37,16 @@ class RoomHistoryRepositoryTest {
         private var key: Byte = 0x5A
         var failWrites = false
         var resetKeyCalls = 0
+        var encryptCalls = 0
+        var legacyFormat = false
 
         override fun encrypt(plain: ByteArray): ByteArray {
             if (failWrites) throw java.io.IOException("нет места")
+            encryptCalls += 1
             return byteArrayOf(key) + plain.map { (it.toInt() xor 0x5A).toByte() }
         }
+
+        override fun needsRewrite(bytes: ByteArray): Boolean = legacyFormat
 
         override fun decrypt(bytes: ByteArray): ByteArray {
             if (bytes.isEmpty() || bytes[0] != key) {
@@ -219,7 +224,25 @@ class RoomHistoryRepositoryTest {
     }
 
     @Test
-    fun `unreadable file is quarantined and the key is reset`() {
+    fun `legacy file is rewritten after a successful load`() {
+        RoomHistoryRepository.init(context)
+        RoomHistoryRepository.remember(payload(), "Телефон", wasHost = false)
+        val before = cipher.encryptCalls
+
+        // Следующий старт видит старый формат и обязан переписать файл.
+        cipher.legacyFormat = true
+        RoomHistoryRepository.resetForTests(cipher)
+        RoomHistoryRepository.init(context)
+
+        assertEquals(1, RoomHistoryRepository.entries.value.size)
+        assertTrue(
+            "файл старого формата должен быть перезаписан",
+            cipher.encryptCalls > before,
+        )
+    }
+
+    @Test
+    fun `unreadable file is quarantined without destroying the key`() {
         RoomHistoryRepository.init(context)
         RoomHistoryRepository.remember(payload(), "Телефон", wasHost = false)
         assertEquals(1, RoomHistoryRepository.entries.value.size)
@@ -236,8 +259,8 @@ class RoomHistoryRepositoryTest {
         assertTrue(RoomHistoryRepository.entries.value.isEmpty())
         assertNull(RoomHistoryRepository.lastSession.value)
         assertEquals(
-            "ключ должен быть реально сброшен, а не только файл в карантин",
-            1,
+            "несовпадение тега — это не повод удалять ключ: файл сохранён в .bak",
+            0,
             cipher.resetKeyCalls,
         )
     }

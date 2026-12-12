@@ -12,6 +12,12 @@
 - Версия в `app/build.gradle.kts` (`versionCode`/`versionName`) поднята
   отдельным коммитом до сборки.
 - Рабочее дерево чистое: `git status --short`.
+- Зависимости зафиксированы: `app/gradle.lockfile`,
+  `settings-gradle.lockfile`, `gradle/verification-metadata.xml`. При
+  изменении зависимостей обновить их в том же коммите:
+  `.\gradlew.bat :app:dependencies --write-locks` и
+  `.\gradlew.bat --write-verification-metadata sha256 help`, иначе
+  сборка на чистой машине падает на lock/verification.
 
 ## 1. Без телефонов
 

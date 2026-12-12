@@ -3,6 +3,7 @@ package dev.trainchat.data
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import java.security.KeyStore
+import javax.crypto.AEADBadTagException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -53,16 +54,22 @@ internal object AndroidKeyStoreCipher : RoomHistoryCipher {
 
     override fun decrypt(bytes: ByteArray): ByteArray {
         if (isCurrentFormat(bytes)) {
-            require(bytes.size > MAGIC.size + 12) { "файл истории комнат повреждён" }
-            val ivOffset = MAGIC.size
-            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-            cipher.init(
-                Cipher.DECRYPT_MODE,
-                key(),
-                GCMParameterSpec(128, bytes.copyOfRange(ivOffset, ivOffset + 12)),
-            )
-            cipher.updateAAD(AAD)
-            return cipher.doFinal(bytes.copyOfRange(ivOffset + 12, bytes.size))
+            try {
+                require(bytes.size > MAGIC.size + 12) { "файл истории комнат повреждён" }
+                val ivOffset = MAGIC.size
+                val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+                cipher.init(
+                    Cipher.DECRYPT_MODE,
+                    key(),
+                    GCMParameterSpec(128, bytes.copyOfRange(ivOffset, ivOffset + 12)),
+                )
+                cipher.updateAAD(AAD)
+                return cipher.doFinal(bytes.copyOfRange(ivOffset + 12, bytes.size))
+            } catch (badTag: AEADBadTagException) {
+                // Совпадение первых трёх байт с «TC1» у легаси-файла —
+                // редкая, но возможная случайность. Пробуем старый формат,
+                // иначе история считалась бы испорченной.
+            }
         }
         // Легаси 2.3.2: IV + шифротекст без AAD. Читаем, чтобы не потерять
         // историю при обновлении; repository перепишет файл в новом формате.

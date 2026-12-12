@@ -22,6 +22,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.launch
@@ -64,7 +65,17 @@ class ChatRepository(
     val peerTyping: StateFlow<Boolean> = _peerTyping.asStateFlow()
 
     private val seen = mutableSetOf<String>()
-    private val pendingImages = mutableMapOf<String, Array<String?>>()
+
+    /** Сборка фото: слоты плюс автор заголовка, чтобы чанки не подмешались. */
+    private class PendingImage(
+        val slots: Array<String?>,
+        val senderId: String?,
+    )
+
+    private val pendingImages = mutableMapOf<String, PendingImage>()
+
+    /** Реакции уже учтены: повтор от того же участника не накручивает счётчик. */
+    private val seenReactions = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private val pendingTimeouts = mutableMapOf<String, Job>()
     private var job: Job? = null
     private var persistJob: Job? = null
@@ -260,6 +271,7 @@ class ChatRepository(
             _unread.value = 0
             _peerTyping.value = false
             seen.clear()
+            seenReactions.clear()
             receivedThisSession.clear()
             pendingImages.clear()
             pendingTimeouts.values.forEach { it.cancel() }
@@ -311,12 +323,20 @@ class ChatRepository(
                 }
                 loaded = (outcome as? HistoryLoad.Loaded)?.messages.orEmpty()
                 // Сообщения, пришедшие за время загрузки, не теряем.
-                val all = (loaded + _messages.value)
-                    .associateBy { it.id }
-                    .values
-                    .sortedWith(compareBy({ it.sentAtMillis }, { it.id }))
-                    .takeLast(MAX_IN_MEMORY)
-                _messages.value = all
+                // update(), а не чтение + присваивание: send() может добавить
+                // сообщение между этими шагами на другом потоке, и простое
+                // присваивание затёрло бы его пустым снапшотом.
+                var all: List<ChatMessage> = emptyList()
+                _messages.update { current ->
+                    all = capImageMemory(
+                        (loaded + current)
+                            .associateBy { it.id }
+                            .values
+                            .sortedWith(compareBy({ it.sentAtMillis }, { it.id }))
+                            .takeLast(MAX_IN_MEMORY),
+                    )
+                    all
+                }
                 seen.addAll(all.map { it.id })
                 _unread.value = all.count {
                     !it.isMine && !it.isSystem && it.status != MessageStatus.Read
@@ -496,6 +516,10 @@ class ChatRepository(
                     storeMutex.withLock {
                         if (generation != historyGeneration) return@withLock
                         if (roomId != room || suppressPersist || loadFailed) return@withLock
+                        // Пока ждали лок, могло прийти новое сообщение: старый
+                        // снапшот не должен затереть более свежий (его запишет
+                        // следующий debounce).
+                        if (snapshot != _messages.value) return@withLock
                         messageStore.save(room, compactImages(snapshot.takeLast(MAX_STORED)))
                     }
                 }
@@ -529,7 +553,10 @@ class ChatRepository(
         suppressPersist = false
         loadFailed = false
         roomLoaded = false
-        roomActive = false
+        // Файл удалён, но комната остаётся активной: иначе после «Очистить
+        // историю» при живом соединении новые сообщения жили бы только
+        // в памяти (повторного Connected не будет, activateRoom не позовут).
+        roomActive = isConnected()
         val generation = historyGeneration
         lastTypingSentAt = -10_000L
         _messages.value = emptyList()
@@ -712,7 +739,10 @@ class ChatRepository(
             if (pendingImages.size >= MAX_PENDING_IMAGES && !pendingImages.containsKey(wire.id)) {
                 return
             }
-            pendingImages[wire.id] = arrayOfNulls(chunkCount)
+            pendingImages[wire.id] = PendingImage(
+                slots = arrayOfNulls(chunkCount),
+                senderId = wire.senderId,
+            )
             pendingTimeouts.remove(wire.id)?.cancel()
             pendingTimeouts[wire.id] = scope.launch {
                 delay(IMAGE_TRANSFER_TIMEOUT_MS)
@@ -724,6 +754,10 @@ class ChatRepository(
 
     private fun onAck(ack: ChatAck) {
         if (ack.id.isBlank() || ack.id.length > MAX_ID_CHARS) return
+        // Подтверждать можно только собственные сообщения: иначе участник
+        // помечает прочитанными чужие и сбивает статусы у всех.
+        val message = _messages.value.firstOrNull { it.id == ack.id } ?: return
+        if (!message.isMine) return
         updateStatus(ack.id, if (ack.read) MessageStatus.Read else MessageStatus.Delivered)
     }
 
@@ -742,7 +776,7 @@ class ChatRepository(
         if (edit.id.isBlank() || edit.id.length > MAX_ID_CHARS) return
         if (edit.text.length > MAX_WIRE_TEXT_CHARS) return
         val message = _messages.value.firstOrNull { it.id == edit.id } ?: return
-        if (message.isMine) return
+        if (message.isMine || message.isSystem) return
         if (edit.senderId != null && message.senderId != null && edit.senderId != message.senderId) return
         _messages.value = _messages.value.map {
             if (it.id == edit.id) it.copy(text = edit.text) else it
@@ -752,7 +786,9 @@ class ChatRepository(
     private fun onDelete(id: String, senderId: String?) {
         if (id.isBlank() || id.length > MAX_ID_CHARS) return
         val message = _messages.value.firstOrNull { it.id == id } ?: return
-        if (message.isMine) return
+        // Служебные сообщения («X присоединился») созданы без senderId:
+        // иначе любой участник мог бы удалить или переписать их всем.
+        if (message.isMine || message.isSystem) return
         if (senderId != null && message.senderId != null && senderId != message.senderId) return
         removeMessage(id)
     }
@@ -777,6 +813,10 @@ class ChatRepository(
 
     private fun onReaction(reaction: Reaction) {
         if (reaction.messageId.isBlank() || reaction.emoji.isBlank() || reaction.emoji.length > 8) return
+        // Один участник — один голос: иначе повтор той же реакции бесконечно
+        // накручивает счётчик.
+        val key = "${reaction.senderId.orEmpty()}|${reaction.messageId}|${reaction.emoji}"
+        if (!seenReactions.add(key)) return
         _messages.value = _messages.value.map { message ->
             if (message.id == reaction.messageId) {
                 val next = message.reactions.toMutableMap()
@@ -811,7 +851,15 @@ class ChatRepository(
     }
 
     private fun onImageChunk(chunk: ChatImageChunk) {
-        val slots = pendingImages[chunk.messageId] ?: return
+        val pending = pendingImages[chunk.messageId] ?: return
+        // Чанк должен прийти от автора заголовка: иначе другой участник,
+        // узнав id, мог бы подмешать свои данные в чужое фото.
+        if (chunk.senderId != null && pending.senderId != null &&
+            chunk.senderId != pending.senderId
+        ) {
+            return
+        }
+        val slots = pending.slots
         if (chunk.total != slots.size) return
         if (chunk.index !in slots.indices) return
         if (chunk.data.length > IMAGE_CHUNK_BYTES + 16) return
@@ -826,13 +874,15 @@ class ChatRepository(
             }
             pendingImages.remove(chunk.messageId)
             pendingTimeouts.remove(chunk.messageId)?.cancel()
-            _messages.value = _messages.value.map { message ->
-                if (message.id == chunk.messageId) {
-                    message.copy(imageBase64 = assembled)
-                } else {
-                    message
-                }
-            }
+            _messages.value = capImageMemory(
+                _messages.value.map { message ->
+                    if (message.id == chunk.messageId) {
+                        message.copy(imageBase64 = assembled)
+                    } else {
+                        message
+                    }
+                },
+            )
         }
     }
 
