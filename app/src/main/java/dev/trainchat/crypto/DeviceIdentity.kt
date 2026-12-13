@@ -2,13 +2,15 @@ package dev.trainchat.crypto
 
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
+import java.security.AlgorithmParameters
 import java.security.KeyFactory
 import java.security.KeyPair
 import java.security.KeyPairGenerator
 import java.security.KeyStore
-import java.security.PublicKey
 import java.security.Signature
+import java.security.interfaces.ECPublicKey
 import java.security.spec.ECGenParameterSpec
+import java.security.spec.ECParameterSpec
 import java.security.spec.X509EncodedKeySpec
 import java.util.Base64
 
@@ -86,14 +88,23 @@ object AndroidKeyStoreDeviceIdentity : DeviceIdentity {
 /** Проверка подписи по публичному ключу из сети. */
 object DeviceIdentityVerifier {
 
+    private val p256: ECParameterSpec by lazy {
+        AlgorithmParameters.getInstance("EC").apply {
+            init(ECGenParameterSpec("secp256r1"))
+        }.getParameterSpec(ECParameterSpec::class.java)
+    }
+
     fun verify(
         publicKeyBase64: String,
         data: ByteArray,
         signatureBase64: String,
     ): Boolean = runCatching {
-        val key: PublicKey = KeyFactory.getInstance("EC").generatePublic(
+        val key = KeyFactory.getInstance("EC").generatePublic(
             X509EncodedKeySpec(Base64.getDecoder().decode(publicKeyBase64)),
-        )
+        ) as ECPublicKey
+        val params = key.params
+        if (params.curve != p256.curve || params.generator != p256.generator) return false
+        if (params.order != p256.order || params.cofactor != p256.cofactor) return false
         val signature = Signature.getInstance("SHA256withECDSA")
         signature.initVerify(key)
         signature.update(data)

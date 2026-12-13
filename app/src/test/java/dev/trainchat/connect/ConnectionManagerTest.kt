@@ -7,6 +7,7 @@ import dev.trainchat.crypto.PairingPayload
 import dev.trainchat.crypto.SecureChannel
 import dev.trainchat.crypto.SecureChannelState
 import dev.trainchat.data.SettingsStore
+import dev.trainchat.net.LocalAddresses
 import dev.trainchat.net.TcpClient
 import dev.trainchat.proto.DeviceInfo
 import dev.trainchat.proto.MessageSession
@@ -79,6 +80,49 @@ class ConnectionManagerTest {
         extraManagers.forEach { it.disconnect() }
         extraManagers.clear()
         scope.cancel()
+    }
+
+    @Test
+    fun `no room address prevents wildcard hosting`() = runBlocking {
+        val manager = ConnectionManager(
+            context,
+            scope,
+            "Host",
+            SwitchableTransport(scope),
+            localAddressEntries = { listOf(LocalAddresses.Entry("tun0", "10.8.0.2", 24)) },
+        )
+        host = manager
+
+        manager.startHosting(port = 0)
+        withTimeout(5_000) { manager.failure.first { it != null } }
+
+        assertEquals(null, manager.pairing.value)
+        assertTrue(manager.error.value.orEmpty().contains("локальной сети"))
+    }
+
+    @Test
+    fun `subnet change keeps the room usable on the new local address`() = runBlocking {
+        val roomAddress = AtomicReference("127.0.0.2")
+        val hostManager = ConnectionManager(
+            context,
+            scope,
+            "Host",
+            SwitchableTransport(scope),
+            localAddressEntries = { listOf(LocalAddresses.Entry("wlan0", roomAddress.get(), 32)) },
+        )
+        val guestManager = ConnectionManager(context, scope, "Guest", SwitchableTransport(scope))
+        host = hostManager
+        guest = guestManager
+
+        hostManager.startHosting(port = 0)
+        val payload = withTimeout(5_000) { hostManager.pairing.first { it != null } }!!
+        val port = payload.port
+        assertEquals("127.0.0.2", payload.hostAddress)
+
+        roomAddress.set("127.0.0.1")
+        guestManager.joinAt(payload, "127.0.0.1")
+        withTimeout(10_000) { guestManager.status.first { it == ConnectionStatus.Connected } }
+        assertEquals(port, hostManager.pairing.value?.port)
     }
 
     @Test
@@ -566,6 +610,7 @@ class ConnectionManagerTest {
                 "guest-one",
                 SwitchableTransport(scope),
                 localDeviceId = "guest-id",
+                authToken = "a".repeat(32),
             )
             val secondGuest = ConnectionManager(
                 context,
@@ -573,6 +618,7 @@ class ConnectionManagerTest {
                 "guest-two",
                 SwitchableTransport(scope),
                 localDeviceId = "guest-id",
+                authToken = "b".repeat(32),
             )
             host = hostManager
             guest = firstGuest
@@ -596,14 +642,50 @@ class ConnectionManagerTest {
             // молчаливого входа быть не должно.
             guest = secondGuest
             secondGuest.joinAt(payload, "127.0.0.1")
-            withTimeout(5_000) {
-                hostManager.status.first { it == ConnectionStatus.WaitingApproval }
+            val request = withTimeout(5_000) {
+                hostManager.joinRequest.first { it?.peer?.name == "guest-two" }
             }
-            assertNotNull(
-                "токен другой установки не должен проходить без подтверждения",
-                hostManager.joinRequest.value,
-            )
+            assertEquals("guest-id", request?.peer?.id)
         }
+    }
+
+    @Test
+    fun `an approved guest that changes device id needs approval again`() = runBlocking {
+        val hostManager = ConnectionManager(context, scope, "Host", SwitchableTransport(scope), requireApproval = true)
+        val token = "c".repeat(32)
+        val original = ConnectionManager(
+            context,
+            scope,
+            "Original",
+            SwitchableTransport(scope),
+            localDeviceId = "first-id",
+            authToken = token,
+        )
+        val changed = ConnectionManager(
+            context,
+            scope,
+            "Changed",
+            SwitchableTransport(scope),
+            localDeviceId = "second-id",
+            authToken = token,
+        )
+        host = hostManager
+        guest = original
+        extraManagers.add(changed)
+
+        hostManager.startHosting(port = 0, bindHost = "127.0.0.1")
+        val payload = withTimeout(5_000) { hostManager.pairing.first { it != null } }!!
+        original.joinAt(payload, "127.0.0.1")
+        withTimeout(5_000) { hostManager.joinRequest.first { it?.peer?.id == "first-id" } }
+        hostManager.approveJoin(true)
+        withTimeout(10_000) { original.status.first { it == ConnectionStatus.Connected } }
+        withTimeout(5_000) { hostManager.status.first { it == ConnectionStatus.Connected } }
+        original.disconnect()
+        withTimeout(5_000) { hostManager.status.first { it == ConnectionStatus.Hosting } }
+
+        changed.joinAt(payload, "127.0.0.1")
+        val request = withTimeout(5_000) { hostManager.joinRequest.first { it?.peer?.id == "second-id" } }
+        assertEquals("Changed", request?.peer?.name)
     }
 
     @Test

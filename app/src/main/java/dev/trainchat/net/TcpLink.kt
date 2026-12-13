@@ -23,7 +23,7 @@ import kotlinx.coroutines.withContext
  * ВАЖНО: чтение ведёт ровно одна корутина на весь канал. Раньше `incoming`
  * был холодным flow — при повторной подписке (рукопожатие → расшифровка)
  * два читателя могли одновременно читать один сокет и «съедать» кадры.
- * Теперь кадры складываются в очередь, а подписчиков может быть сколько угодно.
+ * Кадры складываются в очередь для одного активного потребителя.
  */
 class TcpLink(
     private val socket: Socket,
@@ -38,6 +38,8 @@ class TcpLink(
 
     /** Адрес подключившегося — для лимитов до аутентификации. */
     val remoteIp: String? = runCatching { socket.inetAddress?.hostAddress }.getOrNull()
+
+    internal val localIp: String? = socket.localAddress?.hostAddress
 
     private val reader = FrameReader(socket.getInputStream())
     private val writer = FrameWriter(socket.getOutputStream())
