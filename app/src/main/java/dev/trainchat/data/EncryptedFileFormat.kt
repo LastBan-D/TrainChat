@@ -35,8 +35,9 @@ internal object EncryptedFileFormat {
     const val TAG_BYTES: Int = 16
     const val HEADER_BYTES: Int = 4
 
-    /** Минимальный размер корректного файла текущего формата. */
-    const val MIN_BYTES: Int = HEADER_BYTES + IV_BYTES + TAG_BYTES
+    /** Нижние границы контейнеров без magic и с текущим заголовком. */
+    const val LEGACY_MIN_BYTES: Int = IV_BYTES + TAG_BYTES
+    const val MIN_BYTES: Int = HEADER_BYTES + LEGACY_MIN_BYTES
 
     /** Контекст AAD для истории чата одной комнаты. */
     const val CHAT_HISTORY: String = "chat-history"

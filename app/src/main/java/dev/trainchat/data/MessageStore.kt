@@ -14,23 +14,23 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 import kotlinx.coroutines.CancellationException
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 
 /**
  * Результат чтения истории: важно отличать «пусто» от «не прочитали».
  *
  * [Error] — настоящий сбой чтения, который не удалось устранить: в этом
  * случае файл нельзя перезаписывать, иначе ошибочное чтение превращается
- * в потерю данных. Битый шифротекст — не ошибка: он уходит в карантин
- * (.bak) и даёт [Empty], чтобы запись продолжилась. Старый формат, мусор
- * и короткий файл — тоже [Empty]: данных текущей комнаты там заведомо нет.
+ * в потерю данных. Данные прежнего формата без комнаты не показываются.
  */
 sealed interface HistoryLoad {
-    data class Loaded(val messages: List<ChatMessage>) : HistoryLoad
+    data class Loaded(val messages: List<ChatMessage>, val migrationPending: Boolean = false) : HistoryLoad
 
-    /** Файла нет, он пуст, не разобрался, ушёл в карантин или чужой комнаты. */
+    /** Подходящего снимка нет или он относится к другой комнате. */
     data object Empty : HistoryLoad
 
     /** Чтение не удалось или карантин не удался: файл трогать нельзя. */
@@ -54,8 +54,9 @@ interface MessageStore {
         HistoryLoad.Error
     }
 
-    fun save(roomId: String, messages: List<ChatMessage>)
-    fun clear()
+    /** true, если снимок подтверждён на диске. */
+    fun save(roomId: String, messages: List<ChatMessage>): Boolean
+    fun clear(): Boolean
 }
 
 /** Формат файла истории: комната + сообщения. */
@@ -83,16 +84,12 @@ internal fun parseHistory(roomId: String, plain: ByteArray): HistoryLoad = runCa
     if (stored.roomId == roomId) HistoryLoad.Loaded(stored.messages) else HistoryLoad.Empty
 }.getOrDefault(HistoryLoad.Empty)
 
-/** Минимальный размер зашифрованного файла: 12 байт IV + 16 байт тега GCM. */
-private const val MIN_ENCRYPTED_BYTES = 28
-
 /**
  * Байтовый уровень чтения: отделён от Android Keystore ради тестов.
  *
  * [HistoryLoad.Error] — только если не удалось прочитать файл или
  * расшифровать его. Короткий файл и мусор после расшифровки — [HistoryLoad.Empty].
- * Продовый путь передаёт сю же обработчики ошибок, чтобы не было второй
- * реализации чтения с другой семантикой (см. [EncryptedMessageStore.loadOutcome]).
+ * Этот преобразователь также используют тесты формата.
  */
 internal fun readHistory(
     roomId: String,
@@ -109,7 +106,7 @@ internal fun readHistory(
     } catch (e: Throwable) {
         return onReadError(e)
     }
-    if (bytes.size < MIN_ENCRYPTED_BYTES) return HistoryLoad.Empty
+    if (bytes.size < EncryptedFileFormat.LEGACY_MIN_BYTES) return HistoryLoad.Empty
 
     val plain = try {
         decrypt(bytes)
@@ -254,12 +251,8 @@ internal object AndroidKeyStoreHistoryFileCipher : HistoryFileCipher {
  * они принадлежали; продовый путь уводит такой файл в карантин как
  * нерасшифруемый, но не удаляет ключ.
  *
- * Битый файл уходит в карантин (`history.enc.bak`): одна повреждённая
- * запись не должна навсегда отключить сохранение (см. [loadOutcome]).
- *
- * Room + SQLCipher дал бы то же самое ценой нативной библиотеки и кодогенерации;
- * для личного приложения выбран более простой и предсказуемый вариант.
- *
+ * При ошибке чтения снимки сохраняются до восстановления или явной очистки.
+
  * @param file файл истории; в проде — `history.enc` в filesDir.
  * @param cipher выделен, чтобы тесты подменяли Android Keystore.
  * @param rename шов для renameTo: на разных ФС он ведёт себя по-разному.
@@ -270,7 +263,7 @@ internal object AndroidKeyStoreHistoryFileCipher : HistoryFileCipher {
 class EncryptedMessageStore internal constructor(
     private val file: File,
     private val cipher: HistoryFileCipher = AndroidKeyStoreHistoryFileCipher,
-    private val rename: (File, File) -> Boolean = { from, to -> from.renameTo(to) },
+    rename: (File, File) -> Boolean = AtomicFileWriter.Companion::atomicReplace,
     private val readBytes: () -> ByteArray = { file.readBytes() },
     private val writer: AtomicFileWriter = AtomicFileWriter(rename = rename),
 ) : MessageStore {
@@ -282,119 +275,78 @@ class EncryptedMessageStore internal constructor(
         else -> emptyList()
     }
 
-    /**
-     * A7: пустая комната и ошибка чтения — разные вещи. При [HistoryLoad.Error]
-     * вызывающий обязан оставить файл в покое, иначе битая история затирается.
-     *
-     * Сбой чтения — [HistoryLoad.Error] без единой правки файла: он может
-     * прочитаться позже. Сбой расшифровки — битый файл или негодный ключ:
-     * файл уходит в карантин (.bak) и возвращается [HistoryLoad.Empty], чтобы
-     * запись продолжилась; без карантина одна битая запись навсегда
-     * отключила бы сохранение. Если карантин не удался — [HistoryLoad.Error]:
-     * неизвестное состояние нельзя перезаписывать поверх.
-     */
-    override fun loadOutcome(roomId: String): HistoryLoad {
-        if (!file.exists()) return HistoryLoad.Empty
-        return readHistory(
-            roomId = roomId,
-            readBytes = { readBytes() },
-            decrypt = { bytes -> cipher.decrypt(bytes) },
-            onReadError = { e ->
-                // Сбой чтения: файл не трогаем — возможно, прочитается позже.
-                DiagnosticsLog.add("история: не удалось прочитать ${file.name}: ${e.message}")
-                HistoryLoad.Error
-            },
-            onDecryptError = { e -> decryptFailure(e) },
-            onLoaded = { raw, messages ->
-                // Легаси-файл прочитан: сразу переписываем его в формат с
-                // magic/версией/AAD, иначе он останется без защиты формата.
-                if (cipher.needsRewrite(raw)) {
-                    DiagnosticsLog.add("история: старый формат файла, переписываем")
-                    save(roomId, messages)
-                }
-            },
-        )
-    }
+    private data class Snapshot(val history: StoredHistory, val rewrite: Boolean)
 
-    /**
-     * Расшифровка упала. Как и в `RoomHistoryRepository.handleCryptoFailure`:
-     * повреждение данных (`AEADBadTagException`, наследник `BadPaddingException`)
-     * и негодный ключ (`KeyPermanentlyInvalidatedException`,
-     * `UnrecoverableKeyException`) уводят файл в карантин. Транзиентные сбои
-     * Keystore, OOM и прочее — «не прочитали», файл валиден и не трогается.
-     *
-     * Ключ сбрасываем ТОЛЬКО при его негодности: при битом теге ключ исправен,
-     * и его удаление сделало бы `.bak` нерасшифруемым.
-     */
-    private fun decryptFailure(error: Throwable): HistoryLoad {
-        val damaged = error.isCorruptCiphertext()
-        val keyLost = error.isLostKey()
-        if (!damaged && !keyLost) {
-            DiagnosticsLog.add(
-                "история: сбой расшифровки (${error.javaClass.simpleName}) — файл не трогаем",
-            )
-            return HistoryLoad.Error
+    private var lostKey = false
+    private var readFailed = false
+
+    @Synchronized
+    @Suppress("TooGenericExceptionCaught") // Keystore и файловый слой могут вернуть разные типы ошибок.
+    override fun loadOutcome(roomId: String): HistoryLoad = try {
+        val snapshot = writer.readRecoverable(file) { source ->
+            readSnapshot(if (source == file) readBytes() else source.readBytes())
         }
-        return quarantine(error, resetKey = keyLost)
+        readFailed = false
+        lostKey = false
+        if (snapshot == null || snapshot.history.roomId != roomId) {
+            HistoryLoad.Empty
+        } else {
+            val migrationPending = snapshot.rewrite && !save(roomId, snapshot.history.messages)
+            HistoryLoad.Loaded(snapshot.history.messages, migrationPending)
+        }
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (error: Exception) {
+        lostKey = lostKey || error.isLostKey()
+        readFailed = true
+        DiagnosticsLog.add("история: не удалось прочитать файл (${error.javaClass.simpleName})")
+        HistoryLoad.Error
     }
 
-    /**
-     * Карантин файла: переименовать в .bak и вернуть [HistoryLoad.Empty],
-     * чтобы запись продолжилась. При [resetKey] (негодный ключ) сбрасываем
-     * и его — иначе негодный ключ загрузится обратно при следующем save.
-     * При простом повреждении данных ключ не трогаем: `.bak` должен остаться
-     * расшифруемым.
-     *
-     * Старый .bak удаляется: там тоже нечитаемые байты. Если переименовать
-     * не удалось — [HistoryLoad.Error]: файл нельзя трогать, иначе
-     * неизвестное состояние перезапишется поверх.
-     */
-    private fun quarantine(decryptError: Throwable, resetKey: Boolean): HistoryLoad {
-        val backup = File(file.parentFile, "${file.name}.bak")
-        val moved = try {
-            if (backup.exists()) backup.delete()
-            rename(file, backup)
-        } catch (_: Exception) {
+    private fun readSnapshot(bytes: ByteArray): Snapshot {
+        if (bytes.size < EncryptedFileFormat.LEGACY_MIN_BYTES) throw CiphertextCorruptedException("обрезанный файл истории")
+        val plain = cipher.decrypt(bytes).toString(Charsets.UTF_8)
+        val history = try {
+            historyJson.decodeFromString<StoredHistory>(plain)
+        } catch (_: SerializationException) {
+            // История 2.3.1 хранится массивом без привязки к комнате.
+            val legacy = try {
+                historyJson.parseToJsonElement(plain) is JsonArray
+            } catch (_: SerializationException) {
+                false
+            }
+            if (!legacy) throw CiphertextCorruptedException("неверный формат истории")
+            StoredHistory()
+        }
+        return Snapshot(history, cipher.needsRewrite(bytes))
+    }
+
+    @Synchronized
+    @Suppress("TooGenericExceptionCaught") // Преобразуем ошибки записи и Keystore в явный результат.
+    override fun save(roomId: String, messages: List<ChatMessage>): Boolean {
+        if (readFailed) return false
+        return try {
+            val bytes = cipher.encrypt(encodeHistory(roomId, messages))
+            writer.writeAtomic(file, bytes).also { saved ->
+                if (!saved) logSaveFailure(roomId, IOException("не удалось заменить ${file.name}"))
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            logSaveFailure(roomId, error)
             false
         }
-        if (!moved) {
-            DiagnosticsLog.add(
-                "история: расшифровка не удалась (${decryptError.javaClass.simpleName}), " +
-                    "карантин не удался — файл не трогаем",
-            )
-            return HistoryLoad.Error
-        }
-        if (resetKey) cipher.resetKey()
-        DiagnosticsLog.add(
-            "история: расшифровка не удалась (${decryptError.javaClass.simpleName}), " +
-                "файл в карантине ${backup.name}",
-        )
-        return HistoryLoad.Empty
     }
 
-    override fun save(roomId: String, messages: List<ChatMessage>) {
-        try {
-            val plain = encodeHistory(roomId, messages)
-            val bytes = cipher.encrypt(plain)
-
-            // Атомарная замена: tmp + fsync + rename. Прямой записи в
-            // основной файл нет — обрыв не оставит битую историю.
-            if (!writer.writeAtomic(file, bytes)) {
-                logSaveFailure(roomId, IOException("не удалось заменить ${file.name}"))
-            }
-        } catch (e: Exception) {
-            logSaveFailure(roomId, e)
+    @Synchronized
+    override fun clear(): Boolean {
+        if (!writer.clear(file)) return false
+        if (lostKey) {
+            cipher.resetKey()
+            lostKey = false
         }
-    }
-
-    override fun clear() {
-        try {
-            file.delete()
-            File(file.parentFile, "${file.name}.tmp").delete()
-            File(file.parentFile, "${file.name}.bak").delete()
-        } catch (_: Exception) {
-            // файл мог уже отсутствовать
-        }
+        readFailed = false
+        return true
     }
 
     /**

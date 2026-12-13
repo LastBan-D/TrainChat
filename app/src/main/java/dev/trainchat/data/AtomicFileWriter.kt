@@ -2,87 +2,100 @@ package dev.trainchat.data
 
 import java.io.File
 import java.io.FileOutputStream
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import kotlinx.coroutines.CancellationException
 
-/**
- * Атомарная замена файла: запись во временный файл рядом и rename.
- *
- * Прямая запись в основной файл запрещена: сбой посередине оставил бы
- * битый файл поверх старого — история комнат, PSK и Wi-Fi-пароли потерялись
- * бы насовсем. Пока rename не прошёл, целевой файл не трогается, а данные
- * лежат в `<имя>.tmp` рядом с ним.
- *
- * Жизнь tmp:
- *  - запись tmp упала — tmp неполный и удаляется, целевой файл цел;
- *  - rename прошёл — данные в целевом файле, tmp подчищается;
- *  - rename не прошёл — tmp НЕ удаляется: после удаления старого файла
- *    (см. [renameOverTarget]) он может быть единственной копией данных.
- *
- * @param write шов для записи tmp: тесты подменяют сбой ввода-вывода.
- * @param rename шов для renameTo: на разных ФС rename ведёт себя
- *   по-разному, тесты подменяют его, чтобы не зависеть от реальной ФС.
- * @param delete шов для удаления: тесты подменяют сбой удаления.
- */
+/** Запись с fsync и атомарной заменой без удаления предыдущего снимка. */
 internal class AtomicFileWriter(
     private val write: (File, ByteArray) -> Unit = { target, bytes ->
         FileOutputStream(target).use { out ->
             out.write(bytes)
-            // fsync: rename фиксирует метаданные, но не гарантирует досылку
-            // данных на диск — без сброса после сброса питания файл мог бы
-            // оказаться пустым или обрезанным.
             out.fd.sync()
         }
     },
-    private val rename: (File, File) -> Boolean = { from, to -> from.renameTo(to) },
+    private val rename: (File, File) -> Boolean = { from, to -> atomicReplace(from, to) },
     private val delete: (File) -> Boolean = { it.delete() },
 ) {
+    fun pending(target: File): File = sibling(target, ".tmp")
 
-    /**
-     * Записать [bytes] в [target] так, чтобы читатель увидел либо старую,
-     * либо новую версию файла, но никогда — полусписанную.
-     *
-     * @return true — файл заменён; false — основной файл не заменён,
-     *   прямой записи в него не было, а новые данные сохранены в `*.tmp`.
-     */
-    fun writeAtomic(target: File, bytes: ByteArray): Boolean {
-        val tmp = File(target.parentFile, "${target.name}.tmp")
+    fun backup(target: File): File = sibling(target, ".bak")
 
-        try {
-            write(tmp, bytes)
-        } catch (_: Exception) {
-            // Запись оборвалась: tmp неполный, в нём нет смысла, а целевой
-            // файл мы не трогали — старые данные целы.
-            runCatching { delete(tmp) }
-            return false
+    /** Основной снимок имеет приоритет; временный используется только после проверки чтением. */
+    @Suppress("TooGenericExceptionCaught") // Классификация ошибок провайдера шифрования.
+    fun <T> readRecoverable(target: File, read: (File) -> T): T? {
+        val pending = pending(target)
+        val primaryError = if (Files.notExists(target.toPath())) {
+            null
+        } else {
+            try {
+                return read(target)
+            } catch (error: Exception) {
+                if (!error.isCorruptCiphertext()) throw error
+                error
+            }
         }
-
-        val committed = try {
-            renameOverTarget(tmp, target)
-        } catch (_: Exception) {
-            // Сбой rename — не повод писать в target напрямую.
-            false
+        if (!Files.notExists(pending.toPath())) {
+            val snapshot = read(pending)
+            check(move(pending, target)) { "не удалось восстановить историю" }
+            return snapshot
         }
-
-        if (!committed) {
-            // Rename не удался: в target писать нельзя, а tmp содержит новые
-            // данные и может быть их единственной копией — оставляем его.
-            return false
+        if (primaryError != null) {
+            move(target, backup(target))
+            throw primaryError
         }
-        // После успешного rename tmp обычно уже не существует; подчищаем,
-        // только если данные действительно доехали до целевого файла.
-        if (target.exists() && tmp.exists()) runCatching { delete(tmp) }
-        return true
+        check(Files.notExists(backup(target).toPath())) { "осталась копия истории в карантине" }
+        return null
     }
 
-    /**
-     * Замена целевого файла временным через rename.
-     *
-     * Повторяем после удаления: rename поверх существующего файла работает
-     * не на всех файловых системах (см. `EncryptedMessageStore.commit`).
-     * @return true — целевой файл содержит новые данные.
-     */
-    private fun renameOverTarget(tmp: File, target: File): Boolean {
-        if (rename(tmp, target)) return true
-        if (target.exists()) delete(target)
-        return rename(tmp, target)
+    fun writeAtomic(target: File, bytes: ByteArray): Boolean {
+        val pending = pending(target)
+        val stage = if (Files.notExists(pending.toPath())) pending else staging(target)
+        try {
+            write(stage, bytes)
+        } catch (cancelled: CancellationException) {
+            remove(stage)
+            throw cancelled
+        } catch (_: Exception) {
+            remove(stage)
+            return false
+        }
+        // Готовый .tmp остаётся доступен, пока записывается следующая копия.
+        if (stage != pending && !move(stage, pending)) return false
+        return move(pending, target)
+    }
+
+    /** Сначала удаляем кандидатов восстановления, затем подтверждённый снимок. */
+    fun clear(target: File): Boolean = clearCopies(target) && remove(target)
+
+    fun clearCopies(target: File): Boolean = remove(staging(target)) &&
+        remove(backup(target)) &&
+        remove(pending(target))
+
+    private fun staging(target: File): File = sibling(target, ".tmp.write")
+
+    private fun sibling(target: File, suffix: String): File = File(target.parentFile, target.name + suffix)
+
+    private fun move(from: File, to: File): Boolean = try {
+        rename(from, to)
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        false
+    }
+
+    private fun remove(file: File): Boolean = try {
+        Files.notExists(file.toPath()) || delete(file) || Files.notExists(file.toPath())
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        false
+    }
+
+    companion object {
+        fun atomicReplace(from: File, to: File): Boolean {
+            Files.move(from.toPath(), to.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            return true
+        }
     }
 }

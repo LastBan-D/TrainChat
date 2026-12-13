@@ -7,6 +7,7 @@ import dev.trainchat.crypto.PairingPayload
 import dev.trainchat.diag.DiagnosticsLog
 import java.io.File
 import java.util.UUID
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -66,6 +67,8 @@ data class RoomHistoryFile(
  * Оба поля живут в одном файле, поэтому любой writer пишет их вместе:
  * иначе `remember()` затирал бы `lastSession` (и наоборот).
  */
+enum class RoomHistoryIssue { Read, Save, Clear }
+
 object RoomHistoryRepository {
 
     private const val PREFS_NAME = "trainchat"
@@ -76,22 +79,30 @@ object RoomHistoryRepository {
 
     private val json = Json { ignoreUnknownKeys = true }
 
-    /** Синхронный API (вызывается с Main), поэтому обычный монитор, а не Mutex. */
+    /** Сериализует загрузку, восстановление, запись и очистку снимка. */
     private val lock = Any()
 
     /**
      * App-scoped IO-актор. Все записи (init/remember/saveSession/clear) идут
      * строго по очереди в IO: Keystore, AES и файл больше не трогают Main.
-     * Синхронные методы оставлены для тестов и для чтения сразу после
-     * записи; продовый код вызывает *Async-варианты.
+     * Публичные методы ставят операции в очередь.
      */
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val writeQueue = Channel<() -> Unit>(Channel.UNLIMITED)
 
     init {
-        ioScope.launch {
-            for (task in writeQueue) {
-                runCatching { task() }
+        ioScope.launch { drainWrites() }
+    }
+
+    @Suppress("TooGenericExceptionCaught") // Следующая задача должна выполняться после ошибки провайдера.
+    private suspend fun drainWrites() {
+        for (task in writeQueue) {
+            try {
+                task()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                DiagnosticsLog.add("история комнат: ошибка операции (${error.javaClass.simpleName})")
             }
         }
     }
@@ -112,7 +123,13 @@ object RoomHistoryRepository {
     @Volatile
     private var readFailed = false
 
+    private var lostKey = false
+    private var clearPending = false
+
     private lateinit var file: File
+
+    private val _issue = MutableStateFlow<RoomHistoryIssue?>(null)
+    val issue: StateFlow<RoomHistoryIssue?> = _issue.asStateFlow()
 
     private val _entries = MutableStateFlow<List<RoomHistoryEntry>>(emptyList())
     val entries: StateFlow<List<RoomHistoryEntry>> = _entries.asStateFlow()
@@ -133,6 +150,7 @@ object RoomHistoryRepository {
             _lastSession.value = loaded.lastSession
             readFailed = loaded.readFailed
             if (loaded.readFailed) {
+                _issue.value = RoomHistoryIssue.Read
                 // Файл не прочитан: не перезаписываем его и не мигрируем
                 // legacy-prefs, иначе транзиентный сбой станет потерей.
                 initialized = true
@@ -153,10 +171,26 @@ object RoomHistoryRepository {
 
     /** Постановка записи в IO-актор без блокировки вызывающего потока. */
     private fun enqueue(task: () -> Unit) {
-        if (!writeQueue.trySend(task).isSuccess) {
-            // Очередь не ограничена, сюда попадаем только после закрытия;
-            // тогда лучше выполнить синхронно, чем потерять изменение.
-            task()
+        if (writeQueue.trySend(task).isFailure) {
+            DiagnosticsLog.add("история комнат: очередь записи недоступна")
+        }
+    }
+
+    fun retryAsync() {
+        enqueue {
+            synchronized(lock) {
+                if (!initialized) return@synchronized
+                if (readFailed && !clearPending) {
+                    val loaded = load()
+                    if (loaded.readFailed) return@synchronized
+                    _entries.value = loaded.entries
+                    _lastSession.value = loaded.lastSession
+                    readFailed = false
+                    _issue.value = null
+                    if (!loaded.rewrite) return@synchronized
+                }
+                writeLocked(_entries.value, _lastSession.value)
+            }
         }
     }
 
@@ -176,10 +210,10 @@ object RoomHistoryRepository {
         enqueue { clear() }
     }
 
-    fun remember(payload: PairingPayload, peerName: String?, wasHost: Boolean) {
+    private fun remember(payload: PairingPayload, peerName: String?, wasHost: Boolean) {
         if (payload.pskBase64.isBlank()) return
         synchronized(lock) {
-            if (!initialized) return
+            if (!initialized || readFailed) return
             val entry = RoomHistoryEntry(
                 id = UUID.randomUUID().toString(),
                 peerName = peerName,
@@ -214,9 +248,9 @@ object RoomHistoryRepository {
      * и пароль живут только в этом процессе, после перезапуска «Вернуться»
      * отправил бы гостя в несуществующую сеть.
      */
-    fun saveSession(role: String, payload: PairingPayload) {
+    private fun saveSession(role: String, payload: PairingPayload) {
         synchronized(lock) {
-            if (!initialized) return
+            if (!initialized || readFailed) return
             _lastSession.value = if (payload.hasWifi) {
                 null
             } else {
@@ -235,24 +269,21 @@ object RoomHistoryRepository {
      * A7: пишем null даже если в памяти уже null — иначе неудачная запись
      * hotspot-сессии оставляет прежнюю сессию на диске.
      */
-    fun clearLastSession() {
+    private fun clearLastSession() {
         synchronized(lock) {
-            if (!initialized) return
+            if (!initialized || readFailed) return
             _lastSession.value = null
             writeLocked(_entries.value, null)
         }
     }
 
     /** Очистить список комнат. Последнюю сессию не трогаем: это не история. */
-    fun clear() {
+    private fun clear() {
         synchronized(lock) {
             if (!initialized) return
+            clearPending = true
             _entries.value = emptyList()
             writeLocked(emptyList(), _lastSession.value)
-            // Карантин и временный файл тоже могут содержать старые PSK
-            // и Wi-Fi-пароли: после «Очистить историю» их не должно быть.
-            File(file.parentFile, "$FILE_NAME.bak").delete()
-            File(file.parentFile, "$FILE_NAME.tmp").delete()
         }
     }
 
@@ -260,126 +291,63 @@ object RoomHistoryRepository {
         val entries: List<RoomHistoryEntry>,
         val lastSession: LastSession?,
         val rewrite: Boolean = false,
-        /** Файл не прочитан (I/O/KeyStore): писать поверх нельзя. */
         val readFailed: Boolean = false,
     )
 
-    private fun load(): LoadResult {
-        if (!file.exists()) return LoadResult(emptyList(), null)
-        val bytes = runCatching { file.readBytes() }.getOrElse {
-            DiagnosticsLog.add("история комнат: файл не прочитан: ${it.message}")
-            return LoadResult(emptyList(), null, readFailed = true)
-        }
-        if (bytes.size <= EncryptedFileFormat.IV_BYTES) {
-            // Слишком короткий файл — точно битый: карантин, ключ не трогаем.
-            quarantine()
-            return LoadResult(emptyList(), null)
-        }
-        val plain = try {
-            cipher.decrypt(bytes)
-        } catch (error: Throwable) {
-            return LoadResult(emptyList(), null, readFailed = handleCryptoFailure(error))
-        }
-        val text = plain.toString(Charsets.UTF_8)
-        val legacyFormat = cipher.needsRewrite(bytes)
+    @Suppress("TooGenericExceptionCaught") // Ошибка Keystore останавливает автоматическую запись.
+    private fun load(): LoadResult = try {
+        writer.readRecoverable(file, ::readSnapshot) ?: LoadResult(emptyList(), null)
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (error: Exception) {
+        lostKey = lostKey || error.isLostKey()
+        DiagnosticsLog.add("история комнат: файл не прочитан (${error.javaClass.simpleName})")
+        LoadResult(emptyList(), null, readFailed = true)
+    }
 
-        // Новый формат. SerializationException здесь — не повод удалять ключ.
-        try {
-            val parsed = json.decodeFromString<RoomHistoryFile>(text)
-            // Успешная загрузка: карантинный .bak больше не нужен.
-            deleteQuarantine()
-            return LoadResult(parsed.entries, parsed.lastSession, rewrite = legacyFormat)
-        } catch (_: SerializationException) {
-            // ниже пробуем старый формат: List<RoomHistoryEntry>
+    private fun readSnapshot(source: File): LoadResult {
+        val bytes = source.readBytes()
+        if (bytes.size < EncryptedFileFormat.LEGACY_MIN_BYTES) {
+            throw CiphertextCorruptedException("обрезанный файл истории комнат")
         }
-
+        val text = cipher.decrypt(bytes).toString(Charsets.UTF_8)
         return try {
-            val legacy = json.decodeFromString<List<RoomHistoryEntry>>(text)
-            deleteQuarantine()
-            // Перезаписываем в новый формат, иначе следующее сохранение
-            // истории потеряет её из-за несовместимой структуры.
-            LoadResult(entries = legacy, lastSession = null, rewrite = true)
+            val snapshot = json.decodeFromString<RoomHistoryFile>(text)
+            LoadResult(snapshot.entries, snapshot.lastSession, rewrite = cipher.needsRewrite(bytes))
         } catch (_: SerializationException) {
-            quarantine()
-            LoadResult(emptyList(), null)
+            try {
+                val legacy = json.decodeFromString<List<RoomHistoryEntry>>(text)
+                LoadResult(legacy, null, rewrite = true)
+            } catch (_: SerializationException) {
+                throw CiphertextCorruptedException("неверный формат истории комнат")
+            }
         }
     }
 
-    /**
-     * @return true — файл оставлен на месте (транзиентный сбой), писать
-     *   поверх него нельзя.
-     */
-    private fun handleCryptoFailure(error: Throwable): Boolean {
-        if (error.isCorruptCiphertext()) {
-            // Несовпадение тега — это может быть битый файл, а не потерянный
-            // ключ. Карантин сохраняем, ключ НЕ удаляем: иначе повреждённый
-            // файл (или подменённый, или со снятым AAD-префиксом) уничтожал
-            // бы историю навсегда. Ключ сбрасываем только когда Keystore
-            // сам сообщает, что он непригоден.
-            quarantine()
-            DiagnosticsLog.add("история комнат: файл повреждён, копия сохранена в .bak")
-            return false
+    private fun writeLocked(entries: List<RoomHistoryEntry>, lastSession: LastSession?): Boolean {
+        if (readFailed && !clearPending) return false
+        val written = try {
+            if (clearPending && lostKey) {
+                cipher.resetKey()
+                lostKey = false
+            }
+            val plain = json.encodeToString(RoomHistoryFile(entries, lastSession)).toByteArray(Charsets.UTF_8)
+            writer.writeAtomic(file, cipher.encrypt(plain)) &&
+                (!clearPending || writer.clearCopies(file))
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            false
         }
-        if (!error.isLostKey()) {
-            // I/O и прочее: файл не удаляем — возможно, прочитается позже.
-            DiagnosticsLog.add("история комнат: ошибка чтения: ${error.message}")
-            return true
+        if (written) {
+            clearPending = false
+            readFailed = false
+            _issue.value = null
+        } else {
+            _issue.value = if (clearPending) RoomHistoryIssue.Clear else RoomHistoryIssue.Save
+            DiagnosticsLog.add("история комнат: операция записи не завершена")
         }
-        // Сначала убираем битый файл, только потом ключ: иначе карантин
-        // нечего будет делать, а данные потеряются без следа.
-        quarantine()
-        cipher.resetKey()
-        DiagnosticsLog.add("история комнат: ключ повреждён, история сброшена")
-        return false
-    }
-
-    private fun deleteQuarantine() {
-        runCatching { File(file.parentFile, "$FILE_NAME.bak").delete() }
-    }
-
-    private fun quarantine() {
-        runCatching {
-            val backup = File(file.parentFile, "$FILE_NAME.bak")
-            if (backup.exists()) backup.delete()
-            if (file.exists() && !file.renameTo(backup)) file.delete()
-        }
-    }
-
-    /**
-     * Единственный writer: оба поля кодируются из состояния, прочитанного
-     * под тем же локом, поэтому lost update невозможен.
-     *
-     * Запись идёт через [AtomicFileWriter.writeAtomic]: прямой записи в
-     * основной файл здесь нет, поэтому сбой не оставит битую историю
-     * поверх старой. При неудачном rename старый файл остаётся нетронутым,
-     * а новые данные — в `*.tmp` (они могут быть их единственной копией).
-     * @return true — файл записан.
-     */
-    private fun writeLocked(
-        entries: List<RoomHistoryEntry>,
-        lastSession: LastSession?,
-    ): Boolean = try {
-        if (readFailed) {
-            // Файл не прочитан: запись поверх могла бы уничтожить список
-            // комнат и PSK. Пробуем снова только при следующем запуске.
-            DiagnosticsLog.add("история комнат: запись отложена — файл не прочитан")
-            return false
-        }
-        val plain = json.encodeToString(RoomHistoryFile(entries, lastSession))
-            .toByteArray(Charsets.UTF_8)
-        val encrypted = cipher.encrypt(plain)
-        val written = writer.writeAtomic(file, encrypted)
-        if (!written) {
-            // Файл не заменён, но данные не потеряны: лежат в tmp.
-            DiagnosticsLog.add(
-                "история комнат: не удалось заменить файл, " +
-                    "новые данные сохранены в ${file.name}.tmp",
-            )
-        }
-        written
-    } catch (error: Throwable) {
-        DiagnosticsLog.add("история комнат: не удалось сохранить: ${error.message}")
-        false
+        return written
     }
 
     /**
@@ -446,17 +414,28 @@ object RoomHistoryRepository {
     ) {
         // Сначала доигрываем очередь: иначе запись, поставленная предыдущим
         // тестом, могла бы выполниться уже поверх нового состояния и файла.
+        awaitWritesForTests {
+            synchronized(lock) {
+                cipher = testCipher
+                writer = testWriter
+                initialized = false
+                readFailed = false
+                lostKey = false
+                clearPending = false
+                _issue.value = null
+                _entries.value = emptyList()
+                _lastSession.value = null
+            }
+        }
+    }
+
+    internal fun awaitWritesForTests() = awaitWritesForTests {}
+
+    private fun awaitWritesForTests(afterWrites: () -> Unit) {
         kotlinx.coroutines.runBlocking {
             val done = kotlinx.coroutines.CompletableDeferred<Unit>()
             writeQueue.send {
-                synchronized(lock) {
-                    cipher = testCipher
-                    writer = testWriter
-                    initialized = false
-                    readFailed = false
-                    _entries.value = emptyList()
-                    _lastSession.value = null
-                }
+                afterWrites()
                 done.complete(Unit)
             }
             kotlinx.coroutines.withTimeout(5_000) { done.await() }

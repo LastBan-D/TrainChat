@@ -7,6 +7,9 @@ import java.io.File
 import java.io.IOException
 import java.util.Base64
 import javax.crypto.AEADBadTagException
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -45,7 +48,7 @@ class RoomHistoryRepositoryTest {
         override fun encrypt(plain: ByteArray): ByteArray {
             if (failWrites) throw java.io.IOException("нет места")
             encryptCalls += 1
-            return byteArrayOf(key) + plain.map { (it.toInt() xor 0x5A).toByte() }
+            return ByteArray(28) { key } + plain.map { (it.toInt() xor 0x5A).toByte() }
         }
 
         override fun needsRewrite(bytes: ByteArray): Boolean = legacyFormat
@@ -54,7 +57,7 @@ class RoomHistoryRepositoryTest {
             if (bytes.isEmpty() || bytes[0] != key) {
                 throw AEADBadTagException("файл зашифрован другим ключом")
             }
-            return bytes.copyOfRange(1, bytes.size)
+            return bytes.copyOfRange(28, bytes.size)
                 .map { (it.toInt() xor 0x5A).toByte() }
                 .toByteArray()
         }
@@ -86,6 +89,7 @@ class RoomHistoryRepositoryTest {
         // Неудачный rename оставляет tmp как единственную копию данных:
         // без очистки он протёк бы в следующий тест.
         File(context.filesDir, "room_history.enc.tmp").delete()
+        File(context.filesDir, "room_history.enc.tmp.write").delete()
         RoomHistoryRepository.resetForTests(FakeCipher())
     }
 
@@ -167,7 +171,8 @@ class RoomHistoryRepositoryTest {
     @Test
     fun `last session survives restart with its role`() {
         RoomHistoryRepository.init(context)
-        RoomHistoryRepository.saveSession("guest", payload())
+        RoomHistoryRepository.saveSessionAsync("guest", payload())
+        RoomHistoryRepository.awaitWritesForTests()
 
         // Перезапуск процесса: кэш сброшен, файл остался.
         RoomHistoryRepository.resetForTests(cipher)
@@ -181,7 +186,8 @@ class RoomHistoryRepositoryTest {
     @Test
     fun `hotspot session is not offered for return`() {
         RoomHistoryRepository.init(context)
-        RoomHistoryRepository.saveSession("host", payload(wifi = true))
+        RoomHistoryRepository.saveSessionAsync("host", payload(wifi = true))
+        RoomHistoryRepository.awaitWritesForTests()
 
         assertNull(
             "точка доступа после перезапуска недоступна",
@@ -192,17 +198,22 @@ class RoomHistoryRepositoryTest {
     @Test
     fun `closing session keeps room history`() {
         RoomHistoryRepository.init(context)
-        RoomHistoryRepository.remember(payload(), "Телефон", wasHost = false)
-        RoomHistoryRepository.saveSession("guest", payload())
+        RoomHistoryRepository.rememberAsync(payload(), "Телефон", wasHost = false)
+        RoomHistoryRepository.awaitWritesForTests()
+        RoomHistoryRepository.saveSessionAsync("guest", payload())
+        RoomHistoryRepository.awaitWritesForTests()
 
-        RoomHistoryRepository.clearLastSession()
+        RoomHistoryRepository.clearLastSessionAsync()
+        RoomHistoryRepository.awaitWritesForTests()
 
         assertNull(RoomHistoryRepository.lastSession.value)
         assertEquals(1, RoomHistoryRepository.entries.value.size)
 
         // «Очистить историю комнат» не должно заодно стирать последнюю сессию.
-        RoomHistoryRepository.saveSession("guest", payload())
-        RoomHistoryRepository.clear()
+        RoomHistoryRepository.saveSessionAsync("guest", payload())
+        RoomHistoryRepository.awaitWritesForTests()
+        RoomHistoryRepository.clearAsync()
+        RoomHistoryRepository.awaitWritesForTests()
         assertEquals(0, RoomHistoryRepository.entries.value.size)
         assertNotNull(RoomHistoryRepository.lastSession.value)
     }
@@ -210,13 +221,15 @@ class RoomHistoryRepositoryTest {
     @Test
     fun `closing session rewrites null even when memory was already null`() {
         RoomHistoryRepository.init(context)
-        RoomHistoryRepository.saveSession("guest", payload())
+        RoomHistoryRepository.saveSessionAsync("guest", payload())
+        RoomHistoryRepository.awaitWritesForTests()
 
         // На диске сессия есть, в памяти уже null. Прежний early return
         // оставлял её на диске, и «Вернуться» предлагалась после перезапуска.
         RoomHistoryRepository.clearLastSessionInMemoryForTests()
 
-        RoomHistoryRepository.clearLastSession()
+        RoomHistoryRepository.clearLastSessionAsync()
+        RoomHistoryRepository.awaitWritesForTests()
 
         RoomHistoryRepository.resetForTests(cipher)
         RoomHistoryRepository.init(context)
@@ -226,20 +239,24 @@ class RoomHistoryRepositoryTest {
     @Test
     fun `rooms with the same address but different psk are not merged`() {
         RoomHistoryRepository.init(context)
-        RoomHistoryRepository.remember(payload(pskByte = 1), "Телефон", wasHost = false)
-        RoomHistoryRepository.remember(payload(pskByte = 2), "Телефон", wasHost = false)
+        RoomHistoryRepository.rememberAsync(payload(pskByte = 1), "Телефон", wasHost = false)
+        RoomHistoryRepository.awaitWritesForTests()
+        RoomHistoryRepository.rememberAsync(payload(pskByte = 2), "Телефон", wasHost = false)
+        RoomHistoryRepository.awaitWritesForTests()
 
         assertEquals(2, RoomHistoryRepository.entries.value.size)
 
         // Повторный вход в ту же комнату обновляет запись, а не добавляет новую.
-        RoomHistoryRepository.remember(payload(pskByte = 1), "Телефон", wasHost = false)
+        RoomHistoryRepository.rememberAsync(payload(pskByte = 1), "Телефон", wasHost = false)
+        RoomHistoryRepository.awaitWritesForTests()
         assertEquals(2, RoomHistoryRepository.entries.value.size)
     }
 
     @Test
     fun `legacy file is rewritten after a successful load`() {
         RoomHistoryRepository.init(context)
-        RoomHistoryRepository.remember(payload(), "Телефон", wasHost = false)
+        RoomHistoryRepository.rememberAsync(payload(), "Телефон", wasHost = false)
+        RoomHistoryRepository.awaitWritesForTests()
         val before = cipher.encryptCalls
 
         // Следующий старт видит старый формат и обязан переписать файл.
@@ -257,7 +274,8 @@ class RoomHistoryRepositoryTest {
     @Test
     fun `unreadable file is quarantined without destroying the key`() {
         RoomHistoryRepository.init(context)
-        RoomHistoryRepository.remember(payload(), "Телефон", wasHost = false)
+        RoomHistoryRepository.rememberAsync(payload(), "Телефон", wasHost = false)
+        RoomHistoryRepository.awaitWritesForTests()
         assertEquals(1, RoomHistoryRepository.entries.value.size)
 
         // Ключ сменился (отозван): старый файл больше не расшифровывается.
@@ -321,14 +339,16 @@ class RoomHistoryRepositoryTest {
     @Test
     fun `hotspot session after guest clears saved session on disk`() {
         RoomHistoryRepository.init(context)
-        RoomHistoryRepository.saveSession("guest", payload())
+        RoomHistoryRepository.saveSessionAsync("guest", payload())
+        RoomHistoryRepository.awaitWritesForTests()
         val file = File(context.filesDir, "room_history.enc")
         val before = json.decodeFromString<RoomHistoryFile>(
             cipher.decrypt(file.readBytes()).toString(Charsets.UTF_8),
         )
         assertNotNull("гостевая сессия записана", before.lastSession)
 
-        RoomHistoryRepository.saveSession("host", payload(wifi = true))
+        RoomHistoryRepository.saveSessionAsync("host", payload(wifi = true))
+        RoomHistoryRepository.awaitWritesForTests()
         val after = json.decodeFromString<RoomHistoryFile>(
             cipher.decrypt(file.readBytes()).toString(Charsets.UTF_8),
         )
@@ -349,7 +369,8 @@ class RoomHistoryRepositoryTest {
         tmp.writeBytes(byteArrayOf(4, 5, 6))
 
         RoomHistoryRepository.init(context)
-        RoomHistoryRepository.clear()
+        RoomHistoryRepository.clearAsync()
+        RoomHistoryRepository.awaitWritesForTests()
 
         assertFalse("карантин может содержать старый PSK", backup.exists())
         assertFalse("временный файл тоже может содержать PSK", tmp.exists())
@@ -373,7 +394,8 @@ class RoomHistoryRepositoryTest {
     @Test
     fun `atomic write succeeds and replaces the file`() {
         RoomHistoryRepository.init(context)
-        RoomHistoryRepository.remember(payload(pskByte = 1), "Телефон", wasHost = false)
+        RoomHistoryRepository.rememberAsync(payload(pskByte = 1), "Телефон", wasHost = false)
+        RoomHistoryRepository.awaitWritesForTests()
         val oldBytes = historyFile.readBytes()
 
         val written = RoomHistoryRepository.writeForTests(listOf(entry(pskByte = 2)), null)
@@ -394,7 +416,8 @@ class RoomHistoryRepositoryTest {
     @Test
     fun `failed rename keeps the old file and the tmp copy`() {
         RoomHistoryRepository.init(context)
-        RoomHistoryRepository.remember(payload(pskByte = 1), "Телефон", wasHost = false)
+        RoomHistoryRepository.rememberAsync(payload(pskByte = 1), "Телефон", wasHost = false)
+        RoomHistoryRepository.awaitWritesForTests()
         val oldBytes = historyFile.readBytes()
 
         // Rename всегда падает, удаление старого файла тоже: типичный сбой ФС.
@@ -425,7 +448,8 @@ class RoomHistoryRepositoryTest {
     @Test
     fun `failed tmp write deletes the partial tmp and keeps the old file`() {
         RoomHistoryRepository.init(context)
-        RoomHistoryRepository.remember(payload(pskByte = 1), "Телефон", wasHost = false)
+        RoomHistoryRepository.rememberAsync(payload(pskByte = 1), "Телефон", wasHost = false)
+        RoomHistoryRepository.awaitWritesForTests()
         val oldBytes = historyFile.readBytes()
 
         RoomHistoryRepository.resetForTests(
@@ -451,7 +475,8 @@ class RoomHistoryRepositoryTest {
     @Test
     fun `no direct write to the main file`() {
         RoomHistoryRepository.init(context)
-        RoomHistoryRepository.remember(payload(pskByte = 1), "Телефон", wasHost = false)
+        RoomHistoryRepository.rememberAsync(payload(pskByte = 1), "Телефон", wasHost = false)
+        RoomHistoryRepository.awaitWritesForTests()
         val oldBytes = historyFile.readBytes()
         val oldHash = java.security.MessageDigest.getInstance("SHA-256")
             .digest(oldBytes)
@@ -474,23 +499,106 @@ class RoomHistoryRepositoryTest {
     }
 
     @Test
-    fun `rename retries after deleting the existing target`() {
-        // Некоторые ФС не умеют rename поверх существующего файла:
-        // после удаления старого повтор должен пройти.
+    fun `failed replacement leaves both versions readable`() {
         historyFile.writeBytes(byteArrayOf(9, 9, 9))
-        var attempts = 0
-        val writer = AtomicFileWriter(
-            rename = { from, to ->
-                attempts += 1
-                if (attempts == 1) false else from.renameTo(to)
-            },
-        )
+        val writer = AtomicFileWriter(rename = { _, _ -> false })
 
-        val written = writer.writeAtomic(historyFile, byteArrayOf(1, 2, 3))
+        assertFalse(writer.writeAtomic(historyFile, byteArrayOf(1, 2, 3)))
+        assertArrayEquals(byteArrayOf(9, 9, 9), historyFile.readBytes())
+        assertArrayEquals(byteArrayOf(1, 2, 3), tmpFile.readBytes())
+    }
 
-        assertTrue(written)
-        assertEquals("первый rename упал, второй прошёл", 2, attempts)
-        assertArrayEquals(byteArrayOf(1, 2, 3), historyFile.readBytes())
-        assertFalse("после успешного rename tmp подчищается", tmpFile.exists())
+    @Test
+    fun `temporary copy is recovered when main file is missing`() {
+        RoomHistoryRepository.init(context)
+        RoomHistoryRepository.rememberAsync(payload(pskByte = 2), "Телефон", wasHost = false)
+        RoomHistoryRepository.awaitWritesForTests()
+        assertTrue(historyFile.renameTo(tmpFile))
+
+        repeat(2) {
+            RoomHistoryRepository.resetForTests(cipher)
+            RoomHistoryRepository.init(context)
+            assertEquals(payload(pskByte = 2).pskBase64, RoomHistoryRepository.entries.value.single().pskBase64)
+            assertTrue(historyFile.isFile)
+            assertFalse(tmpFile.exists())
+        }
+    }
+
+    @Test
+    fun `failed room and session updates retain the confirmed snapshot and can be retried`() = runBlocking {
+        val repository = RoomHistoryRepository
+        val initial = payload(pskByte = 1)
+        val next = payload(pskByte = 2)
+        var failRename = false
+        var renameCalls = 0
+        val writer = AtomicFileWriter(rename = { source, target ->
+            renameCalls += 1
+            (!failRename || target == tmpFile) && AtomicFileWriter.atomicReplace(source, target)
+        })
+        repository.resetForTests(cipher, writer)
+        repository.init(context)
+        repository.rememberAsync(initial, "first", wasHost = false)
+        repository.awaitWritesForTests()
+        repository.saveSessionAsync("Guest", initial)
+        repository.awaitWritesForTests()
+        val confirmed = readHistoryFile()
+        failRename = true
+        repository.rememberAsync(next, "next", wasHost = false)
+        repository.awaitWritesForTests()
+        assertEquals(RoomHistoryIssue.Save, repository.issue.value)
+        assertEquals(confirmed, readHistoryFile())
+
+        val before = renameCalls
+        repository.saveSessionAsync("Host", next)
+        repository.awaitWritesForTests()
+        assertEquals(2, renameCalls - before)
+        assertEquals(RoomHistoryIssue.Save, repository.issue.value)
+        repository.clearLastSessionAsync()
+        repository.awaitWritesForTests()
+        assertEquals(RoomHistoryIssue.Save, repository.issue.value)
+        assertEquals(confirmed, readHistoryFile())
+
+        failRename = false
+        repository.retryAsync()
+        withTimeout(5_000) { repository.issue.first { it == null } }
+        repository.resetForTests(cipher)
+        repository.init(context)
+        assertEquals(setOf(initial.pskBase64, next.pskBase64), repository.entries.value.map { it.pskBase64 }.toSet())
+        assertNull(repository.lastSession.value)
+    }
+
+    @Test
+    fun `partial clear is reported and retry leaves the last session after restart`() = runBlocking {
+        val repository = RoomHistoryRepository
+        val backup = File(context.filesDir, "room_history.enc.bak")
+        var failBackupDelete = true
+        val writer = AtomicFileWriter(delete = { candidate ->
+            !(failBackupDelete && candidate == backup) && candidate.delete()
+        })
+        repository.resetForTests(cipher, writer)
+        repository.init(context)
+        repository.rememberAsync(payload(), "first", wasHost = false)
+        repository.awaitWritesForTests()
+        repository.saveSessionAsync("Guest", payload())
+        repository.awaitWritesForTests()
+        val session = repository.lastSession.value
+        historyFile.copyTo(backup)
+
+        repository.clearAsync()
+        repository.awaitWritesForTests()
+        assertEquals(RoomHistoryIssue.Clear, repository.issue.value)
+        assertTrue(backup.isFile)
+        assertEquals(RoomHistoryFile(emptyList(), session), readHistoryFile())
+
+        failBackupDelete = false
+        repository.retryAsync()
+        withTimeout(5_000) { repository.issue.first { it == null } }
+        assertFalse(backup.exists())
+        repeat(2) {
+            repository.resetForTests(cipher)
+            repository.init(context)
+            assertTrue(repository.entries.value.isEmpty())
+            assertEquals(session, repository.lastSession.value)
+        }
     }
 }

@@ -1076,8 +1076,8 @@ class ChatRepositoryTest {
                     ),
                 )
 
-                override fun save(roomId: String, messages: List<ChatMessage>) = Unit
-                override fun clear() = Unit
+                override fun save(roomId: String, messages: List<ChatMessage>) = true
+                override fun clear() = true
             }
             val repository = ChatRepository(
                 transport = FakeTransport(),
@@ -1136,8 +1136,8 @@ class ChatRepositoryTest {
                     )
                 }
 
-                override fun save(roomId: String, messages: List<ChatMessage>) = Unit
-                override fun clear() = Unit
+                override fun save(roomId: String, messages: List<ChatMessage>) = true
+                override fun clear() = true
             }
             val repository = ChatRepository(
                 transport = FakeTransport(),
@@ -1419,12 +1419,14 @@ class ChatRepositoryTest {
 
         override fun load(roomId: String): List<ChatMessage> = rooms[roomId].orEmpty()
 
-        override fun save(roomId: String, messages: List<ChatMessage>) {
+        override fun save(roomId: String, messages: List<ChatMessage>): Boolean {
             rooms[roomId] = messages
+            return true
         }
 
-        override fun clear() {
+        override fun clear(): Boolean {
             rooms.clear()
+            return true
         }
     }
 
@@ -1663,16 +1665,18 @@ class ChatRepositoryTest {
 
         override fun load(roomId: String): List<ChatMessage> = rooms[roomId].orEmpty()
 
-        override fun save(roomId: String, messages: List<ChatMessage>) {
+        override fun save(roomId: String, messages: List<ChatMessage>): Boolean {
             if (saves.incrementAndGet() == 1) {
                 firstSaveStarted.countDown()
                 releaseFirstSave.await(10, java.util.concurrent.TimeUnit.SECONDS)
             }
             rooms[roomId] = messages
+            return true
         }
 
-        override fun clear() {
+        override fun clear(): Boolean {
             rooms.clear()
+            return true
         }
     }
 
@@ -1874,10 +1878,11 @@ class ChatRepositoryTest {
                     loadFinished.countDown()
                     return dev.trainchat.data.HistoryLoad.Error
                 }
-                override fun save(roomId: String, messages: List<ChatMessage>) {
+                override fun save(roomId: String, messages: List<ChatMessage>): Boolean {
                     saves++
+                    return true
                 }
-                override fun clear() = Unit
+                override fun clear() = true
             }
             val repository = ChatRepository(
                 FakeTransport(),
@@ -1929,16 +1934,18 @@ class ChatRepositoryTest {
             }
         }
 
-        override fun save(roomId: String, messages: List<ChatMessage>) {
+        override fun save(roomId: String, messages: List<ChatMessage>): Boolean {
             this.roomId = roomId
             this.messages = messages
             // счётчик — последним, чтобы poll по нему не прочитал старый список
             if (messages.isEmpty()) emptySaves++
+            return true
         }
 
-        override fun clear() {
+        override fun clear(): Boolean {
             roomId = null
             messages = emptyList()
+            return true
         }
     }
 }
