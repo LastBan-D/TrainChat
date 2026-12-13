@@ -1,9 +1,19 @@
 package dev.trainchat
 
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isSelectable
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.uiautomator.By
+import androidx.test.uiautomator.UiDevice
+import dev.trainchat.di.AppGraph
+import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -14,6 +24,10 @@ import org.junit.runner.RunWith
  * Robolectric-тесты (`UiSmokeTest`) проверяют композицию на подменённой
  * платформе; здесь важно, что Activity реально создаётся, `AppGraph`
  * инициализируется, а Compose-дерево строится на настоящем Android.
+ *
+ * Тест отказа в разрешении рассчитан на чистую установку: если доступ
+ * к медиа уже выдан, системный диалог не появится и ошибка не покажется.
+ * Перед прогоном удаляйте `dev.trainchat` и `dev.trainchat.test`.
  */
 @RunWith(AndroidJUnit4::class)
 class MainActivitySmokeTest {
@@ -21,17 +35,127 @@ class MainActivitySmokeTest {
     @get:Rule
     val compose = createAndroidComposeRule<MainActivity>()
 
+    @Before
+    fun resetConnection() {
+        AppGraph.connection.disconnect()
+    }
+
     @Test
     fun homeScreenOpens() {
         compose.onNodeWithText("TrainChat").assertIsDisplayed()
         compose.onNodeWithText("Смотреть вместе").assertIsDisplayed()
+        compose.onNodeWithText("Начать").assertIsDisplayed()
     }
 
     @Test
-    fun bottomNavigationIsReachable() {
+    fun bottomNavigationSwitchesScreens() {
+        openTab("Комнаты")
+        waitForText("Локальная сеть, без интернета")
+        compose.onNodeWithText("Недавние комнаты").assertIsDisplayed()
+
+        openTab("Библиотека")
+        waitForText("Поиск по библиотеке")
+
+        openTab("Настройки")
+        waitForText("Сдвиг звука")
+
+        openTab("Главная")
+        waitForText("Кино рядом, без интернета")
         compose.onNodeWithText("Начать").assertIsDisplayed()
-        compose.onNodeWithText("Главная").assertIsDisplayed()
-        compose.onNodeWithText("Комнаты").assertIsDisplayed()
-        compose.onNodeWithText("Настройки").assertIsDisplayed()
+    }
+
+    @Test
+    fun createRoomOpensAndReturns() {
+        compose.onNodeWithText("Начать").performClick()
+        waitForText("Создать комнату")
+        compose.onNodeWithText("Создать комнату").performClick()
+
+        waitForText("Новая комната")
+        compose.onNodeWithText("Создайте комнату и покажите QR-код второму устройству.")
+            .assertIsDisplayed()
+        compose.onNodeWithText("Создать точку доступа").assertIsDisplayed()
+        compose.onNodeWithText("Использовать общую сеть").assertIsDisplayed()
+
+        compose.onNodeWithText("Назад").performClick()
+        waitForText("TrainChat")
+        compose.onNodeWithText("Начать").assertIsDisplayed()
+    }
+
+    @Test
+    fun mediaPermissionDeniedShowsRetryError() {
+        // Сценарий отказа проверяем на библиотеке, а не на экране
+        // присоединения: его первая отрисовка в debug-сборке на эмуляторе
+        // с программным рендером занимает десятки секунд, а текст ошибки
+        // медиа-доступа не зависит от состояния подключения и не исчезает.
+        openTab("Библиотека")
+        waitForText("Сканировать")
+
+        compose.onNodeWithText("Сканировать").performClick()
+        // Первый диалог обязан появиться: иначе установка не чистая
+        // (доступ уже выдан) или образ не совпал ни с одним селектором.
+        assertTrue(
+            "permission dialog did not appear - clean install?",
+            denyPermissionDialog(timeoutMillis = 120_000),
+        )
+
+        waitForText("Нет доступа к видео. Разрешите чтение медиа.", timeoutMillis = 60_000)
+        compose.onNodeWithText("Сканировать").assertIsDisplayed()
+
+        // Повтор запроса: диалог может как появиться снова, так и сразу
+        // вернуть отказ после первого запрета. В обоих случаях ошибка
+        // остаётся на месте, а кнопка повтора доступна.
+        compose.onNodeWithText("Сканировать").performClick()
+        denyPermissionDialog(timeoutMillis = 60_000)
+        waitForText("Нет доступа к видео. Разрешите чтение медиа.", timeoutMillis = 60_000)
+        compose.onNodeWithText("Сканировать").assertIsDisplayed()
+    }
+
+    private fun openTab(label: String) {
+        compose.onNode(hasText(label) and isSelectable()).performClick()
+    }
+
+    private fun waitForText(text: String, timeoutMillis: Long = 15_000) {
+        compose.waitUntil(timeoutMillis) {
+            // Пока системный диалог разрешений наверху, Compose-правило не
+            // видит ни одного корневого узла и бросает IllegalStateException.
+            // Это не повод падать: ждём, пока приложение снова станет активным.
+            try {
+                compose.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty()
+            } catch (e: IllegalStateException) {
+                false
+            }
+        }
+    }
+
+    /**
+     * Нажимает «Запретить» в системном диалоге, если он появился.
+     *
+     * Селектор — полное имя ресурса: голое `permission_deny_button` с полным
+     * именем узла не совпадает. Пакет зависит от образа (`com.google.android.*`
+     * на Google-образах, `com.android.*` на AOSP), поэтому пробуем оба полных
+     * имени и текстовые варианты кнопки.
+     */
+    private fun denyPermissionDialog(timeoutMillis: Long): Boolean {
+        val device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
+        val selectors = listOf(
+            By.res("com.android.permissioncontroller", "permission_deny_button"),
+            By.res("com.google.android.permissioncontroller", "permission_deny_button"),
+            By.res("permission_deny_button"),
+            By.text("Don\u2019t allow"),
+            By.text("Don't allow"),
+            By.text("Запретить"),
+        )
+        val deadline = System.currentTimeMillis() + timeoutMillis
+        while (System.currentTimeMillis() < deadline) {
+            for (selector in selectors) {
+                val deny = device.findObject(selector)
+                if (deny != null) {
+                    deny.click()
+                    return true
+                }
+            }
+            Thread.sleep(500)
+        }
+        return false
     }
 }
