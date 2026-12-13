@@ -58,6 +58,7 @@ import dev.trainchat.chat.MessageStatus
 import dev.trainchat.connect.ConnectionStatus
 import dev.trainchat.di.AppGraph
 import dev.trainchat.media.ImageCompressor
+import dev.trainchat.ui.util.canShowChatHistory
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -72,15 +73,19 @@ fun ChatScreen(
     onBack: () -> Unit,
     repository: ChatRepository = AppGraph.chat,
 ) {
-    val messages by repository.messages.collectAsState()
+    val historyVisible = canShowChatHistory(repository)
+    val storedMessages by repository.messages.collectAsState()
+    val messages = if (historyVisible) storedMessages else emptyList()
     val peerTyping by repository.peerTyping.collectAsState()
     val peer by AppGraph.connection.peer.collectAsState()
     val participants by AppGraph.connection.participants.collectAsState()
     val connectionState by AppGraph.connection.status.collectAsState()
 
-    var draft by remember { mutableStateOf("") }
-    var replyTo by remember { mutableStateOf<ChatMessage?>(null) }
-    var editing by remember { mutableStateOf<ChatMessage?>(null) }
+    val historyRoom by repository.historyRoom.collectAsState()
+    var draft by remember(historyRoom) { mutableStateOf("") }
+    var replyTo by remember(historyRoom) { mutableStateOf<ChatMessage?>(null) }
+    var editing by remember(historyRoom) { mutableStateOf<ChatMessage?>(null) }
+    var photoRoom by remember { mutableStateOf<String?>(null) }
     var menuOpen by remember { mutableStateOf(false) }
 
     val scope = rememberCoroutineScope()
@@ -145,7 +150,7 @@ fun ChatScreen(
                 val encoded = withContext(Dispatchers.IO) {
                     ImageCompressor.toBase64Jpeg(context, uri)
                 }
-                if (encoded != null) {
+                if (encoded != null && photoRoom == repository.historyRoom.value && repository.isChatReady()) {
                     val caption = draft
                     val replyId = replyTo?.id
                     draft = ""
@@ -244,7 +249,9 @@ fun ChatScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     IconButton(
+                        enabled = historyVisible,
                         onClick = {
+                            photoRoom = repository.historyRoom.value
                             photoPicker.launch(
                                 PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
                             )
@@ -288,7 +295,7 @@ fun ChatScreen(
                                 }
                             }
                         },
-                        enabled = draft.isNotBlank(),
+                        enabled = draft.isNotBlank() && historyVisible,
                     ) {
                         Text(if (editing != null) "✓" else "→")
                     }

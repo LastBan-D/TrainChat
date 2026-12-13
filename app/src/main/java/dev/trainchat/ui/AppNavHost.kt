@@ -6,9 +6,15 @@ import android.os.Build
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -18,16 +24,21 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import dev.trainchat.R
+import dev.trainchat.chat.HistoryIssue
 import dev.trainchat.connect.ConnectionStatus
+import dev.trainchat.data.RoomHistoryIssue
+import dev.trainchat.data.RoomHistoryRepository
 import dev.trainchat.di.AppGraph
 import dev.trainchat.ui.components.TcBottomNav
 import dev.trainchat.ui.components.TcRootTabs
@@ -120,6 +131,7 @@ fun AppNavHost() {
     }
 
     Scaffold(
+        topBar = { HistoryStatus() },
         bottomBar = {
             if (showBottomBar) {
                 TcBottomNav(
@@ -222,5 +234,47 @@ fun AppNavHost() {
                 }
             },
         )
+    }
+}
+
+@Suppress("FunctionNaming")
+@Composable
+private fun HistoryStatus() {
+    val chatIssue by AppGraph.chat.historyIssue.collectAsState()
+    val roomsIssue by RoomHistoryRepository.issue.collectAsState()
+    if (chatIssue == null && roomsIssue == null) return
+
+    Column(Modifier.statusBarsPadding()) {
+        val chatMessage = when (chatIssue) {
+            HistoryIssue.Read -> R.string.chat_history_read_error
+            HistoryIssue.Save, HistoryIssue.Switch -> R.string.chat_history_save_error
+            HistoryIssue.Clear -> R.string.chat_history_clear_error
+            null -> null
+        }
+        chatMessage?.let { HistoryError(it, AppGraph::retryChatHistory) }
+
+        val roomsMessage = when (roomsIssue) {
+            RoomHistoryIssue.Read -> R.string.rooms_history_read_error
+            RoomHistoryIssue.Save -> R.string.rooms_history_save_error
+            RoomHistoryIssue.Clear -> R.string.rooms_history_clear_error
+            null -> null
+        }
+        roomsMessage?.let { HistoryError(it, RoomHistoryRepository::retryAsync) }
+    }
+}
+
+@Suppress("FunctionNaming")
+@Composable
+private fun HistoryError(message: Int, onRetry: () -> Unit) {
+    Surface(color = MaterialTheme.colorScheme.errorContainer) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(stringResource(message), modifier = Modifier.weight(1f))
+            TextButton(onClick = onRetry) {
+                Text(stringResource(R.string.action_retry))
+            }
+        }
     }
 }

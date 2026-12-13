@@ -6,11 +6,20 @@ package dev.trainchat.media
  */
 class ShaProbeGuard {
 
-    private val active = mutableSetOf<String>()
+    private val active = mutableMapOf<String, Boolean>()
 
     /** true — расчёт запущен этим вызовом; false — уже идёт другой. */
     @Synchronized
-    fun tryStart(uri: String): Boolean = active.add(uri)
+    fun tryStart(uri: String): Boolean = active.putIfAbsent(uri, true) == null
+
+    /** Содержимое файла изменилось. Старое чтение ещё идёт, но его результат отброшен. */
+    @Synchronized
+    fun invalidate(uri: String) {
+        active.replace(uri, false)
+    }
+
+    @Synchronized
+    fun isValid(uri: String): Boolean = active[uri] == true
 
     @Synchronized
     fun finish(uri: String) {
@@ -18,5 +27,5 @@ class ShaProbeGuard {
     }
 
     @Synchronized
-    fun isActive(uri: String): Boolean = uri in active
+    fun isActive(uri: String): Boolean = active.containsKey(uri)
 }

@@ -257,4 +257,12 @@
     <string name="hint_wifi_local">Локальная Wi-Fi-сеть · интернет не нужен</string>
     <string name="hint_local_available">Локальная сеть доступна · интернет не нужен</string>
     <string name="hint_no_local_network">Нет локальной сети — подключитесь к Wi-Fi</string>
+    <string name="action_retry">Повторить</string>
+    <string name="chat_history_read_error">Не удалось прочитать историю чата</string>
+    <string name="chat_history_save_error">История чата не сохранена</string>
+    <string name="chat_history_clear_error">Не удалось очистить историю чата</string>
+    <string name="rooms_history_read_error">Не удалось прочитать историю комнат</string>
+    <string name="rooms_history_save_error">История комнат не сохранена</string>
+    <string name="rooms_history_clear_error">Не удалось очистить историю комнат</string>
+    <string name="lib_error_movie_access">Доступ к фильму потерян. Выберите файл снова.</string>
 </resources>

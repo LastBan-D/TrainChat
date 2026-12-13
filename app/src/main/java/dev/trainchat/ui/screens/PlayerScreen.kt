@@ -82,6 +82,7 @@ import dev.trainchat.media.PlaybackController
 import dev.trainchat.media.RemoteControlGuard
 import dev.trainchat.proto.PlaybackAction
 import dev.trainchat.ui.theme.LocalTcStatusColors
+import dev.trainchat.ui.util.canShowChatHistory
 import dev.trainchat.ui.util.formatPosition
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -144,7 +145,9 @@ fun PlayerScreen(
     val uri by MovieLibrary.uri.collectAsState()
     val movieName by MovieLibrary.name.collectAsState()
     val unread by AppGraph.chat.unread.collectAsState()
-    val messages by AppGraph.chat.messages.collectAsState()
+    val historyVisible = canShowChatHistory(AppGraph.chat)
+    val storedMessages by AppGraph.chat.messages.collectAsState()
+    val messages = if (historyVisible) storedMessages else emptyList()
     val peer by AppGraph.connection.peer.collectAsState()
     val connectionStatus by AppGraph.connection.status.collectAsState()
     val participants by AppGraph.connection.participants.collectAsState()
@@ -499,7 +502,7 @@ fun PlayerScreen(
                         messages = messages,
                         unread = unread,
                         state = chatState,
-                        connected = connectionStatus == ConnectionStatus.Connected,
+                        connected = historyVisible && connectionStatus == ConnectionStatus.Connected,
                         onStateChange = { chatState = it },
                         onOpenFull = onOpenChat,
                         modifier = Modifier
@@ -551,7 +554,7 @@ fun PlayerScreen(
                         messages = messages,
                         unread = unread,
                         state = chatState,
-                        connected = connectionStatus == ConnectionStatus.Connected,
+                        connected = historyVisible && connectionStatus == ConnectionStatus.Connected,
                         onStateChange = { chatState = it },
                         onOpenFull = onOpenChat,
                         modifier = Modifier

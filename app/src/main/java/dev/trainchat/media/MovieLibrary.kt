@@ -18,6 +18,13 @@ object MovieLibrary {
     private val _info = MutableStateFlow<MediaInfo?>(null)
     val info: StateFlow<MediaInfo?> = _info.asStateFlow()
 
+    private val _accessLost = MutableStateFlow(false)
+    val accessLost: StateFlow<Boolean> = _accessLost.asStateFlow()
+
+    fun setAccessLost() {
+        _accessLost.value = true
+    }
+
     /** Идёт чтение имени/параметров выбранного файла (индикатор в библиотеке). */
     private val _probing = MutableStateFlow(false)
     val probing: StateFlow<Boolean> = _probing.asStateFlow()
@@ -36,6 +43,7 @@ object MovieLibrary {
     }
 
     fun select(uri: Uri, name: String?, info: MediaInfo? = null) {
+        _accessLost.value = false
         // Повторный выбор того же URI (например, тап по только что
         // добавленному фильму, пока ещё считается SHA) не начинает новый
         // выбор и не должен отменять идущий хеш.
@@ -65,8 +73,9 @@ object MovieLibrary {
         _info.value = info ?: _info.value
     }
 
-    /** Сбросить выбор фильма (только для тестов). */
+    /** Сбросить текущий выбор фильма. */
     fun clear() {
+        _accessLost.value = false
         _generation.value += 1
         _uri.value = null
         _name.value = null

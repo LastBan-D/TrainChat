@@ -113,7 +113,7 @@ object MediaLibraryStore {
         persist()
     }
 
-    fun upsertInfo(uri: Uri, name: String?, info: MediaInfo?) {
+    fun upsertInfo(uri: Uri, name: String?, info: MediaInfo?, discardCachedHash: Boolean = false) {
         val key = uri.toString()
         val existing = _movies.value.firstOrNull { it.uri == key }
         val newSha = info?.sha256?.trim()?.lowercase(Locale.ROOT)
@@ -124,6 +124,8 @@ object MediaLibraryStore {
                 !newSha.isBlank() &&
                 it.sha256?.trim()?.lowercase(Locale.ROOT) == newSha
         }?.name
+        val addedAt = existing?.addedAt?.takeIf { it > 0 && !discardCachedHash }
+            ?: System.currentTimeMillis()
         val incoming = LibraryMovie(
             uri = key,
             // null/пусто — имя неизвестно (сбой probe): не затираем прежнее
@@ -134,11 +136,19 @@ object MediaLibraryStore {
                 ?: "Фильм",
             durationMs = info?.durationMs ?: existing?.durationMs,
             sizeBytes = info?.sizeBytes ?: existing?.sizeBytes,
-            addedAt = existing?.addedAt ?: 0L,
+            addedAt = addedAt,
             lastPlayedAt = existing?.lastPlayedAt,
-            sha256 = info?.sha256 ?: existing?.sha256,
+            sha256 = info?.sha256 ?: existing?.sha256?.takeUnless { discardCachedHash },
         )
-        _movies.value = mergeInto(_movies.value, incoming)
+        val movies = if (discardCachedHash || (newSha != null && existing?.sha256 != newSha)) {
+            _movies.value.filterNot { it.uri == key }
+        } else {
+            _movies.value
+        }
+        // При подтверждённой смене содержимого нет оснований склеивать его
+        // с прежней записью только по совпадению имени и размера.
+        val updated = if (discardCachedHash) movies + incoming else mergeInto(movies, incoming)
+        _movies.value = updated
             .sortedByDescending { it.lastPlayedAt ?: it.addedAt }
             .take(MAX_ITEMS)
         persist()

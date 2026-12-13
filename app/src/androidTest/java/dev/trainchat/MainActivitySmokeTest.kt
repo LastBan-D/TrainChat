@@ -13,8 +13,10 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
 import androidx.test.uiautomator.UiDevice
+import androidx.test.uiautomator.Until
 import dev.trainchat.di.AppGraph
 import dev.trainchat.media.MediaPermissions
+import java.util.regex.Pattern
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -68,6 +70,26 @@ class MainActivitySmokeTest {
         openTab("Главная")
         waitForText("Кино рядом, без интернета")
         compose.onNodeWithText("Начать").assertIsDisplayed()
+    }
+
+    @Test
+    fun libraryToolbarOpensSystemDocumentPicker() {
+        openTab("Библиотека")
+        waitForText("Поиск по библиотеке")
+
+        val device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
+        val addButton = checkNotNull(device.wait(Until.findObject(By.desc("Добавить фильм")), 10_000))
+        addButton.click()
+
+        try {
+            val packagePattern = Pattern.compile("com\\.(android|google\\.android)\\.documentsui")
+            assertTrue(
+                "toolbar button must be reachable outside the system status bar",
+                device.wait(Until.hasObject(By.pkg(packagePattern)), 15_000),
+            )
+        } finally {
+            device.pressBack()
+        }
     }
 
     @Test

@@ -97,6 +97,7 @@ fun LibraryScreen(
     var query by remember { mutableStateOf("") }
     var view by remember { mutableStateOf(LibraryView.List) }
     var scanning by remember { mutableStateOf(false) }
+    val accessLost by MovieLibrary.accessLost.collectAsState()
     var error by remember { mutableStateOf<String?>(null) }
     // Строки ошибок для корутин и permission-колбэков: внутри них
     // `context.getString` не учитывает смену конфигурации
@@ -276,7 +277,7 @@ fun LibraryScreen(
             }
         }
 
-        error?.let {
+        (error ?: stringResource(R.string.lib_error_movie_access).takeIf { accessLost })?.let {
             Text(
                 text = it,
                 modifier = Modifier.padding(horizontal = 16.dp),

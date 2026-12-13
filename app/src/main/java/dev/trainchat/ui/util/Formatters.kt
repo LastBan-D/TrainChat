@@ -15,15 +15,7 @@ fun formatFileSize(bytes: Long?): String? {
 
 fun formatDuration(ms: Long?): String? {
     if (ms == null || ms <= 0) return null
-    val total = ms / 1_000
-    val hours = total / 3_600
-    val minutes = (total % 3_600) / 60
-    val seconds = total % 60
-    return if (hours > 0) {
-        String.format(Locale.getDefault(), "%d:%02d:%02d", hours, minutes, seconds)
-    } else {
-        String.format(Locale.getDefault(), "%d:%02d", minutes, seconds)
-    }
+    return formatPosition(ms)
 }
 
 fun formatPosition(ms: Long): String {

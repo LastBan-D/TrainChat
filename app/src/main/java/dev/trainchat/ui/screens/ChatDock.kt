@@ -32,6 +32,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -63,7 +64,8 @@ internal fun ChatDock(
     modifier: Modifier = Modifier,
 ) {
     val listState = rememberLazyListState()
-    var draft by remember { mutableStateOf("") }
+    val historyRoom by AppGraph.chat.historyRoom.collectAsState()
+    var draft by remember(historyRoom) { mutableStateOf("") }
     var dragTotal by remember { mutableFloatStateOf(0f) }
     val scope = rememberCoroutineScope()
     val photoLabel = stringResource(R.string.common_photo)

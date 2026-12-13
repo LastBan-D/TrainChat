@@ -28,7 +28,7 @@ class MovieSelectionResolver(
         onMetadata: suspend (MediaInfo?) -> Boolean,
     ): MediaInfo? {
         val metadata = safely { probeMetadata(uri, name) }
-        if (!onMetadata(metadata)) return metadata
+        if (!onMetadata(metadata) || metadata?.sha256 != null) return metadata
         val sha = safely { probeSha256(uri) } ?: return metadata
         return (metadata ?: MediaInfo()).copy(sha256 = sha)
     }
