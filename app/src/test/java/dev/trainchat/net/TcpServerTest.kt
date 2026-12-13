@@ -1,7 +1,6 @@
 package dev.trainchat.net
 
 import dev.trainchat.diag.DiagnosticsLog
-import java.net.ServerSocket
 import java.net.Socket
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -24,14 +23,14 @@ class TcpServerTest {
         DiagnosticsLog.clear()
     }
 
-    private fun freePort(): Int = ServerSocket(0).use { it.localPort }
-
     @Test
     fun `server binds to the requested room address`() {
         runBlocking {
-            val port = freePort()
-            val server = TcpServer(port, bindAddress = "127.0.0.1")
+            // Port 0: фактический номер читаем из уже открытого сервера —
+            // без окна между probe-and-close и повторным bind.
+            val server = TcpServer(0, bindAddress = "127.0.0.1")
             server.start()
+            val port = server.localPort
             try {
                 val client = Socket("127.0.0.1", port)
                 val link = withTimeout(5_000) { server.accept() }
@@ -48,9 +47,9 @@ class TcpServerTest {
     fun `missing room address falls back to all interfaces`() {
         runBlocking {
             // TEST-NET-1 не назначен локально: bind должен упасть и уйти в fallback.
-            val port = freePort()
-            val server = TcpServer(port, bindAddress = "192.0.2.123")
+            val server = TcpServer(0, bindAddress = "192.0.2.123")
             server.start()
+            val port = server.localPort
             try {
                 val client = Socket("127.0.0.1", port)
                 val link = withTimeout(5_000) { server.accept() }

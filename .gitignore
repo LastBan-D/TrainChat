@@ -33,3 +33,9 @@ out/
 *.key
 .env*
 
+# Архив тестовых материалов с прошлой задачи: вне коммитов
+TrainChat-tests.zip
+
+# Байткод Python из tools/
+__pycache__/
+

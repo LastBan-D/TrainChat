@@ -4,7 +4,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -58,6 +57,8 @@ import dev.trainchat.chat.MessageStatus
 import dev.trainchat.connect.ConnectionStatus
 import dev.trainchat.di.AppGraph
 import dev.trainchat.media.ImageCompressor
+import dev.trainchat.ui.chat.rememberChatAutoscroll
+import dev.trainchat.ui.util.canShowChatHistory
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -72,15 +73,19 @@ fun ChatScreen(
     onBack: () -> Unit,
     repository: ChatRepository = AppGraph.chat,
 ) {
-    val messages by repository.messages.collectAsState()
+    val historyVisible = canShowChatHistory(repository)
+    val storedMessages by repository.messages.collectAsState()
+    val messages = if (historyVisible) storedMessages else emptyList()
     val peerTyping by repository.peerTyping.collectAsState()
     val peer by AppGraph.connection.peer.collectAsState()
     val participants by AppGraph.connection.participants.collectAsState()
     val connectionState by AppGraph.connection.status.collectAsState()
 
-    var draft by remember { mutableStateOf("") }
-    var replyTo by remember { mutableStateOf<ChatMessage?>(null) }
-    var editing by remember { mutableStateOf<ChatMessage?>(null) }
+    val historyRoom by repository.historyRoom.collectAsState()
+    var draft by remember(historyRoom) { mutableStateOf("") }
+    var replyTo by remember(historyRoom) { mutableStateOf<ChatMessage?>(null) }
+    var editing by remember(historyRoom) { mutableStateOf<ChatMessage?>(null) }
+    var photoRoom by remember { mutableStateOf<String?>(null) }
     var menuOpen by remember { mutableStateOf(false) }
 
     val scope = rememberCoroutineScope()
@@ -92,21 +97,7 @@ fun ChatScreen(
 
     // Автопрокрутка «как в мессенджере»: следуем за новыми сообщениями, пока
     // пользователь сам не отлистал вверх. Своя отправка всегда возвращает вниз.
-    var followBottom by remember { mutableStateOf(true) }
-    val isDragged by listState.interactionSource.collectIsDraggedAsState()
-
-    // Меняем followBottom только после реального жеста пользователя:
-    // первоначальная компоновка тоже даёт isDragged=false, и если обновлять
-    // флаг сразу, он ложно сбрасывается до того, как список доедет до конца.
-    var dragInProgress by remember { mutableStateOf(false) }
-    LaunchedEffect(isDragged) {
-        if (isDragged) {
-            dragInProgress = true
-        } else if (dragInProgress) {
-            followBottom = ChatAutoscrollPolicy.followBottomAfterDrag(listState.canScrollForward)
-            dragInProgress = false
-        }
-    }
+    var followBottom by rememberChatAutoscroll(listState)
 
     // Первый непустой список (восстановленная история или «Вернуться в
     // комнату») всегда открываем на последнем сообщении. История приходит
@@ -145,7 +136,7 @@ fun ChatScreen(
                 val encoded = withContext(Dispatchers.IO) {
                     ImageCompressor.toBase64Jpeg(context, uri)
                 }
-                if (encoded != null) {
+                if (encoded != null && photoRoom == repository.historyRoom.value && repository.isChatReady()) {
                     val caption = draft
                     val replyId = replyTo?.id
                     draft = ""
@@ -244,7 +235,9 @@ fun ChatScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     IconButton(
+                        enabled = historyVisible,
                         onClick = {
+                            photoRoom = repository.historyRoom.value
                             photoPicker.launch(
                                 PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
                             )
@@ -288,7 +281,7 @@ fun ChatScreen(
                                 }
                             }
                         },
-                        enabled = draft.isNotBlank(),
+                        enabled = draft.isNotBlank() && historyVisible,
                     ) {
                         Text(if (editing != null) "✓" else "→")
                     }

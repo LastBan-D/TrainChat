@@ -7,9 +7,9 @@ import dev.trainchat.chat.SwitchableTransport
 import dev.trainchat.crypto.PairingPayload
 import dev.trainchat.proto.PlaybackAction
 import dev.trainchat.sync.SyncEngine
-import java.net.ServerSocket
 import java.util.Base64
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
@@ -102,7 +102,7 @@ class MultiUserIntegrationTest {
             host.startHosting(
                 bindHost = "127.0.0.1",
                 restore = PairingPayload(
-                    port = ServerSocket(0).use { it.localPort },
+                    port = 0,
                     pskBase64 = Base64.getEncoder().encodeToString(ByteArray(32) { 7 }),
                     displayName = "Host",
                 ),
@@ -169,8 +169,7 @@ class MultiUserIntegrationTest {
             withTimeout(20_000) {
                 guestSync.remoteAnchor.first { it?.positionMs == 5_000L }
             }
-            val command = async { hostSync.commands.first() }
-            delay(100)
+            val command = async(start = CoroutineStart.UNDISPATCHED) { hostSync.commands.first() }
             guestSync.sendCommand(PlaybackAction.SEEK, 7_000)
             withTimeout(20_000) { command.await() }
             hostSync.stop()
@@ -196,7 +195,7 @@ class MultiUserIntegrationTest {
             host.startHosting(
                 bindHost = "127.0.0.1",
                 restore = PairingPayload(
-                    port = ServerSocket(0).use { it.localPort },
+                    port = 0,
                     pskBase64 = Base64.getEncoder().encodeToString(ByteArray(32) { 7 }),
                     displayName = "Host",
                 ),

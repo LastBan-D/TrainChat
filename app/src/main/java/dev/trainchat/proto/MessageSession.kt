@@ -23,6 +23,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.SerializationException
 
 /** Кто собеседник: роль и отображаемое имя. */
 data class DeviceInfo(
@@ -86,6 +87,15 @@ class MessageSession(
     private val _messages = MutableSharedFlow<Message>(extraBufferCapacity = 64)
     val messages: Flow<Message> = _messages.asSharedFlow()
 
+    /**
+     * Состав комнаты приходит сразу после Hello, а подписчик транспорта может
+     * появиться позже (просадка планировщика). `messages` не имеет replay и
+     * потерял бы этот кадр; тут храним последний состав отдельно для поздней подписки.
+     * Протокол и кадры не меняются — это только локальная розетка.
+     */
+    private val _roster = MutableSharedFlow<RoomParticipants>(replay = 1)
+    val roster: Flow<RoomParticipants> = _roster.asSharedFlow()
+
     private val handshake = CompletableDeferred<DeviceInfo>()
     private var job: Job? = null
     private var failure: String? = null
@@ -125,6 +135,10 @@ class MessageSession(
             coroutineScope {
                 val inbound = launch(workDispatcher) {
                     channel.incoming.collect { frame -> handleFrame(frame) }
+                    if (!handshake.isCompleted) {
+                        failure = "peer closed before Hello"
+                        handshake.completeExceptionally(HandshakeException(failure!!))
+                    }
                 }
 
                 bestEffort {
@@ -175,8 +189,12 @@ class MessageSession(
     private suspend fun handleFrame(frame: ByteArray) {
         val message = try {
             MessageCodec.decode(frame)
-        } catch (_: Exception) {
-            // Любой мусор в канале не должен ронять сессию.
+        } catch (_: SerializationException) {
+            // Повреждённый кадр в уже открытой сессии можно пропустить.
+            if (!handshake.isCompleted) {
+                failure = "invalid message format"
+                handshake.completeExceptionally(HandshakeException(failure!!))
+            }
             return
         }
 
@@ -190,6 +208,12 @@ class MessageSession(
                     bestEffort {
                         send(ProtocolError(code = "version", detail = failure))
                     }
+                    handshake.completeExceptionally(HandshakeException(failure!!))
+                    return
+                }
+                if (message.role == local.role) {
+                    failure = "role mismatch"
+                    bestEffort { send(ProtocolError(code = "role", detail = failure)) }
                     handshake.completeExceptionally(HandshakeException(failure!!))
                     return
                 }
@@ -262,6 +286,10 @@ class MessageSession(
             is ProtocolError -> {
                 failure = "peer error: ${message.code}"
                 handshake.completeExceptionally(HandshakeException(failure!!))
+            }
+
+            is RoomParticipants -> {
+                if (local.role == Role.GUEST && _welcomeReceived.value) _roster.emit(message)
             }
 
             else -> _messages.emit(message)

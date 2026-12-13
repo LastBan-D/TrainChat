@@ -42,6 +42,9 @@ jobs:
       # ~/.gradle, чистит устаревшие записи и пишет сводку кэша в лог шага.
       - uses: gradle/actions/setup-gradle@v6
 
+      - name: Resolve Gradle plugins
+        run: bash .github/scripts/check-gradle-resolution.sh
+
       - name: Unit tests
         run: bash ./gradlew :app:testDebugUnitTest --no-daemon
 
@@ -79,7 +82,10 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: ci-artifacts
+          # run_attempt в имени: повторный прогон (re-run) не затирает
+          # артефакты предыдущей попытки (артефакты upload-artifact v7
+          # иммутабельны внутри попытки, а имя без суффикса их смешивает).
+          name: ci-artifacts-${{ github.run_attempt }}
           path: |
             app/build/test-results/**
             app/build/reports/**
@@ -110,6 +116,9 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v6
 
+      - name: Resolve Gradle plugins
+        run: bash .github/scripts/check-gradle-resolution.sh
+
       # GitHub-hosted раннер не состоит в группе kvm: без udev-правила
       # эмулятор стартует без аппаратной акселерации и виснет.
       - name: Enable KVM
@@ -138,5 +147,8 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: instrumentation-results
+          # Суффикс по версии API и попытке: обе матричные ветки (31/36)
+          # и повторные прогоны лежат отдельными артефактами, а не
+          # смешиваются в один instrumentation-results.
+          name: instrumentation-results-${{ matrix.api-level }}-${{ github.run_attempt }}
           path: app/build/outputs/androidTest-results/**

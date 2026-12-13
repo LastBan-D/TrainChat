@@ -345,7 +345,7 @@ class MessageSessionTest {
     }
 
     @Test
-    fun `garbage frame is ignored and session stays alive`() = runTest {
+    fun `malformed handshake ends the session`() = runTest {
         val pair = FakeLinkPair.create()
         val session = MessageSession(
             channel = pair.a,
@@ -358,20 +358,23 @@ class MessageSessionTest {
         runCurrent()
         assertEquals(MessageSessionState.Handshaking, session.state.value)
 
-        // Мусор вместо CBOR-кадра: декодер бросает исключение, но оно
-        // проглатывается в handleFrame — сессия не падает.
-        pair.b.send(byteArrayOf(0xFF.toByte()))
         pair.b.send(byteArrayOf())
         runCurrent()
-        assertEquals(MessageSessionState.Handshaking, session.state.value)
+        assertEquals(MessageSessionState.Failed, session.state.value)
+    }
 
-        // Канал по-прежнему работает: обычный Ping получает Pong.
-        pair.b.send(MessageCodec.encode(Ping(nonce = 42L, sentAtNanos = 7L)))
-        runCurrent()
-        val pong = withTimeout(1_000) {
-            pair.b.incoming.map { MessageCodec.decode(it) }.first { it is Pong }
-        } as Pong
-        assertEquals(42L, pong.nonce)
+    @Test
+    fun `hello requires opposite roles`() = runTest {
+        val pair = FakeLinkPair.create()
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val first = MessageSession(pair.a, DeviceInfo(Role.HOST, "First"), backgroundScope, workDispatcher = dispatcher)
+        val second = MessageSession(pair.b, DeviceInfo(Role.HOST, "Second"), backgroundScope, workDispatcher = dispatcher)
+        first.start()
+        second.start()
+        withTimeout(1_000) {
+            first.state.first { it == MessageSessionState.Failed }
+            second.state.first { it == MessageSessionState.Failed }
+        }
     }
 
     @Test

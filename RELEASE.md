@@ -13,9 +13,9 @@
 - Версия в `app/build.gradle.kts` (`versionCode`/`versionName`) поднята
   отдельным коммитом до сборки.
 - Рабочее дерево чистое: `git status --short`.
-- Зависимости зафиксированы: `app/gradle.lockfile`,
-  `settings-gradle.lockfile`, `gradle/verification-metadata.xml`. При
-  изменении зависимостей обновить их в том же коммите:
+- Зависимости модуля приложения зафиксированы в `app/gradle.lockfile`.
+  Контрольные суммы артефактов хранятся в `gradle/verification-metadata.xml`.
+  При изменении зависимостей обновить оба файла в том же коммите:
   `.\gradlew.bat :app:dependencies --write-locks` и
   `.\gradlew.bat --write-verification-metadata sha256 help`, иначе
   сборка на чистой машине падает на lock/verification.
@@ -38,11 +38,12 @@
 - `aapt2 dump permissions` — 16 `android.permission.*`, без `WAKE_LOCK`
   (служебное `dev.trainchat.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION` не
   входит);
-- `sdkDependencies.txt` — ожидаемые версии ключевых библиотек
-  (coroutines 1.11.0);
-- `apksigner verify --verbose --min-sdk-version 24` — v2 + v3, сертификат
-  `CN=TrainChat` (при minSdk 31 из манифеста apksigner сообщает только об
-  используемой v3 — это не отсутствие v2);
+- Проверить версии ключевых библиотек в
+  `app/build/outputs/sdk-dependencies/release/sdkDependencies.txt`.
+- Проверить подпись командой
+  `apksigner verify --verbose --print-certs --min-sdk-version 31 <apk>`.
+  Сертификат должен иметь `CN=TrainChat`. Для этого уровня API apksigner
+  может сообщить только об используемой схеме v3.
 - SHA-256 и размер записать в план.
 
 ## 2. Два устройства
@@ -59,6 +60,10 @@
 
 ## 3. Публикация
 
+- Подготовить `docs/releases/<версия>.md`, запись в `CHANGELOG.md` и ссылку
+  на текущую версию в README до тега. Повторить проверки для итогового коммита.
+- Скопировать APK, создать тег и отправить проверенный коммит.
+
 ```powershell
 Copy-Item app\build\outputs\apk\release\app-release.apk dist\TrainChat-<версия>-release.apk
 git checkout master
@@ -70,8 +75,7 @@ git push origin v<версия>
 
 - GitHub Release: приложить APK из `dist/`, тело — из `docs/releases/<версия>.md`
   без SHA, versionCode и числа тестов.
-- После релиза: README «<версия> — текущий», запись в `CHANGELOG.md`, план
-  отмечен как выпущенный.
+- Отметить факт публикации в плане после проверки GitHub Release.
 
 ## 4. Откат
 

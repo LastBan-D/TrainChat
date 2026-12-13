@@ -1,6 +1,8 @@
 package dev.trainchat.media
 
 import android.net.Uri
+import dev.trainchat.di.MovieFileState
+import dev.trainchat.di.mergeCachedInfo
 import dev.trainchat.proto.MediaInfo
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
@@ -21,6 +23,27 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class MovieSelectionResolverTest {
+
+    @Test
+    fun cachedShaSurvivesUnavailableMetadataWithoutReadingTheFileAgain() = runBlocking {
+        val uri = Uri.parse("content://film/cached")
+        val previous = LibraryMovie(uri.toString(), "film.mp4", sizeBytes = 10, sha256 = "stored")
+        var shaReads = 0
+        val resolver = MovieSelectionResolver(
+            probeMetadata = { _, _ -> mergeCachedInfo(null, previous, MovieFileState(10, null)) },
+            probeSha256 = {
+                shaReads++
+                "new"
+            },
+        )
+
+        val result = resolver.resolve(uri, null) { true }
+
+        assertEquals("film.mp4", result?.name)
+        assertEquals("stored", result?.sha256)
+        assertEquals(0, shaReads)
+        assertNull(mergeCachedInfo(null, previous, MovieFileState(11, null)))
+    }
 
     @Test
     fun publishesMetadataBeforeShaAndStillRequestsHash() = runBlocking {

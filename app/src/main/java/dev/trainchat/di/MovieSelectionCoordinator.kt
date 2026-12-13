@@ -3,8 +3,10 @@ package dev.trainchat.di
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.provider.DocumentsContract
 import dev.trainchat.data.SettingsStore
 import dev.trainchat.data.shouldClearMovieName
+import dev.trainchat.media.LibraryMovie
 import dev.trainchat.media.MediaLibraryStore
 import dev.trainchat.media.MediaProbe
 import dev.trainchat.media.MovieLibrary
@@ -12,6 +14,7 @@ import dev.trainchat.media.MovieProbeTokens
 import dev.trainchat.media.MovieSelectionResolver
 import dev.trainchat.media.ShaProbeGuard
 import dev.trainchat.proto.MediaInfo
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -28,6 +31,7 @@ internal class MovieSelectionCoordinator(
     private val scope: CoroutineScope,
     private val pickerProbeTokens: MovieProbeTokens,
     private val shaProbes: ShaProbeGuard,
+    private val readSha: suspend (Uri) -> String? = { MediaProbe.sha256(appContext, it) },
 ) {
 
     /**
@@ -39,53 +43,66 @@ internal class MovieSelectionCoordinator(
         val key = uri.toString()
         // Только для записей библиотеки: SHA без имени создал бы в библиотеке
         // безымянную запись.
-        if (MediaLibraryStore.movies.value.none { it.uri == key }) return
+        val movie = MediaLibraryStore.movies.value.firstOrNull { it.uri == key } ?: return
+        if (movie.sha256 != null) return
         // Picker-probe того же файла уже считает SHA, да и повторный тап по
         // записи не должен запускать второй полный расчёт.
         if (pickerProbeTokens.isActive(key)) return
+        val generation = MovieLibrary.generation.value
         scope.launch {
             // tryStart внутри корутины: отменённый scope не оставит URI
             // навсегда в guard.
             if (!shaProbes.tryStart(key)) return@launch
             try {
-                val sha = withContext(Dispatchers.IO) {
-                    runCatching { MediaProbe.sha256(appContext, uri) }.getOrNull()
-                } ?: return@launch
+                val sha = readSha(uri) ?: return@launch
+                if (!isCurrent(uri, generation) || !shaProbes.isValid(key) || pickerProbeTokens.isActive(key)) return@launch
+                val latest = libraryMovie(key) ?: return@launch
+                if (latest.addedAt != movie.addedAt || latest.sha256 != null) return@launch
                 MediaLibraryStore.upsertInfo(uri, null, MediaInfo(sha256 = sha))
-                if (MovieLibrary.uri.value == uri) {
-                    val current = MovieLibrary.info.value ?: MediaInfo()
-                    MovieLibrary.setInfo(current.copy(sha256 = sha))
-                }
+                val current = MovieLibrary.info.value ?: MediaInfo()
+                MovieLibrary.setInfo(current.copy(sha256 = sha))
             } finally {
+                val stale = !isCurrent(uri, generation) || !shaProbes.isValid(key)
                 shaProbes.finish(key)
+                if (stale && MovieLibrary.uri.value == uri && SettingsStore.movieUri == key) ensureMovieSha(uri)
             }
         }
     }
 
-    /**
-     * Выбор фильма через системный picker.
-     *
-     * Две фазы: сначала быстрые метаданные — имя сразу уходит в UI, настройки
-     * и библиотеку; затем отдельно SHA-256. Так большой/облачный файл не
-     * держит заглушку до конца хеширования, но хеш всё равно считается
-     * (от него зависят выбор фильма по хешу и проверка расхождения файлов).
-     */
+    fun restoreLastMovie() {
+        val key = SettingsStore.movieUri ?: return
+        val uri = Uri.parse(key)
+        scope.launch {
+            val file = inspect(uri)
+            if (MovieLibrary.uri.value != null || SettingsStore.movieUri != key) return@launch
+            if (file == null) {
+                forgetUnavailableMovie()
+                return@launch
+            }
+
+            val name = SettingsStore.movieName
+            MovieLibrary.select(uri, name)
+            val generation = MovieLibrary.generation.value
+            val previous = libraryMovie(key)
+            val metadata = MediaProbe.probe(appContext, uri, name)
+            if (!isCurrent(uri, generation) || pickerProbeTokens.isActive(key)) return@launch
+            val changed = movieContentChanged(metadata, previous, file)
+            val info = mergeCachedInfo(metadata, previous, file)
+            publish(uri, info, name ?: info?.name, changed)
+            if (info?.sha256 == null) ensureMovieSha(uri)
+        }
+    }
+
     fun selectPickedMovie(uri: Uri) {
         val key = uri.toString()
         val token = pickerProbeTokens.next(key)
-        // Выбор фиксируем сразу: пользователь мог закрыть экран.
-        MovieLibrary.select(uri = uri, name = null, info = null)
-        // Имя прежнего файла не гасим, пока выбор не сменился: повторный
-        // picker того же URI с неудачным probe не должен показывать заглушку
-        // вместо уже известного имени.
-        if (shouldClearMovieName(SettingsStore.movieUri, key)) {
-            SettingsStore.movieName = null
-        }
+        val oldName = SettingsStore.movieName.takeUnless { shouldClearMovieName(SettingsStore.movieUri, key) }
+        MovieLibrary.select(uri, oldName)
+        SettingsStore.movieName = oldName
         SettingsStore.movieUri = key
+        val generation = MovieLibrary.generation.value
         MovieLibrary.setProbing(true)
 
-        // scope — Main.immediate: публикация и записи в store идут на Main,
-        // поэтому не гоняются с другими выборами и сканированием библиотеки.
         scope.launch {
             try {
                 withContext(Dispatchers.IO) {
@@ -96,71 +113,39 @@ internal class MovieSelectionCoordinator(
                         )
                     }
                 }
-
-                val resolver = MovieSelectionResolver(
-                    probeMetadata = { u, n -> MediaProbe.probe(appContext, u, n) },
-                    probeSha256 = { u ->
-                        // ensureMovieSha/restore уже считает SHA этого файла —
-                        // второй полный проход по большому/облачному файлу не нужен.
-                        if (shaProbes.isActive(u.toString())) {
-                            null
-                        } else {
-                            MediaProbe.sha256(appContext, u)
-                        }
-                    },
-                )
-                val info = try {
-                    resolver.resolve(uri, null) { metadata ->
-                        if (!pickerProbeTokens.isCurrent(key, token)) return@resolve false
-                        if (MovieLibrary.uri.value != uri || SettingsStore.movieUri != uri.toString()) {
-                            return@resolve false
-                        }
-                        // Имя не подставляем заглушкой: при неудачном probe пусть
-                        // восстановление при следующем старте перезапросит его.
-                        val name = metadata?.name
-                        if (name != null) SettingsStore.movieName = name
-                        // update, а не select: выбор уже зафиксирован в начале.
-                        MovieLibrary.update(name = name, info = metadata)
-                        MediaLibraryStore.upsertInfo(uri, name, metadata)
-                        true
-                    }
-                } finally {
-                    // Индикатор гасим только у актуального picker-probe: старая
-                    // корутина не должна скрыть «Проверяем файл…» у нового выбора.
-                    if (pickerProbeTokens.isCurrent(key, token) && MovieLibrary.uri.value == uri) {
-                        MovieLibrary.setProbing(false)
-                    }
-                }
-
-                // Повторный picker того же URI делает этот результат устаревшим.
-                if (!pickerProbeTokens.isCurrent(key, token)) return@launch
-                // Хеш сохраняем в библиотеку для этого URI, даже если сейчас
-                // выбран другой фильм: вернувшись к A позже, пользователь
-                // получит готовый SHA, а не запись без хеша. Метаданные без
-                // хеша для невыбранного URI не добавляем — иначе фильм попадёт
-                // в библиотеку без SHA и без запущенного probe.
-                if (info?.sha256 != null) MediaLibraryStore.upsertInfo(uri, info.name, info)
-                if (MovieLibrary.uri.value != uri || SettingsStore.movieUri != uri.toString()) {
+                val file = inspect(uri)
+                if (!isCurrentPicker(uri, generation, token)) return@launch
+                if (file == null) {
+                    forgetUnavailableMovie()
                     return@launch
                 }
-                // SHA мог успеть досчитать ensureMovieSha/restore, пока шёл
-                // metadata-probe: не затираем его null-хешем.
-                val storedSha = MediaLibraryStore.movies.value
-                    .firstOrNull { it.uri == key }?.sha256
-                MovieLibrary.setInfo(
-                    if (info?.sha256 == null && storedSha != null) {
-                        info?.copy(sha256 = storedSha)
-                    } else {
-                        info
+
+                val previous = libraryMovie(key)
+                var changed = false
+                val resolver = MovieSelectionResolver(
+                    probeMetadata = { value, name ->
+                        val metadata = MediaProbe.probe(appContext, value, name)
+                        changed = movieContentChanged(metadata, previous, file)
+                        mergeCachedInfo(metadata, previous, file)
+                    },
+                    probeSha256 = {
+                        if (shaProbes.isActive(key)) null else readSha(it)
                     },
                 )
-                // null-имя не затирает уже известное имя записи в библиотеке.
-                MediaLibraryStore.upsertInfo(uri, MovieLibrary.name.value, info)
+                val info = resolver.resolve(uri, oldName) { metadata ->
+                    if (!isCurrentPicker(uri, generation, token)) return@resolve false
+                    if (changed) shaProbes.invalidate(key)
+                    publish(uri, metadata, metadata?.name ?: oldName, changed)
+                    true
+                }
+                if (!isCurrentPicker(uri, generation, token)) return@launch
+
+                val finalInfo = if (changed) info else mergeCachedInfo(info, libraryMovie(key), file)
+                publish(uri, finalInfo, finalInfo?.name ?: oldName, changed && finalInfo?.sha256 == null)
             } finally {
+                val current = isCurrentPicker(uri, generation, token)
                 pickerProbeTokens.finish(key, token)
-                // SHA picker не получился (или был пропущен из-за guard), но
-                // файл уже в библиотеке: досчитываем, чтобы выбор из библиотеки
-                // не остался без хеша. ensureMovieSha сам проверит запись.
+                if (current) MovieLibrary.setProbing(false)
                 if (MovieLibrary.uri.value == uri &&
                     SettingsStore.movieUri == key &&
                     MovieLibrary.info.value?.sha256 == null
@@ -170,4 +155,69 @@ internal class MovieSelectionCoordinator(
             }
         }
     }
+
+    private fun libraryMovie(key: String): LibraryMovie? = MediaLibraryStore.movies.value.firstOrNull { it.uri == key }
+
+    private fun isCurrent(uri: Uri, generation: Long): Boolean = MovieLibrary.generation.value == generation &&
+        MovieLibrary.uri.value == uri &&
+        SettingsStore.movieUri == uri.toString()
+
+    private fun isCurrentPicker(uri: Uri, generation: Long, token: Long): Boolean {
+        val samePicker = pickerProbeTokens.isCurrent(uri.toString(), token)
+        return samePicker && isCurrent(uri, generation)
+    }
+
+    private fun publish(uri: Uri, info: MediaInfo?, name: String?, changed: Boolean = false) {
+        if (name != null) SettingsStore.movieName = name
+        MovieLibrary.update(name = name, info = if (changed) info ?: MediaInfo() else info)
+        MediaLibraryStore.upsertInfo(uri, name, info, discardCachedHash = changed)
+    }
+
+    private fun forgetUnavailableMovie() {
+        SettingsStore.movieUri = null
+        SettingsStore.movieName = null
+        MovieLibrary.clear()
+        MovieLibrary.setAccessLost()
+    }
+
+    private suspend fun inspect(uri: Uri): MovieFileState? = withContext(Dispatchers.IO) {
+        try {
+            val resolver = appContext.contentResolver
+            val descriptor = resolver.openFileDescriptor(uri, "r") ?: return@withContext null
+            val size = descriptor.use { it.statSize.takeIf { value -> value >= 0 } }
+            val modifiedAt = runCatching {
+                resolver.query(uri, arrayOf(DocumentsContract.Document.COLUMN_LAST_MODIFIED), null, null, null)
+                    ?.use { cursor ->
+                        if (cursor.moveToFirst() && !cursor.isNull(0)) cursor.getLong(0).takeIf { it > 0 } else null
+                    }
+            }.getOrNull()
+            MovieFileState(size, modifiedAt)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        }
+    }
+}
+
+internal data class MovieFileState(val size: Long?, val modifiedAt: Long?)
+
+internal fun mergeCachedInfo(info: MediaInfo?, previous: LibraryMovie?, file: MovieFileState): MediaInfo? {
+    if (previous == null || info?.sha256 != null) return info
+    val knownSize = info?.sizeBytes ?: file.size
+    if (movieContentChanged(info, previous, file)) return info
+    val cachedSha = previous.sha256 ?: return info
+    return (info ?: MediaInfo()).copy(
+        name = info?.name ?: previous.name,
+        sizeBytes = knownSize ?: previous.sizeBytes,
+        durationMs = info?.durationMs ?: previous.durationMs,
+        sha256 = cachedSha,
+    )
+}
+
+private fun movieContentChanged(info: MediaInfo?, previous: LibraryMovie?, file: MovieFileState): Boolean {
+    if (previous == null) return false
+    val knownSize = info?.sizeBytes ?: file.size
+    return (file.modifiedAt != null && previous.addedAt > 0 && file.modifiedAt > previous.addedAt) ||
+        (knownSize != null && previous.sizeBytes != null && knownSize != previous.sizeBytes)
 }

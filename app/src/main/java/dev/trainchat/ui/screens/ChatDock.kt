@@ -3,7 +3,6 @@ package dev.trainchat.ui.screens
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
-import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -32,6 +31,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -48,6 +48,7 @@ import androidx.compose.ui.unit.dp
 import dev.trainchat.R
 import dev.trainchat.chat.ChatMessage
 import dev.trainchat.di.AppGraph
+import dev.trainchat.ui.chat.rememberChatAutoscroll
 import kotlinx.coroutines.launch
 
 internal enum class ChatDockState { Hidden, Peek, Half, Full }
@@ -63,24 +64,15 @@ internal fun ChatDock(
     modifier: Modifier = Modifier,
 ) {
     val listState = rememberLazyListState()
-    var draft by remember { mutableStateOf("") }
+    val historyRoom by AppGraph.chat.historyRoom.collectAsState()
+    var draft by remember(historyRoom) { mutableStateOf("") }
     var dragTotal by remember { mutableFloatStateOf(0f) }
     val scope = rememberCoroutineScope()
     val photoLabel = stringResource(R.string.common_photo)
 
     // Как в ChatScreen: следуем за новыми сообщениями, пока пользователь не
     // отлистал вверх. Иначе док дёргал список вниз при каждом сообщении.
-    var followBottom by remember { mutableStateOf(true) }
-    val isDragged by listState.interactionSource.collectIsDraggedAsState()
-    var dragInProgress by remember { mutableStateOf(false) }
-    LaunchedEffect(isDragged) {
-        if (isDragged) {
-            dragInProgress = true
-        } else if (dragInProgress) {
-            followBottom = ChatAutoscrollPolicy.followBottomAfterDrag(listState.canScrollForward)
-            dragInProgress = false
-        }
-    }
+    var followBottom by rememberChatAutoscroll(listState)
     LaunchedEffect(messages.size, messages.lastOrNull()?.id, state) {
         if (state == ChatDockState.Hidden || state == ChatDockState.Peek) return@LaunchedEffect
         if (!ChatAutoscrollPolicy.shouldScroll(messages.size, followBottom)) return@LaunchedEffect

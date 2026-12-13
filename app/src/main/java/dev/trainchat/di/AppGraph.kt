@@ -6,6 +6,7 @@ import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import dev.trainchat.chat.ChatRepository
 import dev.trainchat.chat.ChatSessionBoundary
+import dev.trainchat.chat.HistoryIssue
 import dev.trainchat.chat.SwitchableTransport
 import dev.trainchat.connect.ConnectionManager
 import dev.trainchat.connect.ConnectionStatus
@@ -17,14 +18,12 @@ import dev.trainchat.data.RoomHistoryRepository
 import dev.trainchat.data.SettingsStore
 import dev.trainchat.diag.DiagnosticsLog
 import dev.trainchat.media.MediaLibraryStore
-import dev.trainchat.media.MediaProbe
 import dev.trainchat.media.MovieLibrary
 import dev.trainchat.media.MovieProbeTokens
 import dev.trainchat.media.PlaybackController
 import dev.trainchat.media.RemoteControlGuard
 import dev.trainchat.media.ShaProbeGuard
 import dev.trainchat.notify.ChatNotificationCoordinator
-import dev.trainchat.proto.MediaInfo
 import dev.trainchat.proto.MediaUpdate
 import dev.trainchat.proto.PlaybackAction
 import dev.trainchat.service.ChatSyncService
@@ -42,7 +41,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 /**
  * Ручная сборка зависимостей — пока без Hilt.
@@ -119,93 +117,7 @@ object AppGraph {
         // считал бы устройство новым и отвергал правки старых сообщений.
         val deviceId = SettingsStore.installDeviceId()
 
-        // Возвращаем выбранный фильм после перезапуска, но только если доступ
-        // к файлу реально сохранился (не все файловые менеджеры дают persistable URI).
-        SettingsStore.movieUri?.let { raw ->
-            runCatching { android.net.Uri.parse(raw) }.getOrNull()?.let { uri ->
-                // scope — Main.immediate: проверки и записи не гоняются
-                // с выбором пользователя и со сканированием библиотеки.
-                scope.launch {
-                    val readable = withContext(Dispatchers.IO) {
-                        runCatching {
-                            appContext.contentResolver.openFileDescriptor(uri, "r")?.use { true } ?: false
-                        }.getOrDefault(false)
-                    }
-
-                    if (!readable) {
-                        // Не затираем выбор, сделанный пользователем за это время.
-                        if (SettingsStore.movieUri == raw) {
-                            SettingsStore.movieUri = null
-                            // B: имя без URI — «висячая» карточка фильма,
-                            // который больше нельзя открыть.
-                            SettingsStore.movieName = null
-                        }
-                        return@launch
-                    }
-                    // Пока шла проверка, пользователь мог открыть другой фильм —
-                    // восстановление не должно вклиниться.
-                    if (MovieLibrary.uri.value != null || SettingsStore.movieUri != raw) return@launch
-
-                    val name = SettingsStore.movieName
-                    MovieLibrary.select(uri = uri, name = name)
-                    val generation = MovieLibrary.generation.value
-                    // Индикатор здесь не ставим: восстановление идёт на старте,
-                    // а более новый picker того же URI не должен его потерять.
-                    // Хеш из библиотеки переживает перезапуск: подставляем его,
-                    // чтобы не «терять» SHA до нового probe.
-                    val storedSha = MediaLibraryStore.movies.value
-                        .firstOrNull { it.uri == uri.toString() }?.sha256
-                    val probed = withContext(Dispatchers.IO) {
-                        runCatching { MediaProbe.probe(appContext, uri, name) }.getOrNull()
-                    }
-                    val info = when {
-                        probed == null -> null
-                        probed.sha256 == null && storedSha != null -> probed.copy(sha256 = storedSha)
-                        else -> probed
-                    }
-                    // Пользователь мог выбрать другой фильм, пока шёл probe:
-                    // info старого файла не должен лечь к новому URI.
-                    if (MovieLibrary.generation.value != generation) return@launch
-                    if (MovieLibrary.uri.value != uri || SettingsStore.movieUri != raw) return@launch
-                    // Имя могло не сохраниться (выбор прервали до запроса):
-                    // берём его из ContentResolver и запоминаем.
-                    val resolved = name ?: info?.name
-                    if (name == null && resolved != null) SettingsStore.movieName = resolved
-                    MovieLibrary.update(name = resolved, info = info)
-                    MediaLibraryStore.upsertInfo(uri, resolved, info)
-                    if (info?.sha256 == null) {
-                        // Хеша нет (процесс убили во время SHA): досчитываем
-                        // в фоне, не задерживая восстановление имени и не
-                        // трогая индикатор более нового выбора. Picker того же
-                        // URI уже считает SHA — второй расчёт не нужен.
-                        val key = uri.toString()
-                        if (!pickerProbeTokens.isActive(key) && shaProbes.tryStart(key)) {
-                            try {
-                                val sha = withContext(Dispatchers.IO) {
-                                    runCatching { MediaProbe.sha256(appContext, uri) }.getOrNull()
-                                }
-                                if (sha != null) {
-                                    // SHA сохраняем в библиотеку всегда, даже если
-                                    // уже выбран другой фильм: вернувшись к этому
-                                    // URI через библиотеку, пользователь получит
-                                    // хеш из записи. Имя не передаём — upsertInfo
-                                    // сохранит существующее.
-                                    MediaLibraryStore.upsertInfo(uri, null, MediaInfo(sha256 = sha))
-                                    if (MovieLibrary.uri.value == uri &&
-                                        SettingsStore.movieUri == raw
-                                    ) {
-                                        val current = MovieLibrary.info.value ?: MediaInfo()
-                                        MovieLibrary.setInfo(current.copy(sha256 = sha))
-                                    }
-                                }
-                            } finally {
-                                shaProbes.finish(key)
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        movieSelection.restoreLastMovie()
 
         transport = SwitchableTransport(scope)
         transport.configureLocal(deviceId, deviceName)
@@ -217,6 +129,7 @@ object AppGraph {
             localId = deviceId,
             localName = deviceName,
             identity = identity,
+            expectedRoom = ::requestedChatRoom,
             isConnected = {
                 ::connection.isInitialized && connection.status.value == ConnectionStatus.Connected
             },
@@ -411,17 +324,11 @@ object AppGraph {
         val anchor = sync.remoteAnchor.value ?: return
 
         bestEffort {
-            if (anchor.playing && !player.isPlaying) {
-                // play() нельзя откладывать до выяснения цели: он включает
-                // пинги гостя (playbackActive), а первый Pong даёт смещение
-                // часов, без которого якорь идущего хоста не превратить в
-                // позицию. Иначе поздний гость снова ждёт следующий якорь.
+            // При буферизации состояние кадров не отражает намерение играть.
+            // Пауза хоста должна действовать до завершения буферизации у гостя.
+            if (anchor.playing != player.playWhenReady) {
                 RemoteControlGuard.markRemoteChange(player.currentPosition)
-                player.play()
-            }
-            if (!anchor.playing && player.isPlaying) {
-                RemoteControlGuard.markRemoteChange(player.currentPosition)
-                player.pause()
+                player.playWhenReady = anchor.playing
             }
 
             when (val correction = sync.correctionFor(player.currentPosition)) {
@@ -569,6 +476,27 @@ object AppGraph {
     }
 
     /** Есть сохранённая комната, к которой можно вернуться после перезапуска. */
+    private fun requestedChatRoom(): String? = if (::connection.isInitialized) {
+        connection.lastPayload.value?.let { runCatching { RoomId.of(it) }.getOrNull() }
+    } else {
+        null
+    }
+
+    fun retryChatHistory() {
+        scope.launch {
+            when (chat.historyIssue.value) {
+                HistoryIssue.Read -> chat.activateRoom()
+                HistoryIssue.Save -> chat.flushNow()
+                HistoryIssue.Clear -> {
+                    chat.retryClear()
+                    requestedChatRoom()?.let { chat.switchRoom(it) }
+                }
+                HistoryIssue.Switch -> requestedChatRoom()?.let { chat.switchRoom(it) }
+                null -> Unit
+            }
+        }
+    }
+
     fun hasSavedSession(): Boolean {
         if (!initialized) return false
         val saved = RoomHistoryRepository.lastSession.value ?: return false

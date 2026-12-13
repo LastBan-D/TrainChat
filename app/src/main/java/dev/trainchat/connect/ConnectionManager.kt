@@ -8,6 +8,7 @@ import dev.trainchat.crypto.DeviceIdentity
 import dev.trainchat.crypto.PairingPayload
 import dev.trainchat.crypto.RoomId
 import dev.trainchat.crypto.SecureChannel
+import dev.trainchat.crypto.SecureChannelException
 import dev.trainchat.crypto.SecureChannelState
 import dev.trainchat.crypto.SoftwareDeviceIdentity
 import dev.trainchat.data.RoomHistoryRepository
@@ -30,8 +31,6 @@ import dev.trainchat.proto.MediaInfo
 import dev.trainchat.proto.MessageSession
 import dev.trainchat.proto.MessageSessionState
 import dev.trainchat.proto.Participant
-import dev.trainchat.proto.Ping
-import dev.trainchat.proto.Pong
 import dev.trainchat.proto.Role
 import dev.trainchat.proto.Welcome
 import dev.trainchat.transport.BackoffPolicy
@@ -44,7 +43,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.channels.ClosedReceiveChannelException
 import kotlinx.coroutines.delay
@@ -59,6 +60,7 @@ import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -135,6 +137,7 @@ class ConnectionManager(
     private val openLink: suspend (host: String, port: Int, network: Network?) -> Link = { host, port, network ->
         TcpClient.connect(host, port, network = network)
     },
+    private val localAddressEntries: () -> List<LocalAddresses.Entry> = LocalAddresses::entries,
 ) {
 
     private val appContext = context.applicationContext
@@ -166,27 +169,11 @@ class ConnectionManager(
      */
     private val preAuthLimiter = PreAuthLimiter()
 
-    /**
-     * Секреты установки гостей, уже допущенных в эту комнату: после обрыва
-     * связи их сессия создаётся заново, и повторное подтверждение мешает.
-     *
-     * Держим именно токен, а не id из Hello: id транслируется всем участникам,
-     * поэтому по нему чужой гость мог бы пройти подтверждение, назвавшись
-     * уже одобренным устройством. Гости 2.3.2 токена не присылают — им
-     * подтверждение нужно каждый раз.
-     *
-     * Список живёт до reset()/disconnect(): при смене комнаты (новый
-     * startHosting) одобрения сбрасываются, а токен гостя к тому же
-     * пересчитывается от нового PSK — старый токен не действует.
-     */
-    private val approvedGuestTokens = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+    private data class ApprovedGuest(val deviceId: String, val signingKey: String)
 
-    /**
-     * Привязка id к ключу подписи, выданная при допуске. Уже одобренная
-     * установка не может молча представиться другим ключом — это была бы
-     * попытка выдать себя за неё, в том числе пока она отключена.
-     */
-    private val approvedDeviceKeys = java.util.Collections.synchronizedMap(mutableMapOf<String, String>())
+    // Одобрение действует в пределах текущего хостинга.
+    @Volatile
+    private var approvedGuests = java.util.concurrent.ConcurrentHashMap<String, ApprovedGuest>()
 
     private val _status = MutableStateFlow(ConnectionStatus.Idle)
     val status: StateFlow<ConnectionStatus> = _status.asStateFlow()
@@ -233,8 +220,8 @@ class ConnectionManager(
      *        в QR; false — работать в уже существующей общей сети.
      */
     /**
-     * @param port конкретный порт вместо стандартного: в тестах нужен
-     *        эфемерный порт, чтобы параллельные классы не конфликтовали.
+     * @param port конкретный порт вместо стандартного; 0 — эфемерный:
+     *        ОС назначает порт при bind, в payload уходит фактический.
      * @param bindHost адрес комнаты для слушающего сокета; null — определить
      *        по интерфейсам (в тестах передаётся 127.0.0.1).
      */
@@ -255,7 +242,9 @@ class ConnectionManager(
             }
             try {
                 val psk = restore?.psk() ?: ByteArray(32).also(secureRandom::nextBytes)
-                val listenPort = port ?: restore?.port ?: PairingPayload.DEFAULT_PORT
+                // 0 разрешён только как тестовый шов: тогда ОС назначает
+                // эфемерный порт, а в payload ниже уходит фактический.
+                val requestedPort = port ?: restore?.port ?: PairingPayload.DEFAULT_PORT
 
                 val hotspotCredentials: HotspotCredentials? = if (createHotspot) {
                     try {
@@ -271,33 +260,29 @@ class ConnectionManager(
                     null
                 }
 
-                val addresses = LocalAddresses.entries()
-                    .sortedBy { entry ->
-                        when {
-                            entry.iface.startsWith("ap") || entry.iface.contains("swlan") -> 0
-                            entry.iface.contains("wlan") -> 1
-                            else -> 2
-                        }
-                    }
+                val addresses = withContext(Dispatchers.IO) { localAddressEntries() }
                 _localAddresses.value = addresses.map { "${it.iface}: ${it.address}" }
                 DiagnosticsLog.add("хост: адреса ${_localAddresses.value.joinToString(", ")}")
-
-                // Адрес комнаты: Wi-Fi/AP-интерфейс, без VPN/cellular. Сокет
-                // слушает wildcard и переживает смену IP; гостей с чужих
-                // интерфейсов отсекаем по подсети комнаты на accept.
-                val roomEntry = addresses.firstOrNull { entry ->
-                    entry.iface.startsWith("tun").not() &&
-                        entry.iface.startsWith("ppp").not() &&
-                        entry.iface.startsWith("rmnet").not() &&
-                        !entry.iface.contains("happ")
+                val roomEntry = RoomSubnet.roomInterface(addresses, createHotspot)
+                if (bindHost == null && roomEntry == null) {
+                    throw WifiSetupException("Не найден интерфейс локальной сети для комнаты")
                 }
-                val roomAddress = roomEntry?.address
-                val hostAddress = if (hotspotCredentials == null) roomAddress else null
-                val filterAddress = bindHost ?: roomAddress
-                val filterPrefix = if (bindHost != null) 32 else roomEntry?.prefixLength ?: 32
-                // bindHost — только тестовый шов: в проде слушаем wildcard,
-                // иначе смена Wi-Fi/DHCP оставит сокет на старом адресе.
-                val listenAddress = bindHost
+                val hostAddress = if (hotspotCredentials == null) bindHost ?: roomEntry?.address else null
+
+                // Сокет поднимаем ДО публикации payload: гости и UDP должны
+                // видеть фактический порт (при 0 — назначенный ОС), а при
+                // упавшем bind в память/сохранённую сессию не попадает
+                // payload на мёртвый порт.
+                var failures = 0
+                val server = TcpServer(
+                    port = requestedPort,
+                    bindAddress = bindHost,
+                    firstFrameReadTimeoutMs = PREAUTH_FIRST_FRAME_TIMEOUT_MS,
+                    handshakeReadTimeoutMs = HANDSHAKE_READ_TIMEOUT_MS,
+                )
+                tcpServer = server
+                server.start()
+                val listenPort = server.localPort
 
                 _pairing.value = PairingPayload(
                     port = listenPort,
@@ -319,16 +304,6 @@ class ConnectionManager(
                     DiagnosticsLog.add("хост: UDP-ответчик запущен")
                     bestEffort { UdpDiscovery.respond(listenPort, deviceName, psk) }
                 }
-
-                var failures = 0
-                val server = TcpServer(
-                    port = listenPort,
-                    bindAddress = listenAddress,
-                    firstFrameReadTimeoutMs = PREAUTH_FIRST_FRAME_TIMEOUT_MS,
-                    handshakeReadTimeoutMs = HANDSHAKE_READ_TIMEOUT_MS,
-                )
-                tcpServer = server
-                server.start()
 
                 // Хост принимает несколько гостей; каждая сессия живёт
                 // независимо, а общий чат ретранслирует SwitchableTransport.
@@ -352,17 +327,22 @@ class ConnectionManager(
 
                     DiagnosticsLog.add("хост: клиент подключился")
                     failures = 0
-                    // Слушаем wildcard, но обслуживаем только сеть комнаты:
-                    // гость с cellular/VPN/другого интерфейса не допускается.
-                    val remote = (link as? dev.trainchat.net.TcpLink)?.remoteIp
-                    if (filterAddress != null &&
-                        remote != null &&
-                        !RoomSubnet.matches(filterAddress, filterPrefix, remote)
-                    ) {
-                        DiagnosticsLog.add(
-                            "хост: отказ $remote — вне подсети комнаты " +
-                                "$filterAddress/$filterPrefix",
-                        )
+                    val tcpLink = link as? dev.trainchat.net.TcpLink
+                    val remote = tcpLink?.remoteIp
+                    val subnet = try {
+                        if (bindHost != null) {
+                            LocalAddresses.Entry("", bindHost, 32)
+                        } else {
+                            withContext(Dispatchers.IO) {
+                                RoomSubnet.roomInterface(localAddressEntries(), createHotspot)
+                            }
+                        }
+                    } catch (cancelled: CancellationException) {
+                        withContext(NonCancellable) { bestEffort { link.close() } }
+                        throw cancelled
+                    }
+                    if (remote == null || !RoomSubnet.accepts(subnet, tcpLink.localIp, remote)) {
+                        DiagnosticsLog.add("хост: подключение вне текущей подсети комнаты отклонено")
                         bestEffort { link.close() }
                         continue
                     }
@@ -378,11 +358,10 @@ class ConnectionManager(
                     // Лимит до аутентификации: слот занимается при приёме и
                     // освобождается сразу после рукопожатия, а не по окончании
                     // сессии. Иначе 8 молчащих клиентов закрыли бы комнату.
-                    val remoteIp = (link as? dev.trainchat.net.TcpLink)?.remoteIp
-                    if (!preAuthLimiter.tryAcquire(remoteIp)) {
+                    if (!preAuthLimiter.tryAcquire(remote)) {
                         DiagnosticsLog.add(
                             "хост: отклонено до аутентификации " +
-                                "(${preAuthLimiter.activeCount()}/${PreAuthLimiter.MAX_TOTAL}, $remoteIp)",
+                                "(${preAuthLimiter.activeCount()}/${PreAuthLimiter.MAX_TOTAL}, $remote)",
                         )
                         bestEffort { link.close() }
                         continue
@@ -391,7 +370,7 @@ class ConnectionManager(
                     val released = java.util.concurrent.atomic.AtomicBoolean(false)
                     val releaseSlot = {
                         if (released.compareAndSet(false, true)) {
-                            preAuthLimiter.release(remoteIp)
+                            preAuthLimiter.release(remote)
                         }
                     }
                     val peerJob = scope.launch {
@@ -628,8 +607,7 @@ class ConnectionManager(
         val peersToCancel = synchronized(peerJobs) { peerJobs.toList() }
         peersToCancel.forEach { it.cancel() }
         peerJobs.clear()
-        approvedGuestTokens.clear()
-        approvedDeviceKeys.clear()
+        approvedGuests = java.util.concurrent.ConcurrentHashMap()
         tcpServer?.close()
         tcpServer = null
         hotspot.stop()
@@ -723,6 +701,9 @@ class ConnectionManager(
                 bestEffort { session.send(Bye(reason = "identity_conflict")) }
                 throw ConnectionRejectedException("Устройство с таким id уже подключено")
             }
+            // Гость может отправить первое сообщение сразу после Welcome.
+            // К этому моменту транспорт хоста уже подписан на сессию.
+            session.send(Welcome(deviceName = deviceName.take(32), media = localMedia()))
             _peer.value = session.peer.value
             peerWatch = scope.launch {
                 session.peer.collect { info ->
@@ -738,7 +719,7 @@ class ConnectionManager(
             transport.broadcastSystem("join", session.peer.value?.name)
             DiagnosticsLog.add("хост: подключён ${session.peer.value?.name ?: "гость"}")
 
-            liveness = scope.launch { livenessLoop(link, session) }
+            liveness = scope.launch { runLivenessLoop(scope, link, session) }
             session.state.first {
                 it == MessageSessionState.Closed || it == MessageSessionState.Failed
             }
@@ -824,7 +805,7 @@ class ConnectionManager(
             if (isStillWanted()) saveSession(role)
             DiagnosticsLog.add("подключено: ${session.peer.value?.name ?: "собеседник"}")
 
-            liveness = scope.launch { livenessLoop(link, session) }
+            liveness = scope.launch { runLivenessLoop(scope, link, session) }
             session.state.first {
                 it == MessageSessionState.Closed || it == MessageSessionState.Failed
             }
@@ -878,12 +859,14 @@ class ConnectionManager(
             role = role,
             scope = scope,
         )
+        val hostingApprovals = approvedGuests
+        var attachedGuestSession: MessageSession? = null
         try {
             try {
                 channel.handshake()
             } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (error: Throwable) {
+            } catch (error: SecureChannelException) {
                 // Таймаут/обрыв — временная проблема, повторяем. А вот
                 // несовпадение PSK или версии повторять бессмысленно.
                 if (isTransientHandshakeError(error)) throw error
@@ -931,25 +914,17 @@ class ConnectionManager(
             }
 
             if (role == Role.HOST) {
-                // Пустой id не идентифицирует устройство: иначе первый же
-                // одобренный «безымянный» гость открывал бы вход любому.
-                val peerToken = session.peer.value?.authToken
-                    ?.takeIf { it.length >= 32 }
-                val alreadyApproved = peerToken != null && peerToken in approvedGuestTokens
-                val peerKey = session.peer.value?.signingKey.orEmpty()
-                val peerId = session.peer.value?.id.orEmpty()
-                val knownKey = if (peerId.isNotBlank()) approvedDeviceKeys[peerId] else null
-                // Ключ Keystore мог быть пересоздан: тот же секрет установки,
-                // но другой ключ. Это не тихий reconnect — просим пользователя
-                // подтвердить установку заново и обновляем привязку.
-                val keyChanged = alreadyApproved &&
-                    knownKey != null &&
-                    peerKey.isNotBlank() &&
-                    knownKey != peerKey
-                if (keyChanged && peerToken != null) approvedGuestTokens.remove(peerToken)
-                val silentReconnect = alreadyApproved && !keyChanged
-                if (requireApproval && !silentReconnect) {
+                val peer = session.peer.value
+                val peerToken = peer?.authToken?.takeIf { it.length in 32..64 }
+                val approval = peer?.takeIf { it.id.isNotBlank() && it.signingKey.isNotBlank() }
+                    ?.let { ApprovedGuest(it.id, it.signingKey) }
+                val alreadyApproved = peerToken != null && approval != null && hostingApprovals[peerToken] == approval
+                if (requireApproval && !alreadyApproved) {
                     approvalMutex.withLock {
+                        if (!isStillWanted()) throw ConnectionRejectedException("Комната закрыта")
+                        if (peerToken != null && approval != null && hostingApprovals[peerToken] == approval) {
+                            return@withLock
+                        }
                         val decision = CompletableDeferred<Boolean>()
                         pendingApproval = decision
                         _joinRequest.value = JoinRequest(
@@ -987,10 +962,8 @@ class ConnectionManager(
                             bestEffort { session.send(Bye(reason = "join_rejected")) }
                             throw ConnectionRejectedException("Подключение гостя отклонено")
                         }
-                        if (peerToken != null) approvedGuestTokens.add(peerToken)
-                        if (peerId.isNotBlank() && peerKey.isNotBlank()) {
-                            approvedDeviceKeys[peerId] = peerKey
-                        }
+                        if (!isStillWanted()) throw ConnectionRejectedException("Комната закрыта")
+                        if (peerToken != null && approval != null) hostingApprovals[peerToken] = approval
                     }
                 }
                 if (!isStillWanted()) {
@@ -1008,23 +981,13 @@ class ConnectionManager(
                     // фантомный участник и «гость присоединился/покинул».
                     throw java.io.IOException("Сессия гостя закрылась до подтверждения")
                 }
-                bestEffort {
-                    session.send(
-                        Welcome(
-                            deviceName = deviceName.take(32),
-                            media = localMedia(),
-                        ),
-                    )
-                }
             } else {
-                // Гость должен быть подписан на сообщения до Welcome:
-                // хост сразу после Welcome присылает состав комнаты.
-                // Если попытка устарела, `attach()` снёс бы уже подключённую
-                // новую сессию — поэтому проверяем актуальность прямо перед ним.
                 if (!isStillWanted()) {
                     throw java.io.IOException("Попытка подключения устарела")
                 }
+                // Последний список участников доступен даже при позднем attach.
                 transport.attach(session)
+                attachedGuestSession = session
                 // Ждём дольше таймаута подтверждения у хоста: иначе гость
                 // сдаётся раньше, чем хост успевает прислать Bye, и повторные
                 // попытки встают в очередь за мёртвыми сессиями.
@@ -1057,53 +1020,13 @@ class ConnectionManager(
 
             return Established(session = session, channel = channel)
         } catch (cancelled: CancellationException) {
+            attachedGuestSession?.let { transport.detach(it) }
             bestEffort { channel.close() }
             throw cancelled
         } catch (error: Throwable) {
+            attachedGuestSession?.let { transport.detach(it) }
             bestEffort { channel.close() }
             throw error
-        }
-    }
-
-    /**
-     * Двусторонняя проверка живости канала. `MessageSession` автоматически
-     * отвечает `Pong` на `Ping`, поэтому молчание дольше таймаута означает
-     * half-open TCP, который иначе можно не заметить минутами.
-     */
-    private suspend fun livenessLoop(link: Link, session: MessageSession) {
-        var nonce = Long.MIN_VALUE
-        var lastPongAt = System.nanoTime()
-
-        val pongs = scope.launch {
-            session.messages.collect { message ->
-                if (message is Pong) {
-                    lastPongAt = System.nanoTime()
-                }
-            }
-        }
-
-        try {
-            while (true) {
-                delay(LIVENESS_INTERVAL_MS)
-                if (System.nanoTime() - lastPongAt > LIVENESS_TIMEOUT_NANOS) {
-                    DiagnosticsLog.add("связь: нет ответа дольше ${LIVENESS_TIMEOUT_MS} мс")
-                    bestEffort { link.close() }
-                    return
-                }
-
-                val sentAt = System.nanoTime()
-                nonce++
-                try {
-                    session.send(Ping(nonce = nonce, sentAtNanos = sentAt))
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (_: Throwable) {
-                    bestEffort { link.close() }
-                    return
-                }
-            }
-        } finally {
-            pongs.cancel()
         }
     }
 
@@ -1137,17 +1060,16 @@ class ConnectionManager(
     private fun isTransientHandshakeError(error: Throwable): Boolean {
         var current: Throwable? = error
         while (current != null) {
-            if (current is java.io.IOException ||
-                current is NoSuchElementException ||
-                current is ClosedReceiveChannelException
-            ) {
-                return true
+            when (current) {
+                is java.io.IOException,
+                is NoSuchElementException,
+                is ClosedReceiveChannelException,
+                is TimeoutCancellationException,
+                -> return true
             }
             current = current.cause
         }
-        val text = error.message.orEmpty()
-        return text.contains("таймаут", ignoreCase = true) ||
-            text.contains("закрыт", ignoreCase = true)
+        return false
     }
 
     private fun isTransientWifiError(error: WifiSetupException): Boolean = when (error.kind) {
@@ -1236,9 +1158,6 @@ class ConnectionManager(
          */
         const val PREAUTH_FIRST_FRAME_TIMEOUT_MS = 2_000
 
-        const val LIVENESS_INTERVAL_MS = 3_000L
-        const val LIVENESS_TIMEOUT_MS = 9_000L
-        const val LIVENESS_TIMEOUT_NANOS = LIVENESS_TIMEOUT_MS * 1_000_000L
         const val APPROVAL_TIMEOUT_MS = 60_000L
 
         // Заведомо больше APPROVAL_TIMEOUT_MS: гость должен дождаться Bye

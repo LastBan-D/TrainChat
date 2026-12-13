@@ -3,61 +3,34 @@ package dev.trainchat.ui.screens
 import androidx.annotation.OptIn
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Email
-import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.Person
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.Stable
-import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -66,11 +39,6 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.ui.AspectRatioFrameLayout
-import androidx.media3.ui.DefaultMediaDescriptionAdapter
-import androidx.media3.ui.PlayerNotificationManager
-import androidx.media3.ui.PlayerView
-import dev.trainchat.MainActivity
 import dev.trainchat.R
 import dev.trainchat.connect.ConnectionStatus
 import dev.trainchat.data.SettingsStore
@@ -81,37 +49,15 @@ import dev.trainchat.media.MovieLibrary
 import dev.trainchat.media.PlaybackController
 import dev.trainchat.media.RemoteControlGuard
 import dev.trainchat.proto.PlaybackAction
-import dev.trainchat.ui.theme.LocalTcStatusColors
-import dev.trainchat.ui.util.formatPosition
+import dev.trainchat.ui.player.PlaybackNotification
+import dev.trainchat.ui.player.PlaybackTicker
+import dev.trainchat.ui.player.PlayerTopBar
+import dev.trainchat.ui.player.VideoArea
+import dev.trainchat.ui.util.canShowChatHistory
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
-/**
- * Тик плеера: позиция, длительность, «играем» и ошибка синхронизации.
- *
- * Значения живут в отдельном holder'е, а не в состояниях PlayerScreen:
- * чтение state-переменной в теле композабла инвалидирует его целиком, а тик
- * каждые 500 мс в корне ~1100-строчного экрана пересобирал бы весь UI —
- * включая LazyColumn чата. Идентичность holder'а не меняется, поэтому
- * рекомпозицию от тика получают только те композаблы, которые читают
- * `.value` в своём теле (PlayerControls, PlayerTopBar), а корень и чат — нет.
- */
-@Stable
-private class PlaybackTicker {
-    val positionMs = mutableStateOf(0L)
-    val durationMs = mutableStateOf(0L)
-    val isPlaying = mutableStateOf(false)
-    val syncErrorMs = mutableStateOf<Long?>(null)
-}
-
-/**
- * Тик каждые 500 мс: те же значения и та же периодичность, что были
- * в `LaunchedEffect(player)` у корня PlayerScreen, только изолированные
- * от остального экрана. Холдер и цикл живут по ключу `player` — он не
- * меняется, пока открыт экран, поэтому поведение не отличается от
- * прежних `remember`-состояний в корне.
- */
 @Composable
 private fun rememberPlaybackTicker(player: ExoPlayer): PlaybackTicker {
     val ticker = remember { PlaybackTicker() }
@@ -144,7 +90,9 @@ fun PlayerScreen(
     val uri by MovieLibrary.uri.collectAsState()
     val movieName by MovieLibrary.name.collectAsState()
     val unread by AppGraph.chat.unread.collectAsState()
-    val messages by AppGraph.chat.messages.collectAsState()
+    val historyVisible = canShowChatHistory(AppGraph.chat)
+    val storedMessages by AppGraph.chat.messages.collectAsState()
+    val messages = if (historyVisible) storedMessages else emptyList()
     val peer by AppGraph.connection.peer.collectAsState()
     val connectionStatus by AppGraph.connection.status.collectAsState()
     val participants by AppGraph.connection.participants.collectAsState()
@@ -168,7 +116,6 @@ fun PlayerScreen(
     // Строки читаем в composable: `context.getString` внутри `remember`
     // и колбэков плеера не учитывает смену конфигурации
     // (LocalContextGetResourceValueCall).
-    val playbackChannelName = stringResource(R.string.player_channel_name)
     val playerFileErrorText = stringResource(R.string.player_error_file)
     var chatState by remember { mutableStateOf(ChatDockState.Peek) }
     var controlsVisible by remember { mutableStateOf(true) }
@@ -178,35 +125,7 @@ fun PlayerScreen(
     // иначе весь экран (включая чат) пересобирался бы каждые 500 мс.
     val playbackTicker = rememberPlaybackTicker(player)
     val isPlaying by playbackTicker.isPlaying
-    val mediaSession = remember { PlaybackController.mediaSession(context) }
-    val playbackNotification = remember(playbackChannelName) {
-        val channelId = "playback"
-        context.getSystemService(android.app.NotificationManager::class.java)
-            ?.createNotificationChannel(
-                android.app.NotificationChannel(
-                    channelId,
-                    playbackChannelName,
-                    android.app.NotificationManager.IMPORTANCE_LOW,
-                ),
-            )
-        val openIntent = android.app.PendingIntent.getActivity(
-            context,
-            2,
-            android.content.Intent(context, MainActivity::class.java),
-            android.app.PendingIntent.FLAG_UPDATE_CURRENT or
-                android.app.PendingIntent.FLAG_IMMUTABLE,
-        )
-        PlayerNotificationManager.Builder(context, 3001, channelId)
-            .setMediaDescriptionAdapter(DefaultMediaDescriptionAdapter(openIntent))
-            .setSmallIconResourceId(R.drawable.ic_launcher_foreground)
-            .build()
-            .apply {
-                setMediaSessionToken(mediaSession.platformToken)
-                setUsePreviousAction(false)
-                setUseNextAction(false)
-                setUseStopAction(false)
-            }
-    }
+    PlaybackNotification(player)
     val sync = AppGraph.sync
     val uiScope = rememberCoroutineScope()
     val activity = context as? android.app.Activity
@@ -258,11 +177,6 @@ fun PlayerScreen(
 
     val publishImmediately = fun(positionMs: Long) {
         publishState(positionMs, playbackIntent())
-    }
-
-    DisposableEffect(playbackNotification) {
-        playbackNotification.setPlayer(player)
-        onDispose { playbackNotification.setPlayer(null) }
     }
 
     DisposableEffect(player) {
@@ -499,7 +413,7 @@ fun PlayerScreen(
                         messages = messages,
                         unread = unread,
                         state = chatState,
-                        connected = connectionStatus == ConnectionStatus.Connected,
+                        connected = historyVisible && connectionStatus == ConnectionStatus.Connected,
                         onStateChange = { chatState = it },
                         onOpenFull = onOpenChat,
                         modifier = Modifier
@@ -551,7 +465,7 @@ fun PlayerScreen(
                         messages = messages,
                         unread = unread,
                         state = chatState,
-                        connected = connectionStatus == ConnectionStatus.Connected,
+                        connected = historyVisible && connectionStatus == ConnectionStatus.Connected,
                         onStateChange = { chatState = it },
                         onOpenFull = onOpenChat,
                         modifier = Modifier
@@ -598,294 +512,6 @@ fun PlayerScreen(
                     },
                 )
             }
-        }
-    }
-}
-
-@Composable
-private fun PlayerTopBar(
-    title: String,
-    status: ConnectionStatus,
-    participantCount: Int,
-    // State, а не готовое значение: корень не должен читать тик синхронизации,
-    // иначе 500-мс обновление снова пересобирало бы весь экран.
-    syncError: State<Long?>,
-    isHost: Boolean,
-    onBack: () -> Unit,
-    onMenu: () -> Unit,
-    onChat: () -> Unit,
-    unread: Int,
-) {
-    // Обычное val, а не делегат: локальный val даёт smart cast (значение
-    // Long? проверяется на null ниже), у делегированного свойства его нет.
-    val syncErrorMs = syncError.value
-    val colors = LocalTcStatusColors.current
-    val hasRoom = status != ConnectionStatus.Idle
-    val (syncLabel, syncColor) = when {
-        status == ConnectionStatus.Connected && !isHost && syncErrorMs == null ->
-            // Якоря/смещения ещё нет: честно показываем, что данных нет,
-            // вместо «Синхронно» при возможном расхождении.
-            stringResource(R.string.player_sync_pending) to colors.warning
-
-        status == ConnectionStatus.Connected -> stringResource(R.string.player_sync_ok) to colors.connected
-        status == ConnectionStatus.Reconnecting ||
-            status == ConnectionStatus.Connecting ||
-            status == ConnectionStatus.Handshaking -> stringResource(R.string.player_sync_catching) to colors.warning
-
-        else -> stringResource(R.string.common_no_connection) to colors.error
-    }
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(Color.Black.copy(alpha = 0.72f))
-            .padding(horizontal = 4.dp, vertical = 2.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        TextButton(onClick = onBack) {
-            Text(stringResource(R.string.common_back), color = Color.White)
-        }
-        Text(
-            text = title,
-            modifier = Modifier.weight(1f),
-            style = MaterialTheme.typography.titleMedium,
-            color = Color.White,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        if (hasRoom && participantCount > 0) {
-            Icon(
-                Icons.Filled.Person,
-                contentDescription = null,
-                tint = Color.White,
-                modifier = Modifier.size(16.dp),
-            )
-            Text(
-                text = participantCount.toString(),
-                style = MaterialTheme.typography.labelSmall,
-                color = Color.White,
-                modifier = Modifier.padding(start = 2.dp, end = 6.dp),
-            )
-        }
-        if (hasRoom) {
-            val driftLabel = if (status == ConnectionStatus.Connected && syncErrorMs != null) {
-                val value = syncErrorMs
-                val sign = if (value > 0) "+" else ""
-                stringResource(R.string.player_sync_drift, syncLabel, sign, value)
-            } else {
-                syncLabel
-            }
-            Text(
-                text = driftLabel,
-                style = MaterialTheme.typography.labelSmall,
-                color = syncColor,
-                modifier = Modifier.padding(horizontal = 6.dp),
-            )
-        }
-        if (hasRoom) {
-            IconButton(onClick = onChat) {
-                Box {
-                    Icon(Icons.Filled.Email, contentDescription = stringResource(R.string.common_chat), tint = Color.White)
-                    if (unread > 0) {
-                        Text(
-                            text = unread.toString(),
-                            modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.primary)
-                                .padding(horizontal = 4.dp),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onPrimary,
-                        )
-                    }
-                }
-            }
-        }
-        IconButton(onClick = onMenu) {
-            Icon(Icons.Filled.MoreVert, contentDescription = stringResource(R.string.common_more), tint = Color.White)
-        }
-    }
-}
-
-@OptIn(UnstableApi::class)
-@Composable
-private fun VideoArea(
-    player: ExoPlayer,
-    uri: android.net.Uri?,
-    mismatchLabel: String?,
-    playerError: String?,
-    // Holder вместо трёх значений: сама область видео не читает позицию в теле
-    // композабла и не рекомпозуется каждые 500 мс вместе с тиком.
-    ticker: PlaybackTicker,
-    controlsVisible: Boolean,
-    onTap: () -> Unit,
-    onTogglePlay: () -> Unit,
-    onSeek: (Long) -> Unit,
-    onOpenLibrary: () -> Unit,
-    landscape: Boolean,
-    modifier: Modifier = Modifier,
-) {
-    Column(modifier = modifier) {
-        Box(
-            modifier = if (landscape) {
-                Modifier.fillMaxWidth().weight(1f)
-            } else {
-                Modifier.fillMaxWidth().aspectRatio(16f / 9f)
-            },
-            contentAlignment = Alignment.Center,
-        ) {
-            if (uri == null) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(stringResource(R.string.common_choose_movie), color = Color.White, style = MaterialTheme.typography.titleLarge)
-                    TextButton(onClick = onOpenLibrary) { Text(stringResource(R.string.common_open_library)) }
-                }
-            } else {
-                AndroidView(
-                    modifier = Modifier.fillMaxSize(),
-                    factory = { ctx ->
-                        PlayerView(ctx).apply {
-                            this.player = player
-                            useController = false
-                            resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-                        }
-                    },
-                )
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .pointerInput(Unit) {
-                            detectTapGestures(
-                                onTap = { onTap() },
-                                onDoubleTap = { offset ->
-                                    val delta = if (offset.x > size.width / 2f) 10_000L else -10_000L
-                                    // Читаем состояние прямо в обработчике жеста:
-                                    // подписка на State здесь не создаётся, поэтому
-                                    // двойной тап не инвалидирует видео-область, а
-                                    // значения всегда свежие (без rememberUpdatedState).
-                                    val position = ticker.positionMs.value
-                                    val duration = ticker.durationMs.value
-                                    val max = duration.takeIf { it > 0 } ?: Long.MAX_VALUE
-                                    onSeek((position + delta).coerceIn(0L, max))
-                                },
-                            )
-                        },
-                )
-                if (mismatchLabel != null) {
-                    Card(
-                        modifier = Modifier
-                            .align(Alignment.TopCenter)
-                            .padding(12.dp),
-                        colors = CardDefaults.cardColors(
-                            containerColor = MaterialTheme.colorScheme.errorContainer,
-                        ),
-                    ) {
-                        Text(
-                            text = mismatchLabel,
-                            modifier = Modifier.padding(10.dp),
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                    }
-                }
-                if (playerError != null) {
-                    Card(
-                        modifier = Modifier
-                            .align(Alignment.Center)
-                            .padding(16.dp),
-                        colors = CardDefaults.cardColors(
-                            containerColor = MaterialTheme.colorScheme.errorContainer,
-                        ),
-                    ) {
-                        Column(modifier = Modifier.padding(14.dp)) {
-                            Text(
-                                text = stringResource(R.string.player_error_title),
-                                style = MaterialTheme.typography.titleMedium,
-                            )
-                            Text(
-                                text = playerError,
-                                style = MaterialTheme.typography.bodySmall,
-                                maxLines = 3,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-                }
-            }
-        }
-        if (controlsVisible) {
-            PlayerControls(
-                ticker = ticker,
-                onTogglePlay = onTogglePlay,
-                onSeek = onSeek,
-            )
-        }
-    }
-}
-
-@Suppress("DEPRECATION")
-@Composable
-private fun PlayerControls(
-    ticker: PlaybackTicker,
-    onTogglePlay: () -> Unit,
-    onSeek: (Long) -> Unit,
-) {
-    // Единственное место, читающее тик в теле: инвалидация каждые 500 мс
-    // остаётся внутри панели управления и не задевает остальной экран.
-    val isPlaying by ticker.isPlaying
-    val positionMs by ticker.positionMs
-    val durationMs by ticker.durationMs
-    var scrub by remember { mutableFloatStateOf(-1f) }
-    val sliderValue = if (scrub >= 0f) scrub else positionMs.toFloat()
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(Color.Black.copy(alpha = 0.72f))
-            .padding(horizontal = 12.dp, vertical = 4.dp),
-    ) {
-        Slider(
-            value = sliderValue.coerceIn(0f, durationMs.toFloat().coerceAtLeast(1f)),
-            onValueChange = { scrub = it },
-            onValueChangeFinished = {
-                if (scrub >= 0f) onSeek(scrub.toLong())
-                scrub = -1f
-            },
-            valueRange = 0f..durationMs.toFloat().coerceAtLeast(1f),
-            enabled = durationMs > 0,
-        )
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                text = formatPosition(positionMs),
-                color = Color.White,
-                style = MaterialTheme.typography.labelSmall,
-            )
-            Spacer(Modifier.weight(1f))
-            TextButton(onClick = { onSeek((positionMs - 10_000).coerceAtLeast(0)) }) {
-                Text(stringResource(R.string.player_seek_back), color = Color.White)
-            }
-            IconButton(onClick = onTogglePlay) {
-                if (isPlaying) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_pause),
-                        contentDescription = stringResource(R.string.player_cd_pause),
-                        tint = Color.White,
-                        modifier = Modifier.size(32.dp),
-                    )
-                } else {
-                    Icon(
-                        imageVector = Icons.Filled.PlayArrow,
-                        contentDescription = stringResource(R.string.player_cd_play),
-                        tint = Color.White,
-                        modifier = Modifier.size(32.dp),
-                    )
-                }
-            }
-            TextButton(onClick = { onSeek(positionMs + 10_000) }) {
-                Text(stringResource(R.string.player_seek_forward), color = Color.White)
-            }
-            Spacer(Modifier.weight(1f))
-            Text(
-                text = formatPosition(durationMs),
-                color = Color.White,
-                style = MaterialTheme.typography.labelSmall,
-            )
         }
     }
 }

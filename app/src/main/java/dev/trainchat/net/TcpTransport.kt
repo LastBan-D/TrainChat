@@ -32,6 +32,13 @@ class TcpServer(
     @Volatile
     private var serverSocket: ServerSocket? = null
 
+    /**
+     * Фактически занятый порт после [start]: при запрошенном порте 0 сюда
+     * попадает назначенный ОС эфемерный. До [start] — запрошенный порт.
+     */
+    val localPort: Int
+        get() = serverSocket?.localPort ?: port
+
     /** Открыть слушающий сокет один раз; дальше вызывать [accept]. */
     suspend fun start() = withContext(Dispatchers.IO) {
         close()
@@ -151,6 +158,21 @@ object LocalAddresses {
 
 /** Проверка, что удалённый адрес принадлежит подсети комнаты. */
 object RoomSubnet {
+
+    fun roomInterface(entries: List<LocalAddresses.Entry>, hotspot: Boolean): LocalAddresses.Entry? {
+        val supported = entries.filter { it.prefixLength in 1..32 }
+        val accessPoint = supported.firstOrNull {
+            it.iface.startsWith("ap") || it.iface.startsWith("swlan") || it.iface == "wlan1"
+        }
+        val wifi = supported.firstOrNull { it.iface.startsWith("wlan") && it != accessPoint }
+        val ethernet = supported.firstOrNull { it.iface.startsWith("eth") }
+        return if (hotspot) accessPoint ?: wifi else wifi ?: ethernet
+    }
+
+    fun accepts(subnet: LocalAddresses.Entry?, localAddress: String?, remoteAddress: String): Boolean {
+        if (subnet == null || subnet.address != localAddress) return false
+        return matches(subnet.address, subnet.prefixLength, remoteAddress)
+    }
 
     fun matches(roomAddress: String, prefixLength: Int, remoteAddress: String): Boolean = runCatching {
         if (prefixLength !in 1..32) return false

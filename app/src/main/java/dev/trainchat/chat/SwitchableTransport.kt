@@ -20,9 +20,12 @@ import kotlin.coroutines.ContinuationInterceptor
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainCoroutineDispatcher
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -30,6 +33,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Транспорт комнаты. На хосте держит несколько сессий и ретранслирует
@@ -232,8 +236,20 @@ class SwitchableTransport(private val scope: CoroutineScope) : ChatTransport {
         peers.add(peer)
         // Проверка подписи — ECDSA + SHA-256: на Main она складывалась бы
         // с потоком кадров фото и вешала интерфейс.
-        jobs[session] = scope.launch(workDispatcher) {
-            session.messages.collect { message -> handle(peer, message) }
+        jobs[session] = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            coroutineScope {
+                val inbox = Channel<Message>(Channel.BUFFERED)
+                // К моменту возврата из attach оба потока уже подписаны.
+                launch(start = CoroutineStart.UNDISPATCHED) {
+                    session.messages.collect { inbox.send(it) }
+                }
+                launch(start = CoroutineStart.UNDISPATCHED) {
+                    session.roster.collect { inbox.send(it) }
+                }
+                withContext(workDispatcher) {
+                    for (message in inbox) handle(peer, message)
+                }
+            }
         }
         if (hostMode) publishParticipants()
     }
@@ -257,16 +273,7 @@ class SwitchableTransport(private val scope: CoroutineScope) : ChatTransport {
                     signature = message.signature,
                     expectedId = peer.info.id,
                     expectedKey = peer.info.signingKey,
-                    payload = MessageSigner.chatPayload(
-                        roomId = roomId,
-                        senderId = message.senderId.orEmpty(),
-                        id = message.id,
-                        sentAtMillis = message.sentAtMillis,
-                        replyTo = message.replyTo,
-                        text = message.text,
-                        imageBase64 = message.imageBase64,
-                        imageChunks = message.imageChunks,
-                    ),
+                    payload = canonicalPayload(roomId, message),
                 )
                 if (!accepted) return
                 // Идентичность всегда берём из аутентифицированной сессии:
@@ -287,12 +294,7 @@ class SwitchableTransport(private val scope: CoroutineScope) : ChatTransport {
                     signature = message.signature,
                     expectedId = peer.info.id,
                     expectedKey = peer.info.signingKey,
-                    payload = MessageSigner.editPayload(
-                        roomId = roomId,
-                        senderId = message.senderId.orEmpty(),
-                        id = message.id,
-                        text = message.text,
-                    ),
+                    payload = canonicalPayload(roomId, message),
                 )
                 if (!accepted) return
                 val enriched = message.copy(
@@ -310,11 +312,7 @@ class SwitchableTransport(private val scope: CoroutineScope) : ChatTransport {
                     signature = message.signature,
                     expectedId = peer.info.id,
                     expectedKey = peer.info.signingKey,
-                    payload = MessageSigner.deletePayload(
-                        roomId = roomId,
-                        senderId = message.senderId.orEmpty(),
-                        id = message.id,
-                    ),
+                    payload = canonicalPayload(roomId, message),
                 )
                 if (!accepted) return
                 val enriched = message.copy(
@@ -338,12 +336,7 @@ class SwitchableTransport(private val scope: CoroutineScope) : ChatTransport {
                     signature = message.signature,
                     expectedId = peer.info.id,
                     expectedKey = peer.info.signingKey,
-                    payload = MessageSigner.reactionPayload(
-                        roomId = roomId,
-                        senderId = message.senderId.orEmpty(),
-                        messageId = message.messageId,
-                        emoji = message.emoji,
-                    ),
+                    payload = canonicalPayload(roomId, message),
                 )
                 if (!accepted) return
                 val enriched = message.copy(
@@ -370,14 +363,7 @@ class SwitchableTransport(private val scope: CoroutineScope) : ChatTransport {
                     signature = message.signature,
                     expectedId = peer.info.id,
                     expectedKey = peer.info.signingKey,
-                    payload = MessageSigner.chunkPayload(
-                        roomId = roomId,
-                        senderId = message.senderId.orEmpty(),
-                        messageId = message.messageId,
-                        index = message.index,
-                        total = message.total,
-                        data = message.data,
-                    ),
+                    payload = canonicalPayload(roomId, message),
                 )
                 if (!accepted) return
                 val enriched = message.copy(
@@ -410,8 +396,7 @@ class SwitchableTransport(private val scope: CoroutineScope) : ChatTransport {
 
     /**
      * Подписанное сообщение от гостя: подпись должна сходиться с ключом,
-     * выданным при подтверждении, а id — совпадать с id сессии. Неподписанные
-     * сообщения принимаем от legacy-пиров и атрибутируем по сессии.
+     * выданным при подтверждении, а id — совпадать с id сессии.
      */
     private fun signedFromPeerAccepted(
         senderId: String?,
@@ -444,65 +429,35 @@ class SwitchableTransport(private val scope: CoroutineScope) : ChatTransport {
                 senderId = message.senderId
                 senderKey = message.senderKey
                 signature = message.signature
-                payload = MessageSigner.chatPayload(
-                    roomId = roomId,
-                    senderId = message.senderId.orEmpty(),
-                    id = message.id,
-                    sentAtMillis = message.sentAtMillis,
-                    replyTo = message.replyTo,
-                    text = message.text,
-                    imageBase64 = message.imageBase64,
-                    imageChunks = message.imageChunks,
-                )
+                payload = canonicalPayload(roomId, message)
             }
 
             is ChatEdit -> {
                 senderId = message.senderId
                 senderKey = message.senderKey
                 signature = message.signature
-                payload = MessageSigner.editPayload(
-                    roomId = roomId,
-                    senderId = message.senderId.orEmpty(),
-                    id = message.id,
-                    text = message.text,
-                )
+                payload = canonicalPayload(roomId, message)
             }
 
             is ChatDelete -> {
                 senderId = message.senderId
                 senderKey = message.senderKey
                 signature = message.signature
-                payload = MessageSigner.deletePayload(
-                    roomId = roomId,
-                    senderId = message.senderId.orEmpty(),
-                    id = message.id,
-                )
+                payload = canonicalPayload(roomId, message)
             }
 
             is Reaction -> {
                 senderId = message.senderId
                 senderKey = message.senderKey
                 signature = message.signature
-                payload = MessageSigner.reactionPayload(
-                    roomId = roomId,
-                    senderId = message.senderId.orEmpty(),
-                    messageId = message.messageId,
-                    emoji = message.emoji,
-                )
+                payload = canonicalPayload(roomId, message)
             }
 
             is ChatImageChunk -> {
                 senderId = message.senderId
                 senderKey = message.senderKey
                 signature = message.signature
-                payload = MessageSigner.chunkPayload(
-                    roomId = roomId,
-                    senderId = message.senderId.orEmpty(),
-                    messageId = message.messageId,
-                    index = message.index,
-                    total = message.total,
-                    data = message.data,
-                )
+                payload = canonicalPayload(roomId, message)
             }
 
             else -> return message
