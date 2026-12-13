@@ -35,9 +35,19 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v6
 
+      # BLOCKED (решение владельца от 13.12.2026): CodeQL пока не поддерживает
+      # Kotlin 2.5.0 — актуальный стабильный CLI 2.27.6 принимает <2.4.30,
+      # поддержка 2.5.0 откачена 08.12.2026 (github/codeql#23167), ожидается
+      # в 2.27.8+. Kotlin не откатываем; обязательные проверки не отключаем.
+      # Повторная проверка: supported-languages показывает Kotlin >= 2.5.0
+      # И в CHANGELOG CLI есть запись про поддержку 2.5.0 (>= 2.27.8).
       - uses: github/codeql-action/init@v4
         with:
           languages: java-kotlin
+          # Без manual явный Gradle-шаг ниже не считается traced-сборкой
+          # экстрактора, и Kotlin .kt не обработается даже на совместимой
+          # версии анализатора.
+          build-mode: manual
 
       # autobuild у Android-проекта может потянуть release-задачу, которой
       # нужен keystore.properties; собираем ровно debug-вариант явно.
@@ -45,3 +55,5 @@ jobs:
         run: bash ./gradlew :app:assembleDebug --no-daemon
 
       - uses: github/codeql-action/analyze@v4
+        with:
+          category: "/language:java-kotlin"
