@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.resetMain
@@ -1563,11 +1564,9 @@ class ChatRepositoryTest {
     )
 
     @Test
-    fun `switching rooms does not overwrite previous history`() = kotlinx.coroutines.runBlocking {
-        kotlinx.coroutines.Dispatchers.setMain(kotlinx.coroutines.Dispatchers.Default)
-        val scope = kotlinx.coroutines.CoroutineScope(
-            kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default,
-        )
+    fun `switching rooms does not overwrite previous history`() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        kotlinx.coroutines.Dispatchers.setMain(dispatcher)
         try {
             val store = SingleFileStore().apply {
                 roomId = "room-a"
@@ -1575,47 +1574,33 @@ class ChatRepositoryTest {
             }
             val repository = ChatRepository(
                 FakeTransport(),
-                scope,
+                backgroundScope,
                 store = store,
                 persistDebounceMs = 100,
+                storageDispatcher = dispatcher,
             )
             repository.start()
             repository.switchRoom("room-a")
             repository.activateRoom()
-            kotlinx.coroutines.withTimeout(10_000) {
-                while (repository.messages.value.none { it.id == "a-1" }) {
-                    kotlinx.coroutines.delay(20)
-                }
-            }
+            runCurrent()
+            assertEquals(listOf("a-1"), repository.messages.value.map { it.id })
 
-            // Чужой QR / неудачный join: комната сменилась, но связи нет.
             repository.switchRoom("foreign-room")
-            assertEquals(
-                "история предыдущей комнаты не затёрта пустым снапшотом",
-                "room-a",
-                store.roomId,
-            )
+            assertEquals("room-a", store.roomId)
             assertEquals(listOf("a-1"), store.messages.map { it.id })
 
-            // Подключились к пустой комнате: пустой снапшот из switchRoom
-            // всё ещё висит в debounce и не должен записаться поверх A.
             repository.switchRoom("room-b")
             repository.activateRoom()
-            kotlinx.coroutines.withTimeout(10_000) {
-                while (store.loadCalls < 2) {
-                    kotlinx.coroutines.delay(20)
-                }
-            }
-            // debounce в тесте 100 мс: 600 мс — более чем достаточно,
-            // чтобы пустой снапшот успел бы записаться, если бы мог.
-            kotlinx.coroutines.delay(600)
+            runCurrent()
+            assertEquals(2, store.loadCalls)
+            advanceTimeBy(600)
+            runCurrent()
 
             assertEquals("история room-a осталась на диске", "room-a", store.roomId)
             assertEquals(listOf("a-1"), store.messages.map { it.id })
             assertEquals("пустой снапшот не должен был записаться", 0, store.emptySaves)
             repository.close()
         } finally {
-            scope.cancel()
             kotlinx.coroutines.Dispatchers.resetMain()
         }
     }
@@ -1858,26 +1843,14 @@ class ChatRepositoryTest {
     }
 
     @Test
-    fun `history read error never overwrites the file`() = kotlinx.coroutines.runBlocking {
-        kotlinx.coroutines.Dispatchers.setMain(kotlinx.coroutines.Dispatchers.Default)
-        val scope = kotlinx.coroutines.CoroutineScope(
-            kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default,
-        )
-        val loadStarted = java.util.concurrent.CountDownLatch(1)
-        val releaseError = java.util.concurrent.CountDownLatch(1)
-        val loadFinished = java.util.concurrent.CountDownLatch(1)
+    fun `history read error never overwrites the file`() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        kotlinx.coroutines.Dispatchers.setMain(dispatcher)
         try {
             var saves = 0
             val store = object : dev.trainchat.data.MessageStore {
                 override fun load(roomId: String): List<ChatMessage> = emptyList()
-                override fun loadOutcome(roomId: String): dev.trainchat.data.HistoryLoad {
-                    loadStarted.countDown()
-                    // Держим чтение, пока тест не отправит сообщение:
-                    // запрет записи должен успеть выставиться до debounce.
-                    releaseError.await(5, java.util.concurrent.TimeUnit.SECONDS)
-                    loadFinished.countDown()
-                    return dev.trainchat.data.HistoryLoad.Error
-                }
+                override fun loadOutcome(roomId: String) = dev.trainchat.data.HistoryLoad.Error
                 override fun save(roomId: String, messages: List<ChatMessage>): Boolean {
                     saves++
                     return true
@@ -1886,29 +1859,22 @@ class ChatRepositoryTest {
             }
             val repository = ChatRepository(
                 FakeTransport(),
-                scope,
+                backgroundScope,
                 store = store,
                 persistDebounceMs = 100,
+                storageDispatcher = dispatcher,
             )
             repository.start()
             repository.switchRoom("room-a")
             repository.activateRoom()
-            assertTrue(
-                "чтение истории должно было начаться",
-                loadStarted.await(5, java.util.concurrent.TimeUnit.SECONDS),
-            )
             repository.send("новое")
-            releaseError.countDown()
-            assertTrue(
-                "чтение с ошибкой должно завершиться",
-                loadFinished.await(5, java.util.concurrent.TimeUnit.SECONDS),
-            )
-            // Дольше debounce: без запрета запись уже произошла бы.
-            kotlinx.coroutines.delay(600)
+            runCurrent()
+            assertEquals(HistoryIssue.Read, repository.historyIssue.value)
+            advanceTimeBy(600)
+            runCurrent()
             assertEquals("битый файл не перезаписывается", 0, saves)
             repository.close()
         } finally {
-            scope.cancel()
             kotlinx.coroutines.Dispatchers.resetMain()
         }
     }

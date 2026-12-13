@@ -57,7 +57,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
-import androidx.core.net.toUri
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -78,9 +77,7 @@ import dev.trainchat.ui.components.TcLoadingState
 import dev.trainchat.ui.components.TcScreenTopBar
 import dev.trainchat.ui.util.formatDuration
 import dev.trainchat.ui.util.formatFileSize
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 private enum class LibraryView { Grid, List }
 
@@ -124,33 +121,14 @@ fun LibraryScreen(
         scope.launch {
             scanning = true
             error = null
-            val found = MediaStoreScanner.scan(context)
-            MediaLibraryStore.addAll(found)
-            // При частичном доступе MediaStore отдаёт только выбранные видео:
-            // остальные записи не «удалены с телефона», их просто не видно.
-            // Чистить библиотеку в этом режиме нельзя.
-            val stale = if (fullMediaAccess(context)) {
-                withContext(Dispatchers.IO) {
-                    MediaLibraryStore.movies.value
-                        .filterNot { fileExists(context, it.uri) }
-                        .map { it.uri }
+            try {
+                val found = MediaStoreScanner.refreshLibrary(context) { fullMediaAccess(context) }
+                if (!found && !silent) {
+                    error = notFoundText
                 }
-            } else {
-                emptyList()
+            } finally {
+                scanning = false
             }
-            stale.forEach { uri ->
-                try {
-                    MediaLibraryStore.remove(uri.toUri())
-                } catch (_: Exception) {
-                    // запись уже удалена
-                }
-            }
-            // Повторный запрос при возврате в приложение не должен ругаться
-            // «видео не найдены»: пользователь мог ещё ничего не выбрать.
-            if (found.isEmpty() && !silent) {
-                error = notFoundText
-            }
-            scanning = false
         }
     }
 
@@ -461,13 +439,6 @@ private fun MovieListRow(
         }
     }
 }
-
-/** Существует ли ещё файл по URI (MediaStore или SAF). */
-private fun fileExists(context: Context, uri: String): Boolean = runCatching {
-    context.contentResolver
-        .openAssetFileDescriptor(uri.toUri(), "r")
-        ?.use { true } ?: false
-}.getOrDefault(false)
 
 /** Android 14+ понимает частичный доступ отдельным разрешением. */
 private fun mediaPermissions(): Array<String> = MediaPermissions.required()

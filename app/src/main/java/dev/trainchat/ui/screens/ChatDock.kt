@@ -3,7 +3,6 @@ package dev.trainchat.ui.screens
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
-import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -49,6 +48,7 @@ import androidx.compose.ui.unit.dp
 import dev.trainchat.R
 import dev.trainchat.chat.ChatMessage
 import dev.trainchat.di.AppGraph
+import dev.trainchat.ui.chat.rememberChatAutoscroll
 import kotlinx.coroutines.launch
 
 internal enum class ChatDockState { Hidden, Peek, Half, Full }
@@ -72,17 +72,7 @@ internal fun ChatDock(
 
     // Как в ChatScreen: следуем за новыми сообщениями, пока пользователь не
     // отлистал вверх. Иначе док дёргал список вниз при каждом сообщении.
-    var followBottom by remember { mutableStateOf(true) }
-    val isDragged by listState.interactionSource.collectIsDraggedAsState()
-    var dragInProgress by remember { mutableStateOf(false) }
-    LaunchedEffect(isDragged) {
-        if (isDragged) {
-            dragInProgress = true
-        } else if (dragInProgress) {
-            followBottom = ChatAutoscrollPolicy.followBottomAfterDrag(listState.canScrollForward)
-            dragInProgress = false
-        }
-    }
+    var followBottom by rememberChatAutoscroll(listState)
     LaunchedEffect(messages.size, messages.lastOrNull()?.id, state) {
         if (state == ChatDockState.Hidden || state == ChatDockState.Peek) return@LaunchedEffect
         if (!ChatAutoscrollPolicy.shouldScroll(messages.size, followBottom)) return@LaunchedEffect

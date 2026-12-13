@@ -31,8 +31,6 @@ import dev.trainchat.proto.MediaInfo
 import dev.trainchat.proto.MessageSession
 import dev.trainchat.proto.MessageSessionState
 import dev.trainchat.proto.Participant
-import dev.trainchat.proto.Ping
-import dev.trainchat.proto.Pong
 import dev.trainchat.proto.Role
 import dev.trainchat.proto.Welcome
 import dev.trainchat.transport.BackoffPolicy
@@ -718,7 +716,7 @@ class ConnectionManager(
             transport.broadcastSystem("join", session.peer.value?.name)
             DiagnosticsLog.add("хост: подключён ${session.peer.value?.name ?: "гость"}")
 
-            liveness = scope.launch { livenessLoop(link, session) }
+            liveness = scope.launch { runLivenessLoop(scope, link, session) }
             session.state.first {
                 it == MessageSessionState.Closed || it == MessageSessionState.Failed
             }
@@ -804,7 +802,7 @@ class ConnectionManager(
             if (isStillWanted()) saveSession(role)
             DiagnosticsLog.add("подключено: ${session.peer.value?.name ?: "собеседник"}")
 
-            liveness = scope.launch { livenessLoop(link, session) }
+            liveness = scope.launch { runLivenessLoop(scope, link, session) }
             session.state.first {
                 it == MessageSessionState.Closed || it == MessageSessionState.Failed
             }
@@ -1037,48 +1035,6 @@ class ConnectionManager(
         }
     }
 
-    /**
-     * Двусторонняя проверка живости канала. `MessageSession` автоматически
-     * отвечает `Pong` на `Ping`, поэтому молчание дольше таймаута означает
-     * half-open TCP, который иначе можно не заметить минутами.
-     */
-    private suspend fun livenessLoop(link: Link, session: MessageSession) {
-        var nonce = Long.MIN_VALUE
-        var lastPongAt = System.nanoTime()
-
-        val pongs = scope.launch {
-            session.messages.collect { message ->
-                if (message is Pong) {
-                    lastPongAt = System.nanoTime()
-                }
-            }
-        }
-
-        try {
-            while (true) {
-                delay(LIVENESS_INTERVAL_MS)
-                if (System.nanoTime() - lastPongAt > LIVENESS_TIMEOUT_NANOS) {
-                    DiagnosticsLog.add("связь: нет ответа дольше ${LIVENESS_TIMEOUT_MS} мс")
-                    bestEffort { link.close() }
-                    return
-                }
-
-                val sentAt = System.nanoTime()
-                nonce++
-                try {
-                    session.send(Ping(nonce = nonce, sentAtNanos = sentAt))
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (_: Throwable) {
-                    bestEffort { link.close() }
-                    return
-                }
-            }
-        } finally {
-            pongs.cancel()
-        }
-    }
-
     private fun reset() {
         generation++
         closeJob?.cancel()
@@ -1207,9 +1163,6 @@ class ConnectionManager(
          */
         const val PREAUTH_FIRST_FRAME_TIMEOUT_MS = 2_000
 
-        const val LIVENESS_INTERVAL_MS = 3_000L
-        const val LIVENESS_TIMEOUT_MS = 9_000L
-        const val LIVENESS_TIMEOUT_NANOS = LIVENESS_TIMEOUT_MS * 1_000_000L
         const val APPROVAL_TIMEOUT_MS = 60_000L
 
         // Заведомо больше APPROVAL_TIMEOUT_MS: гость должен дождаться Bye

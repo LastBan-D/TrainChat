@@ -73,6 +73,7 @@ class ChatRepository(
      */
     private val maxTrackedIds: Int = MAX_TRACKED_IDS,
     private val expectedRoom: (() -> String?)? = null,
+    private val storageDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
     init {
         require(maxTrackedIds > 0) { "maxTrackedIds должен быть положительным" }
@@ -92,17 +93,10 @@ class ChatRepository(
 
     private val seen = BoundedDedupSet(maxTrackedIds)
 
-    /** Сборка фото: слоты плюс автор заголовка, чтобы чанки не подмешались. */
-    private class PendingImage(
-        val slots: Array<String?>,
-        val senderId: String?,
-    )
-
-    private val pendingImages = mutableMapOf<String, PendingImage>()
+    private val pendingImages = ImageChunkAssembler(scope, imageDispatcher)
 
     /** Реакции уже учтены: повтор от того же участника не накручивает счётчик. */
     private val seenReactions = BoundedDedupSet(maxTrackedIds)
-    private val pendingTimeouts = mutableMapOf<String, Job>()
     private var job: Job? = null
     private var persistJob: Job? = null
     private var loadJob: Job? = null
@@ -176,7 +170,7 @@ class ChatRepository(
         if (job != null) return
 
         store?.let { messageStore ->
-            persistJob = scope.launch(Dispatchers.IO) {
+            persistJob = scope.launch(storageDispatcher) {
                 _messages
                     .debounce(persistDebounceMs)
                     .collect { snapshot ->
@@ -295,8 +289,6 @@ class ChatRepository(
             seenReactions.clear()
             receivedThisSession.clear()
             pendingImages.clear()
-            pendingTimeouts.values.forEach { it.cancel() }
-            pendingTimeouts.clear()
             typingStopJob?.cancel()
             typingExpireJob?.cancel()
             loadJob?.cancel()
@@ -318,7 +310,7 @@ class ChatRepository(
             val generation = historyGeneration
             val snapshot = _messages.value
             if (snapshot.isEmpty()) return true
-            val saved = withContext(Dispatchers.IO) {
+            val saved = withContext(storageDispatcher) {
                 storeMutex.withLock {
                     if (generation != historyGeneration) return@withLock true
                     saveHistory(store, room, snapshot)
@@ -380,7 +372,7 @@ class ChatRepository(
 
         val generation = historyGeneration
         loadJob?.cancel()
-        loadJob = scope.launch(Dispatchers.IO) {
+        loadJob = scope.launch(storageDispatcher) {
             // Сначала завершаем очистку: иначе чтение вернёт только что
             // удалённую историю (поколение при этом ещё не менялось).
             storeClearJob?.join()
@@ -616,7 +608,7 @@ class ChatRepository(
         if (snapshot.isEmpty()) return
         if (!hasActiveHistory()) return
         val generation = historyGeneration
-        scope.launch(Dispatchers.IO) {
+        scope.launch(storageDispatcher) {
             withContext(NonCancellable) {
                 // Сначала дожидаемся удаления файла: запись не должна
                 // проиграть гонку очистке, поставленной раньше.
@@ -646,7 +638,7 @@ class ChatRepository(
         val room = roomId ?: return
         if (_messages.value.isEmpty() && _historyIssue.value != HistoryIssue.Save) return
         if (!hasActiveHistory()) return
-        withContext(Dispatchers.IO + NonCancellable) {
+        withContext(storageDispatcher + NonCancellable) {
             // Очистка диска, запущенная раньше, должна завершиться до новой
             // записи: иначе она сотрёт только что сохранённые сообщения.
             // join — внутри NonCancellable: отмена вызывающего не должна
@@ -690,8 +682,6 @@ class ChatRepository(
         seenReactions.clear()
         receivedThisSession.clear()
         pendingImages.clear()
-        pendingTimeouts.values.forEach { it.cancel() }
-        pendingTimeouts.clear()
         typingStopJob?.cancel()
         typingExpireJob?.cancel()
         scheduleClear(generation)
@@ -706,7 +696,7 @@ class ChatRepository(
 
     private fun scheduleClear(generation: Int) {
         storeClearJob = store?.let { messageStore ->
-            scope.launch(Dispatchers.IO) {
+            scope.launch(storageDispatcher) {
                 bestEffort {
                     storeMutex.withLock {
                         // Запись, поставленная в очередь до очистки, не должна
@@ -906,21 +896,7 @@ class ChatRepository(
         }
 
         if (chunkCount != null && (isNew || existing?.imageBase64 == null)) {
-            // Ограничиваем число одновременных сборок: иначе поток заголовков
-            // от собеседника может съесть память ещё до прихода самих чанков.
-            if (pendingImages.size >= MAX_PENDING_IMAGES && !pendingImages.containsKey(wire.id)) {
-                return
-            }
-            pendingImages[wire.id] = PendingImage(
-                slots = arrayOfNulls(chunkCount),
-                senderId = wire.senderId,
-            )
-            pendingTimeouts.remove(wire.id)?.cancel()
-            pendingTimeouts[wire.id] = scope.launch {
-                delay(IMAGE_TRANSFER_TIMEOUT_MS)
-                pendingImages.remove(wire.id)
-                pendingTimeouts.remove(wire.id)
-            }
+            pendingImages.begin(wire.id, chunkCount, wire.senderId)
         }
     }
 
@@ -1035,41 +1011,11 @@ class ChatRepository(
     }
 
     private suspend fun onImageChunk(chunk: ChatImageChunk) {
-        val pending = pendingImages[chunk.messageId] ?: return
-        // Чанк должен прийти от автора заголовка: иначе другой участник,
-        // узнав id, мог бы подмешать свои данные в чужое фото.
-        if (chunk.senderId != null &&
-            pending.senderId != null &&
-            chunk.senderId != pending.senderId
-        ) {
-            return
-        }
-        val slots = pending.slots
-        if (chunk.total != slots.size) return
-        if (chunk.index !in slots.indices) return
-        if (chunk.data.length > IMAGE_CHUNK_BYTES + 16) return
-
-        slots[chunk.index] = chunk.data
-        if (slots.all { it != null }) {
-            // Склейка до 2 МБ base64 — не на Main: иначе отправка/приём
-            // фото вызывает jank или ANR.
-            val assembled = withContext(imageDispatcher) {
-                slots.joinToString(separator = "") { it.orEmpty() }
-            }
-            if (assembled.length > MAX_IMAGE_BASE64) {
-                pendingImages.remove(chunk.messageId)
-                pendingTimeouts.remove(chunk.messageId)?.cancel()
-                return
-            }
-            pendingImages.remove(chunk.messageId)
-            pendingTimeouts.remove(chunk.messageId)?.cancel()
-            _messages.value = capImageMemory(
-                _messages.value.map { message ->
-                    if (message.id == chunk.messageId) {
-                        message.copy(imageBase64 = assembled)
-                    } else {
-                        message
-                    }
+        val assembled = pendingImages.add(chunk) ?: return
+        _messages.update { messages ->
+            capImageMemory(
+                messages.map { message ->
+                    if (message.id == chunk.messageId) message.copy(imageBase64 = assembled) else message
                 },
             )
         }
@@ -1129,7 +1075,6 @@ class ChatRepository(
          */
         private const val MAX_TRACKED_IDS = 4_096
 
-        private const val IMAGE_TRANSFER_TIMEOUT_MS = 120_000L
         const val MAX_STORED_IMAGES = 10
         const val PERSIST_DEBOUNCE_MS = 3_000L
         const val IMAGE_CHUNK_BYTES = 40_000

@@ -1,5 +1,7 @@
 package dev.trainchat
 
+import android.content.Context
+import android.content.ContextWrapper
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.compose.ui.test.assertIsDisplayed
@@ -14,10 +16,19 @@ import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
 import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.Until
+import dev.trainchat.crypto.PairingPayload
+import dev.trainchat.data.AndroidKeyStoreCipher
+import dev.trainchat.data.AtomicFileWriter
+import dev.trainchat.data.RoomHistoryRepository
 import dev.trainchat.di.AppGraph
 import dev.trainchat.media.MediaPermissions
+import java.io.File
+import java.util.Base64
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.regex.Pattern
+import kotlin.io.path.createTempDirectory
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -53,6 +64,49 @@ class MainActivitySmokeTest {
         compose.onNodeWithText("TrainChat").assertIsDisplayed()
         compose.onNodeWithText("Смотреть вместе").assertIsDisplayed()
         compose.onNodeWithText("Начать").assertIsDisplayed()
+    }
+
+    @Test
+    fun roomHistorySaveFailureCanBeRetriedFromTheBanner() {
+        val context = compose.activity.applicationContext
+        val directory = createTempDirectory(context.cacheDir.toPath(), "room-retry-").toFile()
+        val isolatedContext = object : ContextWrapper(context) {
+            override fun getApplicationContext(): Context = this
+            override fun getFilesDir(): File = directory
+            override fun getSharedPreferences(name: String, mode: Int) = super.getSharedPreferences(directory.name, mode)
+        }
+        val failRename = AtomicBoolean(true)
+        val writer = AtomicFileWriter(rename = { source, target ->
+            !failRename.get() && AtomicFileWriter.atomicReplace(source, target)
+        })
+        val repository = RoomHistoryRepository
+        repository.resetForTests(AndroidKeyStoreCipher, writer)
+        try {
+            repository.init(isolatedContext)
+            repository.rememberAsync(
+                PairingPayload(
+                    port = 8988,
+                    pskBase64 = Base64.getEncoder().encodeToString(ByteArray(32)),
+                    displayName = "Room history test",
+                ),
+                peerName = null,
+                wasHost = false,
+            )
+            val error = context.getString(R.string.rooms_history_save_error)
+            waitForText(error)
+            compose.onNodeWithText(error).assertIsDisplayed()
+            failRename.set(false)
+            compose.onNodeWithText(context.getString(R.string.action_retry)).performClick()
+            compose.waitUntil(10_000) { repository.issue.value == null }
+            assertNull(repository.issue.value)
+            assertTrue(File(directory, "room_history.enc").isFile)
+            compose.onNodeWithText(error).assertDoesNotExist()
+        } finally {
+            repository.resetForTests(AndroidKeyStoreCipher)
+            repository.init(context)
+            context.deleteSharedPreferences(directory.name)
+            directory.deleteRecursively()
+        }
     }
 
     @Test

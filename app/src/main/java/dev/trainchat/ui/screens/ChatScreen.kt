@@ -4,7 +4,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -58,6 +57,7 @@ import dev.trainchat.chat.MessageStatus
 import dev.trainchat.connect.ConnectionStatus
 import dev.trainchat.di.AppGraph
 import dev.trainchat.media.ImageCompressor
+import dev.trainchat.ui.chat.rememberChatAutoscroll
 import dev.trainchat.ui.util.canShowChatHistory
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -97,21 +97,7 @@ fun ChatScreen(
 
     // Автопрокрутка «как в мессенджере»: следуем за новыми сообщениями, пока
     // пользователь сам не отлистал вверх. Своя отправка всегда возвращает вниз.
-    var followBottom by remember { mutableStateOf(true) }
-    val isDragged by listState.interactionSource.collectIsDraggedAsState()
-
-    // Меняем followBottom только после реального жеста пользователя:
-    // первоначальная компоновка тоже даёт isDragged=false, и если обновлять
-    // флаг сразу, он ложно сбрасывается до того, как список доедет до конца.
-    var dragInProgress by remember { mutableStateOf(false) }
-    LaunchedEffect(isDragged) {
-        if (isDragged) {
-            dragInProgress = true
-        } else if (dragInProgress) {
-            followBottom = ChatAutoscrollPolicy.followBottomAfterDrag(listState.canScrollForward)
-            dragInProgress = false
-        }
-    }
+    var followBottom by rememberChatAutoscroll(listState)
 
     // Первый непустой список (восстановленная история или «Вернуться в
     // комнату») всегда открываем на последнем сообщении. История приходит
