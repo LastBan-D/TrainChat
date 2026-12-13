@@ -233,8 +233,8 @@ class ConnectionManager(
      *        в QR; false — работать в уже существующей общей сети.
      */
     /**
-     * @param port конкретный порт вместо стандартного: в тестах нужен
-     *        эфемерный порт, чтобы параллельные классы не конфликтовали.
+     * @param port конкретный порт вместо стандартного; 0 — эфемерный:
+     *        ОС назначает порт при bind, в payload уходит фактический.
      * @param bindHost адрес комнаты для слушающего сокета; null — определить
      *        по интерфейсам (в тестах передаётся 127.0.0.1).
      */
@@ -255,7 +255,9 @@ class ConnectionManager(
             }
             try {
                 val psk = restore?.psk() ?: ByteArray(32).also(secureRandom::nextBytes)
-                val listenPort = port ?: restore?.port ?: PairingPayload.DEFAULT_PORT
+                // 0 разрешён только как тестовый шов: тогда ОС назначает
+                // эфемерный порт, а в payload ниже уходит фактический.
+                val requestedPort = port ?: restore?.port ?: PairingPayload.DEFAULT_PORT
 
                 val hotspotCredentials: HotspotCredentials? = if (createHotspot) {
                     try {
@@ -299,6 +301,21 @@ class ConnectionManager(
                 // иначе смена Wi-Fi/DHCP оставит сокет на старом адресе.
                 val listenAddress = bindHost
 
+                // Сокет поднимаем ДО публикации payload: гости и UDP должны
+                // видеть фактический порт (при 0 — назначенный ОС), а при
+                // упавшем bind в память/сохранённую сессию не попадает
+                // payload на мёртвый порт.
+                var failures = 0
+                val server = TcpServer(
+                    port = requestedPort,
+                    bindAddress = listenAddress,
+                    firstFrameReadTimeoutMs = PREAUTH_FIRST_FRAME_TIMEOUT_MS,
+                    handshakeReadTimeoutMs = HANDSHAKE_READ_TIMEOUT_MS,
+                )
+                tcpServer = server
+                server.start()
+                val listenPort = server.localPort
+
                 _pairing.value = PairingPayload(
                     port = listenPort,
                     pskBase64 = Base64.getEncoder().encodeToString(psk),
@@ -319,16 +336,6 @@ class ConnectionManager(
                     DiagnosticsLog.add("хост: UDP-ответчик запущен")
                     bestEffort { UdpDiscovery.respond(listenPort, deviceName, psk) }
                 }
-
-                var failures = 0
-                val server = TcpServer(
-                    port = listenPort,
-                    bindAddress = listenAddress,
-                    firstFrameReadTimeoutMs = PREAUTH_FIRST_FRAME_TIMEOUT_MS,
-                    handshakeReadTimeoutMs = HANDSHAKE_READ_TIMEOUT_MS,
-                )
-                tcpServer = server
-                server.start()
 
                 // Хост принимает несколько гостей; каждая сессия живёт
                 // независимо, а общий чат ретранслирует SwitchableTransport.

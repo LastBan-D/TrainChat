@@ -32,6 +32,13 @@ class TcpServer(
     @Volatile
     private var serverSocket: ServerSocket? = null
 
+    /**
+     * Фактически занятый порт после [start]: при запрошенном порте 0 сюда
+     * попадает назначенный ОС эфемерный. До [start] — запрошенный порт.
+     */
+    val localPort: Int
+        get() = serverSocket?.localPort ?: port
+
     /** Открыть слушающий сокет один раз; дальше вызывать [accept]. */
     suspend fun start() = withContext(Dispatchers.IO) {
         close()

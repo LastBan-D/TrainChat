@@ -7,7 +7,6 @@ import dev.trainchat.chat.SwitchableTransport
 import dev.trainchat.crypto.PairingPayload
 import dev.trainchat.proto.PlaybackAction
 import dev.trainchat.sync.SyncEngine
-import java.net.ServerSocket
 import java.util.Base64
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -102,7 +101,7 @@ class MultiUserIntegrationTest {
             host.startHosting(
                 bindHost = "127.0.0.1",
                 restore = PairingPayload(
-                    port = ServerSocket(0).use { it.localPort },
+                    port = 0,
                     pskBase64 = Base64.getEncoder().encodeToString(ByteArray(32) { 7 }),
                     displayName = "Host",
                 ),
@@ -196,7 +195,7 @@ class MultiUserIntegrationTest {
             host.startHosting(
                 bindHost = "127.0.0.1",
                 restore = PairingPayload(
-                    port = ServerSocket(0).use { it.localPort },
+                    port = 0,
                     pskBase64 = Base64.getEncoder().encodeToString(ByteArray(32) { 7 }),
                     displayName = "Host",
                 ),
