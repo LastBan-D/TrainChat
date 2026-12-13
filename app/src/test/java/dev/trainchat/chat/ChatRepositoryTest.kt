@@ -8,10 +8,11 @@ import dev.trainchat.proto.ChatMessageWire
 import dev.trainchat.proto.Message
 import dev.trainchat.proto.Typing
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -1105,7 +1106,7 @@ class ChatRepositoryTest {
             )
             repository.close()
         } finally {
-            scope.cancel()
+            scope.coroutineContext.job.cancelAndJoin()
             kotlinx.coroutines.Dispatchers.resetMain()
         }
     }
@@ -1169,7 +1170,7 @@ class ChatRepositoryTest {
             )
             repository.close()
         } finally {
-            scope.cancel()
+            scope.coroutineContext.job.cancelAndJoin()
             kotlinx.coroutines.Dispatchers.resetMain()
         }
     }
@@ -1218,7 +1219,7 @@ class ChatRepositoryTest {
                 store.rooms.getValue("room-1").map { it.text },
             )
         } finally {
-            scope.cancel()
+            scope.coroutineContext.job.cancelAndJoin()
             kotlinx.coroutines.Dispatchers.resetMain()
         }
     }
@@ -1245,7 +1246,7 @@ class ChatRepositoryTest {
                 store.rooms.getValue("room-1").map { it.text },
             )
         } finally {
-            scope.cancel()
+            scope.coroutineContext.job.cancelAndJoin()
             kotlinx.coroutines.Dispatchers.resetMain()
         }
     }
@@ -1271,7 +1272,7 @@ class ChatRepositoryTest {
                 store.rooms.isEmpty(),
             )
         } finally {
-            scope.cancel()
+            scope.coroutineContext.job.cancelAndJoin()
             kotlinx.coroutines.Dispatchers.resetMain()
         }
     }
@@ -1306,7 +1307,7 @@ class ChatRepositoryTest {
                 store.rooms["room-1"].orEmpty().map { it.text },
             )
         } finally {
-            scope.cancel()
+            scope.coroutineContext.job.cancelAndJoin()
             kotlinx.coroutines.Dispatchers.resetMain()
         }
     }
@@ -1359,7 +1360,7 @@ class ChatRepositoryTest {
         } finally {
             gate.countDown()
             executor.shutdownNow()
-            scope.cancel()
+            scope.coroutineContext.job.cancelAndJoin()
             kotlinx.coroutines.Dispatchers.resetMain()
         }
     }
@@ -1410,7 +1411,7 @@ class ChatRepositoryTest {
                 store.rooms.isEmpty(),
             )
         } finally {
-            scope.cancel()
+            scope.coroutineContext.job.cancelAndJoin()
             kotlinx.coroutines.Dispatchers.resetMain()
         }
     }
@@ -1487,7 +1488,7 @@ class ChatRepositoryTest {
                 transport.sent.none { it is ChatAck && it.id == "a-1" },
             )
         } finally {
-            scope.cancel()
+            scope.coroutineContext.job.cancelAndJoin()
             kotlinx.coroutines.Dispatchers.resetMain()
         }
     }
@@ -1549,7 +1550,7 @@ class ChatRepositoryTest {
                 transport.sent.none { it is ChatAck && it.id == "history" && it.read },
             )
         } finally {
-            scope.cancel()
+            scope.coroutineContext.job.cancelAndJoin()
             kotlinx.coroutines.Dispatchers.resetMain()
         }
     }
@@ -1637,7 +1638,7 @@ class ChatRepositoryTest {
             )
             repository.close()
         } finally {
-            scope.cancel()
+            scope.coroutineContext.job.cancelAndJoin()
             kotlinx.coroutines.Dispatchers.resetMain()
         }
     }
@@ -1718,7 +1719,7 @@ class ChatRepositoryTest {
             )
             repository.close()
         } finally {
-            scope.cancel()
+            scope.coroutineContext.job.cancelAndJoin()
             kotlinx.coroutines.Dispatchers.resetMain()
         }
     }
@@ -1754,7 +1755,7 @@ class ChatRepositoryTest {
             assertEquals(listOf("a-1"), repository.messages.value.map { it.id })
             repository.close()
         } finally {
-            scope.cancel()
+            scope.coroutineContext.job.cancelAndJoin()
             kotlinx.coroutines.Dispatchers.resetMain()
         }
     }
@@ -1791,7 +1792,7 @@ class ChatRepositoryTest {
             assertEquals(1, store.messages.size)
             repository.close()
         } finally {
-            scope.cancel()
+            scope.coroutineContext.job.cancelAndJoin()
             kotlinx.coroutines.Dispatchers.resetMain()
         }
     }
@@ -1837,7 +1838,7 @@ class ChatRepositoryTest {
             )
             repository.close()
         } finally {
-            scope.cancel()
+            scope.coroutineContext.job.cancelAndJoin()
             kotlinx.coroutines.Dispatchers.resetMain()
         }
     }

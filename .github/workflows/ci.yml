@@ -42,6 +42,9 @@ jobs:
       # ~/.gradle, чистит устаревшие записи и пишет сводку кэша в лог шага.
       - uses: gradle/actions/setup-gradle@v6
 
+      - name: Resolve Gradle plugins
+        run: bash .github/scripts/check-gradle-resolution.sh
+
       - name: Unit tests
         run: bash ./gradlew :app:testDebugUnitTest --no-daemon
 
@@ -112,6 +115,9 @@ jobs:
           packages: "platform-tools platforms;android-37.1 build-tools;37.0.0"
 
       - uses: gradle/actions/setup-gradle@v6
+
+      - name: Resolve Gradle plugins
+        run: bash .github/scripts/check-gradle-resolution.sh
 
       # GitHub-hosted раннер не состоит в группе kvm: без udev-правила
       # эмулятор стартует без аппаратной акселерации и виснет.
