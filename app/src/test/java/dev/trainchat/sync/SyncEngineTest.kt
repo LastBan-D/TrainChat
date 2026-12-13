@@ -37,6 +37,19 @@ class SyncEngineTest {
     }
 
     @Test
+    fun `guest captures the anchor delivered immediately after start`() = runTest {
+        val transport = FakeTransport()
+        val engine = SyncEngine(transport = transport, scope = backgroundScope, isHost = { false })
+        val anchor = PlaybackAnchorMessage(positionMs = 5_000, hostTimeNanos = 100, playing = true)
+
+        engine.start()
+        transport.deliver(anchor)
+        runCurrent()
+
+        assertEquals(anchor, engine.remoteAnchor.value)
+    }
+
+    @Test
     fun `guest estimates offset from pong`() = runTest {
         var now = 1_000_000_000L
         val transport = FakeTransport()

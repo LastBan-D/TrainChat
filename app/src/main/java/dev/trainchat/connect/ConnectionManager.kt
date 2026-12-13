@@ -701,6 +701,9 @@ class ConnectionManager(
                 bestEffort { session.send(Bye(reason = "identity_conflict")) }
                 throw ConnectionRejectedException("Устройство с таким id уже подключено")
             }
+            // Гость может отправить первое сообщение сразу после Welcome.
+            // К этому моменту транспорт хоста уже подписан на сессию.
+            session.send(Welcome(deviceName = deviceName.take(32), media = localMedia()))
             _peer.value = session.peer.value
             peerWatch = scope.launch {
                 session.peer.collect { info ->
@@ -977,14 +980,6 @@ class ConnectionManager(
                     // не приветствуем мёртвую сессию — иначе на миг появится
                     // фантомный участник и «гость присоединился/покинул».
                     throw java.io.IOException("Сессия гостя закрылась до подтверждения")
-                }
-                bestEffort {
-                    session.send(
-                        Welcome(
-                            deviceName = deviceName.take(32),
-                            media = localMedia(),
-                        ),
-                    )
                 }
             } else {
                 if (!isStillWanted()) {

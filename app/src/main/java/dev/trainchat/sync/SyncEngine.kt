@@ -9,6 +9,7 @@ import dev.trainchat.proto.PlaybackCommand
 import dev.trainchat.proto.Pong
 import dev.trainchat.util.bestEffort
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -93,7 +94,7 @@ class SyncEngine(
 
     fun start() {
         if (job != null) return
-        job = scope.launch {
+        job = scope.launch(start = CoroutineStart.UNDISPATCHED) {
             transport.incoming.collect { message -> handle(message) }
         }
         if (!isHost()) {

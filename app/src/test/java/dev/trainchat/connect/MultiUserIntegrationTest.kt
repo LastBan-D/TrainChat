@@ -9,6 +9,7 @@ import dev.trainchat.proto.PlaybackAction
 import dev.trainchat.sync.SyncEngine
 import java.util.Base64
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
@@ -168,8 +169,7 @@ class MultiUserIntegrationTest {
             withTimeout(20_000) {
                 guestSync.remoteAnchor.first { it?.positionMs == 5_000L }
             }
-            val command = async { hostSync.commands.first() }
-            delay(100)
+            val command = async(start = CoroutineStart.UNDISPATCHED) { hostSync.commands.first() }
             guestSync.sendCommand(PlaybackAction.SEEK, 7_000)
             withTimeout(20_000) { command.await() }
             hostSync.stop()
