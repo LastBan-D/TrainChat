@@ -11,8 +11,8 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
 import androidx.test.uiautomator.UiDevice
-import androidx.test.uiautomator.Until
 import dev.trainchat.di.AppGraph
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -25,8 +25,8 @@ import org.junit.runner.RunWith
  * платформе; здесь важно, что Activity реально создаётся, `AppGraph`
  * инициализируется, а Compose-дерево строится на настоящем Android.
  *
- * Тест отказа в разрешении рассчитан на чистую установку: если Wi-Fi-доступ
- * уже выдан, системный диалог не появится и карточка отказа не покажется.
+ * Тест отказа в разрешении рассчитан на чистую установку: если доступ
+ * к медиа уже выдан, системный диалог не появится и ошибка не покажется.
  * Перед прогоном удаляйте `dev.trainchat` и `dev.trainchat.test`.
  */
 @RunWith(AndroidJUnit4::class)
@@ -82,44 +82,80 @@ class MainActivitySmokeTest {
     }
 
     @Test
-    fun wifiPermissionDeniedShowsRetry() {
-        compose.onNodeWithText("Начать").performClick()
-        waitForText("Присоединиться")
-        compose.onNodeWithText("Присоединиться").performClick()
+    fun mediaPermissionDeniedShowsRetryError() {
+        // Сценарий отказа проверяем на библиотеке, а не на экране
+        // присоединения: его первая отрисовка в debug-сборке на эмуляторе
+        // с программным рендером занимает десятки секунд, а текст ошибки
+        // медиа-доступа не зависит от состояния подключения и не исчезает.
+        openTab("Библиотека")
+        waitForText("Сканировать")
 
-        denyPermissionDialog()
+        compose.onNodeWithText("Сканировать").performClick()
+        // Первый диалог обязан появиться: иначе установка не чистая
+        // (доступ уже выдан) или образ не совпал ни с одним селектором.
+        assertTrue(
+            "permission dialog did not appear - clean install?",
+            denyPermissionDialog(timeoutMillis = 120_000),
+        )
 
-        waitForText("Нужен доступ к Wi-Fi")
-        compose.onNodeWithText("Разрешить").assertIsDisplayed()
+        waitForText("Нет доступа к видео. Разрешите чтение медиа.", timeoutMillis = 60_000)
+        compose.onNodeWithText("Сканировать").assertIsDisplayed()
 
         // Повтор запроса: диалог может как появиться снова, так и сразу
-        // вернуть отказ после первого запрета. В обоих случаях карточка
-        // с кнопкой повтора должна остаться на месте.
-        compose.onNodeWithText("Разрешить").performClick()
-        denyPermissionDialog(timeoutMillis = 4_000)
-        waitForText("Нужен доступ к Wi-Fi")
-        compose.onNodeWithText("Разрешить").assertIsDisplayed()
+        // вернуть отказ после первого запрета. В обоих случаях ошибка
+        // остаётся на месте, а кнопка повтора доступна.
+        compose.onNodeWithText("Сканировать").performClick()
+        denyPermissionDialog(timeoutMillis = 60_000)
+        waitForText("Нет доступа к видео. Разрешите чтение медиа.", timeoutMillis = 60_000)
+        compose.onNodeWithText("Сканировать").assertIsDisplayed()
     }
 
     private fun openTab(label: String) {
         compose.onNode(hasText(label) and isSelectable()).performClick()
     }
 
-    private fun waitForText(text: String, timeoutMillis: Long = 5_000) {
+    private fun waitForText(text: String, timeoutMillis: Long = 15_000) {
         compose.waitUntil(timeoutMillis) {
-            compose.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty()
+            // Пока системный диалог разрешений наверху, Compose-правило не
+            // видит ни одного корневого узла и бросает IllegalStateException.
+            // Это не повод падать: ждём, пока приложение снова станет активным.
+            try {
+                compose.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty()
+            } catch (e: IllegalStateException) {
+                false
+            }
         }
     }
 
     /**
      * Нажимает «Запретить» в системном диалоге, если он появился.
      *
-     * `permission_deny_button` одинаков на AOSP и Google-образцах API 31–36;
-     * пакет указывать нельзя: на разных образах он `com.android.*` или
-     * `com.google.android.*`.
+     * Селектор — полное имя ресурса: голое `permission_deny_button` с полным
+     * именем узла не совпадает. Пакет зависит от образа (`com.google.android.*`
+     * на Google-образах, `com.android.*` на AOSP), поэтому пробуем оба полных
+     * имени и текстовые варианты кнопки.
      */
-    private fun denyPermissionDialog(timeoutMillis: Long = 5_000) {
+    private fun denyPermissionDialog(timeoutMillis: Long): Boolean {
         val device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
-        device.wait(Until.findObject(By.res("permission_deny_button")), timeoutMillis)?.click()
+        val selectors = listOf(
+            By.res("com.android.permissioncontroller", "permission_deny_button"),
+            By.res("com.google.android.permissioncontroller", "permission_deny_button"),
+            By.res("permission_deny_button"),
+            By.text("Don\u2019t allow"),
+            By.text("Don't allow"),
+            By.text("Запретить"),
+        )
+        val deadline = System.currentTimeMillis() + timeoutMillis
+        while (System.currentTimeMillis() < deadline) {
+            for (selector in selectors) {
+                val deny = device.findObject(selector)
+                if (deny != null) {
+                    deny.click()
+                    return true
+                }
+            }
+            Thread.sleep(500)
+        }
+        return false
     }
 }
