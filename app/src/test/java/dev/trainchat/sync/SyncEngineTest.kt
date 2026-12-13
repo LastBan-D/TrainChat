@@ -193,6 +193,81 @@ class SyncEngineTest {
     }
 
     @Test
+    fun `guest closes a quarter-second start offset in one tick`() = runTest {
+        // Трасса 14.12: после старта гость отстаёт на 150–430 мс, а подстройка
+        // скоростью (≤50 мс/с) держала расхождение выше 100 мс больше пяти секунд.
+        var now = 8_000_000_000L
+        val transport = FakeTransport()
+        val engine = SyncEngine(
+            transport = transport,
+            scope = backgroundScope,
+            isHost = { false },
+            clockNanos = { now },
+        )
+        engine.start()
+        engine.setPlaybackActive(true)
+        runCurrent()
+
+        val ping = transport.sent.filterIsInstance<Ping>().first()
+        now += 10_000_000
+        transport.deliver(
+            Pong(
+                nonce = ping.nonce,
+                receivedAtNanos = ping.sentAtNanos + 5_000_000,
+                sentAtNanos = ping.sentAtNanos + 6_000_000,
+            ),
+        )
+        runCurrent()
+
+        transport.deliver(
+            PlaybackAnchorMessage(positionMs = 5_000, hostTimeNanos = now, playing = true),
+        )
+        runCurrent()
+
+        val correction = engine.correctionFor(currentPositionMs = 4_750)
+
+        assertNotNull(correction)
+        assertEquals("догон должен быть сразу, а не за пять секунд", 5_000L, correction!!.seekToMs)
+    }
+
+    @Test
+    fun `guest smooths a small offset with speed`() = runTest {
+        var now = 8_500_000_000L
+        val transport = FakeTransport()
+        val engine = SyncEngine(
+            transport = transport,
+            scope = backgroundScope,
+            isHost = { false },
+            clockNanos = { now },
+        )
+        engine.start()
+        engine.setPlaybackActive(true)
+        runCurrent()
+
+        val ping = transport.sent.filterIsInstance<Ping>().first()
+        now += 10_000_000
+        transport.deliver(
+            Pong(
+                nonce = ping.nonce,
+                receivedAtNanos = ping.sentAtNanos + 5_000_000,
+                sentAtNanos = ping.sentAtNanos + 6_000_000,
+            ),
+        )
+        runCurrent()
+
+        transport.deliver(
+            PlaybackAnchorMessage(positionMs = 5_000, hostTimeNanos = now, playing = true),
+        )
+        runCurrent()
+
+        val correction = engine.correctionFor(currentPositionMs = 4_920)
+
+        assertNotNull(correction)
+        assertNull("мелкое расхождение нельзя закрывать перемоткой", correction!!.seekToMs)
+        assertTrue("ошибка 80 мс должна выравниваться скоростью", correction.speed != null)
+    }
+
+    @Test
     fun `guest follows host seek while paused`() = runTest {
         var now = 3_500_000_000L
         val transport = FakeTransport()

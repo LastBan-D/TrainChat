@@ -47,7 +47,14 @@ sealed interface DriftDecision {
  */
 class DriftController(
     private val deadZoneMs: Long = 40,
-    private val seekThresholdMs: Long = 300,
+    /**
+     * Порог мгновенной перемотки. По трассе 14.12 расхождение после старта и
+     * перемотки — 150–430 мс, а подстройка скоростью закрывает не больше
+     * 50 мс/с: порог 300 мс оставлял плеер вне допуска 100 мс больше пяти
+     * секунд. Перемотка на 0,12–0,3 с выглядит как пропуск нескольких кадров
+     * и заканчивает догон за один цикл.
+     */
+    private val seekThresholdMs: Long = 120,
     private val maxSpeedDelta: Double = 0.05,
 ) {
 
