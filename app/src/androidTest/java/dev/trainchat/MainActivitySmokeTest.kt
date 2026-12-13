@@ -1,5 +1,7 @@
 package dev.trainchat
 
+import android.content.pm.PackageManager
+import android.os.Build
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isSelectable
@@ -12,6 +14,8 @@ import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
 import androidx.test.uiautomator.UiDevice
 import dev.trainchat.di.AppGraph
+import dev.trainchat.media.MediaPermissions
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -25,9 +29,11 @@ import org.junit.runner.RunWith
  * платформе; здесь важно, что Activity реально создаётся, `AppGraph`
  * инициализируется, а Compose-дерево строится на настоящем Android.
  *
- * Тест отказа в разрешении рассчитан на чистую установку: если доступ
- * к медиа уже выдан, системный диалог не появится и ошибка не покажется.
- * Перед прогоном удаляйте `dev.trainchat` и `dev.trainchat.test`.
+ * Тест отказа в разрешении рассчитан на чистую установку: `:app:connectedDebugAndroidTest`
+ * переустанавливает приложение, но при повторных запусках через `am instrument`
+ * на том же эмуляторе доступ к медиа мог уже выдаться. Такой случай тест
+ * ловит сразу по `checkSelfPermission`, а не ждёт полный таймаут диалога;
+ * лечение — `pm clear dev.trainchat` (или удаление пакетов) перед прогоном.
  */
 @RunWith(AndroidJUnit4::class)
 class MainActivitySmokeTest {
@@ -90,6 +96,16 @@ class MainActivitySmokeTest {
         openTab("Библиотека")
         waitForText("Сканировать")
 
+        // Fail-fast вместо 120 с ожидания диалога, которого не будет:
+        // доступ уже выдан с прошлого запуска на этом эмуляторе.
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        assertFalse(
+            "media permission already granted - reinstall the app cleanly before this test",
+            MediaPermissions.hasAccess(Build.VERSION.SDK_INT) { permission ->
+                context.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
+            },
+        )
+
         compose.onNodeWithText("Сканировать").performClick()
         // Первый диалог обязан появиться: иначе установка не чистая
         // (доступ уже выдан) или образ не совпал ни с одним селектором.
@@ -102,10 +118,13 @@ class MainActivitySmokeTest {
         compose.onNodeWithText("Сканировать").assertIsDisplayed()
 
         // Повтор запроса: диалог может как появиться снова, так и сразу
-        // вернуть отказ после первого запрета. В обоих случаях ошибка
-        // остаётся на месте, а кнопка повтора доступна.
+        // вернуть отказ после первого запрета (auto-deny, ждать тут нечего).
+        // Проверяем, что кнопка повтора кликабельна и состояние ошибки не
+        // сбросилось; сам факт повторного callback тем же текстом ошибки
+        // по UI не отличить, поэтому диалог ждём недолго и результат
+        // второго ожидания не требуем.
         compose.onNodeWithText("Сканировать").performClick()
-        denyPermissionDialog(timeoutMillis = 60_000)
+        denyPermissionDialog(timeoutMillis = 15_000)
         waitForText("Нет доступа к видео. Разрешите чтение медиа.", timeoutMillis = 60_000)
         compose.onNodeWithText("Сканировать").assertIsDisplayed()
     }
@@ -140,7 +159,6 @@ class MainActivitySmokeTest {
         val selectors = listOf(
             By.res("com.android.permissioncontroller", "permission_deny_button"),
             By.res("com.google.android.permissioncontroller", "permission_deny_button"),
-            By.res("permission_deny_button"),
             By.text("Don\u2019t allow"),
             By.text("Don't allow"),
             By.text("Запретить"),
@@ -150,6 +168,8 @@ class MainActivitySmokeTest {
             for (selector in selectors) {
                 val deny = device.findObject(selector)
                 if (deny != null) {
+                    // UiObject2.click() в UiAutomator 2.4.1 возвращает Unit,
+                    // успех подтверждает последующий waitForText в тесте.
                     deny.click()
                     return true
                 }
