@@ -54,17 +54,19 @@ internal fun PlaybackSyncBridge(player: ExoPlayer, playbackTicker: PlaybackTicke
                     reason == Player.PLAY_WHEN_READY_CHANGE_REASON_REMOTE
                 if (AppGraph.connection.isHost) {
                     publishImmediately(player.currentPosition)
-                } else if (localCommand &&
-                    !sync.backgroundPaused &&
-                    !RemoteControlGuard.shouldSuppress(player.currentPosition)
-                ) {
-                    sync.noteLocalChange()
-                    uiScope.launch {
-                        bestEffort {
-                            sync.sendCommand(
-                                action = if (playWhenReady) PlaybackAction.PLAY else PlaybackAction.PAUSE,
-                                positionMs = player.currentPosition,
-                            )
+                } else if (localCommand && !RemoteControlGuard.shouldSuppress(player.currentPosition)) {
+                    // Явный play из шторки/локскрина в фоне снимает фоновую паузу:
+                    // иначе команда гостя была бы проглочена до возврата в UI.
+                    if (playWhenReady && sync.backgroundPaused) sync.backgroundPaused = false
+                    if (!sync.backgroundPaused) {
+                        sync.noteLocalChange()
+                        uiScope.launch {
+                            bestEffort {
+                                sync.sendCommand(
+                                    action = if (playWhenReady) PlaybackAction.PLAY else PlaybackAction.PAUSE,
+                                    positionMs = player.currentPosition,
+                                )
+                            }
                         }
                     }
                 }

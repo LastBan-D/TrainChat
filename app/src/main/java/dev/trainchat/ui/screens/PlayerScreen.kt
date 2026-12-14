@@ -23,6 +23,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -30,10 +31,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
@@ -44,8 +43,7 @@ import dev.trainchat.di.AppGraph
 import dev.trainchat.media.MediaLibraryStore
 import dev.trainchat.media.MovieLibrary
 import dev.trainchat.media.PlaybackController
-import dev.trainchat.media.RemoteControlGuard
-import dev.trainchat.ui.player.PlaybackNotification
+import dev.trainchat.service.PlaybackService
 import dev.trainchat.ui.player.PlaybackSyncBridge
 import dev.trainchat.ui.player.PlaybackTicker
 import dev.trainchat.ui.player.PlayerTopBar
@@ -113,15 +111,20 @@ fun PlayerScreen(
     // и колбэков плеера не учитывает смену конфигурации
     // (LocalContextGetResourceValueCall).
     val playerFileErrorText = stringResource(R.string.player_error_file)
-    var chatState by remember { mutableStateOf(ChatDockState.Peek) }
-    var controlsVisible by remember { mutableStateOf(true) }
-    var fullscreen by remember { mutableStateOf(false) }
-    val player = remember { PlaybackController.get(context) }
+    var chatState by rememberSaveable { mutableStateOf(ChatDockState.Peek) }
+    var controlsVisible by rememberSaveable { mutableStateOf(true) }
+    var fullscreen by rememberSaveable { mutableStateOf(false) }
+    // После явного stop сервис освобождает плеер и увеличивает generation:
+    // экран пересоздаёт ExoPlayer и заново готовит выбранный фильм.
+    val playerGeneration by PlaybackController.generation.collectAsState()
+    val player = remember(playerGeneration) { PlaybackController.get(context) }
+    // Уведомление и foreground-режим mediaPlayback живут в PlaybackService,
+    // а не в композиции экрана: переход в чат/настройки их не снимает.
+    LaunchedEffect(player) { PlaybackService.start(context) }
     // Тик позиции изолирован в holder: корень не читает бегущие секунды,
     // иначе весь экран (включая чат) пересобирался бы каждые 500 мс.
     val playbackTicker = rememberPlaybackTicker(player)
     val isPlaying by playbackTicker.isPlaying
-    PlaybackNotification(player)
     val sync = AppGraph.sync
     val activity = context as? android.app.Activity
 
@@ -155,43 +158,24 @@ fun PlayerScreen(
         onDispose { view.keepScreenOn = false }
     }
 
-    val lifecycle = LocalLifecycleOwner.current.lifecycle
-    DisposableEffect(lifecycle, player) {
-        val observer = LifecycleEventObserver { _, event ->
-            when (event) {
-                Lifecycle.Event.ON_STOP -> {
-                    if (SettingsStore.pauseInBackground) {
-                        // Ушли в фон/на звонок — ставим на паузу, чтобы не терять
-                        // синхронизацию и не тратить батарею без зрителя.
-                        // Это локальная пауза: хосту она уходить не должна, и
-                        // синхронизация не должна её снимать до возврата в UI.
-                        // Флаг ставим и при буферизации: playWhenReady уже true,
-                        // и хост своим play() иначе запустил бы звук в кармане.
-                        sync.backgroundPaused = true
-                        if (player.playWhenReady || player.isPlaying) {
-                            RemoteControlGuard.markRemoteChange(player.currentPosition)
-                            player.pause()
-                        }
-                    }
-                }
-
-                Lifecycle.Event.ON_START -> sync.backgroundPaused = false
-                else -> Unit
-            }
-        }
-        lifecycle.addObserver(observer)
-        onDispose { lifecycle.removeObserver(observer) }
-    }
+    // Глобальная «пауза в фоне» перенесена в AppGraph/BackgroundPauseController
+    // и слушает ProcessLifecycleOwner, а не lifecycle экрана PlayerScreen.
 
     // Тик позиции живёт в rememberPlaybackTicker(player) выше: корень
     // не читает позицию, чтобы бегущие секунды не инвалидировали весь экран.
 
-    LaunchedEffect(uri) {
+    LaunchedEffect(uri, player) {
         val selected = uri ?: return@LaunchedEffect
         playerError = null
         val freshMedia = player.currentMediaItem?.localConfiguration?.uri != selected
         if (freshMedia) {
-            player.setMediaItem(MediaItem.fromUri(selected))
+            val title = MovieLibrary.name.value?.takeIf { it.isNotBlank() }
+            player.setMediaItem(
+                MediaItem.Builder()
+                    .setUri(selected)
+                    .setMediaMetadata(MediaMetadata.Builder().setTitle(title).build())
+                    .build(),
+            )
             player.prepare()
         }
         MediaLibraryStore.markPlayed(selected)
@@ -207,9 +191,10 @@ fun PlayerScreen(
         }
     }
 
-    DisposableEffect(uri) {
+    DisposableEffect(uri, player) {
         onDispose {
             val selected = uri ?: return@onDispose
+            if (player.isReleased) return@onDispose
             val duration = player.duration
             val position = player.currentPosition
             val save = if (duration > 0 && position < duration - 5_000L) position else 0L
@@ -225,9 +210,13 @@ fun PlayerScreen(
 
     val inRoom = connectionStatus != ConnectionStatus.Idle
     // Новая комната открывается в том же составе экрана: не показываем
-    // панель в состоянии, оставшемся от прошлой комнаты.
+    // панель в состоянии, оставшемся от прошлой комнаты. Сброс — только на
+    // переходе «были в комнате → вышли», чтобы не затирать восстановленный
+    // chat dock после process death, пока сессия ещё восстанавливается.
+    var wasInRoom by remember { mutableStateOf(inRoom) }
     LaunchedEffect(inRoom) {
-        if (!inRoom) chatState = ChatDockState.Peek
+        if (wasInRoom && !inRoom) chatState = ChatDockState.Peek
+        wasInRoom = inRoom
     }
     // Без связи панель всё равно открывается: внутри неё видно «Нет связи»,
     // иначе нажатие на конверт молча ничего не делало.

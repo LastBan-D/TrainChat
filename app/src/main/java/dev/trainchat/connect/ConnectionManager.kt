@@ -147,7 +147,16 @@ class ConnectionManager(
      * занимал бы все слоты и комната была бы недоступна легальным гостям.
      */
     private val preAuthLimiter = PreAuthLimiter()
-    private val hostServer = HostServer(scope, deviceName, hotspot, localAddressEntries, backoff, peerJobs, preAuthLimiter)
+    private val hostServer = HostServer(
+        scope,
+        deviceName,
+        hotspot,
+        localAddressEntries,
+        backoff,
+        peerJobs,
+        preAuthLimiter,
+        identity::publicKeyBase64,
+    )
 
     // Одобрение действует в пределах текущего хостинга.
     @Volatile
@@ -251,7 +260,7 @@ class ConnectionManager(
                     override fun room(payload: PairingPayload) {
                         _pairing.value = payload
                         _lastPayload.value = payload
-                        saveSession(Role.HOST)
+                        saveSession(Role.HOST, stage = "hosting")
                     }
 
                     override fun fail(error: Throwable) = this@ConnectionManager.fail(error)
@@ -431,9 +440,12 @@ class ConnectionManager(
         var peerWatch: Job? = null
         try {
             established = try {
-                establishment.establish(link, psk, Role.HOST) {
-                    attemptGeneration == generation && roleOfSession == Role.HOST
-                }
+                establishment.establish(
+                    link = link,
+                    psk = psk,
+                    role = Role.HOST,
+                    isStillWanted = { attemptGeneration == generation && roleOfSession == Role.HOST },
+                )
             } finally {
                 // Рукопожатие завершено (успехом или отказом): pre-auth слот
                 // больше не нужен, его нельзя держать до конца сессии.
@@ -531,7 +543,17 @@ class ConnectionManager(
         var liveness: Job? = null
         var peerWatch: Job? = null
         try {
-            established = establishment.establish(link, psk, role, isStillWanted)
+            established = establishment.establish(
+                link = link,
+                psk = psk,
+                role = role,
+                isStillWanted = isStillWanted,
+                pinnedHostSigningKey = if (role == Role.GUEST) {
+                    _lastPayload.value?.hostSigningKey
+                } else {
+                    null
+                },
+            )
             // Пока шло рукопожатие, комнату закрыли или начали новое
             // подключение: не публикуем устаревшее состояние.
             if (!isStillWanted()) return null
@@ -550,7 +572,7 @@ class ConnectionManager(
                 }
             }
             _status.value = ConnectionStatus.Connected
-            if (isStillWanted()) saveSession(role)
+            if (isStillWanted()) saveSession(role, stage = "connected")
             DiagnosticsLog.add("подключено: ${session.peer.value?.name ?: "собеседник"}")
 
             liveness = scope.launch { runLivenessLoop(scope, link, session) }
@@ -605,10 +627,10 @@ class ConnectionManager(
         _failure.value = null
     }
 
-    private fun saveSession(role: Role) {
+    private fun saveSession(role: Role, stage: String = "connected") {
         val payload = if (role == Role.HOST) _pairing.value else _lastPayload.value
         if (payload == null) return
-        RoomHistoryRepository.saveSessionAsync(role.name.lowercase(), payload)
+        RoomHistoryRepository.saveSessionAsync(role.name.lowercase(), payload, stage)
     }
 
     private fun isTransientWifiError(error: WifiSetupException): Boolean = when (error.kind) {

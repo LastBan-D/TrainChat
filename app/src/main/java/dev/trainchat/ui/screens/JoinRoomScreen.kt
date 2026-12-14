@@ -24,6 +24,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
@@ -67,12 +68,16 @@ fun JoinRoomScreen(
     val failure by connection.failure.collectAsState()
     val peer by connection.peer.collectAsState()
 
-    var scanError by remember { mutableStateOf<String?>(null) }
-    var manualIp by remember { mutableStateOf("") }
-    var roomCode by remember { mutableStateOf("") }
-    var showAdvanced by remember { mutableStateOf(false) }
-    var lastPayload by remember { mutableStateOf<PairingPayload?>(null) }
-    var scannerKey by remember { mutableIntStateOf(0) }
+    var scanError by rememberSaveable { mutableStateOf<String?>(null) }
+    var manualIp by rememberSaveable { mutableStateOf("") }
+    var roomCode by rememberSaveable { mutableStateOf("") }
+    var showAdvanced by rememberSaveable { mutableStateOf(false) }
+    // PairingPayload не Parcelable: в saved state храним только encode()-строку.
+    var lastPayloadEncoded by rememberSaveable { mutableStateOf<String?>(null) }
+    val lastPayload = remember(lastPayloadEncoded) {
+        lastPayloadEncoded?.let { runCatching { PairingPayload.decode(it) }.getOrNull() }
+    }
+    var scannerKey by rememberSaveable { mutableIntStateOf(0) }
     val scrollScope = rememberCoroutineScope()
     val ipRequester = remember { BringIntoViewRequester() }
     val codeRequester = remember { BringIntoViewRequester() }
@@ -175,7 +180,7 @@ fun JoinRoomScreen(
                     JoinQrSection(
                         scannerKey = scannerKey,
                         onDecoded = { payload ->
-                            lastPayload = payload
+                            lastPayloadEncoded = payload.encode()
                             scanError = null
                             connection.join(payload)
                         },
@@ -242,7 +247,7 @@ fun JoinRoomScreen(
                         onJoin = {
                             runCatching { PairingPayload.decode(roomCode.trim()) }
                                 .onSuccess {
-                                    lastPayload = it
+                                    lastPayloadEncoded = it.encode()
                                     scanError = null
                                     connection.join(it)
                                 }

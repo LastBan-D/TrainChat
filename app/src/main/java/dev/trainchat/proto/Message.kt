@@ -173,6 +173,12 @@ data class ChatImageChunk(
 data class ChatAck(
     val id: String,
     val read: Boolean = false,
+    val senderId: String? = null,
+    val senderKey: String? = null,
+    /** Автор подтверждаемого сообщения: ack принимается только адресатом. */
+    val to: String? = null,
+    /** Подпись по [dev.trainchat.crypto.MessageSigner.ackPayload]. */
+    val signature: String? = null,
 ) : Message()
 
 @Serializable
@@ -220,6 +226,10 @@ enum class PlaybackAction { PLAY, PAUSE, SEEK }
 data class PlaybackCommand(
     val action: PlaybackAction,
     val positionMs: Long,
+    val senderId: String? = null,
+    val senderKey: String? = null,
+    /** Подпись по [dev.trainchat.crypto.MessageSigner.playbackCommandPayload]. */
+    val signature: String? = null,
 ) : Message()
 
 @Serializable

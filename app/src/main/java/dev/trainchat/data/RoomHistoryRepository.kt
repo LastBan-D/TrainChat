@@ -51,6 +51,8 @@ data class LastSession(
     val role: String,
     val payload: String,
     val savedAt: Long,
+    /** Последний известный этап: connecting / hosting / connected. */
+    val stage: String = "connected",
 )
 
 /** Новый формат файла: история комнат и последняя сессия в одном шифре. */
@@ -137,6 +139,11 @@ object RoomHistoryRepository {
     private val _lastSession = MutableStateFlow<LastSession?>(null)
     val lastSession: StateFlow<LastSession?> = _lastSession.asStateFlow()
 
+    private val _loaded = MutableStateFlow(false)
+
+    /** Асинхронная загрузка завершена (успешно или с ошибкой чтения). */
+    val loaded: StateFlow<Boolean> = _loaded.asStateFlow()
+
     fun init(context: Context) {
         if (initialized) return
         val appContext = context.applicationContext
@@ -154,6 +161,7 @@ object RoomHistoryRepository {
                 // Файл не прочитан: не перезаписываем его и не мигрируем
                 // legacy-prefs, иначе транзиентный сбой станет потерей.
                 initialized = true
+                _loaded.value = true
                 return
             }
             if (loaded.rewrite) {
@@ -161,6 +169,7 @@ object RoomHistoryRepository {
             }
             migrateLegacyPrefs(appContext)
             initialized = true
+            _loaded.value = true
         }
     }
 
@@ -198,8 +207,8 @@ object RoomHistoryRepository {
         enqueue { remember(payload, peerName, wasHost) }
     }
 
-    fun saveSessionAsync(role: String, payload: PairingPayload) {
-        enqueue { saveSession(role, payload) }
+    fun saveSessionAsync(role: String, payload: PairingPayload, stage: String = "connected") {
+        enqueue { saveSession(role, payload, stage) }
     }
 
     fun clearLastSessionAsync() {
@@ -248,7 +257,7 @@ object RoomHistoryRepository {
      * и пароль живут только в этом процессе, после перезапуска «Вернуться»
      * отправил бы гостя в несуществующую сеть.
      */
-    private fun saveSession(role: String, payload: PairingPayload) {
+    private fun saveSession(role: String, payload: PairingPayload, stage: String) {
         synchronized(lock) {
             if (!initialized || readFailed) return
             _lastSession.value = if (payload.hasWifi) {
@@ -258,6 +267,7 @@ object RoomHistoryRepository {
                     role = role,
                     payload = payload.encode(),
                     savedAt = System.currentTimeMillis(),
+                    stage = stage,
                 )
             }
             writeLocked(_entries.value, _lastSession.value)
@@ -425,6 +435,7 @@ object RoomHistoryRepository {
                 _issue.value = null
                 _entries.value = emptyList()
                 _lastSession.value = null
+                _loaded.value = false
             }
         }
     }

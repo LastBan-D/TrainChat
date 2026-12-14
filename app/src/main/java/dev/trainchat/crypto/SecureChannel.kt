@@ -72,6 +72,12 @@ class SecureChannel(
     private var receiveCounter: Long = 0
     private var decryptJob: Job? = null
 
+    /** SHA-256 транскрипта рукопожатия: привязывает proof Hello к этой сессии. */
+    @Volatile
+    private var binding: ByteArray = ByteArray(0)
+
+    fun channelBinding(): ByteArray = if (_state.value == SecureChannelState.Ready) binding.copyOf() else ByteArray(0)
+
     suspend fun handshake() {
         _state.value = SecureChannelState.Handshaking
         try {
@@ -123,6 +129,7 @@ class SecureChannel(
             sendMutex.withLock {
                 sendKey.fill(0)
                 receiveKey.fill(0)
+                binding.fill(0)
             }
         }
     }
@@ -200,6 +207,21 @@ class SecureChannel(
         keyMaterial.fill(0)
         sharedSecret.fill(0)
 
+        val guestPublic: ByteArray
+        val hostPublic: ByteArray
+        if (role == Role.GUEST) {
+            guestPublic = myPublic
+            hostPublic = peerPublicBytes
+        } else {
+            guestPublic = peerPublicBytes
+            hostPublic = myPublic
+        }
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        digest.update(BINDING_LABEL)
+        digest.update(guestPublic)
+        digest.update(hostPublic)
+        binding = digest.digest()
+
         return if (role == Role.GUEST) {
             guestToHost to hostToGuest
         } else {
@@ -276,6 +298,7 @@ class SecureChannel(
 
     private companion object {
         val INFO: ByteArray = "trainchat/v1/session".toByteArray()
+        val BINDING_LABEL: ByteArray = "trainchat/v1/binding".toByteArray()
 
         /** Лимит полезной нагрузки: 65535 байт кадра минус 16 байт GCM-тега. */
         const val MAX_PLAINTEXT: Int = 0xFFFF - 16

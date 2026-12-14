@@ -2,10 +2,12 @@ package dev.trainchat.chat
 
 import dev.trainchat.crypto.DeviceIdentity
 import dev.trainchat.crypto.MessageSigner
+import dev.trainchat.proto.ChatAck
 import dev.trainchat.proto.ChatDelete
 import dev.trainchat.proto.ChatEdit
 import dev.trainchat.proto.ChatImageChunk
 import dev.trainchat.proto.ChatMessageWire
+import dev.trainchat.proto.PlaybackCommand
 import dev.trainchat.proto.Reaction
 
 internal class ChatMessageSigning(private val identity: DeviceIdentity, private val roomId: () -> String) {
@@ -30,6 +32,16 @@ internal class ChatMessageSigning(private val identity: DeviceIdentity, private 
     )
 
     fun sign(message: ChatImageChunk): ChatImageChunk = message.copy(
+        senderKey = identity.publicKeyBase64(),
+        signature = identity.sign(canonicalPayload(roomId(), message)),
+    )
+
+    fun sign(message: ChatAck): ChatAck = message.copy(
+        senderKey = identity.publicKeyBase64(),
+        signature = identity.sign(canonicalPayload(roomId(), message)),
+    )
+
+    fun sign(message: PlaybackCommand): PlaybackCommand = message.copy(
         senderKey = identity.publicKeyBase64(),
         signature = identity.sign(canonicalPayload(roomId(), message)),
     )
@@ -73,4 +85,19 @@ internal fun canonicalPayload(roomId: String, message: ChatImageChunk): ByteArra
     index = message.index,
     total = message.total,
     data = message.data,
+)
+
+internal fun canonicalPayload(roomId: String, message: ChatAck): ByteArray = MessageSigner.ackPayload(
+    roomId = roomId,
+    senderId = message.senderId.orEmpty(),
+    id = message.id,
+    read = message.read,
+    to = message.to.orEmpty(),
+)
+
+internal fun canonicalPayload(roomId: String, message: PlaybackCommand): ByteArray = MessageSigner.playbackCommandPayload(
+    roomId = roomId,
+    senderId = message.senderId.orEmpty(),
+    action = message.action.name,
+    positionMs = message.positionMs,
 )

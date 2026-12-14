@@ -9,6 +9,8 @@ import dev.trainchat.proto.ChatMessageWire
 import dev.trainchat.proto.Message
 import dev.trainchat.proto.MessageSession
 import dev.trainchat.proto.Participant
+import dev.trainchat.proto.PlaybackAnchorMessage
+import dev.trainchat.proto.PlaybackCommand
 import dev.trainchat.proto.Reaction
 import dev.trainchat.proto.RoomParticipants
 import dev.trainchat.proto.SystemEvent
@@ -355,8 +357,21 @@ class SwitchableTransport(private val scope: CoroutineScope) : ChatTransport {
             }
 
             is ChatAck -> {
-                _incoming.emit(message)
-                relay(peer, message)
+                val accepted = signedFromPeerAccepted(
+                    senderId = message.senderId,
+                    senderKey = message.senderKey,
+                    signature = message.signature,
+                    expectedId = peer.info.id,
+                    expectedKey = peer.info.signingKey,
+                    payload = canonicalPayload(roomId, message),
+                )
+                if (!accepted) return
+                val enriched = message.copy(
+                    senderId = peer.info.id,
+                    senderKey = peer.info.signingKey.takeIf { it.isNotBlank() },
+                )
+                _incoming.emit(enriched)
+                relay(peer, enriched)
             }
 
             is ChatImageChunk -> {
@@ -387,16 +402,40 @@ class SwitchableTransport(private val scope: CoroutineScope) : ChatTransport {
             is SystemEvent -> Unit
 
             is dev.trainchat.proto.MediaUpdate -> {
+                // Медиа гостя обновляет только его карточку у хоста и не
+                // ретранслируется другим как «медиа хоста».
                 peer.info = peer.info.copy(media = message.media)
-                relay(peer, message)
             }
 
             is dev.trainchat.proto.ReadyState -> {
+                // Атрибуция по аутентифицированной сессии: гость меняет
+                // только собственную запись ready.
                 peer.ready = message.ready
                 publishParticipants()
             }
 
-            else -> _incoming.emit(message)
+            is PlaybackCommand -> {
+                val accepted = signedFromPeerAccepted(
+                    senderId = message.senderId,
+                    senderKey = message.senderKey,
+                    signature = message.signature,
+                    expectedId = peer.info.id,
+                    expectedKey = peer.info.signingKey,
+                    payload = canonicalPayload(roomId, message),
+                )
+                if (!accepted) return
+                val enriched = message.copy(
+                    senderId = peer.info.id,
+                    senderKey = peer.info.signingKey.takeIf { it.isNotBlank() },
+                )
+                _incoming.emit(enriched)
+            }
+
+            // Якоря публикует только хост; входящий от гостя игнорируем.
+            is PlaybackAnchorMessage -> Unit
+
+            // Неизвестные сообщения от гостя не пропускаем в общий поток.
+            else -> Unit
         }
     }
 
@@ -425,6 +464,7 @@ class SwitchableTransport(private val scope: CoroutineScope) : ChatTransport {
      * attach (реконнект) закрепление начинается заново: гарантия ограничена
      * сессией, а стабильность id между реконнектами обеспечивает хост.
      */
+    @Suppress("ReturnCount")
     private fun verifyFromHost(message: Message): Message? {
         val senderId: String?
         val senderKey: String?
@@ -466,6 +506,16 @@ class SwitchableTransport(private val scope: CoroutineScope) : ChatTransport {
                 payload = canonicalPayload(roomId, message)
             }
 
+            is ChatAck -> {
+                senderId = message.senderId
+                senderKey = message.senderKey
+                signature = message.signature
+                payload = canonicalPayload(roomId, message)
+            }
+
+            // Команды воспроизведения идут только от гостя хосту.
+            is PlaybackCommand -> return null
+
             else -> return message
         }
         if (signature.isNullOrBlank()) {
@@ -476,6 +526,9 @@ class SwitchableTransport(private val scope: CoroutineScope) : ChatTransport {
         val key = senderKey.orEmpty()
         if (id.isBlank() || key.isBlank()) return null
         if (!MessageSigner.verify(key, payload, signature)) return null
+        // Ключ хоста уже подтверждён Hello/QR — требуем именно его.
+        val host = peers.firstOrNull()?.info
+        if (host != null && id == host.id && key != host.signingKey) return null
         val pinned = pinnedKeys.putIfAbsent(id, key)
         if (pinned != null && pinned != key) return null
         return message

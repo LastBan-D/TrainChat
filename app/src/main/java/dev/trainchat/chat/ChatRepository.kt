@@ -164,6 +164,7 @@ class ChatRepository(
         maxTrackedIds = maxTrackedIds,
         imageDispatcher = imageDispatcher,
         isReady = { isChatReady() },
+        signAck = { signing.sign(it) },
         host = object : ChatInbox.Host {
             override val messages: List<ChatMessage> get() = _messages.value
 
@@ -387,15 +388,23 @@ class ChatRepository(
         // switchRoom во время цикла не должен отправить ack другому собеседнику.
         val toAck = _messages.value
             .filter { !it.isMine && !it.isSystem && it.status != MessageStatus.Read }
-        val ackIds = toAck.filter { inbox.wasReceived(it.id) }.map { it.id }
+        val ackTargets = toAck
+            .filter { inbox.wasReceived(it.id) }
+            .mapNotNull { message -> message.senderId?.takeIf { it.isNotBlank() }?.let { message.id to it } }
         val room = roomId
         toAck.forEach { message -> updateStatus(message.id, MessageStatus.Read) }
         // Прочитанное из истории (не полученное в этой сессии) помечаем
         // локально, но собеседнику не подтверждаем: за его часами мы не
         // следим, а в новой комнате это вообще другое устройство.
-        ackIds.forEach { id ->
+        ackTargets.forEach { (id, author) ->
             if (roomId == room) {
-                bestEffort { transport.send(ChatAck(id = id, read = true)) }
+                bestEffort {
+                    transport.send(
+                        signing.sign(
+                            ChatAck(id = id, read = true, senderId = localId, to = author),
+                        ),
+                    )
+                }
             }
         }
     }

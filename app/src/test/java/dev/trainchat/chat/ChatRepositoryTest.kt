@@ -225,7 +225,9 @@ class ChatRepositoryTest {
         repository.start()
         runCurrent()
 
-        transport.deliver(ChatMessageWire(id = "m1", text = "хай", sentAtMillis = 500L))
+        transport.deliver(
+            ChatMessageWire(id = "m1", text = "хай", sentAtMillis = 500L, senderId = "peer", senderKey = "key-peer"),
+        )
         runCurrent()
 
         repository.markRead()
@@ -264,7 +266,7 @@ class ChatRepositoryTest {
         runCurrent()
 
         repository.send("тест")
-        transport.deliver(ChatAck(id = "mine-1", read = true))
+        transport.deliver(ChatAck(id = "mine-1", read = true, senderId = "peer", to = "local"))
         runCurrent()
 
         assertEquals(MessageStatus.Read, repository.messages.value.single().status)
@@ -337,6 +339,8 @@ class ChatRepositoryTest {
             text = "",
             sentAtMillis = 1L,
             imageChunks = 3,
+            senderId = "author",
+            senderKey = "key-author",
         )
         transport.deliver(wire)
         runCurrent()
@@ -354,7 +358,14 @@ class ChatRepositoryTest {
 
         listOf("AAA", "BBB", "CCC").forEachIndexed { index, part ->
             transport.deliver(
-                ChatImageChunk(messageId = "img-retry", index = index, total = 3, data = part),
+                ChatImageChunk(
+                    messageId = "img-retry",
+                    index = index,
+                    total = 3,
+                    data = part,
+                    senderId = "author",
+                    senderKey = "key-author",
+                ),
             )
         }
         runCurrent()
@@ -902,17 +913,42 @@ class ChatRepositoryTest {
                 text = "",
                 sentAtMillis = 1L,
                 senderId = "author",
+                senderKey = "key-author",
                 imageChunks = 1,
             ),
         )
         transport.deliver(
-            ChatImageChunk(messageId = "photo-1", index = 0, total = 1, data = "AAAA", senderId = "other"),
+            ChatImageChunk(
+                messageId = "photo-1",
+                index = 0,
+                total = 1,
+                data = "AAAA",
+                senderId = "other",
+                senderKey = "key-other",
+            ),
+        )
+        transport.deliver(
+            ChatImageChunk(
+                messageId = "photo-1",
+                index = 0,
+                total = 1,
+                data = "AAAA",
+                senderId = "author",
+                senderKey = "key-other",
+            ),
         )
         runCurrent()
         assertEquals(null, repository.messages.value.single().imageBase64)
 
         transport.deliver(
-            ChatImageChunk(messageId = "photo-1", index = 0, total = 1, data = "BBBB", senderId = "author"),
+            ChatImageChunk(
+                messageId = "photo-1",
+                index = 0,
+                total = 1,
+                data = "BBBB",
+                senderId = "author",
+                senderKey = "key-author",
+            ),
         )
         runCurrent()
         assertEquals("BBBB", repository.messages.value.single().imageBase64)
@@ -975,7 +1011,16 @@ class ChatRepositoryTest {
         repository.start()
         runCurrent()
 
-        transport.deliver(ChatMessageWire(id = "p1", text = "", sentAtMillis = 1L, imageChunks = 3))
+        transport.deliver(
+            ChatMessageWire(
+                id = "p1",
+                text = "",
+                sentAtMillis = 1L,
+                imageChunks = 3,
+                senderId = "author",
+                senderKey = "key-author",
+            ),
+        )
         runCurrent()
         assertEquals(1, repository.pendingImageCount())
 
@@ -1520,7 +1565,15 @@ class ChatRepositoryTest {
             runCurrent()
 
             // Пришло уже в этой сессии, но с «часами» отправителя в прошлом.
-            transport.deliver(ChatMessageWire(id = "live", text = "сейчас", sentAtMillis = 1L))
+            transport.deliver(
+                ChatMessageWire(
+                    id = "live",
+                    text = "сейчас",
+                    sentAtMillis = 1L,
+                    senderId = "peer",
+                    senderKey = "key-peer",
+                ),
+            )
             runCurrent()
 
             repository.markRead()
@@ -1542,6 +1595,148 @@ class ChatRepositoryTest {
         } finally {
             Dispatchers.resetMain()
         }
+    }
+
+    @Test
+    fun `foreign photo header cannot hijack pending image`() = runTest {
+        val transport = FakeTransport()
+        val repository = ChatRepository(
+            transport,
+            backgroundScope,
+            imageDispatcher = UnconfinedTestDispatcher(testScheduler),
+        )
+        repository.start()
+        runCurrent()
+
+        transport.deliver(
+            ChatMessageWire(
+                id = "p1",
+                text = "",
+                sentAtMillis = 1L,
+                imageChunks = 2,
+                senderId = "author",
+                senderKey = "key-author",
+            ),
+        )
+        // Чужой заголовок с тем же id и один чанк от него.
+        transport.deliver(
+            ChatMessageWire(
+                id = "p1",
+                text = "",
+                sentAtMillis = 2L,
+                imageChunks = 1,
+                senderId = "other",
+                senderKey = "key-other",
+            ),
+        )
+        transport.deliver(
+            ChatImageChunk(
+                messageId = "p1",
+                index = 0,
+                total = 1,
+                data = "ZZZZ",
+                senderId = "other",
+                senderKey = "key-other",
+            ),
+        )
+        runCurrent()
+        assertEquals(null, repository.messages.value.single().imageBase64)
+
+        // Настоящий автор всё ещё может собрать своё фото.
+        transport.deliver(
+            ChatImageChunk(
+                messageId = "p1",
+                index = 0,
+                total = 2,
+                data = "AAAA",
+                senderId = "author",
+                senderKey = "key-author",
+            ),
+        )
+        transport.deliver(
+            ChatImageChunk(
+                messageId = "p1",
+                index = 1,
+                total = 2,
+                data = "BBBB",
+                senderId = "author",
+                senderKey = "key-author",
+            ),
+        )
+        runCurrent()
+        assertEquals("AAAABBBB", repository.messages.value.single().imageBase64)
+    }
+
+    @Test
+    fun `same author with another key cannot restart pending image`() = runTest {
+        val transport = FakeTransport()
+        val repository = ChatRepository(
+            transport,
+            backgroundScope,
+            imageDispatcher = UnconfinedTestDispatcher(testScheduler),
+        )
+        repository.start()
+        runCurrent()
+
+        transport.deliver(
+            ChatMessageWire(
+                id = "p2",
+                text = "",
+                sentAtMillis = 1L,
+                imageChunks = 2,
+                senderId = "author",
+                senderKey = "key-a",
+            ),
+        )
+        transport.deliver(
+            ChatMessageWire(
+                id = "p2",
+                text = "",
+                sentAtMillis = 2L,
+                imageChunks = 1,
+                senderId = "author",
+                senderKey = "key-b",
+            ),
+        )
+        transport.deliver(
+            ChatImageChunk(
+                messageId = "p2",
+                index = 0,
+                total = 1,
+                data = "ZZZZ",
+                senderId = "author",
+                senderKey = "key-b",
+            ),
+        )
+        runCurrent()
+
+        assertEquals(null, repository.messages.value.single().imageBase64)
+    }
+
+    @Test
+    fun `ack addressed to another author is ignored and read is not downgraded`() = runTest {
+        val transport = FakeTransport()
+        val repository = ChatRepository(
+            transport = transport,
+            scope = backgroundScope,
+            clock = { 700L },
+            newId = { "mine-1" },
+        )
+        repository.start()
+        runCurrent()
+        repository.send("тест")
+
+        transport.deliver(ChatAck(id = "mine-1", read = true, senderId = "peer", to = "other"))
+        runCurrent()
+        assertEquals(MessageStatus.Sent, repository.messages.value.single().status)
+
+        transport.deliver(ChatAck(id = "mine-1", read = true, senderId = "peer", to = "local"))
+        runCurrent()
+        assertEquals(MessageStatus.Read, repository.messages.value.single().status)
+
+        transport.deliver(ChatAck(id = "mine-1", read = false, senderId = "peer", to = "local"))
+        runCurrent()
+        assertEquals(MessageStatus.Read, repository.messages.value.single().status)
     }
 
     private fun storedMessage(id: String, text: String = id) = ChatMessage(

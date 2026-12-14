@@ -8,9 +8,11 @@
 
 ## 0. Подготовка
 
-- `keystore.properties` и `trainchat-release.jks` лежат вне git; перед
-  тегом убедиться, что копия ключа существует и открывается:
-  `& "$env:JAVA_HOME\bin\keytool.exe" -list -v -keystore trainchat-release.jks`.
+- `keystore.properties` и `trainchat-release.jks` лежат вне каталога проекта,
+  в `%USERPROFILE%\.trainchat\secrets\` (Windows) или
+  `~/.trainchat/secrets/`. ACL каталога ограничен владельцем. Перед тегом
+  убедиться, что копия ключа существует и открывается; вводить пароль
+  интерактивно, не добавлять его в командную строку или отчёт.
 - Версия в `app/build.gradle.kts` (`versionCode`/`versionName`) поднята
   отдельным коммитом до сборки.
 - Рабочее дерево чистое: `git status --short`.
@@ -53,17 +55,19 @@ CodeQL записывается отдельно: внешний блокер Ko
 
 - тесты: 0 failures/errors; число не меньше зафиксированного в плане;
 - lint: 0 errors, предупреждений не больше зафиксированного;
-- APK: `aapt2 dump badging` — ожидаемые `versionCode`/`versionName`;
-- `aapt2 dump permissions` — 16 `android.permission.*`, без `WAKE_LOCK`
-  (служебное `dev.trainchat.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION` не
-  входит);
 - Проверить версии ключевых библиотек в
   `app/build/outputs/sdk-dependencies/release/sdkDependencies.txt`.
-- Проверить подпись командой
-  `apksigner verify --verbose --print-certs --min-sdk-version 31 <apk>`.
-  Сертификат должен иметь `CN=TrainChat`. Для этого уровня API apksigner
-  может сообщить только об используемой схеме v3.
-- SHA-256 и размер записать в план.
+- Проверить APK скриптом (подпись v3, `CN=TrainChat` и SHA-256 сертификата,
+  `versionCode`/`versionName`, `minSdk=31`, `debuggable=false`,
+  `allowBackup=false`, ровно 16 разрешений без `WAKE_LOCK`, SHA-256 и размер):
+
+```powershell
+bash .github/scripts/verify-release-apk.sh app/build/outputs/apk/release/app-release.apk `
+  --version-code 36 --version-name 2.4.0 `
+  --cert-sha256 57924ea72ad0e2a935d0d7928acc9275f1c3e767f8c0600db5e0418ff1cb7d9d
+```
+
+- SHA-256 и размер APK записать в план.
 
 ## 2. Два эмулятора
 

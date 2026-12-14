@@ -40,6 +40,10 @@ import dev.trainchat.connect.ConnectionStatus
 import dev.trainchat.data.RoomHistoryIssue
 import dev.trainchat.data.RoomHistoryRepository
 import dev.trainchat.di.AppGraph
+import dev.trainchat.di.InitialRouteAction
+import dev.trainchat.di.OpenChatAction
+import dev.trainchat.di.decideInitialRoute
+import dev.trainchat.di.decideOpenChat
 import dev.trainchat.ui.components.TcBottomNav
 import dev.trainchat.ui.components.TcRootTabs
 import dev.trainchat.ui.screens.ChatScreen
@@ -64,6 +68,7 @@ object Routes {
     const val DIAGNOSTICS = "diagnostics"
 }
 
+@Suppress("CyclomaticComplexMethod", "LongMethod", "FunctionNaming")
 @Composable
 fun AppNavHost() {
     val navController = rememberNavController()
@@ -78,6 +83,11 @@ fun AppNavHost() {
     // LocalContextGetResourceValueCall) и даёт устаревший язык.
     val roomClosedText = stringResource(R.string.toast_room_closed)
     val connectionStatus by AppGraph.connection.status.collectAsState()
+    val historyLoaded by RoomHistoryRepository.loaded.collectAsState()
+    val pendingOpenChat by AppGraph.pendingOpenChat.collectAsState()
+    val chatHistoryRoom by AppGraph.chat.historyRoom.collectAsState()
+    var initialRouteHandled by remember { mutableStateOf(false) }
+    var restoreRequested by remember { mutableStateOf(false) }
     val notificationPermission = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { /* отказ не блокирует локальный чат */ }
@@ -94,9 +104,94 @@ fun AppNavHost() {
         }
     }
 
-    LaunchedEffect(openChatTick) {
-        if (openChatTick > 0) {
+    fun goHome() {
+        navController.navigate(Routes.HOME) {
+            popUpTo(Routes.HOME) { inclusive = false }
+            launchSingleTop = true
+        }
+    }
+
+    // Защищённый маршрут (chat/watch/join/create), восстановленный системой
+    // после kill процесса, не должен открываться без комнаты: либо один раз
+    // восстанавливаем сохранённую сессию, либо уходим на Home.
+    LaunchedEffect(historyLoaded, currentRoute, connectionStatus) {
+        if (initialRouteHandled) return@LaunchedEffect
+        val action = decideInitialRoute(
+            historyLoaded = historyLoaded,
+            currentRoute = currentRoute,
+            status = connectionStatus,
+            hasSavedSession = AppGraph.hasSavedSession(),
+        )
+        when (action) {
+            InitialRouteAction.WAIT -> Unit
+            InitialRouteAction.STAY -> initialRouteHandled = true
+            InitialRouteAction.RESTORE_SESSION -> {
+                initialRouteHandled = true
+                restoreRequested = true
+                AppGraph.restoreLastSession()
+            }
+            InitialRouteAction.GO_HOME -> {
+                initialRouteHandled = true
+                goHome()
+            }
+        }
+    }
+
+    // Переход в чат из уведомления: одноразовое событие. Без активной
+    // комнаты не открываем пустой Chat; при сохранённой сессии сначала
+    // восстанавливаем её и откроем чат после загрузки истории.
+    LaunchedEffect(openChatTick, historyLoaded, currentRoute, connectionStatus) {
+        if (openChatTick <= 0) return@LaunchedEffect
+        val routeReady = historyLoaded && currentRoute != null
+        val action = decideOpenChat(
+            routeKnown = routeReady,
+            chatReady = AppGraph.isChatSessionReady(),
+            hasSavedSession = AppGraph.hasSavedSession(),
+            status = connectionStatus,
+        )
+        if (action == OpenChatAction.WAIT_FOR_ROUTE) return@LaunchedEffect
+        AppGraph.consumeOpenChat(openChatTick)
+        when (action) {
+            OpenChatAction.OPEN_CHAT -> navController.navigate(Routes.CHAT) { launchSingleTop = true }
+            OpenChatAction.RESTORE_AND_OPEN -> {
+                AppGraph.markPendingOpenChat(true)
+                val host = AppGraph.restoreLastSession()
+                restoreRequested = true
+                if (currentRoute == Routes.HOME) {
+                    navController.navigate(if (host) Routes.CREATE else Routes.JOIN) {
+                        launchSingleTop = true
+                    }
+                }
+            }
+            OpenChatAction.GO_HOME -> {
+                AppGraph.markPendingOpenChat(false)
+                if (currentRoute != Routes.HOME) goHome()
+            }
+            OpenChatAction.WAIT_FOR_ROUTE -> Unit
+        }
+    }
+
+    LaunchedEffect(pendingOpenChat, chatHistoryRoom, connectionStatus) {
+        if (!pendingOpenChat) return@LaunchedEffect
+        if (AppGraph.isChatSessionReady()) {
+            AppGraph.markPendingOpenChat(false)
+            restoreRequested = false
             navController.navigate(Routes.CHAT) { launchSingleTop = true }
+        } else if (connectionStatus == ConnectionStatus.Failed) {
+            AppGraph.markPendingOpenChat(false)
+            restoreRequested = false
+            goHome()
+        }
+    }
+
+    // Неудачное восстановление не оставляет пользователя на мёртвом Chat/Player.
+    LaunchedEffect(connectionStatus, currentRoute, restoreRequested) {
+        if (connectionStatus == ConnectionStatus.Connected) {
+            restoreRequested = false
+        } else if (connectionStatus == ConnectionStatus.Failed && restoreRequested) {
+            restoreRequested = false
+            AppGraph.markPendingOpenChat(false)
+            if (currentRoute == Routes.CHAT || currentRoute == Routes.WATCH) goHome()
         }
     }
 

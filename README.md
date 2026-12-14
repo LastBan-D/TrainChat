@@ -160,7 +160,9 @@ cd <repo>
 
 Требования: JDK 21+ (локально проверено на JBR 25; CI — Temurin 21),
 Android SDK 37.1 (`compileSdk 37`, minor 1), Java 17 (`jvmTarget`).
-Release-сборка требует `keystore.properties`; без него Gradle падает.
+Release-сборка требует конфигурацию подписи вне репозитория: по умолчанию
+`%USERPROFILE%\.trainchat\secrets\keystore.properties` (Windows) или
+`~/.trainchat/secrets/keystore.properties`; без неё Gradle падает.
 Готовые сборки — [GitHub Releases](https://github.com/LastBan-D/TrainChat/releases).
 Установка отладочной сборки:
 `adb install -r app\build\outputs\apk\debug\app-debug.apk`.

@@ -34,6 +34,7 @@ internal class ChatInbox(
     imageDispatcher: CoroutineDispatcher,
     private val isReady: () -> Boolean,
     private val host: Host,
+    private val signAck: (ChatAck) -> ChatAck = { it },
 ) {
     internal interface Host {
         val messages: List<ChatMessage>
@@ -122,6 +123,7 @@ internal class ChatInbox(
 
     fun reactionCount(): Int = seenReactions.size()
 
+    @Suppress("ReturnCount")
     private suspend fun onIncoming(wire: ChatMessageWire) {
         if (wire.id.isBlank() || wire.id.length > MAX_ID_CHARS) return
         if (wire.text.length > MAX_WIRE_TEXT_CHARS) return
@@ -134,7 +136,13 @@ internal class ChatInbox(
 
         // Повтор уже доставленного сообщения игнорируем. Исключение — фото,
         // которое не собралось: retry должен иметь право заново создать слоты.
-        if (!fresh && (existing == null || existing.imageBase64 != null)) return
+        if (!fresh) {
+            if (existing == null || existing.imageBase64 != null) return
+            // Чужой заголовок с тем же id (другой senderId или ключ) не может
+            // перезапустить сборку pending-фото и прикрепить своё изображение.
+            if (wire.senderId.isNullOrBlank() || wire.senderId != existing.senderId) return
+            if (wire.senderKey != existing.senderKey) return
+        }
 
         val chunkCount = wire.imageChunks?.takeIf { it in 1..MAX_IMAGE_CHUNKS }
 
@@ -154,27 +162,49 @@ internal class ChatInbox(
                     imageBase64 = wire.imageBase64,
                     senderId = wire.senderId,
                     senderName = wire.senderName?.take(dev.trainchat.proto.MAX_DEVICE_NAME_CHARS),
+                    senderKey = wire.senderKey,
                 ),
             )
             host.incrementUnread()
-            bestEffort { transport.send(ChatAck(id = wire.id)) }
+            bestEffort {
+                transport.send(
+                    signAck(
+                        ChatAck(
+                            id = wire.id,
+                            read = false,
+                            senderId = localId,
+                            to = wire.senderId,
+                        ),
+                    ),
+                )
+            }
         } else if (chunkCount == null) {
             // Уже известное сообщение без валидного описания фото не чиним.
             return
         }
 
         if (chunkCount != null && (isNew || existing?.imageBase64 == null)) {
-            pendingImages.begin(wire.id, chunkCount, wire.senderId)
+            if (wire.senderId.isNullOrBlank() || wire.senderKey.isNullOrBlank()) return
+            pendingImages.begin(wire.id, chunkCount, wire.senderId, wire.senderKey)
         }
     }
 
+    @Suppress("ReturnCount")
     private fun onAck(ack: ChatAck) {
         if (ack.id.isBlank() || ack.id.length > MAX_ID_CHARS) return
+        if (ack.senderId.isNullOrBlank()) return
+        // Read receipt принимается только адресатом: ack должен быть прямо
+        // адресован этому устройству (автору подтверждаемого сообщения).
+        if (ack.to != localId) return
         // Подтверждать можно только собственные сообщения: иначе участник
         // помечает прочитанными чужие и сбивает статусы у всех.
         val message = host.messages.firstOrNull { it.id == ack.id } ?: return
         if (!message.isMine) return
-        host.updateStatus(ack.id, if (ack.read) MessageStatus.Read else MessageStatus.Delivered)
+        // Статус не понижается: поздний delivered-ack не откатывает Read.
+        val next = if (ack.read) MessageStatus.Read else MessageStatus.Delivered
+        if (message.status == MessageStatus.Read && next != MessageStatus.Read) return
+        if (message.status == MessageStatus.Failed) return
+        host.updateStatus(ack.id, next)
     }
 
     private fun onTyping(active: Boolean) {
@@ -252,6 +282,12 @@ internal class ChatInbox(
     }
 
     private suspend fun onImageChunk(chunk: ChatImageChunk) {
+        val message = host.messages.firstOrNull { it.id == chunk.messageId } ?: return
+        // Последняя линия защиты: фото прикрепляется только к сообщению
+        // того же автора и ключа, и только если фото ещё не собрано.
+        if (message.imageBase64 != null) return
+        if (chunk.senderId.isNullOrBlank() || chunk.senderId != message.senderId) return
+        if (chunk.senderKey.isNullOrBlank() || chunk.senderKey != message.senderKey) return
         val assembled = pendingImages.add(chunk) ?: return
         host.replaceImage(chunk.messageId, assembled)
     }

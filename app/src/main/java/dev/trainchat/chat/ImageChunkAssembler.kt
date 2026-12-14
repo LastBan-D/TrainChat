@@ -12,21 +12,36 @@ internal class ImageChunkAssembler(
     private val scope: CoroutineScope,
     private val dispatcher: CoroutineDispatcher,
 ) {
-    private class PendingImage(val slots: Array<String?>, val senderId: String?) {
+    private class PendingImage(
+        val slots: Array<String?>,
+        val senderId: String?,
+        val senderKey: String?,
+    ) {
         var timeout: Job? = null
     }
 
     private val pending = mutableMapOf<String, PendingImage>()
     val size: Int get() = pending.size
 
-    fun begin(id: String, count: Int, senderId: String?) {
-        if (pending.size >= ChatRepository.MAX_PENDING_IMAGES && id !in pending) return
-        val image = PendingImage(arrayOfNulls(count), senderId)
+    /**
+     * Начать сборку фото. Повторный заголовок с тем же id не может сменить
+     * автора/ключ: чужой pending отклоняется, а не перезаписывается.
+     */
+    fun begin(id: String, count: Int, senderId: String?, senderKey: String?): Boolean {
+        val existing = pending[id]
+        if (existing != null &&
+            (existing.senderId != senderId || existing.senderKey != senderKey)
+        ) {
+            return false
+        }
+        if (existing == null && pending.size >= ChatRepository.MAX_PENDING_IMAGES) return false
+        val image = PendingImage(arrayOfNulls(count), senderId, senderKey)
         pending.put(id, image)?.timeout?.cancel()
         image.timeout = scope.launch {
             delay(IMAGE_TRANSFER_TIMEOUT_MS)
             pending.remove(id, image)
         }
+        return true
     }
 
     fun remove(id: String) {
@@ -38,10 +53,13 @@ internal class ImageChunkAssembler(
         pending.clear()
     }
 
+    @Suppress("ReturnCount")
     suspend fun add(chunk: ChatImageChunk): String? {
         val image = pending[chunk.messageId] ?: return null
-        // Обе стороны, поддерживающие senderId, привязывают чанк к автору заголовка.
-        if (chunk.senderId != null && image.senderId != null && chunk.senderId != image.senderId) return null
+        // Чанк должен прийти от того же автора и с тем же ключом, что и заголовок.
+        if (chunk.senderId != image.senderId) return null
+        if (chunk.senderKey != image.senderKey) return null
+        if (chunk.senderId.isNullOrBlank() || chunk.senderKey.isNullOrBlank()) return null
         val slots = image.slots
         if (chunk.total != slots.size ||
             chunk.index !in slots.indices ||

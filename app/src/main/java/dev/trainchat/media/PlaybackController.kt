@@ -1,17 +1,28 @@
 package dev.trainchat.media
 
+import android.app.PendingIntent
 import android.content.Context
+import android.content.Intent
+import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.session.CommandButton
 import androidx.media3.session.MediaSession
+import dev.trainchat.MainActivity
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 /**
  * Плеер живёт на уровне приложения, а не внутри PlayerScreen.
  *
- * Иначе переход в чат уничтожал composable, `onDispose` освобождал ExoPlayer,
- * а при возврате фильм начинался сначала. Теперь при повторном открытии
- * экрана тот же плеер просто прикрепляется к новому PlayerView.
+ * Владелец ресурсов — [dev.trainchat.service.PlaybackService]: он держит
+ * MediaSession и переводит процесс в foreground mediaPlayback, пока идёт
+ * воспроизведение. [release] явно освобождает ExoPlayer и MediaSession
+ * (кнопка «Стоп», завершение сервиса).
  */
 object PlaybackController {
 
@@ -20,6 +31,14 @@ object PlaybackController {
 
     @Volatile
     private var session: MediaSession? = null
+
+    @Volatile
+    var onStopRequested: (() -> Unit)? = null
+
+    private val _generation = MutableStateFlow(0)
+
+    /** Меняется после [release], чтобы UI пересоздал привязанный к плееру экран. */
+    val generation: StateFlow<Int> = _generation.asStateFlow()
 
     fun get(context: Context): ExoPlayer = synchronized(this) {
         instance ?: ExoPlayer.Builder(context.applicationContext)
@@ -40,12 +59,53 @@ object PlaybackController {
             .also { instance = it }
     }
 
-    /** Медиа-сессия для уведомления и экрана блокировки. */
+    /** Медиа-сессия для уведомления, шторки и экрана блокировки. */
+    @OptIn(UnstableApi::class)
     fun mediaSession(context: Context): MediaSession = synchronized(this) {
-        session ?: MediaSession.Builder(context.applicationContext, get(context))
-            .build()
-            .also { session = it }
+        session ?: run {
+            val appContext = context.applicationContext
+            val openIntent = PendingIntent.getActivity(
+                appContext,
+                2,
+                Intent(appContext, MainActivity::class.java).apply {
+                    flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                },
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+            val stopButton = CommandButton.Builder(CommandButton.ICON_STOP)
+                .setPlayerCommand(Player.COMMAND_STOP)
+                .setDisplayName("Остановить")
+                .setSlots(CommandButton.SLOT_BACK)
+                .build()
+            val callback = object : MediaSession.Callback {
+                override fun onPlayerInteractionFinished(
+                    session: MediaSession,
+                    controllerInfo: MediaSession.ControllerInfo,
+                    playerCommands: Player.Commands,
+                ) {
+                    if (playerCommands.containsAny(Player.COMMAND_STOP)) {
+                        onStopRequested?.invoke()
+                    }
+                }
+            }
+            MediaSession.Builder(appContext, get(appContext))
+                .setSessionActivity(openIntent)
+                .setCallback(callback)
+                .setMediaButtonPreferences(listOf(stopButton))
+                .build()
+                .also { session = it }
+        }
     }
 
     fun peek(): ExoPlayer? = instance
+
+    /** Освобождает ExoPlayer и MediaSession; повторный вызов безопасен. */
+    fun release() = synchronized(this) {
+        onStopRequested = null
+        runCatching { session?.release() }
+        session = null
+        runCatching { instance?.release() }
+        instance = null
+        _generation.value += 1
+    }
 }

@@ -35,6 +35,8 @@ data class ChatMessage(
     val imageBase64: String? = null,
     val senderId: String? = null,
     val senderName: String? = null,
+    /** Ключ подписи автора (для привязки фото к отправителю). */
+    val senderKey: String? = null,
     /** Системное событие комнаты: вход, выход, пауза и т.п. */
     val isSystem: Boolean = false,
     val reactions: Map<String, Int> = emptyMap(),

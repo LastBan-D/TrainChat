@@ -144,6 +144,25 @@ object SettingsStore {
         return id
     }
 
+    /** Закреплённый ключ подписи хоста для legacy QR без ключа (TOFU). */
+    fun pinnedHostKey(roomId: String): String? {
+        val value = prefs?.getString("host_pin_$roomId", null)
+        return value?.takeIf { it.isNotBlank() }
+    }
+
+    /**
+     * Закрепить ключ хоста при первом подключении по legacy QR.
+     * @return false — для комнаты уже закреплён другой ключ.
+     */
+    fun pinHostKeyIfAbsent(roomId: String, key: String): Boolean {
+        if (key.isBlank()) return false
+        val store = prefs ?: return true
+        val existing = store.getString("host_pin_$roomId", null)?.takeIf { it.isNotBlank() }
+        if (existing != null) return existing == key
+        store.edit().putString("host_pin_$roomId", key).apply()
+        return true
+    }
+
     private const val KEY_MOVIE_URI = "movie_uri"
     private const val KEY_MOVIE_NAME = "movie_name"
     private const val KEY_AUDIO_OFFSET = "audio_offset_ms"

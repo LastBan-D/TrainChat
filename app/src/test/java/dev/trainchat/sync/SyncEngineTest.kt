@@ -12,6 +12,8 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -542,6 +544,62 @@ class SyncEngineTest {
         val command = received.await()
         assertEquals(PlaybackAction.PAUSE, command.action)
         assertEquals(1_500, command.positionMs)
+    }
+
+    @Test
+    fun `guest ignores anchor with out of range position`() = runTest {
+        val transport = FakeTransport()
+        val engine = SyncEngine(transport = transport, scope = backgroundScope, isHost = { false })
+        engine.start()
+
+        transport.deliver(PlaybackAnchorMessage(positionMs = -1, hostTimeNanos = 1, playing = false))
+        transport.deliver(PlaybackAnchorMessage(positionMs = MAX_POSITION_MS + 1, hostTimeNanos = 1, playing = true))
+        runCurrent()
+
+        assertNull(engine.remoteAnchor.value)
+    }
+
+    @Test
+    fun `host ignores out of range playback command and clamps target`() = runTest {
+        val transport = FakeTransport()
+        val engine = SyncEngine(
+            transport = transport,
+            scope = backgroundScope,
+            isHost = { true },
+            clockNanos = { 0L },
+        )
+        val received = mutableListOf<PlaybackCommand>()
+        val collector = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            engine.commands.collect { received += it }
+        }
+        engine.start()
+        runCurrent()
+
+        transport.deliver(PlaybackCommand(PlaybackAction.SEEK, -10))
+        transport.deliver(PlaybackCommand(PlaybackAction.SEEK, MAX_POSITION_MS + 1))
+        transport.deliver(PlaybackCommand(PlaybackAction.PAUSE, 1_500))
+        runCurrent()
+
+        assertEquals(listOf(1_500L), received.map { it.positionMs })
+        collector.cancel()
+
+        val guestTransport = FakeTransport()
+        val guest = SyncEngine(
+            transport = guestTransport,
+            scope = backgroundScope,
+            isHost = { false },
+            clockNanos = { 0L },
+        )
+        guest.start()
+        guestTransport.deliver(
+            PlaybackAnchorMessage(
+                positionMs = Long.MAX_VALUE,
+                hostTimeNanos = Long.MIN_VALUE,
+                playing = true,
+            ),
+        )
+        runCurrent()
+        assertNull(guest.remoteAnchor.value)
     }
 
     @Test

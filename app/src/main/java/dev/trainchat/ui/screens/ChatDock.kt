@@ -36,6 +36,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -75,8 +76,15 @@ internal fun ChatDock(
 ) {
     val listState = rememberLazyListState()
     val historyRoom by AppGraph.chat.historyRoom.collectAsState()
-    var draft by remember(historyRoom) { mutableStateOf("") }
+    var draft by rememberSaveable { mutableStateOf("") }
+    var lastRoom by rememberSaveable { mutableStateOf<String?>(null) }
     var dragTotal by remember { mutableFloatStateOf(0f) }
+
+    LaunchedEffect(historyRoom) {
+        val room = historyRoom ?: return@LaunchedEffect
+        if (lastRoom != null && lastRoom != room) draft = ""
+        lastRoom = room
+    }
     val scope = rememberCoroutineScope()
     val photoLabel = stringResource(R.string.common_photo)
 

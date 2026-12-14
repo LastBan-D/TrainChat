@@ -37,6 +37,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -81,10 +82,13 @@ fun ChatScreen(
     val connectionState by AppGraph.connection.status.collectAsState()
 
     val historyRoom by repository.historyRoom.collectAsState()
-    var draft by remember(historyRoom) { mutableStateOf("") }
-    var replyTo by remember(historyRoom) { mutableStateOf<ChatMessage?>(null) }
-    var editing by remember(historyRoom) { mutableStateOf<ChatMessage?>(null) }
-    var photoRoom by remember { mutableStateOf<String?>(null) }
+    // В Bundle сохраняем только строки/идентификаторы: ChatMessage содержит
+    // тяжёлый imageBase64 и не годится для saved state.
+    var draft by rememberSaveable { mutableStateOf("") }
+    var replyToId by rememberSaveable { mutableStateOf<String?>(null) }
+    var editingId by rememberSaveable { mutableStateOf<String?>(null) }
+    var photoRoom by rememberSaveable { mutableStateOf<String?>(null) }
+    var lastRoom by rememberSaveable { mutableStateOf<String?>(null) }
     var menuOpen by remember { mutableStateOf(false) }
 
     val scope = rememberCoroutineScope()
@@ -93,6 +97,25 @@ fun ChatScreen(
     val listState = rememberLazyListState()
     val timeFormat = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
     val byId = remember(messages) { messages.associateBy { it.id } }
+    val replyTo = replyToId?.let { byId[it] }
+    val editing = editingId?.let { byId[it] }
+
+    // Смена комнаты сбрасывает черновик, но восстановление того же roomId
+    // после process death — нет (historyRoom приходит асинхронно).
+    LaunchedEffect(historyRoom) {
+        val room = historyRoom ?: return@LaunchedEffect
+        if (lastRoom != null && lastRoom != room) {
+            draft = ""
+            replyToId = null
+            editingId = null
+        }
+        lastRoom = room
+    }
+    LaunchedEffect(messages) {
+        if (messages.isEmpty()) return@LaunchedEffect
+        if (replyToId != null && replyToId !in byId) replyToId = null
+        if (editingId != null && editingId !in byId) editingId = null
+    }
 
     // Автопрокрутка «как в мессенджере»: следуем за новыми сообщениями, пока
     // пользователь сам не отлистал вверх. Своя отправка всегда возвращает вниз.
@@ -137,9 +160,9 @@ fun ChatScreen(
                 }
                 if (encoded != null && photoRoom == repository.historyRoom.value && repository.isChatReady()) {
                     val caption = draft
-                    val replyId = replyTo?.id
+                    val replyId = replyToId
                     draft = ""
-                    replyTo = null
+                    replyToId = null
                     followBottom = true
                     repository.sendImage(encoded, caption = caption, replyTo = replyId)
                 }
@@ -213,7 +236,7 @@ fun ChatScreen(
                     ComposerBanner(
                         label = "Ответ",
                         message = message,
-                        onClose = { replyTo = null },
+                        onClose = { replyToId = null },
                     )
                 }
                 editing?.let { message ->
@@ -221,7 +244,7 @@ fun ChatScreen(
                         label = stringResource(R.string.chat_editing_label),
                         message = message,
                         onClose = {
-                            editing = null
+                            editingId = null
                             draft = ""
                         },
                     )
@@ -253,11 +276,11 @@ fun ChatScreen(
                     Button(
                         onClick = {
                             val text = draft
-                            val replyId = replyTo?.id
+                            val replyId = replyToId
                             val editingMessage = editing
                             draft = ""
-                            replyTo = null
-                            editing = null
+                            replyToId = null
+                            editingId = null
                             followBottom = true
 
                             scope.launch {
@@ -364,13 +387,13 @@ fun ChatScreen(
                                 message = message,
                                 replied = message.replyTo?.let { byId[it] },
                                 timeFormat = timeFormat,
-                                onReply = { replyTo = message },
+                                onReply = { replyToId = message.id },
                                 onCopy = {
                                     clipboard.setText(AnnotatedString(message.text))
                                 },
                                 onEdit = if (message.isMine && message.imageBase64 == null) {
                                     {
-                                        editing = message
+                                        editingId = message.id
                                         draft = message.text
                                     }
                                 } else {

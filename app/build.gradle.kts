@@ -24,11 +24,21 @@ detekt {
     parallel = true
 }
 
-val keystorePropertiesFile = rootProject.file("keystore.properties")
+// Release credentials stay outside the checkout by default. An environment
+// override supports CI and isolated build environments without committing
+// credentials or relying on a project-local ignored file.
+val keystorePropertiesFile = File(
+    System.getenv("TRAINCHAT_KEYSTORE_PROPERTIES")
+        ?: File(System.getProperty("user.home"), ".trainchat/secrets/keystore.properties").path,
+)
 val keystoreProperties = Properties().apply {
     if (keystorePropertiesFile.exists()) {
         FileInputStream(keystorePropertiesFile).use { load(it) }
     }
+}
+val configuredKeystoreFile = keystoreProperties.getProperty("storeFile")?.let(::File)
+val keystoreFile = configuredKeystoreFile?.let {
+    if (it.isAbsolute) it else rootProject.file(it)
 }
 
 // Release без подписи собирался «успешно» и давал APK, который не установится
@@ -47,9 +57,8 @@ val failClosedReleaseCheck: () -> Unit = {
             throw GradleException("keystore.properties: не задано свойство $key")
         }
     }
-    val store = rootProject.file(keystoreProperties.getProperty("storeFile")!!)
-    if (!store.exists()) {
-        throw GradleException("keystore.properties: файл ключа не найден: ${store.path}")
+    if (keystoreFile?.exists() != true) {
+        throw GradleException("keystore.properties: файл ключа не найден: ${keystoreFile?.path}")
     }
 }
 
@@ -87,8 +96,7 @@ android {
             // Полнота свойств проверяется в failClosedReleaseCheck только для
             // release-задач: неполный файл не должен ломать debug/IDE-синк.
             create("release") {
-                storeFile = keystoreProperties.getProperty("storeFile")
-                    ?.let { rootProject.file(it) }
+                storeFile = keystoreFile
                 storePassword = keystoreProperties.getProperty("storePassword")
                 keyAlias = keystoreProperties.getProperty("keyAlias")
                 keyPassword = keystoreProperties.getProperty("keyPassword")
@@ -153,6 +161,7 @@ android {
 dependencies {
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.compose)
+    implementation(libs.androidx.lifecycle.process)
     implementation(libs.androidx.activity.compose)
 
     implementation(platform(libs.androidx.compose.bom))

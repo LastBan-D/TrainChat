@@ -69,7 +69,13 @@ class MessageSession(
     private val identity: DeviceIdentity = SoftwareDeviceIdentity,
     /** Комната, к которой привязаны подписи. */
     private val roomId: String = "",
+    /** Транскрипт handshake из SecureChannel: привязывает proof Hello к сессии. */
+    private val channelBinding: ByteArray = ByteArray(0),
+    /** Ожидаемый ключ хоста из QR (v5): несовпадение отклоняет подключение. */
+    private val pinnedPeerSigningKey: String? = null,
 ) {
+    private val channelBindingBase64: String =
+        if (channelBinding.isEmpty()) "" else java.util.Base64.getEncoder().encodeToString(channelBinding)
 
     private val _state = MutableStateFlow(MessageSessionState.Idle)
     val state: StateFlow<MessageSessionState> = _state.asStateFlow()
@@ -128,6 +134,7 @@ class MessageSession(
                 deviceId = local.id,
                 authToken = helloAuthToken.orEmpty(),
                 role = local.role.name,
+                channelBinding = channelBindingBase64,
             ),
         )
 
@@ -200,9 +207,15 @@ class MessageSession(
 
         when (message) {
             is Hello -> {
-                // Повторный Hello после готовности не должен превращать
-                // штатное закрытие в Failed.
-                if (handshake.isCompleted) return
+                // Replay Hello после завершения handshake отклоняем: смена
+                // ключа/роли посреди сессии недопустима, а повтор из другого
+                // соединения не пройдёт проверку channel binding.
+                if (handshake.isCompleted) {
+                    failure = "replayed hello"
+                    bestEffort { send(ProtocolError(code = "replay", detail = failure)) }
+                    _state.value = MessageSessionState.Failed
+                    return
+                }
                 if (message.protocolVersion != protocolVersion) {
                     failure = "protocol ${message.protocolVersion} != $protocolVersion"
                     bestEffort {
@@ -229,13 +242,21 @@ class MessageSession(
                             deviceId = message.deviceId.orEmpty(),
                             authToken = message.authToken.orEmpty(),
                             role = message.role.name,
+                            channelBinding = channelBindingBase64,
                         ),
                         signatureBase64 = proof,
                     )
-                if (!identityValid) {
-                    failure = "identity"
+                val pinnedMismatch = pinnedPeerSigningKey != null &&
+                    (peerKey != pinnedPeerSigningKey || peerKey.length > MAX_SIGNING_KEY_CHARS)
+                if (!identityValid || pinnedMismatch) {
+                    failure = if (pinnedMismatch) "host key mismatch" else "identity"
                     bestEffort {
-                        send(ProtocolError(code = "identity", detail = "bad key proof"))
+                        send(
+                            ProtocolError(
+                                code = "identity",
+                                detail = if (pinnedMismatch) "host key mismatch" else "bad key proof",
+                            ),
+                        )
                     }
                     handshake.completeExceptionally(HandshakeException(failure!!))
                     return

@@ -24,6 +24,7 @@ internal class SessionHandshake(private val scope: CoroutineScope, private val i
         channel: SecureChannel,
         link: Link,
         psk: ByteArray,
+        pinnedPeerSigningKey: String? = null,
         localDevice: () -> DeviceInfo,
     ): MessageSession {
         openChannel(channel)
@@ -35,6 +36,8 @@ internal class SessionHandshake(private val scope: CoroutineScope, private val i
             scope = scope,
             identity = identity,
             roomId = RoomId.ofPsk(psk),
+            channelBinding = channel.channelBinding(),
+            pinnedPeerSigningKey = pinnedPeerSigningKey,
         )
         session.start()
         awaitHello(session)

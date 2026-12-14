@@ -37,6 +37,7 @@ internal class HostServer(
     private val backoff: BackoffPolicy,
     private val peerJobs: MutableSet<Job>,
     private val preAuthLimiter: PreAuthLimiter,
+    private val signingKey: () -> String,
 ) {
     private val secureRandom = SecureRandom()
 
@@ -122,6 +123,7 @@ internal class HostServer(
                     // из LinkProperties; список интерфейсов хоста может содержать
                     // Ethernet/VPN и ввести в заблуждение.
                     hostAddress = hostAddress,
+                    hostSigningKey = signingKey().takeIf { it.isNotBlank() },
                 ),
             )
             lifecycle.status(ConnectionStatus.Hosting)

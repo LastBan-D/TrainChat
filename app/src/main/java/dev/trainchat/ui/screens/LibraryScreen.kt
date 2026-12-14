@@ -46,6 +46,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -91,8 +92,8 @@ fun LibraryScreen(
     val selectedUri by MovieLibrary.uri.collectAsState()
     val probing by MovieLibrary.probing.collectAsState()
 
-    var query by remember { mutableStateOf("") }
-    var view by remember { mutableStateOf(LibraryView.List) }
+    var query by rememberSaveable { mutableStateOf("") }
+    var view by rememberSaveable { mutableStateOf(LibraryView.List) }
     var scanning by remember { mutableStateOf(false) }
     val accessLost by MovieLibrary.accessLost.collectAsState()
     var error by remember { mutableStateOf<String?>(null) }
