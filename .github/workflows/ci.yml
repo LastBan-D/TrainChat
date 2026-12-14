@@ -85,7 +85,7 @@ jobs:
           # run_attempt в имени: повторный прогон (re-run) не затирает
           # артефакты предыдущей попытки (артефакты upload-artifact v7
           # иммутабельны внутри попытки, а имя без суффикса их смешивает).
-          name: ci-artifacts-${{ github.run_attempt }}
+          name: ci-artifacts-${{ github.sha }}-${{ github.run_attempt }}
           path: |
             app/build/test-results/**
             app/build/reports/**

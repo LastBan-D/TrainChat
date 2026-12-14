@@ -101,6 +101,9 @@ android {
     }
 
     buildTypes {
+        debug {
+            versionNameSuffix = "-dev"
+        }
         release {
             // G: R8 + shrinkResources. Правила — в proguard-rules.pro;
             // после включения обязателен полный E2E на устройстве.
