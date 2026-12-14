@@ -25,7 +25,6 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -245,22 +244,10 @@ fun ChatScreen(
                     ) {
                         Text("📎")
                     }
-                    OutlinedTextField(
-                        value = draft,
-                        onValueChange = { draft = it.take(ChatRepository.MAX_TEXT_CHARS) },
+                    ChatComposer(
+                        draft = draft,
+                        onDraftChange = { draft = it },
                         modifier = Modifier.weight(1f),
-                        placeholder = { Text("Сообщение") },
-                        maxLines = 4,
-                        supportingText = if (draft.length > ChatRepository.MAX_TEXT_CHARS - 500) {
-                            {
-                                Text(
-                                    text = stringResource(R.string.chat_char_counter, draft.length, ChatRepository.MAX_TEXT_CHARS),
-                                    style = MaterialTheme.typography.labelSmall,
-                                )
-                            }
-                        } else {
-                            null
-                        },
                     )
                     Spacer(Modifier.width(8.dp))
                     Button(

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="dev.trainchat.data.HistoryRecoveryTest" tests="3" skipped="0" failures="0" errors="0" timestamp="2026-12-13T20:11:11.301Z" hostname="HOME-PC" time="0.303">
+  <properties/>
+  <testcase name="equalTimestampsDuringSaveSortByIdAfterReopening" classname="dev.trainchat.data.HistoryRecoveryTest" time="0.269"/>
+  <testcase name="messageDuringSaveSurvivesTwoQueuedRoomSwitches" classname="dev.trainchat.data.HistoryRecoveryTest" time="0.013"/>
+  <testcase name="equalTimestampsDuringSaveKeepAscendingIds" classname="dev.trainchat.data.HistoryRecoveryTest" time="0.015"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

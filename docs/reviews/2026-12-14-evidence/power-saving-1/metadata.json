@@ -1,0 +1,113 @@
+{
+  "sha": "707d3b79324976c2086f8aab2273cbc74e3c4793",
+  "mode": "power-saving",
+  "api_levels": {
+    "host": "36",
+    "guest": "36"
+  },
+  "clock_alignment": {
+    "host": [
+      {
+        "rtt_ns": 35930800,
+        "offset_ns": 45117727364000
+      },
+      {
+        "rtt_ns": 37570600,
+        "offset_ns": 45117720610100
+      },
+      {
+        "rtt_ns": 38325500,
+        "offset_ns": 45117724495350
+      },
+      {
+        "rtt_ns": 38472300,
+        "offset_ns": 45117722585550
+      },
+      {
+        "rtt_ns": 38532500,
+        "offset_ns": 45117724141450
+      },
+      {
+        "rtt_ns": 39933700,
+        "offset_ns": 45117723377950
+      },
+      {
+        "rtt_ns": 41093300,
+        "offset_ns": 45117724325050
+      },
+      {
+        "rtt_ns": 42661700,
+        "offset_ns": 45117719105650
+      },
+      {
+        "rtt_ns": 43334600,
+        "offset_ns": 45117722107800
+      },
+      {
+        "rtt_ns": 47591800,
+        "offset_ns": 45117723975300
+      },
+      {
+        "rtt_ns": 51004300,
+        "offset_ns": 45117714672950
+      },
+      {
+        "rtt_ns": 58254200,
+        "offset_ns": 45117710037800
+      }
+    ],
+    "guest": [
+      {
+        "rtt_ns": 35150400,
+        "offset_ns": 36794406231800
+      },
+      {
+        "rtt_ns": 35254300,
+        "offset_ns": 36794411024750
+      },
+      {
+        "rtt_ns": 36499000,
+        "offset_ns": 36794406793400
+      },
+      {
+        "rtt_ns": 36777300,
+        "offset_ns": 36794412198850
+      },
+      {
+        "rtt_ns": 37048600,
+        "offset_ns": 36794412198900
+      },
+      {
+        "rtt_ns": 37813400,
+        "offset_ns": 36794409633500
+      },
+      {
+        "rtt_ns": 38273000,
+        "offset_ns": 36794409727800
+      },
+      {
+        "rtt_ns": 38696200,
+        "offset_ns": 36794404394700
+      },
+      {
+        "rtt_ns": 39117800,
+        "offset_ns": 36794413834800
+      },
+      {
+        "rtt_ns": 39324900,
+        "offset_ns": 36794408530150
+      },
+      {
+        "rtt_ns": 40246600,
+        "offset_ns": 36794408319300
+      },
+      {
+        "rtt_ns": 40525700,
+        "offset_ns": 36794414008950
+      }
+    ]
+  },
+  "app_sha256": "a563c6d0c8e4bd398ed97250aaefe4dbc06a6b2ca87daae16321e150ec57fac5",
+  "seek_threshold_override_ms": null,
+  "video_sha256": "91af68da819a9c0caab06c6c21414e6ebdb378ff28fee90e1f937165bc1007c6"
+}

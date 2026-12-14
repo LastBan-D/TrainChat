@@ -23,7 +23,6 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -35,7 +34,6 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.common.MediaItem
-import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
@@ -43,20 +41,18 @@ import dev.trainchat.R
 import dev.trainchat.connect.ConnectionStatus
 import dev.trainchat.data.SettingsStore
 import dev.trainchat.di.AppGraph
-import dev.trainchat.diag.DiagnosticsLog
 import dev.trainchat.media.MediaLibraryStore
 import dev.trainchat.media.MovieLibrary
 import dev.trainchat.media.PlaybackController
 import dev.trainchat.media.RemoteControlGuard
-import dev.trainchat.proto.PlaybackAction
 import dev.trainchat.ui.player.PlaybackNotification
+import dev.trainchat.ui.player.PlaybackSyncBridge
 import dev.trainchat.ui.player.PlaybackTicker
 import dev.trainchat.ui.player.PlayerTopBar
 import dev.trainchat.ui.player.VideoArea
 import dev.trainchat.ui.util.canShowChatHistory
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
 
 @Composable
 private fun rememberPlaybackTicker(player: ExoPlayer): PlaybackTicker {
@@ -127,7 +123,6 @@ fun PlayerScreen(
     val isPlaying by playbackTicker.isPlaying
     PlaybackNotification(player)
     val sync = AppGraph.sync
-    val uiScope = rememberCoroutineScope()
     val activity = context as? android.app.Activity
 
     LaunchedEffect(isPlaying, controlsVisible) {
@@ -153,112 +148,7 @@ fun PlayerScreen(
         }
     }
 
-    // «Играем» — это намерение, а не факт: при буферизации и после seek
-    // isPlaying коротко false, и публиковать это как паузу нельзя.
-    val playbackIntent = fun(): Boolean = player.currentMediaItem != null &&
-        player.playWhenReady &&
-        player.playbackState != Player.STATE_ENDED
-
-    val publishState = fun(positionMs: Long, playing: Boolean) {
-        uiScope.launch {
-            if (AppGraph.connection.isHost &&
-                AppGraph.connection.status.value == ConnectionStatus.Connected
-            ) {
-                try {
-                    sync.publish(positionMs, playing)
-                } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                    throw cancelled
-                } catch (_: Throwable) {
-                    // нет соединения — следующий тик попробует снова
-                }
-            }
-        }
-    }
-
-    val publishImmediately = fun(positionMs: Long) {
-        publishState(positionMs, playbackIntent())
-    }
-
-    DisposableEffect(player) {
-        val listener = object : Player.Listener {
-            override fun onIsPlayingChanged(playing: Boolean) {
-                playbackTicker.isPlaying.value = playing
-                sync.setPlaybackActive(playbackIntent())
-                // Буферизация закончилась — сообщаем партнёру актуальное
-                // состояние, иначе он останется на паузе из-за ложного якоря.
-                if (playing && AppGraph.connection.isHost) {
-                    publishImmediately(player.currentPosition)
-                }
-            }
-
-            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
-                if (AppGraph.connection.isHost) {
-                    publishImmediately(player.currentPosition)
-                } else if ((
-                        reason == Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST ||
-                            reason == Player.PLAY_WHEN_READY_CHANGE_REASON_REMOTE
-                        ) &&
-                    !sync.backgroundPaused &&
-                    !RemoteControlGuard.shouldSuppress(player.currentPosition)
-                ) {
-                    sync.noteLocalChange()
-                    uiScope.launch {
-                        try {
-                            sync.sendCommand(
-                                action = if (playWhenReady) PlaybackAction.PLAY else PlaybackAction.PAUSE,
-                                positionMs = player.currentPosition,
-                            )
-                        } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                            throw cancelled
-                        } catch (_: Throwable) {
-                            // нет связи
-                        }
-                    }
-                }
-            }
-
-            override fun onPlayerError(error: PlaybackException) {
-                playerError = playerFileErrorText
-            }
-
-            override fun onPlaybackStateChanged(playbackState: Int) {
-                // Конец фильма: сразу сообщаем паузу, чтобы гости не тянулись
-                // за позицией, которая уже вышла за длительность.
-                if (playbackState == Player.STATE_ENDED && AppGraph.connection.isHost) {
-                    publishState(player.currentPosition, false)
-                }
-            }
-
-            override fun onPositionDiscontinuity(
-                oldPosition: Player.PositionInfo,
-                newPosition: Player.PositionInfo,
-                reason: Int,
-            ) {
-                if (reason != SEEK_DISCONTINUITY) return
-                if (AppGraph.connection.isHost) {
-                    DiagnosticsLog.add("хост: перемотка → ${newPosition.positionMs} мс")
-                    publishImmediately(newPosition.positionMs)
-                } else if (!RemoteControlGuard.shouldSuppress(newPosition.positionMs)) {
-                    sync.noteLocalChange()
-                    DiagnosticsLog.add("гость: перемотка → ${newPosition.positionMs} мс")
-                    uiScope.launch {
-                        try {
-                            sync.sendCommand(PlaybackAction.SEEK, newPosition.positionMs)
-                        } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                            throw cancelled
-                        } catch (_: Throwable) {
-                            // нет связи
-                        }
-                    }
-                }
-            }
-        }
-        player.addListener(listener)
-        playbackTicker.isPlaying.value = player.isPlaying
-        playbackTicker.durationMs.value = player.duration.takeIf { it > 0 } ?: 0L
-        sync.setPlaybackActive(playbackIntent())
-        onDispose { player.removeListener(listener) }
-    }
+    PlaybackSyncBridge(player, playbackTicker) { playerError = playerFileErrorText }
 
     DisposableEffect(isPlaying) {
         view.keepScreenOn = isPlaying && SettingsStore.keepScreenOnInPlayer
@@ -350,10 +240,8 @@ fun PlayerScreen(
                 !inRoom -> ChatDockState.Hidden
                 connectionStatus != ConnectionStatus.Connected &&
                     chatState == ChatDockState.Hidden -> ChatDockState.Half
-                chatState == ChatDockState.Hidden -> ChatDockState.Peek
-                chatState == ChatDockState.Peek -> ChatDockState.Half
-                chatState == ChatDockState.Half -> ChatDockState.Full
-                else -> ChatDockState.Hidden
+                chatState == ChatDockState.Full -> ChatDockState.Hidden
+                else -> chatState.step(expand = true)
             }
         }
     }
@@ -371,108 +259,67 @@ fun PlayerScreen(
             ChatDockState.Full -> maxHeight * 0.82f
         }
 
+        val videoPanel: @Composable (Modifier) -> Unit = { videoModifier ->
+            if (controlsVisible) {
+                PlayerTopBar(
+                    title = movieName ?: stringResource(R.string.player_default_title),
+                    status = connectionStatus,
+                    participantCount = if (participants.size > 2) participants.size else 0,
+                    syncError = playbackTicker.syncErrorMs,
+                    isHost = AppGraph.connection.isHost,
+                    onBack = onBack,
+                    onMenu = { menuVisible = true },
+                    onChat = onChatClicked,
+                    unread = unread,
+                )
+            }
+            VideoArea(
+                player = player,
+                uri = uri,
+                mismatchLabel = mismatchLabel,
+                playerError = playerError,
+                ticker = playbackTicker,
+                controlsVisible = controlsVisible,
+                onTap = { controlsVisible = !controlsVisible },
+                onTogglePlay = {
+                    controlsVisible = true
+                    if (player.isPlaying || (player.playWhenReady && player.playbackState != Player.STATE_ENDED)) player.pause() else player.play()
+                },
+                onSeek = {
+                    controlsVisible = true
+                    player.seekTo(it)
+                },
+                onOpenLibrary = onOpenLibrary,
+                landscape = true,
+                modifier = videoModifier,
+            )
+        }
+        val chatPanel: @Composable (Modifier) -> Unit = { chatModifier ->
+            ChatDock(
+                messages = messages,
+                unread = unread,
+                state = chatState,
+                connected = historyVisible && connectionStatus == ConnectionStatus.Connected,
+                onStateChange = { chatState = it },
+                onOpenFull = onOpenChat,
+                modifier = chatModifier,
+            )
+        }
         if (landscape) {
             Row(modifier = Modifier.fillMaxSize()) {
                 Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                    if (controlsVisible) {
-                        PlayerTopBar(
-                            title = movieName ?: stringResource(R.string.player_default_title),
-                            status = connectionStatus,
-                            participantCount = if (participants.size > 2) participants.size else 0,
-                            syncError = playbackTicker.syncErrorMs,
-                            isHost = AppGraph.connection.isHost,
-                            onBack = onBack,
-                            onMenu = { menuVisible = true },
-                            onChat = onChatClicked,
-                            unread = unread,
-                        )
-                    }
-                    VideoArea(
-                        player = player,
-                        uri = uri,
-                        mismatchLabel = mismatchLabel,
-                        playerError = playerError,
-                        ticker = playbackTicker,
-                        controlsVisible = controlsVisible,
-                        onTap = { controlsVisible = !controlsVisible },
-                        onTogglePlay = {
-                            controlsVisible = true
-                            if (player.isPlaying || (player.playWhenReady && player.playbackState != Player.STATE_ENDED)) player.pause() else player.play()
-                        },
-                        onSeek = {
-                            controlsVisible = true
-                            player.seekTo(it)
-                        },
-                        onOpenLibrary = onOpenLibrary,
-                        landscape = true,
-                        modifier = Modifier.weight(1f),
-                    )
+                    videoPanel(Modifier.weight(1f))
                 }
                 if (inRoom && chatState != ChatDockState.Hidden) {
-                    ChatDock(
-                        messages = messages,
-                        unread = unread,
-                        state = chatState,
-                        connected = historyVisible && connectionStatus == ConnectionStatus.Connected,
-                        onStateChange = { chatState = it },
-                        onOpenFull = onOpenChat,
-                        modifier = Modifier
-                            .width(340.dp)
-                            .fillMaxHeight(),
-                    )
+                    chatPanel(Modifier.width(340.dp).fillMaxHeight())
                 }
             }
         } else {
             Column(modifier = Modifier.fillMaxSize()) {
-                if (controlsVisible) {
-                    PlayerTopBar(
-                        title = movieName ?: stringResource(R.string.player_default_title),
-                        status = connectionStatus,
-                        participantCount = if (participants.size > 2) participants.size else 0,
-                        syncError = playbackTicker.syncErrorMs,
-                        isHost = AppGraph.connection.isHost,
-                        onBack = onBack,
-                        onMenu = { menuVisible = true },
-                        onChat = onChatClicked,
-                        unread = unread,
-                    )
-                }
-                VideoArea(
-                    player = player,
-                    uri = uri,
-                    mismatchLabel = mismatchLabel,
-                    playerError = playerError,
-                    ticker = playbackTicker,
-                    controlsVisible = controlsVisible,
-                    onTap = { controlsVisible = !controlsVisible },
-                    onTogglePlay = {
-                        controlsVisible = true
-                        if (player.isPlaying || (player.playWhenReady && player.playbackState != Player.STATE_ENDED)) player.pause() else player.play()
-                    },
-                    onSeek = {
-                        controlsVisible = true
-                        player.seekTo(it)
-                    },
-                    onOpenLibrary = onOpenLibrary,
-                    landscape = true,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f),
-                )
+                videoPanel(Modifier.fillMaxWidth().weight(1f))
                 val animatedChatHeight by animateDpAsState(chatHeight, label = "chat-height")
                 if (inRoom) {
-                    ChatDock(
-                        messages = messages,
-                        unread = unread,
-                        state = chatState,
-                        connected = historyVisible && connectionStatus == ConnectionStatus.Connected,
-                        onStateChange = { chatState = it },
-                        onOpenFull = onOpenChat,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(animatedChatHeight)
-                            .imePadding(),
-                    )
+                    chatPanel(Modifier.fillMaxWidth().height(animatedChatHeight).imePadding())
                 }
             }
         }
@@ -515,5 +362,3 @@ fun PlayerScreen(
         }
     }
 }
-
-private const val SEEK_DISCONTINUITY = 1

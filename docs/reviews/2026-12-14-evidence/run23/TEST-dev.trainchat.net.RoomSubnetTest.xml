@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="dev.trainchat.net.RoomSubnetTest" tests="3" skipped="0" failures="0" errors="0" timestamp="2026-12-13T20:13:13.499Z" hostname="HOME-PC" time="0.003">
+  <properties/>
+  <testcase name="same subnet matches" classname="dev.trainchat.net.RoomSubnetTest" time="0.0"/>
+  <testcase name="garbage input does not match" classname="dev.trainchat.net.RoomSubnetTest" time="0.002"/>
+  <testcase name="other subnet is rejected" classname="dev.trainchat.net.RoomSubnetTest" time="0.0"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

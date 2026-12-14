@@ -3,7 +3,6 @@ package dev.trainchat.chat
 import androidx.annotation.VisibleForTesting
 import dev.trainchat.crypto.DeviceIdentity
 import dev.trainchat.crypto.SoftwareDeviceIdentity
-import dev.trainchat.data.HistoryLoad
 import dev.trainchat.data.MessageStore
 import dev.trainchat.diag.DiagnosticsLog
 import dev.trainchat.proto.ChatAck
@@ -12,41 +11,31 @@ import dev.trainchat.proto.ChatEdit
 import dev.trainchat.proto.ChatImageChunk
 import dev.trainchat.proto.ChatMessageWire
 import dev.trainchat.proto.Reaction
-import dev.trainchat.proto.SystemEvent
 import dev.trainchat.proto.Typing
 import dev.trainchat.util.bestEffort
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 enum class HistoryIssue { Read, Save, Clear, Switch }
 
 /** Переписка, статусы доставки и сохранение истории текущей комнаты. */
-@OptIn(FlowPreview::class)
 class ChatRepository(
     private val transport: ChatTransport,
     private val scope: CoroutineScope,
     private val clock: () -> Long = System::currentTimeMillis,
     private val newId: () -> String = { UUID.randomUUID().toString() },
-    private val store: MessageStore? = null,
+    store: MessageStore? = null,
     private val localId: String = "local",
     private val localName: String = "Я",
     /** Ключ подписи установки: авторство подтверждается им, а не id из сети. */
@@ -56,12 +45,12 @@ class ChatRepository(
      * прочитать сразу — второй коллектор в AppGraph может не прислать
      * повторный `Connected`. В тестах по умолчанию связи нет.
      */
-    private val isConnected: () -> Boolean = { false },
+    isConnected: () -> Boolean = { false },
     /**
      * Пауза перед записью истории на диск. В тестах уменьшается, чтобы не
      * ждать реальные 3 с на каждый прогон (см. PERSIST_DEBOUNCE_MS).
      */
-    private val persistDebounceMs: Long = PERSIST_DEBOUNCE_MS,
+    persistDebounceMs: Long = PERSIST_DEBOUNCE_MS,
     /**
      * Диспетчер для тяжёлых операций с фото (нарезка/склейка base64).
      * По умолчанию `Dispatchers.Default`, в тестах — тестовый, чтобы
@@ -74,7 +63,7 @@ class ChatRepository(
      */
     private val maxTrackedIds: Int = MAX_TRACKED_IDS,
     private val expectedRoom: (() -> String?)? = null,
-    private val storageDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    storageDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
     init {
         require(maxTrackedIds > 0) { "maxTrackedIds должен быть положительным" }
@@ -83,8 +72,7 @@ class ChatRepository(
     private val _messages = MutableStateFlow<List<ChatMessage>>(emptyList())
     val messages: StateFlow<List<ChatMessage>> = _messages.asStateFlow()
 
-    private val _historyIssue = MutableStateFlow<HistoryIssue?>(null)
-    val historyIssue: StateFlow<HistoryIssue?> = _historyIssue.asStateFlow()
+    val historyIssue: StateFlow<HistoryIssue?> get() = history.issue
 
     private val _unread = MutableStateFlow(0)
     val unread: StateFlow<Int> = _unread.asStateFlow()
@@ -92,145 +80,154 @@ class ChatRepository(
     private val _peerTyping = MutableStateFlow(false)
     val peerTyping: StateFlow<Boolean> = _peerTyping.asStateFlow()
 
-    private val seen = BoundedDedupSet(maxTrackedIds)
-
-    private val pendingImages = ImageChunkAssembler(scope, imageDispatcher)
-
-    /** Реакции уже учтены: повтор от того же участника не накручивает счётчик. */
-    private val seenReactions = BoundedDedupSet(maxTrackedIds)
     private var job: Job? = null
-    private var persistJob: Job? = null
-    private var loadJob: Job? = null
-
-    /**
-     * Удаление файла истории, запущенное [clear].
-     *
-     * Записи обязаны дождаться его завершения: иначе очистка на диске,
-     * поставленная в очередь раньше, но выполнившаяся позже, стирала бы уже
-     * сохранённые новые сообщения (флак `clear keeps the room writable`).
-     * Поле пишется на Main, читается из IO-корутин — нужна видимость.
-     */
-    @Volatile
-    private var storeClearJob: Job? = null
     private var typingStopJob: Job? = null
-    private var typingExpireJob: Job? = null
     private var lastTypingSentAt = -10_000L
 
     /**
-     * id входящих, реально полученных в этой сессии: только их подтверждаем прочитанными.
-     * При вытеснении за лимит ack для старых id не отправляется — статус у
-     * собеседника останется Delivered; на лимит памяти это не влияет.
+     * Владелец истории комнаты: диск, мьютекс, поколения и активация.
+     * Сообщения, бейджи и дедуп остаются в репозитории, поэтому состояние
+     * передаётся через [HistoryPersistence.Host].
      */
-    private val receivedThisSession = BoundedDedupSet(maxTrackedIds)
+    private val history = HistoryPersistence(
+        store = store,
+        scope = scope,
+        messages = _messages,
+        storageDispatcher = storageDispatcher,
+        isConnected = isConnected,
+        expectedRoom = expectedRoom,
+        persistDebounceMs = persistDebounceMs,
+        host = object : HistoryPersistence.Host {
+            override fun onRoomSwitched(room: String) {
+                // Подписи привязаны к комнате: транспорт проверяет их тем же id.
+                transport.setRoomId(room)
+                lastTypingSentAt = -10_000L
+                _messages.value = emptyList()
+                _unread.value = 0
+                _peerTyping.value = false
+                inbox.clearSession()
+                typingStopJob?.cancel()
+            }
 
-    /** Файл истории трогаем строго последовательно: load / save / clear. */
-    private val storeMutex = Mutex()
+            override fun onHistoryLoaded(loaded: List<ChatMessage>): List<ChatMessage> {
+                // Сообщения, пришедшие за время загрузки, не теряем.
+                // update(), а не чтение + присваивание: send() может добавить
+                // сообщение между этими шагами на другом потоке, и простое
+                // присваивание затёрло бы его пустым снапшотом.
+                var all: List<ChatMessage> = emptyList()
+                _messages.update { current ->
+                    all = capImageMemory(
+                        (loaded + current)
+                            .associateBy { it.id }
+                            .values
+                            .sortedWith(compareBy({ it.sentAtMillis }, { it.id }))
+                            .takeLast(MAX_IN_MEMORY),
+                    )
+                    all
+                }
+                inbox.rememberAll(all.map { it.id })
+                _unread.value = all.count {
+                    !it.isMine && !it.isSystem && it.status != MessageStatus.Read
+                }
+                return all
+            }
 
-    /** Переключения комнаты сериализованы: у функции есть точки приостановки. */
-    private val switchMutex = Mutex()
+            override fun onLoadError(room: String) {
+                DiagnosticsLog.add(
+                    "история: файл комнаты $room не прочитан — запись отключена до «Очистить историю»",
+                )
+            }
+
+            override fun onHistoryCleared() {
+                lastTypingSentAt = -10_000L
+                _messages.value = emptyList()
+                _unread.value = 0
+                _peerTyping.value = false
+                inbox.clearSession()
+                typingStopJob?.cancel()
+            }
+
+            override fun clearMessagesIf(snapshot: List<ChatMessage>): Boolean = _messages.compareAndSet(snapshot, emptyList())
+        },
+    )
+
+    /**
+     * Приём входящих кадров: дедуп, подтверждения, фото и служебные события.
+     * Память сообщений остаётся здесь — обмен идёт через [ChatInbox.Host].
+     */
+    private val inbox = ChatInbox(
+        scope = scope,
+        transport = transport,
+        clock = clock,
+        newId = newId,
+        localId = localId,
+        maxTrackedIds = maxTrackedIds,
+        imageDispatcher = imageDispatcher,
+        isReady = { isChatReady() },
+        host = object : ChatInbox.Host {
+            override val messages: List<ChatMessage> get() = _messages.value
+
+            override fun append(message: ChatMessage) {
+                this@ChatRepository.append(message)
+            }
+
+            override fun updateStatus(id: String, status: MessageStatus) {
+                this@ChatRepository.updateStatus(id, status)
+            }
+
+            override fun editText(id: String, text: String) {
+                _messages.value = _messages.value.map {
+                    if (it.id == id) it.copy(text = text) else it
+                }
+            }
+
+            override fun addReaction(messageId: String, emoji: String) {
+                val message = _messages.value.firstOrNull { it.id == messageId } ?: return
+                val next = message.reactions.toMutableMap()
+                next[emoji] = (next[emoji] ?: 0) + 1
+                _messages.value = _messages.value.map {
+                    if (it.id == messageId) it.copy(reactions = next) else it
+                }
+            }
+
+            override fun removeMessage(id: String) {
+                this@ChatRepository.removeMessage(id)
+            }
+
+            override fun setUnread(count: Int) {
+                _unread.value = count
+            }
+
+            override fun incrementUnread() {
+                _unread.value += 1
+            }
+
+            override fun setPeerTyping(active: Boolean) {
+                _peerTyping.value = active
+            }
+
+            override fun replaceImage(messageId: String, base64: String) {
+                _messages.update { messages ->
+                    capImageMemory(
+                        messages.map { message ->
+                            if (message.id == messageId) message.copy(imageBase64 = base64) else message
+                        },
+                    )
+                }
+            }
+        },
+    )
 
     /** Текущая комната истории; null — комната ещё не выбрана. */
-    private val _historyRoom = MutableStateFlow<String?>(null)
-    val historyRoom: StateFlow<String?> = _historyRoom.asStateFlow()
-    private val roomId: String? get() = _historyRoom.value
+    val historyRoom: StateFlow<String?> get() = history.room
+    private val roomId: String? get() = history.room.value
+    private val historyGeneration: Int get() = history.generation
     private val signing = ChatMessageSigning(identity) { roomId.orEmpty() }
-
-    /**
-     * Пока идёт загрузка истории новой комнаты, не пишем в файл: иначе
-     * очистка при переключении успела бы затереть историю раньше загрузки.
-     */
-    @Volatile
-    private var suppressPersist = false
-
-    /** Поколение истории: очистка/смена комнаты отменяет устаревшую загрузку. */
-    @Volatile
-    private var historyGeneration = 0
-
-    /**
-     * A7: history.enc хранит историю только одной комнаты. Пока комната не
-     * установила соединение, её файл трогать нельзя — иначе чужой QR или
-     * неудачный join затирает историю предыдущей комнаты.
-     */
-    @Volatile
-    private var roomLoaded = false
-
-    /**
-     * Комната уже была активирована в этом процессе. Позволяет писать
-     * историю, даже если повторная загрузка ещё идёт (roomLoaded временно
-     * false), и при этом не трогать файл чужой комнаты, к которой не было
-     * ни одного успешного activateRoom.
-     */
-    @Volatile
-    private var roomActive = false
-
-    /** Чтение истории текущей комнаты не удалось: запись запрещена. */
-    @Volatile
-    private var loadFailed = false
 
     fun start() {
         if (job != null) return
-
-        store?.let { messageStore ->
-            persistJob = scope.launch(storageDispatcher) {
-                _messages
-                    .debounce(persistDebounceMs)
-                    .collect { snapshot ->
-                        // Без комнаты сохранять некуда: история не должна
-                        // всплывать в следующей комнате.
-                        val room = roomId ?: return@collect
-                        if (!mayPersistHistory()) return@collect
-                        // Файл принадлежит комнате только после успешной
-                        // активации. Для уже активной комнаты писать можно
-                        // и во время перезагрузки истории (roomLoaded=false).
-                        if (!roomLoaded && !roomActive) return@collect
-                        val generation = historyGeneration
-
-                        // A7: пустой снапшот может прийти из switchRoom —
-                        // это очистка состояния, а не удаление истории.
-                        // history.enc хранит историю только одной комнаты,
-                        // поэтому writable только если файл уже принадлежит
-                        // этой комнате. Иначе пишем поверх чужой истории.
-                        if (snapshot.isEmpty()) {
-                            val outcome = storeMutex.withLock { readHistory(messageStore, room) }
-                            if (outcome !is HistoryLoad.Loaded) return@collect
-                        }
-
-                        // Сначала завершаем очистку диска: иначе она может
-                        // выполниться после этой записи и стереть историю.
-                        storeClearJob?.join()
-                        bestEffort {
-                            storeMutex.withLock {
-                                // Пока снапшот ждал debounce, комнату могли
-                                // сменить, а историю — очистить: чужое или
-                                // устаревшее состояние под новым id не пишем.
-                                if (generation != historyGeneration) return@withLock
-                                if (roomId != room || !mayPersistHistory()) return@withLock
-                                if (snapshot != _messages.value) return@withLock
-                                persistSnapshot(messageStore, room, snapshot)
-                            }
-                        }
-                    }
-            }
-        }
-
-        job = scope.launch(start = CoroutineStart.UNDISPATCHED) { receiveMessages() }
-    }
-
-    private suspend fun receiveMessages() {
-        transport.incoming.collect { message ->
-            if (!isChatReady()) return@collect
-            when (message) {
-                is ChatMessageWire -> onIncoming(message)
-                is ChatAck -> onAck(message)
-                is ChatImageChunk -> onImageChunk(message)
-                is Typing -> onTyping(message.active)
-                is ChatEdit -> onEdit(message)
-                is ChatDelete -> onDelete(message.id, message.senderId)
-                is Reaction -> onReaction(message)
-                is SystemEvent -> onSystem(message)
-                else -> Unit
-            }
-        }
+        history.start()
+        job = inbox.start()
     }
 
     /**
@@ -247,115 +244,15 @@ class ChatRepository(
      * память не стабилизируется, и только потом очищается.
      */
     suspend fun switchRoom(newRoomId: String) {
-        // Между снапшотом и очисткой есть точки приостановки (запись в IO),
-        // поэтому две одновременные смены комнаты не должны перемешиваться.
-        switchMutex.withLock {
-            val room = newRoomId.trim()
-            if (room.isEmpty()) return@withLock
-            if (room == roomId) {
-                _historyIssue.compareAndSet(HistoryIssue.Switch, HistoryIssue.Save)
-                return@withLock
-            }
-
-            loadJob?.join()
-            val previousGeneration = historyGeneration
-            val wasSuppressed = suppressPersist
-            if (store != null) suppressPersist = true
-            try {
-                storeClearJob?.join()
-                if (_historyIssue.value == HistoryIssue.Clear) return@withLock
-                val oldRoom = roomId
-                if (store != null && oldRoom != null && hasActiveHistory()) {
-                    if (!saveBeforeSwitch(store, oldRoom)) {
-                        if (_historyIssue.value != HistoryIssue.Clear) _historyIssue.value = HistoryIssue.Switch
-                        return@withLock
-                    }
-                }
-            } finally {
-                if (historyGeneration == previousGeneration) suppressPersist = wasSuppressed
-            }
-
-            historyGeneration += 1
-            suppressPersist = store != null
-            // Подписи привязаны к комнате: транспорт проверяет их тем же id.
-            transport.setRoomId(room)
-            roomLoaded = false
-            roomActive = false
-            loadFailed = false
-            lastTypingSentAt = -10_000L
-            _messages.value = emptyList()
-            _unread.value = 0
-            _peerTyping.value = false
-            seen.clear()
-            seenReactions.clear()
-            receivedThisSession.clear()
-            pendingImages.clear()
-            typingStopJob?.cancel()
-            typingExpireJob?.cancel()
-            loadJob?.cancel()
-            loadJob = null
-            _historyRoom.value = room
-            _historyIssue.value = null
-
-            // Комната уже в Connected, а повторного события status может не
-            // быть. Не загружаем историю «в пустоту» — только при связи.
-            if (isConnected()) activateRoom()
-        }
+        history.switchRoom(newRoomId)
     }
 
-    private suspend fun saveBeforeSwitch(store: MessageStore, room: String): Boolean {
-        while (true) {
-            currentCoroutineContext().ensureActive()
-            storeClearJob?.join()
-            if (_historyIssue.value == HistoryIssue.Clear) return false
-            val generation = historyGeneration
-            val snapshot = _messages.value
-            if (snapshot.isEmpty()) return true
-            val saved = withContext(storageDispatcher) {
-                storeMutex.withLock {
-                    if (generation != historyGeneration) return@withLock true
-                    saveHistory(store, room, snapshot)
-                }
-            }
-            if (generation != historyGeneration) continue
-            if (!saved) return false
-            if (_messages.compareAndSet(snapshot, emptyList())) return true
-        }
-    }
-
-    private fun hasActiveHistory(): Boolean = (roomLoaded || roomActive) && !loadFailed
-
-    private fun mayPersistHistory(): Boolean = !suppressPersist &&
-        !loadFailed &&
-        _historyIssue.value != HistoryIssue.Clear
-
-    fun isChatReady(room: String? = roomId, issue: HistoryIssue? = _historyIssue.value): Boolean {
+    fun isChatReady(
+        room: String? = history.room.value,
+        issue: HistoryIssue? = history.issue.value,
+    ): Boolean {
         val expected = expectedRoom
         return issue != HistoryIssue.Switch && (expected == null || expected() == room)
-    }
-
-    private fun readHistory(store: MessageStore, room: String): HistoryLoad = try {
-        store.loadOutcome(room)
-    } catch (cancelled: CancellationException) {
-        throw cancelled
-    } catch (_: Exception) {
-        HistoryLoad.Error
-    }
-
-    private fun saveHistory(store: MessageStore, room: String, snapshot: List<ChatMessage>): Boolean = try {
-        store.save(room, compactImages(snapshot.takeLast(MAX_STORED)))
-    } catch (cancelled: CancellationException) {
-        throw cancelled
-    } catch (_: Exception) {
-        false
-    }
-
-    private fun persistSnapshot(store: MessageStore, room: String, snapshot: List<ChatMessage>) {
-        if (saveHistory(store, room, snapshot)) {
-            _historyIssue.compareAndSet(HistoryIssue.Save, null)
-        } else {
-            _historyIssue.compareAndSet(null, HistoryIssue.Save)
-        }
     }
 
     /**
@@ -363,84 +260,7 @@ class ChatRepository(
      * Вызывается из AppGraph при `ConnectionStatus.Connected`.
      */
     fun activateRoom() {
-        val messageStore = store ?: return
-        val room = roomId ?: return
-        if (roomLoaded || !isChatReady() || _historyIssue.value == HistoryIssue.Clear) return
-        // Загрузка началась — комната считается активной: сообщения,
-        // пришедшие во время чтения файла, можно сохранять.
-        roomActive = true
-        suppressPersist = true
-
-        val generation = historyGeneration
-        loadJob?.cancel()
-        loadJob = scope.launch(storageDispatcher) {
-            // Сначала завершаем очистку: иначе чтение вернёт только что
-            // удалённую историю (поколение при этом ещё не менялось).
-            storeClearJob?.join()
-            val outcome = storeMutex.withLock { readHistory(messageStore, room) }
-
-            var loaded: List<ChatMessage> = emptyList()
-            val merged = withContext(Dispatchers.Main.immediate) {
-                // Пока шла загрузка, комнату могли сменить или очистить.
-                if (generation != historyGeneration || roomId != room) return@withContext null
-                if (outcome is HistoryLoad.Error) {
-                    // Файл битый/ключ отозван: не перезаписываем его,
-                    // и запрещаем запись до следующей смены комнаты.
-                    loadFailed = true
-                    _historyIssue.value = HistoryIssue.Read
-                    roomActive = false
-                    suppressPersist = false
-                    DiagnosticsLog.add(
-                        "история: файл комнаты $room не прочитан — запись отключена до «Очистить историю»",
-                    )
-                    return@withContext null
-                }
-                loaded = (outcome as? HistoryLoad.Loaded)?.messages.orEmpty()
-                // Сообщения, пришедшие за время загрузки, не теряем.
-                // update(), а не чтение + присваивание: send() может добавить
-                // сообщение между этими шагами на другом потоке, и простое
-                // присваивание затёрло бы его пустым снапшотом.
-                var all: List<ChatMessage> = emptyList()
-                _messages.update { current ->
-                    all = capImageMemory(
-                        (loaded + current)
-                            .associateBy { it.id }
-                            .values
-                            .sortedWith(compareBy({ it.sentAtMillis }, { it.id }))
-                            .takeLast(MAX_IN_MEMORY),
-                    )
-                    all
-                }
-                seen.addAll(all.map { it.id })
-                _unread.value = all.count {
-                    !it.isMine && !it.isSystem && it.status != MessageStatus.Read
-                }
-                roomLoaded = true
-                loadFailed = false
-                _historyIssue.compareAndSet(HistoryIssue.Read, null)
-                if (outcome is HistoryLoad.Loaded && outcome.migrationPending) {
-                    _historyIssue.compareAndSet(null, HistoryIssue.Save)
-                }
-                suppressPersist = false
-                all
-            }
-
-            // Пустая history.enc — это отсутствие истории, а не повод её
-            // создавать: пока в комнате нет сообщений, файл не трогаем.
-            // Если за время загрузки ничего не пришло, перезапись не нужна.
-            if (merged.isNullOrEmpty() || merged == loaded) return@launch
-            // Очистка диска должна завершиться до перезаписи истории.
-            storeClearJob?.join()
-            bestEffort {
-                storeMutex.withLock {
-                    if (generation != historyGeneration || roomId != room || !mayPersistHistory()) {
-                        return@withLock
-                    }
-                    if (merged != _messages.value) return@withLock
-                    persistSnapshot(messageStore, room, merged)
-                }
-            }
-        }
+        history.activateRoom()
     }
 
     /** @return отправленное сообщение с итоговым статусом либо null для пустой/слишком длинной строки. */
@@ -567,7 +387,7 @@ class ChatRepository(
         // switchRoom во время цикла не должен отправить ack другому собеседнику.
         val toAck = _messages.value
             .filter { !it.isMine && !it.isSystem && it.status != MessageStatus.Read }
-        val ackIds = toAck.filter { it.id in receivedThisSession }.map { it.id }
+        val ackIds = toAck.filter { inbox.wasReceived(it.id) }.map { it.id }
         val room = roomId
         toAck.forEach { message -> updateStatus(message.id, MessageStatus.Read) }
         // Прочитанное из истории (не полученное в этой сессии) помечаем
@@ -582,20 +402,11 @@ class ChatRepository(
 
     fun close() {
         // B: сначала фиксируем последние сообщения, потом отменяем задачи.
-        requestFlush()
+        history.close()
         job?.cancel()
-        persistJob?.cancel()
-        loadJob?.cancel()
         typingStopJob?.cancel()
-        typingExpireJob?.cancel()
+        inbox.close()
         job = null
-        persistJob = null
-        loadJob = null
-        // Отменённая загрузка не успеет снять флаги; без сброса повторный
-        // start() навсегда перестал бы сохранять историю.
-        suppressPersist = false
-        loadFailed = false
-        roomActive = false
     }
 
     /**
@@ -603,30 +414,7 @@ class ChatRepository(
      * Вызывается при уходе в фон (ON_STOP/onPause) и в [close].
      */
     fun requestFlush() {
-        val messageStore = store ?: return
-        val room = roomId ?: return
-        val snapshot = _messages.value
-        if (snapshot.isEmpty()) return
-        if (!hasActiveHistory()) return
-        val generation = historyGeneration
-        scope.launch(storageDispatcher) {
-            withContext(NonCancellable) {
-                // Сначала дожидаемся удаления файла: запись не должна
-                // проиграть гонку очистке, поставленной раньше.
-                storeClearJob?.join()
-                bestEffort {
-                    storeMutex.withLock {
-                        if (generation != historyGeneration) return@withLock
-                        if (roomId != room || !mayPersistHistory()) return@withLock
-                        // Пока ждали лок, могло прийти новое сообщение: старый
-                        // снапшот не должен затереть более свежий (его запишет
-                        // следующий debounce).
-                        if (snapshot != _messages.value) return@withLock
-                        persistSnapshot(messageStore, room, snapshot)
-                    }
-                }
-            }
-        }
+        history.requestFlush()
     }
 
     /**
@@ -635,88 +423,16 @@ class ChatRepository(
      * сценариям выхода, где важно дождаться результата на диске.
      */
     suspend fun flushNow() {
-        val messageStore = store ?: return
-        val room = roomId ?: return
-        if (_messages.value.isEmpty() && _historyIssue.value != HistoryIssue.Save) return
-        if (!hasActiveHistory()) return
-        withContext(storageDispatcher + NonCancellable) {
-            // Очистка диска, запущенная раньше, должна завершиться до новой
-            // записи: иначе она сотрёт только что сохранённые сообщения.
-            // join — внутри NonCancellable: отмена вызывающего не должна
-            // оставить «полузаписанное» состояние.
-            storeClearJob?.join()
-            // Поколение и снапшот читаем после join: clear() между ними
-            // иначе пропустил бы снапшот «до очистки» на диск.
-            val generation = historyGeneration
-            val snapshot = _messages.value
-            if (snapshot.isEmpty() && _historyIssue.value != HistoryIssue.Save) return@withContext
-            storeMutex.withLock {
-                if (generation != historyGeneration) return@withLock
-                if (roomId != room || !mayPersistHistory()) return@withLock
-                // Пока ждали лок, могло прийти новое сообщение: старый
-                // снапшот не должен затереть более свежий.
-                if (snapshot != _messages.value) return@withLock
-                persistSnapshot(messageStore, room, snapshot)
-            }
-        }
+        history.flushNow()
     }
 
     /** Полная очистка истории (файл на диске тоже). */
     fun clear() {
-        // Устаревшая загрузка, начатая до очистки, не должна вернуть историю.
-        historyGeneration += 1
-        loadJob?.cancel()
-        loadJob = null
-        suppressPersist = false
-        loadFailed = false
-        roomLoaded = false
-        // Файл удалён, но комната остаётся активной: иначе после «Очистить
-        // историю» при живом соединении новые сообщения жили бы только
-        // в памяти (повторного Connected не будет, activateRoom не позовут).
-        roomActive = isConnected()
-        val generation = historyGeneration
-        lastTypingSentAt = -10_000L
-        _messages.value = emptyList()
-        _unread.value = 0
-        _peerTyping.value = false
-        seen.clear()
-        seenReactions.clear()
-        receivedThisSession.clear()
-        pendingImages.clear()
-        typingStopJob?.cancel()
-        typingExpireJob?.cancel()
-        scheduleClear(generation)
+        history.clear()
     }
 
     suspend fun retryClear() {
-        if (_historyIssue.value != HistoryIssue.Clear) return
-        scheduleClear(historyGeneration)
-        storeClearJob?.join()
-        requestFlush()
-    }
-
-    private fun scheduleClear(generation: Int) {
-        storeClearJob = store?.let { messageStore ->
-            scope.launch(storageDispatcher) {
-                bestEffort {
-                    storeMutex.withLock {
-                        // Запись, поставленная в очередь до очистки, не должна
-                        // воскресить историю после удаления файла.
-                        if (generation != historyGeneration) return@withLock
-                        val cleared = try {
-                            messageStore.clear()
-                        } catch (cancelled: CancellationException) {
-                            throw cancelled
-                        } catch (_: Exception) {
-                            false
-                        }
-                        if (generation == historyGeneration) {
-                            _historyIssue.value = if (cleared) null else HistoryIssue.Clear
-                        }
-                    }
-                }
-            }
-        }
+        history.retryClear()
     }
 
     /** Вызывать на каждый ввод: не чаще раза в 2 с уходит «печатает». */
@@ -855,101 +571,9 @@ class ChatRepository(
         }
     }
 
-    private suspend fun onIncoming(wire: ChatMessageWire) {
-        if (wire.id.isBlank() || wire.id.length > MAX_ID_CHARS) return
-        if (wire.text.length > MAX_WIRE_TEXT_CHARS) return
-
-        val isNew = seen.add(wire.id)
-        // Ищем всегда: id мог быть вытеснен из seen лимитом, а сообщение
-        // всё ещё лежать в _messages — повтор не должен создать вторую строку.
-        val existing = _messages.value.firstOrNull { it.id == wire.id }
-        val fresh = isNew && existing == null
-
-        // Повтор уже доставленного сообщения игнорируем. Исключение — фото,
-        // которое не собралось: retry должен иметь право заново создать слоты.
-        if (!fresh && (existing == null || existing.imageBase64 != null)) return
-
-        val chunkCount = wire.imageChunks?.takeIf { it in 1..MAX_IMAGE_CHUNKS }
-
-        if (fresh) {
-            if (wire.senderId != localId) receivedThisSession.add(wire.id)
-            append(
-                ChatMessage(
-                    id = wire.id,
-                    text = wire.text,
-                    sentAtMillis = wire.sentAtMillis,
-                    // E: «моё» определяется тем, что сообщение создано
-                    // локально, а не полем senderId из сети. Иначе гость
-                    // мог подставить чужой id и выдать себя за собеседника.
-                    isMine = false,
-                    status = MessageStatus.Delivered,
-                    replyTo = wire.replyTo,
-                    imageBase64 = wire.imageBase64,
-                    senderId = wire.senderId,
-                    senderName = wire.senderName?.take(dev.trainchat.proto.MAX_DEVICE_NAME_CHARS),
-                ),
-            )
-            _unread.value += 1
-            bestEffort { transport.send(ChatAck(id = wire.id)) }
-        } else if (chunkCount == null) {
-            // Уже известное сообщение без валидного описания фото не чиним.
-            return
-        }
-
-        if (chunkCount != null && (isNew || existing?.imageBase64 == null)) {
-            pendingImages.begin(wire.id, chunkCount, wire.senderId)
-        }
-    }
-
-    private fun onAck(ack: ChatAck) {
-        if (ack.id.isBlank() || ack.id.length > MAX_ID_CHARS) return
-        // Подтверждать можно только собственные сообщения: иначе участник
-        // помечает прочитанными чужие и сбивает статусы у всех.
-        val message = _messages.value.firstOrNull { it.id == ack.id } ?: return
-        if (!message.isMine) return
-        updateStatus(ack.id, if (ack.read) MessageStatus.Read else MessageStatus.Delivered)
-    }
-
-    private fun onTyping(active: Boolean) {
-        _peerTyping.value = active
-        typingExpireJob?.cancel()
-        if (active) {
-            typingExpireJob = scope.launch {
-                delay(TYPING_EXPIRE_MS)
-                _peerTyping.value = false
-            }
-        }
-    }
-
-    private fun onEdit(edit: ChatEdit) {
-        if (edit.id.isBlank() || edit.id.length > MAX_ID_CHARS) return
-        if (edit.text.length > MAX_WIRE_TEXT_CHARS) return
-        if (edit.senderId != null && edit.senderId.length > MAX_ID_CHARS) return
-        val message = _messages.value.firstOrNull { it.id == edit.id } ?: return
-        if (message.isMine || message.isSystem) return
-        // Правку подтверждает только автор: legacy-сообщения без senderId
-        // из сети не редактируются, иначе любой участник переписал бы их всем.
-        if (message.senderId.isNullOrBlank() || edit.senderId != message.senderId) return
-        _messages.value = _messages.value.map {
-            if (it.id == edit.id) it.copy(text = edit.text) else it
-        }
-    }
-
-    private fun onDelete(id: String, senderId: String?) {
-        if (id.isBlank() || id.length > MAX_ID_CHARS) return
-        if (senderId != null && senderId.length > MAX_ID_CHARS) return
-        val message = _messages.value.firstOrNull { it.id == id } ?: return
-        // Служебные сообщения («X присоединился») созданы без senderId:
-        // иначе любой участник мог бы удалить или переписать их всем.
-        if (message.isMine || message.isSystem) return
-        // Удаление подтверждает только автор; без автора из сети — не удаляем.
-        if (message.senderId.isNullOrBlank() || senderId != message.senderId) return
-        removeMessage(id)
-    }
-
     private fun removeMessage(id: String) {
         _messages.value = _messages.value.filterNot { it.id == id }
-        pendingImages.remove(id)
+        inbox.removePendingImage(id)
     }
 
     suspend fun react(id: String, emoji: String) {
@@ -968,62 +592,8 @@ class ChatRepository(
         }
     }
 
-    private fun onReaction(reaction: Reaction) {
-        if (reaction.messageId.isBlank() || reaction.messageId.length > MAX_ID_CHARS) return
-        if (reaction.emoji.isBlank() || reaction.emoji.length > 8) return
-        // Длина senderId ограничивается до построения ключа: иначе длинный id
-        // из сети съедает бюджет seenReactions и приводит к OOM.
-        val senderId = reaction.senderId.orEmpty()
-        if (senderId.length > MAX_ID_CHARS) return
-        // Сначала ищем сообщение: реакция на неизвестный id не должна занимать
-        // слот дедуп-множества, иначе флуд несуществующими id снова растит память.
-        val message = _messages.value.firstOrNull { it.id == reaction.messageId } ?: return
-        // Один участник — один голос: иначе повтор той же реакции бесконечно
-        // накручивает счётчик.
-        val key = "$senderId|${reaction.messageId}|${reaction.emoji}"
-        if (!seenReactions.add(key)) return
-        val next = message.reactions.toMutableMap()
-        next[reaction.emoji] = (next[reaction.emoji] ?: 0) + 1
-        _messages.value = _messages.value.map {
-            if (it.id == reaction.messageId) it.copy(reactions = next) else it
-        }
-    }
-
-    private fun onSystem(event: SystemEvent) {
-        val actor = event.actorName?.takeIf { it.isNotBlank() } ?: "Участник"
-        val text = when (event.kind) {
-            "join" -> "$actor присоединился к комнате"
-            "leave" -> "$actor покинул комнату"
-            "play" -> "$actor запустил воспроизведение"
-            "pause" -> "$actor поставил на паузу"
-            else -> return
-        }
-        append(
-            ChatMessage(
-                id = newId(),
-                text = text,
-                sentAtMillis = clock(),
-                isMine = false,
-                status = MessageStatus.Sent,
-                senderName = actor,
-                isSystem = true,
-            ),
-        )
-    }
-
-    private suspend fun onImageChunk(chunk: ChatImageChunk) {
-        val assembled = pendingImages.add(chunk) ?: return
-        _messages.update { messages ->
-            capImageMemory(
-                messages.map { message ->
-                    if (message.id == chunk.messageId) message.copy(imageBase64 = assembled) else message
-                },
-            )
-        }
-    }
-
     private fun append(message: ChatMessage) {
-        if (message.isMine) seen.add(message.id)
+        if (message.isMine) inbox.rememberOwn(message.id)
         val updated = (_messages.value + message)
             .sortedWith(compareBy({ it.sentAtMillis }, { it.id }))
 
@@ -1044,22 +614,19 @@ class ChatRepository(
 
     /** Количество незавершённых сборок фото — для диагностики. */
     @VisibleForTesting
-    internal fun pendingImageCount(): Int = pendingImages.size
+    internal fun pendingImageCount(): Int = inbox.pendingImageCount()
 
     /** Размер дедуп-множества seen — для тестов на ограничение памяти. */
     @VisibleForTesting
-    internal fun trackedSeenIdCount(): Int = seen.size()
+    internal fun trackedSeenIdCount(): Int = inbox.seenCount()
 
     /** Размер множества учтённых реакций — для тестов на ограничение памяти. */
     @VisibleForTesting
-    internal fun trackedReactionCount(): Int = seenReactions.size()
+    internal fun trackedReactionCount(): Int = inbox.reactionCount()
 
     companion object {
         const val MAX_TEXT_CHARS = 4_096
 
-        private const val MAX_WIRE_TEXT_CHARS = 8_192
-        private const val MAX_ID_CHARS = 128
-        private const val MAX_STORED = 200
         private const val MAX_IN_MEMORY = 1_000
 
         /**
@@ -1079,11 +646,9 @@ class ChatRepository(
         const val MAX_STORED_IMAGES = 10
         const val PERSIST_DEBOUNCE_MS = 3_000L
         const val IMAGE_CHUNK_BYTES = 40_000
-        const val MAX_IMAGE_CHUNKS = 64
         const val MAX_PENDING_IMAGES = 8
         const val MAX_IMAGE_BASE64 = 2_000_000
         const val TYPING_SEND_INTERVAL_MS = 2_000L
         const val TYPING_STOP_MS = 3_000L
-        const val TYPING_EXPIRE_MS = 4_000L
     }
 }

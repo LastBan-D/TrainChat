@@ -1,0 +1,21 @@
+<?xml version='1.0' encoding='UTF-8' ?>
+<testsuites tests="8" failures="0" errors="0" skipped="0" time="0.000" timestamp="2026-12-13T20:10:34" hostname="localhost">
+  <testsuite name="dev.trainchat.MainActivitySmokeTest" tests="6" failures="0" errors="0" skipped="0" time="21.748" timestamp="2026-12-13T20:10:34" hostname="localhost">
+    <properties>
+      <property name="device" value="emulator-5558" />
+    </properties>
+    <testcase name="mediaPermissionDeniedShowsRetryError" classname="dev.trainchat.MainActivitySmokeTest" time="7.636" />
+    <testcase name="createRoomOpensAndReturns" classname="dev.trainchat.MainActivitySmokeTest" time="2.909" />
+    <testcase name="bottomNavigationSwitchesScreens" classname="dev.trainchat.MainActivitySmokeTest" time="3.631" />
+    <testcase name="roomHistorySaveFailureCanBeRetriedFromTheBanner" classname="dev.trainchat.MainActivitySmokeTest" time="1.877" />
+    <testcase name="libraryToolbarOpensSystemDocumentPicker" classname="dev.trainchat.MainActivitySmokeTest" time="4.368" />
+    <testcase name="homeScreenOpens" classname="dev.trainchat.MainActivitySmokeTest" time="1.327" />
+  </testsuite>
+  <testsuite name="dev.trainchat.data.ReleasedHistoryMigrationTest" tests="2" failures="0" errors="0" skipped="0" time="0.733" timestamp="2026-12-13T20:10:34" hostname="localhost">
+    <properties>
+      <property name="device" value="emulator-5558" />
+    </properties>
+    <testcase name="migrates233ChatAndRoomHistory" classname="dev.trainchat.data.ReleasedHistoryMigrationTest" time="0.569" />
+    <testcase name="migrates232ChatAndRoomHistory" classname="dev.trainchat.data.ReleasedHistoryMigrationTest" time="0.164" />
+  </testsuite>
+</testsuites>

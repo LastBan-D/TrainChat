@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="dev.trainchat.data.HistoryRecoveryTest" tests="12" skipped="0" failures="0" errors="0" timestamp="2026-12-13T20:13:08.780Z" hostname="HOME-PC" time="0.177">
+  <properties/>
+  <testcase name="equalTimestampsDuringSaveSortByIdAfterReopening" classname="dev.trainchat.data.HistoryRecoveryTest" time="0.034"/>
+  <testcase name="switchAfterWriteErrorKeepsLastMessageRecoverable" classname="dev.trainchat.data.HistoryRecoveryTest" time="0.015"/>
+  <testcase name="flushAfterCancelledSwitch" classname="dev.trainchat.data.HistoryRecoveryTest" time="0.011"/>
+  <testcase name="recoverWhenOnlyTempRemains" classname="dev.trainchat.data.HistoryRecoveryTest" time="0.011"/>
+  <testcase name="flushAfterClear" classname="dev.trainchat.data.HistoryRecoveryTest" time="0.011"/>
+  <testcase name="cancelSwitchDuringWriteAllowsNextMessageToPersist" classname="dev.trainchat.data.HistoryRecoveryTest" time="0.015"/>
+  <testcase name="normalReopen" classname="dev.trainchat.data.HistoryRecoveryTest" time="0.009"/>
+  <testcase name="cancellingSwitchWhileClearOvertakesWriteAllowsLaterFlush" classname="dev.trainchat.data.HistoryRecoveryTest" time="0.015"/>
+  <testcase name="messageDuringSaveSurvivesTwoQueuedRoomSwitches" classname="dev.trainchat.data.HistoryRecoveryTest" time="0.012"/>
+  <testcase name="switchAfterEncryptionErrorKeepsLastMessageRecoverable" classname="dev.trainchat.data.HistoryRecoveryTest" time="0.013"/>
+  <testcase name="failedRenameThenFailedWriteKeepsACopy" classname="dev.trainchat.data.HistoryRecoveryTest" time="0.018"/>
+  <testcase name="equalTimestampsDuringSaveKeepAscendingIds" classname="dev.trainchat.data.HistoryRecoveryTest" time="0.013"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

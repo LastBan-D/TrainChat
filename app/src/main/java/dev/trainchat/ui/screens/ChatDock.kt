@@ -25,7 +25,6 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -51,7 +50,18 @@ import dev.trainchat.di.AppGraph
 import dev.trainchat.ui.chat.rememberChatAutoscroll
 import kotlinx.coroutines.launch
 
-internal enum class ChatDockState { Hidden, Peek, Half, Full }
+internal enum class ChatDockState {
+    Hidden,
+    Peek,
+    Half,
+    Full,
+    ;
+
+    fun step(expand: Boolean): ChatDockState {
+        val offset = if (expand) 1 else -1
+        return entries[(ordinal + offset).coerceIn(0, entries.lastIndex)]
+    }
+}
 
 @Composable
 internal fun ChatDock(
@@ -94,23 +104,9 @@ internal fun ChatDock(
                             onVerticalDrag = { _, delta -> dragTotal += delta },
                             onDragEnd = {
                                 if (dragTotal < -30f) {
-                                    onStateChange(
-                                        when (state) {
-                                            ChatDockState.Hidden -> ChatDockState.Peek
-                                            ChatDockState.Peek -> ChatDockState.Half
-                                            ChatDockState.Half -> ChatDockState.Full
-                                            ChatDockState.Full -> ChatDockState.Full
-                                        },
-                                    )
+                                    onStateChange(state.step(expand = true))
                                 } else if (dragTotal > 30f) {
-                                    onStateChange(
-                                        when (state) {
-                                            ChatDockState.Hidden -> ChatDockState.Hidden
-                                            ChatDockState.Peek -> ChatDockState.Hidden
-                                            ChatDockState.Half -> ChatDockState.Peek
-                                            ChatDockState.Full -> ChatDockState.Half
-                                        },
-                                    )
+                                    onStateChange(state.step(expand = false))
                                 }
                                 dragTotal = 0f
                             },
@@ -130,14 +126,7 @@ internal fun ChatDock(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clickable {
-                        onStateChange(
-                            when (state) {
-                                ChatDockState.Hidden -> ChatDockState.Peek
-                                ChatDockState.Peek -> ChatDockState.Half
-                                ChatDockState.Half -> ChatDockState.Full
-                                ChatDockState.Full -> ChatDockState.Half
-                            },
-                        )
+                        onStateChange(state.step(expand = state != ChatDockState.Full))
                     }
                     .padding(horizontal = 16.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -259,20 +248,12 @@ internal fun ChatDock(
                         .padding(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    OutlinedTextField(
-                        value = draft,
-                        onValueChange = { draft = it.take(dev.trainchat.chat.ChatRepository.MAX_TEXT_CHARS) },
+                    ChatComposer(
+                        draft = draft,
+                        onDraftChange = { draft = it },
                         modifier = Modifier.weight(1f),
-                        placeholder = {
-                            Text(
-                                if (connected) {
-                                    stringResource(R.string.common_message)
-                                } else {
-                                    stringResource(R.string.common_no_connection)
-                                },
-                            )
-                        },
-                        maxLines = 3,
+                        placeholder = stringResource(if (connected) R.string.common_message else R.string.common_no_connection),
+                        compact = true,
                     )
                     IconButton(
                         onClick = {

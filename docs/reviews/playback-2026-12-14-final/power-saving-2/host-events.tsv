@@ -1,0 +1,8 @@
+elapsed_realtime_ns	event	position_ms	state	playing
+318160092600	playing	0	3	true
+332234962100	seek	23993	2	false
+332236858900	state	23993	2	false
+332239755500	playing	23993	2	false
+332518066600	state	24000	3	true
+332524676400	playing	24000	3	true
+340295241200	playing	31715	3	false

@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="dev.trainchat.data.EncryptedFileFormatTest" tests="7" skipped="0" failures="0" errors="0" timestamp="2026-12-13T20:12:25.642Z" hostname="HOME-PC" time="0.007">
+  <properties/>
+  <testcase name="wrap and parse roundtrip" classname="dev.trainchat.data.EncryptedFileFormatTest" time="0.002"/>
+  <testcase name="corruption classification includes tag and padding failures" classname="dev.trainchat.data.EncryptedFileFormatTest" time="0.0"/>
+  <testcase name="lost key classification" classname="dev.trainchat.data.EncryptedFileFormatTest" time="0.002"/>
+  <testcase name="unknown version is a damaged container not a legacy file" classname="dev.trainchat.data.EncryptedFileFormatTest" time="0.0"/>
+  <testcase name="truncated container is damaged" classname="dev.trainchat.data.EncryptedFileFormatTest" time="0.001"/>
+  <testcase name="legacy bytes without magic are not current" classname="dev.trainchat.data.EncryptedFileFormatTest" time="0.0"/>
+  <testcase name="aad differs for every file type" classname="dev.trainchat.data.EncryptedFileFormatTest" time="0.0"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

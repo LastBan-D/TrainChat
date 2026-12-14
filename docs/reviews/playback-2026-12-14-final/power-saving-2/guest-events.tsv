@@ -1,0 +1,8 @@
+elapsed_realtime_ns	event	position_ms	state	playing
+317586323600	playing	0	3	true
+331663533000	seek	24005	2	false
+331666067400	state	24005	2	false
+331668756200	playing	24005	2	false
+331937951400	state	24021	3	true
+331941038800	playing	24021	3	true
+339719381300	playing	31736	3	false

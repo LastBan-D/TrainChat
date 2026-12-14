@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="dev.trainchat.media.MovieMatchTest" tests="5" skipped="0" failures="0" errors="0" timestamp="2026-12-13T20:12:29.978Z" hostname="HOME-PC" time="0.001">
+  <properties/>
+  <testcase name="returns null when peer movie is absent locally" classname="dev.trainchat.media.MovieMatchTest" time="0.0"/>
+  <testcase name="matches peer movie by sha256" classname="dev.trainchat.media.MovieMatchTest" time="0.0"/>
+  <testcase name="returns null without peer media" classname="dev.trainchat.media.MovieMatchTest" time="0.0"/>
+  <testcase name="does not override a movie the user just picked" classname="dev.trainchat.media.MovieMatchTest" time="0.0"/>
+  <testcase name="matches by size and duration while sha is not computed" classname="dev.trainchat.media.MovieMatchTest" time="0.0"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

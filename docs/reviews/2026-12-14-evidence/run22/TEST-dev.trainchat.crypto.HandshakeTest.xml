@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="dev.trainchat.crypto.HandshakeTest" tests="6" skipped="0" failures="0" errors="0" timestamp="2026-12-13T20:12:46.815Z" hostname="HOME-PC" time="0.003">
+  <properties/>
+  <testcase name="init tag binds psk and public key" classname="dev.trainchat.crypto.HandshakeTest" time="0.002"/>
+  <testcase name="absurd key length is rejected" classname="dev.trainchat.crypto.HandshakeTest" time="0.0"/>
+  <testcase name="unknown version is rejected" classname="dev.trainchat.crypto.HandshakeTest" time="0.0"/>
+  <testcase name="unknown kind is rejected" classname="dev.trainchat.crypto.HandshakeTest" time="0.0"/>
+  <testcase name="response binds both public keys and fail frame parses" classname="dev.trainchat.crypto.HandshakeTest" time="0.0"/>
+  <testcase name="short frame is rejected" classname="dev.trainchat.crypto.HandshakeTest" time="0.001"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

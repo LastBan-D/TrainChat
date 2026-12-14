@@ -1,9 +1,10 @@
 # Порядок выпуска TrainChat
 
-Активный план — [PLAN-2026-12-13.md](PLAN-2026-12-13.md).
-Здесь —
-рабочий чек-лист без скриптов из `C:\Temp`. Команды — PowerShell, из корня
+Условия выпуска и подготовка материалов описаны в [едином плане, разделы G4 и D4](PLAN.md).
+Здесь — рабочий чек-лист без скриптов из `C:\Temp`. Команды — PowerShell, из корня
 репозитория; в PowerShell 5.1 `&&` не работает, задачи Gradle — по одной.
+Выпуск делается из проверенного коммита `master` после принятия PR: тег
+ставится на этот коммит, отдельная релизная ветка не создаётся.
 
 ## 0. Подготовка
 
@@ -15,12 +16,30 @@
 - Рабочее дерево чистое: `git status --short`.
 - Зависимости модуля приложения зафиксированы в `app/gradle.lockfile`.
   Контрольные суммы артефактов хранятся в `gradle/verification-metadata.xml`.
-  При изменении зависимостей обновить оба файла в том же коммите:
-  `.\gradlew.bat :app:dependencies --write-locks` и
+  Служебный `settings-gradle.lockfile` фиксирует разрешение каталога версий
+  для настроек; он тоже под контролем версий.
+  При изменении зависимостей обновить файлы в том же коммите:
+  `.\gradlew.bat :app:dependencies --write-locks`,
+  `.\gradlew.bat --write-locks help` и
   `.\gradlew.bat --write-verification-metadata sha256 help`, иначе
   сборка на чистой машине падает на lock/verification.
+  После команд проверить `git diff --stat` и `git diff` по трём файлам:
+  в lockfile не должно появиться лишних конфигураций, в
+  `verification-metadata.xml` — только артефакты, которые действительно
+  изменились. `verify-metadata=true`, `verify-signatures=false`; подписи
+  зависимостей остаются отдельной задачей G6.
+  CI проверяет разрешение плагинов скриптом
+  `.github/scripts/check-gradle-resolution.sh`, а lock-файлы участвуют в
+  `build`, `testDebugUnitTest`, `lintDebug` и `assembleRelease`. Отдельного
+  job, сравнивающего lock-файлы с базой, нет — diff смотрите локально.
 
 ## 1. Без телефонов
+
+Сначала убедитесь, что PR в `master` прошёл обязательные проверки
+(`build`, `instrumentation (31)`, `instrumentation (36)`,
+`dependency-review`) на том же SHA, который будет тегироваться. Результат
+CodeQL записывается отдельно: внешний блокер Kotlin 2.5.0 описан в G5
+плана и не отменяет обязательные проверки.
 
 ```powershell
 .\gradlew.bat :app:testDebugUnitTest
@@ -62,16 +81,21 @@
 
 - Подготовить `docs/releases/<версия>.md`, запись в `CHANGELOG.md` и ссылку
   на текущую версию в README до тега. Повторить проверки для итогового коммита.
-- Скопировать APK, создать тег и отправить проверенный коммит.
+- Скопировать APK, поставить тег на проверенный коммит `master` и отправить
+  только тег. Ветку `master` не переписывать и не сливать локально.
 
 ```powershell
+# $sha — коммит master, принятый через PR и проверенный в CI на этом же SHA.
 Copy-Item app\build\outputs\apk\release\app-release.apk dist\TrainChat-<версия>-release.apk
-git checkout master
-git merge --ff-only feature/<версия>
-git tag v<версия>
-git push origin master
+git fetch origin
+git checkout --detach $sha
+git tag v<версия> $sha
 git push origin v<версия>
 ```
+
+Локальный `git merge` релизной ветки не выполняется: в `master` уже лежит
+проверенный merge-коммит PR. Тег ставится на SHA, из которого собран
+кандидат; при расхождении содержимого сначала повторяется проверка через PR.
 
 - GitHub Release: приложить APK из `dist/`, тело — из `docs/releases/<версия>.md`
   без SHA, versionCode и числа тестов.

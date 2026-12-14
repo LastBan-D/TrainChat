@@ -12,7 +12,7 @@
 
 ## Чек-лист
 
-- [ ] Коммиты с обязательным префиксом (`fix:`/`docs:`/`test:`/`ci:`), см. [CONTRIBUTING.md](CONTRIBUTING.md)
+- [ ] Коммиты с обязательным префиксом (`fix:`/`docs:`/`test:`/`ci:`), см. [CONTRIBUTING.md](https://github.com/LastBan-D/TrainChat/blob/master/CONTRIBUTING.md)
 - [ ] Зависимости не менялись **или** обновлены `*.lockfile` и `gradle/verification-metadata.xml`
 - [ ] `keystore.properties`, `*.jks` и другие секреты не попали в диф
 - [ ] Документация (README/CHANGELOG/заметки релиза) обновлена, если меняется поведение

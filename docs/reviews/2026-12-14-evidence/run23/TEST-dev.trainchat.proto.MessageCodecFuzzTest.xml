@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="dev.trainchat.proto.MessageCodecFuzzTest" tests="1" skipped="0" failures="0" errors="0" timestamp="2026-12-13T20:13:13.638Z" hostname="HOME-PC" time="0.026">
+  <properties/>
+  <testcase name="random bytes never crash decoder" classname="dev.trainchat.proto.MessageCodecFuzzTest" time="0.026"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

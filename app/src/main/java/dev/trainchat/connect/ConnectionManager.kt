@@ -6,20 +6,14 @@ import androidx.annotation.VisibleForTesting
 import dev.trainchat.chat.SwitchableTransport
 import dev.trainchat.crypto.DeviceIdentity
 import dev.trainchat.crypto.PairingPayload
-import dev.trainchat.crypto.RoomId
 import dev.trainchat.crypto.SecureChannel
-import dev.trainchat.crypto.SecureChannelException
-import dev.trainchat.crypto.SecureChannelState
 import dev.trainchat.crypto.SoftwareDeviceIdentity
 import dev.trainchat.data.RoomHistoryRepository
 import dev.trainchat.data.SettingsStore
 import dev.trainchat.diag.DiagnosticsLog
-import dev.trainchat.net.HotspotCredentials
 import dev.trainchat.net.LocalAddresses
-import dev.trainchat.net.RoomSubnet
 import dev.trainchat.net.TcpClient
 import dev.trainchat.net.TcpServer
-import dev.trainchat.net.UdpDiscovery
 import dev.trainchat.net.WifiConnector
 import dev.trainchat.net.WifiErrorKind
 import dev.trainchat.net.WifiHotspotController
@@ -36,33 +30,18 @@ import dev.trainchat.proto.Welcome
 import dev.trainchat.transport.BackoffPolicy
 import dev.trainchat.transport.Link
 import dev.trainchat.util.bestEffort
-import java.security.SecureRandom
 import java.util.Base64
-import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.TimeoutCancellationException
-import kotlinx.coroutines.channels.ClosedReceiveChannelException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.flow
-import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeout
-import kotlinx.coroutines.withTimeoutOrNull
 
 enum class ConnectionStatus {
     Idle,
@@ -141,7 +120,6 @@ class ConnectionManager(
 ) {
 
     private val appContext = context.applicationContext
-    private val secureRandom = SecureRandom()
 
     /** Явно переданный токен: используется как есть, без привязки к комнате. */
     private val explicitAuthToken: String? = authToken.takeIf { it.isNotBlank() }
@@ -152,13 +130,14 @@ class ConnectionManager(
     private val hotspot = WifiHotspotController(appContext)
     private val wifiConnector = WifiConnector(appContext)
     private val approvalMutex = Mutex()
+    private val peerApproval = PeerApproval()
+    private val sessionHandshake = SessionHandshake(scope, identity)
 
     private var job: Job? = null
     private var closeJob: Job? = null
     private var secure: SecureChannel? = null
     private var messages: MessageSession? = null
     private var tcpServer: TcpServer? = null
-    private var pendingApproval: CompletableDeferred<Boolean>? = null
 
     /** Сессии гостей на хосте: при закрытии комнаты их нужно отменить. */
     private val peerJobs = java.util.Collections.synchronizedSet(mutableSetOf<Job>())
@@ -168,12 +147,27 @@ class ConnectionManager(
      * занимал бы все слоты и комната была бы недоступна легальным гостям.
      */
     private val preAuthLimiter = PreAuthLimiter()
-
-    private data class ApprovedGuest(val deviceId: String, val signingKey: String)
+    private val hostServer = HostServer(scope, deviceName, hotspot, localAddressEntries, backoff, peerJobs, preAuthLimiter)
 
     // Одобрение действует в пределах текущего хостинга.
     @Volatile
     private var approvedGuests = java.util.concurrent.ConcurrentHashMap<String, ApprovedGuest>()
+
+    private val establishment = ConnectionEstablishment(
+        scope = scope,
+        transport = transport,
+        handshake = sessionHandshake,
+        deviceName = deviceName,
+        localDeviceId = localDeviceId,
+        identity = identity,
+        localMedia = localMedia,
+        requireApproval = requireApproval,
+        authTokenForHello = ::authTokenForHello,
+        approvedGuests = { approvedGuests },
+        peerApproval = peerApproval,
+        approvalMutex = approvalMutex,
+        setStatus = { _status.value = it },
+    )
 
     private val _status = MutableStateFlow(ConnectionStatus.Idle)
     val status: StateFlow<ConnectionStatus> = _status.asStateFlow()
@@ -194,8 +188,7 @@ class ConnectionManager(
     private val _failure = MutableStateFlow<ConnectionFailure?>(null)
     val failure: StateFlow<ConnectionFailure?> = _failure.asStateFlow()
 
-    private val _joinRequest = MutableStateFlow<JoinRequest?>(null)
-    val joinRequest: StateFlow<JoinRequest?> = _joinRequest.asStateFlow()
+    val joinRequest: StateFlow<JoinRequest?> = peerApproval.current
 
     private val _localAddresses = MutableStateFlow<List<String>>(emptyList())
     val localAddresses: StateFlow<List<String>> = _localAddresses.asStateFlow()
@@ -235,159 +228,39 @@ class ConnectionManager(
         roleOfSession = Role.HOST
         val attemptGeneration = generation
         job = scope.launch {
-            _status.value = if (createHotspot) {
-                ConnectionStatus.StartingHotspot
-            } else {
-                ConnectionStatus.Hosting
-            }
-            try {
-                val psk = restore?.psk() ?: ByteArray(32).also(secureRandom::nextBytes)
-                // 0 разрешён только как тестовый шов: тогда ОС назначает
-                // эфемерный порт, а в payload ниже уходит фактический.
-                val requestedPort = port ?: restore?.port ?: PairingPayload.DEFAULT_PORT
+            hostServer.run(
+                createHotspot,
+                restore,
+                port,
+                bindHost,
+                object : HostServer.Lifecycle {
+                    override fun isCurrent(): Boolean = attemptGeneration == generation
 
-                val hotspotCredentials: HotspotCredentials? = if (createHotspot) {
-                    try {
-                        val credentials = withTimeoutOrNull(15.seconds) { hotspot.start() }
-                            ?: throw WifiSetupException("Таймаут создания точки доступа")
-                        DiagnosticsLog.add("хост: точка доступа ${credentials.ssid} запущена")
-                        credentials
-                    } catch (error: WifiSetupException) {
-                        fail(error)
-                        return@launch
-                    }
-                } else {
-                    null
-                }
-
-                val addresses = withContext(Dispatchers.IO) { localAddressEntries() }
-                _localAddresses.value = addresses.map { "${it.iface}: ${it.address}" }
-                DiagnosticsLog.add("хост: адреса ${_localAddresses.value.joinToString(", ")}")
-                val roomEntry = RoomSubnet.roomInterface(addresses, createHotspot)
-                if (bindHost == null && roomEntry == null) {
-                    throw WifiSetupException("Не найден интерфейс локальной сети для комнаты")
-                }
-                val hostAddress = if (hotspotCredentials == null) bindHost ?: roomEntry?.address else null
-
-                // Сокет поднимаем ДО публикации payload: гости и UDP должны
-                // видеть фактический порт (при 0 — назначенный ОС), а при
-                // упавшем bind в память/сохранённую сессию не попадает
-                // payload на мёртвый порт.
-                var failures = 0
-                val server = TcpServer(
-                    port = requestedPort,
-                    bindAddress = bindHost,
-                    firstFrameReadTimeoutMs = PREAUTH_FIRST_FRAME_TIMEOUT_MS,
-                    handshakeReadTimeoutMs = HANDSHAKE_READ_TIMEOUT_MS,
-                )
-                tcpServer = server
-                server.start()
-                val listenPort = server.localPort
-
-                _pairing.value = PairingPayload(
-                    port = listenPort,
-                    pskBase64 = Base64.getEncoder().encodeToString(psk),
-                    displayName = deviceName.take(32),
-                    wifiSsid = hotspotCredentials?.ssid,
-                    wifiPassword = hotspotCredentials?.passphrase,
-                    // Для LocalOnlyHotspot адрес шлюза надёжнее узнать у гостя
-                    // из LinkProperties; список интерфейсов хоста может содержать
-                    // Ethernet/VPN и ввести в заблуждение.
-                    hostAddress = hostAddress,
-                )
-                _lastPayload.value = _pairing.value
-                saveSession(Role.HOST)
-                _status.value = ConnectionStatus.Hosting
-                DiagnosticsLog.add("хост: комната создана, порт $listenPort")
-
-                launch {
-                    DiagnosticsLog.add("хост: UDP-ответчик запущен")
-                    bestEffort { UdpDiscovery.respond(listenPort, deviceName, psk) }
-                }
-
-                // Хост принимает несколько гостей; каждая сессия живёт
-                // независимо, а общий чат ретранслирует SwitchableTransport.
-                while (true) {
-                    DiagnosticsLog.add("хост: ждём TCP-подключение")
-                    val link = try {
-                        server.accept()
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (error: Throwable) {
-                        // При закрытии комнаты accept() падает с "socket closed".
-                        // Нельзя выставлять Reconnecting после disconnect(), иначе
-                        // экран навсегда застревает в «Восстанавливаем связь».
-                        if (attemptGeneration != generation) return@launch
-                        failures++
-                        DiagnosticsLog.add("хост: ожидание не удалось: ${error.message}")
-                        _status.value = ConnectionStatus.Reconnecting
-                        delay(backoff.delayFor(failures))
-                        continue
+                    override fun status(status: ConnectionStatus) {
+                        _status.value = status
                     }
 
-                    DiagnosticsLog.add("хост: клиент подключился")
-                    failures = 0
-                    val tcpLink = link as? dev.trainchat.net.TcpLink
-                    val remote = tcpLink?.remoteIp
-                    val subnet = try {
-                        if (bindHost != null) {
-                            LocalAddresses.Entry("", bindHost, 32)
-                        } else {
-                            withContext(Dispatchers.IO) {
-                                RoomSubnet.roomInterface(localAddressEntries(), createHotspot)
-                            }
-                        }
-                    } catch (cancelled: CancellationException) {
-                        withContext(NonCancellable) { bestEffort { link.close() } }
-                        throw cancelled
+                    override fun addresses(addresses: List<String>) {
+                        _localAddresses.value = addresses
                     }
-                    if (remote == null || !RoomSubnet.accepts(subnet, tcpLink.localIp, remote)) {
-                        DiagnosticsLog.add("хост: подключение вне текущей подсети комнаты отклонено")
-                        bestEffort { link.close() }
-                        continue
+
+                    override fun server(server: TcpServer) {
+                        tcpServer = server
                     }
-                    // D: не даём одному сканеру занять все ресурсы комнаты.
-                    val activeSessions = synchronized(peerJobs) { peerJobs.size }
-                    if (activeSessions >= MAX_CONCURRENT_SESSIONS) {
-                        DiagnosticsLog.add(
-                            "хост: отклонено лишнее подключение ($activeSessions/$MAX_CONCURRENT_SESSIONS)",
-                        )
-                        bestEffort { link.close() }
-                        continue
+
+                    override fun room(payload: PairingPayload) {
+                        _pairing.value = payload
+                        _lastPayload.value = payload
+                        saveSession(Role.HOST)
                     }
-                    // Лимит до аутентификации: слот занимается при приёме и
-                    // освобождается сразу после рукопожатия, а не по окончании
-                    // сессии. Иначе 8 молчащих клиентов закрыли бы комнату.
-                    if (!preAuthLimiter.tryAcquire(remote)) {
-                        DiagnosticsLog.add(
-                            "хост: отклонено до аутентификации " +
-                                "(${preAuthLimiter.activeCount()}/${PreAuthLimiter.MAX_TOTAL}, $remote)",
-                        )
-                        bestEffort { link.close() }
-                        continue
+
+                    override fun fail(error: Throwable) = this@ConnectionManager.fail(error)
+
+                    override suspend fun onPeer(link: Link, psk: ByteArray, onHandshakeFinished: () -> Unit) {
+                        handleHostPeer(link, psk, attemptGeneration, onHandshakeFinished)
                     }
-                    // Слот освобождается один раз — сразу после рукопожатия.
-                    val released = java.util.concurrent.atomic.AtomicBoolean(false)
-                    val releaseSlot = {
-                        if (released.compareAndSet(false, true)) {
-                            preAuthLimiter.release(remote)
-                        }
-                    }
-                    val peerJob = scope.launch {
-                        try {
-                            handleHostPeer(link, psk, attemptGeneration, releaseSlot)
-                        } finally {
-                            releaseSlot()
-                        }
-                    }
-                    peerJobs.add(peerJob)
-                    peerJob.invokeOnCompletion { peerJobs.remove(peerJob) }
-                }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Throwable) {
-                if (attemptGeneration == generation) fail(error)
-            }
+                },
+            )
         }
     }
 
@@ -402,152 +275,32 @@ class ConnectionManager(
         roleOfSession = Role.GUEST
         val attemptGeneration = generation
         job = scope.launch {
-            try {
-                var address: String? = manualHost?.takeIf { it.isNotBlank() }
-                var network: Network? = null
-                var failures = 0
-                // Отдельный счётчик именно отказов Wi-Fi: сбрасывается при
-                // успешном подключении к сети комнаты.
-                var wifiFailures = 0
+            GuestConnector(wifiConnector, backoff, openLink).run(
+                payload,
+                manualHost,
+                object : GuestConnector.Lifecycle {
+                    override fun isCurrent(): Boolean = attemptGeneration == generation
 
-                // Если в QR есть SSID/пароль — сначала подключаемся к точке
-                // доступа хоста и привязываем сокеты именно к этой сети.
-                if (manualHost == null && payload.hasWifi) {
-                    _status.value = ConnectionStatus.Connecting
-                    try {
-                        network = wifiConnector.connect(payload.wifiSsid!!, payload.wifiPassword!!)
-                        wifiFailures = 0
-                        address = wifiConnector.gateway(network) ?: payload.hostAddress
-                        DiagnosticsLog.add(
-                            "гость: Wi-Fi ${payload.wifiSsid}, адрес ${address ?: "неизвестен"}",
-                        )
-                    } catch (error: WifiSetupException) {
-                        wifiFailures++
-                        // «Сеть недоступна» — это и реальное отсутствие сети,
-                        // и «Отмена» в системном окне. После нескольких таких
-                        // отказов подряд прекращаем автоповтор, иначе диалог
-                        // всплывает бесконечно и с экрана не уйти.
-                        if (failWifiIfNeeded(error, wifiFailures)) return@launch
-                        // Wi-Fi выключили/сеть пропала на секунду — это не повод
-                        // сдаваться: продолжаем цикл и пробуем снова.
-                        failures++
-                        DiagnosticsLog.add("гость: Wi-Fi временно недоступен: ${error.message}")
-                        _status.value = ConnectionStatus.Reconnecting
-                        delay(backoff.delayFor(failures))
-                    }
-                } else if (manualHost == null) {
-                    address = payload.hostAddress
-                }
-
-                // Бесконечно: ищем, подключаемся, при потере — снова.
-                while (true) {
-                    if (manualHost == null &&
-                        payload.hasWifi &&
-                        (network == null || !wifiConnector.isAvailable(network))
-                    ) {
-                        _status.value = ConnectionStatus.Connecting
-                        try {
-                            network = wifiConnector.connect(payload.wifiSsid!!, payload.wifiPassword!!)
-                            wifiFailures = 0
-                            address = wifiConnector.gateway(network) ?: payload.hostAddress
-                            DiagnosticsLog.add("гость: Wi-Fi переподключён")
-                        } catch (error: WifiSetupException) {
-                            wifiFailures++
-                            if (failWifiIfNeeded(error, wifiFailures)) return@launch
-                            failures++
-                            DiagnosticsLog.add(
-                                "гость: Wi-Fi временно недоступен: ${error.message}",
-                            )
-                            _status.value = ConnectionStatus.Reconnecting
-                            delay(backoff.delayFor(failures))
-                            continue
-                        }
+                    override fun status(status: ConnectionStatus) {
+                        _status.value = status
                     }
 
-                    if (address == null) {
-                        _status.value = ConnectionStatus.Searching
-                        DiagnosticsLog.add("гость: ищем хост по UDP")
-                        val found = UdpDiscovery.find(payload.port, payload.psk(), network = network)
-                        if (found == null) {
-                            failures++
-                            _status.value = ConnectionStatus.Reconnecting
-                            DiagnosticsLog.add("гость: хост не найден, повтор")
-                            delay(backoff.delayFor(failures))
-                            continue
-                        }
-                        address = found.address
-                        DiagnosticsLog.add("гость: найден ${found.address}")
-                    }
+                    override fun onWifiFailure(error: WifiSetupException, failures: Int): Boolean = failWifiIfNeeded(error, failures)
 
-                    val target = address
-                    _status.value = ConnectionStatus.Connecting
-                    DiagnosticsLog.add("гость: подключаемся к $target:${payload.port}")
+                    override fun onClosed(reason: String) = handleGuestClose(reason, attemptGeneration)
 
-                    try {
-                        val link = openLink(target, payload.port, network)
-                        failures = 0
-                        val closeReason = finishConnection(
-                            link = link,
-                            psk = payload.psk(),
-                            role = Role.GUEST,
-                            attemptGeneration = attemptGeneration,
-                            isStillWanted = {
-                                attemptGeneration == generation && roleOfSession == Role.GUEST
-                            },
-                        )
-                        // Пока шёл handshake, пользователь мог закрыть комнату
-                        // или начать новую: старая попытка не имеет права
-                        // менять статус и запускать переподключение.
-                        if (attemptGeneration != generation) return@launch
-                        if (closeReason == "approval_timeout") {
-                            failures++
-                            DiagnosticsLog.add("гость: хост не подтвердил вовремя, повтор")
-                            _status.value = ConnectionStatus.Reconnecting
-                            delay(backoff.delayFor(failures))
-                            continue
+                    override fun closeChannel() = this@ConnectionManager.closeChannel()
+
+                    override fun fail(error: Throwable) = this@ConnectionManager.fail(error)
+
+                    override suspend fun onConnected(link: Link): String? {
+                        val psk = payload.psk()
+                        return finishConnection(link, psk, Role.GUEST, attemptGeneration) {
+                            isCurrent() && roleOfSession == Role.GUEST
                         }
-                        if (closeReason != null) {
-                            handleGuestClose(closeReason, attemptGeneration)
-                            return@launch
-                        }
-                        _status.value = ConnectionStatus.Reconnecting
-                        DiagnosticsLog.add("гость: связь потеряна, переподключаемся")
-                        delay(300)
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (closed: PeerClosedException) {
-                        if (attemptGeneration != generation) return@launch
-                        handleGuestClose(closed.reason, attemptGeneration)
-                        return@launch
-                    } catch (error: ConnectionRejectedException) {
-                        // Неверный PSK/версия: повторять бессмысленно, показываем ошибку.
-                        if (attemptGeneration != generation) return@launch
-                        fail(error)
-                        return@launch
-                    } catch (error: Throwable) {
-                        failures++
-                        DiagnosticsLog.add("гость: попытка не удалась: ${error.message}")
-                        // Ошибка могла всплыть уже после нового join(): тогда
-                        // закрывать общее состояние нельзя.
-                        if (attemptGeneration != generation) return@launch
-                        closeChannel()
-                        _status.value = ConnectionStatus.Reconnecting
-                        // Раз в несколько ошибок переискиваем хост: DHCP мог выдать другой адрес.
-                        if (manualHost == null && failures % 3 == 0) {
-                            address = null
-                            if (payload.hasWifi) {
-                                wifiConnector.release()
-                                network = null
-                            }
-                        }
-                        delay(backoff.delayFor(failures))
                     }
-                }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Throwable) {
-                if (attemptGeneration == generation) fail(error)
-            }
+                },
+            )
         }
     }
 
@@ -557,8 +310,7 @@ class ConnectionManager(
 
     /** Ответ хоста на запрос гостя. */
     fun approveJoin(accepted: Boolean) {
-        pendingApproval?.complete(accepted)
-        pendingApproval = null
+        peerApproval.decide(accepted)
     }
 
     /**
@@ -615,9 +367,7 @@ class ConnectionManager(
         transport.closeAll()
         closeChannel()
 
-        pendingApproval?.cancel()
-        pendingApproval = null
-        _joinRequest.value = null
+        peerApproval.cancel()
         _pairing.value = null
         _peer.value = null
         _localAddresses.value = emptyList()
@@ -670,8 +420,6 @@ class ConnectionManager(
         val channel: SecureChannel,
     )
 
-    private class PeerClosedException(val reason: String) : Exception(reason)
-
     private suspend fun handleHostPeer(
         link: Link,
         psk: ByteArray,
@@ -683,7 +431,7 @@ class ConnectionManager(
         var peerWatch: Job? = null
         try {
             established = try {
-                establishConnection(link, psk, Role.HOST) {
+                establishment.establish(link, psk, Role.HOST) {
                     attemptGeneration == generation && roleOfSession == Role.HOST
                 }
             } finally {
@@ -783,7 +531,7 @@ class ConnectionManager(
         var liveness: Job? = null
         var peerWatch: Job? = null
         try {
-            established = establishConnection(link, psk, role, isStillWanted)
+            established = establishment.establish(link, psk, role, isStillWanted)
             // Пока шло рукопожатие, комнату закрыли или начали новое
             // подключение: не публикуем устаревшее состояние.
             if (!isStillWanted()) return null
@@ -836,200 +584,6 @@ class ConnectionManager(
         return SettingsStore.hostScopedToken(localAuthToken, roomKey)
     }
 
-    private suspend fun establishConnection(
-        link: Link,
-        psk: ByteArray,
-        role: Role,
-        isStillWanted: () -> Boolean = { true },
-    ): Established {
-        if (role == Role.GUEST || transport.participants.value.size <= 1) {
-            _status.value = ConnectionStatus.Handshaking
-        }
-        DiagnosticsLog.add("шифрование: начало (${role.name})")
-        // D: гость, который подключился и молчит, не держит слот вечно.
-        // Хост уже получил короткий таймаут на первый кадр из TcpServer;
-        // перетирать его основным нельзя — иначе лимит не сработает.
-        if (role == Role.GUEST) {
-            (link as? dev.trainchat.net.TcpLink)?.setReadTimeout(HANDSHAKE_READ_TIMEOUT_MS)
-        }
-
-        val channel = SecureChannel(
-            raw = link,
-            psk = psk,
-            role = role,
-            scope = scope,
-        )
-        val hostingApprovals = approvedGuests
-        var attachedGuestSession: MessageSession? = null
-        try {
-            try {
-                channel.handshake()
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: SecureChannelException) {
-                // Таймаут/обрыв — временная проблема, повторяем. А вот
-                // несовпадение PSK или версии повторять бессмысленно.
-                if (isTransientHandshakeError(error)) throw error
-                throw ConnectionRejectedException(
-                    "Не удалось установить защищённое соединение. Проверьте QR-код.",
-                    error,
-                )
-            }
-            if (channel.state.value != SecureChannelState.Ready) {
-                throw ConnectionRejectedException("Шифрованный канал не готов")
-            }
-            // Дальше работает liveness/пинги, а не таймаут сокета.
-            (link as? dev.trainchat.net.TcpLink)?.setReadTimeout(0)
-
-            val helloToken = authTokenForHello(role, psk)
-            val roomId = RoomId.ofPsk(psk)
-            val session = MessageSession(
-                channel = channel,
-                local = DeviceInfo(
-                    role = role,
-                    name = deviceName,
-                    media = localMedia(),
-                    id = localDeviceId,
-                    authToken = helloToken,
-                    signingKey = identity.publicKeyBase64(),
-                ),
-                scope = scope,
-                identity = identity,
-                roomId = roomId,
-            )
-            session.start()
-
-            val ready = try {
-                withTimeout(10.seconds) {
-                    session.state.first {
-                        it == MessageSessionState.Ready || it == MessageSessionState.Failed
-                    }
-                }
-            } catch (timeout: TimeoutCancellationException) {
-                // Не выдаём таймаут за неверный PSK: связь могла просто подвиснуть.
-                throw java.io.IOException("Истекло время рукопожатия протокола", timeout)
-            }
-            if (ready != MessageSessionState.Ready) {
-                throw ConnectionRejectedException("Несовместимая версия протокола или отказ собеседника")
-            }
-
-            if (role == Role.HOST) {
-                val peer = session.peer.value
-                val peerToken = peer?.authToken?.takeIf { it.length in 32..64 }
-                val approval = peer?.takeIf { it.id.isNotBlank() && it.signingKey.isNotBlank() }
-                    ?.let { ApprovedGuest(it.id, it.signingKey) }
-                val alreadyApproved = peerToken != null && approval != null && hostingApprovals[peerToken] == approval
-                if (requireApproval && !alreadyApproved) {
-                    approvalMutex.withLock {
-                        if (!isStillWanted()) throw ConnectionRejectedException("Комната закрыта")
-                        if (peerToken != null && approval != null && hostingApprovals[peerToken] == approval) {
-                            return@withLock
-                        }
-                        val decision = CompletableDeferred<Boolean>()
-                        pendingApproval = decision
-                        _joinRequest.value = JoinRequest(
-                            peer = session.peer.value ?: DeviceInfo(role = Role.GUEST, name = "Гость"),
-                        )
-                        if (transport.participants.value.size <= 1) {
-                            _status.value = ConnectionStatus.WaitingApproval
-                        }
-                        val decided = try {
-                            withTimeoutOrNull(APPROVAL_TIMEOUT_MS) {
-                                // Ждём не только ответа пользователя, но и обрыва
-                                // сессии: иначе мьютекс занят мёртвой попыткой и
-                                // следующее подключение того же гостя стоит в очереди.
-                                merge(
-                                    flow<Boolean?> { emit(decision.await()) },
-                                    session.state
-                                        .filter {
-                                            it == MessageSessionState.Closed ||
-                                                it == MessageSessionState.Failed
-                                        }
-                                        .map { null as Boolean? },
-                                ).first()
-                            }
-                        } finally {
-                            pendingApproval = null
-                            _joinRequest.value = null
-                        }
-                        if (decided == null) {
-                            // Хост не успел ответить — это не отказ: гость
-                            // должен повторить попытку, а не сдаться навсегда.
-                            bestEffort { session.send(Bye(reason = "approval_timeout")) }
-                            throw java.io.IOException("Хост не ответил на запрос подключения")
-                        }
-                        if (!decided) {
-                            bestEffort { session.send(Bye(reason = "join_rejected")) }
-                            throw ConnectionRejectedException("Подключение гостя отклонено")
-                        }
-                        if (!isStillWanted()) throw ConnectionRejectedException("Комната закрыта")
-                        if (peerToken != null && approval != null) hostingApprovals[peerToken] = approval
-                    }
-                }
-                if (!isStillWanted()) {
-                    // Комнату закрыли, пока шло рукопожатие: сообщаем гостю
-                    // причину, иначе он будет вечно пытаться переподключиться.
-                    bestEffort { session.send(Bye(reason = "room_closed")) }
-                    throw ConnectionRejectedException("Комната закрыта")
-                }
-                if (session.state.value == MessageSessionState.Closed ||
-                    session.state.value == MessageSessionState.Failed ||
-                    session.peerClosed.value != null
-                ) {
-                    // Гость уже отключился (таймаут сети/закрыл приложение):
-                    // не приветствуем мёртвую сессию — иначе на миг появится
-                    // фантомный участник и «гость присоединился/покинул».
-                    throw java.io.IOException("Сессия гостя закрылась до подтверждения")
-                }
-            } else {
-                if (!isStillWanted()) {
-                    throw java.io.IOException("Попытка подключения устарела")
-                }
-                // Последний список участников доступен даже при позднем attach.
-                transport.attach(session)
-                attachedGuestSession = session
-                // Ждём дольше таймаута подтверждения у хоста: иначе гость
-                // сдаётся раньше, чем хост успевает прислать Bye, и повторные
-                // попытки встают в очередь за мёртвыми сессиями.
-                val welcomed = withTimeoutOrNull(GUEST_WELCOME_TIMEOUT_MS) {
-                    merge(
-                        session.welcomeReceived.filter { it }.map { true },
-                        session.state
-                            .filter {
-                                it == MessageSessionState.Closed ||
-                                    it == MessageSessionState.Failed
-                            }
-                            .map { false },
-                    ).first()
-                } ?: false
-                if (!welcomed) {
-                    when (val reason = session.peerClosed.value) {
-                        // Хост не успел подтвердить: это временная ситуация,
-                        // гость должен повторить, а не считать комнату закрытой.
-                        "approval_timeout" ->
-                            throw java.io.IOException("Хост не подтвердил подключение вовремя")
-
-                        null ->
-                            // Хост не ответил вовремя — возможно, проблема сети.
-                            throw java.io.IOException("Хост не подтвердил подключение")
-
-                        else -> throw PeerClosedException(reason)
-                    }
-                }
-            }
-
-            return Established(session = session, channel = channel)
-        } catch (cancelled: CancellationException) {
-            attachedGuestSession?.let { transport.detach(it) }
-            bestEffort { channel.close() }
-            throw cancelled
-        } catch (error: Throwable) {
-            attachedGuestSession?.let { transport.detach(it) }
-            bestEffort { channel.close() }
-            throw error
-        }
-    }
-
     private fun reset() {
         generation++
         closeJob?.cancel()
@@ -1055,21 +609,6 @@ class ConnectionManager(
         val payload = if (role == Role.HOST) _pairing.value else _lastPayload.value
         if (payload == null) return
         RoomHistoryRepository.saveSessionAsync(role.name.lowercase(), payload)
-    }
-
-    private fun isTransientHandshakeError(error: Throwable): Boolean {
-        var current: Throwable? = error
-        while (current != null) {
-            when (current) {
-                is java.io.IOException,
-                is NoSuchElementException,
-                is ClosedReceiveChannelException,
-                is TimeoutCancellationException,
-                -> return true
-            }
-            current = current.cause
-        }
-        return false
     }
 
     private fun isTransientWifiError(error: WifiSetupException): Boolean = when (error.kind) {
@@ -1149,20 +688,6 @@ class ConnectionManager(
     }
 
     private companion object {
-        const val MAX_CONCURRENT_SESSIONS = 8
-        const val HANDSHAKE_READ_TIMEOUT_MS = 10_000
-
-        /**
-         * Таймаут на первый кадр до аутентификации. Молчащий клиент не должен
-         * держать слот 10 с: легальный гость шлёт INIT сразу после connect.
-         */
-        const val PREAUTH_FIRST_FRAME_TIMEOUT_MS = 2_000
-
-        const val APPROVAL_TIMEOUT_MS = 60_000L
-
-        // Заведомо больше APPROVAL_TIMEOUT_MS: гость должен дождаться Bye
-        // о таймауте подтверждения и уйти в retry, а не оборвать сессию сам.
-        const val GUEST_WELCOME_TIMEOUT_MS = 90_000L
 
         const val WIFI_GIVE_UP_MESSAGE =
             "Не удалось подключиться к сети комнаты. Проверьте, что точка доступа хоста рядом"

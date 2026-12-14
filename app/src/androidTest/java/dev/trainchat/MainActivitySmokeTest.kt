@@ -241,13 +241,19 @@ class MainActivitySmokeTest {
         )
         val deadline = System.currentTimeMillis() + timeoutMillis
         while (System.currentTimeMillis() < deadline) {
-            for (selector in selectors) {
-                val deny = device.findObject(selector)
-                if (deny != null) {
-                    // UiObject2.click() в UiAutomator 2.4.1 возвращает Unit,
-                    // успех подтверждает последующий waitForText в тесте.
-                    deny.click()
-                    return true
+            val deny = selectors.firstNotNullOfOrNull { device.findObject(it) }
+            if (deny != null) {
+                // Диалог может быть уже найден, но ещё не принимать ввод:
+                // клик по такому окну теряется с NO_INPUT_CHANNEL. Повторяем
+                // нажатие, пока окно разрешений действительно не закроется.
+                if (runCatching { deny.click() }.isFailure) {
+                    Thread.sleep(200)
+                    continue
+                }
+                val dismissDeadline = System.currentTimeMillis() + 5_000
+                while (System.currentTimeMillis() < dismissDeadline) {
+                    if (selectors.none { device.findObject(it) != null }) return true
+                    Thread.sleep(200)
                 }
             }
             Thread.sleep(500)
