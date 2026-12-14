@@ -95,6 +95,7 @@ class SwitchableTransport(private val scope: CoroutineScope) : ChatTransport {
     }
 
     /** Гость: единственная сессия до хоста. */
+    @Synchronized
     fun attach(newSession: MessageSession) {
         detach()
         hostMode = false
@@ -128,6 +129,7 @@ class SwitchableTransport(private val scope: CoroutineScope) : ChatTransport {
         return true
     }
 
+    @Synchronized
     fun remove(session: MessageSession) {
         val toRemove = peers.filter { it.session === session }
         jobs.remove(session)?.cancel()
@@ -138,6 +140,7 @@ class SwitchableTransport(private val scope: CoroutineScope) : ChatTransport {
         if (hostMode) publishParticipants()
     }
 
+    @Synchronized
     fun detach() {
         jobs.values.forEach { it.cancel() }
         jobs.clear()
@@ -152,6 +155,7 @@ class SwitchableTransport(private val scope: CoroutineScope) : ChatTransport {
      * Гость: отцепить ровно эту сессию. Позднее закрытие старой попытки
      * не должно снимать уже подключённую новую.
      */
+    @Synchronized
     fun detach(session: MessageSession) {
         jobs.remove(session)?.cancel()
         val attached = peers.filter { it.session === session }
@@ -168,8 +172,9 @@ class SwitchableTransport(private val scope: CoroutineScope) : ChatTransport {
     }
 
     /** Закрыть все живые сессии перед закрытием комнаты. */
+    @Synchronized
     fun closeAll() {
-        val snapshot = peers.toList()
+        val snapshot = ArrayList(peers)
         peers.clear()
         _participants.value = emptyList()
         scope.launch {
@@ -204,7 +209,8 @@ class SwitchableTransport(private val scope: CoroutineScope) : ChatTransport {
     }
 
     override suspend fun send(message: Message) {
-        val snapshot = peers.toList()
+        // Kotlin toList() читает size и первый элемент раздельно при одном peer.
+        val snapshot = ArrayList(peers)
         if (snapshot.isEmpty()) error("Нет подключения к комнате")
         // Нельзя глотать все ошибки: чат считал бы сообщение отправленным,
         // хотя ни одна сессия его не приняла, и retry был бы невозможен.

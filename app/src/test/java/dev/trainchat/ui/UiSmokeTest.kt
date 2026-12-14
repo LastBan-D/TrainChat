@@ -15,11 +15,13 @@ import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.test.core.app.ApplicationProvider
 import dev.trainchat.di.AppGraph
+import dev.trainchat.media.MovieLibrary
 import dev.trainchat.ui.components.TcBottomNav
 import dev.trainchat.ui.screens.ChatScreen
 import dev.trainchat.ui.screens.HomeScreen
 import dev.trainchat.ui.screens.JoinRoomScreen
 import dev.trainchat.ui.screens.LibraryScreen
+import dev.trainchat.ui.screens.PlayerScreen
 import dev.trainchat.ui.screens.RoomsScreen
 import dev.trainchat.ui.screens.SettingsScreen
 import dev.trainchat.ui.theme.TrainChatTheme
@@ -45,6 +47,27 @@ class UiSmokeTest {
     fun setUp() {
         AppGraph.init(ApplicationProvider.getApplicationContext())
         AppGraph.chat.clear()
+    }
+
+    @Test
+    fun `player with no movie links to the library`() {
+        MovieLibrary.clear()
+        var libraryOpened = false
+        composeTestRule.setContent {
+            TrainChatTheme {
+                PlayerScreen(
+                    onBack = {},
+                    onOpenChat = {},
+                    onOpenSettings = {},
+                    onOpenDiagnostics = {},
+                    onOpenLibrary = { libraryOpened = true },
+                )
+            }
+        }
+
+        composeTestRule.onNodeWithText("Выберите фильм").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Открыть библиотеку").performClick()
+        assertTrue(libraryOpened)
     }
 
     @Test

@@ -1,0 +1,145 @@
+package dev.trainchat.chat
+
+import dev.trainchat.crypto.DeviceIdentity
+import dev.trainchat.crypto.SoftwareDeviceIdentity
+import dev.trainchat.proto.ChatMessageWire
+import dev.trainchat.proto.DeviceInfo
+import dev.trainchat.proto.MessageSession
+import dev.trainchat.proto.Role
+import dev.trainchat.transport.FakeLinkPair
+import java.security.KeyPairGenerator
+import java.security.Signature
+import java.security.spec.ECGenParameterSpec
+import java.util.Base64
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class SwitchableTransportTest {
+    @Test
+    fun `host accepts and relays only chat from the verified participant`() = runTest {
+        val (firstHost, firstGuest) = connect("first")
+        val (secondHost, secondGuest) = connect("second")
+        val host = SwitchableTransport(backgroundScope).apply { configureLocal("host", "Host") }
+        val second = SwitchableTransport(backgroundScope).apply { configureLocal("second", "Second") }
+        assertTrue(secondHost.peer.value != null)
+        assertTrue(host.attachHostPeer(firstHost))
+        assertTrue(host.attachHostPeer(secondHost))
+        second.attach(secondGuest)
+
+        val hostMessages = collectChat(host)
+        val relayed = collectChat(second)
+        firstGuest.send(signed("changed-id", "second", SoftwareDeviceIdentity))
+        firstGuest.send(signed("changed-key", "first", EphemeralIdentity()))
+        firstGuest.send(signed("valid", "first", SoftwareDeviceIdentity))
+        runCurrent()
+
+        assertEquals(listOf("valid"), hostMessages.map { it.id })
+        assertEquals(listOf("valid"), relayed.map { it.id })
+        assertEquals(listOf("host", "first", "second"), host.participants.value.map { it.id })
+    }
+
+    @Test
+    fun `guest pins the observed identity until a new session is attached`() = runTest {
+        val (hostSession, guestSession) = connect("guest")
+        val guest = SwitchableTransport(backgroundScope).apply { attach(guestSession) }
+        val messages = collectChat(guest)
+        val otherKey = EphemeralIdentity()
+
+        hostSession.send(signed("original", "author", SoftwareDeviceIdentity))
+        hostSession.send(signed("other-key", "author", otherKey))
+        runCurrent()
+        assertEquals(listOf("original"), messages.map { it.id })
+
+        val (newHost, newGuest) = connect("guest")
+        guest.attach(newGuest)
+        guest.detach(guestSession)
+        newHost.send(signed("new-session", "author", otherKey))
+        runCurrent()
+        assertEquals(listOf("original", "new-session"), messages.map { it.id })
+    }
+
+    @Test
+    fun `host publishes roster and ignores late removal of an old session`() = runTest {
+        val (firstHost, _) = connect("first")
+        val (secondHost, _) = connect("second")
+        val host = SwitchableTransport(backgroundScope).apply { configureLocal("host", "Host") }
+
+        assertTrue(host.attachHostPeer(firstHost))
+        assertTrue(host.attachHostPeer(secondHost))
+        runCurrent()
+        assertEquals(
+            "состав комнаты после двух подключений",
+            listOf("host", "first", "second"),
+            host.participants.value.map { it.id },
+        )
+
+        host.remove(firstHost)
+        runCurrent()
+        assertEquals(
+            "удаление старой сессии обновляет состав",
+            listOf("host", "second"),
+            host.participants.value.map { it.id },
+        )
+
+        // Поздний finally уже снятой попытки не должен трогать новую сессию.
+        host.remove(firstHost)
+        runCurrent()
+        assertEquals(
+            "позднее удаление старой сессии не снимает текущую",
+            listOf("host", "second"),
+            host.participants.value.map { it.id },
+        )
+    }
+
+    private fun TestScope.connect(id: String): Pair<MessageSession, MessageSession> {
+        val link = FakeLinkPair.create()
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val host = MessageSession(link.a, DeviceInfo(Role.HOST, "Host", id = "host"), backgroundScope, workDispatcher = dispatcher)
+        val guest = MessageSession(link.b, DeviceInfo(Role.GUEST, id, id = id), backgroundScope, workDispatcher = dispatcher)
+        host.start()
+        guest.start()
+        runCurrent()
+        return host to guest
+    }
+
+    private fun TestScope.collectChat(transport: SwitchableTransport): List<ChatMessageWire> {
+        val messages = mutableListOf<ChatMessageWire>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            transport.incoming.collect { if (it is ChatMessageWire) messages += it }
+        }
+        return messages
+    }
+
+    private fun signed(id: String, author: String, identity: DeviceIdentity): ChatMessageWire {
+        val wire = ChatMessageWire(
+            id = id,
+            text = "test",
+            sentAtMillis = 1L,
+            senderId = author,
+            senderKey = identity.publicKeyBase64(),
+        )
+        return wire.copy(signature = identity.sign(canonicalPayload("", wire)))
+    }
+
+    private class EphemeralIdentity : DeviceIdentity {
+        private val keys = KeyPairGenerator.getInstance("EC").apply {
+            initialize(ECGenParameterSpec("secp256r1"))
+        }.generateKeyPair()
+
+        override fun publicKeyBase64(): String = Base64.getEncoder().encodeToString(keys.public.encoded)
+
+        override fun sign(data: ByteArray): String = Signature.getInstance("SHA256withECDSA").run {
+            initSign(keys.private)
+            update(data)
+            Base64.getEncoder().encodeToString(sign())
+        }
+    }
+}

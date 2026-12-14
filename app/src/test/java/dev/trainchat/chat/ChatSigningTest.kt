@@ -9,6 +9,8 @@ import dev.trainchat.proto.Message
 import dev.trainchat.proto.Reaction
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -26,15 +28,14 @@ class ChatSigningTest {
         }
     }
 
-    private fun repo(transport: ChatTransport) = ChatRepository(
+    private fun TestScope.repo(transport: ChatTransport) = ChatRepository(
         transport = transport,
-        scope = kotlinx.coroutines.CoroutineScope(
-            kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default,
-        ),
+        scope = backgroundScope,
         clock = { 1_000L },
         newId = { "m1" },
         localId = "alice",
         localName = "Alice",
+        imageDispatcher = UnconfinedTestDispatcher(testScheduler),
     )
 
     @Test

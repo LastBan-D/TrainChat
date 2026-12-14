@@ -1,0 +1,178 @@
+package dev.trainchat.connect
+
+import android.net.Network
+import dev.trainchat.crypto.PairingPayload
+import dev.trainchat.diag.DiagnosticsLog
+import dev.trainchat.net.UdpDiscovery
+import dev.trainchat.net.WifiConnector
+import dev.trainchat.net.WifiSetupException
+import dev.trainchat.transport.BackoffPolicy
+import dev.trainchat.transport.Link
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
+
+internal class PeerClosedException(val reason: String) : Exception(reason)
+
+internal class GuestConnector(
+    private val wifiConnector: WifiConnector,
+    private val backoff: BackoffPolicy,
+    private val openLink: suspend (String, Int, Network?) -> Link,
+) {
+    interface Lifecycle {
+        fun isCurrent(): Boolean
+        fun status(status: ConnectionStatus)
+        fun onWifiFailure(error: WifiSetupException, failures: Int): Boolean
+        fun onClosed(reason: String)
+        fun closeChannel()
+        fun fail(error: Throwable)
+        suspend fun onConnected(link: Link): String?
+    }
+
+    // Цикл повторов сохраняет порядок работы с сетью и состояние попытки.
+    @Suppress(
+        "LongMethod",
+        "TooGenericExceptionCaught",
+        "CyclomaticComplexMethod",
+        "NestedBlockDepth",
+        "LoopWithTooManyJumpStatements",
+        "ReturnCount",
+    )
+    suspend fun run(payload: PairingPayload, manualHost: String?, lifecycle: Lifecycle) {
+        try {
+            var address: String? = manualHost?.takeIf { it.isNotBlank() }
+            var network: Network? = null
+            var failures = 0
+            val useHotspot = manualHost == null && payload.hasWifi
+            // Отдельный счётчик именно отказов Wi-Fi: сбрасывается при
+            // успешном подключении к сети комнаты.
+            var wifiFailures = 0
+
+            // Если в QR есть SSID/пароль — сначала подключаемся к точке
+            // доступа хоста и привязываем сокеты именно к этой сети.
+            if (useHotspot) {
+                lifecycle.status(ConnectionStatus.Connecting)
+                try {
+                    network = wifiConnector.connect(payload.wifiSsid!!, payload.wifiPassword!!)
+                    wifiFailures = 0
+                    address = wifiConnector.gateway(network) ?: payload.hostAddress
+                    DiagnosticsLog.add(
+                        "гость: Wi-Fi ${payload.wifiSsid}, адрес ${address ?: "неизвестен"}",
+                    )
+                } catch (error: WifiSetupException) {
+                    wifiFailures++
+                    // «Сеть недоступна» — это и реальное отсутствие сети,
+                    // и «Отмена» в системном окне. После нескольких таких
+                    // отказов подряд прекращаем автоповтор, иначе диалог
+                    // всплывает бесконечно и с экрана не уйти.
+                    if (lifecycle.onWifiFailure(error, wifiFailures)) return
+                    // Wi-Fi выключили/сеть пропала на секунду — это не повод
+                    // сдаваться: продолжаем цикл и пробуем снова.
+                    failures++
+                    DiagnosticsLog.add("гость: Wi-Fi временно недоступен: ${error.message}")
+                    lifecycle.status(ConnectionStatus.Reconnecting)
+                    delay(backoff.delayFor(failures))
+                }
+            } else if (manualHost == null) {
+                address = payload.hostAddress
+            }
+
+            // Бесконечно: ищем, подключаемся, при потере — снова.
+            while (true) {
+                if (useHotspot && (network == null || !wifiConnector.isAvailable(network))) {
+                    lifecycle.status(ConnectionStatus.Connecting)
+                    try {
+                        network = wifiConnector.connect(payload.wifiSsid!!, payload.wifiPassword!!)
+                        wifiFailures = 0
+                        address = wifiConnector.gateway(network) ?: payload.hostAddress
+                        DiagnosticsLog.add("гость: Wi-Fi переподключён")
+                    } catch (error: WifiSetupException) {
+                        wifiFailures++
+                        if (lifecycle.onWifiFailure(error, wifiFailures)) return
+                        failures++
+                        DiagnosticsLog.add(
+                            "гость: Wi-Fi временно недоступен: ${error.message}",
+                        )
+                        lifecycle.status(ConnectionStatus.Reconnecting)
+                        delay(backoff.delayFor(failures))
+                        continue
+                    }
+                }
+
+                if (address == null) {
+                    lifecycle.status(ConnectionStatus.Searching)
+                    DiagnosticsLog.add("гость: ищем хост по UDP")
+                    val found = UdpDiscovery.find(payload.port, payload.psk(), network = network)
+                    if (found == null) {
+                        failures++
+                        lifecycle.status(ConnectionStatus.Reconnecting)
+                        DiagnosticsLog.add("гость: хост не найден, повтор")
+                        delay(backoff.delayFor(failures))
+                        continue
+                    }
+                    address = found.address
+                    DiagnosticsLog.add("гость: найден ${found.address}")
+                }
+
+                val target = address
+                lifecycle.status(ConnectionStatus.Connecting)
+                DiagnosticsLog.add("гость: подключаемся к $target:${payload.port}")
+
+                try {
+                    val link = openLink(target, payload.port, network)
+                    failures = 0
+                    val closeReason = lifecycle.onConnected(link)
+                    // Пока шёл handshake, пользователь мог закрыть комнату
+                    // или начать новую: старая попытка не имеет права
+                    // менять статус и запускать переподключение.
+                    if (!lifecycle.isCurrent()) return
+                    if (closeReason == "approval_timeout") {
+                        failures++
+                        DiagnosticsLog.add("гость: хост не подтвердил вовремя, повтор")
+                        lifecycle.status(ConnectionStatus.Reconnecting)
+                        delay(backoff.delayFor(failures))
+                        continue
+                    }
+                    if (closeReason != null) {
+                        lifecycle.onClosed(closeReason)
+                        return
+                    }
+                    lifecycle.status(ConnectionStatus.Reconnecting)
+                    DiagnosticsLog.add("гость: связь потеряна, переподключаемся")
+                    delay(300)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (closed: PeerClosedException) {
+                    if (!lifecycle.isCurrent()) return
+                    lifecycle.onClosed(closed.reason)
+                    return
+                } catch (error: ConnectionRejectedException) {
+                    // Неверный PSK/версия: повторять бессмысленно, показываем ошибку.
+                    if (!lifecycle.isCurrent()) return
+                    lifecycle.fail(error)
+                    return
+                } catch (error: Throwable) {
+                    failures++
+                    DiagnosticsLog.add("гость: попытка не удалась: ${error.message}")
+                    // Ошибка могла всплыть уже после нового join(): тогда
+                    // закрывать общее состояние нельзя.
+                    if (!lifecycle.isCurrent()) return
+                    lifecycle.closeChannel()
+                    lifecycle.status(ConnectionStatus.Reconnecting)
+                    // Раз в несколько ошибок переискиваем хост: DHCP мог выдать другой адрес.
+                    if (manualHost == null && failures % 3 == 0) {
+                        address = null
+                        if (payload.hasWifi) {
+                            wifiConnector.release()
+                            network = null
+                        }
+                    }
+                    delay(backoff.delayFor(failures))
+                }
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Throwable) {
+            if (lifecycle.isCurrent()) lifecycle.fail(error)
+        }
+    }
+}

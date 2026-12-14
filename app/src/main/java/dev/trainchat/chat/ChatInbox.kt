@@ -1,0 +1,265 @@
+package dev.trainchat.chat
+
+import dev.trainchat.proto.ChatAck
+import dev.trainchat.proto.ChatDelete
+import dev.trainchat.proto.ChatEdit
+import dev.trainchat.proto.ChatImageChunk
+import dev.trainchat.proto.ChatMessageWire
+import dev.trainchat.proto.Reaction
+import dev.trainchat.proto.SystemEvent
+import dev.trainchat.proto.Typing
+import dev.trainchat.util.bestEffort
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+/**
+ * Приём входящих кадров чата: дедупликация, подтверждения, фото, правки,
+ * удаления, реакции и служебные события.
+ *
+ * Памятью сообщений владеет [ChatRepository]; всё, что нужно менять в ней,
+ * идёт через [Host]. Собственный id не считается «чужим»: авторство
+ * подтверждается локальным созданием сообщения, а не полем из сети.
+ */
+internal class ChatInbox(
+    private val scope: CoroutineScope,
+    private val transport: ChatTransport,
+    private val clock: () -> Long,
+    private val newId: () -> String,
+    private val localId: String,
+    maxTrackedIds: Int,
+    imageDispatcher: CoroutineDispatcher,
+    private val isReady: () -> Boolean,
+    private val host: Host,
+) {
+    internal interface Host {
+        val messages: List<ChatMessage>
+
+        fun append(message: ChatMessage)
+
+        fun updateStatus(id: String, status: MessageStatus)
+
+        fun editText(id: String, text: String)
+
+        fun addReaction(messageId: String, emoji: String)
+
+        fun removeMessage(id: String)
+
+        fun setUnread(count: Int)
+
+        fun incrementUnread()
+
+        fun setPeerTyping(active: Boolean)
+
+        fun replaceImage(messageId: String, base64: String)
+    }
+
+    private val seen = BoundedDedupSet(maxTrackedIds)
+    private val seenReactions = BoundedDedupSet(maxTrackedIds)
+
+    /**
+     * id входящих, реально полученных в этой сессии: только их подтверждаем прочитанными.
+     * При вытеснении за лимит ack для старых id не отправляется — статус у
+     * собеседника останется Delivered; на лимит памяти это не влияет.
+     */
+    private val receivedThisSession = BoundedDedupSet(maxTrackedIds)
+    private val pendingImages = ImageChunkAssembler(scope, imageDispatcher)
+    private var typingExpireJob: Job? = null
+
+    fun start(): Job = scope.launch(start = CoroutineStart.UNDISPATCHED) { receiveMessages() }
+
+    private suspend fun receiveMessages() {
+        transport.incoming.collect { message ->
+            if (!isReady()) return@collect
+            when (message) {
+                is ChatMessageWire -> onIncoming(message)
+                is ChatAck -> onAck(message)
+                is ChatImageChunk -> onImageChunk(message)
+                is Typing -> onTyping(message.active)
+                is ChatEdit -> onEdit(message)
+                is ChatDelete -> onDelete(message.id, message.senderId)
+                is Reaction -> onReaction(message)
+                is SystemEvent -> onSystem(message)
+                else -> Unit
+            }
+        }
+    }
+
+    /** Своё сообщение тоже занимает слот дедупа: эхо из сети не создаст дубль. */
+    fun rememberOwn(id: String) {
+        seen.add(id)
+    }
+
+    fun rememberAll(ids: Collection<String>) {
+        seen.addAll(ids)
+    }
+
+    fun wasReceived(id: String): Boolean = id in receivedThisSession
+
+    /** Сброс сессии: смена комнаты и «Очистить историю». */
+    fun clearSession() {
+        seen.clear()
+        seenReactions.clear()
+        receivedThisSession.clear()
+        pendingImages.clear()
+        typingExpireJob?.cancel()
+    }
+
+    fun removePendingImage(id: String) {
+        pendingImages.remove(id)
+    }
+
+    fun close() {
+        typingExpireJob?.cancel()
+    }
+
+    fun pendingImageCount(): Int = pendingImages.size
+
+    fun seenCount(): Int = seen.size()
+
+    fun reactionCount(): Int = seenReactions.size()
+
+    private suspend fun onIncoming(wire: ChatMessageWire) {
+        if (wire.id.isBlank() || wire.id.length > MAX_ID_CHARS) return
+        if (wire.text.length > MAX_WIRE_TEXT_CHARS) return
+
+        val isNew = seen.add(wire.id)
+        // Ищем всегда: id мог быть вытеснен из seen лимитом, а сообщение
+        // всё ещё лежать в памяти — повтор не должен создать вторую строку.
+        val existing = host.messages.firstOrNull { it.id == wire.id }
+        val fresh = isNew && existing == null
+
+        // Повтор уже доставленного сообщения игнорируем. Исключение — фото,
+        // которое не собралось: retry должен иметь право заново создать слоты.
+        if (!fresh && (existing == null || existing.imageBase64 != null)) return
+
+        val chunkCount = wire.imageChunks?.takeIf { it in 1..MAX_IMAGE_CHUNKS }
+
+        if (fresh) {
+            if (wire.senderId != localId) receivedThisSession.add(wire.id)
+            host.append(
+                ChatMessage(
+                    id = wire.id,
+                    text = wire.text,
+                    sentAtMillis = wire.sentAtMillis,
+                    // E: «моё» определяется тем, что сообщение создано
+                    // локально, а не полем senderId из сети. Иначе гость
+                    // мог подставить чужой id и выдать себя за собеседника.
+                    isMine = false,
+                    status = MessageStatus.Delivered,
+                    replyTo = wire.replyTo,
+                    imageBase64 = wire.imageBase64,
+                    senderId = wire.senderId,
+                    senderName = wire.senderName?.take(dev.trainchat.proto.MAX_DEVICE_NAME_CHARS),
+                ),
+            )
+            host.incrementUnread()
+            bestEffort { transport.send(ChatAck(id = wire.id)) }
+        } else if (chunkCount == null) {
+            // Уже известное сообщение без валидного описания фото не чиним.
+            return
+        }
+
+        if (chunkCount != null && (isNew || existing?.imageBase64 == null)) {
+            pendingImages.begin(wire.id, chunkCount, wire.senderId)
+        }
+    }
+
+    private fun onAck(ack: ChatAck) {
+        if (ack.id.isBlank() || ack.id.length > MAX_ID_CHARS) return
+        // Подтверждать можно только собственные сообщения: иначе участник
+        // помечает прочитанными чужие и сбивает статусы у всех.
+        val message = host.messages.firstOrNull { it.id == ack.id } ?: return
+        if (!message.isMine) return
+        host.updateStatus(ack.id, if (ack.read) MessageStatus.Read else MessageStatus.Delivered)
+    }
+
+    private fun onTyping(active: Boolean) {
+        host.setPeerTyping(active)
+        typingExpireJob?.cancel()
+        if (active) {
+            typingExpireJob = scope.launch {
+                delay(TYPING_EXPIRE_MS)
+                host.setPeerTyping(false)
+            }
+        }
+    }
+
+    private fun onEdit(edit: ChatEdit) {
+        if (edit.id.isBlank() || edit.id.length > MAX_ID_CHARS) return
+        if (edit.text.length > MAX_WIRE_TEXT_CHARS) return
+        if (edit.senderId != null && edit.senderId.length > MAX_ID_CHARS) return
+        val message = host.messages.firstOrNull { it.id == edit.id } ?: return
+        if (message.isMine || message.isSystem) return
+        // Правку подтверждает только автор: legacy-сообщения без senderId
+        // из сети не редактируются, иначе любой участник переписал бы их всем.
+        if (message.senderId.isNullOrBlank() || edit.senderId != message.senderId) return
+        host.editText(edit.id, edit.text)
+    }
+
+    private fun onDelete(id: String, senderId: String?) {
+        if (id.isBlank() || id.length > MAX_ID_CHARS) return
+        if (senderId != null && senderId.length > MAX_ID_CHARS) return
+        val message = host.messages.firstOrNull { it.id == id } ?: return
+        // Служебные сообщения («X присоединился») созданы без senderId:
+        // иначе любой участник мог бы удалить или переписать их всем.
+        if (message.isMine || message.isSystem) return
+        // Удаление подтверждает только автор; без автора из сети — не удаляем.
+        if (message.senderId.isNullOrBlank() || senderId != message.senderId) return
+        host.removeMessage(id)
+    }
+
+    private fun onReaction(reaction: Reaction) {
+        if (reaction.messageId.isBlank() || reaction.messageId.length > MAX_ID_CHARS) return
+        if (reaction.emoji.isBlank() || reaction.emoji.length > 8) return
+        // Длина senderId ограничивается до построения ключа: иначе длинный id
+        // из сети съедает бюджет seenReactions и приводит к OOM.
+        val senderId = reaction.senderId.orEmpty()
+        if (senderId.length > MAX_ID_CHARS) return
+        // Сначала ищем сообщение: реакция на неизвестный id не должна занимать
+        // слот дедуп-множества, иначе флуд несуществующими id снова растит память.
+        val message = host.messages.firstOrNull { it.id == reaction.messageId } ?: return
+        // Один участник — один голос: иначе повтор той же реакции бесконечно
+        // накручивает счётчик.
+        val key = "$senderId|${reaction.messageId}|${reaction.emoji}"
+        if (!seenReactions.add(key)) return
+        host.addReaction(reaction.messageId, reaction.emoji)
+    }
+
+    private fun onSystem(event: SystemEvent) {
+        val actor = event.actorName?.takeIf { it.isNotBlank() } ?: "Участник"
+        val text = when (event.kind) {
+            "join" -> "$actor присоединился к комнате"
+            "leave" -> "$actor покинул комнату"
+            "play" -> "$actor запустил воспроизведение"
+            "pause" -> "$actor поставил на паузу"
+            else -> return
+        }
+        host.append(
+            ChatMessage(
+                id = newId(),
+                text = text,
+                sentAtMillis = clock(),
+                isMine = false,
+                status = MessageStatus.Sent,
+                senderName = actor,
+                isSystem = true,
+            ),
+        )
+    }
+
+    private suspend fun onImageChunk(chunk: ChatImageChunk) {
+        val assembled = pendingImages.add(chunk) ?: return
+        host.replaceImage(chunk.messageId, assembled)
+    }
+
+    private companion object {
+        const val MAX_WIRE_TEXT_CHARS = 8_192
+        const val MAX_ID_CHARS = 128
+        const val MAX_IMAGE_CHUNKS = 64
+        const val TYPING_EXPIRE_MS = 4_000L
+    }
+}

@@ -1,0 +1,190 @@
+package dev.trainchat.di
+
+import androidx.media3.common.Player
+import androidx.media3.exoplayer.ExoPlayer
+import dev.trainchat.connect.ConnectionManager
+import dev.trainchat.connect.ConnectionStatus
+import dev.trainchat.data.SettingsStore
+import dev.trainchat.diag.DiagnosticsLog
+import dev.trainchat.media.PlaybackController
+import dev.trainchat.media.RemoteControlGuard
+import dev.trainchat.proto.PlaybackAction
+import dev.trainchat.sync.SyncEngine
+import dev.trainchat.util.bestEffort
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+
+internal class SyncCoordinator(
+    private val scope: CoroutineScope,
+    private val connection: ConnectionManager,
+    private val sync: SyncEngine,
+) {
+    // Ошибка единичной команды плеера сохраняет наблюдение за последующими командами.
+    @Suppress("TooGenericExceptionCaught")
+    fun start() {
+        // Позднее подключение: пока не пришёл первый Pong, смещение часов
+        // неизвестно и якорь идущего хоста не превращается в позицию. Сразу
+        // пересчитываем после первого Pong, не дожидаясь следующего якоря —
+        // иначе при экономии энергии гость до 8 с играет с начала. Держим
+        // это на уровне приложения, а не в экране плеера: воспроизведение
+        // могли запустить из шторки или другого экрана.
+        scope.launch {
+            sync.pongCount.collect {
+                PlaybackController.peek()?.let { player ->
+                    if (player.currentMediaItem != null) applyRemoteState(player)
+                }
+            }
+        }
+        startSyncLoop()
+
+        // Команды гостя: хост применяет у себя и сразу шлёт авторитетный якорь.
+        scope.launch {
+            sync.commands.collect { command ->
+                val player = PlaybackController.peek() ?: return@collect
+                RemoteControlGuard.markRemoteChange(command.positionMs)
+
+                try {
+                    when (command.action) {
+                        PlaybackAction.PLAY -> player.play()
+                        PlaybackAction.PAUSE -> player.pause()
+                        PlaybackAction.SEEK -> player.seekTo(command.positionMs)
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    DiagnosticsLog.add(
+                        "хост: команда ${command.action} не применена: ${error.message}",
+                    )
+                }
+
+                if (command.action == PlaybackAction.SEEK) {
+                    DiagnosticsLog.add("хост: команда SEEK → ${command.positionMs} мс")
+                }
+
+                bestEffort {
+                    sync.publish(
+                        positionMs = when (command.action) {
+                            // seekTo асинхронно: currentPosition может быть ещё старым.
+                            PlaybackAction.SEEK -> command.positionMs
+                            else -> player.currentPosition
+                        },
+                        playing = playbackIntent(player),
+                    )
+                }
+            }
+        }
+    }
+
+    /**
+     * Единая точка применения якоря гостем: вызывается и из плеера (сразу
+     * при получении якоря), и из фонового цикла. Обе ветки используют одну
+     * логику, поэтому повторной/противоречивой перемотки не возникает.
+     */
+    suspend fun applyRemoteState(player: ExoPlayer) {
+        if (connection.isHost || sync.backgroundPaused || !sync.anchorIsFresh()) return
+        val anchor = sync.remoteAnchor.value ?: return
+
+        bestEffort {
+            // При буферизации состояние кадров не отражает намерение играть.
+            // Пауза хоста должна действовать до завершения буферизации у гостя.
+            if (anchor.playing != player.playWhenReady) {
+                RemoteControlGuard.markRemoteChange(player.currentPosition)
+                player.playWhenReady = anchor.playing
+            }
+
+            when (val correction = sync.correctionFor(player.currentPosition)) {
+                null -> {
+                    // Скорость возвращаем только когда ошибки действительно нет.
+                    // Иначе «null» означает «нет свежего якоря/смещения», и
+                    // сброс скорости ломал начатую коррекцию.
+                    val error = sync.errorMsFor(player.currentPosition)
+                    if (error != null &&
+                        kotlin.math.abs(error) < SPEED_RESET_DEAD_ZONE_MS &&
+                        player.playbackParameters.speed != 1f
+                    ) {
+                        player.setPlaybackSpeed(1f)
+                    }
+                }
+
+                else -> correction.seekToMs?.let { target ->
+                    // Якорь, из которого посчитан target, уже отыгран —
+                    // пока не придёт следующий, повторно не корректируем.
+                    val duration = player.duration
+                    val safeTarget = if (duration > 0) target.coerceIn(0L, duration) else target
+                    sync.noteLocalChange()
+                    RemoteControlGuard.markRemoteChange(safeTarget)
+                    DiagnosticsLog.add("гость: подгонка позиции → $safeTarget мс")
+                    player.seekTo(safeTarget)
+                } ?: correction.speed?.let { speed ->
+                    // Скорость не порождает событий play/pause/seek — эха не будет.
+                    player.setPlaybackSpeed(speed.toFloat())
+                }
+            }
+        }
+    }
+
+    /**
+     * Периодическая синхронизация на уровне приложения: продолжает работать,
+     * когда хост или гость ушли из плеера в чат.
+     */
+    private fun startSyncLoop() {
+        scope.launch {
+            while (true) {
+                // Пока комнаты нет — вообще не просыпаемся.
+                connection.status.first { it == ConnectionStatus.Connected }
+
+                while (connection.status.value == ConnectionStatus.Connected) {
+                    val player = PlaybackController.peek()
+                    sync.setPlaybackActive(playbackIntent(player))
+
+                    if (player == null || player.currentMediaItem == null) {
+                        // Без фильма синхронизировать нечего; не будим устройство
+                        // каждые 2 с — плеер сам сообщит, когда начнёт играть.
+                        delay(10_000L)
+                        continue
+                    }
+
+                    if (connection.isHost) {
+                        bestEffort {
+                            sync.publish(
+                                positionMs = player.currentPosition,
+                                playing = playbackIntent(player),
+                            )
+                        }
+                    } else {
+                        applyRemoteState(player)
+                    }
+
+                    val saving = SettingsStore.powerSaving
+                    delay(
+                        when {
+                            player.isPlaying && saving -> 8_000L
+                            player.isPlaying -> 1_000L
+                            // На паузе состояние почти не меняется — можно реже.
+                            saving -> 30_000L
+                            else -> 5_000L
+                        },
+                    )
+                }
+            }
+        }
+    }
+
+    /** Запрос «открыть чат» из уведомления. */
+
+    private companion object {
+        const val SPEED_RESET_DEAD_ZONE_MS = 40L
+    }
+}
+
+/**
+ * Намерение играть, а не «кадры прямо сейчас идут»: при буферизации
+ * `isPlaying == false`, хотя пользователь паузу не нажимал.
+ */
+internal fun playbackIntent(player: ExoPlayer?): Boolean = player != null &&
+    player.currentMediaItem != null &&
+    player.playWhenReady &&
+    player.playbackState != Player.STATE_ENDED

@@ -592,6 +592,65 @@ class ConnectionManagerTest {
     }
 
     @Test
+    fun `reopening the same room requires approval again`() {
+        runBlocking {
+            val hostManager = ConnectionManager(
+                context,
+                scope,
+                "host-pc",
+                SwitchableTransport(scope),
+                localDeviceId = "host-id",
+                requireApproval = true,
+            )
+            val guestManager = ConnectionManager(
+                context,
+                scope,
+                "guest-pc",
+                SwitchableTransport(scope),
+                localDeviceId = "guest-id",
+            )
+            host = hostManager
+            guest = guestManager
+
+            hostManager.startHosting(port = 0, bindHost = "127.0.0.1")
+            withTimeout(5_000) { hostManager.status.first { it == ConnectionStatus.Hosting } }
+            val firstPayload = withTimeout(5_000) {
+                while (hostManager.pairing.value == null) delay(20)
+                hostManager.pairing.value!!
+            }
+            guestManager.joinAt(firstPayload, "127.0.0.1")
+            withTimeout(5_000) { hostManager.status.first { it == ConnectionStatus.WaitingApproval } }
+            hostManager.approveJoin(true)
+            withTimeout(10_000) { hostManager.status.first { it == ConnectionStatus.Connected } }
+            withTimeout(10_000) { guestManager.status.first { it == ConnectionStatus.Connected } }
+
+            hostManager.closeRoom()
+            withTimeout(5_000) { hostManager.status.first { it == ConnectionStatus.Idle } }
+            withTimeout(5_000) { guestManager.status.first { it == ConnectionStatus.RoomClosed } }
+
+            // Возвращаем ту же комнату (тот же PSK и токен гостя): карта
+            // одобрений должна быть очищена вместе с прошлым хостингом.
+            hostManager.startHosting(restore = firstPayload, port = 0, bindHost = "127.0.0.1")
+            withTimeout(5_000) { hostManager.status.first { it == ConnectionStatus.Hosting } }
+            val secondPayload = withTimeout(5_000) {
+                while (hostManager.pairing.value == null) delay(20)
+                hostManager.pairing.value!!
+            }
+            assertTrue(
+                "restore должен сохранить PSK комнаты",
+                firstPayload.psk().contentEquals(secondPayload.psk()),
+            )
+
+            guestManager.joinAt(secondPayload, "127.0.0.1")
+            withTimeout(5_000) { hostManager.status.first { it == ConnectionStatus.WaitingApproval } }
+            assertNotNull(
+                "одобрение прошлого хостинга не должно переноситься на новый",
+                hostManager.joinRequest.value,
+            )
+        }
+    }
+
+    @Test
     fun `another install with the same device id still needs approval`() {
         runBlocking {
             val hostManager = ConnectionManager(

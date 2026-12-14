@@ -6,6 +6,7 @@ import dev.trainchat.chat.ChatTransport
 import dev.trainchat.chat.HistoryIssue
 import dev.trainchat.chat.MessageStatus
 import dev.trainchat.proto.Message
+import dev.trainchat.test.installMainDispatcher
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.CountDownLatch
@@ -24,6 +25,8 @@ import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
@@ -91,9 +94,8 @@ class HistoryRecoveryTest {
 
     @Test fun switchAfterEncryptionErrorKeepsLastMessageRecoverable() = checkFailedSwitch(failEncryption = true)
 
-    private fun checkFailedSwitch(failEncryption: Boolean) = runBlocking {
-        Dispatchers.setMain(Dispatchers.Default)
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private fun checkFailedSwitch(failEncryption: Boolean) = runTest {
+        val dispatcher = installMainDispatcher()
         try {
             open().save("A", listOf(sample("seed")))
             val attempted = AtomicBoolean()
@@ -116,11 +118,17 @@ class HistoryRecoveryTest {
                     }
                 },
             )
-            val chat = ChatRepository(transport, scope, store = store)
+            val chat = ChatRepository(
+                transport,
+                backgroundScope,
+                store = store,
+                storageDispatcher = dispatcher,
+            )
             chat.start()
             chat.switchRoom("A")
             chat.activateRoom()
-            withTimeout(5000) { chat.messages.first { list -> list.any { it.id == "seed" } } }
+            runCurrent()
+            assertEquals(listOf("seed"), chat.messages.value.map { it.id })
             val id = checkNotNull(chat.send("last")).id
             chat.switchRoom("B")
             assertTrue(attempted.get())
@@ -136,14 +144,16 @@ class HistoryRecoveryTest {
             assertEquals(listOf("seed", id), open().load("A").map { it.id })
             chat.switchRoom("A")
             chat.activateRoom()
-            withTimeout(5000) { chat.messages.first { list -> list.any { it.id == "seed" } } }
+            runCurrent()
             assertTrue("Lost last message after A-B-A", chat.messages.value.any { it.id == id })
+            chat.close()
         } finally {
-            scope.coroutineContext.job.cancelAndJoin()
             Dispatchers.resetMain()
         }
     }
 
+    // Реальное время: блокирующий writer — тестовый шов, чтобы отменить
+    // смену комнаты ровно во время записи.
     @Test fun cancelSwitchDuringWriteAllowsNextMessageToPersist() = runBlocking {
         val started = CompletableDeferred<Unit>()
         val release = CountDownLatch(1)
@@ -162,23 +172,35 @@ class HistoryRecoveryTest {
         }
     }
 
-    @Test fun messageDuringSaveSurvivesTwoQueuedRoomSwitches() = runBlocking {
+    @Test fun messageDuringSaveSurvivesTwoQueuedRoomSwitches() = checkQueuedSwitches(2_001L, listOf("z", "a"), listOf("seed", "z", "a"))
+
+    @Test fun equalTimestampsDuringSaveSortByIdAfterReopening() = checkQueuedSwitches(2_000L, listOf("z", "a"), listOf("seed", "a", "z"))
+
+    @Test fun equalTimestampsDuringSaveKeepAscendingIds() = checkQueuedSwitches(2_000L, listOf("a", "z"), listOf("seed", "a", "z"))
+
+    private fun checkQueuedSwitches(secondTime: Long, ids: List<String>, expected: List<String>) = runBlocking {
         val started = CompletableDeferred<Unit>()
         val release = CountDownLatch(1)
-        withChat(blockFirstWrite(started, release), release) { chat ->
-            val first = checkNotNull(chat.send("first")).id
+        val times = listOf(2_000L, secondTime).iterator()
+        withChat(blockFirstWrite(started, release), release, times::next, ids.iterator()::next) { chat ->
+            checkNotNull(chat.send("first"))
             val toB = launch { chat.switchRoom("B") }
             withTimeout(5_000) { started.await() }
-            val next = checkNotNull(chat.send("during save")).id
+            checkNotNull(chat.send("during save"))
+            assertEquals(expected, chat.messages.value.map { it.id })
             val toC = launch(start = CoroutineStart.UNDISPATCHED) { chat.switchRoom("C") }
             release.countDown()
             toB.join()
             toC.join()
             assertEquals("C", chat.historyRoom.value)
             assertTrue(chat.messages.value.isEmpty())
-            assertEquals(listOf("seed", first, next), open().load("A").map { it.id })
+            assertEquals(expected, open().load("A").map { it.id })
             assertTrue(open().load("B").isEmpty())
             assertTrue(open().load("C").isEmpty())
+
+            chat.switchRoom("A")
+            val restored = withTimeout(5_000) { chat.messages.first { it.isNotEmpty() } }
+            assertEquals(expected, restored.map { it.id })
         }
     }
 
@@ -243,6 +265,8 @@ class HistoryRecoveryTest {
     private suspend fun withChat(
         writer: AtomicFileWriter,
         release: CountDownLatch,
+        clock: () -> Long = generateSequence(2_000L) { it + 1 }.iterator()::next,
+        newId: () -> String = { java.util.UUID.randomUUID().toString() },
         exercise: suspend CoroutineScope.(ChatRepository) -> Unit,
     ) {
         Dispatchers.setMain(Dispatchers.Default)
@@ -252,6 +276,8 @@ class HistoryRecoveryTest {
             val chat = ChatRepository(
                 transport,
                 scope,
+                clock = clock,
+                newId = newId,
                 store = open(writer),
                 isConnected = { true },
                 persistDebounceMs = 60_000,
@@ -271,6 +297,7 @@ class HistoryRecoveryTest {
 
     @Test fun flushAfterCancelledSwitch() = checkFlush(true)
 
+    // Реальное время: clear() ждёт блокирующий store — тестовый шов.
     private fun checkFlush(cancelSwitch: Boolean) = runBlocking {
         Dispatchers.setMain(Dispatchers.Default)
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
