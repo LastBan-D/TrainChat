@@ -104,12 +104,12 @@ APK зачётной серии — `625e8b92a005a2d8e7bd89f7dccd8f6823ba6e72774
 | `7830492` | `tools/playback_probe`, анализатор p95 и тесты |
 | `9daa53e` | `PLAN.md`, отчёты, доказательства и материалы выпуска |
 | `4f7fe9a` | атрибут TSV для `git diff --check` |
+| далее | два docs-коммита с результатами проверки |
 
 Старые `PLAN-2026-12-13.md`, `PLAN-2026-12-14.md` и `PLAN-DEEPSEEK.md`
 удалены; `PLAN-NEXT.md` заменён на `PLAN.md`. `keystore.properties`, `*.jks`,
 `local.properties`, `build/`, `dist/` и временные отчёты в diff не попали.
-`git diff --check origin/master...HEAD` — без ошибок, итог 453 файла,
-+53518/−2985.
+`git diff --check origin/master...HEAD` — без ошибок, итог 453 файла.
 
 Чистая копия HEAD в `C:\Temp\TrainChat-clean`: 420 unit-тестов с `--rerun`
 (0 failures/errors/skipped), lint, ktlint, detekt, `assembleDebug` и
