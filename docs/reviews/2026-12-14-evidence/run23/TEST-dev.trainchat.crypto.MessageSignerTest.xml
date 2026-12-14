@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="dev.trainchat.crypto.MessageSignerTest" tests="5" skipped="0" failures="0" errors="0" timestamp="2026-12-13T20:13:08.438Z" hostname="HOME-PC" time="0.002">
+  <properties/>
+  <testcase name="field boundaries are unambiguous" classname="dev.trainchat.crypto.MessageSignerTest" time="0.0"/>
+  <testcase name="signature verifies only for its own payload" classname="dev.trainchat.crypto.MessageSignerTest" time="0.001"/>
+  <testcase name="another key cannot sign for the victim" classname="dev.trainchat.crypto.MessageSignerTest" time="0.001"/>
+  <testcase name="missing signature or key is rejected" classname="dev.trainchat.crypto.MessageSignerTest" time="0.0"/>
+  <testcase name="edited text does not verify under the original signature" classname="dev.trainchat.crypto.MessageSignerTest" time="0.0"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

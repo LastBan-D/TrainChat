@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="dev.trainchat.ui.SessionEndDeciderTest" tests="6" skipped="0" failures="0" errors="0" timestamp="2026-12-13T20:12:31.258Z" hostname="HOME-PC" time="0.001">
+  <properties/>
+  <testcase name="repeated idle stays idle" classname="dev.trainchat.ui.SessionEndDeciderTest" time="0.001"/>
+  <testcase name="idle without prior session does nothing" classname="dev.trainchat.ui.SessionEndDeciderTest" time="0.0"/>
+  <testcase name="idle after active navigates home without toast" classname="dev.trainchat.ui.SessionEndDeciderTest" time="0.0"/>
+  <testcase name="room closed always navigates home with toast and disconnect" classname="dev.trainchat.ui.SessionEndDeciderTest" time="0.0"/>
+  <testcase name="connected marks session active" classname="dev.trainchat.ui.SessionEndDeciderTest" time="0.0"/>
+  <testcase name="failed clears active flag and does not navigate" classname="dev.trainchat.ui.SessionEndDeciderTest" time="0.0"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

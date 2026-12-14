@@ -15,13 +15,34 @@
 ```powershell
 .\gradlew.bat :app:testDebugUnitTest
 .\gradlew.bat :app:lintDebug
+.\gradlew.bat :app:ktlintCheck
+.\gradlew.bat :app:detekt
 .\gradlew.bat :app:assembleDebug
+.\gradlew.bat :app:assembleRelease
 ```
 
 - тесты должны быть зелёные: 0 failures, 0 errors;
 - lint — 0 errors; новые предупреждения не добавляются;
-- CI (`.github/workflows/ci.yml`) запускает те же проверки на каждый
-  push в `master`/`feature/**` и на каждый PR.
+- ktlint и detekt — без новых нарушений;
+- `assembleRelease` проверяет R8 и подпись на временном ключе в CI, локально
+  нужен `keystore.properties` (см. `RELEASE.md`).
+
+## Проверки CI
+
+Три workflow запускаются по разным правилам; сверяйте их с YAML, а не с
+описанием в старых заметках.
+
+| Workflow | Файл | Триггеры |
+|---|---|---|
+| CI | `.github/workflows/ci.yml` | push в `master` и `feature/**`; любой pull request |
+| Dependency Review | `.github/workflows/dependency-review.yml` | любой pull request |
+| CodeQL | `.github/workflows/codeql.yml` | push и pull request в `master`; расписание по понедельникам 05:27 UTC |
+
+Ветки `plan/**` не покрыты push-триггерами: их проверяет только PR.
+Изменение триггеров или семейств веток относится к разделу G2 единого плана
+(`PLAN.md`), а не к обычной правке документации. CodeQL сейчас не
+анализирует Kotlin 2.5.0 — это внешний блокер G5, обязательные проверки
+из-за него не отключаются.
 
 ## Правила коммитов
 
@@ -41,7 +62,7 @@
 
 В описании PR укажите:
 
-- что изменено и почему (ссылка на задачу/разбор в `PLAN-*.md` или на ревью);
+- что изменено и почему (ссылка на задачу/разбор в `PLAN.md` или на ревью);
 - какие проверки прогнаны (тесты, lint, assembleDebug — с результатом);
 - если меняется протокол или формат истории — как обеспечена
   совместимость со старыми версиями;

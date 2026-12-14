@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="dev.trainchat.di.MovieSelectionCoordinatorTest" tests="4" skipped="0" failures="0" errors="0" timestamp="2026-12-13T20:13:09.719Z" hostname="HOME-PC" time="0.22">
+  <properties/>
+  <testcase name="startup restores the cached hash without a full read" classname="dev.trainchat.di.MovieSelectionCoordinatorTest" time="0.095"/>
+  <testcase name="reselecting the same URI while hashing reuses the active read" classname="dev.trainchat.di.MovieSelectionCoordinatorTest" time="0.031"/>
+  <testcase name="replacement at the same URI invalidates the old read" classname="dev.trainchat.di.MovieSelectionCoordinatorTest" time="0.054"/>
+  <testcase name="returning to A discards the first outstanding hash and reads A again" classname="dev.trainchat.di.MovieSelectionCoordinatorTest" time="0.038"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

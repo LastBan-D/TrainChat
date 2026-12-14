@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="dev.trainchat.connect.ConnectionManagerTest" tests="26" skipped="0" failures="0" errors="0" timestamp="2026-12-13T20:12:40.939Z" hostname="HOME-PC" time="5.573">
+  <properties/>
+  <testcase name="closing a stale established attempt before join does not block the new session" classname="dev.trainchat.connect.ConnectionManagerTest" time="1.891"/>
+  <testcase name="host closeRoom delivers bye and stops guest reconnect" classname="dev.trainchat.connect.ConnectionManagerTest" time="0.219"/>
+  <testcase name="subnet change keeps the room usable on the new local address" classname="dev.trainchat.connect.ConnectionManagerTest" time="0.033"/>
+  <testcase name="approved guest reconnects without second approval" classname="dev.trainchat.connect.ConnectionManagerTest" time="0.062"/>
+  <testcase name="guest closeRoom closes host room too" classname="dev.trainchat.connect.ConnectionManagerTest" time="0.047"/>
+  <testcase name="reopening the same room requires approval again" classname="dev.trainchat.connect.ConnectionManagerTest" time="0.248"/>
+  <testcase name="no room address prevents wildcard hosting" classname="dev.trainchat.connect.ConnectionManagerTest" time="0.022"/>
+  <testcase name="host approves guest before connected" classname="dev.trainchat.connect.ConnectionManagerTest" time="0.041"/>
+  <testcase name="host rejects guest" classname="dev.trainchat.connect.ConnectionManagerTest" time="0.043"/>
+  <testcase name="signed chat crosses the room with its author" classname="dev.trainchat.connect.ConnectionManagerTest" time="0.044"/>
+  <testcase name="guest with exactly 32 char authToken reconnects without second approval" classname="dev.trainchat.connect.ConnectionManagerTest" time="0.049"/>
+  <testcase name="new room requires approval again for previously approved guest" classname="dev.trainchat.connect.ConnectionManagerTest" time="0.22"/>
+  <testcase name="host scoped token of another install differs for the same host" classname="dev.trainchat.connect.ConnectionManagerTest" time="0.02"/>
+  <testcase name="guest with short authToken needs approval again after reconnect" classname="dev.trainchat.connect.ConnectionManagerTest" time="0.051"/>
+  <testcase name="host does not disclose its install token to guest" classname="dev.trainchat.connect.ConnectionManagerTest" time="0.056"/>
+  <testcase name="closing a stale established attempt keeps the live session" classname="dev.trainchat.connect.ConnectionManagerTest" time="0.022"/>
+  <testcase name="an approved guest that changes device id needs approval again" classname="dev.trainchat.connect.ConnectionManagerTest" time="0.023"/>
+  <testcase name="late handshake of stale attempt does not close new session" classname="dev.trainchat.connect.ConnectionManagerTest" time="0.164"/>
+  <testcase name="another install with the same device id still needs approval" classname="dev.trainchat.connect.ConnectionManagerTest" time="0.043"/>
+  <testcase name="host scoped token is stable per host and differs across hosts" classname="dev.trainchat.connect.ConnectionManagerTest" time="0.015"/>
+  <testcase name="wrong psk fails guest and host stays open" classname="dev.trainchat.connect.ConnectionManagerTest" time="0.039"/>
+  <testcase name="unsigned chat from a signed peer is dropped" classname="dev.trainchat.connect.ConnectionManagerTest" time="1.041"/>
+  <testcase name="waiting guest does not connect after host closes room" classname="dev.trainchat.connect.ConnectionManagerTest" time="0.208"/>
+  <testcase name="host stays open while second guest handshake is in progress" classname="dev.trainchat.connect.ConnectionManagerTest" time="0.201"/>
+  <testcase name="starting a new room right after closeRoom is not cancelled" classname="dev.trainchat.connect.ConnectionManagerTest" time="0.561"/>
+  <testcase name="unknown guest with another id still needs approval" classname="dev.trainchat.connect.ConnectionManagerTest" time="0.044"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

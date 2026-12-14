@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="dev.trainchat.crypto.SecureChannelTest" tests="7" skipped="0" failures="0" errors="0" timestamp="2026-12-13T20:12:25.599Z" hostname="HOME-PC" time="0.042">
+  <properties/>
+  <testcase name="different psk fails handshake" classname="dev.trainchat.crypto.SecureChannelTest" time="0.009"/>
+  <testcase name="handshake succeeds with matching psk and frames are encrypted" classname="dev.trainchat.crypto.SecureChannelTest" time="0.007"/>
+  <testcase name="closed wire during handshake is an io error" classname="dev.trainchat.crypto.SecureChannelTest" time="0.004"/>
+  <testcase name="oversized payload is rejected" classname="dev.trainchat.crypto.SecureChannelTest" time="0.004"/>
+  <testcase name="plaintext frame is rejected by encryption" classname="dev.trainchat.crypto.SecureChannelTest" time="0.005"/>
+  <testcase name="plaintext never appears on the wire" classname="dev.trainchat.crypto.SecureChannelTest" time="0.007"/>
+  <testcase name="corrupt frame fails the channel closed instead of hanging" classname="dev.trainchat.crypto.SecureChannelTest" time="0.006"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

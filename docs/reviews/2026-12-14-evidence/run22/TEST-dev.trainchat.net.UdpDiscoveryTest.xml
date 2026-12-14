@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="dev.trainchat.net.UdpDiscoveryTest" tests="7" skipped="0" failures="0" errors="0" timestamp="2026-12-13T20:12:52.118Z" hostname="HOME-PC" time="0.003">
+  <properties/>
+  <testcase name="legacy unauthenticated query is not answered" classname="dev.trainchat.net.UdpDiscoveryTest" time="0.001"/>
+  <testcase name="answer with wrong nonce is rejected" classname="dev.trainchat.net.UdpDiscoveryTest" time="0.001"/>
+  <testcase name="answer with wrong key is rejected" classname="dev.trainchat.net.UdpDiscoveryTest" time="0.0"/>
+  <testcase name="answer verifies for the same nonce and source address" classname="dev.trainchat.net.UdpDiscoveryTest" time="0.0"/>
+  <testcase name="replayed answer from another address is rejected" classname="dev.trainchat.net.UdpDiscoveryTest" time="0.0"/>
+  <testcase name="tampered address inside answer is rejected" classname="dev.trainchat.net.UdpDiscoveryTest" time="0.0"/>
+  <testcase name="query round trip keeps the nonce" classname="dev.trainchat.net.UdpDiscoveryTest" time="0.001"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

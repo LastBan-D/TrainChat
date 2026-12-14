@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="dev.trainchat.chat.ChatSigningTest" tests="4" skipped="0" failures="0" errors="0" timestamp="2026-12-13T20:12:18.734Z" hostname="HOME-PC" time="0.016">
+  <properties/>
+  <testcase name="image chunks are signed and attributed" classname="dev.trainchat.chat.ChatSigningTest" time="0.006"/>
+  <testcase name="outgoing chat is signed and verifies" classname="dev.trainchat.chat.ChatSigningTest" time="0.002"/>
+  <testcase name="edit and delete carry signatures" classname="dev.trainchat.chat.ChatSigningTest" time="0.004"/>
+  <testcase name="reaction carries signature" classname="dev.trainchat.chat.ChatSigningTest" time="0.003"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

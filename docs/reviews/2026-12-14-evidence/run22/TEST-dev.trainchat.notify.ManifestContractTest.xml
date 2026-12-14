@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="dev.trainchat.notify.ManifestContractTest" tests="2" skipped="0" failures="0" errors="0" timestamp="2026-12-13T20:12:52.147Z" hostname="HOME-PC" time="0.039">
+  <properties/>
+  <testcase name="partial media access is declared and wake lock is not merged" classname="dev.trainchat.notify.ManifestContractTest" time="0.028"/>
+  <testcase name="sync service is not exported" classname="dev.trainchat.notify.ManifestContractTest" time="0.01"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

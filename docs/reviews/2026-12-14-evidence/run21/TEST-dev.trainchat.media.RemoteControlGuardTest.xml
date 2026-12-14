@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="dev.trainchat.media.RemoteControlGuardTest" tests="3" skipped="0" failures="0" errors="0" timestamp="2026-12-13T20:12:30.057Z" hostname="HOME-PC" time="0.903">
+  <properties/>
+  <testcase name="echo of remote seek is suppressed but user seek is not" classname="dev.trainchat.media.RemoteControlGuardTest" time="0.001"/>
+  <testcase name="clear removes suppression immediately" classname="dev.trainchat.media.RemoteControlGuardTest" time="0.0"/>
+  <testcase name="suppression expires" classname="dev.trainchat.media.RemoteControlGuardTest" time="0.902"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>
