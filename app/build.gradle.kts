@@ -75,8 +75,8 @@ android {
         applicationId = "dev.trainchat"
         minSdk = 31
         targetSdk = 36
-        versionCode = 35
-        versionName = "2.3.3"
+        versionCode = 36
+        versionName = "2.4.0"
         // Инструментированные тесты (app/src/androidTest) гоняются на
         // эмуляторе; runner нужен androidx.test:runner на androidTest-classpath.
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
