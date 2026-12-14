@@ -40,6 +40,7 @@ internal fun PlayerTopBar(
     // иначе 500-мс обновление снова пересобирало бы весь экран.
     syncError: State<Long?>,
     isHost: Boolean,
+    mediaMismatch: Boolean,
     onBack: () -> Unit,
     onMenu: () -> Unit,
     onChat: () -> Unit,
@@ -51,6 +52,9 @@ internal fun PlayerTopBar(
     val colors = LocalTcStatusColors.current
     val hasRoom = status != ConnectionStatus.Idle
     val (syncLabel, syncColor) = when {
+        status == ConnectionStatus.Connected && mediaMismatch ->
+            stringResource(R.string.player_sync_media_mismatch) to colors.warning
+
         status == ConnectionStatus.Connected && !isHost && syncErrorMs == null ->
             // Якоря/смещения ещё нет: честно показываем, что данных нет,
             // вместо «Синхронно» при возможном расхождении.
@@ -96,7 +100,7 @@ internal fun PlayerTopBar(
             )
         }
         if (hasRoom) {
-            val driftLabel = if (status == ConnectionStatus.Connected && syncErrorMs != null) {
+            val driftLabel = if (status == ConnectionStatus.Connected && !mediaMismatch && syncErrorMs != null) {
                 val value = syncErrorMs
                 val sign = if (value > 0) "+" else ""
                 stringResource(R.string.player_sync_drift, syncLabel, sign, value)

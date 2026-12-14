@@ -266,6 +266,7 @@ fun PlayerScreen(
                     status = connectionStatus,
                     participantCount = if (participants.size > 2) participants.size else 0,
                     syncError = playbackTicker.syncErrorMs,
+                    mediaMismatch = mediaMismatch,
                     isHost = AppGraph.connection.isHost,
                     onBack = onBack,
                     onMenu = { menuVisible = true },

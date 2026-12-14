@@ -99,6 +99,7 @@
     <string name="player_menu_settings">Звук и калибровка</string>
     <string name="player_sync_pending">Синхронизация…</string>
     <string name="player_sync_ok">Синхронно</string>
+    <string name="player_sync_media_mismatch">Разные файлы</string>
     <string name="player_sync_catching">Догоняем</string>
     <string name="player_sync_drift">%1$s · %2$s%3$d мс</string>
     <string name="player_cd_pause">Пауза</string>

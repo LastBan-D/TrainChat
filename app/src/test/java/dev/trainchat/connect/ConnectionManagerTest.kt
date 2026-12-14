@@ -2,17 +2,20 @@ package dev.trainchat.connect
 
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
+import dev.trainchat.chat.ChatRepository
 import dev.trainchat.chat.SwitchableTransport
 import dev.trainchat.crypto.PairingPayload
 import dev.trainchat.crypto.SecureChannel
 import dev.trainchat.crypto.SecureChannelState
 import dev.trainchat.data.SettingsStore
+import dev.trainchat.di.ConnectionObserver
 import dev.trainchat.net.LocalAddresses
 import dev.trainchat.net.TcpClient
 import dev.trainchat.proto.DeviceInfo
 import dev.trainchat.proto.MessageSession
 import dev.trainchat.proto.MessageSessionState
 import dev.trainchat.proto.Role
+import dev.trainchat.sync.SyncEngine
 import dev.trainchat.transport.FrameChannel
 import dev.trainchat.transport.Link
 import java.util.Base64
@@ -28,6 +31,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -813,11 +817,13 @@ class ConnectionManagerTest {
 
     @Test
     fun `late handshake of stale attempt does not close new session`() = runBlocking {
+        val hostTransport = SwitchableTransport(scope)
+        val guestTransport = SwitchableTransport(scope)
         val hostManager = ConnectionManager(
             context,
             scope,
             "host-pc",
-            SwitchableTransport(scope),
+            hostTransport,
             localDeviceId = "host-id",
         )
         val gate = CountDownLatch(1)
@@ -827,7 +833,7 @@ class ConnectionManagerTest {
             context,
             scope,
             "guest-pc",
-            SwitchableTransport(scope),
+            guestTransport,
             localDeviceId = "guest-id",
             openLink = { host, port, network ->
                 val link = TcpClient.connect(host, port, network = network)
@@ -840,6 +846,24 @@ class ConnectionManagerTest {
         )
         host = hostManager
         guest = guestManager
+
+        val guestChat = ChatRepository(guestTransport, scope, localId = "guest-id", localName = "Guest")
+        val hostChat = ChatRepository(hostTransport, scope, localId = "host-id", localName = "Host")
+        guestChat.start()
+        hostChat.start()
+        guestChat.switchRoom("observer-room")
+        hostChat.switchRoom("observer-room")
+        val guestSync = SyncEngine(guestTransport, scope, isHost = { false })
+        val hostSync = SyncEngine(hostTransport, scope, isHost = { true })
+        val servicePeer = MutableStateFlow<String?>(null)
+        ConnectionObserver(
+            scope,
+            guestManager,
+            guestChat,
+            guestSync,
+            startService = { servicePeer.value = it },
+            stopService = { servicePeer.value = null },
+        ).start()
 
         hostManager.startHosting(port = 0, bindHost = "127.0.0.1")
         withTimeout(5_000) { hostManager.status.first { it == ConnectionStatus.Hosting } }
@@ -866,6 +890,7 @@ class ConnectionManagerTest {
         withTimeout(10_000) { hostManager.status.first { it == ConnectionStatus.Connected } }
         withTimeout(5_000) { guestManager.participants.first { it.isNotEmpty() } }
         assertNotNull(guestManager.peer.value)
+        withTimeout(5_000) { servicePeer.first { it == "host-pc" } }
 
         // Отпускаем старый handshake: его finally отработает поверх новой сессии.
         gate.countDown()
@@ -881,6 +906,15 @@ class ConnectionManagerTest {
             "старая попытка не должна снимать новую сессию с транспорта",
             guestManager.participants.value.isNotEmpty(),
         )
+        assertEquals("host-pc", servicePeer.value)
+        hostSync.publish(positionMs = 12_345, playing = false)
+        val anchor = withTimeout(5_000) { guestSync.remoteAnchor.first { it != null } }
+        assertEquals(12_345L, anchor?.positionMs)
+        hostChat.send("текущая сессия")
+        val messages = withTimeout(5_000) {
+            guestChat.messages.first { list -> list.any { it.text == "текущая сессия" } }
+        }
+        assertEquals("host-id", messages.first { it.text == "текущая сессия" }.senderId)
     }
 
     /** Канал без трафика: нужен только как объект для «чужой» попытки. */
@@ -1195,7 +1229,7 @@ class ConnectionManagerTest {
     }
 
     @Test
-    fun `signed chat crosses the room with its author`() = runBlocking {
+    fun `first signed chat after welcome crosses the room with its author`() = runBlocking {
         val hostTransport = SwitchableTransport(scope)
         val guestTransport = SwitchableTransport(scope)
         val hostManager = ConnectionManager(
@@ -1228,6 +1262,8 @@ class ConnectionManagerTest {
         )
         hostChat.start()
         guestChat.start()
+        hostChat.switchRoom("room-1")
+        guestChat.switchRoom("room-1")
 
         hostManager.startHosting(port = 0, bindHost = "127.0.0.1")
         withTimeout(5_000) { hostManager.status.first { it == ConnectionStatus.Hosting } }
@@ -1238,8 +1274,6 @@ class ConnectionManagerTest {
         guestManager.joinAt(payload, "127.0.0.1")
         withTimeout(10_000) { guestManager.status.first { it == ConnectionStatus.Connected } }
 
-        hostChat.switchRoom("room-1")
-        guestChat.switchRoom("room-1")
         guestChat.send("привет")
 
         val received = withTimeout(10_000) {
