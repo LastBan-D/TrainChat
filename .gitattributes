@@ -9,3 +9,6 @@ gradlew text eol=lf
 *.jar binary
 *.png binary
 *.apk binary
+
+# TSV-трассы: пустые последние колонки оставляют хвостовые табы как часть формата.
+*.tsv -whitespace
