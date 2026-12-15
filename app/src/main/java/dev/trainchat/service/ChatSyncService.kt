@@ -87,25 +87,25 @@ class ChatSyncService : Service() {
 
         return NotificationCompat.Builder(this, NotificationChannels.SERVICE)
             .setSmallIcon(R.drawable.ic_launcher_foreground)
-            .setContentTitle("TrainChat")
+            .setContentTitle(getString(R.string.app_name))
             .setContentText(
                 when (status) {
-                    ConnectionStatus.StartingHotspot -> "Создаём точку доступа"
-                    ConnectionStatus.Hosting -> "Комната открыта · ожидаем участника"
-                    ConnectionStatus.Searching -> "Ищем комнату"
-                    ConnectionStatus.Connecting -> "Подключаемся к комнате"
-                    ConnectionStatus.Handshaking -> "Проверяем подключение"
-                    ConnectionStatus.WaitingApproval -> "Подтверждение возможно только в открытом приложении"
-                    ConnectionStatus.Reconnecting -> "Восстанавливаем соединение"
-                    ConnectionStatus.Connected -> "Соединение установлено"
-                    else -> "TrainChat работает"
+                    ConnectionStatus.StartingHotspot -> getString(R.string.service_status_starting_hotspot)
+                    ConnectionStatus.Hosting -> getString(R.string.service_status_hosting)
+                    ConnectionStatus.Searching -> getString(R.string.service_status_searching)
+                    ConnectionStatus.Connecting -> getString(R.string.service_status_connecting)
+                    ConnectionStatus.Handshaking -> getString(R.string.service_status_handshaking)
+                    ConnectionStatus.WaitingApproval -> getString(R.string.service_status_waiting_approval)
+                    ConnectionStatus.Reconnecting -> getString(R.string.service_status_reconnecting)
+                    ConnectionStatus.Connected -> getString(R.string.service_status_connected)
+                    else -> getString(R.string.service_status_working)
                 },
             )
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setContentIntent(open)
-            .addAction(R.drawable.ic_disconnect, "Отключиться", disconnect)
+            .addAction(R.drawable.ic_disconnect, getString(R.string.service_action_disconnect), disconnect)
             .build()
     }
 

@@ -112,6 +112,9 @@ class MessageSession(
     private var job: Job? = null
     private var failure: String? = null
 
+    /** Ранний RoomParticipants до Welcome: не теряем, отдаём сразу после Welcome. */
+    private var pendingRoster: RoomParticipants? = null
+
     fun start() {
         if (job != null) return
         job = scope.launch { run() }
@@ -300,7 +303,13 @@ class MessageSession(
                 }
             }
 
-            is Welcome -> _welcomeReceived.value = true
+            is Welcome -> {
+                _welcomeReceived.value = true
+                pendingRoster?.let {
+                    pendingRoster = null
+                    _roster.emit(it)
+                }
+            }
 
             is MediaUpdate -> {
                 _peer.value = _peer.value?.copy(media = message.media)
@@ -316,11 +325,20 @@ class MessageSession(
                 handshake.completeExceptionally(HandshakeException(failure!!))
             }
 
-            is RoomParticipants -> {
-                if (local.role == Role.GUEST && _welcomeReceived.value) _roster.emit(message)
-            }
+            is RoomParticipants -> handleRoster(message)
 
             else -> _messages.emit(message)
+        }
+    }
+
+    private suspend fun handleRoster(message: RoomParticipants) {
+        if (local.role != Role.GUEST) return
+        if (_welcomeReceived.value) {
+            _roster.emit(message)
+        } else {
+            // Хост мог отправить состав сразу после Welcome, и кадры пришли
+            // в обратном порядке: буферизуем до Welcome.
+            pendingRoster = message
         }
     }
 }

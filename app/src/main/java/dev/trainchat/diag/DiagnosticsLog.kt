@@ -20,6 +20,22 @@ object DiagnosticsLog {
     private val lines = ArrayDeque<String>()
     private val formatter = SimpleDateFormat("HH:mm:ss.SSS", Locale.US)
     private val ipv4Address = Regex("(?<![A-Za-z0-9])(?:[0-9]{1,3}\\.){3}[0-9]{1,3}(?![A-Za-z0-9])")
+    private val ipv6Address = Regex(
+        """(?i)(?<![0-9a-f:])(?:""" +
+            """(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}|""" +
+            """(?:[0-9a-f]{1,4}:){1,7}:|""" +
+            """(?:[0-9a-f]{1,4}:){1,6}:[0-9a-f]{1,4}|""" +
+            """(?:[0-9a-f]{1,4}:){1,5}(?::[0-9a-f]{1,4}){1,2}|""" +
+            """(?:[0-9a-f]{1,4}:){1,4}(?::[0-9a-f]{1,4}){1,3}|""" +
+            """(?:[0-9a-f]{1,4}:){1,3}(?::[0-9a-f]{1,4}){1,4}|""" +
+            """(?:[0-9a-f]{1,4}:){1,2}(?::[0-9a-f]{1,4}){1,5}|""" +
+            """[0-9a-f]{1,4}:(?:(?::[0-9a-f]{1,4}){1,6})|""" +
+            """:(?:(?::[0-9a-f]{1,4}){1,7}|:)|""" +
+            """(?:[0-9a-f]{1,4}:){6}(?:[0-9]{1,3}\.){3}[0-9]{1,3}|""" +
+            """::(?:ffff(?::0{1,4})?:)?(?:[0-9a-f]{1,4}:){0,4}(?:[0-9]{1,3}\.){3}[0-9]{1,3}|""" +
+            """(?:[0-9a-f]{1,4}:){1,4}:(?:[0-9]{1,3}\.){3}[0-9]{1,3}""" +
+            """)(?![0-9a-f:])""",
+    )
     private val hardwareAddress = Regex("(?i)(?:[0-9a-f]{2}:){5}[0-9a-f]{2}")
     private val labeledPrivateValue = Regex(
         """(?i)\b(ssid|network|interface|peer|host|device|name)(\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,;]+)""",
@@ -31,8 +47,9 @@ object DiagnosticsLog {
     @Synchronized
     fun add(message: String) {
         val safeMessage = message
-            .replace(ipv4Address, "[IP]")
             .replace(hardwareAddress, "[MAC]")
+            .replace(ipv6Address, "[IP]")
+            .replace(ipv4Address, "[IP]")
             .replace(labeledPrivateValue, "$1$2[скрыто]")
         lines.addLast("${formatter.format(Date())}  $safeMessage")
         while (lines.size > MAX_LINES) lines.removeFirst()

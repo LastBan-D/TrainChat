@@ -161,7 +161,10 @@ class ConnectionManagerTest {
                 guestManager.status.first { it == ConnectionStatus.RoomClosed }
             }
             assertEquals(ConnectionStatus.RoomClosed, guestManager.status.value)
-            assertEquals("Ведущий закрыл комнату", guestManager.error.value)
+            assertEquals(
+                context.getString(dev.trainchat.R.string.connection_room_closed_by_host),
+                guestManager.error.value,
+            )
 
             withTimeout(5_000) { hostManager.status.first { it == ConnectionStatus.Idle } }
         }
@@ -194,6 +197,35 @@ class ConnectionManagerTest {
             // комнату и у ведущего, а не оставляет её в режиме ожидания.
             withTimeout(5_000) { hostManager.status.first { it == ConnectionStatus.Idle } }
             assertEquals(ConnectionStatus.Idle, hostManager.status.value)
+        }
+    }
+
+    @Test
+    fun `guest pins host key from v5 qr and reconnects with legacy history payload`() {
+        runBlocking {
+            SettingsStore.init(context)
+            val hostManager = ConnectionManager(context, scope, "host-pc", SwitchableTransport(scope))
+            val guestManager = ConnectionManager(context, scope, "guest-pc", SwitchableTransport(scope))
+            host = hostManager
+            guest = guestManager
+
+            hostManager.startHosting(port = 0, bindHost = "127.0.0.1")
+            withTimeout(5_000) { hostManager.status.first { it == ConnectionStatus.Hosting } }
+            val payload = withTimeout(5_000) { hostManager.pairing.first { it != null }!! }
+            val hostKey = payload.hostSigningKey
+            assertNotNull("QR v5 должен содержать ключ хоста", hostKey)
+
+            guestManager.joinAt(payload, "127.0.0.1")
+            withTimeout(10_000) { guestManager.status.first { it == ConnectionStatus.Connected } }
+            val roomId = dev.trainchat.crypto.RoomId.of(payload)
+            assertEquals(hostKey, SettingsStore.pinnedHostKey(roomId))
+
+            // Имитируем старую запись «Недавних комнат» 2.4.0 без hostSigningKey.
+            guestManager.disconnect()
+            withTimeout(5_000) { guestManager.status.first { it == ConnectionStatus.Idle } }
+            guestManager.joinAt(payload.copy(hostSigningKey = null), "127.0.0.1")
+            withTimeout(10_000) { guestManager.status.first { it == ConnectionStatus.Connected } }
+            assertEquals(hostKey, SettingsStore.pinnedHostKey(roomId))
         }
     }
 
@@ -264,7 +296,10 @@ class ConnectionManagerTest {
             withTimeout(5_000) {
                 guestManager.status.first { it == ConnectionStatus.Failed }
             }
-            assertEquals("Ведущий отклонил подключение", guestManager.error.value)
+            assertEquals(
+                context.getString(dev.trainchat.R.string.connection_join_rejected_by_host),
+                guestManager.error.value,
+            )
         }
     }
 

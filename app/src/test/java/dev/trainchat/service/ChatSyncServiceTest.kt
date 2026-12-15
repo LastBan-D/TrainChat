@@ -58,8 +58,14 @@ class ChatSyncServiceTest {
 
         assertEquals(android.app.Service.START_NOT_STICKY, result)
         val notification = shadowOf(service).lastForegroundNotification
-        assertEquals("TrainChat", notification?.extras?.getCharSequence(Notification.EXTRA_TITLE)?.toString())
-        assertEquals("Восстанавливаем соединение", notification?.extras?.getCharSequence(Notification.EXTRA_TEXT)?.toString())
+        assertEquals(
+            service.getString(dev.trainchat.R.string.app_name),
+            notification?.extras?.getCharSequence(Notification.EXTRA_TITLE)?.toString(),
+        )
+        assertEquals(
+            service.getString(dev.trainchat.R.string.service_status_reconnecting),
+            notification?.extras?.getCharSequence(Notification.EXTRA_TEXT)?.toString(),
+        )
         assertEquals(1, notification?.actions?.size)
         controller.destroy()
     }

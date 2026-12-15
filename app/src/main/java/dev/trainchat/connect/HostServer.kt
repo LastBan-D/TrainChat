@@ -114,6 +114,11 @@ internal class HostServer(
             lifecycle.server(server)
             server.start()
             val listenPort = server.localPort
+            // Первое обращение к Android Keystore может создать ключ (IPC).
+            // hostServer.run стартует на Main, поэтому уводим его в IO.
+            val hostSigningKey = withContext(Dispatchers.IO) {
+                signingKey().takeIf { it.isNotBlank() }
+            }
 
             lifecycle.room(
                 PairingPayload(
@@ -126,7 +131,7 @@ internal class HostServer(
                     // из LinkProperties; список интерфейсов хоста может содержать
                     // Ethernet/VPN и ввести в заблуждение.
                     hostAddress = hostAddress,
-                    hostSigningKey = signingKey().takeIf { it.isNotBlank() },
+                    hostSigningKey = hostSigningKey,
                 ),
             )
             lifecycle.status(ConnectionStatus.Hosting)

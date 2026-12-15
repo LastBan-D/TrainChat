@@ -35,6 +35,8 @@ data class RoomHistoryEntry(
     val wifiPassword: String?,
     val lastConnectedAt: Long,
     val wasHost: Boolean,
+    /** Ключ подписи хоста из QR v5: без него переподключение из истории теряло pinning. */
+    val hostSigningKey: String? = null,
 ) {
     fun toPayload(): PairingPayload = PairingPayload(
         port = port,
@@ -43,6 +45,7 @@ data class RoomHistoryEntry(
         wifiSsid = wifiSsid,
         wifiPassword = wifiPassword,
         hostAddress = hostAddress,
+        hostSigningKey = hostSigningKey,
     )
 }
 
@@ -249,8 +252,17 @@ object RoomHistoryRepository : SessionHistory {
         if (payload.pskBase64.isBlank()) return
         synchronized(lock) {
             if (!initialized || readFailed) return
+            // PSK входит в идентичность комнаты: у двух комнат на одном
+            // адресе и порту ключи разные, и затирать их нельзя.
+            val existing = _entries.value.firstOrNull {
+                it.port == payload.port &&
+                    it.hostAddress == payload.hostAddress &&
+                    it.peerName == peerName &&
+                    it.wasHost == wasHost &&
+                    it.pskBase64 == payload.pskBase64
+            }
             val entry = RoomHistoryEntry(
-                id = UUID.randomUUID().toString(),
+                id = existing?.id ?: UUID.randomUUID().toString(),
                 peerName = peerName,
                 displayName = payload.displayName,
                 hostAddress = payload.hostAddress,
@@ -260,16 +272,10 @@ object RoomHistoryRepository : SessionHistory {
                 wifiPassword = payload.wifiPassword,
                 lastConnectedAt = System.currentTimeMillis(),
                 wasHost = wasHost,
+                // Старые записи 2.4.0 не содержат ключа: не затираем его,
+                // если он уже известен, и сохраняем новый из QR/сессии.
+                hostSigningKey = payload.hostSigningKey ?: existing?.hostSigningKey,
             )
-            // PSK входит в идентичность комнаты: у двух комнат на одном
-            // адресе и порту ключи разные, и затирать их нельзя.
-            val existing = _entries.value.firstOrNull {
-                it.port == entry.port &&
-                    it.hostAddress == entry.hostAddress &&
-                    it.peerName == entry.peerName &&
-                    it.wasHost == entry.wasHost &&
-                    it.pskBase64 == entry.pskBase64
-            }
             val updated = (_entries.value.filterNot { it.id == existing?.id } + entry)
                 .sortedByDescending { it.lastConnectedAt }
             _entries.value = updated

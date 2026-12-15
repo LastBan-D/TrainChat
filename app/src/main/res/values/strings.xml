@@ -340,4 +340,34 @@
     <string name="settings_update_invalid_response">GitHub вернул некорректный ответ. Попробуйте позже.</string>
     <string name="settings_update_service_unavailable">GitHub временно недоступен или ограничил запросы. Попробуйте позже.</string>
     <string name="settings_open_release">Открыть страницу релиза</string>
+
+    <!-- Системные события чата, уведомления, foreground-сервис и ошибки соединения. -->
+    <string name="system_actor_fallback">Участник</string>
+    <string name="system_join">%1$s присоединился к комнате</string>
+    <string name="system_leave">%1$s покинул комнату</string>
+    <string name="system_play">%1$s запустил воспроизведение</string>
+    <string name="system_pause">%1$s поставил на паузу</string>
+    <string name="notification_me">Я</string>
+    <string name="notification_photo_preview">📷 Фото</string>
+    <string name="notification_new_message">Новое сообщение</string>
+    <string name="notification_channel_messages_name">Сообщения</string>
+    <string name="notification_channel_messages_desc">Новые сообщения от собеседника</string>
+    <string name="notification_channel_service_name">Соединение</string>
+    <string name="notification_channel_service_desc">Постоянное уведомление о подключении к собеседнику</string>
+    <string name="notification_channel_playback_name">Воспроизведение</string>
+    <string name="notification_channel_playback_desc">Управление воспроизведением фильма</string>
+    <string name="service_status_starting_hotspot">Создаём точку доступа</string>
+    <string name="service_status_hosting">Комната открыта · ожидаем участника</string>
+    <string name="service_status_searching">Ищем комнату</string>
+    <string name="service_status_connecting">Подключаемся к комнате</string>
+    <string name="service_status_handshaking">Проверяем подключение</string>
+    <string name="service_status_waiting_approval">Подтверждение возможно только в открытом приложении</string>
+    <string name="service_status_reconnecting">Восстанавливаем соединение</string>
+    <string name="service_status_connected">Соединение установлено</string>
+    <string name="service_status_working">TrainChat работает</string>
+    <string name="service_action_disconnect">Отключиться</string>
+    <string name="player_stop_action">Остановить</string>
+    <string name="connection_join_rejected_by_host">Ведущий отклонил подключение</string>
+    <string name="connection_room_closed_by_host">Ведущий закрыл комнату</string>
+    <string name="connection_wifi_give_up">Не удалось подключиться к сети комнаты. Проверьте, что точка доступа хоста рядом</string>
 </resources>

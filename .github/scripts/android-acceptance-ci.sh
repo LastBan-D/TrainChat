@@ -11,6 +11,13 @@ python3 tools/process_death_smoke.py --serial "$ANDROID_SERIAL"
 if [ "$1" = "36" ]; then
   bash ./gradlew :app:generateBaselineProfile --no-daemon --no-configuration-cache
   test -s app/src/release/generated/baselineProfiles/baseline-prof.txt
+  # Drift-check: профиль зависит от среды эмулятора, поэтому расхождение
+  # с committed-файлом сначала показываем предупреждением (не валим job),
+  # а разработчик перегенерирует и коммитит актуальный baseline-prof.txt.
+  if ! git diff --quiet -- app/src/release/generated/baselineProfiles/baseline-prof.txt; then
+    echo "::warning::baseline-prof.txt differs from committed file; regenerate and commit it"
+    git diff --stat -- app/src/release/generated/baselineProfiles/baseline-prof.txt || true
+  fi
   # Эмулятор отмечается benchmark-библиотекой как нереалистичное
   # устройство; CI сохраняет startup/frame-метрики для регрессий,
   # но их нельзя трактовать как аппаратную производительность.

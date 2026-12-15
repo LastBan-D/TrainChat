@@ -3,12 +3,16 @@ name: Verify release tag
 on:
   push:
     tags: ["v*"]
+  release:
+    types: [published]
 
 permissions:
   contents: read
 
 jobs:
+  # Проверка исходников на теге (сборка с временным CI-ключом).
   verify-release:
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -56,3 +60,46 @@ jobs:
           version_name=$(sed -n 's/^[[:space:]]*versionName = "\([^"]*\)".*/\1/p' app/build.gradle.kts | head -1)
           bash .github/scripts/verify-release-apk.sh app/build/outputs/apk/release/app-release.apk \
             --version-code "$version_code" --version-name "$version_name" --cn "TrainChat CI"
+
+  # Автоматическая проверка production-подписи опубликованного APK.
+  # Сертификат публичный (не секрет); ключ подписи в CI не передаётся.
+  verify-published-apk:
+    if: github.event_name == 'release'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      PRODUCTION_CERT_SHA256: 57924ea72ad0e2a935d0d7928acc9275f1c3e767f8c0600db5e0418ff1cb7d9d
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.event.release.tag_name || github.ref_name }}
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4
+        with:
+          packages: "platform-tools platforms;android-37.1 build-tools;37.0.0"
+
+      - name: Match tag to app version
+        run: |
+          version_name=$(sed -n 's/^[[:space:]]*versionName = "\([^"]*\)".*/\1/p' app/build.gradle.kts | head -1)
+          test "${GITHUB_REF_NAME}" = "v${version_name}"
+
+      - name: Download published APK
+        run: |
+          version_name=$(sed -n 's/^[[:space:]]*versionName = "\([^"]*\)".*/\1/p' app/build.gradle.kts | head -1)
+          mkdir -p release-apk
+          curl --fail --location --silent --show-error \
+            --output "release-apk/TrainChat-${version_name}-release.apk" \
+            "https://github.com/${GITHUB_REPOSITORY}/releases/download/${GITHUB_REF_NAME}/TrainChat-${version_name}-release.apk"
+
+      - name: Verify published APK certificate and contents
+        run: |
+          version_code=$(sed -n 's/^[[:space:]]*versionCode = \([0-9][0-9]*\).*/\1/p' app/build.gradle.kts | head -1)
+          version_name=$(sed -n 's/^[[:space:]]*versionName = "\([^"]*\)".*/\1/p' app/build.gradle.kts | head -1)
+          bash .github/scripts/verify-release-apk.sh "release-apk/TrainChat-${version_name}-release.apk" \
+            --version-code "$version_code" --version-name "$version_name" \
+            --cn "TrainChat" --cert-sha256 "$PRODUCTION_CERT_SHA256"

@@ -29,7 +29,7 @@
 
 ## Проверки CI
 
-Три workflow запускаются по разным правилам; сверяйте их с YAML, а не с
+Четыре workflow запускаются по разным правилам; сверяйте их с YAML, а не с
 описанием в старых заметках.
 
 | Workflow | Файл | Триггеры |
@@ -37,12 +37,13 @@
 | CI | `.github/workflows/ci.yml` | push в `master` и `feature/**`; любой pull request |
 | Dependency Review | `.github/workflows/dependency-review.yml` | любой pull request |
 | CodeQL | `.github/workflows/codeql.yml` | push и pull request в `master`; расписание по понедельникам 05:27 UTC |
+| Verify release tag | `.github/workflows/verify-tag.yml` | push тега `v*`; событие `release: published` (проверка production-подписи опубликованного APK) |
 
 Ветки `plan/**` не покрыты push-триггерами: их проверяет только PR.
-Изменение триггеров или семейств веток относится к разделу G2 единого плана
-(`PLAN.md`), а не к обычной правке документации. CodeQL сейчас не
-анализирует Kotlin 2.5.0 — это внешний блокер G5, обязательные проверки
-из-за него не отключаются.
+Изменение триггеров или семейств веток согласуется с владельцем и
+`PLAN.md`, а не делается обычной правкой документации. CodeQL сейчас не
+анализирует Kotlin 2.5.0 — это внешний блокер (github/codeql#23167),
+обязательные проверки из-за него не отключаются.
 
 ## Правила коммитов
 

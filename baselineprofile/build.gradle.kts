@@ -3,6 +3,10 @@ plugins {
     alias(libs.plugins.androidx.baselineprofile)
 }
 
+dependencyLocking {
+    lockAllConfigurations()
+}
+
 android {
     namespace = "dev.trainchat.baselineprofile"
     compileSdk = 37

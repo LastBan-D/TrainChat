@@ -68,6 +68,8 @@ class ChatRepository(
     private val imageValidator: (String) -> Boolean = ::isSafeChatImage,
     private val expectedRoom: (() -> String?)? = null,
     storageDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    /** Локализованный текст системных событий; в проде — строки из resources. */
+    private val systemText: (dev.trainchat.proto.SystemEventKind, String?) -> String = ChatInbox::defaultSystemText,
 ) : ChatNotificationState {
     init {
         require(maxTrackedIds > 0) { "maxTrackedIds должен быть положительным" }
@@ -172,6 +174,7 @@ class ChatRepository(
         imageValidator = imageValidator,
         isReady = { isChatReady() },
         signAck = { signing.sign(it) },
+        systemText = systemText,
         host = object : ChatInbox.Host {
             override val messages: List<ChatMessage> get() = _messages.value
 

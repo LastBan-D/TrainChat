@@ -204,6 +204,27 @@ class SecureChannelTest {
     }
 
     @Test
+    fun `send after close is rejected instead of sealing with zeroed key`() = runTest {
+        val pair = FakeLinkPair.create()
+        val host = SecureChannel(pair.a, psk.copyOf(), Role.HOST, backgroundScope, workDispatcher = UnconfinedTestDispatcher(testScheduler))
+        val guest = SecureChannel(pair.b, psk.copyOf(), Role.GUEST, backgroundScope, workDispatcher = UnconfinedTestDispatcher(testScheduler))
+        val hostJob = launch { host.handshake() }
+        val guestJob = launch { guest.handshake() }
+        hostJob.join()
+        guestJob.join()
+
+        guest.close()
+        var rejected = false
+        try {
+            guest.send("после close".toByteArray())
+        } catch (_: IllegalStateException) {
+            rejected = true
+        }
+        assertTrue("send после close должен быть отклонён", rejected)
+        host.close()
+    }
+
+    @Test
     fun `plaintext frame is rejected by encryption`() = runTest {
         val pair = FakeLinkPair.create()
         val host = SecureChannel(pair.a, psk.copyOf(), Role.HOST, backgroundScope, workDispatcher = UnconfinedTestDispatcher(testScheduler))

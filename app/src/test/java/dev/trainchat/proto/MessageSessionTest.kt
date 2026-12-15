@@ -647,4 +647,39 @@ class MessageSessionTest {
 
         assertEquals(MessageSessionState.Failed, host.state.value)
     }
+
+    @Test
+    fun `roster received before welcome is delivered after welcome`() = runTest {
+        val pair = FakeLinkPair.create()
+        val host = MessageSession(
+            channel = pair.a,
+            local = DeviceInfo(Role.HOST, "Pixel 7", id = "host"),
+            scope = backgroundScope,
+            workDispatcher = UnconfinedTestDispatcher(testScheduler),
+        )
+        val guest = MessageSession(
+            channel = pair.b,
+            local = DeviceInfo(Role.GUEST, "Galaxy S23", id = "guest"),
+            scope = backgroundScope,
+            workDispatcher = UnconfinedTestDispatcher(testScheduler),
+        )
+        host.start()
+        guest.start()
+        runCurrent()
+        assertEquals(MessageSessionState.Ready, host.state.value)
+
+        val roster = RoomParticipants(
+            listOf(
+                Participant(id = "host", name = "Pixel 7", isHost = true),
+                Participant(id = "guest", name = "Galaxy S23", isHost = false),
+            ),
+        )
+        // Продовый порядок старого хоста: состав мог прийти раньше Welcome.
+        host.send(roster)
+        host.send(Welcome(deviceName = "Pixel 7"))
+        runCurrent()
+
+        val received = withTimeout(1_000) { guest.roster.first() }
+        assertEquals(listOf("host", "guest"), received.participants.map { it.id })
+    }
 }

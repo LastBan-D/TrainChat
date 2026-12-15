@@ -54,7 +54,7 @@ jobs:
         run: bash ./gradlew :app:createDebugUnitTestCoverageReport --no-daemon
 
       - name: Require unit-test line coverage
-        run: python3 tools/check_coverage.py app/build/reports/coverage/test/debug/report.xml --minimum-line-coverage 25
+        run: python3 tools/check_coverage.py app/build/reports/coverage/test/debug/report.xml --minimum-line-coverage 27
 
       - name: Python tools tests
         run: python3 -m unittest discover -s tools

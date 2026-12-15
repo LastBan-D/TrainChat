@@ -25,4 +25,16 @@ class DiagnosticsLogTest {
         assertFalse(line.contains("LivingRoom"))
         assertFalse(line.contains("HomeWiFi"))
     }
+
+    @Test
+    fun addMasksIpv6Addresses() {
+        DiagnosticsLog.clear()
+        DiagnosticsLog.add("peer fe80::1%wlan0, mapped ::ffff:192.168.1.25, full 2001:db8:85a3::8a2e:370:7334")
+
+        val line = DiagnosticsLog.entries.value.single()
+        assertFalse("fe80::1", line.contains("fe80::1"))
+        assertFalse("::ffff:192.168.1.25", line.contains("::ffff:192.168.1.25"))
+        assertFalse("2001:db8:85a3::8a2e:370:7334", line.contains("2001:db8:85a3::8a2e:370:7334"))
+        assertTrue(line.contains("[IP]"))
+    }
 }

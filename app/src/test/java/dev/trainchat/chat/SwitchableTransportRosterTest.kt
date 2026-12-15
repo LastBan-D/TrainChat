@@ -75,4 +75,49 @@ class SwitchableTransportRosterTest {
             guestSession.close()
         }
     }
+
+    @Test
+    fun `roster before welcome is buffered and picked up by guest transport`() = runBlocking {
+        val pair = FakeLinkPair.create()
+        val hostSession = MessageSession(
+            channel = pair.a,
+            local = DeviceInfo(role = Role.HOST, name = "Host", id = "host-id"),
+            scope = this,
+        )
+        val guestSession = MessageSession(
+            channel = pair.b,
+            local = DeviceInfo(role = Role.GUEST, name = "Guest", id = "guest-id"),
+            scope = this,
+        )
+        val guestTransport = SwitchableTransport(this)
+        try {
+            hostSession.start()
+            guestSession.start()
+            withTimeout(10_000) {
+                hostSession.state.first { it == MessageSessionState.Ready }
+                guestSession.state.first { it == MessageSessionState.Ready }
+            }
+            val roster = listOf(
+                Participant(id = "host-id", name = "Host", isHost = true),
+                Participant(id = "guest-id", name = "Guest", isHost = false),
+            )
+            hostSession.send(RoomParticipants(roster))
+            hostSession.send(Welcome(deviceName = "Host"))
+            hostSession.send(MediaUpdate(media = MediaInfo(name = "roster-barrier")))
+            withTimeout(10_000) {
+                guestSession.peer.first { it?.media?.name == "roster-barrier" }
+            }
+
+            guestTransport.configureLocal("guest-id", "Guest")
+            guestTransport.attach(guestSession)
+            val received = withTimeout(10_000) {
+                guestTransport.participants.first { it.isNotEmpty() }
+            }
+            assertEquals(listOf("host-id", "guest-id"), received.map { it.id })
+        } finally {
+            guestTransport.detach()
+            hostSession.close()
+            guestSession.close()
+        }
+    }
 }

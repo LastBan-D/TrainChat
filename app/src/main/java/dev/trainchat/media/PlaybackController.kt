@@ -12,6 +12,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.CommandButton
 import androidx.media3.session.MediaSession
 import dev.trainchat.MainActivity
+import dev.trainchat.R
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -74,7 +75,7 @@ object PlaybackController {
             )
             val stopButton = CommandButton.Builder(CommandButton.ICON_STOP)
                 .setPlayerCommand(Player.COMMAND_STOP)
-                .setDisplayName("Остановить")
+                .setDisplayName(appContext.getString(R.string.player_stop_action))
                 .setSlots(CommandButton.SLOT_BACK)
                 .build()
             val callback = object : MediaSession.Callback {

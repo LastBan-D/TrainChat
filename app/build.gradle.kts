@@ -85,8 +85,8 @@ android {
         applicationId = "dev.trainchat"
         minSdk = 31
         targetSdk = 36
-        versionCode = 36
-        versionName = "2.4.0"
+        versionCode = 37
+        versionName = "2.4.1"
         // Инструментированные тесты (app/src/androidTest) гоняются на
         // эмуляторе; runner нужен androidx.test:runner на androidTest-classpath.
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -122,7 +122,8 @@ android {
             // после включения обязателен полный E2E на устройстве.
             isMinifyEnabled = true
             isShrinkResources = true
-            isProfileable = true
+            // Production APK не должен позволять adb-профилирование (profileable).
+            isProfileable = false
             signingConfig = if (keystorePropertiesFile.exists()) {
                 signingConfigs.getByName("release")
             } else {

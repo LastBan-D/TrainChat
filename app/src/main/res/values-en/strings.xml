@@ -312,4 +312,34 @@
     <string name="settings_update_invalid_response">GitHub returned an invalid response. Try again later.</string>
     <string name="settings_update_service_unavailable">GitHub is temporarily unavailable or rate limited. Try again later.</string>
     <string name="settings_open_release">Open release page</string>
+
+    <!-- Chat system events, notifications, foreground service and connection errors. -->
+    <string name="system_actor_fallback">Participant</string>
+    <string name="system_join">%1$s joined the room</string>
+    <string name="system_leave">%1$s left the room</string>
+    <string name="system_play">%1$s started playback</string>
+    <string name="system_pause">%1$s paused playback</string>
+    <string name="notification_me">Me</string>
+    <string name="notification_photo_preview">📷 Photo</string>
+    <string name="notification_new_message">New message</string>
+    <string name="notification_channel_messages_name">Messages</string>
+    <string name="notification_channel_messages_desc">New messages from the peer</string>
+    <string name="notification_channel_service_name">Connection</string>
+    <string name="notification_channel_service_desc">Ongoing notification for the room connection</string>
+    <string name="notification_channel_playback_name">Playback</string>
+    <string name="notification_channel_playback_desc">Movie playback controls</string>
+    <string name="service_status_starting_hotspot">Starting the hotspot</string>
+    <string name="service_status_hosting">Room is open · waiting for a participant</string>
+    <string name="service_status_searching">Looking for the room</string>
+    <string name="service_status_connecting">Connecting to the room</string>
+    <string name="service_status_handshaking">Verifying the connection</string>
+    <string name="service_status_waiting_approval">Approval is only possible with the app open</string>
+    <string name="service_status_reconnecting">Reconnecting</string>
+    <string name="service_status_connected">Connected</string>
+    <string name="service_status_working">TrainChat is running</string>
+    <string name="service_action_disconnect">Disconnect</string>
+    <string name="player_stop_action">Stop</string>
+    <string name="connection_join_rejected_by_host">The host rejected the connection</string>
+    <string name="connection_room_closed_by_host">The host closed the room</string>
+    <string name="connection_wifi_give_up">Could not connect to the room\'s network. Check that the host\'s hotspot is nearby</string>
 </resources>

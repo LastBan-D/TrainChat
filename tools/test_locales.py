@@ -2,10 +2,26 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from tools.check_locales import validate_locales
+from tools.check_locales import find_hardcoded_ui_strings, validate_locales
 
 
 class LocaleValidationTest(unittest.TestCase):
+    def test_project_has_no_hardcoded_russian_ui_strings(self):
+        root = Path(__file__).resolve().parents[1]
+        self.assertEqual([], find_hardcoded_ui_strings(root / "app/src/main/java"))
+
+    def test_hardcoded_ui_strings_are_reported(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            source = Path(temporary)
+            (source / "Ui.kt").write_text(
+                'builder.setContentText("Новое сообщение")\n'
+                '// .setLabel("Ответить") — комментарий не считается\n'
+                'SystemEventKind.Join -> "$actor joined"\n',
+                encoding="utf-8",
+            )
+            errors = find_hardcoded_ui_strings(source)
+            self.assertEqual(["hardcoded UI string: Ui.kt:1"], errors)
+
     def test_project_english_resources_match_russian_keys_and_placeholders(self):
         root = Path(__file__).resolve().parents[1]
         errors = validate_locales(

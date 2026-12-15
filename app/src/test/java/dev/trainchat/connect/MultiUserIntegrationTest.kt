@@ -138,7 +138,7 @@ class MultiUserIntegrationTest {
             }
 
             withTimeout(20_000) {
-                hostChat.messages.first { list -> list.any { it.isSystem && it.text.contains("присоединился") } }
+                hostChat.messages.first { list -> list.any { it.isSystem && it.text.contains("joined") } }
             }
 
             hostChat.send("от хоста")

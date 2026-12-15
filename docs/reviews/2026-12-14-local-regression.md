@@ -126,7 +126,7 @@ APK зачётной серии — `625e8b92a005a2d8e7bd89f7dccd8f6823ba6e72774
 - [Зачётная серия G1](playback-2026-12-14-final/README.md) — четыре прогона
   с границами стенда, `metadata.json`, калибровками и событиями плеера.
 - Исходный сбой G3.1 — [before.xml](2026-12-14-evidence/before.xml).
-- G3.2 — [API 31](2026-12-14-evidence/TEST-TrainChat_API31%28AVD%29%20-%2012.xml)
-  и [API 36](2026-12-14-evidence/TEST-TrainChat_API36%28AVD%29%20-%2016.xml).
+- G3.2 — [API 31](<2026-12-14-evidence/TEST-TrainChat_API31(AVD) - 12.xml>)
+  и [API 36](<2026-12-14-evidence/TEST-TrainChat_API36(AVD) - 16.xml>).
 - `normal-3` в старом каталоге — прерванная попытка без `playback.tsv`;
   в зачёт не входит.

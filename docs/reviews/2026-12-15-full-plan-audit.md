@@ -1,5 +1,12 @@
 # TrainChat 2.4.0 — полный аудит плана
 
+> **Исторический документ.** Основная часть ниже до раздела «Дополнение от
+> 16.12.2026» — срез на 15–16.12.2026 до решения владельца об автономной
+> приёмке и до публикации; фразы «этап не закрыт», «R6-05/R6-06 не
+> выполнены», «публикация заблокирована» относятся к тому моменту.
+> Актуальный итог 2.4.0 — в разделах «Публикация 2.4.0» и «Итог этапа 6» в
+> конце; исправления, выпускаемые после релиза, относятся к 2.4.1.
+
 **Дата аудита:** 15.12.2026  
 **Область:** все пункты R0-01…R6-06 и решения по предложениям этапа 7.  
 **Ветка/исходный HEAD при начале проверки:** `plan/2.4-acceptance`, `92c37a18356a3138778dbaa859d39bedfdd8f05a`. В этой точке рабочее дерево уже содержало незакоммиченные изменения этапов 4–5; они сохранены и проверены. Позже был опубликован локальный кандидат `e5eaeaa`, но follow-up по retention удалил автоматические лимиты, поэтому его APK/AAB superseded и не подходят к релизу.
@@ -122,7 +129,7 @@
 
 | Пункт | Состояние на 16.12.2026 | Доказательство / ограничение |
 |---|---|---|
-| `8995b5f` | Локальный кандидат: APK `208cec8d806ffbfcaeb832f53aab988a9a79c54c830ed9aad88317a6e8e32c37`, AAB `caed946a576ddc3a98b07a77e1687dfbc45300399cecbb494fb02d1f4713eeb9` | `dist/8995b5f-acceptance.md`; устарел после `b7d8b84` |
+| `8995b5f` | Локальный кандидат: APK `208cec8d806ffbfcaeb832f53aab988a9a79c54c830ed9aad88317a6e8e32c37`, AAB `caed946a576ddc3a98b07a77e1687dfbc45300399cecbb494fb02d1f4713eeb9` | Локальная заметка кандидата (не в репозитории; удалена при очистке 2.4.1); устарел после `b7d8b84` |
 | `b7d8b84` / `afe163b` | Python 14/14; locale parity; JVM 505/505 (0 failures/errors/skipped); JaCoCo 27,61% (gate 25%); lint/ktlint/detekt; instrumentation 16/16 на API 31 и 16/16 на API 36; process-death smoke на API 31/36; release smoke и upgrade поверх 2.3.3 на API 31/36 | Локальный прогон 16.12.2026; [`2026-12-16-final-candidate/README.md`](evidence/2026-12-16-final-candidate/README.md) |
 | Hosted CI | На `586e1d0` (PR #6): workflow **CI — Success** на 16.12.2026: `build` (unit/coverage, lint, ktlint, detekt, assemble debug/release + release verify), `instrumentation (31)` и `instrumentation (36)` (включая `generateBaselineProfile`, benchmark и release smoke) прошли; Dependency Review прошёл | [`actions/runs/49639950751`](https://github.com/LastBan-D/TrainChat/actions/runs/49639950751). Единственный красный workflow — **CodeQL**: `Kotlin version 2.5.0 is too recent. CodeQL currently supports versions below 2.4.30` (внешний блокер github/codeql#23167, не ошибка кода). Для прохождения CI в `586e1d0` добавлен checksum `kotlinx-serialization-bom:1.7.3` в `gradle/verification-metadata.xml` (без него `:baselineprofile:connectedNonMinifiedReleaseAndroidTest` падал на dependency verification) |
 | Ручная приёмка | Не выполнена полностью | Подтверждены только переключение RU/EN главного экрана и ответ GitHub (2.3.3) на `8995b5f`; на финальном APK матрица U/C/P/M/N/L, QR-камера, Wi-Fi/hotspot/reconnect/approval, upgrade с заполненной историей, длинная сессия и полный RU/EN не пройдены |

@@ -82,6 +82,9 @@ if printf '%s\n' "$badging" | grep -q 'application-debuggable'; then
 fi
 
 manifest=$("$aapt2" dump xmltree --file AndroidManifest.xml "$apk")
+if printf '%s\n' "$manifest" | grep -q 'E: profileable'; then
+  echo "APK profileable: release не должен разрешать профилирование" >&2; exit 1
+fi
 printf '%s\n' "$manifest" | grep -q 'android:allowBackup(0x01010280)=false' \
   || { echo "allowBackup должен быть false" >&2; exit 1; }
 
