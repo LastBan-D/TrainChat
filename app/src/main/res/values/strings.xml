@@ -132,7 +132,7 @@
         <item quantity="many">Не доставлено %1$d участникам комнаты.</item>
         <item quantity="other">Не доставлено %1$d участникам комнаты.</item>
     </plurals>
-    <string name="chat_limits_hint">История каждой комнаты: до 200 сообщений и 10 фото</string>
+    <string name="chat_limits_hint">История каждой комнаты хранится до удаления</string>
 
     <!-- Плеер. -->
     <string name="player_default_title">Совместный просмотр</string>
@@ -335,7 +335,7 @@
     <string name="settings_check_update">Проверить GitHub Releases</string>
     <string name="settings_checking_update">Проверяем…</string>
     <string name="settings_update_available">Доступна версия %1$s</string>
-    <string name="settings_update_current">Установлена последняя версия (%1$s)</string>
+    <string name="settings_update_current">Последняя версия на GitHub (%1$s)</string>
     <string name="settings_update_failed">Не удалось проверить версию. Проверьте подключение к интернету.</string>
     <string name="settings_update_invalid_response">GitHub вернул некорректный ответ. Попробуйте позже.</string>
     <string name="settings_update_service_unavailable">GitHub временно недоступен или ограничил запросы. Попробуйте позже.</string>

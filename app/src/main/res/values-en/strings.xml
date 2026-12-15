@@ -124,7 +124,7 @@
         <item quantity="many">Not delivered to %1$d room participants.</item>
         <item quantity="other">Not delivered to %1$d room participants.</item>
     </plurals>
-    <string name="chat_limits_hint">Each room keeps up to 200 messages and 10 photos</string>
+    <string name="chat_limits_hint">Each room keeps its history until you delete it</string>
     <string name="player_default_title">Watch together</string>
     <string name="player_mismatch_peer">Your peer has a different video: %1$s</string>
     <string name="player_mismatch_generic">The files differ, so playback may not stay in sync</string>
@@ -307,7 +307,7 @@
     <string name="settings_check_update">Check GitHub Releases</string>
     <string name="settings_checking_update">Checking…</string>
     <string name="settings_update_available">Version %1$s is available</string>
-    <string name="settings_update_current">You have the latest version (%1$s)</string>
+    <string name="settings_update_current">Latest version on GitHub (%1$s)</string>
     <string name="settings_update_failed">Could not check for updates. Check your internet connection.</string>
     <string name="settings_update_invalid_response">GitHub returned an invalid response. Try again later.</string>
     <string name="settings_update_service_unavailable">GitHub is temporarily unavailable or rate limited. Try again later.</string>
