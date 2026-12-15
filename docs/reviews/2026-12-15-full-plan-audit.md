@@ -127,7 +127,7 @@
 | Hosted CI | На `586e1d0` (PR #6): workflow **CI — Success** на 16.12.2026: `build` (unit/coverage, lint, ktlint, detekt, assemble debug/release + release verify), `instrumentation (31)` и `instrumentation (36)` (включая `generateBaselineProfile`, benchmark и release smoke) прошли; Dependency Review прошёл | [`actions/runs/49639950751`](https://github.com/LastBan-D/TrainChat/actions/runs/49639950751). Единственный красный workflow — **CodeQL**: `Kotlin version 2.5.0 is too recent. CodeQL currently supports versions below 2.4.30` (внешний блокер github/codeql#23167, не ошибка кода). Для прохождения CI в `586e1d0` добавлен checksum `kotlinx-serialization-bom:1.7.3` в `gradle/verification-metadata.xml` (без него `:baselineprofile:connectedNonMinifiedReleaseAndroidTest` падал на dependency verification) |
 | Ручная приёмка | Не выполнена полностью | Подтверждены только переключение RU/EN главного экрана и ответ GitHub (2.3.3) на `8995b5f`; на финальном APK матрица U/C/P/M/N/L, QR-камера, Wi-Fi/hotspot/reconnect/approval, upgrade с заполненной историей, длинная сессия и полный RU/EN не пройдены |
 | R6-01 / R6-02 | Закрыты по документам и автоматике | Этот документ, `PLAN.md`, `CHANGELOG.md`, `README.md`, `docs/releases/2.4.0.md`, `RELEASE.md` синхронизированы; лингвистический обзор RU/EN вручную не проводился |
-| R6-03 | Локальный кандидат из чистого SHA `afe163b`; APK `8edb0813…`, AAB `1105fc6e…`; verifier, jarsigner, bundletool, release smoke API 31/36 | [`2026-12-16-final-candidate/README.md`](evidence/2026-12-16-final-candidate/README.md). Нужны hosted CI на том же SHA и ручная матрица R6-04; APK/AAB пересобираются только при изменении кода/ресурсов |
+| R6-03 | Локальный кандидат из чистого SHA `1e1d463`; APK `7546850c…`, AAB `831d9e0a…`; verifier, jarsigner, bundletool, release smoke API 31/36; hosted CI пройден на `586e1d0` | [`2026-12-16-final-candidate/README.md`](evidence/2026-12-16-final-candidate/README.md). Нужна ручная матрица R6-04; APK/AAB пересобираются только при изменении кода/ресурсов |
 | R6-04 | Автоматическая часть пройдена; ручная матрица — нет | Блокер публикации |
 | R6-05 | Не выполнено | Нет merge в `master`, тега, Release и проверки скачанного APK поверх 2.3.3 |
 | R6-06 | Не выполнено | Финальный архив APK/AAB/mapping/evidence/2.3.3 будет собран после кандидата; ключи и пароли не включаются |
@@ -138,10 +138,10 @@
 
 | Артефакт | SHA-256 | Размер | Проверка |
 |---|---|---:|---|
-| APK из `afe163b` | `8edb0813253a078dff12c0fdceeb51b186b79a4af4f8da210f39bc2f468b4cfc` | 6 842 259 bytes | `verify-release-apk.sh`: `dev.trainchat`, 2.4.0/36, minSdk 31, v3, CN=TrainChat, cert SHA совпал, 16 permissions, no `WAKE_LOCK`; установлен поверх 2.3.3 на API 31/36, запуск `Status: ok`, process-death smoke пройден |
-| AAB из `afe163b` | `1105fc6e2b9525fa0866290a826abef0ce97cf481a33cf172715244d05026c70` | 9 112 068 bytes | `jarsigner -verify` exit 0, `bundletool validate` успешно, manifest `dev.trainchat` / 2.4.0 / 36, production-сертификат; внутри есть R8 mapping и baseline profile |
+| APK из `1e1d463` | `7546850cb5b4a5331b8d9715a414870e104f17245bc21e5a16478d557bed7efa` | 6 842 259 bytes | `verify-release-apk.sh`: `dev.trainchat`, 2.4.0/36, minSdk 31, v3, CN=TrainChat, cert SHA совпал, 16 permissions, no `WAKE_LOCK`; установлен поверх 2.3.3 на API 31/36, запуск `Status: ok`, process-death smoke пройден |
+| AAB из `1e1d463` | `831d9e0af7d0b315bdfa04411803faa2687d63e07af036f8ee1d63f6dc61bc40` | 9 112 068 bytes | `jarsigner -verify` exit 0, `bundletool validate` успешно, manifest `dev.trainchat` / 2.4.0 / 36, production-сертификат; внутри есть R8 mapping и baseline profile |
 
-Код `afe163b` идентичен `b7d8b84` (различие только в документации), поэтому все локальные прогоны `b7d8b84` относятся к тому же коду. Коммит `586e1d0` меняет только `gradle/verification-metadata.xml` и не меняет APK/AAB. Доказательства: [`2026-12-16-final-candidate/README.md`](evidence/2026-12-16-final-candidate/README.md).
+Код `1e1d463` идентичен `b7d8b84` (различия только в документации и `gradle/verification-metadata.xml`), поэтому все локальные прогоны `b7d8b84` относятся к тому же коду. Предыдущая сборка из `afe163b` (`8edb0813…`) имела тот же размер и состав и отличалась только `META-INF/version-control-info.textproto` (AGP встраивает SHA коммита). Доказательства: [`2026-12-16-final-candidate/README.md`](evidence/2026-12-16-final-candidate/README.md).
 
 **Что осталось до закрытия этапа 6:**
 

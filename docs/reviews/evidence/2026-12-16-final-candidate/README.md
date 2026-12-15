@@ -1,14 +1,15 @@
 # Локальный кандидат 2.4.0 из `afe163b`
 
-- Исходный коммит: `afe163bbcf0434ff75e9008691a19216abf7c410`
-  (`Sync 2.4.0 documentation with b7d8b84 status and gates`, docs-only поверх
-  `b7d8b84f0ce5ef1c61f1cd6ebf3563e854f4495d`; код приложения идентичен `b7d8b84`).
+- Исходный коммит: `1e1d463` (docs-only поверх `586e1d0`, код приложения
+  идентичен `afe163b`/`b7d8b84`).
 - APK: `app-release.apk`, SHA-256
-  `8edb0813253a078dff12c0fdceeb51b186b79a4af4f8da210f39bc2f468b4cfc`,
+  `7546850cb5b4a5331b8d9715a414870e104f17245bc21e5a16478d557bed7efa`,
   6 842 259 bytes.
 - AAB: `app-release.aab`, SHA-256
-  `1105fc6e2b9525fa0866290a826abef0ce97cf481a33cf172715244d05026c70`,
+  `831d9e0af7d0b315bdfa04411803faa2687d63e07af036f8ee1d63f6dc61bc40`,
   9 112 068 bytes.
+- Предыдущая сборка из `afe163b`: APK `8edb0813…`, AAB `1105fc6e…`;
+  отличалась только `META-INF/version-control-info.textproto` (SHA коммита).
 - Сертификат подписи: CN=TrainChat, SHA-256
   `57924ea72ad0e2a935d0d7928acc9275f1c3e767f8c0600db5e0418ff1cb7d9d`
   (совпадает с 2.3.3 и ожидаемым production-сертификатом).
@@ -29,8 +30,9 @@
 | Python | 14/14; locale parity пройден |
 | lint / ktlint / detekt | успешно |
 | Process-death smoke (debug) | API 31 и API 36: приложение вернулось на Home без пустого чата |
-| Release smoke (APK `afe163b`) | На обоих AVD установлен `TrainChat-2.3.3-release.apk`, затем `adb install -r` APK 2.4.0; `versionCode=36`, `versionName=2.4.0`; холодный запуск `Status: ok` (API 31 — 1078 ms, API 36 — 551 ms); повторный запуск 1012 ms / 380 ms; crash-буфер пуст |
-| Process-death smoke (release `afe163b`) | API 31 и API 36 пройдены (`--package dev.trainchat`) |
+| Release smoke (APK `8edb0813…` из `afe163b`) | На обоих AVD установлен `TrainChat-2.3.3-release.apk`, затем `adb install -r` APK 2.4.0; `versionCode=36`, `versionName=2.4.0`; холодный запуск `Status: ok` (API 31 — 1078 ms, API 36 — 551 ms); повторный запуск 1012 ms / 380 ms; crash-буфер пуст |
+| Release smoke (APK `7546850c…` из `1e1d463`) | Установлен поверх предыдущего 2.4.0 на обоих AVD; холодный запуск `Status: ok` (API 31 — 1111 ms, API 36 — 654 ms); `versionCode=36`, `versionName=2.4.0`; process-death smoke API 31/36 пройден |
+| Process-death smoke (release) | API 31 и API 36 пройдены (`--package dev.trainchat`) |
 
 ## Ограничения
 
