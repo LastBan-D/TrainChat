@@ -132,6 +132,23 @@ class MessageStoreTest {
     }
 
     @Test
+    fun `room history store preserves all messages and photos beyond legacy caps`() {
+        val file = File(dir, "history.enc")
+        val roomDirectory = File(dir, "chat-history")
+        val store = newStore(file, roomDirectory = roomDirectory)
+        val messages = (0 until 240).map { index ->
+            message("m$index").copy(imageBase64 = "photo-$index")
+        }
+
+        assertTrue(store.save("room-a", messages))
+        val loaded = store.load("room-a")
+
+        assertEquals(240, loaded.size)
+        assertEquals(messages, loaded)
+        assertEquals(HistoryLoad.Empty, store.loadOutcome("room-b"))
+    }
+
+    @Test
     fun `legacy single room file migrates only to its matching room`() {
         val legacy = File(dir, "history.enc")
         val roomDirectory = File(dir, "chat-history")

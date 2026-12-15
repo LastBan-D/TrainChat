@@ -147,7 +147,7 @@ class ChatRepositoryTest {
     }
 
     @Test
-    fun `future peer time cannot reorder or evict by timestamp`() = runTest {
+    fun `future peer time cannot reorder or evict messages`() = runTest {
         val transport = FakeTransport()
         val repository = ChatRepository(transport, backgroundScope, clock = { 1_000L })
         repository.start()
@@ -165,8 +165,8 @@ class ChatRepositoryTest {
         }
         runCurrent()
 
-        assertEquals(200, repository.messages.value.size)
-        assertEquals("m20", repository.messages.value.first().id)
+        assertEquals(220, repository.messages.value.size)
+        assertEquals("m0", repository.messages.value.first().id)
         assertEquals("m219", repository.messages.value.last().id)
         assertEquals(1_000L, repository.messages.value.last().sentAtMillis)
     }
@@ -1115,7 +1115,7 @@ class ChatRepositoryTest {
     }
 
     @Test
-    fun `memory window is capped`() = runTest {
+    fun `room message history is not automatically trimmed`() = runTest {
         val transport = FakeTransport()
         val repository = ChatRepository(transport, backgroundScope)
         repository.start()
@@ -1128,8 +1128,43 @@ class ChatRepositoryTest {
         }
         runCurrent()
 
-        assertEquals(200, repository.messages.value.size)
+        assertEquals(1_200, repository.messages.value.size)
+        assertEquals("сообщение 0", repository.messages.value.first().text)
         assertEquals("сообщение 1199", repository.messages.value.last().text)
+    }
+
+    @Test
+    fun `history persistence keeps every message beyond the previous cap`() = runTest {
+        val dispatcher = installMainDispatcher()
+        try {
+            val store = RoomMemoryStore()
+            val transport = FakeTransport()
+            val repository = ChatRepository(
+                transport,
+                backgroundScope,
+                store = store,
+                persistDebounceMs = 100,
+                storageDispatcher = dispatcher,
+            )
+            repository.start()
+            repository.switchRoom("room-a")
+            repository.activateRoom()
+            runCurrent()
+
+            repeat(240) { index ->
+                transport.deliver(ChatMessageWire(id = "m$index", text = "сообщение $index", sentAtMillis = index.toLong()))
+            }
+            runCurrent()
+            advanceTimeBy(200)
+            runCurrent()
+
+            assertEquals(240, store.rooms["room-a"]?.size)
+            assertEquals("m0", store.rooms["room-a"]?.first()?.id)
+            assertEquals("m239", store.rooms["room-a"]?.last()?.id)
+            repository.close()
+        } finally {
+            Dispatchers.resetMain()
+        }
     }
 
     @Test

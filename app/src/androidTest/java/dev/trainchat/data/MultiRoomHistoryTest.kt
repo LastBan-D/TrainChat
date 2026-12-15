@@ -40,6 +40,19 @@ class MultiRoomHistoryTest {
     }
 
     @Test
+    fun `production room history retains every message and photo until clear`() {
+        val messages = (0 until 240).map { index ->
+            message("m$index").copy(imageBase64 = "photo-$index")
+        }
+
+        assertTrue(store.save("room-unbounded", messages))
+        assertEquals(messages, store.load("room-unbounded"))
+
+        assertTrue(store.clear())
+        assertTrue(store.load("room-unbounded").isEmpty())
+    }
+
+    @Test
     fun `legacy room history migrates without assigning it to another room`() {
         val legacyFile = File(context.filesDir, "history.enc")
         val legacyStore = EncryptedMessageStore(legacyFile)

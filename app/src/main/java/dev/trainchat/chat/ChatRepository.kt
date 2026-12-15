@@ -125,13 +125,10 @@ class ChatRepository(
                 // присваивание затёрло бы его пустым снапшотом.
                 var all: List<ChatMessage> = emptyList()
                 _messages.update { current ->
-                    all = capImageMemory(
-                        (loaded + current)
-                            .associateBy { it.id }
-                            .values
-                            .toList()
-                            .takeLast(MAX_IN_MEMORY),
-                    )
+                    all = (loaded + current)
+                        .associateBy { it.id }
+                        .values
+                        .toList()
                     all
                 }
                 inbox.rememberAll(all.map { it.id })
@@ -219,11 +216,9 @@ class ChatRepository(
 
             override fun replaceImage(messageId: String, base64: String) {
                 _messages.update { messages ->
-                    capImageMemory(
-                        messages.map { message ->
-                            if (message.id == messageId) message.copy(imageBase64 = base64) else message
-                        },
-                    )
+                    messages.map { message ->
+                        if (message.id == messageId) message.copy(imageBase64 = base64) else message
+                    }
                 }
             }
         },
@@ -706,17 +701,10 @@ class ChatRepository(
 
     private fun append(message: ChatMessage) {
         if (message.isMine) inbox.rememberOwn(message.id)
-        // Порядок приёма локален и надёжен: часы удалённого пира не должны
-        // переставлять сообщения или вытеснять последние 200 из истории.
-        val updated = _messages.value + message
-
-        // Держим в памяти ограниченное окно, иначе долгая сессия съест RAM.
-        val limited = if (updated.size > MAX_IN_MEMORY) {
-            updated.takeLast(MAX_IN_MEMORY)
-        } else {
-            updated
-        }
-        _messages.value = capImageMemory(limited)
+        // История не вытесняется автоматически: пользователь удаляет её явно.
+        // Размер фото ограничен при приёме, а весь список хранится в локальном
+        // зашифрованном файле комнаты.
+        _messages.value = _messages.value + message
     }
 
     private fun updateStatus(id: String, status: MessageStatus) {
@@ -740,23 +728,13 @@ class ChatRepository(
     companion object {
         const val MAX_TEXT_CHARS = 4_096
 
-        const val MAX_IN_MEMORY = 200
-
         /**
-         * Лимит дедуп-множеств (seen / seenReactions / receivedThisSession).
-         *
-         * Дедуп должен покрывать всё, что реально лежит в `_messages` (≤200),
-         * с запасом на вытеснение из
-         * списка сообщений. Ключ реакции включает отправителя и id, поэтому
-         * при 1000 видимых сообщениях лимит реакций может исчерпаться раньше —
-         * повтор старой реакции после вытеснения снова накрутит счётчик;
-         * защита от бесконечного роста важнее точности старых реакций.
-         * Старые id за лимитом при повторной доставке не создают дубликат:
-         * `onIncoming` проверяет `_messages` по id (см. `fresh`).
+         * Дедуп-множества ограничены независимо от сохранённой истории.
+         * Повторное сообщение проверяется также по `_messages`, чтобы старый
+         * id не появлялся второй раз после вытеснения из множества seen.
          */
         private const val MAX_TRACKED_IDS = 4_096
 
-        const val MAX_STORED_IMAGES = 10
         const val PERSIST_DEBOUNCE_MS = 3_000L
         const val IMAGE_CHUNK_BYTES = 40_000
         const val MAX_PENDING_IMAGES = 8

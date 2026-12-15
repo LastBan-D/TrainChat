@@ -3,7 +3,6 @@ package dev.trainchat.chat
 import android.graphics.BitmapFactory
 import android.util.Base64
 
-private const val MAX_IN_MEMORY_IMAGE_CHARS = 32_000_000
 internal const val MAX_CHAT_IMAGE_BYTES = 180_000
 internal const val MAX_PENDING_IMAGE_CHARS = 2_000_000
 
@@ -46,26 +45,6 @@ private const val MAX_CHAT_IMAGE_PIXELS = 40_000_000L
 private val SAFE_IMAGE_MIME_TYPES = setOf("image/jpeg", "image/png", "image/webp")
 
 /**
- * Фото в памяти ограничены не только количеством сообщений: base64 от
- * 1000 сообщений — это гигабайты. Старые картинки вытесняем, текст и
- * метаданные сообщений остаются.
- */
-internal fun capImageMemory(messages: List<ChatMessage>): List<ChatMessage> {
-    var total = messages.sumOf { it.imageBase64?.length ?: 0 }
-    if (total <= MAX_IN_MEMORY_IMAGE_CHARS) return messages
-    val result = messages.toMutableList()
-    for (index in result.indices) {
-        if (total <= MAX_IN_MEMORY_IMAGE_CHARS) break
-        val image = result[index].imageBase64
-        if (image != null) {
-            total -= image.length
-            result[index] = result[index].copy(imageBase64 = null)
-        }
-    }
-    return result
-}
-
-/**
  * Нарезка строки на кадры по лимиту байт.
  *
  * Кадр ограничен байтами, а не символами: `Ф` в UTF-8 — 2 байта, и
@@ -99,17 +78,4 @@ internal fun splitByUtf8Bytes(value: String, maxBytes: Int): List<String> {
     }
     if (start < value.length) parts += value.substring(start)
     return parts
-}
-
-/** В истории держим только последние фото, иначе файл растёт до десятков МБ. */
-internal fun compactImages(messages: List<ChatMessage>): List<ChatMessage> {
-    var kept = 0
-    return messages.asReversed().map { message ->
-        if (message.imageBase64 == null) {
-            message
-        } else {
-            kept++
-            if (kept <= ChatRepository.MAX_STORED_IMAGES) message else message.copy(imageBase64 = null)
-        }
-    }.asReversed()
 }

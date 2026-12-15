@@ -458,7 +458,7 @@ internal class HistoryPersistence(
     }
 
     fun save(store: MessageStore, room: String, snapshot: List<ChatMessage>): Boolean = try {
-        store.save(room, compactImages(snapshot.takeLast(MAX_STORED)))
+        store.save(room, snapshot)
     } catch (cancelled: CancellationException) {
         throw cancelled
     } catch (_: Exception) {
@@ -471,9 +471,5 @@ internal class HistoryPersistence(
         throw cancelled
     } catch (_: Exception) {
         false
-    }
-
-    private companion object {
-        const val MAX_STORED = 200
     }
 }

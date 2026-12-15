@@ -272,7 +272,6 @@ object RoomHistoryRepository : SessionHistory {
             }
             val updated = (_entries.value.filterNot { it.id == existing?.id } + entry)
                 .sortedByDescending { it.lastConnectedAt }
-                .take(20)
             _entries.value = updated
             writeLocked(updated, _lastSession.value)
         }

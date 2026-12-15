@@ -35,6 +35,10 @@ class PlaybackControllerReleaseTest {
             context.stopService(intent)
         }
         InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+        val releaseDeadline = android.os.SystemClock.elapsedRealtime() + 5_000
+        while (PlaybackController.peek() != null && android.os.SystemClock.elapsedRealtime() < releaseDeadline) {
+            Thread.sleep(50)
+        }
 
         assertNull("service destruction releases the shared player", PlaybackController.peek())
         assertNull(PlaybackController.onStopRequested)

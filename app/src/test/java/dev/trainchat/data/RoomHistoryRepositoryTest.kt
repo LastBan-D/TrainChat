@@ -284,6 +284,25 @@ class RoomHistoryRepositoryTest {
     }
 
     @Test
+    fun `room directory keeps every room until explicit clear`() {
+        RoomHistoryRepository.init(context)
+
+        repeat(24) { index ->
+            RoomHistoryRepository.rememberAsync(payload(pskByte = index + 1), "Телефон $index", wasHost = false)
+        }
+        RoomHistoryRepository.awaitWritesForTests()
+
+        assertEquals(24, RoomHistoryRepository.entries.value.size)
+        RoomHistoryRepository.resetForTests(cipher)
+        RoomHistoryRepository.init(context)
+        assertEquals(24, RoomHistoryRepository.entries.value.size)
+
+        RoomHistoryRepository.clearAsync()
+        RoomHistoryRepository.awaitWritesForTests()
+        assertTrue(RoomHistoryRepository.entries.value.isEmpty())
+    }
+
+    @Test
     fun `legacy file is rewritten after a successful load`() {
         RoomHistoryRepository.init(context)
         RoomHistoryRepository.rememberAsync(payload(), "Телефон", wasHost = false)
