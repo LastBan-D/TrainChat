@@ -1,0 +1,149 @@
+{
+    "context": {
+        "build": {
+            "brand": "google",
+            "device": "emu64xa",
+            "fingerprint": "google/sdk_gphone64_x86_64/emu64xa:16/BE2A.250530.026.F3/13894323:userdebug/dev-keys",
+            "id": "BE2A.250530.026.F3",
+            "model": "sdk_gphone64_x86_64",
+            "type": "userdebug",
+            "version": {
+                "codename": "REL",
+                "sdk": 36
+            }
+        },
+        "cpuCoreCount": 4,
+        "cpuLocked": false,
+        "cpuMaxFreqHz": 2000,
+        "memTotalBytes": 4110143488,
+        "sustainedPerformanceModeEnabled": false,
+        "artMainlineVersion": 360527520,
+        "osCodenameAbbreviated": "REL",
+        "compilationMode": "run-from-apk",
+        "payload": {}
+    },
+    "benchmarks": [
+        {
+            "name": "coldStartup",
+            "params": {},
+            "className": "dev.trainchat.baselineprofile.StartupBenchmarks",
+            "totalRunTimeNs": 26162530100,
+            "metrics": {
+                "frameCount": {
+                    "minimum": 2.0,
+                    "maximum": 2.0,
+                    "median": 2.0,
+                    "coefficientOfVariation": 0.0,
+                    "runs": [
+                        2.0,
+                        2.0,
+                        2.0,
+                        2.0,
+                        2.0
+                    ]
+                },
+                "timeToInitialDisplayMs": {
+                    "minimum": 679.2783,
+                    "maximum": 744.1875,
+                    "median": 723.2335,
+                    "coefficientOfVariation": 0.03367921482556118,
+                    "runs": [
+                        744.1875,
+                        723.2335,
+                        728.9206,
+                        715.1215,
+                        679.2783
+                    ]
+                }
+            },
+            "sampledMetrics": {
+                "frameDurationCpuMs": {
+                    "P50": 142.32240000000002,
+                    "P90": 224.04091,
+                    "P95": 227.529355,
+                    "P99": 230.320111,
+                    "runs": [
+                        [
+                            231.0178,
+                            72.808
+                        ],
+                        [
+                            223.2657,
+                            66.0333
+                        ],
+                        [
+                            216.1268,
+                            66.4937
+                        ],
+                        [
+                            218.5343,
+                            55.5881
+                        ],
+                        [
+                            211.8368,
+                            54.6777
+                        ]
+                    ]
+                },
+                "frameOverrunMs": {
+                    "P50": 233.689598,
+                    "P90": 273.01373,
+                    "P95": 274.67906300000004,
+                    "P99": 276.0113294,
+                    "runs": [
+                        [
+                            224.862228,
+                            276.344396
+                        ],
+                        [
+                            211.929598,
+                            257.083266
+                        ],
+                        [
+                            207.639122,
+                            272.643656
+                        ],
+                        [
+                            210.348244,
+                            252.907178
+                        ],
+                        [
+                            196.032234,
+                            242.516968
+                        ]
+                    ]
+                }
+            },
+            "warmupIterations": 0,
+            "repeatIterations": 5,
+            "thermalThrottleSleepSeconds": 0,
+            "profilerOutputs": [
+                {
+                    "type": "PerfettoTrace",
+                    "label": "Trace Iteration 0",
+                    "filename": "StartupBenchmarks_coldStartup_iter000_2026-12-15-07-45-50.perfetto-trace"
+                },
+                {
+                    "type": "PerfettoTrace",
+                    "label": "Trace Iteration 1",
+                    "filename": "StartupBenchmarks_coldStartup_iter001_2026-12-15-07-45-55.perfetto-trace"
+                },
+                {
+                    "type": "PerfettoTrace",
+                    "label": "Trace Iteration 2",
+                    "filename": "StartupBenchmarks_coldStartup_iter002_2026-12-15-07-46-00.perfetto-trace"
+                },
+                {
+                    "type": "PerfettoTrace",
+                    "label": "Trace Iteration 3",
+                    "filename": "StartupBenchmarks_coldStartup_iter003_2026-12-15-07-46-05.perfetto-trace"
+                },
+                {
+                    "type": "PerfettoTrace",
+                    "label": "Trace Iteration 4",
+                    "filename": "StartupBenchmarks_coldStartup_iter004_2026-12-15-07-46-09.perfetto-trace"
+                }
+            ]
+        }
+    ]
+}
