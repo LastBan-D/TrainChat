@@ -151,3 +151,19 @@
 2. ~~Автоматическая приёмка кандидата~~ — выполнена на коде `b7d8b84`/`1e1d463` (см. таблицу выше).
 3. Merge PR #6 в `master`, тег `v2.4.0` на проверенный SHA, GitHub Release с принятым APK, скачивание и сверка SHA опубликованного APK, установка поверх 2.3.3 с автоматической проверкой запуска.
 4. Финальный архив (APK/AAB, R8 mapping, этот аудит, evidence и APK 2.3.3) без ключей и паролей.
+
+### Публикация 2.4.0 (16.12.2026)
+
+| Событие | Факт |
+|---|---|
+| Merge PR #6 | Выполнен через GitHub: `master` = `e0f7b676372311be53feb57d53056a632c7b01e5` (merge-коммит PR #6) |
+| Тег | `v2.4.0` на `e0f7b67`, запушен в `origin` |
+| GitHub Release | Опубликован: https://github.com/LastBan-D/TrainChat/releases/tag/v2.4.0 (Latest), вложение `TrainChat-2.4.0-release.apk` |
+| Сборка из `master` | APK SHA-256 `c07f8a9c0a11b0a43c365c35cc9d561fd456a7d565aae3e00b1eabb8e3daa0ce` (6 842 259 bytes); AAB SHA-256 `23030ab761186471bb5b2d20251083be68027b1065477e51eebc597ab7f75d7d` (9 112 067 bytes); verifier/jarsigner/bundletool/сертификат CN=TrainChat прошли |
+| Скачанный published APK | `curl` из GitHub Release: SHA-256 совпал (`c07f8a9c…`), 6 842 259 bytes; asset SHA-256 на странице Release совпал |
+| Установка поверх 2.3.3 | Оба AVD (`TrainChat_API31`, `TrainChat_API36b`): с чистой установки 2.3.3 → `adb install -r` published APK → `versionCode=36`, `versionName=2.4.0`, холодный запуск `Status: ok`, process-death smoke пройден |
+| Hosted CI | PR #6 на `0bce440`: `CI` — Success (build, instrumentation 31/36 с baselineprofile, benchmark и release smoke), Dependency Review — pass; CodeQL — внешнее ограничение Kotlin 2.5.0 (github/codeql#23167) |
+| Архив | `dist/TrainChat-2.4.0-release-archive.zip`: APK, AAB, R8 mapping, итоговый аудит/evidence, Data Safety draft, APK 2.3.3; без ключей и паролей |
+| Play | AAB не отправлялся; решение о Play-загрузке остаётся отдельным |
+
+**Итог этапа 6:** закрыт 16.12.2026. Все автоматические и релизные gate выполнены; ручные проверки исключены владельцем. Ограничения покрытия (физические устройства/OEM, QR-камера, реальный Wi-Fi/hotspot, TalkBack, CodeQL) задокументированы как границы автоматических проверок.
