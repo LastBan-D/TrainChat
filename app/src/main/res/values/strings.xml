@@ -337,5 +337,7 @@
     <string name="settings_update_available">Доступна версия %1$s</string>
     <string name="settings_update_current">Установлена последняя версия (%1$s)</string>
     <string name="settings_update_failed">Не удалось проверить версию. Проверьте подключение к интернету.</string>
+    <string name="settings_update_invalid_response">GitHub вернул некорректный ответ. Попробуйте позже.</string>
+    <string name="settings_update_service_unavailable">GitHub временно недоступен или ограничил запросы. Попробуйте позже.</string>
     <string name="settings_open_release">Открыть страницу релиза</string>
 </resources>

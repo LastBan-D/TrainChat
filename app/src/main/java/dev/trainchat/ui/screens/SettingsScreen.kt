@@ -263,7 +263,12 @@ fun SettingsScreen(
                                 Text(stringResource(R.string.settings_update_current, result.release.version))
                             }
                             is VersionCheckResult.Failed -> {
-                                Text(stringResource(R.string.settings_update_failed))
+                                val message = when (result.reason) {
+                                    VersionCheckResult.Reason.NETWORK -> R.string.settings_update_failed
+                                    VersionCheckResult.Reason.INVALID_RESPONSE -> R.string.settings_update_invalid_response
+                                    VersionCheckResult.Reason.SERVICE_UNAVAILABLE -> R.string.settings_update_service_unavailable
+                                }
+                                Text(stringResource(message))
                             }
                             null -> Unit
                         }

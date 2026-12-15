@@ -309,5 +309,7 @@
     <string name="settings_update_available">Version %1$s is available</string>
     <string name="settings_update_current">You have the latest version (%1$s)</string>
     <string name="settings_update_failed">Could not check for updates. Check your internet connection.</string>
+    <string name="settings_update_invalid_response">GitHub returned an invalid response. Try again later.</string>
+    <string name="settings_update_service_unavailable">GitHub is temporarily unavailable or rate limited. Try again later.</string>
     <string name="settings_open_release">Open release page</string>
 </resources>

@@ -17,8 +17,10 @@ sealed interface VersionCheckResult {
     data class UpToDate(val release: GithubRelease) : VersionCheckResult
     data class Failed(val reason: Reason) : VersionCheckResult
 
-    enum class Reason { NETWORK, INVALID_RESPONSE }
+    enum class Reason { NETWORK, INVALID_RESPONSE, SERVICE_UNAVAILABLE }
 }
+
+internal class ReleaseServiceUnavailableException : Exception()
 
 /** Explicit, one-shot release lookup. No background requests or usage analytics. */
 object GithubReleaseChecker {
@@ -27,6 +29,7 @@ object GithubReleaseChecker {
 
     suspend fun check(currentVersion: String): VersionCheckResult = check(currentVersion, ::fetchLatest)
 
+    @Suppress("ReturnCount") // Каждый исход ручной проверки маппится в отдельный понятный статус.
     internal suspend fun check(
         currentVersion: String,
         loadLatest: suspend () -> GithubRelease,
@@ -38,6 +41,8 @@ object GithubReleaseChecker {
             return VersionCheckResult.Failed(VersionCheckResult.Reason.INVALID_RESPONSE)
         } catch (cancelled: CancellationException) {
             throw cancelled
+        } catch (_: ReleaseServiceUnavailableException) {
+            return VersionCheckResult.Failed(VersionCheckResult.Reason.SERVICE_UNAVAILABLE)
         } catch (_: IOException) {
             return VersionCheckResult.Failed(VersionCheckResult.Reason.NETWORK)
         } catch (_: Exception) {
@@ -70,7 +75,11 @@ object GithubReleaseChecker {
             connection.readTimeout = 10_000
             connection.setRequestProperty("Accept", "application/vnd.github+json")
             connection.setRequestProperty("User-Agent", "TrainChat-Android")
-            if (connection.responseCode !in 200..299) throw IOException("GitHub returned HTTP ${connection.responseCode}")
+            val responseCode = connection.responseCode
+            if (responseCode == 403 || responseCode == 429 || responseCode in 500..599) {
+                throw ReleaseServiceUnavailableException()
+            }
+            if (responseCode !in 200..299) throw IOException("GitHub returned HTTP $responseCode")
             val payload = connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
             parseRelease(payload) ?: throw InvalidReleaseException()
         } finally {

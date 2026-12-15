@@ -44,6 +44,12 @@ class GithubReleaseCheckerTest {
     }
 
     @Test
+    fun `GitHub rate limit is reported as a temporary service failure`() = runBlocking {
+        val result = GithubReleaseChecker.check("2.4.0") { throw ReleaseServiceUnavailableException() }
+        assertEquals(VersionCheckResult.Failed(VersionCheckResult.Reason.SERVICE_UNAVAILABLE), result)
+    }
+
+    @Test
     fun `coroutine cancellation is not converted into a network failure`() = runBlocking {
         val cancellation = CancellationException("cancelled")
         val thrown = runCatching {
