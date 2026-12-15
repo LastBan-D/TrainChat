@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<testsuite name="dev.trainchat.notify.ChatNotificationCoordinatorTest" tests="1" skipped="0" failures="0" errors="0" timestamp="2026-12-15T18:15:21.997Z" hostname="HOME-PC" time="0.137">
+<testsuite name="dev.trainchat.notify.ChatNotificationCoordinatorTest" tests="1" skipped="0" failures="0" errors="0" timestamp="2026-12-15T18:32:37.631Z" hostname="HOME-PC" time="0.192">
   <properties/>
-  <testcase name="background incoming message notifies once and foreground cancels" classname="dev.trainchat.notify.ChatNotificationCoordinatorTest" time="0.135"/>
+  <testcase name="background incoming message notifies once and foreground cancels" classname="dev.trainchat.notify.ChatNotificationCoordinatorTest" time="0.19"/>
   <system-out><![CDATA[]]></system-out>
   <system-err><![CDATA[]]></system-err>
 </testsuite>

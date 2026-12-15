@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<testsuite name="dev.trainchat.net.WifiRetryPolicyTest" tests="3" skipped="0" failures="0" errors="0" timestamp="2026-12-15T18:15:21.995Z" hostname="HOME-PC" time="0.0">
+<testsuite name="dev.trainchat.net.WifiRetryPolicyTest" tests="3" skipped="0" failures="0" errors="0" timestamp="2026-12-15T18:32:37.624Z" hostname="HOME-PC" time="0.003">
   <properties/>
-  <testcase name="unavailable network gives up after consecutive limit" classname="dev.trainchat.net.WifiRetryPolicyTest" time="0.0"/>
+  <testcase name="unavailable network gives up after consecutive limit" classname="dev.trainchat.net.WifiRetryPolicyTest" time="0.003"/>
   <testcase name="non transient errors are handled by their own branch" classname="dev.trainchat.net.WifiRetryPolicyTest" time="0.0"/>
   <testcase name="other transient wifi errors are retried indefinitely" classname="dev.trainchat.net.WifiRetryPolicyTest" time="0.0"/>
   <system-out><![CDATA[]]></system-out>

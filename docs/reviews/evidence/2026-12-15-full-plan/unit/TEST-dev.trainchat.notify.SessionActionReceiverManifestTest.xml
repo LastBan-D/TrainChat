@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<testsuite name="dev.trainchat.notify.SessionActionReceiverManifestTest" tests="1" skipped="0" failures="0" errors="0" timestamp="2026-12-15T18:15:22.331Z" hostname="HOME-PC" time="0.01">
+<testsuite name="dev.trainchat.notify.SessionActionReceiverManifestTest" tests="1" skipped="0" failures="0" errors="0" timestamp="2026-12-15T18:32:38.105Z" hostname="HOME-PC" time="0.017">
   <properties/>
-  <testcase name="receiver is not exported" classname="dev.trainchat.notify.SessionActionReceiverManifestTest" time="0.009"/>
+  <testcase name="receiver is not exported" classname="dev.trainchat.notify.SessionActionReceiverManifestTest" time="0.016"/>
   <system-out><![CDATA[]]></system-out>
   <system-err><![CDATA[]]></system-err>
 </testsuite>

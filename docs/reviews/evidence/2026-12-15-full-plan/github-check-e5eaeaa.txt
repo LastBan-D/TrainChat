@@ -1,0 +1,6 @@
+TrainChat 2.4.0 release candidate e5eaeaa4109e017b62c51abc9a640d8d21e0abe4
+AVD: TrainChat_API36b / API 36 / emulator-5558
+Action: tapped Settings > Check GitHub Releases (manual; no background request initiated).
+Result: UI displayed: "GitHub is temporarily unavailable or rate limited. Try again later."
+The GitHub API responded HTTP 403 rate limit exceeded during host-side verification. The checker now maps HTTP 403, 429 and 5xx to SERVICE_UNAVAILABLE with localized RU/EN copy.
+A successful latest-release response was observed on the earlier local candidate; the e5eaeaa candidate was checked during rate limiting, so a successful live lookup on this exact APK is still not evidenced.

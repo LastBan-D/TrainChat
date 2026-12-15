@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<testsuite name="dev.trainchat.notify.ReplyReceiverTest" tests="3" skipped="0" failures="0" errors="0" timestamp="2026-12-15T18:15:22.289Z" hostname="HOME-PC" time="0.038">
+<testsuite name="dev.trainchat.notify.ReplyReceiverTest" tests="3" skipped="0" failures="0" errors="0" timestamp="2026-12-15T18:32:38.036Z" hostname="HOME-PC" time="0.065">
   <properties/>
-  <testcase name="reply dispatch cancels notification only after delivery and finishes" classname="dev.trainchat.notify.ReplyReceiverTest" time="0.01"/>
-  <testcase name="failed reply keeps the message notification visible" classname="dev.trainchat.notify.ReplyReceiverTest" time="0.015"/>
-  <testcase name="reply extraction trims input and rejects blank text" classname="dev.trainchat.notify.ReplyReceiverTest" time="0.012"/>
+  <testcase name="reply dispatch cancels notification only after delivery and finishes" classname="dev.trainchat.notify.ReplyReceiverTest" time="0.016"/>
+  <testcase name="failed reply keeps the message notification visible" classname="dev.trainchat.notify.ReplyReceiverTest" time="0.022"/>
+  <testcase name="reply extraction trims input and rejects blank text" classname="dev.trainchat.notify.ReplyReceiverTest" time="0.025"/>
   <system-out><![CDATA[]]></system-out>
   <system-err><![CDATA[]]></system-err>
 </testsuite>

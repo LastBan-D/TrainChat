@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<testsuite name="dev.trainchat.media.RemoteControlGuardTest" tests="3" skipped="0" failures="0" errors="0" timestamp="2026-12-15T18:15:21.037Z" hostname="HOME-PC" time="0.905">
+<testsuite name="dev.trainchat.media.RemoteControlGuardTest" tests="3" skipped="0" failures="0" errors="0" timestamp="2026-12-15T18:32:36.636Z" hostname="HOME-PC" time="0.914">
   <properties/>
-  <testcase name="echo of remote seek is suppressed but user seek is not" classname="dev.trainchat.media.RemoteControlGuardTest" time="0.0"/>
-  <testcase name="clear removes suppression immediately" classname="dev.trainchat.media.RemoteControlGuardTest" time="0.001"/>
-  <testcase name="suppression expires" classname="dev.trainchat.media.RemoteControlGuardTest" time="0.904"/>
+  <testcase name="echo of remote seek is suppressed but user seek is not" classname="dev.trainchat.media.RemoteControlGuardTest" time="0.001"/>
+  <testcase name="clear removes suppression immediately" classname="dev.trainchat.media.RemoteControlGuardTest" time="0.0"/>
+  <testcase name="suppression expires" classname="dev.trainchat.media.RemoteControlGuardTest" time="0.913"/>
   <system-out><![CDATA[]]></system-out>
   <system-err><![CDATA[]]></system-err>
 </testsuite>

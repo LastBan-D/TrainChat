@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<testsuite name="dev.trainchat.media.PlaybackControllerTest" tests="1" skipped="0" failures="0" errors="0" timestamp="2026-12-15T18:15:20.843Z" hostname="HOME-PC" time="0.192">
+<testsuite name="dev.trainchat.media.PlaybackControllerTest" tests="1" skipped="0" failures="0" errors="0" timestamp="2026-12-15T18:32:36.358Z" hostname="HOME-PC" time="0.277">
   <properties/>
-  <testcase name="player is created once and released explicitly" classname="dev.trainchat.media.PlaybackControllerTest" time="0.191"/>
+  <testcase name="player is created once and released explicitly" classname="dev.trainchat.media.PlaybackControllerTest" time="0.274"/>
   <system-out><![CDATA[]]></system-out>
   <system-err><![CDATA[]]></system-err>
 </testsuite>

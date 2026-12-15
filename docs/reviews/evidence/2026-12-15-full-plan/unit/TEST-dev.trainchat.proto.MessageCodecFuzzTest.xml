@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<testsuite name="dev.trainchat.proto.MessageCodecFuzzTest" tests="1" skipped="0" failures="0" errors="0" timestamp="2026-12-15T18:15:22.343Z" hostname="HOME-PC" time="0.035">
+<testsuite name="dev.trainchat.proto.MessageCodecFuzzTest" tests="1" skipped="0" failures="0" errors="0" timestamp="2026-12-15T18:32:38.125Z" hostname="HOME-PC" time="0.05">
   <properties/>
-  <testcase name="random bytes never crash decoder" classname="dev.trainchat.proto.MessageCodecFuzzTest" time="0.035"/>
+  <testcase name="random bytes never crash decoder" classname="dev.trainchat.proto.MessageCodecFuzzTest" time="0.05"/>
   <system-out><![CDATA[]]></system-out>
   <system-err><![CDATA[]]></system-err>
 </testsuite>
