@@ -89,20 +89,37 @@
 | `verify-release-apk.sh` (2.4.1/37) | успешно: v3, CN=TrainChat, SHA-256 сертификата совпал, не debuggable, не profileable, allowBackup=false, 16 permissions без `WAKE_LOCK` |
 | `jarsigner -verify` AAB | exit 0 |
 | `bundletool validate` AAB | exit 0 |
-| Instrumentation на AVD API 31/36 | выполняется hosted CI на PR (локально эмуляторы в этой сессии не запускались) |
-| Hosted CI | результат фиксируется на PR; CodeQL — внешнее ограничение Kotlin 2.5.0 |
+| Instrumentation на AVD API 31/36 | hosted CI на PR #8 и push-прогоне `master` — успешно (16/16 на каждом API, вместе с baseline profile, benchmark и release smoke) |
+| Hosted CI | PR #8 (`81c38f2`) и `master` (`6aa610a`, run #43) — **CI Success**; CodeQL — внешнее ограничение Kotlin 2.5.0 (github/codeql#23167) |
+| Verify release tag | tag-push `v2.4.1` (#2) и `release: published` (#3, проверка production-сертификата опубликованного APK) — **Success** |
 
-Артефакты 2.4.1 из проверенной сборки (не опубликованы, тег не ставился):
+## Публикация 2.4.1 (16.12.2026)
 
-- APK: SHA-256 `7e714878fcdae4484f45699599c748c01f597bff235842fb7afe0983ebfb9791`,
-  6 855 851 bytes;
-- AAB: SHA-256 `b3b735fb2760fde233247655ef9841a31796c63e176b9fe1839bcf4f6fe76726`,
-  9 114 639 bytes.
+- Тег `v2.4.1` на merge-коммите PR #8
+  `6aa610a4059c8bb5866b94ab2dd2dd6e214d2953` (`master`).
+- GitHub Release: https://github.com/LastBan-D/TrainChat/releases/tag/v2.4.1
+  (Latest), вложение `TrainChat-2.4.1-release.apk`.
+- Опубликованный APK: SHA-256
+  `4fb6ca9c5260cf90efef0e60be66915568533babaae506ad2e6c74b9c2477008`,
+  6 855 851 bytes; скачан из GitHub Release — SHA-256 совпал,
+  `verify-release-apk.sh` (2.4.1/37, CN=TrainChat, production-сертификат)
+  прошёл.
+- AAB: SHA-256
+  `e69e9ddfe0766cce05e410e3aeb74e13a5b542c329c3648451051c1db3d39f63`,
+  9 114 636 bytes; `jarsigner -verify` и `bundletool validate` — успешно.
+- Установка поверх `TrainChat-2.3.3-release.apk` на обоих AVD:
+  - `emulator-5556` (`TrainChat_API31`): `versionCode=37`, `versionName=2.4.1`,
+    запуск `Status: ok` (1368 ms после 2.3.3, 917 ms после 2.4.1),
+    process-death smoke пройден;
+  - `emulator-5558` (`TrainChat_API36b`): `versionCode=37`,
+    `versionName=2.4.1`, запуск `Status: ok` (1977 ms после 2.3.3, 1054 ms
+    после 2.4.1), process-death smoke пройден.
+- Финальный архив: `dist/TrainChat-2.4.1-release-archive.zip`.
 
 ## Ограничения
 
-- 2.4.1 не публиковался; `v2.4.0` остаётся последним GitHub Release до
-  отдельного прохождения gate.
+- 2.4.1 опубликован; тег `v2.4.0` и его Release остаются неизменными как
+  предыдущий релиз.
 - Физические/OEM-устройства, реальный Wi-Fi/hotspot, QR-камера, TalkBack и
   полная ручная матрица не проверялись; это задокументированные границы
   автоматической приёмки.
