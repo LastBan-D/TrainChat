@@ -41,6 +41,12 @@
 - Камера QR, Wi-Fi/hotspot/reconnect/approval, длинная сессия, полный
   RU/EN-обзор экранов и успешная ручная проверка GitHub на этом APK не
   подтверждены.
-- Результат hosted GitHub Actions для `afe163b`/`b7d8b84` локально не
-  подтверждён (GitHub API недоступен из окружения, 403).
+- Hosted GitHub Actions на `586e1d0`: CI — Success
+  (https://github.com/LastBan-D/TrainChat/actions/runs/49639950751): `build`,
+  `instrumentation (31)`, `instrumentation (36)` с `generateBaselineProfile`,
+  benchmark и release smoke прошли; Dependency Review прошёл. CodeQL
+  по-прежнему падает на внешнем ограничении: Kotlin 2.5.0 не поддерживается
+  анализатором (github/codeql#23167). Коммит `586e1d0` меняет только
+  `gradle/verification-metadata.xml` (checksum для baselineprofile), код
+  приложения идентичен `afe163b`.
 - Тег, GitHub Release, merge в `master` и Play-отправка не выполнялись.
