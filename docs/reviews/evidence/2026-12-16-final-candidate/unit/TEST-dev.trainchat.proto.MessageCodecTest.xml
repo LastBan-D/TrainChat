@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="dev.trainchat.proto.MessageCodecTest" tests="11" skipped="0" failures="0" errors="0" timestamp="2026-12-15T20:07:39.917Z" hostname="HOME-PC" time="0.015">
+  <properties/>
+  <testcase name="typed wire values preserve legacy strings and unknown values" classname="dev.trainchat.proto.MessageCodecTest" time="0.005"/>
+  <testcase name="corrupted payload is rejected" classname="dev.trainchat.proto.MessageCodecTest" time="0.001"/>
+  <testcase name="bye round trip" classname="dev.trainchat.proto.MessageCodecTest" time="0.0"/>
+  <testcase name="hello stays compact" classname="dev.trainchat.proto.MessageCodecTest" time="0.0"/>
+  <testcase name="hello round trip" classname="dev.trainchat.proto.MessageCodecTest" time="0.0"/>
+  <testcase name="image chunk round trip" classname="dev.trainchat.proto.MessageCodecTest" time="0.001"/>
+  <testcase name="media update from older version with removed field still decodes" classname="dev.trainchat.proto.MessageCodecTest" time="0.002"/>
+  <testcase name="hello keeps media identity" classname="dev.trainchat.proto.MessageCodecTest" time="0.0"/>
+  <testcase name="welcome round trip" classname="dev.trainchat.proto.MessageCodecTest" time="0.0"/>
+  <testcase name="hello from older version with removed field still decodes" classname="dev.trainchat.proto.MessageCodecTest" time="0.004"/>
+  <testcase name="ping and pong keep timing" classname="dev.trainchat.proto.MessageCodecTest" time="0.002"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

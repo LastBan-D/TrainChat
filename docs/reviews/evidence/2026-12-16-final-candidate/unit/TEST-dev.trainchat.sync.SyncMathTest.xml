@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="dev.trainchat.sync.SyncMathTest" tests="7" skipped="0" failures="0" errors="0" timestamp="2026-12-15T20:07:40.112Z" hostname="HOME-PC" time="0.001">
+  <properties/>
+  <testcase name="window keeps only recent samples" classname="dev.trainchat.sync.SyncMathTest" time="0.0"/>
+  <testcase name="small error is ignored" classname="dev.trainchat.sync.SyncMathTest" time="0.0"/>
+  <testcase name="medium error adjusts speed" classname="dev.trainchat.sync.SyncMathTest" time="0.0"/>
+  <testcase name="median ignores single slow sample" classname="dev.trainchat.sync.SyncMathTest" time="0.001"/>
+  <testcase name="no samples means no offset" classname="dev.trainchat.sync.SyncMathTest" time="0.0"/>
+  <testcase name="speed correction is clamped" classname="dev.trainchat.sync.SyncMathTest" time="0.0"/>
+  <testcase name="large error causes seek" classname="dev.trainchat.sync.SyncMathTest" time="0.0"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="dev.trainchat.crypto.DeviceIdentityTest" tests="2" skipped="0" failures="0" errors="0" timestamp="2026-12-15T20:07:31.858Z" hostname="HOME-PC" time="0.002">
+  <properties/>
+  <testcase name="a valid signature on a different curve is outside the identity contract" classname="dev.trainchat.crypto.DeviceIdentityTest" time="0.002"/>
+  <testcase name="installation signature verifies with the installation public key" classname="dev.trainchat.crypto.DeviceIdentityTest" time="0.0"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

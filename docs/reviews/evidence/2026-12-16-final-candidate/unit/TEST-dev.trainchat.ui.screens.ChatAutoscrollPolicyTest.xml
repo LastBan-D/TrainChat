@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="dev.trainchat.ui.screens.ChatAutoscrollPolicyTest" tests="3" skipped="0" failures="0" errors="0" timestamp="2026-12-15T20:07:47.804Z" hostname="HOME-PC" time="0.001">
+  <properties/>
+  <testcase name="empty list is never scrolled" classname="dev.trainchat.ui.screens.ChatAutoscrollPolicyTest" time="0.001"/>
+  <testcase name="drag to the very bottom resumes following" classname="dev.trainchat.ui.screens.ChatAutoscrollPolicyTest" time="0.0"/>
+  <testcase name="follows bottom only while flag is set" classname="dev.trainchat.ui.screens.ChatAutoscrollPolicyTest" time="0.0"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

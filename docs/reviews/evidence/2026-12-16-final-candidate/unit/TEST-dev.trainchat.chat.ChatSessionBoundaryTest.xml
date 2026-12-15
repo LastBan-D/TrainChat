@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="dev.trainchat.chat.ChatSessionBoundaryTest" tests="5" skipped="0" failures="0" errors="0" timestamp="2026-12-15T20:07:26.834Z" hostname="HOME-PC" time="0.003">
+  <properties/>
+  <testcase name="hosting without a peer is a new session boundary" classname="dev.trainchat.chat.ChatSessionBoundaryTest" time="0.002"/>
+  <testcase name="connecting and reconnecting keep the boundary" classname="dev.trainchat.chat.ChatSessionBoundaryTest" time="0.0"/>
+  <testcase name="first connection sets the boundary if it was not set" classname="dev.trainchat.chat.ChatSessionBoundaryTest" time="0.0"/>
+  <testcase name="connected keeps the boundary so messages typed while connecting are retried" classname="dev.trainchat.chat.ChatSessionBoundaryTest" time="0.0"/>
+  <testcase name="idle closed and failed start a new session" classname="dev.trainchat.chat.ChatSessionBoundaryTest" time="0.0"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="dev.trainchat.crypto.RoomIdTest" tests="4" skipped="0" failures="0" errors="0" timestamp="2026-12-15T20:07:32.249Z" hostname="HOME-PC" time="0.001">
+  <properties/>
+  <testcase name="different psk gives different room id" classname="dev.trainchat.crypto.RoomIdTest" time="0.001"/>
+  <testcase name="room id is derived from payload psk" classname="dev.trainchat.crypto.RoomIdTest" time="0.0"/>
+  <testcase name="same psk gives same room id" classname="dev.trainchat.crypto.RoomIdTest" time="0.0"/>
+  <testcase name="room id is first four bytes of sha256" classname="dev.trainchat.crypto.RoomIdTest" time="0.0"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

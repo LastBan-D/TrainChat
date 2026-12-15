@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="dev.trainchat.ui.theme.AccessibilityContrastTest" tests="2" skipped="0" failures="0" errors="0" timestamp="2026-12-15T20:07:47.852Z" hostname="HOME-PC" time="0.058">
+  <properties/>
+  <testcase name="theme text pairs meet WCAG AA contrast" classname="dev.trainchat.ui.theme.AccessibilityContrastTest" time="0.04"/>
+  <testcase name="player top bar white text remains readable over a white video frame" classname="dev.trainchat.ui.theme.AccessibilityContrastTest" time="0.018"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>
