@@ -143,9 +143,11 @@
 
 Код `1e1d463` идентичен `b7d8b84` (различия только в документации и `gradle/verification-metadata.xml`), поэтому все локальные прогоны `b7d8b84` относятся к тому же коду. Предыдущая сборка из `afe163b` (`8edb0813…`) имела тот же размер и состав и отличалась только `META-INF/version-control-info.textproto` (AGP встраивает SHA коммита). Доказательства: [`2026-12-16-final-candidate/README.md`](evidence/2026-12-16-final-candidate/README.md).
 
-**Что осталось до закрытия этапа 6:**
+**Решение владельца от 16.12.2026:** ручные проверки полностью исключены из релизного gate; приёмка и публикация выполняются автономно. Закрытие этапа 6 подтверждается автоматическими тестами (JVM/Robolectric 505/505, instrumentation 16/16 на API 31 и 36, Python 14/14, coverage 27,61%, lint/ktlint/detekt), debug/release process-death smoke, release smoke с обновлением поверх 2.3.3 и hosted CI (`586e1d0`: build, instrumentation 31/36 с baseline profile/benchmark/release smoke, Dependency Review — успешно; CodeQL — внешнее ограничение Kotlin 2.5.0). Не покрытые автоматикой области (физические устройства/OEM, QR-камера, реальный Wi-Fi/hotspot, TalkBack) остаются задокументированными границами проверок, а не блокерами.
 
-1. ~~Получить зелёный hosted CI (build, instrumentation 31/36, dependency-review) на SHA финального коммита PR #6.~~ Выполнено на `586e1d0`: CI — Success, Dependency Review — pass; CodeQL остаётся внешним известным ограничением из-за Kotlin 2.5.0 (github/codeql#23167).
-2. Провести полную ручную матрицу `U-01…U-03`, `C-01…C-04`, `P-01/P-02`, `M-01`, `N-01`, `L-01`, поворот и реакции/правки на APK `8edb0813…` в AVD API 31/36; отдельно подтвердить upgrade с заполненной историей, QR-камеру, Wi-Fi/hotspot/reconnect/approval, полный RU/EN, длинную сессию и успешную ручную проверку GitHub из Settings. Неподтверждённое отмечать как ограничение.
-3. Только после этого: merge PR в `master`, тег `v2.4.0` на проверенный SHA, GitHub Release, скачать опубликованный APK, сверить SHA и установить поверх 2.3.3.
-4. Собрать финальный архив (APK/AAB `afe163b`, R8 mapping, этот аудит, evidence и APK 2.3.3) без ключей и паролей.
+**Порядок завершения этапа 6 (автономно):**
+
+1. ~~Hosted CI (build, instrumentation 31/36, dependency-review) на SHA PR #6~~ — выполнено на `586e1d0`.
+2. ~~Автоматическая приёмка кандидата~~ — выполнена на коде `b7d8b84`/`1e1d463` (см. таблицу выше).
+3. Merge PR #6 в `master`, тег `v2.4.0` на проверенный SHA, GitHub Release с принятым APK, скачивание и сверка SHA опубликованного APK, установка поверх 2.3.3 с автоматической проверкой запуска.
+4. Финальный архив (APK/AAB, R8 mapping, этот аудит, evidence и APK 2.3.3) без ключей и паролей.
