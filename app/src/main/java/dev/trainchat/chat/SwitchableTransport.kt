@@ -128,7 +128,7 @@ class SwitchableTransport(private val scope: CoroutineScope) : RoomTransport {
      *   переподключение той же установки, и устаревшая сессия снимается.
      */
     @Synchronized
-    fun attachHostPeer(newSession: MessageSession): Boolean {
+    fun attachHostPeer(newSession: MessageSession, announce: Boolean = true): Boolean {
         val raw = newSession.peer.value ?: return false
         val claimed = raw.id.trim()
         if (claimed.isEmpty() || claimed == localId) return false
@@ -141,7 +141,11 @@ class SwitchableTransport(private val scope: CoroutineScope) : RoomTransport {
             conflicts.forEach { remove(it.session) }
         }
         hostMode = true
-        addPeer(newSession, assignedId = claimed)
+        // ConnectionManager передаёт announce = false и публикует roster
+        // после отправки Welcome: иначе RoomParticipants мог обогнать Welcome
+        // и гость отбрасывал состав. Прямые вызовы (тесты/утилиты) сохраняют
+        // прежнее поведение по умолчанию.
+        addPeer(newSession, assignedId = claimed, announce = announce)
         return true
     }
 
@@ -233,7 +237,7 @@ class SwitchableTransport(private val scope: CoroutineScope) : RoomTransport {
         sendToPeers(message, snapshot)
     }
 
-    private fun addPeer(session: MessageSession, assignedId: String? = null) {
+    private fun addPeer(session: MessageSession, assignedId: String? = null, announce: Boolean = true) {
         val raw = session.peer.value
             ?: dev.trainchat.proto.DeviceInfo(role = dev.trainchat.proto.Role.GUEST, name = "Гость")
         val info = raw.copy(
@@ -259,7 +263,7 @@ class SwitchableTransport(private val scope: CoroutineScope) : RoomTransport {
                 }
             }
         }
-        if (hostMode) publishParticipants()
+        if (hostMode && announce) publishParticipants()
     }
 
     private suspend fun handle(peer: TransportPeer, message: Message) {
@@ -424,8 +428,9 @@ class SwitchableTransport(private val scope: CoroutineScope) : RoomTransport {
         }
     }
 
+    /** Разослать актуальный состав всем подключённым гостям (вызывает хост). */
     @Synchronized
-    private fun publishParticipants() {
+    fun publishParticipants() {
         if (!hostMode) return
         val list = buildList {
             add(

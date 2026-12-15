@@ -42,10 +42,10 @@
 
 ## R5-04 — CI
 
-Workflow обязателен для push в `master`/`feature/**` и pull request. Он валит сборку при отсутствующем/невалидном JaCoCo XML или покрытии ниже 25%, при ошибках Python, lint, ktlint, detekt, release verify, API 31/36 instrumentation, process-death smoke, а также при неуспешной release-сборке/установке/запуске. Настоящий signing key для проверки не используется.
+Workflow обязателен для push в `master`/`feature/**` и pull request. Он валит сборку при отсутствующем/невалидном JaCoCo XML или покрытии ниже порога (25% на момент этапа 5; с 2.4.1 — 27%), при ошибках Python, lint, ktlint, detekt, release verify, API 31/36 instrumentation, process-death smoke, а также при неуспешной release-сборке/установке/запуске. Настоящий signing key для проверки не используется.
 
 ## Артефакты и вывод
 
-Полные JUnit XML/HTML, два instrumentation report, JaCoCo XML, lint SARIF, Python/Gradle логи и release smoke сохранены в [evidence/2026-12-15-stage5](evidence/2026-12-15-stage5/). Временные ключ и `keystore.properties` находились в игнорируемом `app/build/stage5-smoke`; в репозиторий не добавлялись.
+Полные JUnit XML/HTML, два instrumentation report, JaCoCo XML и lint SARIF сохранены в [evidence/2026-12-15-stage5](evidence/2026-12-15-stage5/). Python/Gradle- и release smoke-логи остаются локальными: `.gitignore` исключает `*.log`, поэтому в чистый клон они не входят. Временные ключ и `keystore.properties` находились в игнорируемом `app/build/stage5-smoke`; в репозиторий не добавлялись.
 
 Проверки закрывают R5-01…R5-04 с ограничением по автоматизации R5-02, указанным выше. Официальный релиз и публикация не выполнялись; это задачи этапа 6. `git diff --check` выполнен после оформления отчёта.

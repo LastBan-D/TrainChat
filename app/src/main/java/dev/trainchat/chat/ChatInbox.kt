@@ -38,6 +38,7 @@ internal class ChatInbox(
     private val isReady: () -> Boolean,
     private val host: Host,
     private val signAck: suspend (ChatAck) -> ChatAck = { it },
+    private val systemText: (SystemEventKind, String?) -> String = ::defaultSystemText,
 ) {
     internal interface Host {
         val messages: List<ChatMessage>
@@ -278,14 +279,8 @@ internal class ChatInbox(
             ?.takeIf { it.length <= dev.trainchat.proto.MAX_DEVICE_NAME_CHARS }
             ?.sanitizePeerName()
             ?.takeIf { it.isNotBlank() }
-            ?: "Участник"
-        val text = when (event.kind) {
-            SystemEventKind.Join -> "$actor присоединился к комнате"
-            SystemEventKind.Leave -> "$actor покинул комнату"
-            SystemEventKind.Play -> "$actor запустил воспроизведение"
-            SystemEventKind.Pause -> "$actor поставил на паузу"
-            else -> return
-        }
+        val text = systemText(event.kind, actor)
+        if (text.isEmpty()) return
         host.append(
             ChatMessage(
                 id = newId(),
@@ -323,8 +318,20 @@ internal class ChatInbox(
         }
     }
 
-    private companion object {
-        const val MAX_WIRE_TEXT_CHARS = ChatRepository.MAX_TEXT_CHARS
+    companion object {
+        /** Нейтральный fallback для JVM-тестов; продовые строки приходят из ресурсов. */
+        internal fun defaultSystemText(kind: SystemEventKind, actor: String?): String {
+            val name = actor ?: "Participant"
+            return when (kind) {
+                SystemEventKind.Join -> "$name joined the room"
+                SystemEventKind.Leave -> "$name left the room"
+                SystemEventKind.Play -> "$name started playback"
+                SystemEventKind.Pause -> "$name paused playback"
+                else -> ""
+            }
+        }
+
+        private const val MAX_WIRE_TEXT_CHARS = ChatRepository.MAX_TEXT_CHARS
         const val MAX_ID_CHARS = 128
         const val MAX_IMAGE_CHUNKS = 64
         const val MAX_SENDER_KEY_CHARS = 256

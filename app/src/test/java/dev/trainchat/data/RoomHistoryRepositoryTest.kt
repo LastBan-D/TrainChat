@@ -227,6 +227,39 @@ class RoomHistoryRepositoryTest {
     }
 
     @Test
+    fun `room history keeps host signing key for v5 reconnect`() {
+        val hostKey = dev.trainchat.crypto.SoftwareDeviceIdentity.publicKeyBase64()
+        val saved = payload().copy(hostSigningKey = hostKey)
+        RoomHistoryRepository.init(context)
+        RoomHistoryRepository.rememberAsync(saved, "Хост", wasHost = false)
+        RoomHistoryRepository.awaitWritesForTests()
+
+        val entry = RoomHistoryRepository.entries.value.single()
+        assertEquals(hostKey, entry.hostSigningKey)
+        assertEquals(hostKey, entry.toPayload().hostSigningKey)
+
+        // Перезапуск процесса: ключ должен читаться с диска и попадать в payload.
+        RoomHistoryRepository.resetForTests(cipher)
+        RoomHistoryRepository.init(context)
+        assertEquals(hostKey, RoomHistoryRepository.entries.value.single().hostSigningKey)
+        assertEquals(hostKey, RoomHistoryRepository.entries.value.single().toPayload().hostSigningKey)
+    }
+
+    @Test
+    fun `remember without key preserves previously stored host signing key`() {
+        val hostKey = dev.trainchat.crypto.SoftwareDeviceIdentity.publicKeyBase64()
+        RoomHistoryRepository.init(context)
+        RoomHistoryRepository.rememberAsync(payload().copy(hostSigningKey = hostKey), "Хост", wasHost = false)
+        RoomHistoryRepository.awaitWritesForTests()
+        // Старая запись истории/сессия без ключа не должна затирать уже известный ключ.
+        RoomHistoryRepository.rememberAsync(payload(), "Хост", wasHost = false)
+        RoomHistoryRepository.awaitWritesForTests()
+
+        assertEquals(1, RoomHistoryRepository.entries.value.size)
+        assertEquals(hostKey, RoomHistoryRepository.entries.value.single().hostSigningKey)
+    }
+
+    @Test
     fun `closing session keeps room history`() {
         RoomHistoryRepository.init(context)
         RoomHistoryRepository.rememberAsync(payload(), "Телефон", wasHost = false)

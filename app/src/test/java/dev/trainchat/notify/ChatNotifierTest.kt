@@ -38,7 +38,7 @@ class ChatNotifierTest {
         assertEquals(NotificationChannels.MESSAGES, notification.channelId)
         assertEquals(android.app.Notification.VISIBILITY_PRIVATE, notification.visibility)
         assertEquals(1, notification.actions.size)
-        assertEquals("Ответить", notification.actions.single().title)
+        assertEquals(context.getString(dev.trainchat.R.string.common_reply), notification.actions.single().title)
         assertNotNull(notification.actions.single().remoteInputs?.singleOrNull())
     }
 
@@ -48,7 +48,10 @@ class ChatNotifierTest {
 
         val notification = shadowOf(manager).getAllNotifications().single()
         assertEquals("Гость", notification.extras.getCharSequence(NotificationCompat.EXTRA_TITLE))
-        assertEquals("Новое сообщение", notification.extras.getCharSequence(NotificationCompat.EXTRA_TEXT))
+        assertEquals(
+            context.getString(dev.trainchat.R.string.notification_new_message),
+            notification.extras.getCharSequence(NotificationCompat.EXTRA_TEXT),
+        )
         assertFalse(notification.extras.toString().contains("secret body"))
     }
 

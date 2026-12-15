@@ -174,8 +174,9 @@ Release-сборка требует конфигурацию подписи вн
 
 Триггеры CI, Dependency Review и CodeQL перечислены в
 [CONTRIBUTING.md](CONTRIBUTING.md#проверки-ci). CodeQL сейчас не анализирует
-Kotlin 2.5.0: внешний блокер и условие возобновления — в
-[разделе G5 плана](PLAN.md#g5).
+Kotlin 2.5.0: внешний блокер и условие возобновления описаны в
+[аудите плана](docs/reviews/2026-12-15-full-plan-audit.md) (поиск по «CodeQL»)
+и в комментарии `.github/workflows/codeql.yml`.
 
 ## Как это устроено
 

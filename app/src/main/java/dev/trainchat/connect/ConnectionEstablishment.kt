@@ -81,14 +81,16 @@ internal class ConnectionEstablishment(
         // и поздний ответ старого рукопожатия не должен попасть в новую.
         val hostingApprovals = approvedGuests()
         val roomId = dev.trainchat.crypto.RoomId.ofPsk(psk)
-        // v5-QR несёт ключ хоста: проверяем строго в MessageSession.
-        // Legacy QR без ключа — TOFU-пиннинг в SettingsStore (если prefs есть).
-        val legacyPin = if (role == Role.GUEST && pinnedHostSigningKey == null) {
+        // v5-QR/история несут ключ хоста: проверяем строго в MessageSession.
+        // Legacy QR и записи истории 2.4.0 без ключа — TOFU-пиннинг в
+        // SettingsStore; ключ из v5 тоже сохраняем туда как fallback для
+        // старых записей истории.
+        val storedPin = if (role == Role.GUEST) {
             dev.trainchat.data.SettingsStore.pinnedHostKey(roomId)
         } else {
             null
         }
-        val expectedHostKey = pinnedHostSigningKey ?: legacyPin
+        val expectedHostKey = pinnedHostSigningKey ?: storedPin
         var attachedGuestSession: MessageSession? = null
         try {
             val session = handshake.open(channel, link, psk, pinnedPeerSigningKey = expectedHostKey) {
@@ -105,11 +107,13 @@ internal class ConnectionEstablishment(
             if (role == Role.HOST) {
                 approveHostGuest(session, isStillWanted, hostingApprovals)
             } else {
-                if (pinnedHostSigningKey == null) {
-                    val observed = session.peer.value?.signingKey.orEmpty()
-                    if (!dev.trainchat.data.SettingsStore.pinHostKeyIfAbsent(roomId, observed)) {
-                        throw ConnectionRejectedException("Ключ хоста не совпал с сохранённым для этой комнаты")
-                    }
+                // MessageSession уже проверил ожидаемый ключ (QR/история/пин).
+                // Теперь закрепляем фактически подтверждённый ключ в SettingsStore:
+                // это защищает старые записи истории без hostSigningKey и
+                // переживает переподключение из «Недавних комнат».
+                val observed = session.peer.value?.signingKey.orEmpty()
+                if (!dev.trainchat.data.SettingsStore.pinHostKeyIfAbsent(roomId, observed)) {
+                    throw ConnectionRejectedException("Ключ хоста не совпал с сохранённым для этой комнаты")
                 }
                 awaitGuestWelcome(session, isStillWanted) { attachedGuestSession = it }
             }

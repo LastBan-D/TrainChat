@@ -79,6 +79,18 @@ class SettingsStoreTest {
     }
 
     @Test
+    fun `host signing key pin is stored once and rejects a different key`() {
+        val roomId = "pin-room-${System.nanoTime()}"
+        val key = "host-key-1"
+
+        assertTrue(SettingsStore.pinHostKeyIfAbsent(roomId, key))
+        assertEquals(key, SettingsStore.pinnedHostKey(roomId))
+        assertTrue(SettingsStore.pinHostKeyIfAbsent(roomId, key))
+        assertFalse(SettingsStore.pinHostKeyIfAbsent(roomId, "host-key-2"))
+        assertEquals(key, SettingsStore.pinnedHostKey(roomId))
+    }
+
+    @Test
     fun `audio offset survives a store re-read`() {
         SettingsStore.audioOffsetMs = 120L
         assertEquals(120L, SettingsStore.audioOffsetMs)

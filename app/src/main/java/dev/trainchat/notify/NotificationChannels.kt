@@ -3,6 +3,7 @@ package dev.trainchat.notify
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
+import dev.trainchat.R
 
 /** Каналы уведомлений. Создаются один раз при старте приложения. */
 object NotificationChannels {
@@ -16,10 +17,10 @@ object NotificationChannels {
 
         val messages = NotificationChannel(
             MESSAGES,
-            "Сообщения",
+            context.getString(R.string.notification_channel_messages_name),
             NotificationManager.IMPORTANCE_HIGH,
         ).apply {
-            description = "Новые сообщения от собеседника"
+            description = context.getString(R.string.notification_channel_messages_desc)
             // Канал задаёт потолок видимости: PUBLIC на канале разрешил бы
             // текст на локскрине вопреки замыслу ChatNotifier (PRIVATE).
             lockscreenVisibility = android.app.Notification.VISIBILITY_PRIVATE
@@ -27,20 +28,20 @@ object NotificationChannels {
 
         val service = NotificationChannel(
             SERVICE,
-            "Соединение",
+            context.getString(R.string.notification_channel_service_name),
             NotificationManager.IMPORTANCE_LOW,
         ).apply {
-            description = "Постоянное уведомление о подключении к собеседнику"
+            description = context.getString(R.string.notification_channel_service_desc)
             setShowBadge(false)
             lockscreenVisibility = android.app.Notification.VISIBILITY_PRIVATE
         }
 
         val playback = NotificationChannel(
             PLAYBACK,
-            "Воспроизведение",
+            context.getString(R.string.notification_channel_playback_name),
             NotificationManager.IMPORTANCE_LOW,
         ).apply {
-            description = "Управление воспроизведением фильма"
+            description = context.getString(R.string.notification_channel_playback_desc)
             setShowBadge(false)
             lockscreenVisibility = android.app.Notification.VISIBILITY_PRIVATE
         }

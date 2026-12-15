@@ -8,7 +8,7 @@ diff G3; данные относятся к локальной debug-сборк�
 
 | Каталог | Попытки | Состав | Результат |
 |---|---:|---|---|
-| `run1` … `run20` | 20 | по одному XML, 3 теста `HistoryRecoveryTest` | 0 failures, 0 errors, 0 skipped |
+| `run1` … `run20` | 20 (в репозитории оставлен `run1`, остальные — дубли и удалены при очистке 2.4.1) | по одному XML, 3 теста `HistoryRecoveryTest` | 0 failures, 0 errors, 0 skipped |
 | `run21` … `run23` | 3 | по 57 XML, 420 тестов | 0 failures, 0 errors, 0 skipped |
 | `before.xml` | 1 | исходный сбой | 1 failure: `expected:<[seed, z, a]> but was:<[seed, a, z]>` |
 

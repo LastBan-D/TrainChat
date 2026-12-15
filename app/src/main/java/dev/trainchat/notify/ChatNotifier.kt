@@ -30,7 +30,7 @@ object ChatNotifier {
     fun show(context: Context, messages: List<ChatMessage>, peerName: String) {
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
 
-        val me = Person.Builder().setName("Я").build()
+        val me = Person.Builder().setName(context.getString(R.string.notification_me)).build()
         val peer = Person.Builder().setName(peerName).build()
 
         val style = NotificationCompat.MessagingStyle(me)
@@ -38,7 +38,11 @@ object ChatNotifier {
 
         messages.filterNot { it.isSystem }.takeLast(5).forEach { message ->
             val body = message.text.ifBlank {
-                if (message.imageBase64 != null) "📷 Фото" else "Сообщение"
+                if (message.imageBase64 != null) {
+                    context.getString(R.string.notification_photo_preview)
+                } else {
+                    context.getString(R.string.common_message)
+                }
             }
             style.addMessage(
                 body,
@@ -54,13 +58,14 @@ object ChatNotifier {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE,
         )
 
+        val replyLabel = context.getString(R.string.common_reply)
         val remoteInput = RemoteInput.Builder(KEY_REPLY)
-            .setLabel("Ответить")
+            .setLabel(replyLabel)
             .build()
 
         val replyAction = NotificationCompat.Action.Builder(
             R.drawable.ic_launcher_foreground,
-            "Ответить",
+            replyLabel,
             replyIntent,
         )
             .addRemoteInput(remoteInput)
@@ -91,7 +96,7 @@ object ChatNotifier {
         } else {
             builder
                 .setContentTitle(peerName)
-                .setContentText("Новое сообщение")
+                .setContentText(context.getString(R.string.notification_new_message))
                 .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
                 .addAction(replyAction)
         }

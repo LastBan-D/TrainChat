@@ -25,7 +25,7 @@
 | `bundletool dump manifest` | `package="dev.trainchat"`, `versionCode="36"`, `versionName="2.4.0"`, compileSdk 37 |
 | AAB contents | присутствуют `BUNDLE-METADATA/.../proguard.map`, `baseline.prof`, `dependencies.pb` |
 | JVM unit/Robolectric | 505 тестов, 0 failures, 0 errors, 0 skipped (`unit/`) |
-| JaCoCo | 27,61% line coverage (gate 25%) (`coverage-report.xml`) |
+| JaCoCo | 27,61% line coverage (gate 25% на момент прогона; отчёт `coverage-report.xml` перегенерируется и удалён из tracked evidence при очистке 2.4.1) |
 | Instrumentation | API 31 (`TrainChat_API31`): 16/16; API 36 (`TrainChat_API36b`): 16/16; 0 failures/errors/skipped (`instrumentation/`) |
 | Python | 14/14; locale parity пройден |
 | lint / ktlint / detekt | успешно |

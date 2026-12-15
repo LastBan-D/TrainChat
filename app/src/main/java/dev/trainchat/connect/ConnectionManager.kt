@@ -5,6 +5,7 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import androidx.annotation.VisibleForTesting
+import dev.trainchat.R
 import dev.trainchat.chat.SwitchableTransport
 import dev.trainchat.crypto.DeviceIdentity
 import dev.trainchat.crypto.PairingPayload
@@ -409,7 +410,7 @@ class ConnectionManager(
                 return
             }
             val session = established.session
-            if (!transport.attachHostPeer(session)) {
+            if (!transport.attachHostPeer(session, announce = false)) {
                 // id уже занят другой установкой: подпись не должна
                 // расходиться с выданным id, поэтому не пускаем.
                 bestEffort { session.send(Bye(reason = CloseReason.IdentityConflict)) }
@@ -418,6 +419,9 @@ class ConnectionManager(
             // Гость может отправить первое сообщение сразу после Welcome.
             // К этому моменту транспорт хоста уже подписан на сессию.
             session.send(Welcome(deviceName = deviceName.take(32), media = localMedia()))
+            // Состав отправляем строго после Welcome: гость принимает
+            // RoomParticipants только после Welcome (и буферизует ранний кадр).
+            transport.publishParticipants()
             _peer.value = session.peer.value
             peerWatch = scope.launch {
                 session.peer.collect { info ->
@@ -593,7 +597,7 @@ class ConnectionManager(
             // полезнее подсказка, что делать дальше.
             fail(
                 WifiSetupException(
-                    WIFI_GIVE_UP_MESSAGE,
+                    appContext.getString(R.string.connection_wifi_give_up),
                     error,
                     WifiErrorKind.NETWORK_UNAVAILABLE,
                 ),
@@ -609,9 +613,12 @@ class ConnectionManager(
         if (attemptGeneration != generation) return
         sessionHistory.clearLastSessionAsync()
         if (reason == CloseReason.JoinRejected) {
-            setFailure(ConnectionFailureKind.JOIN_REJECTED, "Ведущий отклонил подключение")
+            setFailure(
+                ConnectionFailureKind.JOIN_REJECTED,
+                appContext.getString(R.string.connection_join_rejected_by_host),
+            )
         } else {
-            val message = "Ведущий закрыл комнату"
+            val message = appContext.getString(R.string.connection_room_closed_by_host)
             // Сначала ошибка, потом статус: наблюдатель status.first(RoomClosed)
             // должен видеть уже заполненную причину, а не null.
             _error.value = message
@@ -630,11 +637,5 @@ class ConnectionManager(
         hotspot.stop()
         wifiConnector.release()
         closeChannel()
-    }
-
-    private companion object {
-
-        const val WIFI_GIVE_UP_MESSAGE =
-            "Не удалось подключиться к сети комнаты. Проверьте, что точка доступа хоста рядом"
     }
 }

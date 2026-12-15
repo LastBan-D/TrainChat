@@ -8,6 +8,31 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 PLACEHOLDER = re.compile(r"%(?:\d+\$)?[sd]")
+CYRILLIC_STRING = r'"[^"\n]*[А-Яа-яЁё][^"\n]*"'
+HARDCODED_UI_PATTERNS = (
+    # Android UI/notification APIs that must take strings from resources.
+    re.compile(
+        r"\.(?:setContentText|setContentTitle|setLabel|setName|setDisplayName|setChannelName)"
+        r"\(\s*" + CYRILLIC_STRING,
+    ),
+    re.compile(r"NotificationChannel\(\s*[^,\n]+,\s*" + CYRILLIC_STRING),
+    re.compile(r"SystemEventKind\.\w+\s*->\s*" + CYRILLIC_STRING),
+    re.compile(r"setFailure\([^)\n]*" + CYRILLIC_STRING),
+)
+
+
+def find_hardcoded_ui_strings(source_root: Path) -> list[str]:
+    """Find Russian literals passed directly to user-visible Android UI APIs."""
+    errors: list[str] = []
+    for path in sorted(source_root.rglob("*.kt")):
+        text = path.read_text(encoding="utf-8")
+        for number, line in enumerate(text.splitlines(), start=1):
+            stripped = line.lstrip()
+            if stripped.startswith("//") or stripped.startswith("*"):
+                continue
+            if any(pattern.search(line) for pattern in HARDCODED_UI_PATTERNS):
+                errors.append(f"hardcoded UI string: {path.relative_to(source_root)}:{number}")
+    return errors
 
 
 def read_resources(path: Path) -> dict[tuple[str, str], tuple[str, dict[str, str]]]:
@@ -52,10 +77,11 @@ def main() -> int:
     default_xml = root / "app/src/main/res/values/strings.xml"
     english_xml = root / "app/src/main/res/values-en/strings.xml"
     errors = validate_locales(default_xml, english_xml)
+    errors.extend(find_hardcoded_ui_strings(root / "app/src/main/java"))
     if errors:
         print("\n".join(errors), file=sys.stderr)
         return 1
-    print("Locale resource parity and format placeholders are valid.")
+    print("Locale resource parity, placeholders and no hardcoded UI strings are valid.")
     return 0
 
 

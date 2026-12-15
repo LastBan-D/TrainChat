@@ -128,6 +128,20 @@ object AppGraph {
             isConnected = {
                 ::connection.isInitialized && connection.status.value == ConnectionStatus.Connected
             },
+            systemText = { kind, actor ->
+                val name = actor ?: appContext.getString(dev.trainchat.R.string.system_actor_fallback)
+                when (kind) {
+                    dev.trainchat.proto.SystemEventKind.Join ->
+                        appContext.getString(dev.trainchat.R.string.system_join, name)
+                    dev.trainchat.proto.SystemEventKind.Leave ->
+                        appContext.getString(dev.trainchat.R.string.system_leave, name)
+                    dev.trainchat.proto.SystemEventKind.Play ->
+                        appContext.getString(dev.trainchat.R.string.system_play, name)
+                    dev.trainchat.proto.SystemEventKind.Pause ->
+                        appContext.getString(dev.trainchat.R.string.system_pause, name)
+                    else -> ""
+                }
+            },
         )
         chat.start()
 
