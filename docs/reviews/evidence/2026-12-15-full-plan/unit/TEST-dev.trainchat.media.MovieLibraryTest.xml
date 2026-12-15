@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="dev.trainchat.media.MovieLibraryTest" tests="7" skipped="0" failures="0" errors="0" timestamp="2026-12-15T18:15:20.695Z" hostname="HOME-PC" time="0.062">
+  <properties/>
+  <testcase name="sameUriSelectionKeepsGeneration" classname="dev.trainchat.media.MovieLibraryTest" time="0.009"/>
+  <testcase name="updateWithNullKeepsKnownValues" classname="dev.trainchat.media.MovieLibraryTest" time="0.006"/>
+  <testcase name="anotherUriClearsPreviousName" classname="dev.trainchat.media.MovieLibraryTest" time="0.008"/>
+  <testcase name="reselectSameUriWithFailedProbeKeepsName" classname="dev.trainchat.media.MovieLibraryTest" time="0.009"/>
+  <testcase name="anotherUriBumpsGeneration" classname="dev.trainchat.media.MovieLibraryTest" time="0.009"/>
+  <testcase name="selectionResetsProbing" classname="dev.trainchat.media.MovieLibraryTest" time="0.01"/>
+  <testcase name="setInfoWithNullKeepsKnownValues" classname="dev.trainchat.media.MovieLibraryTest" time="0.009"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

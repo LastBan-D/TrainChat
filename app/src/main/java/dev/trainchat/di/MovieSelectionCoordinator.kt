@@ -189,12 +189,8 @@ internal class MovieSelectionCoordinator(
     }
 
     private fun releasePersistableGrant(uri: String?) {
-        if (uri == null) return
-        runCatching {
-            appContext.contentResolver.releasePersistableUriPermission(
-                Uri.parse(uri),
-                Intent.FLAG_GRANT_READ_URI_PERMISSION,
-            )
+        releasePersistableUriGrant(uri) { target, flags ->
+            appContext.contentResolver.releasePersistableUriPermission(target, flags)
         }
     }
 
@@ -219,6 +215,15 @@ internal class MovieSelectionCoordinator(
 }
 
 internal data class MovieFileState(val size: Long?, val modifiedAt: Long?)
+
+internal fun releasePersistableUriGrant(uri: String?, release: (Uri, Int) -> Unit) {
+    if (uri == null) return
+    try {
+        release(Uri.parse(uri), Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    } catch (_: Exception) {
+        // The picker grant may already have expired or been revoked by Android.
+    }
+}
 
 internal fun mergeCachedInfo(info: MediaInfo?, previous: LibraryMovie?, file: MovieFileState): MediaInfo? {
     if (previous == null || info?.sha256 != null) return info

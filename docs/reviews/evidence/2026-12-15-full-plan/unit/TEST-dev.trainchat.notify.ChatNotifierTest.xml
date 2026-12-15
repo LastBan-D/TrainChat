@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="dev.trainchat.notify.ChatNotifierTest" tests="3" skipped="0" failures="0" errors="0" timestamp="2026-12-15T18:15:22.136Z" hostname="HOME-PC" time="0.036">
+  <properties/>
+  <testcase name="hidden notification text does not include message body" classname="dev.trainchat.notify.ChatNotifierTest" time="0.009"/>
+  <testcase name="message notification is private and has a remote reply action" classname="dev.trainchat.notify.ChatNotifierTest" time="0.011"/>
+  <testcase name="cancel removes the notification" classname="dev.trainchat.notify.ChatNotifierTest" time="0.013"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

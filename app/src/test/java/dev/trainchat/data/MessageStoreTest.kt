@@ -87,11 +87,13 @@ class MessageStoreTest {
         cipher: HistoryFileCipher = FakeHistoryCipher(),
         rename: (File, File) -> Boolean = AtomicFileWriter.Companion::atomicReplace,
         readBytes: () -> ByteArray = { file.readBytes() },
+        roomDirectory: File? = null,
     ) = EncryptedMessageStore(
         file = file,
         cipher = cipher,
         rename = rename,
         readBytes = readBytes,
+        roomDirectory = roomDirectory,
     )
 
     private fun golden(name: String): ByteArray = requireNotNull(javaClass.classLoader?.getResourceAsStream("golden/$name"))
@@ -108,6 +110,58 @@ class MessageStoreTest {
         assertEquals(HistoryLoad.Unsupported(77), parseHistory("room-golden", golden("chat-history-future.json")))
         // Формат 2.3.x без roomId нельзя показывать в произвольной комнате.
         assertEquals(HistoryLoad.Empty, parseHistory("room-golden", golden("room-history-legacy-list.json")))
+    }
+
+    @Test
+    fun `production mode keeps encrypted histories independently for every room`() {
+        val legacy = File(dir, "history.enc")
+        val roomDirectory = File(dir, "chat-history")
+        val cipher = FakeHistoryCipher()
+        val store = newStore(legacy, cipher, roomDirectory = roomDirectory)
+
+        assertTrue(store.save("room-a", listOf(message("a1"))))
+        assertTrue(store.save("room-b", listOf(message("b1"))))
+
+        val reopened = newStore(legacy, cipher, roomDirectory = roomDirectory)
+        assertEquals(listOf("a1"), reopened.load("room-a").map { it.id })
+        assertEquals(listOf("b1"), reopened.load("room-b").map { it.id })
+        assertEquals("room ids are not exposed in filenames", 2, roomDirectory.listFiles()?.size)
+        assertTrue(reopened.clear())
+        assertTrue(reopened.load("room-a").isEmpty())
+        assertTrue(reopened.load("room-b").isEmpty())
+    }
+
+    @Test
+    fun `legacy single room file migrates only to its matching room`() {
+        val legacy = File(dir, "history.enc")
+        val roomDirectory = File(dir, "chat-history")
+        val cipher = FakeHistoryCipher()
+        assertTrue(newStore(legacy, cipher).save("room-a", listOf(message("legacy-a"))))
+
+        val migratedStore = newStore(legacy, cipher, roomDirectory = roomDirectory)
+        assertEquals(listOf("legacy-a"), migratedStore.load("room-a").map { it.id })
+        assertTrue("legacy copy is removed only after a successful migration", !legacy.exists())
+        assertTrue(migratedStore.load("room-b").isEmpty())
+        assertEquals(listOf("legacy-a"), newStore(legacy, cipher, roomDirectory = roomDirectory).load("room-a").map { it.id })
+    }
+
+    @Test
+    fun `clear removes quarantined room files even when their primary is gone`() {
+        val legacy = File(dir, "history.enc")
+        val roomDirectory = File(dir, "chat-history")
+        val roomHash = java.security.MessageDigest.getInstance("SHA-256")
+            .digest("room-a".toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+        val roomFile = File(roomDirectory, "history-$roomHash.enc")
+        val store = newStore(legacy, roomDirectory = roomDirectory)
+        roomDirectory.mkdirs()
+        roomFile.writeBytes(byteArrayOf(0x01))
+
+        assertEquals(HistoryLoad.Error, store.loadOutcome("room-a"))
+        val quarantine = File(roomDirectory, roomFile.name + ".bak")
+        assertTrue(quarantine.exists())
+        assertTrue(store.clear())
+        assertTrue("quarantine removed", !quarantine.exists())
     }
 
     @Test

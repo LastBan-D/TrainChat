@@ -9,22 +9,40 @@ import androidx.core.app.RemoteInput
 class ReplyReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent) {
-        val results = RemoteInput.getResultsFromIntent(intent) ?: return
-        val text = results.getCharSequence(ChatNotifier.KEY_REPLY)?.toString()?.trim().orEmpty()
-        if (text.isEmpty()) return
+        val text = notificationReplyText(intent) ?: return
 
         // Держим процесс живым, пока сообщение реально не ушло: иначе система
         // может убить его сразу после возврата из onReceive, и ответ потеряется.
         val pending = goAsync()
-        try {
-            NotificationActionGateway.sendReply(text) { delivered ->
-                // При ошибке уведомление оставляем: пользователь должен видеть,
-                // что ответ не доставлен, и повторить.
-                if (delivered) ChatNotifier.cancel(context)
-                pending.finish()
-            }
-        } catch (_: Throwable) {
-            pending.finish()
+        dispatchNotificationReply(
+            context = context,
+            text = text,
+            send = NotificationActionGateway::sendReply,
+            finish = pending::finish,
+        )
+    }
+}
+
+internal fun notificationReplyText(intent: Intent): String? {
+    val results = RemoteInput.getResultsFromIntent(intent) ?: return null
+    return results.getCharSequence(ChatNotifier.KEY_REPLY)?.toString()?.trim()?.takeIf(String::isNotEmpty)
+}
+
+/** Android-independent reply completion seam for delivery and retry behavior. */
+internal fun dispatchNotificationReply(
+    context: Context,
+    text: String,
+    send: (String, (Boolean) -> Unit) -> Unit,
+    finish: () -> Unit,
+) {
+    try {
+        send(text) { delivered ->
+            // При ошибке уведомление оставляем: пользователь должен видеть,
+            // что ответ не доставлен, и повторить.
+            if (delivered) ChatNotifier.cancel(context)
+            finish()
         }
+    } catch (_: Throwable) {
+        finish()
     }
 }

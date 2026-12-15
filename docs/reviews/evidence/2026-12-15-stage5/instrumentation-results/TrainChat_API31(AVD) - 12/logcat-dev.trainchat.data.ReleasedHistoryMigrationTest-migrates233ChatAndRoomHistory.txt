@@ -1,0 +1,4 @@
+12-15 20:59:09.577  6967  6984 I TestRunner: started: migrates233ChatAndRoomHistory(dev.trainchat.data.ReleasedHistoryMigrationTest)
+12-15 20:59:09.741  6967  6976 I trainchat.debu: Background young concurrent copying GC freed 192111(7504KB) AllocSpace objects, 5(164KB) LOS objects, 35% free, 12MB/19MB, paused 408us,116us total 153.256ms
+12-15 20:59:09.943   550   568 W InputManager-JNI: Input channel object '11d6d7d dev.trainchat.debug.test/androidx.test.core.app.InstrumentationActivityInvoker$EmptyActivity (client)' was disposed without first being removed with the input manager!
+12-15 20:59:09.965  6967  6984 I TestRunner: finished: migrates233ChatAndRoomHistory(dev.trainchat.data.ReleasedHistoryMigrationTest)

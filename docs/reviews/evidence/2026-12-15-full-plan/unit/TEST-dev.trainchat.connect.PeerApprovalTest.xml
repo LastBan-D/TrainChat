@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="dev.trainchat.connect.PeerApprovalTest" tests="2" skipped="0" failures="0" errors="0" timestamp="2026-12-15T18:15:15.737Z" hostname="HOME-PC" time="0.03">
+  <properties/>
+  <testcase name="closed session clears approval and next guest can be accepted" classname="dev.trainchat.connect.PeerApprovalTest" time="0.023"/>
+  <testcase name="timeout clears approval and late response does not approve next request" classname="dev.trainchat.connect.PeerApprovalTest" time="0.007"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

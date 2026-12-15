@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="dev.trainchat.chat.SwitchableTransportRosterTest" tests="1" skipped="0" failures="0" errors="0" timestamp="2026-12-15T17:19:50.770Z" hostname="HOME-PC" time="0.138">
+  <properties/>
+  <testcase name="late attach misses first roster but recovers via replay" classname="dev.trainchat.chat.SwitchableTransportRosterTest" time="0.138"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

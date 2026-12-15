@@ -48,7 +48,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -100,6 +103,8 @@ fun ChatScreen(
     var lastRoom by rememberSaveable { mutableStateOf<String?>(null) }
     var copiedText by remember { mutableStateOf<String?>(null) }
     var menuOpen by remember { mutableStateOf(false) }
+    var confirmDisconnect by remember { mutableStateOf(false) }
+    var submitInFlight by remember { mutableStateOf(false) }
 
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -115,8 +120,14 @@ fun ChatScreen(
     val deleteFailedText = stringResource(R.string.chat_delete_failed)
     val reactionFailedText = stringResource(R.string.chat_reaction_failed)
     val photoFailedText = stringResource(R.string.chat_photo_failed)
-    val deliveryFailedText = stringResource(
-        R.string.chat_delivery_failed,
+    val chatActionsLabel = stringResource(R.string.common_message_actions)
+    val attachmentLabel = stringResource(R.string.common_message_attachment)
+    val sendLabel = stringResource(R.string.common_send_message)
+    val editLabel = stringResource(R.string.common_apply_edit)
+    val greetingText = stringResource(R.string.chat_send_greeting)
+    val deliveryFailedText = pluralStringResource(
+        R.plurals.chat_delivery_failed,
+        deliveryIssue?.failedPeerIds?.size ?: 0,
         deliveryIssue?.failedPeerIds?.size ?: 0,
     )
 
@@ -261,7 +272,10 @@ fun ChatScreen(
                 navigationIcon = { TextButton(onClick = onBack) { Text(stringResource(R.string.common_back)) } },
                 actions = {
                     Box {
-                        IconButton(onClick = { menuOpen = true }) { Text("⋮") }
+                        IconButton(
+                            onClick = { menuOpen = true },
+                            modifier = Modifier.semantics { contentDescription = chatActionsLabel },
+                        ) { Text("⋮") }
                         DropdownMenu(
                             expanded = menuOpen,
                             onDismissRequest = { menuOpen = false },
@@ -270,7 +284,7 @@ fun ChatScreen(
                                 text = { Text(stringResource(R.string.common_disconnect_peer)) },
                                 onClick = {
                                     menuOpen = false
-                                    state.closeRoom()
+                                    confirmDisconnect = true
                                 },
                             )
                         }
@@ -288,7 +302,7 @@ fun ChatScreen(
                 )
                 replyTo?.let { message ->
                     ComposerBanner(
-                        label = "Ответ",
+                        label = stringResource(R.string.chat_reply_banner),
                         message = message,
                         onClose = { replyToId = null },
                     )
@@ -319,7 +333,12 @@ fun ChatScreen(
                             )
                         },
                     ) {
-                        Text("📎")
+                        Text(
+                            "📎",
+                            modifier = Modifier.semantics {
+                                contentDescription = attachmentLabel
+                            },
+                        )
                     }
                     ChatComposer(
                         draft = draft,
@@ -329,6 +348,8 @@ fun ChatScreen(
                     Spacer(Modifier.width(8.dp))
                     Button(
                         onClick = {
+                            if (submitInFlight) return@Button
+                            submitInFlight = true
                             val text = draft
                             val replyId = replyToId
                             val editingMessage = editing
@@ -338,23 +359,32 @@ fun ChatScreen(
                             followBottom = true
 
                             scope.launch {
-                                if (editingMessage != null) {
-                                    if (!repository.edit(editingMessage.id, text)) {
-                                        val result = snackbarHostState.showSnackbar(editFailedText, retryActionText)
-                                        if (result == androidx.compose.material3.SnackbarResult.ActionPerformed &&
-                                            !repository.edit(editingMessage.id, text)
-                                        ) {
-                                            snackbarHostState.showSnackbar(editFailedText)
+                                try {
+                                    if (editingMessage != null) {
+                                        if (!repository.edit(editingMessage.id, text)) {
+                                            val result = snackbarHostState.showSnackbar(editFailedText, retryActionText)
+                                            if (result == androidx.compose.material3.SnackbarResult.ActionPerformed &&
+                                                !repository.edit(editingMessage.id, text)
+                                            ) {
+                                                snackbarHostState.showSnackbar(editFailedText)
+                                            }
                                         }
+                                    } else {
+                                        repository.send(text, replyTo = replyId)
                                     }
-                                } else {
-                                    repository.send(text, replyTo = replyId)
+                                } finally {
+                                    submitInFlight = false
                                 }
                             }
                         },
-                        enabled = draft.isNotBlank() && historyVisible,
+                        enabled = draft.isNotBlank() && historyVisible && !submitInFlight,
                     ) {
-                        Text(if (editing != null) "✓" else "→")
+                        Text(
+                            if (editing != null) "✓" else "→",
+                            modifier = Modifier.semantics {
+                                contentDescription = if (editing != null) editLabel else sendLabel
+                            },
+                        )
                     }
                 }
             }
@@ -391,7 +421,7 @@ fun ChatScreen(
                 ) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Text(
-                            text = "Пока нет сообщений",
+                            text = stringResource(R.string.chat_empty_title),
                             style = MaterialTheme.typography.titleMedium,
                         )
                         Text(
@@ -402,7 +432,7 @@ fun ChatScreen(
                         )
                         if (connectionState == ConnectionStatus.Connected) {
                             TextButton(
-                                onClick = { scope.launch { repository.send("Привет!") } },
+                                onClick = { scope.launch { repository.send(greetingText) } },
                                 modifier = Modifier.padding(top = 4.dp),
                             ) {
                                 Text(stringResource(R.string.chat_send_greeting))
@@ -503,6 +533,25 @@ fun ChatScreen(
             }
         }
     }
+
+    if (confirmDisconnect) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { confirmDisconnect = false },
+            title = { Text(stringResource(R.string.common_confirm_disconnect_chat_title)) },
+            text = { Text(stringResource(R.string.common_confirm_disconnect_chat_body)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmDisconnect = false
+                    state.closeRoom()
+                }) { Text(stringResource(R.string.common_disconnect)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDisconnect = false }) {
+                    Text(stringResource(R.string.common_cancel))
+                }
+            },
+        )
+    }
 }
 
 private val chatDayFormat = SimpleDateFormat("yyyyMMdd", Locale.US)
@@ -532,6 +581,7 @@ private fun ComposerBanner(
     onClose: () -> Unit,
 ) {
     val photoLabel = stringResource(R.string.common_photo)
+    val closeBannerLabel = stringResource(R.string.common_close_banner)
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -545,12 +595,17 @@ private fun ComposerBanner(
                 color = MaterialTheme.colorScheme.primary,
             )
             Text(
-                text = message.text.ifBlank { if (message.imageBase64 != null) photoLabel else "Сообщение" },
+                text = message.text.ifBlank { if (message.imageBase64 != null) photoLabel else stringResource(R.string.common_message) },
                 style = MaterialTheme.typography.bodySmall,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        TextButton(onClick = onClose) { Text("✕") }
+        TextButton(
+            onClick = onClose,
+            modifier = Modifier.semantics {
+                contentDescription = closeBannerLabel
+            },
+        ) { Text("✕") }
     }
 }

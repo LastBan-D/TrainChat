@@ -29,7 +29,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.trainchat.R
 import dev.trainchat.connect.ConnectionStatus
-import dev.trainchat.ui.theme.LocalTcStatusColors
 
 @Composable
 internal fun PlayerTopBar(
@@ -50,28 +49,28 @@ internal fun PlayerTopBar(
     // Обычное val, а не делегат: локальный val даёт smart cast (значение
     // Long? проверяется на null ниже), у делегированного свойства его нет.
     val syncErrorMs = syncError.value
-    val colors = LocalTcStatusColors.current
     val hasRoom = status != ConnectionStatus.Idle
-    val (syncLabel, syncColor) = when {
+    val syncLabel = when {
         status == ConnectionStatus.Connected && mediaMismatch ->
-            stringResource(R.string.player_sync_media_mismatch) to colors.warning
+            stringResource(R.string.player_sync_media_mismatch)
 
         status == ConnectionStatus.Connected && !isHost && syncErrorMs == null ->
             // Якоря/смещения ещё нет: честно показываем, что данных нет,
             // вместо «Синхронно» при возможном расхождении.
-            stringResource(R.string.player_sync_pending) to colors.warning
+            stringResource(R.string.player_sync_pending)
 
-        status == ConnectionStatus.Connected -> stringResource(R.string.player_sync_ok) to colors.connected
+        status == ConnectionStatus.Connected -> stringResource(R.string.player_sync_ok)
         status == ConnectionStatus.Reconnecting ||
             status == ConnectionStatus.Connecting ||
-            status == ConnectionStatus.Handshaking -> stringResource(R.string.player_sync_catching) to colors.warning
+            status == ConnectionStatus.Handshaking -> stringResource(R.string.player_sync_catching)
 
-        else -> stringResource(R.string.common_no_connection) to colors.error
+        else -> stringResource(R.string.common_no_connection)
     }
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .background(Color.Black.copy(alpha = 0.72f))
+            // Стабильный контраст поверх светлых кадров видео и на обоих темах.
+            .background(Color.Black.copy(alpha = 0.92f))
             .padding(horizontal = 4.dp, vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -111,7 +110,7 @@ internal fun PlayerTopBar(
             Text(
                 text = driftLabel,
                 style = MaterialTheme.typography.labelSmall,
-                color = syncColor,
+                color = Color.White,
                 modifier = Modifier.padding(horizontal = 6.dp),
             )
         }

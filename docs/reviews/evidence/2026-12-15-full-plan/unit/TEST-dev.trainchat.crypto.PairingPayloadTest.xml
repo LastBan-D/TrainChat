@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="dev.trainchat.crypto.PairingPayloadTest" tests="17" skipped="0" failures="0" errors="0" timestamp="2026-12-15T18:15:16.205Z" hostname="HOME-PC" time="0.009">
+  <properties/>
+  <testcase name="extra separator breaks the payload" classname="dev.trainchat.crypto.PairingPayloadTest" time="0.002"/>
+  <testcase name="unknown version is rejected" classname="dev.trainchat.crypto.PairingPayloadTest" time="0.0"/>
+  <testcase name="legacy v3 payload is still readable" classname="dev.trainchat.crypto.PairingPayloadTest" time="0.0"/>
+  <testcase name="short psk is rejected" classname="dev.trainchat.crypto.PairingPayloadTest" time="0.001"/>
+  <testcase name="manual host accepts mDNS names but rejects garbage" classname="dev.trainchat.crypto.PairingPayloadTest" time="0.0"/>
+  <testcase name="v5 with invalid host key is rejected" classname="dev.trainchat.crypto.PairingPayloadTest" time="0.0"/>
+  <testcase name="name with separator survives v4" classname="dev.trainchat.crypto.PairingPayloadTest" time="0.0"/>
+  <testcase name="round trip" classname="dev.trainchat.crypto.PairingPayloadTest" time="0.001"/>
+  <testcase name="invalid host addresses are rejected" classname="dev.trainchat.crypto.PairingPayloadTest" time="0.0"/>
+  <testcase name="trims whitespace around payload" classname="dev.trainchat.crypto.PairingPayloadTest" time="0.0"/>
+  <testcase name="valid host addresses are accepted" classname="dev.trainchat.crypto.PairingPayloadTest" time="0.0"/>
+  <testcase name="payload with invalid host address is rejected" classname="dev.trainchat.crypto.PairingPayloadTest" time="0.0"/>
+  <testcase name="wifi payload round trip" classname="dev.trainchat.crypto.PairingPayloadTest" time="0.0"/>
+  <testcase name="v5 round trip carries host signing key" classname="dev.trainchat.crypto.PairingPayloadTest" time="0.0"/>
+  <testcase name="wifi ssid without password is rejected" classname="dev.trainchat.crypto.PairingPayloadTest" time="0.0"/>
+  <testcase name="legacy v4 payload without host key is still readable" classname="dev.trainchat.crypto.PairingPayloadTest" time="0.0"/>
+  <testcase name="invalid port is rejected" classname="dev.trainchat.crypto.PairingPayloadTest" time="0.001"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

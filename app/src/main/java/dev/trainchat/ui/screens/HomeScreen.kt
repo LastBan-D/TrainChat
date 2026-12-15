@@ -86,7 +86,7 @@ fun HomeScreen(
         contentPadding = androidx.compose.foundation.layout.PaddingValues(
             start = 16.dp,
             end = 16.dp,
-            top = 12.dp,
+            top = 4.dp,
             bottom = 32.dp,
         ),
         verticalArrangement = Arrangement.spacedBy(16.dp),
@@ -203,7 +203,7 @@ fun HomeScreen(
             }
         } else {
             item {
-                TcSectionHeader(title = "Библиотека")
+                TcSectionHeader(title = stringResource(R.string.common_library))
             }
             item {
                 Card(
@@ -247,7 +247,7 @@ fun HomeScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Text(
-                    text = "Смотреть вместе",
+                    text = stringResource(R.string.common_watch_together),
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.SemiBold,
                 )
@@ -265,7 +265,7 @@ fun HomeScreen(
                 ) {
                     Icon(Icons.Filled.Add, contentDescription = null)
                     Spacer(Modifier.width(8.dp))
-                    Text("Создать комнату")
+                    Text(stringResource(R.string.common_create_room))
                 }
                 OutlinedButton(
                     onClick = {
@@ -276,7 +276,7 @@ fun HomeScreen(
                 ) {
                     Icon(Icons.Filled.Person, contentDescription = null)
                     Spacer(Modifier.width(8.dp))
-                    Text("Присоединиться")
+                    Text(stringResource(R.string.common_join_room))
                 }
             }
         }
@@ -308,7 +308,7 @@ private fun HomeHeroCard(
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Text(
-                text = if (isConnected) stringResource(R.string.common_room_open) else "Смотреть вместе",
+                text = if (isConnected) stringResource(R.string.common_room_open) else stringResource(R.string.common_watch_together),
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -333,7 +333,7 @@ private fun HomeHeroCard(
                         }
                     }
                     status == ConnectionStatus.Idle -> {
-                        Button(onClick = onStartTogether) { Text("Начать") }
+                        Button(onClick = onStartTogether) { Text(stringResource(R.string.common_start)) }
                     }
                     else -> {
                         Button(onClick = onRooms) { Text(stringResource(R.string.common_open_room)) }

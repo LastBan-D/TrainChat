@@ -1,0 +1,221 @@
+12-15 20:58:36.760  6967  6984 I TestRunner: started: mediaPermissionDeniedShowsRetryError(dev.trainchat.MainActivitySmokeTest)
+12-15 20:58:36.894  6967  6984 I Tracing : Tracer added: class androidx.test.platform.tracing.AndroidXTracer
+12-15 20:58:36.925  6967  6967 W trainchat.debu: Accessing hidden method Landroid/os/MessageQueue;->next()Landroid/os/Message; (unsupported, reflection, allowed)
+12-15 20:58:36.925  6967  6967 W trainchat.debu: Accessing hidden field Landroid/os/MessageQueue;->mMessages:Landroid/os/Message; (unsupported, reflection, allowed)
+12-15 20:58:36.926  6967  6967 W trainchat.debu: Accessing hidden method Landroid/os/Message;->recycleUnchecked()V (unsupported, reflection, allowed)
+12-15 20:58:36.931  6967  6984 D IdlingRegistry: Registering idling resources: [androidx.compose.ui.test.EspressoLink@79d3b22]
+12-15 20:58:36.966  6967  6984 W Settings: Setting always_finish_activities has moved from android.provider.Settings.System to android.provider.Settings.Global, returning read-only value.
+12-15 20:58:36.982   734   800 D SplashScreenView: Build android.window.SplashScreenView{aed1bef V.E...... ......ID 0,0-0,0}
+12-15 20:58:36.982   734   800 D SplashScreenView: Icon: view: null drawable: null size: 0
+12-15 20:58:36.982   734   800 D SplashScreenView: Branding: view: android.view.View{f51e6fc G.ED..... ......I. 0,0-0,0 #10204a6 android:id/splashscreen_branding_view} drawable: null size w: 0 h: 0
+12-15 20:58:37.005  6967  6997 D libEGL  : loaded /vendor/lib64/egl/libEGL_emulation.so
+12-15 20:58:37.014  6967  6997 D libEGL  : loaded /vendor/lib64/egl/libGLESv1_CM_emulation.so
+12-15 20:58:37.016  6967  6997 D libEGL  : loaded /vendor/lib64/egl/libGLESv2_emulation.so
+12-15 20:58:37.020   361   393 D goldfish-address-space: claimShared: Ask to claim region [0x3ec000000 0x3ec9a4000]
+12-15 20:58:37.022   361   390 D goldfish-address-space: claimShared: Ask to claim region [0x3ec9a4000 0x3ed348000]
+12-15 20:58:37.023   361   393 D goldfish-address-space: claimShared: Ask to claim region [0x3f09a4000 0x3f1348000]
+12-15 20:58:37.048  1021  1438 D EGL_emulation: app_time_stats: avg=1276.10ms min=340.16ms max=2212.04ms count=2
+12-15 20:58:37.056  6967  6967 D LifecycleMonitor: Lifecycle status change: dev.trainchat.MainActivity@487b534 in: PRE_ON_CREATE
+12-15 20:58:37.057  6967  6967 V ActivityScenario: Activity lifecycle changed event received but ignored because the reported transition was not ON_CREATE while the last known transition was PRE_ON_CREATE
+12-15 20:58:37.080   734   826 D EGL_emulation: app_time_stats: avg=37045.27ms min=37045.27ms max=37045.27ms count=1
+12-15 20:58:37.082   734   826 D EGL_emulation: app_time_stats: avg=11786.13ms min=23.04ms max=46984.26ms count=4
+12-15 20:58:37.100  1288  1288 I GsaVoiceInteractionSrv: Handling ACTION_STOP_HOTWORD
+12-15 20:58:37.100  1288  1288 E HwDetectorWithState: a: 3
+12-15 20:58:37.270  6967  6967 D LifecycleMonitor: Lifecycle status change: dev.trainchat.MainActivity@487b534 in: CREATED
+12-15 20:58:37.270  6967  6967 V ActivityScenario: Update currentActivityStage to CREATED, currentActivity=dev.trainchat.MainActivity@487b534
+12-15 20:58:37.273  6967  6967 D LifecycleMonitor: Lifecycle status change: dev.trainchat.MainActivity@487b534 in: STARTED
+12-15 20:58:37.273  6967  6967 V ActivityScenario: Update currentActivityStage to STARTED, currentActivity=dev.trainchat.MainActivity@487b534
+12-15 20:58:37.313  6967  6967 D LifecycleMonitor: Lifecycle status change: dev.trainchat.MainActivity@487b534 in: RESUMED
+12-15 20:58:37.314  6967  6967 V ActivityScenario: Update currentActivityStage to RESUMED, currentActivity=dev.trainchat.MainActivity@487b534
+12-15 20:58:37.370  1515  1515 I A       : onApplyWindowInsets: systemWindowInsets=Insets{left=0, top=145, right=0, bottom=132}
+12-15 20:58:37.371  1515  1515 I A       : onApplyWindowInsets: Adjusting for display cutouts. Safe insets: left=0, top=136, right=0, bottom=0
+12-15 20:58:37.373  1515  1515 I A       : onApplyWindowInsets: systemWindowInsets=Insets{left=0, top=145, right=0, bottom=132}
+12-15 20:58:38.617   550  3763 D ConnectivityService: requestNetwork for uid/pid:10164/6967 activeRequest: null callbackRequest: 180 [NetworkRequest [ REQUEST id=181, [ Capabilities: INTERNET&NOT_RESTRICTED&TRUSTED&NOT_VCN_MANAGED Uid: 10164 RequestorUid: 10164 RequestorPkg: dev.trainchat.debug] ]] callback flags: 0 priority: 2147483647
+12-15 20:58:38.617   550   667 D ConnectivityService: NetReassign [181 : null → 100]
+12-15 20:58:38.619   550   660 D WifiNetworkFactory: got request NetworkRequest [ REQUEST id=181, [ Capabilities: INTERNET&NOT_RESTRICTED&TRUSTED&NOT_VCN_MANAGED Uid: 10164 RequestorUid: 10164 RequestorPkg: dev.trainchat.debug] ]
+12-15 20:58:38.619   550   660 D UntrustedWifiNetworkFactory: got request NetworkRequest [ REQUEST id=181, [ Capabilities: INTERNET&NOT_RESTRICTED&TRUSTED&NOT_VCN_MANAGED Uid: 10164 RequestorUid: 10164 RequestorPkg: dev.trainchat.debug] ]
+12-15 20:58:38.619   550   660 D OemPaidWifiNetworkFactory: got request NetworkRequest [ REQUEST id=181, [ Capabilities: INTERNET&NOT_RESTRICTED&TRUSTED&NOT_VCN_MANAGED Uid: 10164 RequestorUid: 10164 RequestorPkg: dev.trainchat.debug] ]
+12-15 20:58:38.831   421   601 W ServiceManager: Permission failure: android.permission.ACCESS_SURFACE_FLINGER from uid=10164 pid=6967
+12-15 20:58:38.831   421   601 D PermissionCache: checking android.permission.ACCESS_SURFACE_FLINGER for uid=10164 => denied (350 us)
+12-15 20:58:38.832   421   601 W ServiceManager: Permission failure: android.permission.ROTATE_SURFACE_FLINGER from uid=10164 pid=6967
+12-15 20:58:38.832   421   601 D PermissionCache: checking android.permission.ROTATE_SURFACE_FLINGER for uid=10164 => denied (1321 us)
+12-15 20:58:38.836  6967  6996 D HostConnection: createUnique: call
+12-15 20:58:38.837  6967  6996 D HostConnection: HostConnection::get() New Host Connection established 0x72bb564a46d0, tid 6996
+12-15 20:58:38.846  6967  6996 D HostConnection: HostComposition ext ANDROID_EMU_CHECKSUM_HELPER_v1 ANDROID_EMU_native_sync_v2 ANDROID_EMU_dma_v1 ANDROID_EMU_direct_mem ANDROID_EMU_host_composition_v1 ANDROID_EMU_host_composition_v2 ANDROID_EMU_vulkan ANDROID_EMU_deferred_vulkan_commands ANDROID_EMU_vulkan_null_optional_strings ANDROID_EMU_vulkan_create_resources_with_requirements ANDROID_EMU_YUV_Cache ANDROID_EMU_vulkan_ignored_handles ANDROID_EMU_has_shared_slots_host_memory_allocator ANDROID_EMU_vulkan_free_memory_sync ANDROID_EMU_vulkan_shader_float16_int8 ANDROID_EMU_vulkan_async_queue_submit ANDROID_EMU_vulkan_queue_submit_with_commands ANDROID_EMU_sync_buffer_data ANDROID_EMU_vulkan_async_qsri ANDROID_EMU_read_color_buffer_dma ANDROID_EMU_hwc_color_transform ANDROID_EMU_hwc_display_power_mode GL_OES_EGL_image_external_essl3 GL_OES_vertex_array_object GL_KHR_texture_compression_astc_ldr ANDROID_EMU_host_side_tracing ANDROID_EMU_gles_max_version_3_0 
+12-15 20:58:38.849   202   202 I hwservicemanager: getTransport: Cannot find entry android.hardware.configstore@1.0::ISurfaceFlingerConfigs/default in either framework or device VINTF manifest.
+12-15 20:58:38.850  6967  6996 W OpenGLRenderer: Failed to initialize 101010-2 format, error = EGL_SUCCESS
+12-15 20:58:38.852  6967  6996 D EGL_emulation: eglCreateContext: 0x72bb564a4a90: maj 3 min 0 rcv 3
+12-15 20:58:38.853  6967  6996 D EGL_emulation: eglMakeCurrent: 0x72bb564a4a90: ver 3 0 (tinfo 0x72bd7707e080) (first time)
+12-15 20:58:38.862   421   601 E HWComposer: getSupportedContentTypes: getSupportedContentTypes failed for display 4619827259835644672: Unsupported (8)
+12-15 20:58:38.865   202   202 I hwservicemanager: getTransport: Cannot find entry android.hardware.graphics.mapper@4.0::IMapper/default in either framework or device VINTF manifest.
+12-15 20:58:38.865  6967  6996 I Gralloc4: mapper 4.x is not supported
+12-15 20:58:38.867  6967  6996 D HostConnection: createUnique: call
+12-15 20:58:38.868  6967  6996 D HostConnection: HostConnection::get() New Host Connection established 0x72bb564a3710, tid 6996
+12-15 20:58:38.869  6967  6996 D goldfish-address-space: allocate: Ask for block of size 0x100
+12-15 20:58:38.871  6967  6996 D goldfish-address-space: allocate: ioctl allocate returned offset 0x3ebffe000 size 0x2000
+12-15 20:58:38.873   202   202 I hwservicemanager: getTransport: Cannot find entry android.hardware.graphics.allocator@4.0::IAllocator/default in either framework or device VINTF manifest.
+12-15 20:58:38.873  6967  6996 W Gralloc4: allocator 4.x is not supported
+12-15 20:58:38.875   361   393 D goldfish-address-space: claimShared: Ask to claim region [0x3f0000000 0x3f09a4000]
+12-15 20:58:38.882  6967  6996 D HostConnection: HostComposition ext ANDROID_EMU_CHECKSUM_HELPER_v1 ANDROID_EMU_native_sync_v2 ANDROID_EMU_dma_v1 ANDROID_EMU_direct_mem ANDROID_EMU_host_composition_v1 ANDROID_EMU_host_composition_v2 ANDROID_EMU_vulkan ANDROID_EMU_deferred_vulkan_commands ANDROID_EMU_vulkan_null_optional_strings ANDROID_EMU_vulkan_create_resources_with_requirements ANDROID_EMU_YUV_Cache ANDROID_EMU_vulkan_ignored_handles ANDROID_EMU_has_shared_slots_host_memory_allocator ANDROID_EMU_vulkan_free_memory_sync ANDROID_EMU_vulkan_shader_float16_int8 ANDROID_EMU_vulkan_async_queue_submit ANDROID_EMU_vulkan_queue_submit_with_commands ANDROID_EMU_sync_buffer_data ANDROID_EMU_vulkan_async_qsri ANDROID_EMU_read_color_buffer_dma ANDROID_EMU_hwc_color_transform ANDROID_EMU_hwc_display_power_mode GL_OES_EGL_image_external_essl3 GL_OES_vertex_array_object GL_KHR_texture_compression_astc_ldr ANDROID_EMU_host_side_tracing ANDROID_EMU_gles_max_version_3_0 
+12-15 20:58:38.884   361   393 D goldfish-address-space: claimShared: Ask to claim region [0x3f1974000 0x3f2318000]
+12-15 20:58:38.885   361   393 D goldfish-address-space: claimShared: Ask to claim region [0x3f2318000 0x3f2cbc000]
+12-15 20:58:39.216  6967  6967 W trainchat.debu: Accessing hidden method Landroid/os/SystemProperties;->addChangeCallback(Ljava/lang/Runnable;)V (unsupported, reflection, allowed)
+12-15 20:58:39.217  6967  6967 I Choreographer: Skipped 105 frames!  The application may be doing too much work on its main thread.
+12-15 20:58:39.220   550   572 I ActivityTaskManager: Displayed dev.trainchat.debug/dev.trainchat.MainActivity: +2s243ms
+12-15 20:58:39.232  6967  7002 I OpenGLRenderer: Davey! duration=1858ms; Flags=1, FrameTimelineVsyncId=9146, IntendedVsync=1002186526274, Vsync=1002186526274, InputEventId=0, HandleInputStart=1002194523700, AnimationStart=1002194543900, PerformTraversalsStart=1002194571100, DrawStart=1003742630300, FrameDeadline=1002203192940, FrameInterval=1002194496500, FrameStartTime=16666666, SyncQueued=1003766718600, SyncStart=1003767015100, IssueDrawCommandsStart=1003768052600, SwapBuffers=1003956130500, FrameCompleted=1004045470500, DequeueBufferDuration=25100, QueueBufferDuration=1146300, GpuCompleted=1004045354200, SwapBuffersCompleted=1004045470500, DisplayPresentTime=0, 
+12-15 20:58:39.263  1209  1209 I GoogleInputMethodService: GoogleInputMethodService.onFinishInput():3420 
+12-15 20:58:39.264  1209  1209 I GoogleInputMethodService: GoogleInputMethodService.onStartInput():2002 
+12-15 20:58:39.273  1209  1209 I DeviceUnlockedTag: DeviceUnlockedTag.notifyDeviceLockStatusChanged():31 Notify device unlocked.
+12-15 20:58:39.281  1123  1385 I FontLog : Received query Noto Color Emoji Compat, URI content://com.google.android.gms.fonts [CONTEXT service_id=132 ]
+12-15 20:58:39.281  1123  1385 I FontLog : Query [emojicompat-emoji-font] resolved to {Noto Color Emoji Compat, wdth 100.0, wght 400, ital 0.0, bestEffort false} [CONTEXT service_id=132 ]
+12-15 20:58:39.283  1123  1385 I FontLog : Fetch {Noto Color Emoji Compat, wdth 100.0, wght 400, ital 0.0, bestEffort false} end status Status{statusCode=SUCCESS, resolution=null} [CONTEXT service_id=132 ]
+12-15 20:58:39.308  1123  1385 I FontLog : Pulling font file for id = 19, cache size = 5 [CONTEXT service_id=132 ]
+12-15 20:58:39.316  1123  1385 I FontLog : Pulling font file for id = 19, cache size = 5 [CONTEXT service_id=132 ]
+12-15 20:58:39.523   550  1809 W InputManager-JNI: Input channel object 'b38c20a Splash Screen dev.trainchat.debug (client)' was disposed without first being removed with the input manager!
+12-15 20:58:39.953  6967  6975 I trainchat.debu: Compiler allocated 5241KB to compile boolean androidx.compose.runtime.snapshots.SnapshotStateObserver$ObservedScopeMap.recordInvalidation(java.util.Set)
+12-15 20:58:40.104  6967  6975 I trainchat.debu: JIT allocated 62KB for compiled code of boolean androidx.compose.runtime.snapshots.SnapshotStateObserver$ObservedScopeMap.recordInvalidation(java.util.Set)
+12-15 20:58:40.105  6967  6975 I trainchat.debu: Compiler allocated 6076KB to compile boolean androidx.compose.runtime.snapshots.SnapshotStateObserver$ObservedScopeMap.recordInvalidation(java.util.Set)
+12-15 20:58:40.647  6967  6996 D EGL_emulation: app_time_stats: avg=39.94ms min=6.41ms max=403.11ms count=31
+12-15 20:58:41.015  6967  6967 I Choreographer: Skipped 72 frames!  The application may be doing too much work on its main thread.
+12-15 20:58:41.321   415   524 D AudioFlinger: mixer(0x711c23b58a70) throttle end: throttle time(41)
+12-15 20:58:41.338  6967  6984 I UiDevice: Creating a new instance, old instance exists: false
+12-15 20:58:41.353  6967  6967 D LifecycleMonitor: Lifecycle status change: dev.trainchat.MainActivity@487b534 in: PAUSED
+12-15 20:58:41.353  6967  6967 V ActivityScenario: Update currentActivityStage to PAUSED, currentActivity=dev.trainchat.MainActivity@487b534
+12-15 20:58:41.370  6967  7009 V UiAutomation: Init UiAutomation@4f696da[id=4, flags=0]
+12-15 20:58:41.370  6967  6984 D UiDevice: Setting accessibility service flags: 65618
+12-15 20:58:41.380  6967  6984 D UiDevice: Retrieving node with selector: BySelector [RES='\Qcom.android.permissioncontroller:id/permission_deny_button\E'].
+12-15 20:58:41.403  1515  1707 I A       : NGA disabled due to not being eligible.
+12-15 20:58:41.422   550   572 I ActivityTaskManager: Displayed com.google.android.permissioncontroller/com.android.permissioncontroller.permission.ui.GrantPermissionsActivity: +93ms
+12-15 20:58:41.458   734   826 D EGL_emulation: app_time_stats: avg=1088.71ms min=18.19ms max=4242.39ms count=4
+12-15 20:58:41.467   734   826 D EGL_emulation: app_time_stats: avg=1090.39ms min=9.03ms max=4235.24ms count=4
+12-15 20:58:41.495   361   393 D goldfish-address-space: claimShared: Ask to claim region [0x3ec000000 0x3eca40000]
+12-15 20:58:41.520   361   393 D goldfish-address-space: claimShared: Ask to claim region [0x3eca40000 0x3ed480000]
+12-15 20:58:41.613   361   393 D goldfish-address-space: claimShared: Ask to claim region [0x3ed480000 0x3edec0000]
+12-15 20:58:41.662  6967  6996 D EGL_emulation: app_time_stats: avg=27.52ms min=5.07ms max=209.22ms count=30
+12-15 20:58:41.956  6967  7010 D ProfileInstaller: Installing profile for dev.trainchat.debug
+12-15 20:58:42.159  6967  6984 W trainchat.debu: Accessing hidden method Landroid/view/MotionEvent;->setDisplayId(I)V (blocked,test-api, reflection, allowed)
+12-15 20:58:42.171  6967  6984 D UiObject2: Clicking on (540, 1465).
+12-15 20:58:42.243  6967  6984 W GestureController: Gestures took longer than expected (70ms >> 16ms), device might be in a busy state.
+12-15 20:58:42.243  6967  6984 D UiDevice: Retrieving node with selector: BySelector [RES='\Qcom.android.permissioncontroller:id/permission_deny_button\E'].
+12-15 20:58:42.299  3289  3289 V GrantPermissionsViewModel: Logged buttons presented and clicked permissionGroupName=android.permission-group.STORAGE uid=10164 selectedLocations=0 package=dev.trainchat.debug presentedButtons=9 clickedButton=8 sessionId=-2176093969748688521 targetSdk=36
+12-15 20:58:42.302  3289  3289 V GrantPermissionsViewModel: Permission grant result requestId=-2176093969748688521 callingUid=10164 callingPackage=dev.trainchat.debug permission=android.permission.READ_EXTERNAL_STORAGE isImplicit=false result=6
+12-15 20:58:42.306   361   393 D goldfish-address-space: claimShared: Ask to claim region [0x3f09a4000 0x3f0fd0000]
+12-15 20:58:42.373  1021  1036 W System  : A resource failed to call release. 
+12-15 20:58:42.374  1021  1036 W System  : A resource failed to call release. 
+12-15 20:58:42.374  1021  1036 W System  : A resource failed to call release. 
+12-15 20:58:42.374  1021  1036 W System  : A resource failed to call release. 
+12-15 20:58:42.374  1021  1036 W System  : A resource failed to call release. 
+12-15 20:58:42.374  1021  1036 W System  : A resource failed to call release. 
+12-15 20:58:42.417  6967  6967 D LifecycleMonitor: Lifecycle status change: dev.trainchat.MainActivity@487b534 in: RESUMED
+12-15 20:58:42.419  6967  6967 V ActivityScenario: Update currentActivityStage to RESUMED, currentActivity=dev.trainchat.MainActivity@487b534
+12-15 20:58:42.459  1209  1209 I GoogleInputMethodService: GoogleInputMethodService.onFinishInput():3420 
+12-15 20:58:42.460  1209  1209 I GoogleInputMethodService: GoogleInputMethodService.onStartInput():2002 
+12-15 20:58:42.461  1209  1209 I DeviceUnlockedTag: DeviceUnlockedTag.notifyDeviceLockStatusChanged():31 Notify device unlocked.
+12-15 20:58:42.465   734   826 D EGL_emulation: app_time_stats: avg=196.64ms min=15.26ms max=852.27ms count=5
+12-15 20:58:42.467   734   826 D EGL_emulation: app_time_stats: avg=199.93ms min=23.50ms max=842.10ms count=5
+12-15 20:58:42.646   550   903 W InputManager-JNI: Input channel object '6dd75b3 com.google.android.permissioncontroller/com.android.permissioncontroller.permission.ui.GrantPermissionsActivity (client)' was disposed without first being removed with the input manager!
+12-15 20:58:42.652  6967  6984 W ByMatcher: Node returned null child: android.view.accessibility.AccessibilityNodeInfo@301e4; boundsInParent: Rect(0, 0 - 804, 301); boundsInScreen: Rect(138, 861 - 942, 1162); packageName: com.google.android.permissioncontroller; className: android.widget.LinearLayout; text: null; error: null; maxTextLength: -1; stateDescription: null; contentDescription: null; tooltipText: null; viewIdResName: null; checkable: false; checked: false; focusable: false; focused: false; selected: false; clickable: false; longClickable: false; contextClickable: false; enabled: true; password: false; scrollable: false; importantForAccessibility: false; visible: true; actions: [AccessibilityAction: ACTION_SELECT - null, AccessibilityAction: ACTION_CLEAR_SELECTION - null, AccessibilityAction: ACTION_ACCESSIBILITY_FOCUS - null, AccessibilityAction: ACTION_SHOW_ON_SCREEN - null]
+12-15 20:58:42.653  6967  6984 W ByMatcher: Skipping null child (1 of 2)
+12-15 20:58:42.655  6967  6984 W ByMatcher: Node returned null child: android.view.accessibility.AccessibilityNodeInfo@3276e; boundsInParent: Rect(0, 0 - 936, 311); boundsInScreen: Rect(72, 1231 - 1008, 1542); packageName: com.google.android.permissioncontroller; className: android.widget.LinearLayout; text: null; error: null; maxTextLength: -1; stateDescription: null; contentDescription: null; tooltipText: null; viewIdResName: null; checkable: false; checked: false; focusable: false; focused: false; selected: false; clickable: false; longClickable: false; contextClickable: false; enabled: true; password: false; scrollable: false; importantForAccessibility: false; visible: true; actions: [AccessibilityAction: ACTION_SELECT - null, AccessibilityAction: ACTION_CLEAR_SELECTION - null, AccessibilityAction: ACTION_ACCESSIBILITY_FOCUS - null, AccessibilityAction: ACTION_SHOW_ON_SCREEN - null]
+12-15 20:58:42.657  6967  6984 W ByMatcher: Skipping null child (1 of 2)
+12-15 20:58:42.661  6967  6984 W ByMatcher: Node returned null child: android.view.accessibility.AccessibilityNodeInfo@80006d34; boundsInParent: Rect(0, 0 - 1024, 2063); boundsInScreen: Rect(28, 145 - 1052, 2208); packageName: com.google.android.permissioncontroller; className: android.widget.FrameLayout; text: null; error: null; maxTextLength: -1; stateDescription: null; contentDescription: null; tooltipText: null; viewIdResName: null; checkable: false; checked: false; focusable: false; focused: false; selected: false; clickable: false; longClickable: false; contextClickable: false; enabled: true; password: false; scrollable: false; importantForAccessibility: true; visible: true; actions: [AccessibilityAction: ACTION_SELECT - null, AccessibilityAction: ACTION_CLEAR_SELECTION - null, AccessibilityAction: ACTION_ACCESSIBILITY_FOCUS - null, AccessibilityAction: ACTION_SHOW_ON_SCREEN - null]
+12-15 20:58:42.661  6967  6984 W ByMatcher: Skipping null child (0 of 1)
+12-15 20:58:42.675  6967  6984 D UiDevice: Node not found with selector: BySelector [RES='\Qcom.android.permissioncontroller:id/permission_deny_button\E'].
+12-15 20:58:42.676  6967  6984 D UiDevice: Retrieving node with selector: BySelector [RES='\Qcom.google.android.permissioncontroller:id/permission_deny_button\E'].
+12-15 20:58:43.326  6967  6996 D EGL_emulation: app_time_stats: avg=62.90ms min=3.97ms max=1094.19ms count=24
+12-15 20:58:43.366  6967  6975 I trainchat.debu: JIT allocated 56KB for compiled code of void androidx.compose.ui.platform.AndroidComposeViewAccessibilityDelegateCompat.populateAccessibilityNodeInfoProperties(int, androidx.core.view.accessibility.AccessibilityNodeInfoCompat, androidx.compose.ui.semantics.SemanticsNode)
+12-15 20:58:43.366  6967  6975 I trainchat.debu: Compiler allocated 6227KB to compile void androidx.compose.ui.platform.AndroidComposeViewAccessibilityDelegateCompat.populateAccessibilityNodeInfoProperties(int, androidx.core.view.accessibility.AccessibilityNodeInfoCompat, androidx.compose.ui.semantics.SemanticsNode)
+12-15 20:58:43.402  6967  6975 I trainchat.debu: Compiler allocated 5985KB to compile void androidx.compose.ui.platform.AndroidComposeViewAccessibilityDelegateCompat.populateAccessibilityNodeInfoProperties(int, androidx.core.view.accessibility.AccessibilityNodeInfoCompat, androidx.compose.ui.semantics.SemanticsNode)
+12-15 20:58:43.410  6967  6984 D UiDevice: Node not found with selector: BySelector [RES='\Qcom.google.android.permissioncontroller:id/permission_deny_button\E'].
+12-15 20:58:43.410  6967  6984 D UiDevice: Retrieving node with selector: BySelector [TEXT='\QDon’t allow\E'].
+12-15 20:58:43.887  6967  6984 D UiDevice: Node not found with selector: BySelector [TEXT='\QDon’t allow\E'].
+12-15 20:58:43.887  6967  6984 D UiDevice: Retrieving node with selector: BySelector [TEXT='\QDon't allow\E'].
+12-15 20:58:43.896  6967  6984 D UiDevice: Node not found with selector: BySelector [TEXT='\QDon't allow\E'].
+12-15 20:58:43.896  6967  6984 D UiDevice: Retrieving node with selector: BySelector [TEXT='\QЗапретить\E'].
+12-15 20:58:43.903  6967  6984 D UiDevice: Node not found with selector: BySelector [TEXT='\QЗапретить\E'].
+12-15 20:58:43.952  6967  6975 I trainchat.debu: JIT allocated 57KB for compiled code of void dev.trainchat.ui.screens.LibraryScreenKt.LibraryScreen(kotlin.jvm.functions.Function0, dev.trainchat.ui.state.LibraryStateHolder, androidx.compose.runtime.Composer, int)
+12-15 20:58:43.952  6967  6975 I trainchat.debu: JIT allocated 54KB for stack maps of void dev.trainchat.ui.screens.LibraryScreenKt.LibraryScreen(kotlin.jvm.functions.Function0, dev.trainchat.ui.state.LibraryStateHolder, androidx.compose.runtime.Composer, int)
+12-15 20:58:43.952  6967  6975 I trainchat.debu: Compiler allocated 11MB to compile void dev.trainchat.ui.screens.LibraryScreenKt.LibraryScreen(kotlin.jvm.functions.Function0, dev.trainchat.ui.state.LibraryStateHolder, androidx.compose.runtime.Composer, int)
+12-15 20:58:44.007  6967  6975 I trainchat.debu: JIT allocated 50KB for compiled code of void androidx.compose.foundation.text.CoreTextFieldKt.CoreTextField(androidx.compose.ui.text.input.TextFieldValue, kotlin.jvm.functions.Function1, androidx.compose.ui.Modifier, androidx.compose.ui.text.TextStyle, androidx.compose.ui.text.input.VisualTransformation, kotlin.jvm.functions.Function1, androidx.compose.foundation.interaction.MutableInteractionSource, androidx.compose.ui.graphics.Brush, boolean, int, int, androidx.compose.ui.text.input.ImeOptions, androidx.compose.foundation.text.KeyboardActions, boolean, boolean, kotlin.jvm.functions.Function3, androidx.compose.foundation.text.TextFieldScrollerPosition, androidx.compose.runtime.Composer, int, int, int)
+12-15 20:58:44.007  6967  6975 I trainchat.debu: Compiler allocated 7839KB to compile void androidx.compose.foundation.text.CoreTextFieldKt.CoreTextField(androidx.compose.ui.text.input.TextFieldValue, kotlin.jvm.functions.Function1, androidx.compose.ui.Modifier, androidx.compose.ui.text.TextStyle, androidx.compose.ui.text.input.VisualTransformation, kotlin.jvm.functions.Function1, androidx.compose.foundation.interaction.MutableInteractionSource, androidx.compose.ui.graphics.Brush, boolean, int, int, androidx.compose.ui.text.input.ImeOptions, androidx.compose.foundation.text.KeyboardActions, boolean, boolean, kotlin.jvm.functions.Function3, androidx.compose.foundation.text.TextFieldScrollerPosition, androidx.compose.runtime.Composer, int, int, int)
+12-15 20:58:44.027  6967  6984 D UiDevice: Retrieving node with selector: BySelector [RES='\Qcom.android.permissioncontroller:id/permission_deny_button\E'].
+12-15 20:58:44.036  6967  6967 D LifecycleMonitor: Lifecycle status change: dev.trainchat.MainActivity@487b534 in: PAUSED
+12-15 20:58:44.040  6967  6967 V ActivityScenario: Update currentActivityStage to PAUSED, currentActivity=dev.trainchat.MainActivity@487b534
+12-15 20:58:44.041   415   524 D AudioFlinger: mixer(0x711c23b58a70) throttle end: throttle time(15)
+12-15 20:58:44.078  6967  6984 D UiDevice: Node not found with selector: BySelector [RES='\Qcom.android.permissioncontroller:id/permission_deny_button\E'].
+12-15 20:58:44.082  6967  6984 D UiDevice: Retrieving node with selector: BySelector [RES='\Qcom.google.android.permissioncontroller:id/permission_deny_button\E'].
+12-15 20:58:44.121   550   572 I ActivityTaskManager: Displayed com.google.android.permissioncontroller/com.android.permissioncontroller.permission.ui.GrantPermissionsActivity: +90ms
+12-15 20:58:44.153   734   826 D EGL_emulation: app_time_stats: avg=337.42ms min=20.91ms max=1547.20ms count=5
+12-15 20:58:44.156   734   826 D EGL_emulation: app_time_stats: avg=334.94ms min=18.84ms max=1535.24ms count=5
+12-15 20:58:44.173  6967  6984 W UiDevice: Skipping null root node for window: AccessibilityWindowInfo[title=TrainChat, displayId=0, id=119, type=TYPE_APPLICATION, layer=0, region=SkRegion((0,0,1080,2340)), bounds=Rect(0, 0 - 1080, 2340), focused=true, active=true, pictureInPicture=false, hasParent=false, isAnchored=false, hasChildren=false]
+12-15 20:58:44.175  6967  6984 W ByMatcher: Node returned null child: android.view.accessibility.AccessibilityNodeInfo@80006d35; boundsInParent: Rect(0, 0 - 1080, 2340); boundsInScreen: Rect(0, 0 - 1080, 2340); packageName: dev.trainchat.debug; className: android.widget.FrameLayout; text: null; error: null; maxTextLength: -1; stateDescription: null; contentDescription: null; tooltipText: null; viewIdResName: null; checkable: false; checked: false; focusable: false; focused: false; selected: false; clickable: false; longClickable: false; contextClickable: false; enabled: true; password: false; scrollable: false; importantForAccessibility: true; visible: true; actions: [AccessibilityAction: ACTION_SELECT - null, AccessibilityAction: ACTION_CLEAR_SELECTION - null, AccessibilityAction: ACTION_ACCESSIBILITY_FOCUS - null, AccessibilityAction: ACTION_SHOW_ON_SCREEN - null]
+12-15 20:58:44.181  6967  6984 W ByMatcher: Skipping null child (0 of 2)
+12-15 20:58:44.183  6967  6984 W ByMatcher: Skipping null child (1 of 2)
+12-15 20:58:44.188  6967  6984 W ByMatcher: Node returned null child: android.view.accessibility.AccessibilityNodeInfo@80006d35; boundsInParent: Rect(0, 0 - 1080, 2340); boundsInScreen: Rect(0, 0 - 1080, 2340); packageName: dev.trainchat.debug; className: android.widget.FrameLayout; text: null; error: null; maxTextLength: -1; stateDescription: null; contentDescription: null; tooltipText: null; viewIdResName: null; checkable: false; checked: false; focusable: false; focused: false; selected: false; clickable: false; longClickable: false; contextClickable: false; enabled: true; password: false; scrollable: false; importantForAccessibility: true; visible: true; actions: [AccessibilityAction: ACTION_SELECT - null, AccessibilityAction: ACTION_CLEAR_SELECTION - null, AccessibilityAction: ACTION_ACCESSIBILITY_FOCUS - null, AccessibilityAction: ACTION_SHOW_ON_SCREEN - null]
+12-15 20:58:44.190  6967  6984 W ByMatcher: Skipping null child (0 of 2)
+12-15 20:58:44.190  6967  6984 W ByMatcher: Skipping null child (1 of 2)
+12-15 20:58:44.217   361   393 D goldfish-address-space: claimShared: Ask to claim region [0x3ec000000 0x3eca40000]
+12-15 20:58:44.246   361   393 D goldfish-address-space: claimShared: Ask to claim region [0x3eca40000 0x3ed480000]
+12-15 20:58:44.305   361   393 D goldfish-address-space: claimShared: Ask to claim region [0x3ed480000 0x3edec0000]
+12-15 20:58:44.365  6967  6996 D EGL_emulation: app_time_stats: avg=74.76ms min=7.03ms max=612.01ms count=13
+12-15 20:58:44.477  6967  6984 D UiDevice: Node not found with selector: BySelector [RES='\Qcom.google.android.permissioncontroller:id/permission_deny_button\E'].
+12-15 20:58:44.480  6967  6984 D UiDevice: Retrieving node with selector: BySelector [TEXT='\QDon’t allow\E'].
+12-15 20:58:44.905  6967  6984 D UiObject2: Clicking on (540, 1465).
+12-15 20:58:44.965  6967  6984 W GestureController: Gestures took longer than expected (58ms >> 16ms), device might be in a busy state.
+12-15 20:58:44.965  6967  6984 D UiDevice: Retrieving node with selector: BySelector [RES='\Qcom.android.permissioncontroller:id/permission_deny_button\E'].
+12-15 20:58:45.005  3289  3289 V GrantPermissionsViewModel: Logged buttons presented and clicked permissionGroupName=android.permission-group.STORAGE uid=10164 selectedLocations=0 package=dev.trainchat.debug presentedButtons=17 clickedButton=16 sessionId=-1082308517742212583 targetSdk=36
+12-15 20:58:45.008  3289  3289 V GrantPermissionsViewModel: Permission grant result requestId=-1082308517742212583 callingUid=10164 callingPackage=dev.trainchat.debug permission=android.permission.READ_EXTERNAL_STORAGE isImplicit=false result=7
+12-15 20:58:45.012   361   393 D goldfish-address-space: claimShared: Ask to claim region [0x3eebad000 0x3ef1d9000]
+12-15 20:58:45.121  6967  6967 D LifecycleMonitor: Lifecycle status change: dev.trainchat.MainActivity@487b534 in: RESUMED
+12-15 20:58:45.121  6967  6967 V ActivityScenario: Update currentActivityStage to RESUMED, currentActivity=dev.trainchat.MainActivity@487b534
+12-15 20:58:45.169   734   826 D EGL_emulation: app_time_stats: avg=145.02ms min=10.64ms max=799.63ms count=7
+12-15 20:58:45.173   734   826 D EGL_emulation: app_time_stats: avg=140.22ms min=8.84ms max=764.67ms count=7
+12-15 20:58:45.177  1209  1209 I GoogleInputMethodService: GoogleInputMethodService.onFinishInput():3420 
+12-15 20:58:45.177  1209  1209 I GoogleInputMethodService: GoogleInputMethodService.onStartInput():2002 
+12-15 20:58:45.178  1209  1209 I DeviceUnlockedTag: DeviceUnlockedTag.notifyDeviceLockStatusChanged():31 Notify device unlocked.
+12-15 20:58:45.340   550   900 W InputManager-JNI: Input channel object 'd7e9948 com.google.android.permissioncontroller/com.android.permissioncontroller.permission.ui.GrantPermissionsActivity (client)' was disposed without first being removed with the input manager!
+12-15 20:58:45.347  6967  6984 W ByMatcher: Node returned null child: android.view.accessibility.AccessibilityNodeInfo@36b02; boundsInParent: Rect(0, 0 - 804, 301); boundsInScreen: Rect(138, 861 - 942, 1162); packageName: com.google.android.permissioncontroller; className: android.widget.LinearLayout; text: null; error: null; maxTextLength: -1; stateDescription: null; contentDescription: null; tooltipText: null; viewIdResName: null; checkable: false; checked: false; focusable: false; focused: false; selected: false; clickable: false; longClickable: false; contextClickable: false; enabled: true; password: false; scrollable: false; importantForAccessibility: false; visible: true; actions: [AccessibilityAction: ACTION_SELECT - null, AccessibilityAction: ACTION_CLEAR_SELECTION - null, AccessibilityAction: ACTION_ACCESSIBILITY_FOCUS - null, AccessibilityAction: ACTION_SHOW_ON_SCREEN - null]
+12-15 20:58:45.347  6967  6984 W ByMatcher: Skipping null child (1 of 2)
+12-15 20:58:45.356  6967  6984 W ByMatcher: Node returned null child: android.view.accessibility.AccessibilityNodeInfo@36380; boundsInParent: Rect(0, 0 - 1024, 819); boundsInScreen: Rect(28, 767 - 1052, 1586); packageName: com.google.android.permissioncontroller; className: android.widget.LinearLayout; text: null; error: null; maxTextLength: -1; stateDescription: null; contentDescription: null; tooltipText: null; viewIdResName: com.android.permissioncontroller:id/grant_dialog; checkable: false; checked: false; focusable: true; focused: false; selected: false; clickable: true; longClickable: false; contextClickable: false; enabled: true; password: false; scrollable: false; importantForAccessibility: false; visible: true; actions: [AccessibilityAction: ACTION_FOCUS - null, AccessibilityAction: ACTION_SELECT - null, AccessibilityAction: ACTION_CLEAR_SELECTION - null, AccessibilityAction: ACTION_CLICK - null, AccessibilityAction: ACTION_ACCESSIBILITY_FOCUS - null, AccessibilityAction: ACTION_SHOW_ON_SCREEN - null]
+12-15 20:58:45.356  6967  6984 W ByMatcher: Skipping null child (1 of 2)
+12-15 20:58:45.359  6967  6984 W ByMatcher: Node returned null child: android.view.accessibility.AccessibilityNodeInfo@80006d36; boundsInParent: Rect(0, 0 - 1024, 2063); boundsInScreen: Rect(28, 145 - 1052, 2208); packageName: com.google.android.permissioncontroller; className: android.widget.FrameLayout; text: null; error: null; maxTextLength: -1; stateDescription: null; contentDescription: null; tooltipText: null; viewIdResName: null; checkable: false; checked: false; focusable: false; focused: false; selected: false; clickable: false; longClickable: false; contextClickable: false; enabled: true; password: false; scrollable: false; importantForAccessibility: true; visible: true; actions: [AccessibilityAction: ACTION_SELECT - null, AccessibilityAction: ACTION_CLEAR_SELECTION - null, AccessibilityAction: ACTION_ACCESSIBILITY_FOCUS - null, AccessibilityAction: ACTION_SHOW_ON_SCREEN - null]
+12-15 20:58:45.360  6967  6984 W ByMatcher: Skipping null child (0 of 1)
+12-15 20:58:45.371  6967  6984 D UiDevice: Node not found with selector: BySelector [RES='\Qcom.android.permissioncontroller:id/permission_deny_button\E'].
+12-15 20:58:45.372  6967  6984 D UiDevice: Retrieving node with selector: BySelector [RES='\Qcom.google.android.permissioncontroller:id/permission_deny_button\E'].
+12-15 20:58:46.016  6967  6984 D UiDevice: Node not found with selector: BySelector [RES='\Qcom.google.android.permissioncontroller:id/permission_deny_button\E'].
+12-15 20:58:46.016  6967  6984 D UiDevice: Retrieving node with selector: BySelector [TEXT='\QDon’t allow\E'].
+12-15 20:58:46.023  6967  6984 D UiDevice: Node not found with selector: BySelector [TEXT='\QDon’t allow\E'].
+12-15 20:58:46.023  6967  6984 D UiDevice: Retrieving node with selector: BySelector [TEXT='\QDon't allow\E'].
+12-15 20:58:46.030  6967  6984 D UiDevice: Node not found with selector: BySelector [TEXT='\QDon't allow\E'].
+12-15 20:58:46.030  6967  6984 D UiDevice: Retrieving node with selector: BySelector [TEXT='\QЗапретить\E'].
+12-15 20:58:46.036  6967  6984 D UiDevice: Node not found with selector: BySelector [TEXT='\QЗапретить\E'].
+12-15 20:58:46.071  6967  6996 D EGL_emulation: app_time_stats: avg=62.89ms min=5.13ms max=1133.56ms count=24
+12-15 20:58:46.110   734   800 D SplashScreenView: Build android.window.SplashScreenView{4382ab9 V.E...... ......ID 0,0-0,0}
+12-15 20:58:46.110   734   800 D SplashScreenView: Icon: view: null drawable: null size: 0
+12-15 20:58:46.110   734   800 D SplashScreenView: Branding: view: android.view.View{d04befe G.ED..... ......I. 0,0-0,0 #10204a6 android:id/splashscreen_branding_view} drawable: null size w: 0 h: 0
+12-15 20:58:46.119  6967  6967 D LifecycleMonitor: Lifecycle status change: dev.trainchat.MainActivity@487b534 in: PAUSED
+12-15 20:58:46.119  6967  6967 V ActivityScenario: Update currentActivityStage to PAUSED, currentActivity=dev.trainchat.MainActivity@487b534
+12-15 20:58:46.135   343   343 D Zygote  : Forked child process 7012
+12-15 20:58:46.139  7012  7012 I chat.debug.tes: Late-enabling -Xcheck:jni
+12-15 20:58:46.151   361   393 D goldfish-address-space: claimShared: Ask to claim region [0x3ec000000 0x3ec9a4000]
+12-15 20:58:46.153   361   393 D goldfish-address-space: claimShared: Ask to claim region [0x3ec9a4000 0x3ed348000]
+12-15 20:58:46.155   361   393 D goldfish-address-space: claimShared: Ask to claim region [0x3ed348000 0x3edcec000]
+12-15 20:58:46.169   361   393 D goldfish-address-space: claimShared: Ask to claim region [0x3edcec000 0x3ee318000]
+12-15 20:58:46.188  7012  7012 W chat.debug.tes: Unexpected CPU variant for X86 using defaults: x86_64
+12-15 20:58:46.213   439   484 I adbd    : jdwp connection from 7012
+12-15 20:58:46.240  7012  7012 D CompatibilityChangeReporter: Compat change id reported: 171979766; UID 10165; state: ENABLED
+12-15 20:58:46.257  7012  7012 V GraphicsEnvironment: ANGLE Developer option for 'dev.trainchat.debug.test' set to: 'default'
+12-15 20:58:46.257  7012  7012 V GraphicsEnvironment: Neither updatable production driver nor prerelease driver is supported.
+12-15 20:58:46.260  7012  7012 D NetworkSecurityConfig: No Network Security Config specified, using platform default
+12-15 20:58:46.261  7012  7012 D NetworkSecurityConfig: No Network Security Config specified, using platform default
+12-15 20:58:46.332  7012  7033 D libEGL  : loaded /vendor/lib64/egl/libEGL_emulation.so
+12-15 20:58:46.335  7012  7033 D libEGL  : loaded /vendor/lib64/egl/libGLESv1_CM_emulation.so
+12-15 20:58:46.337  7012  7033 D libEGL  : loaded /vendor/lib64/egl/libGLESv2_emulation.so
+12-15 20:58:46.354  6967  6967 D LifecycleMonitor: Lifecycle status change: dev.trainchat.MainActivity@487b534 in: STOPPED
+12-15 20:58:46.354  6967  6967 V ActivityScenario: Update currentActivityStage to STOPPED, currentActivity=dev.trainchat.MainActivity@487b534
+12-15 20:58:46.382  6967  6967 D LifecycleMonitor: Lifecycle status change: dev.trainchat.MainActivity@487b534 in: DESTROYED
+12-15 20:58:46.382  6967  6967 V ActivityScenario: Update currentActivityStage to DESTROYED, currentActivity=null
+12-15 20:58:46.388   550  1809 W InputManager-JNI: Input channel object 'f80c13f dev.trainchat.debug/dev.trainchat.MainActivity (client)' was disposed without first being removed with the input manager!
+12-15 20:58:46.397  6967  6984 D IdlingRegistry: Unregistering idling resources: [androidx.compose.ui.test.EspressoLink@79d3b22]
+12-15 20:58:46.399   361   393 D goldfish-address-space: claimShared: Ask to claim region [0x3ee318000 0x3ee944000]
+12-15 20:58:46.402  6967  6984 I TestRunner: finished: mediaPermissionDeniedShowsRetryError(dev.trainchat.MainActivitySmokeTest)

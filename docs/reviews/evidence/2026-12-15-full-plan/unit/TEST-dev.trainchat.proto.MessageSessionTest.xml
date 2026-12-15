@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="dev.trainchat.proto.MessageSessionTest" tests="23" skipped="0" failures="0" errors="0" timestamp="2026-12-15T18:15:22.391Z" hostname="HOME-PC" time="0.07">
+  <properties/>
+  <testcase name="welcome after handshake sets welcomeReceived on both sides" classname="dev.trainchat.proto.MessageSessionTest" time="0.004"/>
+  <testcase name="hello with a proof for another room is rejected" classname="dev.trainchat.proto.MessageSessionTest" time="0.005"/>
+  <testcase name="ping is answered with pong and timestamps" classname="dev.trainchat.proto.MessageSessionTest" time="0.009"/>
+  <testcase name="both sides reach ready and learn each other" classname="dev.trainchat.proto.MessageSessionTest" time="0.003"/>
+  <testcase name="close is idempotent" classname="dev.trainchat.proto.MessageSessionTest" time="0.002"/>
+  <testcase name="second start does not create another session" classname="dev.trainchat.proto.MessageSessionTest" time="0.003"/>
+  <testcase name="protocol error from peer fails the session" classname="dev.trainchat.proto.MessageSessionTest" time="0.002"/>
+  <testcase name="bye marks session as closed by peer" classname="dev.trainchat.proto.MessageSessionTest" time="0.003"/>
+  <testcase name="media update refreshes peer media after handshake" classname="dev.trainchat.proto.MessageSessionTest" time="0.003"/>
+  <testcase name="hello proof is bound to the handshake transcript" classname="dev.trainchat.proto.MessageSessionTest" time="0.003"/>
+  <testcase name="silent peer leads to handshake timeout" classname="dev.trainchat.proto.MessageSessionTest" time="0.002"/>
+  <testcase name="incompatible protocol version is rejected" classname="dev.trainchat.proto.MessageSessionTest" time="0.002"/>
+  <testcase name="malformed handshake ends the session" classname="dev.trainchat.proto.MessageSessionTest" time="0.002"/>
+  <testcase name="guest hello carries its auth token to the host" classname="dev.trainchat.proto.MessageSessionTest" time="0.003"/>
+  <testcase name="signed hello proves key possession on both sides" classname="dev.trainchat.proto.MessageSessionTest" time="0.002"/>
+  <testcase name="hello with mismatched pinned host key is rejected" classname="dev.trainchat.proto.MessageSessionTest" time="0.003"/>
+  <testcase name="hello requires opposite roles" classname="dev.trainchat.proto.MessageSessionTest" time="0.005"/>
+  <testcase name="protocol v3 is rejected instead of downgrading signatures" classname="dev.trainchat.proto.MessageSessionTest" time="0.002"/>
+  <testcase name="host hello does not contain auth token" classname="dev.trainchat.proto.MessageSessionTest" time="0.003"/>
+  <testcase name="replayed hello after ready fails the session" classname="dev.trainchat.proto.MessageSessionTest" time="0.003"/>
+  <testcase name="long incoming device fields are trimmed on receive" classname="dev.trainchat.proto.MessageSessionTest" time="0.002"/>
+  <testcase name="long device name is trimmed when sent" classname="dev.trainchat.proto.MessageSessionTest" time="0.002"/>
+  <testcase name="hello with matching pinned host key is accepted" classname="dev.trainchat.proto.MessageSessionTest" time="0.002"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

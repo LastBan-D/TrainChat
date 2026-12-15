@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="dev.trainchat.data.SettingsStoreTest" tests="7" skipped="0" failures="0" errors="0" timestamp="2026-12-15T18:15:17.255Z" hostname="HOME-PC" time="0.1">
+  <properties/>
+  <testcase name="install device id is stable across calls" classname="dev.trainchat.data.SettingsStoreTest" time="0.015"/>
+  <testcase name="install token is stable and long enough for reconnection" classname="dev.trainchat.data.SettingsStoreTest" time="0.018"/>
+  <testcase name="picking another movie clears the previous name" classname="dev.trainchat.data.SettingsStoreTest" time="0.011"/>
+  <testcase name="audio offset survives a store re-read" classname="dev.trainchat.data.SettingsStoreTest" time="0.016"/>
+  <testcase name="re-picking the same movie keeps its name" classname="dev.trainchat.data.SettingsStoreTest" time="0.01"/>
+  <testcase name="first pick has no name to keep or clear" classname="dev.trainchat.data.SettingsStoreTest" time="0.011"/>
+  <testcase name="legacy plaintext install token is migrated without rotating it" classname="dev.trainchat.data.SettingsStoreTest" time="0.017"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

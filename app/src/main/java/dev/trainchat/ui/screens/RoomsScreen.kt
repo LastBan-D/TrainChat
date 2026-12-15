@@ -83,7 +83,7 @@ fun RoomsScreen(
     ) {
         item {
             Text(
-                text = "Комнаты",
+                text = stringResource(R.string.common_rooms),
                 style = MaterialTheme.typography.headlineMedium,
                 fontWeight = FontWeight.Bold,
             )
@@ -118,13 +118,13 @@ fun RoomsScreen(
                         onClick = onCreateRoom,
                         modifier = Modifier.weight(1f).height(48.dp),
                     ) {
-                        Text("Создать комнату")
+                        Text(stringResource(R.string.common_create_room))
                     }
                     FilledTonalButton(
                         onClick = onJoinRoom,
                         modifier = Modifier.weight(1f).height(48.dp),
                     ) {
-                        Text("Присоединиться")
+                        Text(stringResource(R.string.common_join_room))
                     }
                 }
             }

@@ -1,0 +1,2 @@
+12-15 20:59:10.051  6967  6984 I TestRunner: started: media metadata updates and persistence do not perform disk work on main(dev.trainchat.media.MediaLibraryStoreStrictModeTest)
+12-15 20:59:10.065  6967  6984 I TestRunner: finished: media metadata updates and persistence do not perform disk work on main(dev.trainchat.media.MediaLibraryStoreStrictModeTest)

@@ -8,12 +8,15 @@ import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
@@ -176,6 +179,10 @@ fun AppNavHost() {
         }
     }
 
+    fun navigateSingle(route: String) {
+        navController.navigate(route) { launchSingleTop = true }
+    }
+
     // Защищённый маршрут (chat/watch/join/create), восстановленный системой
     // после kill процесса, не должен открываться без комнаты: либо один раз
     // восстанавливаем сохранённую сессию, либо уходим на Home.
@@ -306,86 +313,93 @@ fun AppNavHost() {
             }
         },
     ) { innerPadding ->
-        NavHost(
-            navController = navController,
-            startDestination = Routes.HOME,
-            modifier = Modifier.padding(innerPadding),
+        Box(
+            modifier = Modifier.fillMaxSize().padding(innerPadding),
+            contentAlignment = Alignment.TopCenter,
         ) {
-            composable(Routes.HOME) {
-                HomeScreen(
-                    onCreateRoom = { navController.navigate(Routes.CREATE) },
-                    onJoinRoom = { navController.navigate(Routes.JOIN) },
-                    onLibrary = { openRoot(Routes.LIBRARY) },
-                    onRooms = { openRoot(Routes.ROOMS) },
-                    onWatch = { navController.navigate(Routes.WATCH) },
-                    onOpenChat = { navController.navigate(Routes.CHAT) },
-                    onRestoreSession = {
-                        if (AppGraph.hasSavedSession()) {
-                            val host = AppGraph.restoreLastSession()
-                            navController.navigate(if (host) Routes.CREATE else Routes.JOIN) {
-                                launchSingleTop = true
+            NavHost(
+                navController = navController,
+                startDestination = Routes.HOME,
+                modifier = if (currentRoute == Routes.WATCH && playerFullscreen) {
+                    Modifier.fillMaxSize()
+                } else {
+                    Modifier.widthIn(max = 960.dp).fillMaxHeight()
+                },
+            ) {
+                composable(Routes.HOME) {
+                    HomeScreen(
+                        onCreateRoom = { navigateSingle(Routes.CREATE) },
+                        onJoinRoom = { navigateSingle(Routes.JOIN) },
+                        onLibrary = { openRoot(Routes.LIBRARY) },
+                        onRooms = { openRoot(Routes.ROOMS) },
+                        onWatch = { navigateSingle(Routes.WATCH) },
+                        onOpenChat = { navigateSingle(Routes.CHAT) },
+                        onRestoreSession = {
+                            if (AppGraph.hasSavedSession()) {
+                                val host = AppGraph.restoreLastSession()
+                                navigateSingle(if (host) Routes.CREATE else Routes.JOIN)
                             }
-                        }
-                    },
-                    state = homeState,
-                )
-            }
+                        },
+                        state = homeState,
+                    )
+                }
 
-            composable(Routes.LIBRARY) {
-                LibraryScreen(
-                    onOpenPlayer = { navController.navigate(Routes.WATCH) },
-                    state = libraryState,
-                )
-            }
+                composable(Routes.LIBRARY) {
+                    LibraryScreen(
+                        onOpenPlayer = { navigateSingle(Routes.WATCH) },
+                        state = libraryState,
+                    )
+                }
 
-            composable(Routes.ROOMS) {
-                RoomsScreen(
-                    onCreateRoom = { navController.navigate(Routes.CREATE) },
-                    onJoinRoom = { navController.navigate(Routes.JOIN) },
-                    onOpenWatch = { navController.navigate(Routes.WATCH) },
-                    onOpenChat = { navController.navigate(Routes.CHAT) },
-                    state = roomsState,
-                )
-            }
+                composable(Routes.ROOMS) {
+                    RoomsScreen(
+                        onCreateRoom = { navigateSingle(Routes.CREATE) },
+                        onJoinRoom = { navigateSingle(Routes.JOIN) },
+                        onOpenWatch = { navigateSingle(Routes.WATCH) },
+                        onOpenChat = { navigateSingle(Routes.CHAT) },
+                        state = roomsState,
+                    )
+                }
 
-            composable(Routes.SETTINGS) {
-                SettingsScreen(
-                    onDiagnostics = { navController.navigate(Routes.DIAGNOSTICS) },
-                    state = settingsState,
-                )
-            }
+                composable(Routes.SETTINGS) {
+                    SettingsScreen(
+                        onDiagnostics = { navigateSingle(Routes.DIAGNOSTICS) },
+                        state = settingsState,
+                    )
+                }
 
-            composable(Routes.CREATE) {
-                CreateRoomScreen(onBack = { navController.popBackStack() })
-            }
+                composable(Routes.CREATE) {
+                    CreateRoomScreen(onBack = { navController.popBackStack() })
+                }
 
-            composable(Routes.JOIN) {
-                JoinRoomScreen(
-                    onBack = { navController.popBackStack() },
-                    onOpenChat = { navController.navigate(Routes.CHAT) },
-                    onOpenWatch = { navController.navigate(Routes.WATCH) },
-                    state = joinState,
-                )
-            }
+                composable(Routes.JOIN) {
+                    JoinRoomScreen(
+                        onBack = { navController.popBackStack() },
+                        onOpenChat = { navigateSingle(Routes.CHAT) },
+                        onOpenWatch = { navigateSingle(Routes.WATCH) },
+                        state = joinState,
+                    )
+                }
 
-            composable(Routes.WATCH) {
-                PlayerScreen(
-                    onBack = { navController.popBackStack() },
-                    onOpenChat = { navController.navigate(Routes.CHAT) },
-                    onOpenSettings = { navController.navigate(Routes.SETTINGS) },
-                    onOpenDiagnostics = { navController.navigate(Routes.DIAGNOSTICS) },
-                    onOpenLibrary = { navController.navigate(Routes.LIBRARY) },
-                    onFullscreenChange = { playerFullscreen = it },
-                    state = playerState,
-                )
-            }
+                composable(Routes.WATCH) {
+                    PlayerScreen(
+                        onBack = { navController.popBackStack() },
+                        onOpenChat = { navigateSingle(Routes.CHAT) },
+                        onOpenSettings = { navigateSingle(Routes.SETTINGS) },
+                        onOpenDiagnostics = { navigateSingle(Routes.DIAGNOSTICS) },
+                        onOpenLibrary = { navigateSingle(Routes.LIBRARY) },
+                        onFullscreenChange = { playerFullscreen = it },
+                        state = playerState,
+                    )
+                }
 
-            composable(Routes.CHAT) {
-                ChatScreen(onBack = { navController.popBackStack() }, state = chatState)
-            }
+                composable(Routes.CHAT) {
+                    ChatScreen(onBack = { navController.popBackStack() }, state = chatState)
+                }
 
-            composable(Routes.DIAGNOSTICS) {
-                DiagnosticsScreen(onBack = { navController.popBackStack() })
+                composable(Routes.DIAGNOSTICS) {
+                    DiagnosticsScreen(onBack = { navController.popBackStack() })
+                }
             }
         }
     }
@@ -482,7 +496,9 @@ private fun HistoryStatus() {
     val roomsIssue by RoomHistoryRepository.issue.collectAsState()
     if (chatIssue == null && roomsIssue == null) return
 
-    Column(Modifier.statusBarsPadding()) {
+    // Scaffold уже применяет status bar inset к своему topBar slot. Повторный
+    // statusBarsPadding здесь сдвигал баннер ошибки и следующий экран вниз.
+    Column {
         val chatMessage = when (chatIssue) {
             HistoryIssue.Read -> R.string.chat_history_read_error
             HistoryIssue.Save, HistoryIssue.Switch -> R.string.chat_history_save_error

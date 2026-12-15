@@ -36,6 +36,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -48,15 +49,15 @@ import dev.trainchat.ui.theme.LocalTcStatusColors
 
 data class TcTab(
     val route: String,
-    val label: String,
+    val label: Int,
     val icon: ImageVector,
 )
 
 val TcRootTabs = listOf(
-    TcTab("home", "Главная", Icons.Filled.Home),
-    TcTab("library", "Библиотека", Icons.AutoMirrored.Filled.List),
-    TcTab("rooms", "Комнаты", Icons.Filled.Person),
-    TcTab("settings", "Настройки", Icons.Filled.Settings),
+    TcTab("home", R.string.common_home, Icons.Filled.Home),
+    TcTab("library", R.string.common_library, Icons.AutoMirrored.Filled.List),
+    TcTab("rooms", R.string.common_rooms, Icons.Filled.Person),
+    TcTab("settings", R.string.common_settings, Icons.Filled.Settings),
 )
 
 @Composable
@@ -64,21 +65,24 @@ fun TcBottomNav(
     currentRoute: String?,
     onNavigate: (String) -> Unit,
 ) {
+    val showLabels = LocalDensity.current.fontScale < 1.3f
     NavigationBar(
         containerColor = MaterialTheme.colorScheme.surface,
         tonalElevation = 3.dp,
     ) {
         TcRootTabs.forEach { tab ->
+            val label = stringResource(tab.label)
             NavigationBarItem(
                 selected = currentRoute == tab.route,
                 onClick = { onNavigate(tab.route) },
+                alwaysShowLabel = showLabels,
                 icon = {
                     Icon(
                         imageVector = tab.icon,
-                        contentDescription = tab.label,
+                        contentDescription = label,
                     )
                 },
-                label = { Text(tab.label, maxLines = 1) },
+                label = if (showLabels) ({ Text(label, maxLines = 2) }) else null,
                 colors = NavigationBarItemDefaults.colors(
                     selectedIconColor = MaterialTheme.colorScheme.primary,
                     selectedTextColor = MaterialTheme.colorScheme.primary,
@@ -187,7 +191,6 @@ fun TcStatusPill(
             text = presentation.title,
             style = MaterialTheme.typography.labelLarge,
             color = MaterialTheme.colorScheme.onSurface,
-            maxLines = 1,
         )
     }
 }

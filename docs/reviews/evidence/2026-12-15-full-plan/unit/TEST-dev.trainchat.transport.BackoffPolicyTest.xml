@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="dev.trainchat.transport.BackoffPolicyTest" tests="3" skipped="0" failures="0" errors="0" timestamp="2026-12-15T18:15:22.535Z" hostname="HOME-PC" time="0.0">
+  <properties/>
+  <testcase name="caps at maximum" classname="dev.trainchat.transport.BackoffPolicyTest" time="0.0"/>
+  <testcase name="grows exponentially" classname="dev.trainchat.transport.BackoffPolicyTest" time="0.0"/>
+  <testcase name="first attempt waits one second" classname="dev.trainchat.transport.BackoffPolicyTest" time="0.0"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

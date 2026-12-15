@@ -1,0 +1,2 @@
+12-15 20:59:12.068 15177 15195 I TestRunner: started: migrates232ChatAndRoomHistory(dev.trainchat.data.ReleasedHistoryMigrationTest)
+12-15 20:59:12.179 15177 15195 I TestRunner: finished: migrates232ChatAndRoomHistory(dev.trainchat.data.ReleasedHistoryMigrationTest)

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="dev.trainchat.crypto.HkdfTest" tests="3" skipped="0" failures="0" errors="0" timestamp="2026-12-15T18:15:15.791Z" hostname="HOME-PC" time="0.003">
+  <properties/>
+  <testcase name="long output is deterministic" classname="dev.trainchat.crypto.HkdfTest" time="0.0"/>
+  <testcase name="rfc 5869 test case 1" classname="dev.trainchat.crypto.HkdfTest" time="0.002"/>
+  <testcase name="rfc 5869 test case 3 - empty salt and info" classname="dev.trainchat.crypto.HkdfTest" time="0.0"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

@@ -19,12 +19,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -38,6 +40,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -65,7 +71,12 @@ internal fun MessageBubble(
 ) {
     var menuVisible by remember { mutableStateOf(false) }
     var showPhoto by remember { mutableStateOf(false) }
+    var confirmDelete by remember { mutableStateOf(false) }
     val photoLabel = stringResource(R.string.common_photo)
+    val messageActionsLabel = stringResource(R.string.common_message_actions)
+    val replyLabel = stringResource(R.string.common_reply)
+    val deleteLabel = stringResource(R.string.common_delete)
+    val messageState = messageStateDescription(message)
 
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -76,9 +87,19 @@ internal fun MessageBubble(
                 modifier = Modifier
                     .widthIn(max = 300.dp)
                     .combinedClickable(
-                        onClick = { },
+                        onClick = { menuVisible = true },
+                        onLongClickLabel = messageActionsLabel,
                         onLongClick = { menuVisible = true },
-                    ),
+                    )
+                    .semantics {
+                        if (messageState.isNotEmpty()) stateDescription = messageState
+                        customActions = listOf(
+                            CustomAccessibilityAction(messageActionsLabel) {
+                                menuVisible = true
+                                true
+                            },
+                        )
+                    },
                 colors = CardDefaults.cardColors(
                     containerColor = if (message.isMine) {
                         MaterialTheme.colorScheme.primaryContainer
@@ -115,7 +136,7 @@ internal fun MessageBubble(
                                 )
                                 Text(
                                     text = quoted.text.ifBlank {
-                                        if (quoted.imageBase64 != null) photoLabel else "Сообщение"
+                                        if (quoted.imageBase64 != null) photoLabel else stringResource(R.string.common_message)
                                     },
                                     style = MaterialTheme.typography.bodySmall,
                                     maxLines = 2,
@@ -238,7 +259,7 @@ internal fun MessageBubble(
                 onDismissRequest = { menuVisible = false },
             ) {
                 DropdownMenuItem(
-                    text = { Text("Ответить") },
+                    text = { Text(replyLabel) },
                     onClick = {
                         menuVisible = false
                         onReply()
@@ -281,14 +302,46 @@ internal fun MessageBubble(
                     )
                 }
                 DropdownMenuItem(
-                    text = { Text("Удалить") },
+                    text = { Text(deleteLabel) },
                     onClick = {
                         menuVisible = false
-                        onDelete()
+                        confirmDelete = true
                     },
                 )
             }
         }
+    }
+
+    if (confirmDelete) {
+        AlertDialog(
+            onDismissRequest = { confirmDelete = false },
+            title = { Text(stringResource(R.string.common_confirm_delete_message_title)) },
+            text = { Text(stringResource(R.string.common_confirm_delete_message_body)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmDelete = false
+                    onDelete()
+                }) { Text(deleteLabel) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDelete = false }) {
+                    Text(stringResource(R.string.common_cancel))
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun messageStateDescription(message: ChatMessage): String = if (!message.isMine) {
+    ""
+} else {
+    when (message.status) {
+        MessageStatus.Sending -> stringResource(R.string.chat_state_sending)
+        MessageStatus.Failed -> stringResource(R.string.chat_state_failed)
+        MessageStatus.Sent -> stringResource(R.string.chat_state_sent)
+        MessageStatus.Delivered -> stringResource(R.string.chat_state_delivered)
+        MessageStatus.Read -> stringResource(R.string.chat_state_read)
     }
 }
 

@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="dev.trainchat.connect.ConnectionManagerTest" tests="26" skipped="0" failures="0" errors="0" timestamp="2026-12-15T18:15:11.145Z" hostname="HOME-PC" time="4.262">
+  <properties/>
+  <testcase name="closing a stale established attempt before join does not block the new session" classname="dev.trainchat.connect.ConnectionManagerTest" time="0.41"/>
+  <testcase name="host closeRoom delivers bye and stops guest reconnect" classname="dev.trainchat.connect.ConnectionManagerTest" time="0.223"/>
+  <testcase name="approved guest reconnects without second approval" classname="dev.trainchat.connect.ConnectionManagerTest" time="0.081"/>
+  <testcase name="first signed chat after welcome crosses the room with its author" classname="dev.trainchat.connect.ConnectionManagerTest" time="0.063"/>
+  <testcase name="guest closeRoom closes host room too" classname="dev.trainchat.connect.ConnectionManagerTest" time="0.064"/>
+  <testcase name="reopening the same room requires approval again" classname="dev.trainchat.connect.ConnectionManagerTest" time="0.256"/>
+  <testcase name="no room address prevents wildcard hosting" classname="dev.trainchat.connect.ConnectionManagerTest" time="0.024"/>
+  <testcase name="host approves guest before connected" classname="dev.trainchat.connect.ConnectionManagerTest" time="0.057"/>
+  <testcase name="host rejects guest" classname="dev.trainchat.connect.ConnectionManagerTest" time="0.049"/>
+  <testcase name="guest with exactly 32 char authToken reconnects without second approval" classname="dev.trainchat.connect.ConnectionManagerTest" time="0.074"/>
+  <testcase name="new room requires approval again for previously approved guest" classname="dev.trainchat.connect.ConnectionManagerTest" time="0.244"/>
+  <testcase name="host scoped token of another install differs for the same host" classname="dev.trainchat.connect.ConnectionManagerTest" time="0.018"/>
+  <testcase name="guest with short authToken needs approval again after reconnect" classname="dev.trainchat.connect.ConnectionManagerTest" time="0.057"/>
+  <testcase name="host does not disclose its install token to guest" classname="dev.trainchat.connect.ConnectionManagerTest" time="0.05"/>
+  <testcase name="closing a stale established attempt keeps the live session" classname="dev.trainchat.connect.ConnectionManagerTest" time="0.022"/>
+  <testcase name="an approved guest that changes device id needs approval again" classname="dev.trainchat.connect.ConnectionManagerTest" time="0.037"/>
+  <testcase name="late handshake of stale attempt does not close new session" classname="dev.trainchat.connect.ConnectionManagerTest" time="0.219"/>
+  <testcase name="another install with the same device id still needs approval" classname="dev.trainchat.connect.ConnectionManagerTest" time="0.053"/>
+  <testcase name="host scoped token is stable per host and differs across hosts" classname="dev.trainchat.connect.ConnectionManagerTest" time="0.013"/>
+  <testcase name="wrong psk fails guest and host stays open" classname="dev.trainchat.connect.ConnectionManagerTest" time="0.042"/>
+  <testcase name="unsigned chat from a signed peer is dropped" classname="dev.trainchat.connect.ConnectionManagerTest" time="1.056"/>
+  <testcase name="waiting guest does not connect after host closes room" classname="dev.trainchat.connect.ConnectionManagerTest" time="0.221"/>
+  <testcase name="host stays open while second guest handshake is in progress" classname="dev.trainchat.connect.ConnectionManagerTest" time="0.231"/>
+  <testcase name="starting a new room right after closeRoom is not cancelled" classname="dev.trainchat.connect.ConnectionManagerTest" time="0.588"/>
+  <testcase name="room remains connected when local address inventory refreshes" classname="dev.trainchat.connect.ConnectionManagerTest" time="0.029"/>
+  <testcase name="unknown guest with another id still needs approval" classname="dev.trainchat.connect.ConnectionManagerTest" time="0.063"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

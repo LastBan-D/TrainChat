@@ -87,11 +87,14 @@ internal fun PlaybackSyncBridge(
                 if (playbackState == Player.STATE_ENDED) {
                     // Хост комнаты управляет концом фильма; гость ждёт его
                     // синхронизацию, чтобы не уйти вперёд самостоятельно.
-                    val connected = connection.status.value == ConnectionStatus.Connected
-                    if (!connected || connection.isHost) {
+                    val endPolicy = playbackEndPolicy(
+                        isConnected = connection.status.value == ConnectionStatus.Connected,
+                        isHost = connection.isHost,
+                    )
+                    if (endPolicy.restartLocalPlayer) {
                         player.seekTo(0)
                         player.play()
-                        if (connected && connection.isHost) publishState(0, true)
+                        if (endPolicy.publishHostRestart) publishState(0, true)
                     }
                 }
             }
@@ -102,15 +105,19 @@ internal fun PlaybackSyncBridge(
                 reason: Int,
             ) {
                 if (reason != SEEK_DISCONTINUITY) return
-                if (connection.isHost) {
-                    DiagnosticsLog.add("хост: перемотка → ${newPosition.positionMs} мс")
-                    publishImmediately(newPosition.positionMs)
-                } else if (!RemoteControlGuard.shouldSuppress(newPosition.positionMs)) {
-                    sync.noteLocalChange()
-                    DiagnosticsLog.add("гость: перемотка → ${newPosition.positionMs} мс")
-                    uiScope.launch {
-                        bestEffort {
-                            sync.sendCommand(PlaybackAction.SEEK, newPosition.positionMs)
+                when (playbackSeekRoute(connection.isHost)) {
+                    PlaybackSeekRoute.HostAnchor -> {
+                        DiagnosticsLog.add("хост: перемотка → ${newPosition.positionMs} мс")
+                        publishImmediately(newPosition.positionMs)
+                    }
+
+                    PlaybackSeekRoute.GuestCommand -> if (!RemoteControlGuard.shouldSuppress(newPosition.positionMs)) {
+                        sync.noteLocalChange()
+                        DiagnosticsLog.add("гость: перемотка → ${newPosition.positionMs} мс")
+                        uiScope.launch {
+                            bestEffort {
+                                sync.sendCommand(PlaybackAction.SEEK, newPosition.positionMs)
+                            }
                         }
                     }
                 }

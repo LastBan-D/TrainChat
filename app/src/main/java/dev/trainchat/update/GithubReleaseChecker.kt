@@ -1,0 +1,89 @@
+package dev.trainchat.update
+
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+
+data class GithubRelease(val version: String, val url: String)
+
+sealed interface VersionCheckResult {
+    data class UpdateAvailable(val release: GithubRelease) : VersionCheckResult
+    data class UpToDate(val release: GithubRelease) : VersionCheckResult
+    data class Failed(val reason: Reason) : VersionCheckResult
+
+    enum class Reason { NETWORK, INVALID_RESPONSE }
+}
+
+/** Explicit, one-shot release lookup. No background requests or usage analytics. */
+object GithubReleaseChecker {
+    private val versionPattern = Regex("""^v?(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$""")
+    private class InvalidReleaseException : Exception()
+
+    suspend fun check(currentVersion: String): VersionCheckResult = check(currentVersion, ::fetchLatest)
+
+    internal suspend fun check(
+        currentVersion: String,
+        loadLatest: suspend () -> GithubRelease,
+    ): VersionCheckResult {
+        val current = parseVersion(currentVersion) ?: return VersionCheckResult.Failed(VersionCheckResult.Reason.INVALID_RESPONSE)
+        val latest = try {
+            loadLatest()
+        } catch (_: InvalidReleaseException) {
+            return VersionCheckResult.Failed(VersionCheckResult.Reason.INVALID_RESPONSE)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: IOException) {
+            return VersionCheckResult.Failed(VersionCheckResult.Reason.NETWORK)
+        } catch (_: Exception) {
+            return VersionCheckResult.Failed(VersionCheckResult.Reason.NETWORK)
+        }
+        val available = parseVersion(latest.version)
+            ?: return VersionCheckResult.Failed(VersionCheckResult.Reason.INVALID_RESPONSE)
+        return if (available > current) {
+            VersionCheckResult.UpdateAvailable(latest)
+        } else {
+            VersionCheckResult.UpToDate(latest)
+        }
+    }
+
+    internal fun parseRelease(json: String): GithubRelease? = runCatching {
+        val objectValue = Json.parseToJsonElement(json).jsonObject
+        val tag = objectValue.getValue("tag_name").jsonPrimitive.content
+        val url = objectValue.getValue("html_url").jsonPrimitive.content
+        require(url.startsWith("https://github.com/LastBan-D/TrainChat/releases/"))
+        require(parseVersion(tag) != null)
+        GithubRelease(version = tag.removePrefix("v"), url = url)
+    }.getOrNull()
+
+    private suspend fun fetchLatest(): GithubRelease = withContext(Dispatchers.IO) {
+        val connection = URL("https://api.github.com/repos/LastBan-D/TrainChat/releases/latest")
+            .openConnection() as HttpURLConnection
+        try {
+            connection.requestMethod = "GET"
+            connection.connectTimeout = 10_000
+            connection.readTimeout = 10_000
+            connection.setRequestProperty("Accept", "application/vnd.github+json")
+            connection.setRequestProperty("User-Agent", "TrainChat-Android")
+            if (connection.responseCode !in 200..299) throw IOException("GitHub returned HTTP ${connection.responseCode}")
+            val payload = connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            parseRelease(payload) ?: throw InvalidReleaseException()
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    private fun parseVersion(value: String): Version? {
+        val match = versionPattern.matchEntire(value) ?: return null
+        return Version(match.groupValues[1].toInt(), match.groupValues[2].toInt(), match.groupValues[3].toInt())
+    }
+
+    private data class Version(val major: Int, val minor: Int, val patch: Int) : Comparable<Version> {
+        override fun compareTo(other: Version): Int = compareValuesBy(this, other, Version::major, Version::minor, Version::patch)
+    }
+}

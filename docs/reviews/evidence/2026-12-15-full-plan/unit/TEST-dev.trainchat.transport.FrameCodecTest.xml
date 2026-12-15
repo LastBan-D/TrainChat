@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="dev.trainchat.transport.FrameCodecTest" tests="7" skipped="0" failures="0" errors="0" timestamp="2026-12-15T18:15:22.545Z" hostname="HOME-PC" time="0.002">
+  <properties/>
+  <testcase name="truncated frame is an error" classname="dev.trainchat.transport.FrameCodecTest" time="0.0"/>
+  <testcase name="reader handles stream one byte at a time" classname="dev.trainchat.transport.FrameCodecTest" time="0.001"/>
+  <testcase name="oversized frame is rejected" classname="dev.trainchat.transport.FrameCodecTest" time="0.001"/>
+  <testcase name="reader parses several frames" classname="dev.trainchat.transport.FrameCodecTest" time="0.0"/>
+  <testcase name="reader supports empty payload" classname="dev.trainchat.transport.FrameCodecTest" time="0.0"/>
+  <testcase name="encode adds big endian length" classname="dev.trainchat.transport.FrameCodecTest" time="0.0"/>
+  <testcase name="decode returns payload" classname="dev.trainchat.transport.FrameCodecTest" time="0.0"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

@@ -11,6 +11,7 @@ import dev.trainchat.proto.MessageSessionState
 import dev.trainchat.proto.Role
 import dev.trainchat.proto.SystemEvent
 import dev.trainchat.proto.SystemEventKind
+import dev.trainchat.sync.SyncEngine
 import dev.trainchat.transport.FakeLinkPair
 import dev.trainchat.transport.Link
 import java.util.Base64
@@ -143,6 +144,10 @@ class VirtualPhonesIntegrationTest {
         guestTransport.attach(guestLink.session)
         hostChat.start()
         guestChat.start()
+        val hostSync = SyncEngine(hostTransport, backgroundScope, isHost = { true })
+        val guestSync = SyncEngine(guestTransport, backgroundScope, isHost = { false })
+        hostSync.start()
+        guestSync.start()
         runCurrent()
 
         // Текст
@@ -195,6 +200,11 @@ class VirtualPhonesIntegrationTest {
         assertEquals(90_000, photo.imageBase64?.length)
         assertEquals("фото", photo.text)
 
+        // Playback seek travels over the same authenticated two-peer channel.
+        hostSync.publish(positionMs = 125_000, playing = false)
+        runCurrent()
+        assertEquals(125_000L, guestSync.correctionFor(currentPositionMs = 0)?.seekToMs)
+
         // Удаление своего у обоих
         val guestMessageId = guestChat.messages.value.first { it.text == "ответ" }.id
         guestChat.delete(guestMessageId)
@@ -226,6 +236,8 @@ class VirtualPhonesIntegrationTest {
 
         hostChat.close()
         guestChat.close()
+        hostSync.stop()
+        guestSync.stop()
     }
 
     @Test

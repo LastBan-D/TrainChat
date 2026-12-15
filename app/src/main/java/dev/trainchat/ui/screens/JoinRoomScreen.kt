@@ -135,7 +135,7 @@ fun JoinRoomScreen(
             .fillMaxSize()
             .windowInsetsPadding(WindowInsets.ime.exclude(WindowInsets.navigationBars)),
     ) {
-        TcScreenTopBar(title = "Присоединиться", onBack = onBack)
+        TcScreenTopBar(title = stringResource(R.string.common_join_room), onBack = onBack)
 
         Column(
             modifier = Modifier

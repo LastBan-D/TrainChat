@@ -11,9 +11,11 @@ import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.qrcode.QRCodeWriter
+import dev.trainchat.R
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -45,7 +47,7 @@ fun QrCode(
         } else {
             Image(
                 bitmap = ready.asImageBitmap(),
-                contentDescription = "QR-код для подключения",
+                contentDescription = stringResource(R.string.lib_qr_description),
                 modifier = Modifier.matchParentSize(),
             )
         }

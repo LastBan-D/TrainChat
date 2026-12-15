@@ -1,0 +1,95 @@
+# TrainChat 2.4.0 — полный аудит плана
+
+**Дата аудита:** 15.12.2026  
+**Область:** все пункты R0-01…R6-06 и решения по предложениям этапа 7.  
+**Ветка/исходный HEAD при начале проверки:** `plan/2.4-acceptance`, `92c37a18356a3138778dbaa859d39bedfdd8f05a`. В этой точке рабочее дерево уже содержало незакоммиченные изменения этапов 4–5; они сохранены и проверены. Этот SHA сам по себе **не является SHA финального релизного кандидата**.  
+**Решение на момент аудита:** локальные автоматические gates проходят, но этап 6 и публикация не закрыты. До чистого финального SHA, полной ручной матрицы на APK этого SHA и hosted CI тег/Release запрещены.
+
+## Сводка проверок текущего дерева
+
+| Проверка | Результат | Ограничение/артефакт |
+|---|---|---|
+| JVM unit/Robolectric | 501 тест, 0 failures, 0 errors, 0 skipped | `app/build/test-results/testDebugUnitTest/` (локальный build output) |
+| Instrumentation | API 31: 15/15; API 36: 15/15; ошибок и пропусков нет | Два AVD `TrainChat_API31` и `TrainChat_API36b`; XML в `app/build/outputs/androidTest-results/connected/debug/` |
+| Python | 14/14 | `python -m unittest discover -s tools` |
+| Locale parity | ключи, plural-формы и placeholders совпадают | `python tools/check_locales.py` |
+| JaCoCo | 27,70% line coverage (2 892/10 442), gate 25% пройден | `app/build/reports/coverage/test/debug/report.xml` |
+| Lint / ktlint / detekt | успешно; lint без errors | `app/build/reports/lint-results-debug.html`; остаются Android compatibility warnings/hints |
+| Process-death smoke | API 31 и API 36 пройдены | `python tools/process_death_smoke.py`, debug package |
+| Baseline Profile | генерация завершилась на API 36 AVD; 15 851 rules, 1 629 075 bytes | `app/src/release/generated/baselineProfiles/baseline-prof.txt`; `coldStartup` пропускается profile-generation runner, startup profile rules не генерируются |
+| APK packaging | подписанный release APK проверен, 2.4.0/36, minSdk 31, 16 permissions, `WAKE_LOCK` отсутствует | Предварительный артефакт из незакоммиченного дерева, не публикационный кандидат: SHA-256 `fe582fd8e81c0a53479181083d65836b5d355f548a2f1591a1a0d6392d6648b9`; verifier подтвердил v3 и production cert SHA-256 `57924ea72ad0e2a935d0d7928acc9275f1c3e767f8c0600db5e0418ff1cb7d9d` |
+| AAB | Gradle собрал AAB; `jarsigner -verify` вывел `jar verified`; пакет/version проверены по APK | Предварительный AAB SHA-256 `9b2d07346e6e4460be4787b35112d1894c918969135e7e473cb4d0d5c49dda55`, 9 109 302 bytes. Нужен повтор из чистого финального SHA и отдельная проверка bundle manifest |
+| Реальная ручная проверка GitHub | кнопка Settings отправила запрос; UI показал последнюю опубликованную версию 2.3.3 | Проверена одна явная проверка на API 36, не фоновый сетевой мониторинг |
+| Release smoke | APK установлен и холодно запущен на API 31 и API 36; затем 2.3.3 установлен поверх (downgrade через `adb -d`) без удаления app data | Требуется повторить upgrade 2.3.3 → финальный APK из чистого SHA и проверить сохранение заранее созданной пользовательской истории |
+
+Первая попытка lint нашла нарушения форматирования в добавленном Android-тесте и новые Detekt findings в затронутом коде; они исправлены. Повторный запуск `lintDebug`, `ktlintCheck`, `detekt` прошёл. В диагностическом выводе `jarsigner` для AAB также есть стандартное предупреждение о self-signed сертификате и чтении ZIP entries через `JarInputStream`; подпись подтверждена `jar verified`, fingerprint совпал с ожидаемым production certificate. Артефакты из незакоммиченного дерева приведены только для трассировки, публиковать их нельзя.
+
+## Этапы 0–5: аудит по каждому ID
+
+Этапы 0–5 оценены по критериям `PLAN.md` и специализированным отчётам. Более поздние отчёты и результаты на текущем дереве имеют приоритет над исходными снимками. Этап 0 опирается на отчёт завершения от 14.12, который дополняет его исторический аудит. Пункты с отмеченными ограничениями не трактуются как безусловная проверка на физических устройствах.
+
+| ID | Статус по критерию | Код/доказательство | Ограничение и актуальность |
+|---|---|---|---|
+| R0-01 | Закрыт по аудиту | key/config вынесены за пределы repo; `docs/reviews/2026-12-14-stage0-completion.md` | В этом запуске значения секрета не читались; перед публикацией повторить ACL/наличие ключа. |
+| R0-02 | Закрыт | U/C/P/M/N/L matrix содержится в `PLAN.md`, этап 3 имеет подробный сценарный отчёт | Исторические APK этапа 3 устарели для 2.4.0 final. |
+| R0-03 | Закрыт на этапе 0 | `PlaybackService`, MediaSession, foreground playback; stage0 completion; последующая проверка R3/R5 | В текущей сборке нужен релизный повтор полной фоновой матрицы. |
+| R0-04 | Закрыт на этапе 0 | `BackgroundPauseController`, policy tests; stage0 completion / unit suite | Длительные OEM фоновые ограничения не проверялись. |
+| R0-05 | Закрыт по AVD/test evidence | `SessionRestorePolicy`, `rememberSaveable`, process-death; stage0 completion, stage5 audit, текущий debug smoke 31/36 | Текущая проверка debug; финальный release smoke входит в R6. |
+| R0-06 | Закрыт по тестам протокола/криптографии | Подписанные ack/playback, авторство фото, channel binding, host key pinning; stage0 completion | Межсетевые сценарии ограничены двумя AVD; независимый cross-process harness не поставлен (см. R5-02). |
+| R0-07 | Закрыт по реализации и локальному CI-пути | pinned actions, JDK 21, release verifier; `.github/workflows/ci.yml`, `.github/scripts/verify-release-apk.sh` | Hosted workflow и CodeQL в этой задаче не запускались. |
+| R1-01 | Закрыт | `ChatRepositoryTest`, `ChatSigningTest`, `VirtualPhonesIntegrationTest`; `2026-12-15-stage1-audit.md` | Изменения этапа 4–6 требуют проверки на финальном release APK. |
+| R1-02 | Закрыт | уведомления/FGS, разрешение notification, manifest и session-action tests; stage1 audit | На реальных OEM Android не проверено. |
+| R1-03 | Закрыт | `WifiPermissionsTest`, `MediaPermissionsTest`, instrumentation на API 31/36; stage1 audit | Воспроизводимость зависит от системных permission dialog; физического устройства нет. |
+| R1-04 | Закрыт | `WifiRetryPolicyTest`, `ConnectionManagerTest`, `VirtualPhonesIntegrationTest`; stage1 audit | Wi-Fi/cellular switching и WPA3 не проверялись на телефонах. |
+| R1-05 | Закрыт по реализации/сокет-тестам | `TcpServerTest` проверяет bind и недоступный адрес; stage1 audit | OEM interface naming/реальные сетевые интерфейсы требуют device acceptance. |
+| R1-06 | Закрыт с ограничением | `PlaybackControllerReleaseTest`; P-01 вручную на API 36, evidence в stage1 audit | Ручной dock/chat Back-flow на двух физических устройствах не проверялся. |
+| R1-07 | Закрыт | atomic write/recovery, schema migration, encrypted token tests; stage1 audit | Текущая per-room migration дополнительно проверена в R6 instrumentation. |
+| R1-08 | Закрыт | лимиты payload/image/order/author tests; stage1 audit | Размеры истории остаются лимитированы на комнату: 200 сообщений/10 фото. |
+| R1-09 | Закрыт по тестам и дереву UI | `FLAG_SECURE`, clipboard, redaction, QR/URI checks; stage1 audit | Не заменяет отдельный TalkBack прогон R4-01. |
+| R2-01 | Закрыт | state-holder/component tests; `2026-12-15-stage2-audit.md` | UI composition coverage — Robolectric/AVD. |
+| R2-02 | Закрыт | router/verifier/roster, peer queues и partial delivery; stage2 unit/stress tests | Трёх-peer stress не расширяет пользовательский релизный предел; multi-peer расширение отложено. |
+| R2-03 | Закрыт | архитектурные Python guards, ports, enums и connection policies; stage2 audit | Критерий подтверждён автоматическими guards, не отдельным архитектурным review сторонней команды. |
+| R2-04 | Закрыт по StrictMode | I/O вынесен на IO; instrumented StrictMode API 31/36; stage2 audit | AVD frame-overrun высокий; отсутствие физического jank не утверждается. |
+| R2-05 | Закрыт по локальным сборкам/CI-конфигурации | JDK 21, pinned actions, JaCoCo, Baseline Profile, macrobenchmark; stage2 audit | Hosted CI на текущем SHA не выполнен. Baseline Profile повторно сгенерирован локально на API 36. |
+| R2-06 | Закрыт | old/current/future golden schemas; migration instrumented tests; stage2 audit | Установленные fixtures не покрывают OEM-specific storage failures. |
+| R3-01 | Закрыт на прежнем release APK | Полная матрица U/C/P/M/N/L; `2026-12-15-stage3-audit.md` | Этот APK SHA `44b036…` устарел после изменений этапов 4–6. Матрицу нужно повторить на финальном SHA. |
+| R3-02 | Закрыт на прежнем APK | Два AVD API 31/36, общая сеть/hotspot, текст/фото/seek/reconnect; stage3 audit | Не доказывает работу на физических сетевых чипах. |
+| R3-03 | Закрыт на прежнем APK | Media controls, lock screen, quick reply; stage3 audit | Финальный APK должен повторить release acceptance. |
+| R3-04 | Закрыт по прежнему APK и текущему debug smoke | kill на Chat/Player/Join в stage3; process-death script API31/36 | Текущая release matrix ещё не повторена полностью. |
+| R3-05 | Закрыт на прежнем APK | partial media access/revoke/retry на API36; stage3 audit | Требуется повторить затронутый сценарий на финальном релизе по необходимости. |
+| R4-01 | Закрыт с ручным ограничением | `AccessibilityContrastTest`, semantics/UI tree; `2026-12-15-stage4-audit.md` | TalkBack вручную и Accessibility Scanner не выполнены; Scanner отсутствует в AVD. |
+| R4-02 | Закрыт | destructive confirmations, search reset, single-top, in-flight guard; stage4 audit | Проверки на AVD; не внешний usability review. |
+| R4-03 | Закрыт по ресурсам/автоматике и экранным сценариям | resources/plurals, 200% font, landscape/tablet, evidence stage4 | Полнота русского/английского языка для 2.4.0 дополнительно закрывается locale parity и locale tests; human copy edit не является машинным gate. |
+| R4-04 | Закрыт с ограничением оценки | cold-start benchmark и Baseline Profile; stage4 audit | Высокий frame-overrun эмулятора; аппаратный jank/leak profiler не проверен. |
+| R4-05 | Закрыт | Diagnostics redaction, encrypted install token, private channels; stage4 audit | Нет телеметрии в проверенном dependency/source inventory; пользовательский ручной export логов остаётся возможным. |
+| R5-01 | Закрыт по автоматическим тестам | уведомления/service/player/photo/process death; stage5 audit и текущие 501 JVM tests | Финальный release test run должен повториться на clean commit. |
+| R5-02 | Закрыт с ограничением | ручной host/guest сценарий stage3 и `VirtualPhonesIntegrationTest`; stage5 audit | Нет отдельного автоматизированного harness с двумя независимыми Android-процессами; hosted CI пока не запускался. |
+| R5-03 | Закрыт с ограничением | process death/rotation/API31/36; stage5 audit и текущий debug process smoke | TalkBack/Scanner ограничения сохраняются из R4-01. |
+| R5-04 | Закрыт по локальной конфигурации | workflow включает Python, coverage, lint, release verify, API31/36 instrumentation и smoke | GitHub Actions workflow должен быть выполнен на PR для release SHA; это пока блокирует публикацию. |
+
+## Этап 6 и согласованный объём этапа 7
+
+| ID / предложение | Статус | Подтверждение | Блокер/граница |
+|---|---|---|---|
+| R6-01 Документация | В работе; основные файлы синхронизируются этим изменением | README, CHANGELOG, `docs/releases/2.4.0.md`, PLAN, RELEASE | Финальный статус публикации, SHA и опубликованная ссылка могут добавляться только после gate. |
+| R6-02 История комнат | Реализовано; JVM и API31/36 instrumentation | `MessageStore.kt`, `MessageStoreTest`, `MultiRoomHistoryTest`; локальное зашифрованное хранилище с отдельным файлом на комнату, lazy migration при совпадении roomId, очистка всех файлов | Полная ручная проверка нескольких комнат и сохранности после перезапуска на финальном production APK ещё не выполнена. |
+| R6-02 RU/EN | Реализовано; ресурсный parity и locale tests | `values/strings.xml`, `values-en/strings.xml`, `locales_config.xml`, `LocaleResourcesTest`, `tools/check_locales.py` | Автоматическая проверка закрывает ресурсы/placeholders; ручной лингвистический review остаётся ограничением. |
+| R6-02 диагностика/версия | Локальные логи; manual GitHub check; telemetry inventory пуст | `DiagnosticsLog`, `GithubReleaseCheckerTest`; реальная ручная проверка Settings на API36 показала 2.3.3 | Проверить отсутствие фоновых сетевых обращений статически; live check подтверждает только явный запрос. |
+| R6-02 Baseline Profile | Локально сгенерирован на `TrainChat_API36b` | `app/src/release/generated/baselineProfiles/baseline-prof.txt`, 15 851 rules | `startup profile` не генерируется текущими macro tests; AndroidX runner пропускает coldStartup при profile generation. |
+| R6-02 AAB/Data Safety | AAB production-подписан локально; Data Safety draft создан | `docs/privacy/data-safety-2.4.0.md`, предварительный bundle build | Требуется повтор чистой сборки и проверка финального dependency/data flow; отправки в Play нет и не будет без отдельного решения. |
+| Multi-peer 3+ | Отложено по решению пользователя | PLAN §10: текущее поведение и предел сохранены | Расширение/отдельная приёмка 3+ устройств не входит в 2.4.0. |
+| R6-03 Финальный кандидат | Предварительная подпись/пакет проверены | `verify-release-apk.sh`, APK/AAB метаданные и hashes выше | Текущая сборка выполнена из грязного дерева; чистый commit SHA и повторная сборка обязательны. |
+| R6-04 Финальная приёмка | Частично выполнено | Unit 501, AVD instrumentation 15+15, Python 14, static checks, process-death debug, production APK cold start on both AVD; manual GitHub checker | Полная U/C/P/M/N/L матрица на одном clean-SHA APK не повторена. Upgrade с данными, QR camera, Wi-Fi/hotspot/reconnect, approval, photos/reactions/edits, player/background/notifications, process death, rotation и 20+ min session — не пройдены все заново. Gate не пройден. |
+| R6-05 CI/тег/GitHub Release | Не выполнено | remote `master` на начало аудита `49e958063f9aadcf9d41fb976abf3ff999005471`; текущая ветка `plan/2.4-acceptance` | Hosted CI/PR merge отсутствуют; тег и Release отсутствуют. Не публиковать. |
+| R6-06 Архив | Частично подготовлен | В repo имеется `dist/TrainChat-2.3.3-release.apk`; отчёты тестов в build output | Нужно собрать архив финальных APK/AAB, R8 mapping, аудита/evidence и 2.3.3 без ключей/паролей. |
+
+## Оставшиеся обязательные работы до завершения этапа 6
+
+1. Зафиксировать все изменения в чистом SHA; затем запустить полный CI и все локальные gates на этом SHA.
+2. Собрать APK/AAB с production signing из этого чистого SHA; повторно сверить сертификат, манифест, permissions, `debuggable`, `allowBackup`, SHA и размер; проверить package/version внутри AAB.
+3. На одном финальном APK повторить всю матрицу `U-01…U-03`, `C-01…C-04`, `P-01/P-02`, `M-01`, `N-01`, `L-01`, rotation и process death на API31/36. Повторить миграцию/изоляцию/удаление per-room history и ru/en.
+4. Сохранить ограничения (TalkBack/Scanner, физические устройства, отдельный process harness) и фактически недоступные сценарии как `ограничено`, не как `пройдено`.
+5. Только если gate закрыт на том же SHA: merge в master по правилам проекта, поставить `v2.4.0`, создать GitHub Release, скачать APK, сверить SHA и проверить установку поверх 2.3.3. Play не отправлять.
+6. Создать локальный архив APK, AAB, mapping, отчёта/evidence и исходного APK 2.3.3; ключи и пароли исключить.
+
+**Итог аудита:** этапы 0–5 закрыты по их историческим критериям с явными ограничениями и ссылками на доказательства. Одобренные функции 2.4.0 реализованы и проходят автоматические локальные проверки. Релизный этап 6, полная финальная ручная приёмка, hosted CI и публикация ещё не пройдены; `v2.4.0` и GitHub Release создавать нельзя до их завершения.

@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="dev.trainchat.di.PersistableUriGrantTest" tests="2" skipped="0" failures="0" errors="0" timestamp="2026-12-15T17:19:57.690Z" hostname="HOME-PC" time="0.023">
+  <properties/>
+  <testcase name="old read grant is released once with read flag" classname="dev.trainchat.di.PersistableUriGrantTest" time="0.009"/>
+  <testcase name="missing grant is ignored and revoked grant errors are contained" classname="dev.trainchat.di.PersistableUriGrantTest" time="0.012"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

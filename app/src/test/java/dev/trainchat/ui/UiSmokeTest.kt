@@ -1,5 +1,8 @@
 package dev.trainchat.ui
 
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -8,11 +11,14 @@ import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.unit.Density
 import androidx.test.core.app.ApplicationProvider
 import dev.trainchat.chat.ChatRepository
 import dev.trainchat.chat.SwitchableTransport
@@ -60,7 +66,7 @@ import org.robolectric.annotation.Config
 
 /** Smoke-проверка экранов без телефона: Robolectric + Compose. */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34])
+@Config(sdk = [34], qualifiers = "ru")
 @Suppress("DEPRECATION")
 class UiSmokeTest {
 
@@ -238,6 +244,24 @@ class UiSmokeTest {
     }
 
     @Test
+    fun `bottom nav keeps accessible labels without visual overflow at 200 percent`() {
+        composeTestRule.setContent {
+            val density = LocalDensity.current
+            CompositionLocalProvider(LocalDensity provides Density(density.density, fontScale = 2f)) {
+                TrainChatTheme {
+                    TcBottomNav(currentRoute = "home", onNavigate = {})
+                }
+            }
+        }
+
+        composeTestRule.onNodeWithContentDescription("Главная").assertIsDisplayed()
+        composeTestRule.onNodeWithContentDescription("Библиотека").assertIsDisplayed()
+        composeTestRule.onNodeWithContentDescription("Комнаты").assertIsDisplayed()
+        composeTestRule.onNodeWithContentDescription("Настройки").assertIsDisplayed()
+        composeTestRule.onAllNodesWithText("Библиотека").assertCountEquals(0)
+    }
+
+    @Test
     fun `join screen renders without starting a connection`() {
         var backClicked = false
         composeTestRule.setContent {
@@ -279,6 +303,20 @@ class UiSmokeTest {
         composeTestRule.onNodeWithText("Добавить фильм").assertIsDisplayed()
         composeTestRule.onNodeWithText("Добавить фильм").assertIsEnabled()
         composeTestRule.onNodeWithText("Добавить фильм").assertTextEquals("Добавить фильм")
+    }
+
+    @Test
+    fun `library search has a reset action when it finds nothing`() {
+        composeTestRule.setContent {
+            TrainChatTheme {
+                LibraryScreen(onOpenPlayer = {}, state = libraryState)
+            }
+        }
+
+        composeTestRule.onNodeWithText("Поиск по библиотеке").performTextInput("нет такого фильма")
+        composeTestRule.onNodeWithText("Ничего не найдено").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Сбросить поиск").performClick()
+        composeTestRule.onNodeWithText("Библиотека пуста").assertIsDisplayed()
     }
 
     @Test
@@ -383,6 +421,24 @@ class UiSmokeTest {
         // Баннер ответа открыт и подписан ровно «Ответ».
         composeTestRule.onNodeWithText("Ответ").assertIsDisplayed()
         composeTestRule.onNodeWithText("Ответ").assertTextEquals("Ответ")
+    }
+
+    @Test
+    fun `message deletion requires confirmation`() {
+        composeTestRule.setContent {
+            TrainChatTheme {
+                ChatScreen(onBack = {}, state = screenChat)
+            }
+        }
+
+        composeTestRule.onNodeWithText("Сообщение").performTextInput("оставить до подтверждения")
+        composeTestRule.onNodeWithText("→").performClick()
+        composeTestRule.onNodeWithText("оставить до подтверждения").performTouchInput { longClick() }
+        composeTestRule.onNodeWithText("Удалить").performClick()
+        composeTestRule.onNodeWithText("Удалить сообщение?").assertIsDisplayed()
+        composeTestRule.onNodeWithText("оставить до подтверждения").assertExists()
+        composeTestRule.onNodeWithText("Отмена").performClick()
+        composeTestRule.onNodeWithText("оставить до подтверждения").assertExists()
     }
 
     @Test

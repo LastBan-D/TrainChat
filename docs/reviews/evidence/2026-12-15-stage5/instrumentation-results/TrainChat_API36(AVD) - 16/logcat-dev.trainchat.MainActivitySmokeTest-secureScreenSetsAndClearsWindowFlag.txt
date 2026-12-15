@@ -1,0 +1,420 @@
+12-15 20:58:55.085 15177 15195 I TestRunner: started: secureScreenSetsAndClearsWindowFlag(dev.trainchat.MainActivitySmokeTest)
+12-15 20:58:55.099 15177 15195 D IdlingRegistry: Registering idling resources: [androidx.compose.ui.test.EspressoLink@66ae747]
+12-15 20:58:55.102 15177 15195 W Settings: Setting always_finish_activities has moved from android.provider.Settings.System to android.provider.Settings.Global, returning read-only value.
+12-15 20:58:55.110   694  1876 V GrammaticalInflectionUtils: AttributionSource: AttributionSource { uid = 10263, packageName = null, attributionTag = null, token = android.os.Binder@4582e14, deviceId = 0, next = null } does not have READ_SYSTEM_GRAMMATICAL_GENDER permission.
+12-15 20:58:55.118   558   938 I BpBinder: onLastStrongRef automatically unlinking death recipients: 
+12-15 20:58:55.124   955  1070 D SplashScreenView: Build android.window.SplashScreenView{52bbf15 V.E...... ......ID 0,0-0,0}
+12-15 20:58:55.124   955  1070 D SplashScreenView: Icon: view: null drawable: null size: 0
+12-15 20:58:55.124   955  1070 D SplashScreenView: Branding: view: android.view.View{716f22a G.ED..... ......I. 0,0-0,0 #1020541 android:id/splashscreen_branding_view} drawable: null size w: 0 h: 0
+12-15 20:58:55.128   616  7147 W IPCThreadState: Sending oneway calls to frozen process.
+12-15 20:58:55.137   558   558 I BpBinder: onLastStrongRef automatically unlinking death recipients: 
+12-15 20:58:55.147 15177 15177 D LifecycleMonitor: Lifecycle status change: dev.trainchat.MainActivity@b047ad1 in: PRE_ON_CREATE
+12-15 20:58:55.149 15177 15177 V ActivityScenario: Activity lifecycle changed event received but ignored because the reported transition was not ON_CREATE while the last known transition was PRE_ON_CREATE
+12-15 20:58:55.154 15177 15177 D LifecycleMonitor: Lifecycle status change: dev.trainchat.MainActivity@b047ad1 in: CREATED
+12-15 20:58:55.154 15177 15177 V ActivityScenario: Update currentActivityStage to CREATED, currentActivity=dev.trainchat.MainActivity@b047ad1
+12-15 20:58:55.155 15177 15177 D LifecycleMonitor: Lifecycle status change: dev.trainchat.MainActivity@b047ad1 in: STARTED
+12-15 20:58:55.157 15177 15177 V ActivityScenario: Update currentActivityStage to STARTED, currentActivity=dev.trainchat.MainActivity@b047ad1
+12-15 20:58:55.160 15177 15177 D AutofillManager: Fill dialog is enabled:false, hints=[]
+12-15 20:58:55.161 15177 15177 D LifecycleMonitor: Lifecycle status change: dev.trainchat.MainActivity@b047ad1 in: RESUMED
+12-15 20:58:55.162 15177 15177 V ActivityScenario: Update currentActivityStage to RESUMED, currentActivity=dev.trainchat.MainActivity@b047ad1
+12-15 20:58:55.207   524  3919 I RanchuHwc: logCompositionFallbackIfChanged: layer 850 CompositionType fallback from 3 to 1
+12-15 20:58:55.219 13234 13234 D VRI[MainActivity]: visibilityChanged oldVisibility=true newVisibility=false
+12-15 20:58:55.252   694  1881 D ConnectivityService: requestNetwork for uid/pid:10263/15177 activeRequest: null callbackRequest: 466 [NetworkRequest [ REQUEST id=467, [ Capabilities: INTERNET&NOT_RESTRICTED&TRUSTED&NOT_VCN_MANAGED&NOT_BANDWIDTH_CONSTRAINED Uid: 10263 RequestorUid: 10263 RequestorPkg: dev.trainchat.debug UnderlyingNetworks: Null] ]] callback flags: 0 order: 2147483647 isUidTracked: false declaredMethods: AVAIL|LOST|NC
+12-15 20:58:55.256   694   858 D ConnectivityService: NetReassign [467 : null → 102] [c 0] [a 1] [i 0]
+12-15 20:58:55.258   694   850 D OemPaidWifiNetworkFactory: got request NetworkRequest [ REQUEST id=467, [ Capabilities: INTERNET&NOT_RESTRICTED&TRUSTED&NOT_VCN_MANAGED&NOT_BANDWIDTH_CONSTRAINED Uid: 10263 RequestorUid: 10263 RequestorPkg: dev.trainchat.debug UnderlyingNetworks: Null] ]
+12-15 20:58:55.258   694   850 D MultiInternetWifiNetworkFactory: got request NetworkRequest [ REQUEST id=467, [ Capabilities: INTERNET&NOT_RESTRICTED&TRUSTED&NOT_VCN_MANAGED&NOT_BANDWIDTH_CONSTRAINED Uid: 10263 RequestorUid: 10263 RequestorPkg: dev.trainchat.debug UnderlyingNetworks: Null] ]
+12-15 20:58:55.258   694   850 D WifiNetworkFactory: got request NetworkRequest [ REQUEST id=467, [ Capabilities: INTERNET&NOT_RESTRICTED&TRUSTED&NOT_VCN_MANAGED&NOT_BANDWIDTH_CONSTRAINED Uid: 10263 RequestorUid: 10263 RequestorPkg: dev.trainchat.debug UnderlyingNetworks: Null] ]
+12-15 20:58:55.260   694   850 V WifiNetworkFactory: Accepted network request NetworkRequest [ REQUEST id=467, [ Capabilities: INTERNET&NOT_RESTRICTED&TRUSTED&NOT_VCN_MANAGED&NOT_BANDWIDTH_CONSTRAINED Uid: 10263 RequestorUid: 10263 RequestorPkg: dev.trainchat.debug UnderlyingNetworks: Null] ]
+12-15 20:58:55.263   694   850 D UntrustedWifiNetworkFactory: got request NetworkRequest [ REQUEST id=467, [ Capabilities: INTERNET&NOT_RESTRICTED&TRUSTED&NOT_VCN_MANAGED&NOT_BANDWIDTH_CONSTRAINED Uid: 10263 RequestorUid: 10263 RequestorPkg: dev.trainchat.debug UnderlyingNetworks: Null] ]
+12-15 20:58:55.346   694   724 W IPCThreadState: Sending oneway calls to frozen process.
+12-15 20:58:55.348   694   721 I ActivityTaskManager: Displayed dev.trainchat.debug/dev.trainchat.MainActivity for user 0: +229ms
+12-15 20:58:55.350   694   724 W IPCThreadState: Sending oneway calls to frozen process.
+12-15 20:58:55.366   616  7147 W IPCThreadState: Sending oneway calls to frozen process.
+12-15 20:58:55.376   694   815 I ImeTracker: dev.trainchat.debug:3d2de7a5: onRequestHide at ORIGIN_SERVER reason HIDE_UNSPECIFIED_WINDOW fromUser false
+12-15 20:58:55.379 15177 15177 D InsetsController: hide(ime(), fromIme=false)
+12-15 20:58:55.379 15177 15177 I ImeTracker: dev.trainchat.debug:3d2de7a5: onCancelled at PHASE_CLIENT_ALREADY_HIDDEN
+12-15 20:58:55.385  1354  1354 I GoogleInputMethodService: GoogleInputMethodService.onFinishInput():2043 
+12-15 20:58:55.387  1354  1354 I Module  : DeviceLockedStatusModuleProvider$Module.updateDeviceLockedStatus():100 repeatCheckTimes = 0, locked = false
+12-15 20:58:55.390   694  1896 I ImeTracker: system_server:a8d492fc: onRequestHide at ORIGIN_SERVER reason IME_REQUESTED_CHANGED_LISTENER fromUser false
+12-15 20:58:55.397   694   724 I ImeTracker: system_server:a8d492fc: onCancelled at PHASE_SERVER_SHOULD_HIDE
+12-15 20:58:55.398  1354  1354 I GoogleInputMethodService: GoogleInputMethodService.onStartInput():1293 onStartInput(EditorInfo{EditorInfo{packageName=dev.trainchat.debug, inputType=0, inputTypeString=NULL, enableLearning=false, autoCorrection=false, autoComplete=false, imeOptions=0, privateImeOptions=null, actionName=UNSPECIFIED, actionLabel=null, initialSelStart=-1, initialSelEnd=-1, initialCapsMode=0, label=null, fieldId=0, fieldName=null, extras=null, hintText=null, hintLocales=[]}}, false)
+12-15 20:58:55.399  1354  1354 I Module  : DeviceLockedStatusModuleProvider$Module.updateDeviceLockedStatus():100 repeatCheckTimes = 1, locked = false
+12-15 20:58:55.405  1354  1354 I EmojiCompatManager: EmojiCompatManager.getEmojiCompatIfLoaded():343 EmojiCompat.init() was never called.
+12-15 20:58:55.405  1354  1354 I EmojiCompatManager: java.lang.IllegalStateException: EmojiCompat is not initialized. Please call EmojiCompat.init() first
+12-15 20:58:55.405  1354  1354 I EmojiCompatManager: 	at asx.p(PG:6)
+12-15 20:58:55.405  1354  1354 I EmojiCompatManager: 	at axb.b(PG:13)
+12-15 20:58:55.405  1354  1354 I EmojiCompatManager: 	at jnr.b(PG:2)
+12-15 20:58:55.405  1354  1354 I EmojiCompatManager: 	at jnr.c(PG:4)
+12-15 20:58:55.405  1354  1354 I EmojiCompatManager: 	at jnr.f(PG:3)
+12-15 20:58:55.405  1354  1354 I EmojiCompatManager: 	at jnx.c(PG:3)
+12-15 20:58:55.405  1354  1354 I EmojiCompatManager: 	at kif.cz(PG:47)
+12-15 20:58:55.405  1354  1354 I EmojiCompatManager: 	at lhl.run(PG:1025)
+12-15 20:58:55.405  1354  1354 I EmojiCompatManager: 	at jaf.execute(PG:12)
+12-15 20:58:55.405  1354  1354 I EmojiCompatManager: 	at nco.v(PG:13)
+12-15 20:58:55.405  1354  1354 I EmojiCompatManager: 	at lhn.m(PG:96)
+12-15 20:58:55.405  1354  1354 I EmojiCompatManager: 	at lhn.k(PG:25)
+12-15 20:58:55.405  1354  1354 I EmojiCompatManager: 	at kgn.onStartInput(PG:250)
+12-15 20:58:55.405  1354  1354 I EmojiCompatManager: 	at android.inputmethodservice.InputMethodService.doStartInput(InputMethodService.java:3521)
+12-15 20:58:55.405  1354  1354 I EmojiCompatManager: 	at android.inputmethodservice.InputMethodService$InputMethodImpl.startInput(InputMethodService.java:879)
+12-15 20:58:55.405  1354  1354 I EmojiCompatManager: 	at android.inputmethodservice.InputMethodService$InputMethodImpl.dispatchStartInput(InputMethodService.java:908)
+12-15 20:58:55.405  1354  1354 I EmojiCompatManager: 	at android.inputmethodservice.IInputMethodWrapper.executeMessage(IInputMethodWrapper.java:201)
+12-15 20:58:55.405  1354  1354 I EmojiCompatManager: 	at com.android.internal.os.HandlerCaller$MyHandler.handleMessage(HandlerCaller.java:44)
+12-15 20:58:55.405  1354  1354 I EmojiCompatManager: 	at android.os.Handler.dispatchMessage(Handler.java:110)
+12-15 20:58:55.405  1354  1354 I EmojiCompatManager: 	at android.os.Looper.loopOnce(Looper.java:248)
+12-15 20:58:55.405  1354  1354 I EmojiCompatManager: 	at android.os.Looper.loop(Looper.java:338)
+12-15 20:58:55.405  1354  1354 I EmojiCompatManager: 	at android.app.ActivityThread.main(ActivityThread.java:9067)
+12-15 20:58:55.405  1354  1354 I EmojiCompatManager: 	at java.lang.reflect.Method.invoke(Native Method)
+12-15 20:58:55.405  1354  1354 I EmojiCompatManager: 	at com.android.internal.os.RuntimeInit$MethodAndArgsCaller.run(RuntimeInit.java:593)
+12-15 20:58:55.405  1354  1354 I EmojiCompatManager: 	at com.android.internal.os.ZygoteInit.main(ZygoteInit.java:932)
+12-15 20:58:55.516   694  1876 W AS.PlaybackActivityMon: No piid assigned for invalid/internal port id 15
+12-15 20:58:55.519   694   711 I system_server: NativeAlloc concurrent mark compact GC freed 7189KB AllocSpace bytes, 3(60KB) LOS objects, 40% free, 35MB/59MB, paused 2.633ms,1.649ms total 199.427ms
+12-15 20:58:55.666   694   850 D WifiClientModeImpl[14079:wlan0]: updateLinkLayerStatsRssiSpeedFrequencyCapabilities rssi=-50 TxLinkspeed=2 freq=2437 RxLinkSpeed=2
+12-15 20:58:55.667   694   850 D WifiDataStall: tx tput in kbps: 37000
+12-15 20:58:55.668   694   850 D WifiDataStall: rx tput in kbps: 37000
+12-15 20:58:55.668   694   850 V WifiConfigManager: Updating scan detail cache freq=2437 BSSID=02:15:b2:00:00:01 RSSI=-50 for "AndroidWifi"NONE
+12-15 20:58:55.669   694   850 D WifiThroughputPredictor:  utilization (LLS) 80 isBluetoothConnected: false final utilization: 80
+12-15 20:58:55.669   694   850 D WifiThroughputPredictor:  BW: 0 RSSI: -50 Nss: 1 Mode: 1 symDur: 4000 snrDb 30 bitPerTone: 4500 rate: 54 throughput: 37
+12-15 20:58:55.669   694   850 D WifiThroughputPredictor:  utilization (LLS) 80 isBluetoothConnected: false final utilization: 80
+12-15 20:58:55.671   694   850 D WifiThroughputPredictor:  BW: 0 RSSI: -50 Nss: 1 Mode: 1 symDur: 4000 snrDb 30 bitPerTone: 4500 rate: 54 throughput: 37
+12-15 20:58:55.672   694   850 D WifiThroughputPredictor:  utilization (LLS) 80 isBluetoothConnected: false final utilization: 80
+12-15 20:58:55.672   694   850 D WifiThroughputPredictor:  BW: 0 RSSI: -50 Nss: 1 Mode: 1 symDur: 4000 snrDb 30 bitPerTone: 4500 rate: 54 throughput: 37
+12-15 20:58:55.672   694   850 D WifiThroughputPredictor:  utilization (LLS) 80 isBluetoothConnected: false final utilization: 80
+12-15 20:58:55.672   694   850 D WifiThroughputPredictor:  BW: 0 RSSI: -50 Nss: 1 Mode: 1 symDur: 4000 snrDb 30 bitPerTone: 4500 rate: 54 throughput: 37
+12-15 20:58:55.672   694   850 D WifiScoreCard: BSSID update SIGNAL_POLL ID: 427117721 SSID: "AndroidWifi", BSSID: 02:15:b2:00:00:01, MAC: 02:15:b2:00:00:00, IP: /10.0.2.16, Security type: 0, Supplicant state: COMPLETED, Wi-Fi standard: legacy, RSSI: -50, Link speed: 2Mbps, Tx Link speed: 2Mbps, Max Supported Tx Link speed: 54Mbps, Rx Link speed: 2Mbps, Max Supported Rx Link speed: 54Mbps, Frequency: 2437MHz, Net ID: 0, Metered hint: false, score: 60, isUsable: true, CarrierMerged: false, SubscriptionId: -1, IsPrimary: 1, Trusted: true, Restricted: false, Ephemeral: false, OEM paid: false, OEM private: false, OSU AP: false, FQDN: <none>, Provider friendly name: <none>, Requesting package name: <none>"AndroidWifi"openMLO Information: , Is TID-To-Link negotiation supported by the AP: false, AP MLD Address: <none>, AP MLO Link Id: <none>, AP MLO Affiliated links: <none>, Vendor Data: <none>
+12-15 20:58:55.672   694   850 D WifiScoreCard: txRate: 1 txSpeed: 2
+12-15 20:58:55.672   694   850 D WifiScoreCard: network update SIGNAL_POLL "AndroidWifi" ID: 78068682 RSSI -50 txSpeed -1
+12-15 20:58:55.673   694   850 D WifiClientModeImpl[14079:wlan0]:  ClientModeImpl$L2ConnectedState screen=on 2 0 "AndroidWifi" 02:15:b2:00:00:01 rssi=-50 f=2437 sc=60 link=2 tx=0.0, 0.0, 0.0 rx=0.0 bcn=0 [on:0 tx:0 rx:0 period:3006] from screen [on:0 period:2057605945] score=60
+12-15 20:58:55.730   694   815 I ImeTracker: dev.trainchat.debug:573ace4b: onRequestHide at ORIGIN_SERVER reason HIDE_UNSPECIFIED_WINDOW fromUser false
+12-15 20:58:55.733 15177 15177 D InsetsController: hide(ime(), fromIme=false)
+12-15 20:58:55.733 15177 15177 I ImeTracker: dev.trainchat.debug:573ace4b: onCancelled at PHASE_CLIENT_ALREADY_HIDDEN
+12-15 20:58:55.733   694  1876 I ImeTracker: system_server:4e9f221d: onRequestHide at ORIGIN_SERVER reason IME_REQUESTED_CHANGED_LISTENER fromUser false
+12-15 20:58:55.735  1354  1354 I GoogleInputMethodService: GoogleInputMethodService.onFinishInput():2043 
+12-15 20:58:55.738  1354  1354 I Module  : DeviceLockedStatusModuleProvider$Module.updateDeviceLockedStatus():100 repeatCheckTimes = 0, locked = false
+12-15 20:58:55.739  1354  1354 I GoogleInputMethodService: GoogleInputMethodService.onStartInput():1293 onStartInput(EditorInfo{EditorInfo{packageName=dev.trainchat.debug, inputType=0, inputTypeString=NULL, enableLearning=false, autoCorrection=false, autoComplete=false, imeOptions=0, privateImeOptions=null, actionName=UNSPECIFIED, actionLabel=null, initialSelStart=-1, initialSelEnd=-1, initialCapsMode=0, label=null, fieldId=0, fieldName=null, extras=null, hintText=null, hintLocales=[]}}, false)
+12-15 20:58:55.745   694   724 I ImeTracker: system_server:4e9f221d: onCancelled at PHASE_SERVER_SHOULD_HIDE
+12-15 20:58:55.745  1354  1354 I Module  : DeviceLockedStatusModuleProvider$Module.updateDeviceLockedStatus():100 repeatCheckTimes = 1, locked = false
+12-15 20:58:55.746  1354  1354 I EmojiCompatManager: EmojiCompatManager.getEmojiCompatIfLoaded():343 EmojiCompat.init() was never called.
+12-15 20:58:55.746  1354  1354 I EmojiCompatManager: java.lang.IllegalStateException: EmojiCompat is not initialized. Please call EmojiCompat.init() first
+12-15 20:58:55.746  1354  1354 I EmojiCompatManager: 	at asx.p(PG:6)
+12-15 20:58:55.746  1354  1354 I EmojiCompatManager: 	at axb.b(PG:13)
+12-15 20:58:55.746  1354  1354 I EmojiCompatManager: 	at jnr.b(PG:2)
+12-15 20:58:55.746  1354  1354 I EmojiCompatManager: 	at jnr.c(PG:4)
+12-15 20:58:55.746  1354  1354 I EmojiCompatManager: 	at jnr.f(PG:3)
+12-15 20:58:55.746  1354  1354 I EmojiCompatManager: 	at jnx.c(PG:3)
+12-15 20:58:55.746  1354  1354 I EmojiCompatManager: 	at kif.cz(PG:47)
+12-15 20:58:55.746  1354  1354 I EmojiCompatManager: 	at lhl.run(PG:1025)
+12-15 20:58:55.746  1354  1354 I EmojiCompatManager: 	at jaf.execute(PG:12)
+12-15 20:58:55.746  1354  1354 I EmojiCompatManager: 	at nco.v(PG:13)
+12-15 20:58:55.746  1354  1354 I EmojiCompatManager: 	at lhn.m(PG:96)
+12-15 20:58:55.746  1354  1354 I EmojiCompatManager: 	at lhn.k(PG:25)
+12-15 20:58:55.746  1354  1354 I EmojiCompatManager: 	at kgn.onStartInput(PG:250)
+12-15 20:58:55.746  1354  1354 I EmojiCompatManager: 	at android.inputmethodservice.InputMethodService.doStartInput(InputMethodService.java:3521)
+12-15 20:58:55.746  1354  1354 I EmojiCompatManager: 	at android.inputmethodservice.InputMethodService$InputMethodImpl.startInput(InputMethodService.java:879)
+12-15 20:58:55.746  1354  1354 I EmojiCompatManager: 	at android.inputmethodservice.InputMethodService$InputMethodImpl.dispatchStartInput(InputMethodService.java:908)
+12-15 20:58:55.746  1354  1354 I EmojiCompatManager: 	at android.inputmethodservice.IInputMethodWrapper.executeMessage(IInputMethodWrapper.java:201)
+12-15 20:58:55.746  1354  1354 I EmojiCompatManager: 	at com.android.internal.os.HandlerCaller$MyHandler.handleMessage(HandlerCaller.java:44)
+12-15 20:58:55.746  1354  1354 I EmojiCompatManager: 	at android.os.Handler.dispatchMessage(Handler.java:110)
+12-15 20:58:55.746  1354  1354 I EmojiCompatManager: 	at android.os.Looper.loopOnce(Looper.java:248)
+12-15 20:58:55.746  1354  1354 I EmojiCompatManager: 	at android.os.Looper.loop(Looper.java:338)
+12-15 20:58:55.746  1354  1354 I EmojiCompatManager: 	at android.app.ActivityThread.main(ActivityThread.java:9067)
+12-15 20:58:55.746  1354  1354 I EmojiCompatManager: 	at java.lang.reflect.Method.invoke(Native Method)
+12-15 20:58:55.746  1354  1354 I EmojiCompatManager: 	at com.android.internal.os.RuntimeInit$MethodAndArgsCaller.run(RuntimeInit.java:593)
+12-15 20:58:55.746  1354  1354 I EmojiCompatManager: 	at com.android.internal.os.ZygoteInit.main(ZygoteInit.java:932)
+12-15 20:58:55.766   694  1876 W AS.PlaybackActivityMon: No piid assigned for invalid/internal port id 15
+12-15 20:58:55.779 15177 15177 W WindowOnBackDispatcher: sendCancelIfRunning: isInProgress=false callback=androidx.navigationevent.OnBackInvokedInput$createOnBackAnimationCallback$1@7ac5bc6
+12-15 20:58:55.791   694  1876 I ImeTracker: system_server:823baf71: onRequestHide at ORIGIN_SERVER reason IME_REQUESTED_CHANGED_LISTENER fromUser false
+12-15 20:58:55.795   694   724 I ImeTracker: system_server:823baf71: onCancelled at PHASE_SERVER_SHOULD_HIDE
+12-15 20:58:55.881   558  1174 I BpBinder: onLastStrongRef automatically unlinking death recipients: 
+12-15 20:58:55.887   558   558 I BpBinder: onLastStrongRef automatically unlinking death recipients: 
+12-15 20:58:55.925   694   858 D InetDiagMessage: Destroyed 0 sockets, proto=IPPROTO_TCP, family=AF_INET, states=14
+12-15 20:58:55.926   694   858 D InetDiagMessage: Destroyed 0 sockets, proto=IPPROTO_TCP, family=AF_INET6, states=14
+12-15 20:58:55.926   694   858 D InetDiagMessage: Destroyed live tcp sockets for uids={10194} in 3ms
+12-15 20:58:56.099 15177 15177 D LifecycleMonitor: Lifecycle status change: dev.trainchat.MainActivity@b047ad1 in: PAUSED
+12-15 20:58:56.100 15177 15177 V ActivityScenario: Update currentActivityStage to PAUSED, currentActivity=dev.trainchat.MainActivity@b047ad1
+12-15 20:58:56.107   694  1876 W IPCThreadState: Sending oneway calls to frozen process.
+12-15 20:58:56.126   694   815 I ImeTracker: dev.trainchat.debug:913bb15e: onRequestHide at ORIGIN_SERVER reason HIDE_UNSPECIFIED_WINDOW fromUser false
+12-15 20:58:56.136  1415  3914 I EGL_emulation: Opening libGLESv1_CM_emulation.so
+12-15 20:58:56.143  1415  3914 I EGL_emulation: Opening libGLESv2_emulation.so
+12-15 20:58:56.148 15177 15177 D InsetsController: hide(ime(), fromIme=false)
+12-15 20:58:56.149 15177 15177 I ImeTracker: dev.trainchat.debug:913bb15e: onCancelled at PHASE_CLIENT_ALREADY_HIDDEN
+12-15 20:58:56.157  1354  1354 I GoogleInputMethodService: GoogleInputMethodService.onFinishInput():2043 
+12-15 20:58:56.160  1354  1354 I Module  : DeviceLockedStatusModuleProvider$Module.updateDeviceLockedStatus():100 repeatCheckTimes = 0, locked = false
+12-15 20:58:56.169  1354  1354 I GoogleInputMethodService: GoogleInputMethodService.onStartInput():1293 onStartInput(EditorInfo{EditorInfo{packageName=dev.trainchat.debug, inputType=0, inputTypeString=NULL, enableLearning=false, autoCorrection=false, autoComplete=false, imeOptions=0, privateImeOptions=null, actionName=UNSPECIFIED, actionLabel=null, initialSelStart=-1, initialSelEnd=-1, initialCapsMode=0, label=null, fieldId=0, fieldName=null, extras=null, hintText=null, hintLocales=[]}}, false)
+12-15 20:58:56.174   694  1637 I ImeTracker: system_server:8b3e5820: onRequestHide at ORIGIN_SERVER reason IME_REQUESTED_CHANGED_LISTENER fromUser false
+12-15 20:58:56.176  1354  1354 I Module  : DeviceLockedStatusModuleProvider$Module.updateDeviceLockedStatus():100 repeatCheckTimes = 1, locked = false
+12-15 20:58:56.177  1354  1354 I EmojiCompatManager: EmojiCompatManager.getEmojiCompatIfLoaded():343 EmojiCompat.init() was never called.
+12-15 20:58:56.177  1354  1354 I EmojiCompatManager: java.lang.IllegalStateException: EmojiCompat is not initialized. Please call EmojiCompat.init() first
+12-15 20:58:56.177  1354  1354 I EmojiCompatManager: 	at asx.p(PG:6)
+12-15 20:58:56.177  1354  1354 I EmojiCompatManager: 	at axb.b(PG:13)
+12-15 20:58:56.177  1354  1354 I EmojiCompatManager: 	at jnr.b(PG:2)
+12-15 20:58:56.177  1354  1354 I EmojiCompatManager: 	at jnr.c(PG:4)
+12-15 20:58:56.177  1354  1354 I EmojiCompatManager: 	at jnr.f(PG:3)
+12-15 20:58:56.177  1354  1354 I EmojiCompatManager: 	at jnx.c(PG:3)
+12-15 20:58:56.177  1354  1354 I EmojiCompatManager: 	at kif.cz(PG:47)
+12-15 20:58:56.177  1354  1354 I EmojiCompatManager: 	at lhl.run(PG:1025)
+12-15 20:58:56.177  1354  1354 I EmojiCompatManager: 	at jaf.execute(PG:12)
+12-15 20:58:56.177  1354  1354 I EmojiCompatManager: 	at nco.v(PG:13)
+12-15 20:58:56.177  1354  1354 I EmojiCompatManager: 	at lhn.m(PG:96)
+12-15 20:58:56.177  1354  1354 I EmojiCompatManager: 	at lhn.k(PG:25)
+12-15 20:58:56.177  1354  1354 I EmojiCompatManager: 	at kgn.onStartInput(PG:250)
+12-15 20:58:56.177  1354  1354 I EmojiCompatManager: 	at android.inputmethodservice.InputMethodService.doStartInput(InputMethodService.java:3521)
+12-15 20:58:56.177  1354  1354 I EmojiCompatManager: 	at android.inputmethodservice.InputMethodService$InputMethodImpl.startInput(InputMethodService.java:879)
+12-15 20:58:56.177  1354  1354 I EmojiCompatManager: 	at android.inputmethodservice.InputMethodService$InputMethodImpl.dispatchStartInput(InputMethodService.java:908)
+12-15 20:58:56.177  1354  1354 I EmojiCompatManager: 	at android.inputmethodservice.IInputMethodWrapper.executeMessage(IInputMethodWrapper.java:201)
+12-15 20:58:56.177  1354  1354 I EmojiCompatManager: 	at com.android.internal.os.HandlerCaller$MyHandler.handleMessage(HandlerCaller.java:44)
+12-15 20:58:56.177  1354  1354 I EmojiCompatManager: 	at android.os.Handler.dispatchMessage(Handler.java:110)
+12-15 20:58:56.177  1354  1354 I EmojiCompatManager: 	at android.os.Looper.loopOnce(Looper.java:248)
+12-15 20:58:56.177  1354  1354 I EmojiCompatManager: 	at android.os.Looper.loop(Looper.java:338)
+12-15 20:58:56.177  1354  1354 I EmojiCompatManager: 	at android.app.ActivityThread.main(ActivityThread.java:9067)
+12-15 20:58:56.177  1354  1354 I EmojiCompatManager: 	at java.lang.reflect.Method.invoke(Native Method)
+12-15 20:58:56.177  1354  1354 I EmojiCompatManager: 	at com.android.internal.os.RuntimeInit$MethodAndArgsCaller.run(RuntimeInit.java:593)
+12-15 20:58:56.177  1354  1354 I EmojiCompatManager: 	at com.android.internal.os.ZygoteInit.main(ZygoteInit.java:932)
+12-15 20:58:56.183   694   724 I ImeTracker: system_server:8b3e5820: onCancelled at PHASE_SERVER_SHOULD_HIDE
+12-15 20:58:56.187  1415  3914 W HWUI    : Failed to choose config with EGL_SWAP_BEHAVIOR_PRESERVED, retrying without...
+12-15 20:58:56.187  1415  3914 W HWUI    : Failed to initialize 101010-2 format, error = EGL_SUCCESS
+12-15 20:58:56.218   482   521 I netd    : tetherGetStats() -> {[]} <0.44ms>
+12-15 20:58:56.221  1354  1354 W NotificationCenter: NotificationCenter$NotificationQueue.notifyPendingNotificationsOnExecutor():877 Heavy notify work detected on UI thread: [kig->jjs] takes 37ms
+12-15 20:58:56.246 15177 15195 D UiDevice: Retrieving node with selector: BySelector [RES='\Qcom.android.permissioncontroller:id/permission_deny_button\E'].
+12-15 20:58:56.255   694   694 W IPCThreadState: Sending oneway calls to frozen process.
+12-15 20:58:56.259   694   694 W IPCThreadState: Sending oneway calls to frozen process.
+12-15 20:58:56.264  1415  1415 D AutofillManager: Fill dialog is enabled:false, hints=[]
+12-15 20:58:56.286   694   694 W IPCThreadState: Sending oneway calls to frozen process.
+12-15 20:58:56.287   694   694 W IPCThreadState: Sending oneway calls to frozen process.
+12-15 20:58:56.287   694   694 W IPCThreadState: Sending oneway calls to frozen process.
+12-15 20:58:56.287   694   694 W IPCThreadState: Sending oneway calls to frozen process.
+12-15 20:58:56.287   694   694 W IPCThreadState: Sending oneway calls to frozen process.
+12-15 20:58:56.288   694   694 W IPCThreadState: Sending oneway calls to frozen process.
+12-15 20:58:56.301   694   694 W IPCThreadState: Sending oneway calls to frozen process.
+12-15 20:58:56.326   694   694 W IPCThreadState: Sending oneway calls to frozen process.
+12-15 20:58:56.326   694   694 W IPCThreadState: Sending oneway calls to frozen process.
+12-15 20:58:56.329   694   694 W IPCThreadState: Sending oneway calls to frozen process.
+12-15 20:58:56.330   694   694 W IPCThreadState: Sending oneway calls to frozen process.
+12-15 20:58:56.330   694   694 W IPCThreadState: Sending oneway calls to frozen process.
+12-15 20:58:56.330   694   694 W IPCThreadState: Sending oneway calls to frozen process.
+12-15 20:58:56.331   694   694 W IPCThreadState: Sending oneway calls to frozen process.
+12-15 20:58:56.352  1415  1622 D AccessibilitySourceService: enabled a11y services count 0
+12-15 20:58:56.352  1415  1622 D AccessibilitySourceService: a11y source sending 0 issue to sc
+12-15 20:58:56.354   694   716 D SafetySourceDataValidat: No cert check requested for package com.google.android.permissioncontroller
+12-15 20:58:56.445   694   721 I ActivityTaskManager: Displayed com.google.android.permissioncontroller/com.android.permissioncontroller.permission.ui.GrantPermissionsActivity for user 0: +556ms
+12-15 20:58:56.492  1415  1415 I ssioncontroller: AssetManager2(0x7a58ba42a4d8) locale list changing from [] to [en-US]
+12-15 20:58:56.593  1354  1354 I GoogleInputMethodService: GoogleInputMethodService.onFinishInput():2043 
+12-15 20:58:56.596   694  1881 I ImeTracker: system_server:d97b1965: onRequestHide at ORIGIN_SERVER reason IME_REQUESTED_CHANGED_LISTENER fromUser false
+12-15 20:58:56.598   694   724 I ImeTracker: system_server:d97b1965: onCancelled at PHASE_SERVER_SHOULD_HIDE
+12-15 20:58:56.602  1354  1354 I Module  : DeviceLockedStatusModuleProvider$Module.updateDeviceLockedStatus():100 repeatCheckTimes = 0, locked = false
+12-15 20:58:56.610  1354  1354 I GoogleInputMethodService: GoogleInputMethodService.onStartInput():1293 onStartInput(EditorInfo{EditorInfo{packageName=com.google.android.permissioncontroller, inputType=0, inputTypeString=NULL, enableLearning=false, autoCorrection=false, autoComplete=false, imeOptions=0, privateImeOptions=null, actionName=UNSPECIFIED, actionLabel=null, initialSelStart=-1, initialSelEnd=-1, initialCapsMode=0, label=null, fieldId=0, fieldName=null, extras=null, hintText=null, hintLocales=[]}}, false)
+12-15 20:58:56.617  1354  1354 I Module  : DeviceLockedStatusModuleProvider$Module.updateDeviceLockedStatus():100 repeatCheckTimes = 1, locked = false
+12-15 20:58:56.625  1354  1354 I EmojiCompatManager: EmojiCompatManager.getEmojiCompatIfLoaded():343 EmojiCompat.init() was never called.
+12-15 20:58:56.625  1354  1354 I EmojiCompatManager: java.lang.IllegalStateException: EmojiCompat is not initialized. Please call EmojiCompat.init() first
+12-15 20:58:56.625  1354  1354 I EmojiCompatManager: 	at asx.p(PG:6)
+12-15 20:58:56.625  1354  1354 I EmojiCompatManager: 	at axb.b(PG:13)
+12-15 20:58:56.625  1354  1354 I EmojiCompatManager: 	at jnr.b(PG:2)
+12-15 20:58:56.625  1354  1354 I EmojiCompatManager: 	at jnr.c(PG:4)
+12-15 20:58:56.625  1354  1354 I EmojiCompatManager: 	at jnr.f(PG:3)
+12-15 20:58:56.625  1354  1354 I EmojiCompatManager: 	at jnx.c(PG:3)
+12-15 20:58:56.625  1354  1354 I EmojiCompatManager: 	at kif.cz(PG:47)
+12-15 20:58:56.625  1354  1354 I EmojiCompatManager: 	at lhl.run(PG:1025)
+12-15 20:58:56.625  1354  1354 I EmojiCompatManager: 	at jaf.execute(PG:12)
+12-15 20:58:56.625  1354  1354 I EmojiCompatManager: 	at nco.v(PG:13)
+12-15 20:58:56.625  1354  1354 I EmojiCompatManager: 	at lhn.m(PG:96)
+12-15 20:58:56.625  1354  1354 I EmojiCompatManager: 	at lhn.k(PG:25)
+12-15 20:58:56.625  1354  1354 I EmojiCompatManager: 	at kgn.onStartInput(PG:250)
+12-15 20:58:56.625  1354  1354 I EmojiCompatManager: 	at android.inputmethodservice.InputMethodService.doStartInput(InputMethodService.java:3521)
+12-15 20:58:56.625  1354  1354 I EmojiCompatManager: 	at android.inputmethodservice.InputMethodService$InputMethodImpl.startInput(InputMethodService.java:879)
+12-15 20:58:56.625  1354  1354 I EmojiCompatManager: 	at android.inputmethodservice.InputMethodService$InputMethodImpl.dispatchStartInput(InputMethodService.java:908)
+12-15 20:58:56.625  1354  1354 I EmojiCompatManager: 	at android.inputmethodservice.IInputMethodWrapper.executeMessage(IInputMethodWrapper.java:201)
+12-15 20:58:56.625  1354  1354 I EmojiCompatManager: 	at com.android.internal.os.HandlerCaller$MyHandler.handleMessage(HandlerCaller.java:44)
+12-15 20:58:56.625  1354  1354 I EmojiCompatManager: 	at android.os.Handler.dispatchMessage(Handler.java:110)
+12-15 20:58:56.625  1354  1354 I EmojiCompatManager: 	at android.os.Looper.loopOnce(Looper.java:248)
+12-15 20:58:56.625  1354  1354 I EmojiCompatManager: 	at android.os.Looper.loop(Looper.java:338)
+12-15 20:58:56.625  1354  1354 I EmojiCompatManager: 	at android.app.ActivityThread.main(ActivityThread.java:9067)
+12-15 20:58:56.625  1354  1354 I EmojiCompatManager: 	at java.lang.reflect.Method.invoke(Native Method)
+12-15 20:58:56.625  1354  1354 I EmojiCompatManager: 	at com.android.internal.os.RuntimeInit$MethodAndArgsCaller.run(RuntimeInit.java:593)
+12-15 20:58:56.625  1354  1354 I EmojiCompatManager: 	at com.android.internal.os.ZygoteInit.main(ZygoteInit.java:932)
+12-15 20:58:57.197 15177 15195 D UiObject2: Clicking on (540, 1504).
+12-15 20:58:57.258  1415  1415 I GrantPermissionsViewModel: Logged buttons presented and clicked permissionGroupName=android.permission-group.NEARBY_DEVICES uid=10263 selectedPrecision=0 package=dev.trainchat.debug presentedButtons=9 clickedButton=8 isPermissionRationaleShown=false sessionId=6893075993350828091 targetSdk=36
+12-15 20:58:57.265   694  1896 W EnhancedConfirmationService: The packageName should not be null.
+12-15 20:58:57.267  1415  1415 I GrantPermissionsViewModel: Permission grant result requestId=6893075993350828091 callingUid=10263 callingPackage=dev.trainchat.debug permission=android.permission.NEARBY_WIFI_DEVICES isImplicit=false result=6 isPermissionRationaleShown=falseisPackageRestrictedByEnhancedConfirmation=false
+12-15 20:58:57.270   694  1876 W AS.PlaybackActivityMon: No piid assigned for invalid/internal port id 15
+12-15 20:58:57.292   558  1174 I BpBinder: onLastStrongRef automatically unlinking death recipients: 
+12-15 20:58:57.303 15177 15195 W GestureController: Gestures took longer than expected (100ms >> 16ms), device might be in a busy state.
+12-15 20:58:57.304   558   558 I BpBinder: onLastStrongRef automatically unlinking death recipients: 
+12-15 20:58:57.304 15177 15195 D UiDevice: Retrieving node with selector: BySelector [RES='\Qcom.android.permissioncontroller:id/permission_deny_button\E'].
+12-15 20:58:57.315 15177 15177 D LifecycleMonitor: Lifecycle status change: dev.trainchat.MainActivity@b047ad1 in: RESUMED
+12-15 20:58:57.316 15177 15177 V ActivityScenario: Update currentActivityStage to RESUMED, currentActivity=dev.trainchat.MainActivity@b047ad1
+12-15 20:58:57.352   694   815 I ImeTracker: dev.trainchat.debug:5349a809: onRequestHide at ORIGIN_SERVER reason HIDE_UNSPECIFIED_WINDOW fromUser false
+12-15 20:58:57.375  1415  1415 I ImeTracker: com.google.android.permissioncontroller:652c89ed: onRequestHide at ORIGIN_CLIENT reason HIDE_WINDOW_LOST_FOCUS fromUser false
+12-15 20:58:57.375  1415  1415 D InsetsController: hide(ime(), fromIme=false)
+12-15 20:58:57.376  1354  1354 I GoogleInputMethodService: GoogleInputMethodService.onFinishInput():2043 
+12-15 20:58:57.377 15177 15177 D InsetsController: hide(ime(), fromIme=false)
+12-15 20:58:57.377 15177 15177 I ImeTracker: dev.trainchat.debug:5349a809: onCancelled at PHASE_CLIENT_ALREADY_HIDDEN
+12-15 20:58:57.377  1415  1415 I ImeTracker: com.google.android.permissioncontroller:652c89ed: onCancelled at PHASE_CLIENT_ALREADY_HIDDEN
+12-15 20:58:57.381  1354  1354 I Module  : DeviceLockedStatusModuleProvider$Module.updateDeviceLockedStatus():100 repeatCheckTimes = 0, locked = false
+12-15 20:58:57.394   694  1900 I ImeTracker: system_server:e14f42df: onRequestHide at ORIGIN_SERVER reason IME_REQUESTED_CHANGED_LISTENER fromUser false
+12-15 20:58:57.400   482   521 I netd    : tetherGetStats() -> {[]} <0.66ms>
+12-15 20:58:57.401  1354  1354 I GoogleInputMethodService: GoogleInputMethodService.onStartInput():1293 onStartInput(EditorInfo{EditorInfo{packageName=dev.trainchat.debug, inputType=0, inputTypeString=NULL, enableLearning=false, autoCorrection=false, autoComplete=false, imeOptions=0, privateImeOptions=null, actionName=UNSPECIFIED, actionLabel=null, initialSelStart=-1, initialSelEnd=-1, initialCapsMode=0, label=null, fieldId=0, fieldName=null, extras=null, hintText=null, hintLocales=[]}}, false)
+12-15 20:58:57.410   694   724 I ImeTracker: system_server:e14f42df: onCancelled at PHASE_SERVER_SHOULD_HIDE
+12-15 20:58:57.419  1354  1354 I Module  : DeviceLockedStatusModuleProvider$Module.updateDeviceLockedStatus():100 repeatCheckTimes = 1, locked = false
+12-15 20:58:57.420  1354  1354 I EmojiCompatManager: EmojiCompatManager.getEmojiCompatIfLoaded():343 EmojiCompat.init() was never called.
+12-15 20:58:57.420  1354  1354 I EmojiCompatManager: java.lang.IllegalStateException: EmojiCompat is not initialized. Please call EmojiCompat.init() first
+12-15 20:58:57.420  1354  1354 I EmojiCompatManager: 	at asx.p(PG:6)
+12-15 20:58:57.420  1354  1354 I EmojiCompatManager: 	at axb.b(PG:13)
+12-15 20:58:57.420  1354  1354 I EmojiCompatManager: 	at jnr.b(PG:2)
+12-15 20:58:57.420  1354  1354 I EmojiCompatManager: 	at jnr.c(PG:4)
+12-15 20:58:57.420  1354  1354 I EmojiCompatManager: 	at jnr.f(PG:3)
+12-15 20:58:57.420  1354  1354 I EmojiCompatManager: 	at jnx.c(PG:3)
+12-15 20:58:57.420  1354  1354 I EmojiCompatManager: 	at kif.cz(PG:47)
+12-15 20:58:57.420  1354  1354 I EmojiCompatManager: 	at lhl.run(PG:1025)
+12-15 20:58:57.420  1354  1354 I EmojiCompatManager: 	at jaf.execute(PG:12)
+12-15 20:58:57.420  1354  1354 I EmojiCompatManager: 	at nco.v(PG:13)
+12-15 20:58:57.420  1354  1354 I EmojiCompatManager: 	at lhn.m(PG:96)
+12-15 20:58:57.420  1354  1354 I EmojiCompatManager: 	at lhn.k(PG:25)
+12-15 20:58:57.420  1354  1354 I EmojiCompatManager: 	at kgn.onStartInput(PG:250)
+12-15 20:58:57.420  1354  1354 I EmojiCompatManager: 	at android.inputmethodservice.InputMethodService.doStartInput(InputMethodService.java:3521)
+12-15 20:58:57.420  1354  1354 I EmojiCompatManager: 	at android.inputmethodservice.InputMethodService$InputMethodImpl.startInput(InputMethodService.java:879)
+12-15 20:58:57.420  1354  1354 I EmojiCompatManager: 	at android.inputmethodservice.InputMethodService$InputMethodImpl.dispatchStartInput(InputMethodService.java:908)
+12-15 20:58:57.420  1354  1354 I EmojiCompatManager: 	at android.inputmethodservice.IInputMethodWrapper.executeMessage(IInputMethodWrapper.java:201)
+12-15 20:58:57.420  1354  1354 I EmojiCompatManager: 	at com.android.internal.os.HandlerCaller$MyHandler.handleMessage(HandlerCaller.java:44)
+12-15 20:58:57.420  1354  1354 I EmojiCompatManager: 	at android.os.Handler.dispatchMessage(Handler.java:110)
+12-15 20:58:57.420  1354  1354 I EmojiCompatManager: 	at android.os.Looper.loopOnce(Looper.java:248)
+12-15 20:58:57.420  1354  1354 I EmojiCompatManager: 	at android.os.Looper.loop(Looper.java:338)
+12-15 20:58:57.420  1354  1354 I EmojiCompatManager: 	at android.app.ActivityThread.main(ActivityThread.java:9067)
+12-15 20:58:57.420  1354  1354 I EmojiCompatManager: 	at java.lang.reflect.Method.invoke(Native Method)
+12-15 20:58:57.420  1354  1354 I EmojiCompatManager: 	at com.android.internal.os.RuntimeInit$MethodAndArgsCaller.run(RuntimeInit.java:593)
+12-15 20:58:57.420  1354  1354 I EmojiCompatManager: 	at com.android.internal.os.ZygoteInit.main(ZygoteInit.java:932)
+12-15 20:58:57.430  1415  1415 D VRI[GrantPermissionsActivity]: visibilityChanged oldVisibility=true newVisibility=false
+12-15 20:58:57.431  1354  1354 W NotificationCenter: NotificationCenter$NotificationQueue.notifyPendingNotificationsOnExecutor():877 Heavy notify work detected on UI thread: [kig->ilu, kig->khg, kig->ilu, kig->ilu, kig->ilu, kig->ilu, kig->ilu, kig->jnx, kig->ilu, kig->ilu, kig->ijm, kig->imt, kig->fro, kig->ilu, kig->ilu, kig->lux, kig->ilu, kig->ilu, kig->ilu, kig->gkl, kig->fef, kig->fcb, kig->khc] takes 25ms
+12-15 20:58:57.451 15177 15195 W ByMatcher: Node returned null child: android.view.accessibility.AccessibilityNodeInfo@80006eff; boundsInParent: Rect(0, 0 - 1024, 893); boundsInScreen: Rect(28, 790 - 1052, 1683); boundsInWindow: Rect(28, 790 - 1052, 1683); packageName: com.google.android.permissioncontroller; className: android.widget.FrameLayout; text: null; error: null; maxTextLength: -1; stateDescription: null; contentDescription: null; tooltipText: null; containerTitle: null; viewIdResName: null; uniqueId: null; checkable: false; checked: false; focusable: false; focused: false; selected: false; clickable: false; longClickable: false; contextClickable: false; enabled: true; password: false; scrollable: false; granularScrollingSupported: false; importantForAccessibility: true; visible: true; actions: [AccessibilityAction: ACTION_SELECT - null, AccessibilityAction: ACTION_CLEAR_SELECTION - null, AccessibilityAction: ACTION_ACCESSIBILITY_FOCUS - null, AccessibilityAction: ACTION_SHOW_ON_SCREEN - null]; isTextSelectable: false
+12-15 20:58:57.451 15177 15195 W ByMatcher: Skipping null child (0 of 1)
+12-15 20:58:57.483 15177 15195 W ByMatcher: Node returned null child: android.view.accessibility.AccessibilityNodeInfo@80006eff; boundsInParent: Rect(0, 0 - 1024, 893); boundsInScreen: Rect(28, 790 - 1052, 1683); boundsInWindow: Rect(28, 790 - 1052, 1683); packageName: com.google.android.permissioncontroller; className: android.widget.FrameLayout; text: null; error: null; maxTextLength: -1; stateDescription: null; contentDescription: null; tooltipText: null; containerTitle: null; viewIdResName: null; uniqueId: null; checkable: false; checked: false; focusable: false; focused: false; selected: false; clickable: false; longClickable: false; contextClickable: false; enabled: true; password: false; scrollable: false; granularScrollingSupported: false; importantForAccessibility: true; visible: true; actions: [AccessibilityAction: ACTION_SELECT - null, AccessibilityAction: ACTION_CLEAR_SELECTION - null, AccessibilityAction: ACTION_ACCESSIBILITY_FOCUS - null, AccessibilityAction: ACTION_SHOW_ON_SCREEN - null]; isTextSelectable: false
+12-15 20:58:57.483 15177 15195 W ByMatcher: Skipping null child (0 of 1)
+12-15 20:58:57.484  1354  1354 W NotificationCenter: NotificationCenter$NotificationQueue.notifyPendingNotificationsOnExecutor():877 Heavy notify work detected on UI thread: [kig->jjs] takes 51ms
+12-15 20:58:57.537  1415  1415 W WindowOnBackDispatcher: sendCancelIfRunning: isInProgress=false callback=android.app.Activity$$ExternalSyntheticLambda0@657dc2f
+12-15 20:58:57.545  1415  1415 D ViewRootImpl: Skipping stats log for color mode
+12-15 20:58:57.625  1415  1426 W ssioncontroller: Suspending all threads took: 6.408ms
+12-15 20:58:57.739 15177 15195 D UiDevice: Node not found with selector: BySelector [RES='\Qcom.android.permissioncontroller:id/permission_deny_button\E'].
+12-15 20:58:57.739 15177 15195 D UiDevice: Retrieving node with selector: BySelector [RES='\Qcom.google.android.permissioncontroller:id/permission_deny_button\E'].
+12-15 20:58:58.214 15177 15195 D UiDevice: Node not found with selector: BySelector [RES='\Qcom.google.android.permissioncontroller:id/permission_deny_button\E'].
+12-15 20:58:58.215 15177 15195 D UiDevice: Retrieving node with selector: BySelector [TEXT='\QDon’t allow\E'].
+12-15 20:58:58.238 15177 15195 D UiDevice: Node not found with selector: BySelector [TEXT='\QDon’t allow\E'].
+12-15 20:58:58.238 15177 15195 D UiDevice: Retrieving node with selector: BySelector [TEXT='\QDon't allow\E'].
+12-15 20:58:58.264 15177 15195 D UiDevice: Node not found with selector: BySelector [TEXT='\QDon't allow\E'].
+12-15 20:58:58.265 15177 15195 D UiDevice: Retrieving node with selector: BySelector [TEXT='\QЗапретить\E'].
+12-15 20:58:58.268   694   694 W IPCThreadState: Sending oneway calls to frozen process.
+12-15 20:58:58.269   694   694 W IPCThreadState: Sending oneway calls to frozen process.
+12-15 20:58:58.269   694   694 W IPCThreadState: Sending oneway calls to frozen process.
+12-15 20:58:58.269   694   694 W IPCThreadState: Sending oneway calls to frozen process.
+12-15 20:58:58.272   694   694 W IPCThreadState: Sending oneway calls to frozen process.
+12-15 20:58:58.272   694   694 W IPCThreadState: Sending oneway calls to frozen process.
+12-15 20:58:58.272   694   694 W IPCThreadState: Sending oneway calls to frozen process.
+12-15 20:58:58.272   694   694 W IPCThreadState: Sending oneway calls to frozen process.
+12-15 20:58:58.273   694   694 W IPCThreadState: Sending oneway calls to frozen process.
+12-15 20:58:58.273   694   694 W IPCThreadState: Sending oneway calls to frozen process.
+12-15 20:58:58.273   694   694 W IPCThreadState: Sending oneway calls to frozen process.
+12-15 20:58:58.273   694   694 W IPCThreadState: Sending oneway calls to frozen process.
+12-15 20:58:58.273   694   694 W IPCThreadState: Sending oneway calls to frozen process.
+12-15 20:58:58.273   694   694 W IPCThreadState: Sending oneway calls to frozen process.
+12-15 20:58:58.274   694   694 W IPCThreadState: Sending oneway calls to frozen process.
+12-15 20:58:58.274   694   694 W IPCThreadState: Sending oneway calls to frozen process.
+12-15 20:58:58.288  1415  1622 D AccessibilitySourceService: enabled a11y services count 0
+12-15 20:58:58.288  1415  1622 D AccessibilitySourceService: a11y source sending 0 issue to sc
+12-15 20:58:58.294   694  1881 D SafetySourceDataValidat: No cert check requested for package com.google.android.permissioncontroller
+12-15 20:58:58.428 15177 15195 D UiDevice: Node not found with selector: BySelector [TEXT='\QЗапретить\E'].
+12-15 20:58:58.429 15177 15195 D UiDevice: Pressing back button.
+12-15 20:58:58.506  1354  1354 I StylusModule: StylusModule.onUpdateToolType():801 Update tool type = 0
+12-15 20:58:58.675   694   850 D WifiClientModeImpl[14079:wlan0]: updateLinkLayerStatsRssiSpeedFrequencyCapabilities rssi=-50 TxLinkspeed=2 freq=2437 RxLinkSpeed=2
+12-15 20:58:58.676   694   850 D WifiDataStall: tx tput in kbps: 37000
+12-15 20:58:58.677   694   850 D WifiDataStall: rx tput in kbps: 37000
+12-15 20:58:58.678   694   850 V WifiConfigManager: Updating scan detail cache freq=2437 BSSID=02:15:b2:00:00:01 RSSI=-50 for "AndroidWifi"NONE
+12-15 20:58:58.679   694   850 D WifiThroughputPredictor:  utilization (LLS) 80 isBluetoothConnected: false final utilization: 80
+12-15 20:58:58.679   694   850 D WifiThroughputPredictor:  BW: 0 RSSI: -50 Nss: 1 Mode: 1 symDur: 4000 snrDb 30 bitPerTone: 4500 rate: 54 throughput: 37
+12-15 20:58:58.680   694   850 D WifiThroughputPredictor:  utilization (LLS) 80 isBluetoothConnected: false final utilization: 80
+12-15 20:58:58.681   694   850 D WifiThroughputPredictor:  BW: 0 RSSI: -50 Nss: 1 Mode: 1 symDur: 4000 snrDb 30 bitPerTone: 4500 rate: 54 throughput: 37
+12-15 20:58:58.683   694   850 D WifiThroughputPredictor:  utilization (LLS) 80 isBluetoothConnected: false final utilization: 80
+12-15 20:58:58.683   694   850 D WifiThroughputPredictor:  BW: 0 RSSI: -50 Nss: 1 Mode: 1 symDur: 4000 snrDb 30 bitPerTone: 4500 rate: 54 throughput: 37
+12-15 20:58:58.684   694   850 D WifiThroughputPredictor:  utilization (LLS) 80 isBluetoothConnected: false final utilization: 80
+12-15 20:58:58.685   694   850 D WifiThroughputPredictor:  BW: 0 RSSI: -50 Nss: 1 Mode: 1 symDur: 4000 snrDb 30 bitPerTone: 4500 rate: 54 throughput: 37
+12-15 20:58:58.688   694   850 D WifiScoreCard: BSSID update SIGNAL_POLL ID: 427117721 SSID: "AndroidWifi", BSSID: 02:15:b2:00:00:01, MAC: 02:15:b2:00:00:00, IP: /10.0.2.16, Security type: 0, Supplicant state: COMPLETED, Wi-Fi standard: legacy, RSSI: -50, Link speed: 2Mbps, Tx Link speed: 2Mbps, Max Supported Tx Link speed: 54Mbps, Rx Link speed: 2Mbps, Max Supported Rx Link speed: 54Mbps, Frequency: 2437MHz, Net ID: 0, Metered hint: false, score: 60, isUsable: true, CarrierMerged: false, SubscriptionId: -1, IsPrimary: 1, Trusted: true, Restricted: false, Ephemeral: false, OEM paid: false, OEM private: false, OSU AP: false, FQDN: <none>, Provider friendly name: <none>, Requesting package name: <none>"AndroidWifi"openMLO Information: , Is TID-To-Link negotiation supported by the AP: false, AP MLD Address: <none>, AP MLO Link Id: <none>, AP MLO Affiliated links: <none>, Vendor Data: <none>
+12-15 20:58:58.690   694   850 D WifiScoreCard: txRate: 1 txSpeed: 2
+12-15 20:58:58.690   694   850 D WifiScoreCard: network update SIGNAL_POLL "AndroidWifi" ID: 78068682 RSSI -50 txSpeed -1
+12-15 20:58:58.692   694   850 D WifiClientModeImpl[14079:wlan0]:  ClientModeImpl$L2ConnectedState screen=on 2 0 "AndroidWifi" 02:15:b2:00:00:01 rssi=-50 f=2437 sc=60 link=2 tx=0.0, 0.0, 0.0 rx=0.0 bcn=0 [on:0 tx:0 rx:0 period:3019] from screen [on:0 period:2057608964] score=60
+12-15 20:58:59.593 15177 15195 W InteractionController: Timed out waiting 1000ms for command and events.
+12-15 20:58:59.612 15177 15177 W WindowOnBackDispatcher: sendCancelIfRunning: isInProgress=false callback=androidx.navigationevent.OnBackInvokedInput$createOnBackAnimationCallback$1@3bf7db2
+12-15 20:58:59.654   694  1896 D ConnectivityService: requestNetwork for uid/pid:10263/15177 activeRequest: null callbackRequest: 468 [NetworkRequest [ REQUEST id=469, [ Capabilities: INTERNET&NOT_RESTRICTED&TRUSTED&NOT_VCN_MANAGED&NOT_BANDWIDTH_CONSTRAINED Uid: 10263 RequestorUid: 10263 RequestorPkg: dev.trainchat.debug UnderlyingNetworks: Null] ]] callback flags: 0 order: 2147483647 isUidTracked: false declaredMethods: AVAIL|LOST|NC
+12-15 20:58:59.662   694   850 D OemPaidWifiNetworkFactory: got request NetworkRequest [ REQUEST id=469, [ Capabilities: INTERNET&NOT_RESTRICTED&TRUSTED&NOT_VCN_MANAGED&NOT_BANDWIDTH_CONSTRAINED Uid: 10263 RequestorUid: 10263 RequestorPkg: dev.trainchat.debug UnderlyingNetworks: Null] ]
+12-15 20:58:59.662   694   850 D MultiInternetWifiNetworkFactory: got request NetworkRequest [ REQUEST id=469, [ Capabilities: INTERNET&NOT_RESTRICTED&TRUSTED&NOT_VCN_MANAGED&NOT_BANDWIDTH_CONSTRAINED Uid: 10263 RequestorUid: 10263 RequestorPkg: dev.trainchat.debug UnderlyingNetworks: Null] ]
+12-15 20:58:59.663   694   850 D WifiNetworkFactory: got request NetworkRequest [ REQUEST id=469, [ Capabilities: INTERNET&NOT_RESTRICTED&TRUSTED&NOT_VCN_MANAGED&NOT_BANDWIDTH_CONSTRAINED Uid: 10263 RequestorUid: 10263 RequestorPkg: dev.trainchat.debug UnderlyingNetworks: Null] ]
+12-15 20:58:59.664   694   850 V WifiNetworkFactory: Accepted network request NetworkRequest [ REQUEST id=469, [ Capabilities: INTERNET&NOT_RESTRICTED&TRUSTED&NOT_VCN_MANAGED&NOT_BANDWIDTH_CONSTRAINED Uid: 10263 RequestorUid: 10263 RequestorPkg: dev.trainchat.debug UnderlyingNetworks: Null] ]
+12-15 20:58:59.665   694   858 D ConnectivityService: NetReassign [469 : null → 102] [c 0] [a 0] [i 1]
+12-15 20:58:59.666   694   850 D UntrustedWifiNetworkFactory: got request NetworkRequest [ REQUEST id=469, [ Capabilities: INTERNET&NOT_RESTRICTED&TRUSTED&NOT_VCN_MANAGED&NOT_BANDWIDTH_CONSTRAINED Uid: 10263 RequestorUid: 10263 RequestorPkg: dev.trainchat.debug UnderlyingNetworks: Null] ]
+12-15 20:58:59.809   694  1637 V GrammaticalInflectionUtils: AttributionSource: AttributionSource { uid = 10264, packageName = null, attributionTag = null, token = android.os.Binder@4582e14, deviceId = 0, next = null } does not have READ_SYSTEM_GRAMMATICAL_GENDER permission.
+12-15 20:58:59.817   558  1174 I BpBinder: onLastStrongRef automatically unlinking death recipients: 
+12-15 20:58:59.827 15177 15177 D LifecycleMonitor: Lifecycle status change: dev.trainchat.MainActivity@b047ad1 in: PAUSED
+12-15 20:58:59.827 15177 15177 V ActivityScenario: Update currentActivityStage to PAUSED, currentActivity=dev.trainchat.MainActivity@b047ad1
+12-15 20:58:59.835 15224 15238 I EGL_emulation: Opening libGLESv1_CM_emulation.so
+12-15 20:58:59.835 15224 15238 I EGL_emulation: Opening libGLESv2_emulation.so
+12-15 20:58:59.844   955  1070 D SplashScreenView: Build android.window.SplashScreenView{cba9deb V.E...... ......ID 0,0-0,0}
+12-15 20:58:59.844   955  1070 D SplashScreenView: Icon: view: null drawable: null size: 0
+12-15 20:58:59.844   955  1070 D SplashScreenView: Branding: view: android.view.View{6550748 G.ED..... ......I. 0,0-0,0 #1020541 android:id/splashscreen_branding_view} drawable: null size w: 0 h: 0
+12-15 20:58:59.848 15224 15238 W HWUI    : Failed to choose config with EGL_SWAP_BEHAVIOR_PRESERVED, retrying without...
+12-15 20:58:59.852 15224 15238 W HWUI    : Failed to initialize 101010-2 format, error = EGL_SUCCESS
+12-15 20:58:59.852   694   724 W IPCThreadState: Sending oneway calls to frozen process.
+12-15 20:58:59.854   558   558 I BpBinder: onLastStrongRef automatically unlinking death recipients: 
+12-15 20:58:59.856 15224 15224 D AutofillManager: Fill dialog is enabled:false, hints=[]
+12-15 20:58:59.867   616  7147 W IPCThreadState: Sending oneway calls to frozen process.
+12-15 20:58:59.899   482   521 I netd    : tetherGetStats() -> {[]} <0.36ms>
+12-15 20:58:59.929   558   754 I BpBinder: onLastStrongRef automatically unlinking death recipients: 
+12-15 20:58:59.947 15177 15177 D VRI[MainActivity]: visibilityChanged oldVisibility=true newVisibility=false
+12-15 20:58:59.984 13234 13234 D ViewRootImpl: Skipping stats log for color mode
+12-15 20:59:00.054   524  3919 I RanchuHwc: logCompositionFallbackIfChanged: layer 859 CompositionType fallback from 3 to 1
+12-15 20:59:00.061 15224 15224 D VRI[InstrumentationActivityInvoker$EmptyActivity]: visibilityChanged oldVisibility=true newVisibility=false
+12-15 20:59:00.070   694   815 I ImeTracker: dev.trainchat:21fe54e2: onRequestHide at ORIGIN_SERVER reason HIDE_UNSPECIFIED_WINDOW fromUser false
+12-15 20:59:00.079 13234 13234 D InsetsController: hide(ime(), fromIme=false)
+12-15 20:59:00.079 13234 13234 I ImeTracker: dev.trainchat:21fe54e2: onCancelled at PHASE_CLIENT_ALREADY_HIDDEN
+12-15 20:59:00.083 15177 15177 D LifecycleMonitor: Lifecycle status change: dev.trainchat.MainActivity@b047ad1 in: STOPPED
+12-15 20:59:00.083 15177 15177 V ActivityScenario: Update currentActivityStage to STOPPED, currentActivity=dev.trainchat.MainActivity@b047ad1
+12-15 20:59:00.102 15224 15224 W WindowOnBackDispatcher: sendCancelIfRunning: isInProgress=false callback=android.app.Activity$$ExternalSyntheticLambda0@b99a6e9
+12-15 20:59:00.106  1354  1354 I GoogleInputMethodService: GoogleInputMethodService.onFinishInput():2043 
+12-15 20:59:00.108   694  1900 I ImeTracker: system_server:2276ac2a: onRequestHide at ORIGIN_SERVER reason IME_REQUESTED_CHANGED_LISTENER fromUser false
+12-15 20:59:00.109  1354  1354 I Module  : DeviceLockedStatusModuleProvider$Module.updateDeviceLockedStatus():100 repeatCheckTimes = 0, locked = false
+12-15 20:59:00.112 15224 15224 D ViewRootImpl: Skipping stats log for color mode
+12-15 20:59:00.116  1354  1354 I GoogleInputMethodService: GoogleInputMethodService.onStartInput():1293 onStartInput(EditorInfo{EditorInfo{packageName=dev.trainchat, inputType=0, inputTypeString=NULL, enableLearning=false, autoCorrection=false, autoComplete=false, imeOptions=0, privateImeOptions=null, actionName=UNSPECIFIED, actionLabel=null, initialSelStart=-1, initialSelEnd=-1, initialCapsMode=0, label=null, fieldId=0, fieldName=null, extras=null, hintText=null, hintLocales=[]}}, false)
+12-15 20:59:00.122  1354  1354 I Module  : DeviceLockedStatusModuleProvider$Module.updateDeviceLockedStatus():100 repeatCheckTimes = 1, locked = false
+12-15 20:59:00.124  1354  1354 I EmojiCompatManager: EmojiCompatManager.getEmojiCompatIfLoaded():343 EmojiCompat.init() was never called.
+12-15 20:59:00.124  1354  1354 I EmojiCompatManager: java.lang.IllegalStateException: EmojiCompat is not initialized. Please call EmojiCompat.init() first
+12-15 20:59:00.124  1354  1354 I EmojiCompatManager: 	at asx.p(PG:6)
+12-15 20:59:00.124  1354  1354 I EmojiCompatManager: 	at axb.b(PG:13)
+12-15 20:59:00.124  1354  1354 I EmojiCompatManager: 	at jnr.b(PG:2)
+12-15 20:59:00.124  1354  1354 I EmojiCompatManager: 	at jnr.c(PG:4)
+12-15 20:59:00.124  1354  1354 I EmojiCompatManager: 	at jnr.f(PG:3)
+12-15 20:59:00.124  1354  1354 I EmojiCompatManager: 	at jnx.c(PG:3)
+12-15 20:59:00.124  1354  1354 I EmojiCompatManager: 	at kif.cz(PG:47)
+12-15 20:59:00.124  1354  1354 I EmojiCompatManager: 	at lhl.run(PG:1025)
+12-15 20:59:00.124  1354  1354 I EmojiCompatManager: 	at jaf.execute(PG:12)
+12-15 20:59:00.124  1354  1354 I EmojiCompatManager: 	at nco.v(PG:13)
+12-15 20:59:00.124  1354  1354 I EmojiCompatManager: 	at lhn.m(PG:96)
+12-15 20:59:00.124  1354  1354 I EmojiCompatManager: 	at lhn.k(PG:25)
+12-15 20:59:00.124  1354  1354 I EmojiCompatManager: 	at kgn.onStartInput(PG:250)
+12-15 20:59:00.124  1354  1354 I EmojiCompatManager: 	at android.inputmethodservice.InputMethodService.doStartInput(InputMethodService.java:3521)
+12-15 20:59:00.124  1354  1354 I EmojiCompatManager: 	at android.inputmethodservice.InputMethodService$InputMethodImpl.startInput(InputMethodService.java:879)
+12-15 20:59:00.124  1354  1354 I EmojiCompatManager: 	at android.inputmethodservice.InputMethodService$InputMethodImpl.dispatchStartInput(InputMethodService.java:908)
+12-15 20:59:00.124  1354  1354 I EmojiCompatManager: 	at android.inputmethodservice.IInputMethodWrapper.executeMessage(IInputMethodWrapper.java:201)
+12-15 20:59:00.124  1354  1354 I EmojiCompatManager: 	at com.android.internal.os.HandlerCaller$MyHandler.handleMessage(HandlerCaller.java:44)
+12-15 20:59:00.124  1354  1354 I EmojiCompatManager: 	at android.os.Handler.dispatchMessage(Handler.java:110)
+12-15 20:59:00.124  1354  1354 I EmojiCompatManager: 	at android.os.Looper.loopOnce(Looper.java:248)
+12-15 20:59:00.124  1354  1354 I EmojiCompatManager: 	at android.os.Looper.loop(Looper.java:338)
+12-15 20:59:00.124  1354  1354 I EmojiCompatManager: 	at android.app.ActivityThread.main(ActivityThread.java:9067)
+12-15 20:59:00.124  1354  1354 I EmojiCompatManager: 	at java.lang.reflect.Method.invoke(Native Method)
+12-15 20:59:00.124  1354  1354 I EmojiCompatManager: 	at com.android.internal.os.RuntimeInit$MethodAndArgsCaller.run(RuntimeInit.java:593)
+12-15 20:59:00.124  1354  1354 I EmojiCompatManager: 	at com.android.internal.os.ZygoteInit.main(ZygoteInit.java:932)
+12-15 20:59:00.133   616  7147 W IPCThreadState: Sending oneway calls to frozen process.
+12-15 20:59:00.147   694   724 I ImeTracker: system_server:2276ac2a: onCancelled at PHASE_SERVER_SHOULD_HIDE
+12-15 20:59:00.159  1099  1099 D RecentsView: onTaskRemoved: 230, not handling task stack changes
+12-15 20:59:00.159  1099  1099 D RecentsView: onTaskRemoved: 230, not handling task stack changes
+12-15 20:59:00.222 15177 15177 W WindowOnBackDispatcher: sendCancelIfRunning: isInProgress=false callback=android.app.Activity$$ExternalSyntheticLambda0@9c4593c
+12-15 20:59:00.226 15177 15177 D LifecycleMonitor: Lifecycle status change: dev.trainchat.MainActivity@b047ad1 in: DESTROYED
+12-15 20:59:00.226 15177 15177 V ActivityScenario: Update currentActivityStage to DESTROYED, currentActivity=null
+12-15 20:59:00.234 15177 15195 D IdlingRegistry: Unregistering idling resources: [androidx.compose.ui.test.EspressoLink@66ae747]
+12-15 20:59:00.239 15177 15177 D ViewRootImpl: Skipping stats log for color mode
+12-15 20:59:00.246  1099  1099 D RecentsView: onTaskRemoved: 229, not handling task stack changes
+12-15 20:59:00.247  1099  1099 D RecentsView: onTaskRemoved: 229, not handling task stack changes
+12-15 20:59:00.251 15177 15195 I TestRunner: finished: secureScreenSetsAndClearsWindowFlag(dev.trainchat.MainActivitySmokeTest)

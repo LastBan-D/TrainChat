@@ -1,0 +1,77 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="dev.trainchat.chat.ChatRepositoryTest" tests="71" skipped="0" failures="0" errors="0" timestamp="2026-12-15T18:15:10.073Z" hostname="HOME-PC" time="0.836">
+  <properties/>
+  <testcase name="reaction with too long sender id is ignored" classname="dev.trainchat.chat.ChatRepositoryTest" time="0.313"/>
+  <testcase name="reaction keys are bounded with oldest evicted" classname="dev.trainchat.chat.ChatRepositoryTest" time="0.006"/>
+  <testcase name="repeated reaction from the same sender counts once" classname="dev.trainchat.chat.ChatRepositoryTest" time="0.004"/>
+  <testcase name="pending image times out and is dropped" classname="dev.trainchat.chat.ChatRepositoryTest" time="0.005"/>
+  <testcase name="mark read acknowledges only messages received in this session" classname="dev.trainchat.chat.ChatRepositoryTest" time="0.049"/>
+  <testcase name="peer cannot delete my message" classname="dev.trainchat.chat.ChatRepositoryTest" time="0.006"/>
+  <testcase name="close flushes last message without waiting for debounce" classname="dev.trainchat.chat.ChatRepositoryTest" time="0.011"/>
+  <testcase name="clear keeps the room writable while connected" classname="dev.trainchat.chat.ChatRepositoryTest" time="0.009"/>
+  <testcase name="incoming messages with equal timestamps keep arrival order" classname="dev.trainchat.chat.ChatRepositoryTest" time="0.004"/>
+  <testcase name="failed message can be retried" classname="dev.trainchat.chat.ChatRepositoryTest" time="0.003"/>
+  <testcase name="read receipt updates my message" classname="dev.trainchat.chat.ChatRepositoryTest" time="0.003"/>
+  <testcase name="empty history outcome does not block saving" classname="dev.trainchat.chat.ChatRepositoryTest" time="0.008"/>
+  <testcase name="failed send is marked" classname="dev.trainchat.chat.ChatRepositoryTest" time="0.003"/>
+  <testcase name="message sent during history load is merged not lost" classname="dev.trainchat.chat.ChatRepositoryTest" time="0.011"/>
+  <testcase name="non-ascii image payload is split by bytes not chars" classname="dev.trainchat.chat.ChatRepositoryTest" time="0.014"/>
+  <testcase name="system message cannot be deleted or edited by a peer" classname="dev.trainchat.chat.ChatRepositoryTest" time="0.004"/>
+  <testcase name="future peer time cannot reorder or evict by timestamp" classname="dev.trainchat.chat.ChatRepositoryTest" time="0.046"/>
+  <testcase name="cancelled send is marked failed so it can be retried" classname="dev.trainchat.chat.ChatRepositoryTest" time="0.002"/>
+  <testcase name="too long incoming text is dropped" classname="dev.trainchat.chat.ChatRepositoryTest" time="0.002"/>
+  <testcase name="deleting all messages persists empty history" classname="dev.trainchat.chat.ChatRepositoryTest" time="0.005"/>
+  <testcase name="switching room while connected loads its history" classname="dev.trainchat.chat.ChatRepositoryTest" time="0.003"/>
+  <testcase name="last message before switch is persisted to old room" classname="dev.trainchat.chat.ChatRepositoryTest" time="0.005"/>
+  <testcase name="incoming delete removes message locally" classname="dev.trainchat.chat.ChatRepositoryTest" time="0.003"/>
+  <testcase name="legacy message without author cannot be edited or deleted from the network" classname="dev.trainchat.chat.ChatRepositoryTest" time="0.002"/>
+  <testcase name="react ignores unknown id and overlong emoji" classname="dev.trainchat.chat.ChatRepositoryTest" time="0.002"/>
+  <testcase name="memory window is capped" classname="dev.trainchat.chat.ChatRepositoryTest" time="0.138"/>
+  <testcase name="deleting own message removes it everywhere" classname="dev.trainchat.chat.ChatRepositoryTest" time="0.003"/>
+  <testcase name="switching rooms does not overwrite previous history" classname="dev.trainchat.chat.ChatRepositoryTest" time="0.005"/>
+  <testcase name="history read error never overwrites the file" classname="dev.trainchat.chat.ChatRepositoryTest" time="0.017"/>
+  <testcase name="retryFailed skips messages from previous sessions" classname="dev.trainchat.chat.ChatRepositoryTest" time="0.004"/>
+  <testcase name="duplicate incoming message is ignored" classname="dev.trainchat.chat.ChatRepositoryTest" time="0.003"/>
+  <testcase name="ack addressed to another author is ignored and read is not downgraded" classname="dev.trainchat.chat.ChatRepositoryTest" time="0.002"/>
+  <testcase name="too long outgoing text is rejected" classname="dev.trainchat.chat.ChatRepositoryTest" time="0.001"/>
+  <testcase name="own message can be edited and edit is sent" classname="dev.trainchat.chat.ChatRepositoryTest" time="0.005"/>
+  <testcase name="invalid outgoing photo never reaches the transport" classname="dev.trainchat.chat.ChatRepositoryTest" time="0.002"/>
+  <testcase name="seen ids are bounded with oldest evicted" classname="dev.trainchat.chat.ChatRepositoryTest" time="0.003"/>
+  <testcase name="history of another room is not shown and not acknowledged" classname="dev.trainchat.chat.ChatRepositoryTest" time="0.004"/>
+  <testcase name="too long message id is dropped" classname="dev.trainchat.chat.ChatRepositoryTest" time="0.002"/>
+  <testcase name="flushNow persists message before debounce and is idempotent" classname="dev.trainchat.chat.ChatRepositoryTest" time="0.005"/>
+  <testcase name="retryFailed resends all failed messages" classname="dev.trainchat.chat.ChatRepositoryTest" time="0.004"/>
+  <testcase name="messages stay in arrival order when peer clock is skewed" classname="dev.trainchat.chat.ChatRepositoryTest" time="0.002"/>
+  <testcase name="peer cannot edit my message" classname="dev.trainchat.chat.ChatRepositoryTest" time="0.003"/>
+  <testcase name="cancelled image send does not leave message stuck in sending" classname="dev.trainchat.chat.ChatRepositoryTest" time="0.004"/>
+  <testcase name="message arriving during save is written to old room too" classname="dev.trainchat.chat.ChatRepositoryTest" time="0.005"/>
+  <testcase name="peer can edit and delete own message" classname="dev.trainchat.chat.ChatRepositoryTest" time="0.002"/>
+  <testcase name="ack for a message of the peer does not change its status" classname="dev.trainchat.chat.ChatRepositoryTest" time="0.002"/>
+  <testcase name="oversized peer metadata is dropped before entering history" classname="dev.trainchat.chat.ChatRepositoryTest" time="0.002"/>
+  <testcase name="retryFailed resends failures from current session only" classname="dev.trainchat.chat.ChatRepositoryTest" time="0.003"/>
+  <testcase name="image is split into frames of the size limit" classname="dev.trainchat.chat.ChatRepositoryTest" time="0.01"/>
+  <testcase name="mark read resets badge and sends read receipt" classname="dev.trainchat.chat.ChatRepositoryTest" time="0.003"/>
+  <testcase name="clear resets reaction dedup" classname="dev.trainchat.chat.ChatRepositoryTest" time="0.002"/>
+  <testcase name="image chunk from another sender is ignored" classname="dev.trainchat.chat.ChatRepositoryTest" time="0.005"/>
+  <testcase name="image retry repairs photo after timeout" classname="dev.trainchat.chat.ChatRepositoryTest" time="0.004"/>
+  <testcase name="empty text is not sent" classname="dev.trainchat.chat.ChatRepositoryTest" time="0.002"/>
+  <testcase name="clear followed by switchRoom still removes stored history" classname="dev.trainchat.chat.ChatRepositoryTest" time="0.004"/>
+  <testcase name="production readiness stays false until a room has been selected" classname="dev.trainchat.chat.ChatRepositoryTest" time="0.002"/>
+  <testcase name="reaction with too long message id is ignored" classname="dev.trainchat.chat.ChatRepositoryTest" time="0.002"/>
+  <testcase name="send adds own message with sent status" classname="dev.trainchat.chat.ChatRepositoryTest" time="0.002"/>
+  <testcase name="incoming edit updates message" classname="dev.trainchat.chat.ChatRepositoryTest" time="0.003"/>
+  <testcase name="typing is sent and remote typing expires" classname="dev.trainchat.chat.ChatRepositoryTest" time="0.006"/>
+  <testcase name="photo is split into chunks and reassembled" classname="dev.trainchat.chat.ChatRepositoryTest" time="0.006"/>
+  <testcase name="absurd image chunk count is rejected without allocation" classname="dev.trainchat.chat.ChatRepositoryTest" time="0.002"/>
+  <testcase name="incoming message increments unread and is acknowledged" classname="dev.trainchat.chat.ChatRepositoryTest" time="0.002"/>
+  <testcase name="restored history ignores system events in unread badge" classname="dev.trainchat.chat.ChatRepositoryTest" time="0.005"/>
+  <testcase name="reply keeps quoted id" classname="dev.trainchat.chat.ChatRepositoryTest" time="0.002"/>
+  <testcase name="flush does not write history of a room that was never activated" classname="dev.trainchat.chat.ChatRepositoryTest" time="0.003"/>
+  <testcase name="lost image chunk leaves message without photo" classname="dev.trainchat.chat.ChatRepositoryTest" time="0.005"/>
+  <testcase name="unknown reaction id does not consume dedup budget" classname="dev.trainchat.chat.ChatRepositoryTest" time="0.005"/>
+  <testcase name="typing is throttled" classname="dev.trainchat.chat.ChatRepositoryTest" time="0.004"/>
+  <testcase name="foreign photo header cannot hijack pending image" classname="dev.trainchat.chat.ChatRepositoryTest" time="0.003"/>
+  <testcase name="same author with another key cannot restart pending image" classname="dev.trainchat.chat.ChatRepositoryTest" time="0.002"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

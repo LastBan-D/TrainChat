@@ -1,0 +1,16 @@
+12-15 20:59:10.067  6967  6984 I TestRunner: started: playbackServicePublishesSessionAndReleasesPlayerWhenDestroyed(dev.trainchat.media.PlaybackControllerReleaseTest)
+12-15 20:59:10.099  6967  6967 D CompatibilityChangeReporter: Compat change id reported: 160794467; UID 10164; state: ENABLED
+12-15 20:59:10.166  6967  6967 I ExoPlayerImpl: Init 7c72e8f [AndroidXMedia3/1.11.1] [emulator64_x86_64_arm64, sdk_gphone64_x86_64, Google, 31]
+12-15 20:59:10.303  6967  7126 W WakeLockManager: WAKE_LOCK permission not granted, can't acquire wake lock for playback
+12-15 20:59:10.316  6967  6967 I MediaSessionImpl: Init 41224ab [AndroidXMedia3/1.11.1] [emulator64_x86_64_arm64, sdk_gphone64_x86_64, Google, 31]
+12-15 20:59:10.349  6967  6967 I MediaSessionCompat: Couldn't find a unique registered media button receiver in the given context.
+12-15 20:59:10.353   718   718 V MediaPlayerList: onActiveSessionsChanged: number of controllers: 0
+12-15 20:59:10.380   718   718 V MediaPlayerList: onActiveSessionsChanged: number of controllers: 1
+12-15 20:59:10.382   718   718 D MediaPlayerList: onActiveSessionsChanged: controller: dev.trainchat.debug
+12-15 20:59:10.383   718   718 I MediaPlayerList: Adding wrapped media player: dev.trainchat.debug at key: 1
+12-15 20:59:10.392  6967  6967 I MediaController: Init 244a8c6 [AndroidXMedia3/1.11.1] [emulator64_x86_64_arm64, sdk_gphone64_x86_64, Google, 31]
+12-15 20:59:10.431  6967  6967 I MediaSessionImpl: Release 41224ab [AndroidXMedia3/1.11.1] [emulator64_x86_64_arm64, sdk_gphone64_x86_64, Google, 31] [media3.common, media3.exoplayer, media3.decoder, media3.session]
+12-15 20:59:10.434   718   718 V MediaPlayerList: onActiveSessionsChanged: number of controllers: 0
+12-15 20:59:10.434  6967  6967 I MediaController: Release 244a8c6 [AndroidXMedia3/1.11.1] [emulator64_x86_64_arm64, sdk_gphone64_x86_64, Google, 31] [media3.common, media3.exoplayer, media3.decoder, media3.session]
+12-15 20:59:10.439  6967  6967 I ExoPlayerImpl: Release 7c72e8f [AndroidXMedia3/1.11.1] [emulator64_x86_64_arm64, sdk_gphone64_x86_64, Google, 31] [media3.common, media3.exoplayer, media3.decoder, media3.session]
+12-15 20:59:10.441  6967  6984 I TestRunner: finished: playbackServicePublishesSessionAndReleasesPlayerWhenDestroyed(dev.trainchat.media.PlaybackControllerReleaseTest)

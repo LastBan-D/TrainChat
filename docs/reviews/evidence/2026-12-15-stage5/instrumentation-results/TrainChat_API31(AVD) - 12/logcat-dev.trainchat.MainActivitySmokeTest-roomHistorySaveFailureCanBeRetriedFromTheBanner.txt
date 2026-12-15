@@ -1,0 +1,69 @@
+12-15 20:58:58.886  6967  6984 I TestRunner: started: roomHistorySaveFailureCanBeRetriedFromTheBanner(dev.trainchat.MainActivitySmokeTest)
+12-15 20:58:58.894  6967  6984 D IdlingRegistry: Registering idling resources: [androidx.compose.ui.test.EspressoLink@72f24d2]
+12-15 20:58:58.903  6967  6984 W Settings: Setting always_finish_activities has moved from android.provider.Settings.System to android.provider.Settings.Global, returning read-only value.
+12-15 20:58:58.923   734   800 D SplashScreenView: Build android.window.SplashScreenView{4eb7ed4 V.E...... ......ID 0,0-0,0}
+12-15 20:58:58.923   734   800 D SplashScreenView: Icon: view: null drawable: null size: 0
+12-15 20:58:58.923   734   800 D SplashScreenView: Branding: view: android.view.View{4e1c87d G.ED..... ......I. 0,0-0,0 #10204a6 android:id/splashscreen_branding_view} drawable: null size w: 0 h: 0
+12-15 20:58:58.938  6967  6967 D LifecycleMonitor: Lifecycle status change: dev.trainchat.MainActivity@972c991 in: PRE_ON_CREATE
+12-15 20:58:58.938  6967  6967 V ActivityScenario: Activity lifecycle changed event received but ignored because the reported transition was not ON_CREATE while the last known transition was PRE_ON_CREATE
+12-15 20:58:58.948   361   390 D goldfish-address-space: claimShared: Ask to claim region [0x3ec000000 0x3ec9a4000]
+12-15 20:58:58.953   361   390 D goldfish-address-space: claimShared: Ask to claim region [0x3f1974000 0x3f2318000]
+12-15 20:58:58.954  6967  6967 D LifecycleMonitor: Lifecycle status change: dev.trainchat.MainActivity@972c991 in: CREATED
+12-15 20:58:58.954  6967  6967 V ActivityScenario: Update currentActivityStage to CREATED, currentActivity=dev.trainchat.MainActivity@972c991
+12-15 20:58:58.955   361   393 D goldfish-address-space: claimShared: Ask to claim region [0x3f2318000 0x3f2cbc000]
+12-15 20:58:58.956  6967  6967 D LifecycleMonitor: Lifecycle status change: dev.trainchat.MainActivity@972c991 in: STARTED
+12-15 20:58:58.957  6967  6967 V ActivityScenario: Update currentActivityStage to STARTED, currentActivity=dev.trainchat.MainActivity@972c991
+12-15 20:58:58.963  6967  6967 D LifecycleMonitor: Lifecycle status change: dev.trainchat.MainActivity@972c991 in: RESUMED
+12-15 20:58:58.963  6967  6967 V ActivityScenario: Update currentActivityStage to RESUMED, currentActivity=dev.trainchat.MainActivity@972c991
+12-15 20:58:59.027  1288  1288 I GsaVoiceInteractionSrv: Handling ACTION_STOP_HOTWORD
+12-15 20:58:59.028  1288  1288 E HwDetectorWithState: a: 3
+12-15 20:58:59.081   550  3763 D ConnectivityService: requestNetwork for uid/pid:10164/6967 activeRequest: null callbackRequest: 194 [NetworkRequest [ REQUEST id=195, [ Capabilities: INTERNET&NOT_RESTRICTED&TRUSTED&NOT_VCN_MANAGED Uid: 10164 RequestorUid: 10164 RequestorPkg: dev.trainchat.debug] ]] callback flags: 0 priority: 2147483647
+12-15 20:58:59.151   550   667 D ConnectivityService: NetReassign [195 : null → 100]
+12-15 20:58:59.152   361   393 D goldfish-address-space: claimShared: Ask to claim region [0x3f6581000 0x3f6f25000]
+12-15 20:58:59.163   550   660 D WifiNetworkFactory: got request NetworkRequest [ REQUEST id=195, [ Capabilities: INTERNET&NOT_RESTRICTED&TRUSTED&NOT_VCN_MANAGED Uid: 10164 RequestorUid: 10164 RequestorPkg: dev.trainchat.debug] ]
+12-15 20:58:59.164   550   660 D UntrustedWifiNetworkFactory: got request NetworkRequest [ REQUEST id=195, [ Capabilities: INTERNET&NOT_RESTRICTED&TRUSTED&NOT_VCN_MANAGED Uid: 10164 RequestorUid: 10164 RequestorPkg: dev.trainchat.debug] ]
+12-15 20:58:59.165   550   660 D OemPaidWifiNetworkFactory: got request NetworkRequest [ REQUEST id=195, [ Capabilities: INTERNET&NOT_RESTRICTED&TRUSTED&NOT_VCN_MANAGED Uid: 10164 RequestorUid: 10164 RequestorPkg: dev.trainchat.debug] ]
+12-15 20:58:59.188   361   393 D goldfish-address-space: claimShared: Ask to claim region [0x3f6f25000 0x3f78c9000]
+12-15 20:58:59.192   361   393 D goldfish-address-space: claimShared: Ask to claim region [0x3f4000000 0x3f49a4000]
+12-15 20:58:59.232   550   572 I ActivityTaskManager: Displayed dev.trainchat.debug/dev.trainchat.MainActivity: +323ms
+12-15 20:58:59.265  1209  1209 I GoogleInputMethodService: GoogleInputMethodService.onFinishInput():3420 
+12-15 20:58:59.265  1209  1209 I GoogleInputMethodService: GoogleInputMethodService.onStartInput():2002 
+12-15 20:58:59.275  1209  1209 I DeviceUnlockedTag: DeviceUnlockedTag.notifyDeviceLockStatusChanged():31 Notify device unlocked.
+12-15 20:58:59.307  1515  1515 I A       : onApplyWindowInsets: systemWindowInsets=Insets{left=0, top=145, right=0, bottom=132}
+12-15 20:58:59.307  1515  1515 I A       : onApplyWindowInsets: Adjusting for display cutouts. Safe insets: left=0, top=136, right=0, bottom=0
+12-15 20:58:59.307  1515  1515 I A       : onApplyWindowInsets: systemWindowInsets=Insets{left=0, top=145, right=0, bottom=132}
+12-15 20:58:59.536   550  3763 W InputManager-JNI: Input channel object '7109f5a Splash Screen dev.trainchat.debug (client)' was disposed without first being removed with the input manager!
+12-15 20:58:59.766   734   800 D SplashScreenView: Build android.window.SplashScreenView{6c3cb58 V.E...... ......ID 0,0-0,0}
+12-15 20:58:59.766   734   800 D SplashScreenView: Icon: view: null drawable: null size: 0
+12-15 20:58:59.766   734   800 D SplashScreenView: Branding: view: android.view.View{76294b1 G.ED..... ......I. 0,0-0,0 #10204a6 android:id/splashscreen_branding_view} drawable: null size w: 0 h: 0
+12-15 20:58:59.771  6967  6967 D LifecycleMonitor: Lifecycle status change: dev.trainchat.MainActivity@972c991 in: PAUSED
+12-15 20:58:59.772  6967  6967 V ActivityScenario: Update currentActivityStage to PAUSED, currentActivity=dev.trainchat.MainActivity@972c991
+12-15 20:58:59.807   361   393 D goldfish-address-space: claimShared: Ask to claim region [0x3ec000000 0x3ec9a4000]
+12-15 20:58:59.816   361   393 D goldfish-address-space: claimShared: Ask to claim region [0x3ecfd0000 0x3ed974000]
+12-15 20:58:59.818   361   390 D goldfish-address-space: claimShared: Ask to claim region [0x3ed974000 0x3ee318000]
+12-15 20:58:59.837   361   390 D goldfish-address-space: claimShared: Ask to claim region [0x3ee318000 0x3ee944000]
+12-15 20:58:59.840   361   390 D goldfish-address-space: claimShared: Ask to claim region [0x3f1974000 0x3f2318000]
+12-15 20:58:59.846   361   390 D goldfish-address-space: claimShared: Ask to claim region [0x3f2318000 0x3f2cbc000]
+12-15 20:58:59.849   361   390 D goldfish-address-space: claimShared: Ask to claim region [0x3f0000000 0x3f09a4000]
+12-15 20:58:59.873  6967  6996 D OpenGLRenderer: endAllActiveAnimators on 0x72bbd64ff620 (UnprojectedRipple) with handle 0x72bae6514490
+12-15 20:58:59.880   550   572 I ActivityTaskManager: Displayed dev.trainchat.debug.test/androidx.test.core.app.InstrumentationActivityInvoker$EmptyActivity: +119ms
+12-15 20:58:59.885   361   390 D goldfish-address-space: claimShared: Ask to claim region [0x3f09a4000 0x3f0fd0000]
+12-15 20:58:59.940  6967  6967 D LifecycleMonitor: Lifecycle status change: dev.trainchat.MainActivity@972c991 in: STOPPED
+12-15 20:58:59.941  6967  6967 V ActivityScenario: Update currentActivityStage to STOPPED, currentActivity=dev.trainchat.MainActivity@972c991
+12-15 20:58:59.952   361   390 D goldfish-address-space: claimShared: Ask to claim region [0x3f5bdd000 0x3f6581000]
+12-15 20:58:59.972   361   390 D goldfish-address-space: claimShared: Ask to claim region [0x3f6f25000 0x3f78c9000]
+12-15 20:58:59.977   361   390 D goldfish-address-space: claimShared: Ask to claim region [0x3f4000000 0x3f49a4000]
+12-15 20:58:59.999  6967  6967 D LifecycleMonitor: Lifecycle status change: dev.trainchat.MainActivity@972c991 in: DESTROYED
+12-15 20:58:59.999  6967  6967 V ActivityScenario: Update currentActivityStage to DESTROYED, currentActivity=null
+12-15 20:59:00.003  1515  1515 I A       : onApplyWindowInsets: systemWindowInsets=Insets{left=0, top=145, right=0, bottom=132}
+12-15 20:59:00.003  1515  1515 I A       : onApplyWindowInsets: Adjusting for display cutouts. Safe insets: left=0, top=136, right=0, bottom=0
+12-15 20:59:00.003  1515  1515 I A       : onApplyWindowInsets: systemWindowInsets=Insets{left=0, top=145, right=0, bottom=132}
+12-15 20:59:00.007  6967  6984 D IdlingRegistry: Unregistering idling resources: [androidx.compose.ui.test.EspressoLink@72f24d2]
+12-15 20:59:00.009   361   390 D goldfish-address-space: claimShared: Ask to claim region [0x3f49a4000 0x3f5348000]
+12-15 20:59:00.019   361   390 D goldfish-address-space: claimShared: Ask to claim region [0x3fb302000 0x3fbca6000]
+12-15 20:59:00.020   361   390 D goldfish-address-space: claimShared: Ask to claim region [0x3f9e2c000 0x3fa7d0000]
+12-15 20:59:00.034   550  3763 W InputManager-JNI: Input channel object 'bff930a dev.trainchat.debug/dev.trainchat.MainActivity (client)' was disposed without first being removed with the input manager!
+12-15 20:59:00.053  1288  1288 I GsaVoiceInteractionSrv: Handling ACTION_START_HOTWORD
+12-15 20:59:00.054  1288  1288 I GsaVoiceInteractionSrv: disregardVoiceMatch: false
+12-15 20:59:00.054  1288  1288 I GsaVoiceInteractionSrv: Cannot start hotword, hotword has been explicitly disabled.
+12-15 20:59:00.066  6967  6984 I TestRunner: finished: roomHistorySaveFailureCanBeRetriedFromTheBanner(dev.trainchat.MainActivitySmokeTest)

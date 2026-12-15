@@ -1,0 +1,45 @@
+12-15 20:59:11.846 15177 15195 I TestRunner: started: migrates233ChatAndRoomHistory(dev.trainchat.data.ReleasedHistoryMigrationTest)
+12-15 20:59:11.858 15224 15224 W WindowOnBackDispatcher: sendCancelIfRunning: isInProgress=false callback=android.app.Activity$$ExternalSyntheticLambda0@4e6a03e
+12-15 20:59:11.862   694   815 I ImeTracker: dev.trainchat:89afeec2: onRequestHide at ORIGIN_SERVER reason HIDE_UNSPECIFIED_WINDOW fromUser false
+12-15 20:59:11.867 13234 13234 D InsetsController: hide(ime(), fromIme=false)
+12-15 20:59:11.867 13234 13234 I ImeTracker: dev.trainchat:89afeec2: onCancelled at PHASE_CLIENT_ALREADY_HIDDEN
+12-15 20:59:11.871  1354  1354 I GoogleInputMethodService: GoogleInputMethodService.onFinishInput():2043 
+12-15 20:59:11.874   694   724 I ImeTracker: system_server:6b9589df: onCancelled at PHASE_SERVER_SHOULD_HIDE
+12-15 20:59:11.875  1354  1354 I Module  : DeviceLockedStatusModuleProvider$Module.updateDeviceLockedStatus():100 repeatCheckTimes = 0, locked = false
+12-15 20:59:11.875 15224 15224 D ViewRootImpl: Skipping stats log for color mode
+12-15 20:59:11.877  1354  1354 I GoogleInputMethodService: GoogleInputMethodService.onStartInput():1293 onStartInput(EditorInfo{EditorInfo{packageName=dev.trainchat, inputType=0, inputTypeString=NULL, enableLearning=false, autoCorrection=false, autoComplete=false, imeOptions=0, privateImeOptions=null, actionName=UNSPECIFIED, actionLabel=null, initialSelStart=-1, initialSelEnd=-1, initialCapsMode=0, label=null, fieldId=0, fieldName=null, extras=null, hintText=null, hintLocales=[]}}, false)
+12-15 20:59:11.883  1354  1354 I Module  : DeviceLockedStatusModuleProvider$Module.updateDeviceLockedStatus():100 repeatCheckTimes = 1, locked = false
+12-15 20:59:11.883  1354  1354 I EmojiCompatManager: EmojiCompatManager.getEmojiCompatIfLoaded():343 EmojiCompat.init() was never called.
+12-15 20:59:11.883  1354  1354 I EmojiCompatManager: java.lang.IllegalStateException: EmojiCompat is not initialized. Please call EmojiCompat.init() first
+12-15 20:59:11.883  1354  1354 I EmojiCompatManager: 	at asx.p(PG:6)
+12-15 20:59:11.883  1354  1354 I EmojiCompatManager: 	at axb.b(PG:13)
+12-15 20:59:11.883  1354  1354 I EmojiCompatManager: 	at jnr.b(PG:2)
+12-15 20:59:11.883  1354  1354 I EmojiCompatManager: 	at jnr.c(PG:4)
+12-15 20:59:11.883  1354  1354 I EmojiCompatManager: 	at jnr.f(PG:3)
+12-15 20:59:11.883  1354  1354 I EmojiCompatManager: 	at jnx.c(PG:3)
+12-15 20:59:11.883  1354  1354 I EmojiCompatManager: 	at kif.cz(PG:47)
+12-15 20:59:11.883  1354  1354 I EmojiCompatManager: 	at lhl.run(PG:1025)
+12-15 20:59:11.883  1354  1354 I EmojiCompatManager: 	at jaf.execute(PG:12)
+12-15 20:59:11.883  1354  1354 I EmojiCompatManager: 	at nco.v(PG:13)
+12-15 20:59:11.883  1354  1354 I EmojiCompatManager: 	at lhn.m(PG:96)
+12-15 20:59:11.883  1354  1354 I EmojiCompatManager: 	at lhn.k(PG:25)
+12-15 20:59:11.883  1354  1354 I EmojiCompatManager: 	at kgn.onStartInput(PG:250)
+12-15 20:59:11.883  1354  1354 I EmojiCompatManager: 	at android.inputmethodservice.InputMethodService.doStartInput(InputMethodService.java:3521)
+12-15 20:59:11.883  1354  1354 I EmojiCompatManager: 	at android.inputmethodservice.InputMethodService$InputMethodImpl.startInput(InputMethodService.java:879)
+12-15 20:59:11.883  1354  1354 I EmojiCompatManager: 	at android.inputmethodservice.InputMethodService$InputMethodImpl.dispatchStartInput(InputMethodService.java:908)
+12-15 20:59:11.883  1354  1354 I EmojiCompatManager: 	at android.inputmethodservice.IInputMethodWrapper.executeMessage(IInputMethodWrapper.java:201)
+12-15 20:59:11.883  1354  1354 I EmojiCompatManager: 	at com.android.internal.os.HandlerCaller$MyHandler.handleMessage(HandlerCaller.java:44)
+12-15 20:59:11.883  1354  1354 I EmojiCompatManager: 	at android.os.Handler.dispatchMessage(Handler.java:110)
+12-15 20:59:11.883  1354  1354 I EmojiCompatManager: 	at android.os.Looper.loopOnce(Looper.java:248)
+12-15 20:59:11.883  1354  1354 I EmojiCompatManager: 	at android.os.Looper.loop(Looper.java:338)
+12-15 20:59:11.883  1354  1354 I EmojiCompatManager: 	at android.app.ActivityThread.main(ActivityThread.java:9067)
+12-15 20:59:11.883  1354  1354 I EmojiCompatManager: 	at java.lang.reflect.Method.invoke(Native Method)
+12-15 20:59:11.883  1354  1354 I EmojiCompatManager: 	at com.android.internal.os.RuntimeInit$MethodAndArgsCaller.run(RuntimeInit.java:593)
+12-15 20:59:11.883  1354  1354 I EmojiCompatManager: 	at com.android.internal.os.ZygoteInit.main(ZygoteInit.java:932)
+12-15 20:59:11.890   694  1900 I ImeTracker: system_server:73c32a27: onRequestHide at ORIGIN_SERVER reason IME_REQUESTED_CHANGED_LISTENER fromUser false
+12-15 20:59:11.909  1099  1099 D RecentsView: onTaskRemoved: 237, not handling task stack changes
+12-15 20:59:11.909  1099  1099 D RecentsView: onTaskRemoved: 237, not handling task stack changes
+12-15 20:59:11.923   694   724 I ImeTracker: system_server:73c32a27: onCancelled at PHASE_SERVER_SHOULD_HIDE
+12-15 20:59:11.927  1099  1099 D RecentsView: onTaskRemoved: 238, not handling task stack changes
+12-15 20:59:11.929  1099  1099 D RecentsView: onTaskRemoved: 238, not handling task stack changes
+12-15 20:59:12.064 15177 15195 I TestRunner: finished: migrates233ChatAndRoomHistory(dev.trainchat.data.ReleasedHistoryMigrationTest)

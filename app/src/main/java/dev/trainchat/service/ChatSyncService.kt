@@ -47,22 +47,24 @@ class ChatSyncService : Service() {
         // Система может запретить foreground-старт (приложение ушло в фон
         // между startForegroundService и onStartCommand). Без try процесс
         // упал бы целиком, поэтому просто снимаем уведомление и сервис.
-        val started = runCatching {
-            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                startForeground(
-                    NOTIFICATION_ID,
-                    notification,
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
-                )
-            } else {
-                // На Android 12–13 типа specialUse ещё нет.
-                startForeground(NOTIFICATION_ID, notification)
-            }
-        }
-        if (started.isFailure) {
-            DiagnosticsLog.add("сервис: foreground запрещён: ${started.exceptionOrNull()?.message}")
-            stopSelf()
-        }
+        startForegroundOrStop(
+            start = {
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                    startForeground(
+                        NOTIFICATION_ID,
+                        notification,
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
+                    )
+                } else {
+                    // На Android 12–13 типа specialUse ещё нет.
+                    startForeground(NOTIFICATION_ID, notification)
+                }
+            },
+            stop = { error ->
+                DiagnosticsLog.add("сервис: foreground запрещён: ${error.message}")
+                stopSelf()
+            },
+        )
         // Соединение живёт только вместе с процессом: перезапуск «с нуля»
         // давал бы вечное уведомление без сети.
         return START_NOT_STICKY
@@ -123,4 +125,10 @@ class ChatSyncService : Service() {
             context.stopService(Intent(context, ChatSyncService::class.java))
         }
     }
+}
+
+internal fun startForegroundOrStop(start: () -> Unit, stop: (Throwable) -> Unit): Boolean {
+    val result = runCatching(start)
+    result.exceptionOrNull()?.let(stop)
+    return result.isSuccess
 }

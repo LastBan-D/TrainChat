@@ -2,6 +2,7 @@ package dev.trainchat.ui.screens
 
 import android.content.Intent
 import android.provider.Settings
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -56,6 +57,11 @@ fun CreateRoomScreen(onBack: () -> Unit) {
     var confirmClose by remember { mutableStateOf(false) }
     var pendingHotspot by remember { mutableStateOf(false) }
     var showCode by remember { mutableStateOf(false) }
+    val roomIsActive = payload != null ||
+        status == ConnectionStatus.StartingHotspot ||
+        status == ConnectionStatus.Hosting ||
+        status == ConnectionStatus.WaitingApproval ||
+        status == ConnectionStatus.Connected
     // Текст ошибки фиксируем в composable: `context.getString` из колбэка
     // не учитывает смену конфигурации (LocalContextGetResourceValueCall).
     val noWifiPermissionText = stringResource(R.string.create_no_wifi_permission)
@@ -94,8 +100,14 @@ fun CreateRoomScreen(onBack: () -> Unit) {
         }
     }
 
+    fun requestBack() {
+        if (roomIsActive) confirmClose = true else onBack()
+    }
+
+    BackHandler { requestBack() }
+
     Column(modifier = Modifier.fillMaxSize()) {
-        TcScreenTopBar(title = stringResource(R.string.create_title), onBack = onBack)
+        TcScreenTopBar(title = stringResource(R.string.create_title), onBack = ::requestBack)
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(16.dp, 8.dp, 16.dp, 32.dp),
@@ -176,17 +188,16 @@ fun CreateRoomScreen(onBack: () -> Unit) {
         }
     }
 
-    if (confirmClose) {
+    if (confirmClose && roomIsActive) {
         AlertDialog(
             onDismissRequest = { confirmClose = false },
-            title = { Text(stringResource(R.string.dialog_close_room_title)) },
-            text = { Text(stringResource(R.string.create_close_dialog_message)) },
+            title = { Text(stringResource(R.string.common_leave_create_title)) },
+            text = { Text(stringResource(R.string.common_leave_create_body)) },
             confirmButton = {
                 TextButton(onClick = {
                     confirmClose = false
-                    connection.closeRoom()
                     onBack()
-                }) { Text(stringResource(R.string.common_close)) }
+                }) { Text(stringResource(R.string.common_leave)) }
             },
             dismissButton = {
                 TextButton(onClick = { confirmClose = false }) { Text(stringResource(R.string.common_cancel)) }

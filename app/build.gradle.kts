@@ -111,6 +111,8 @@ android {
 
     buildTypes {
         debug {
+            // Можно установить debug-сборку рядом с подписанным релизом на AVD.
+            applicationIdSuffix = ".debug"
             versionNameSuffix = "-dev"
             enableUnitTestCoverage = true
             enableAndroidTestCoverage = true

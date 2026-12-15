@@ -55,6 +55,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -231,7 +232,7 @@ fun LibraryScreen(
 
     Column(modifier = Modifier.fillMaxSize()) {
         TcScreenTopBar(
-            title = "Библиотека",
+            title = stringResource(R.string.common_library),
             actions = {
                 IconButton(onClick = { view = if (view == LibraryView.Grid) LibraryView.List else LibraryView.Grid }) {
                     Icon(
@@ -240,7 +241,7 @@ fun LibraryScreen(
                     )
                 }
                 IconButton(onClick = { picker.launch(arrayOf("video/*")) }) {
-                    Icon(Icons.Filled.Add, contentDescription = "Добавить фильм")
+                    Icon(Icons.Filled.Add, contentDescription = stringResource(R.string.common_add_movie))
                 }
             },
         )
@@ -267,7 +268,7 @@ fun LibraryScreen(
                 text = when {
                     scanning -> stringResource(R.string.lib_scanning)
                     filtered.isEmpty() -> stringResource(R.string.lib_no_videos)
-                    else -> stringResource(R.string.lib_video_count, filtered.size)
+                    else -> pluralStringResource(R.plurals.lib_video_count, filtered.size, filtered.size)
                 },
                 modifier = Modifier.weight(1f),
                 style = MaterialTheme.typography.labelMedium,
@@ -302,11 +303,19 @@ fun LibraryScreen(
 
         Box(modifier = Modifier.weight(1f)) {
             when {
+                filtered.isEmpty() && !scanning && query.isNotBlank() -> TcEmptyState(
+                    title = stringResource(R.string.common_search_no_results),
+                    message = stringResource(R.string.common_search_no_results_hint),
+                    modifier = Modifier.fillMaxSize(),
+                    actionLabel = stringResource(R.string.common_search_reset),
+                    onAction = { query = "" },
+                )
+
                 filtered.isEmpty() && !scanning -> TcEmptyState(
-                    title = "Библиотека пуста",
+                    title = stringResource(R.string.lib_empty_title),
                     message = stringResource(R.string.lib_empty_message),
                     modifier = Modifier.fillMaxSize(),
-                    actionLabel = "Добавить фильм",
+                    actionLabel = stringResource(R.string.common_add_movie),
                     onAction = { picker.launch(arrayOf("video/*")) },
                 )
 

@@ -1,7 +1,7 @@
 package dev.trainchat.notify
 
 import android.content.Context
-import dev.trainchat.chat.ChatRepository
+import dev.trainchat.chat.ChatNotificationState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
@@ -13,7 +13,7 @@ import kotlinx.coroutines.launch
  */
 class ChatNotificationCoordinator(
     private val context: Context,
-    private val repository: ChatRepository,
+    private val repository: ChatNotificationState,
     private val scope: CoroutineScope,
     private val peerName: () -> String? = { null },
 ) {

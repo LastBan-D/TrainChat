@@ -68,7 +68,7 @@ class ChatRepository(
     private val imageValidator: (String) -> Boolean = ::isSafeChatImage,
     private val expectedRoom: (() -> String?)? = null,
     storageDispatcher: CoroutineDispatcher = Dispatchers.IO,
-) {
+) : ChatNotificationState {
     init {
         require(maxTrackedIds > 0) { "maxTrackedIds должен быть положительным" }
         require(localId.isNotBlank() && localId.length <= 128) { "localId должен быть длиной 1–128 символов" }
@@ -79,12 +79,12 @@ class ChatRepository(
         .take(dev.trainchat.proto.MAX_DEVICE_NAME_CHARS)
 
     private val _messages = MutableStateFlow<List<ChatMessage>>(emptyList())
-    val messages: StateFlow<List<ChatMessage>> = _messages.asStateFlow()
+    override val messages: StateFlow<List<ChatMessage>> = _messages.asStateFlow()
 
     val historyIssue: StateFlow<HistoryIssue?> get() = history.issue
 
     private val _unread = MutableStateFlow(0)
-    val unread: StateFlow<Int> = _unread.asStateFlow()
+    override val unread: StateFlow<Int> = _unread.asStateFlow()
 
     private val _peerTyping = MutableStateFlow(false)
     val peerTyping: StateFlow<Boolean> = _peerTyping.asStateFlow()

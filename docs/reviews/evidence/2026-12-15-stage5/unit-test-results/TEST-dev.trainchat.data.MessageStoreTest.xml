@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="dev.trainchat.data.MessageStoreTest" tests="24" skipped="0" failures="0" errors="0" timestamp="2026-12-15T17:19:56.485Z" hostname="HOME-PC" time="0.119">
+  <properties/>
+  <testcase name="failed decryption preserves an existing quarantine until explicit clear" classname="dev.trainchat.data.MessageStoreTest" time="0.015"/>
+  <testcase name="invalid key is kept until explicit reset" classname="dev.trainchat.data.MessageStoreTest" time="0.002"/>
+  <testcase name="save keeps tmp when commit lost the old file" classname="dev.trainchat.data.MessageStoreTest" time="0.01"/>
+  <testcase name="empty plaintext is empty not error" classname="dev.trainchat.data.MessageStoreTest" time="0.003"/>
+  <testcase name="failed migration leaves the legacy file readable on restart" classname="dev.trainchat.data.MessageStoreTest" time="0.021"/>
+  <testcase name="history of another room is empty" classname="dev.trainchat.data.MessageStoreTest" time="0.002"/>
+  <testcase name="unreadable file is error" classname="dev.trainchat.data.MessageStoreTest" time="0.001"/>
+  <testcase name="golden room scoped chat history formats remain readable and future schema is protected" classname="dev.trainchat.data.MessageStoreTest" time="0.004"/>
+  <testcase name="read failure is error and keeps the file" classname="dev.trainchat.data.MessageStoreTest" time="0.003"/>
+  <testcase name="unknown chat history schema remains untouched" classname="dev.trainchat.data.MessageStoreTest" time="0.002"/>
+  <testcase name="history roundtrip returns messages for its own room" classname="dev.trainchat.data.MessageStoreTest" time="0.001"/>
+  <testcase name="save rewrites through rename without falling back to direct write" classname="dev.trainchat.data.MessageStoreTest" time="0.009"/>
+  <testcase name="current file needs four header bytes beyond the legacy minimum" classname="dev.trainchat.data.MessageStoreTest" time="0.001"/>
+  <testcase name="failed decryption is error" classname="dev.trainchat.data.MessageStoreTest" time="0.001"/>
+  <testcase name="short file is empty without decryption" classname="dev.trainchat.data.MessageStoreTest" time="0.002"/>
+  <testcase name="history without room id belongs to no room" classname="dev.trainchat.data.MessageStoreTest" time="0.001"/>
+  <testcase name="garbage history is empty not error" classname="dev.trainchat.data.MessageStoreTest" time="0.0"/>
+  <testcase name="legacy 2_3_1 history without room id is empty not error" classname="dev.trainchat.data.MessageStoreTest" time="0.001"/>
+  <testcase name="failed clear preserves the confirmed snapshot until retry" classname="dev.trainchat.data.MessageStoreTest" time="0.011"/>
+  <testcase name="decrypt failure without quarantine is error and keeps the file" classname="dev.trainchat.data.MessageStoreTest" time="0.002"/>
+  <testcase name="transient decrypt failure keeps the file without quarantine" classname="dev.trainchat.data.MessageStoreTest" time="0.002"/>
+  <testcase name="save leaves the old file when rename cannot succeed" classname="dev.trainchat.data.MessageStoreTest" time="0.011"/>
+  <testcase name="legacy file is rewritten in the current format after a successful load" classname="dev.trainchat.data.MessageStoreTest" time="0.01"/>
+  <testcase name="legacy file is quarantined without deleting the key" classname="dev.trainchat.data.MessageStoreTest" time="0.002"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

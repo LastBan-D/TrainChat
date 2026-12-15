@@ -109,7 +109,7 @@ fun DiagnosticsScreen(onBack: () -> Unit) {
                     stringResource(R.string.diag_row_samples) to samples.toString(),
                     stringResource(R.string.diag_row_messages) to messages.size.toString(),
                     stringResource(R.string.diag_row_unread) to unread.toString(),
-                    "Сдвиг звука" to "${dev.trainchat.data.SettingsStore.audioOffsetMs} мс",
+                    stringResource(R.string.diag_row_audio_offset) to "${dev.trainchat.data.SettingsStore.audioOffsetMs} мс",
                 ),
             )
 
