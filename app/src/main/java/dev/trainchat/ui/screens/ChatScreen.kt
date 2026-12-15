@@ -26,11 +26,14 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -42,26 +45,30 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.repeatOnLifecycle
 import dev.trainchat.R
 import dev.trainchat.chat.ChatMessage
-import dev.trainchat.chat.ChatRepository
 import dev.trainchat.chat.MessageStatus
 import dev.trainchat.connect.ConnectionStatus
-import dev.trainchat.di.AppGraph
 import dev.trainchat.media.ImageCompressor
 import dev.trainchat.ui.chat.rememberChatAutoscroll
+import dev.trainchat.ui.state.ChatStateStore
 import dev.trainchat.ui.util.canShowChatHistory
+import dev.trainchat.ui.util.clearSensitiveClipboardIfMatches
+import dev.trainchat.ui.util.copySensitiveClipboard
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -71,15 +78,17 @@ import kotlinx.coroutines.withContext
 @Composable
 fun ChatScreen(
     onBack: () -> Unit,
-    repository: ChatRepository = AppGraph.chat,
+    state: ChatStateStore,
 ) {
+    val repository = state.repository
     val historyVisible = canShowChatHistory(repository)
     val storedMessages by repository.messages.collectAsState()
     val messages = if (historyVisible) storedMessages else emptyList()
     val peerTyping by repository.peerTyping.collectAsState()
-    val peer by AppGraph.connection.peer.collectAsState()
-    val participants by AppGraph.connection.participants.collectAsState()
-    val connectionState by AppGraph.connection.status.collectAsState()
+    val peer by state.peer.collectAsState()
+    val participants by state.participants.collectAsState()
+    val connectionState by state.connectionStatus.collectAsState()
+    val deliveryIssue by state.deliveryIssue.collectAsState()
 
     val historyRoom by repository.historyRoom.collectAsState()
     // В Bundle сохраняем только строки/идентификаторы: ChatMessage содержит
@@ -89,16 +98,42 @@ fun ChatScreen(
     var editingId by rememberSaveable { mutableStateOf<String?>(null) }
     var photoRoom by rememberSaveable { mutableStateOf<String?>(null) }
     var lastRoom by rememberSaveable { mutableStateOf<String?>(null) }
+    var copiedText by remember { mutableStateOf<String?>(null) }
     var menuOpen by remember { mutableStateOf(false) }
 
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
-    val clipboard = LocalClipboardManager.current
+    val snackbarHostState = remember { SnackbarHostState() }
     val listState = rememberLazyListState()
     val timeFormat = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
     val byId = remember(messages) { messages.associateBy { it.id } }
     val replyTo = replyToId?.let { byId[it] }
     val editing = editingId?.let { byId[it] }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val retryActionText = stringResource(R.string.common_retry)
+    val editFailedText = stringResource(R.string.chat_edit_failed)
+    val deleteFailedText = stringResource(R.string.chat_delete_failed)
+    val reactionFailedText = stringResource(R.string.chat_reaction_failed)
+    val photoFailedText = stringResource(R.string.chat_photo_failed)
+    val deliveryFailedText = stringResource(
+        R.string.chat_delivery_failed,
+        deliveryIssue?.failedPeerIds?.size ?: 0,
+    )
+
+    LaunchedEffect(deliveryIssue) {
+        if (deliveryIssue != null) snackbarHostState.showSnackbar(deliveryFailedText)
+    }
+
+    DisposableEffect(lifecycle, context, copiedText) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) {
+                copiedText?.let { clearSensitiveClipboardIfMatches(context, it) }
+                copiedText = null
+            }
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
 
     // Смена комнаты сбрасывает черновик, но восстановление того же roomId
     // после process death — нет (historyRoom приходит асинхронно).
@@ -155,8 +190,14 @@ fun ChatScreen(
     ) { uri ->
         if (uri != null) {
             scope.launch {
-                val encoded = withContext(Dispatchers.IO) {
-                    ImageCompressor.toBase64Jpeg(context, uri)
+                val encoded = try {
+                    withContext(Dispatchers.IO) {
+                        ImageCompressor.toBase64Jpeg(context, uri)
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    null
                 }
                 if (encoded != null && photoRoom == repository.historyRoom.value && repository.isChatReady()) {
                     val caption = draft
@@ -164,15 +205,21 @@ fun ChatScreen(
                     draft = ""
                     replyToId = null
                     followBottom = true
-                    repository.sendImage(encoded, caption = caption, replyTo = replyId)
+                    if (repository.sendImage(encoded, caption = caption, replyTo = replyId) == null) {
+                        snackbarHostState.showSnackbar(photoFailedText)
+                    }
+                } else if (encoded == null) {
+                    snackbarHostState.showSnackbar(photoFailedText)
                 }
             }
         }
     }
 
-    LaunchedEffect(messages.size) {
-        if (messages.any { !it.isMine }) {
-            repository.markRead()
+    LaunchedEffect(messages.size, lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            if (messages.any { !it.isMine }) {
+                repository.markRead()
+            }
         }
     }
 
@@ -184,6 +231,7 @@ fun ChatScreen(
 
     Scaffold(
         modifier = Modifier.imePadding(),
+        snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
                 title = {
@@ -222,7 +270,7 @@ fun ChatScreen(
                                 text = { Text(stringResource(R.string.common_disconnect_peer)) },
                                 onClick = {
                                     menuOpen = false
-                                    AppGraph.connection.closeRoom()
+                                    state.closeRoom()
                                 },
                             )
                         }
@@ -232,6 +280,12 @@ fun ChatScreen(
         },
         bottomBar = {
             Column(modifier = Modifier.navigationBarsPadding()) {
+                Text(
+                    text = stringResource(R.string.chat_limits_hint),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
                 replyTo?.let { message ->
                     ComposerBanner(
                         label = "Ответ",
@@ -285,7 +339,14 @@ fun ChatScreen(
 
                             scope.launch {
                                 if (editingMessage != null) {
-                                    repository.edit(editingMessage.id, text)
+                                    if (!repository.edit(editingMessage.id, text)) {
+                                        val result = snackbarHostState.showSnackbar(editFailedText, retryActionText)
+                                        if (result == androidx.compose.material3.SnackbarResult.ActionPerformed &&
+                                            !repository.edit(editingMessage.id, text)
+                                        ) {
+                                            snackbarHostState.showSnackbar(editFailedText)
+                                        }
+                                    }
                                 } else {
                                     repository.send(text, replyTo = replyId)
                                 }
@@ -389,7 +450,8 @@ fun ChatScreen(
                                 timeFormat = timeFormat,
                                 onReply = { replyToId = message.id },
                                 onCopy = {
-                                    clipboard.setText(AnnotatedString(message.text))
+                                    copySensitiveClipboard(context, message.text)
+                                    copiedText = message.text
                                 },
                                 onEdit = if (message.isMine && message.imageBase64 == null) {
                                     {
@@ -400,13 +462,39 @@ fun ChatScreen(
                                     null
                                 },
                                 onRetry = if (message.isMine && message.status == MessageStatus.Failed) {
-                                    { scope.launch { repository.retry(message.id) } }
+                                    {
+                                        scope.launch {
+                                            if (!repository.retry(message.id)) {
+                                                snackbarHostState.showSnackbar(editFailedText)
+                                            }
+                                        }
+                                    }
                                 } else {
                                     null
                                 },
-                                onReact = { emoji -> scope.launch { repository.react(message.id, emoji) } },
+                                onReact = { emoji ->
+                                    scope.launch {
+                                        if (!repository.react(message.id, emoji)) {
+                                            val result = snackbarHostState.showSnackbar(reactionFailedText, retryActionText)
+                                            if (result == androidx.compose.material3.SnackbarResult.ActionPerformed &&
+                                                !repository.react(message.id, emoji)
+                                            ) {
+                                                snackbarHostState.showSnackbar(reactionFailedText)
+                                            }
+                                        }
+                                    }
+                                },
                                 onDelete = {
-                                    scope.launch { repository.delete(message.id) }
+                                    scope.launch {
+                                        if (!repository.delete(message.id)) {
+                                            val result = snackbarHostState.showSnackbar(deleteFailedText, retryActionText)
+                                            if (result == androidx.compose.material3.SnackbarResult.ActionPerformed &&
+                                                !repository.delete(message.id)
+                                            ) {
+                                                snackbarHostState.showSnackbar(deleteFailedText)
+                                            }
+                                        }
+                                    }
                                 },
                             )
                         }

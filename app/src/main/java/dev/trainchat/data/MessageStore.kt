@@ -3,8 +3,10 @@ package dev.trainchat.data
 import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
-import dev.trainchat.chat.ChatMessage
+import dev.trainchat.chat.HistoryLoad
+import dev.trainchat.chat.MessageStore
 import dev.trainchat.diag.DiagnosticsLog
+import dev.trainchat.model.ChatMessage
 import java.io.File
 import java.io.IOException
 import java.security.KeyStore
@@ -20,53 +22,22 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 
-/**
- * Результат чтения истории: важно отличать «пусто» от «не прочитали».
- *
- * [Error] — настоящий сбой чтения, который не удалось устранить: в этом
- * случае файл нельзя перезаписывать, иначе ошибочное чтение превращается
- * в потерю данных. Данные прежнего формата без комнаты не показываются.
- */
-sealed interface HistoryLoad {
-    data class Loaded(val messages: List<ChatMessage>, val migrationPending: Boolean = false) : HistoryLoad
-
-    /** Подходящего снимка нет или он относится к другой комнате. */
-    data object Empty : HistoryLoad
-
-    /** Чтение не удалось или карантин не удался: файл трогать нельзя. */
-    data object Error : HistoryLoad
-}
-
-interface MessageStore {
-    /** @return историю только этой комнаты; для чужой комнаты — пусто. */
-    fun load(roomId: String): List<ChatMessage>
-
-    /**
-     * Аккуратное чтение с различением пустой комнаты и ошибки.
-     * Реализации по умолчанию достаточно для тестовых in-memory сторов.
-     */
-    fun loadOutcome(roomId: String): HistoryLoad = try {
-        val messages = load(roomId)
-        if (messages.isEmpty()) HistoryLoad.Empty else HistoryLoad.Loaded(messages)
-    } catch (e: CancellationException) {
-        throw e
-    } catch (_: Throwable) {
-        HistoryLoad.Error
-    }
-
-    /** true, если снимок подтверждён на диске. */
-    fun save(roomId: String, messages: List<ChatMessage>): Boolean
-    fun clear(): Boolean
-}
-
 /** Формат файла истории: комната + сообщения. */
 @kotlinx.serialization.Serializable
 internal data class StoredHistory(
     val roomId: String? = null,
     val messages: List<ChatMessage> = emptyList(),
+    val schemaVersion: Int = CURRENT_HISTORY_SCHEMA,
 )
 
-private val historyJson = Json { ignoreUnknownKeys = true }
+internal const val CURRENT_HISTORY_SCHEMA = 1
+
+private class UnsupportedHistorySchemaException(val version: Int) : Exception("unknown chat history schema: $version")
+
+private val historyJson = Json {
+    ignoreUnknownKeys = true
+    encodeDefaults = true
+}
 
 /** Сериализация истории в байты: вынесено из [EncryptedMessageStore] ради тестов скоупинга. */
 internal fun encodeHistory(roomId: String, messages: List<ChatMessage>): ByteArray = historyJson.encodeToString(StoredHistory(roomId = roomId, messages = messages))
@@ -81,6 +52,7 @@ internal fun encodeHistory(roomId: String, messages: List<ChatMessage>): ByteArr
  */
 internal fun parseHistory(roomId: String, plain: ByteArray): HistoryLoad = runCatching {
     val stored = historyJson.decodeFromString<StoredHistory>(plain.toString(Charsets.UTF_8))
+    if (stored.schemaVersion != CURRENT_HISTORY_SCHEMA) return@runCatching HistoryLoad.Unsupported(stored.schemaVersion)
     if (stored.roomId == roomId) HistoryLoad.Loaded(stored.messages) else HistoryLoad.Empty
 }.getOrDefault(HistoryLoad.Empty)
 
@@ -300,9 +272,14 @@ class EncryptedMessageStore internal constructor(
         lostKey = lostKey || error.isLostKey()
         readFailed = true
         DiagnosticsLog.add("история: не удалось прочитать файл (${error.javaClass.simpleName})")
-        HistoryLoad.Error
+        generateSequence(error as Throwable?) { it.cause }
+            .filterIsInstance<UnsupportedHistorySchemaException>()
+            .firstOrNull()
+            ?.let { HistoryLoad.Unsupported(it.version) }
+            ?: HistoryLoad.Error
     }
 
+    @Suppress("ThrowsCount")
     private fun readSnapshot(bytes: ByteArray): Snapshot {
         if (bytes.size < EncryptedFileFormat.LEGACY_MIN_BYTES) throw CiphertextCorruptedException("обрезанный файл истории")
         val plain = cipher.decrypt(bytes).toString(Charsets.UTF_8)
@@ -317,6 +294,9 @@ class EncryptedMessageStore internal constructor(
             }
             if (!legacy) throw CiphertextCorruptedException("неверный формат истории")
             StoredHistory()
+        }
+        if (history.schemaVersion != CURRENT_HISTORY_SCHEMA) {
+            throw UnsupportedHistorySchemaException(history.schemaVersion)
         }
         return Snapshot(history, cipher.needsRewrite(bytes))
     }

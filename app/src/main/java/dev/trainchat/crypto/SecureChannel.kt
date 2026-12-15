@@ -1,7 +1,7 @@
 package dev.trainchat.crypto
 
 import dev.trainchat.diag.DiagnosticsLog
-import dev.trainchat.proto.Role
+import dev.trainchat.model.Role
 import dev.trainchat.transport.FrameChannel
 import dev.trainchat.transport.Link
 import kotlin.time.Duration

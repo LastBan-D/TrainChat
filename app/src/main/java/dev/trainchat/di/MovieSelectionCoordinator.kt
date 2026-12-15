@@ -9,14 +9,15 @@ import dev.trainchat.data.shouldClearMovieName
 import dev.trainchat.media.LibraryMovie
 import dev.trainchat.media.MediaLibraryStore
 import dev.trainchat.media.MediaProbe
-import dev.trainchat.media.MovieLibrary
 import dev.trainchat.media.MovieProbeTokens
 import dev.trainchat.media.MovieSelectionResolver
+import dev.trainchat.media.MovieSelectionStore
 import dev.trainchat.media.ShaProbeGuard
 import dev.trainchat.proto.MediaInfo
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -48,7 +49,7 @@ internal class MovieSelectionCoordinator(
         // Picker-probe того же файла уже считает SHA, да и повторный тап по
         // записи не должен запускать второй полный расчёт.
         if (pickerProbeTokens.isActive(key)) return
-        val generation = MovieLibrary.generation.value
+        val generation = MovieSelectionStore.generation.value
         scope.launch {
             // tryStart внутри корутины: отменённый scope не оставит URI
             // навсегда в guard.
@@ -59,12 +60,12 @@ internal class MovieSelectionCoordinator(
                 val latest = libraryMovie(key) ?: return@launch
                 if (latest.addedAt != movie.addedAt || latest.sha256 != null) return@launch
                 MediaLibraryStore.upsertInfo(uri, null, MediaInfo(sha256 = sha))
-                val current = MovieLibrary.info.value ?: MediaInfo()
-                MovieLibrary.setInfo(current.copy(sha256 = sha))
+                val current = MovieSelectionStore.info.value ?: MediaInfo()
+                MovieSelectionStore.setInfo(current.copy(sha256 = sha))
             } finally {
                 val stale = !isCurrent(uri, generation) || !shaProbes.isValid(key)
                 shaProbes.finish(key)
-                if (stale && MovieLibrary.uri.value == uri && SettingsStore.movieUri == key) ensureMovieSha(uri)
+                if (stale && MovieSelectionStore.uri.value == uri && SettingsStore.movieUri == key) ensureMovieSha(uri)
             }
         }
     }
@@ -73,16 +74,17 @@ internal class MovieSelectionCoordinator(
         val key = SettingsStore.movieUri ?: return
         val uri = Uri.parse(key)
         scope.launch {
+            MediaLibraryStore.loaded.first { it }
             val file = inspect(uri)
-            if (MovieLibrary.uri.value != null || SettingsStore.movieUri != key) return@launch
+            if (MovieSelectionStore.uri.value != null || SettingsStore.movieUri != key) return@launch
             if (file == null) {
                 forgetUnavailableMovie()
                 return@launch
             }
 
             val name = SettingsStore.movieName
-            MovieLibrary.select(uri, name)
-            val generation = MovieLibrary.generation.value
+            MovieSelectionStore.select(uri, name)
+            val generation = MovieSelectionStore.generation.value
             val previous = libraryMovie(key)
             val metadata = MediaProbe.probe(appContext, uri, name)
             if (!isCurrent(uri, generation) || pickerProbeTokens.isActive(key)) return@launch
@@ -95,13 +97,14 @@ internal class MovieSelectionCoordinator(
 
     fun selectPickedMovie(uri: Uri) {
         val key = uri.toString()
+        releasePersistableGrant(SettingsStore.movieUri?.takeIf { it != key })
         val token = pickerProbeTokens.next(key)
         val oldName = SettingsStore.movieName.takeUnless { shouldClearMovieName(SettingsStore.movieUri, key) }
-        MovieLibrary.select(uri, oldName)
+        MovieSelectionStore.select(uri, oldName)
         SettingsStore.movieName = oldName
         SettingsStore.movieUri = key
-        val generation = MovieLibrary.generation.value
-        MovieLibrary.setProbing(true)
+        val generation = MovieSelectionStore.generation.value
+        MovieSelectionStore.setProbing(true)
 
         scope.launch {
             try {
@@ -145,10 +148,10 @@ internal class MovieSelectionCoordinator(
             } finally {
                 val current = isCurrentPicker(uri, generation, token)
                 pickerProbeTokens.finish(key, token)
-                if (current) MovieLibrary.setProbing(false)
-                if (MovieLibrary.uri.value == uri &&
+                if (current) MovieSelectionStore.setProbing(false)
+                if (MovieSelectionStore.uri.value == uri &&
                     SettingsStore.movieUri == key &&
-                    MovieLibrary.info.value?.sha256 == null
+                    MovieSelectionStore.info.value?.sha256 == null
                 ) {
                     ensureMovieSha(uri)
                 }
@@ -158,8 +161,8 @@ internal class MovieSelectionCoordinator(
 
     private fun libraryMovie(key: String): LibraryMovie? = MediaLibraryStore.movies.value.firstOrNull { it.uri == key }
 
-    private fun isCurrent(uri: Uri, generation: Long): Boolean = MovieLibrary.generation.value == generation &&
-        MovieLibrary.uri.value == uri &&
+    private fun isCurrent(uri: Uri, generation: Long): Boolean = MovieSelectionStore.generation.value == generation &&
+        MovieSelectionStore.uri.value == uri &&
         SettingsStore.movieUri == uri.toString()
 
     private fun isCurrentPicker(uri: Uri, generation: Long, token: Long): Boolean {
@@ -169,15 +172,30 @@ internal class MovieSelectionCoordinator(
 
     private fun publish(uri: Uri, info: MediaInfo?, name: String?, changed: Boolean = false) {
         if (name != null) SettingsStore.movieName = name
-        MovieLibrary.update(name = name, info = if (changed) info ?: MediaInfo() else info)
+        MovieSelectionStore.update(name = name, info = if (changed) info ?: MediaInfo() else info)
         MediaLibraryStore.upsertInfo(uri, name, info, discardCachedHash = changed)
     }
 
     private fun forgetUnavailableMovie() {
+        releasePersistableGrant(SettingsStore.movieUri)
         SettingsStore.movieUri = null
         SettingsStore.movieName = null
-        MovieLibrary.clear()
-        MovieLibrary.setAccessLost()
+        MovieSelectionStore.clear()
+        MovieSelectionStore.setAccessLost()
+    }
+
+    fun releaseGrantUnlessSelected(uri: String) {
+        releasePersistableGrant(SettingsStore.movieUri?.takeIf { it != uri })
+    }
+
+    private fun releasePersistableGrant(uri: String?) {
+        if (uri == null) return
+        runCatching {
+            appContext.contentResolver.releasePersistableUriPermission(
+                Uri.parse(uri),
+                Intent.FLAG_GRANT_READ_URI_PERMISSION,
+            )
+        }
     }
 
     private suspend fun inspect(uri: Uri): MovieFileState? = withContext(Dispatchers.IO) {

@@ -1,19 +1,23 @@
 package dev.trainchat.ui
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.ScaffoldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -30,6 +34,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.core.net.toUri
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
@@ -39,6 +44,7 @@ import dev.trainchat.chat.HistoryIssue
 import dev.trainchat.connect.ConnectionStatus
 import dev.trainchat.data.RoomHistoryIssue
 import dev.trainchat.data.RoomHistoryRepository
+import dev.trainchat.data.SettingsStore
 import dev.trainchat.di.AppGraph
 import dev.trainchat.di.InitialRouteAction
 import dev.trainchat.di.OpenChatAction
@@ -55,6 +61,13 @@ import dev.trainchat.ui.screens.LibraryScreen
 import dev.trainchat.ui.screens.PlayerScreen
 import dev.trainchat.ui.screens.RoomsScreen
 import dev.trainchat.ui.screens.SettingsScreen
+import dev.trainchat.ui.state.ChatStateStore
+import dev.trainchat.ui.state.HomeStateHolder
+import dev.trainchat.ui.state.JoinStateHolder
+import dev.trainchat.ui.state.LibraryStateHolder
+import dev.trainchat.ui.state.PlayerStateHolder
+import dev.trainchat.ui.state.RoomsStateHolder
+import dev.trainchat.ui.state.SettingsStateHolder
 
 object Routes {
     const val HOME = "home"
@@ -68,10 +81,52 @@ object Routes {
     const val DIAGNOSTICS = "diagnostics"
 }
 
+private fun shouldShowNotificationRationale(
+    context: android.content.Context,
+    connectionStatus: ConnectionStatus,
+): Boolean {
+    if (connectionStatus != ConnectionStatus.Connected) return false
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return false
+    if (SettingsStore.notificationPermissionAsked) return false
+    return ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
+        PackageManager.PERMISSION_GRANTED
+}
+
 @Suppress("CyclomaticComplexMethod", "LongMethod", "FunctionNaming")
 @Composable
 fun AppNavHost() {
     val navController = rememberNavController()
+    val chatState = remember { ChatStateStore(AppGraph.chat, AppGraph.connection, AppGraph.transport) }
+    val joinState = remember { JoinStateHolder(AppGraph.connection) }
+    val homeState = remember {
+        HomeStateHolder(
+            connection = AppGraph.connection,
+            chat = AppGraph.chat,
+            lastSession = RoomHistoryRepository.lastSession,
+            savedSessionUsable = AppGraph::hasSavedSession,
+        )
+    }
+    val roomsState = remember {
+        RoomsStateHolder(
+            connection = AppGraph.connection,
+            history = RoomHistoryRepository.entries,
+            onClearHistory = RoomHistoryRepository::clearAsync,
+        )
+    }
+    val libraryState = remember {
+        LibraryStateHolder(
+            connection = AppGraph.connection,
+            releaseMovieGrant = AppGraph::releaseMovieGrantUnlessSelected,
+            onEnsureMovieSha = AppGraph::ensureMovieSha,
+            onSelectPickedMovie = AppGraph::selectPickedMovie,
+        )
+    }
+    val settingsState = remember { SettingsStateHolder(AppGraph.connection, AppGraph.chat) }
+    val playerState = remember {
+        PlayerStateHolder(chatState, AppGraph.connection, AppGraph.sync) { player ->
+            AppGraph.applyRemoteState(player)
+        }
+    }
     val openChatTick by AppGraph.openChatEvents.collectAsState()
     val joinRequest by AppGraph.connection.joinRequest.collectAsState()
     val backStackEntry by navController.currentBackStackEntryAsState()
@@ -88,19 +143,29 @@ fun AppNavHost() {
     val chatHistoryRoom by AppGraph.chat.historyRoom.collectAsState()
     var initialRouteHandled by remember { mutableStateOf(false) }
     var restoreRequested by remember { mutableStateOf(false) }
+    var showNotificationRationale by remember { mutableStateOf(false) }
+    var showNotificationDenied by remember { mutableStateOf(false) }
+    var playerFullscreen by remember { mutableStateOf(false) }
     val notificationPermission = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
-    ) { /* отказ не блокирует локальный чат */ }
+    ) { granted -> showNotificationDenied = !granted }
 
     // Запрашиваем уведомления только после подключения: три permission-диалога
     // при первом запуске мешали диалогу Nearby Wi-Fi.
     LaunchedEffect(connectionStatus) {
-        if (connectionStatus == ConnectionStatus.Connected &&
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
-            PackageManager.PERMISSION_GRANTED
-        ) {
-            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        if (shouldShowNotificationRationale(context, connectionStatus)) {
+            showNotificationRationale = true
+        }
+    }
+
+    fun openNotificationSettings() {
+        runCatching {
+            context.startActivity(
+                Intent(
+                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    "package:${context.packageName}".toUri(),
+                ),
+            )
         }
     }
 
@@ -226,7 +291,12 @@ fun AppNavHost() {
     }
 
     Scaffold(
-        topBar = { HistoryStatus() },
+        contentWindowInsets = if (currentRoute == Routes.WATCH && playerFullscreen) {
+            WindowInsets(0, 0, 0, 0)
+        } else {
+            ScaffoldDefaults.contentWindowInsets
+        },
+        topBar = { if (currentRoute != Routes.WATCH || !playerFullscreen) HistoryStatus() },
         bottomBar = {
             if (showBottomBar) {
                 TcBottomNav(
@@ -257,12 +327,14 @@ fun AppNavHost() {
                             }
                         }
                     },
+                    state = homeState,
                 )
             }
 
             composable(Routes.LIBRARY) {
                 LibraryScreen(
                     onOpenPlayer = { navController.navigate(Routes.WATCH) },
+                    state = libraryState,
                 )
             }
 
@@ -272,12 +344,14 @@ fun AppNavHost() {
                     onJoinRoom = { navController.navigate(Routes.JOIN) },
                     onOpenWatch = { navController.navigate(Routes.WATCH) },
                     onOpenChat = { navController.navigate(Routes.CHAT) },
+                    state = roomsState,
                 )
             }
 
             composable(Routes.SETTINGS) {
                 SettingsScreen(
                     onDiagnostics = { navController.navigate(Routes.DIAGNOSTICS) },
+                    state = settingsState,
                 )
             }
 
@@ -290,6 +364,7 @@ fun AppNavHost() {
                     onBack = { navController.popBackStack() },
                     onOpenChat = { navController.navigate(Routes.CHAT) },
                     onOpenWatch = { navController.navigate(Routes.WATCH) },
+                    state = joinState,
                 )
             }
 
@@ -300,17 +375,85 @@ fun AppNavHost() {
                     onOpenSettings = { navController.navigate(Routes.SETTINGS) },
                     onOpenDiagnostics = { navController.navigate(Routes.DIAGNOSTICS) },
                     onOpenLibrary = { navController.navigate(Routes.LIBRARY) },
+                    onFullscreenChange = { playerFullscreen = it },
+                    state = playerState,
                 )
             }
 
             composable(Routes.CHAT) {
-                ChatScreen(onBack = { navController.popBackStack() })
+                ChatScreen(onBack = { navController.popBackStack() }, state = chatState)
             }
 
             composable(Routes.DIAGNOSTICS) {
                 DiagnosticsScreen(onBack = { navController.popBackStack() })
             }
         }
+    }
+
+    if (showNotificationRationale) {
+        AlertDialog(
+            onDismissRequest = {
+                SettingsStore.notificationPermissionAsked = true
+                showNotificationRationale = false
+                showNotificationDenied = true
+            },
+            title = { Text(stringResource(R.string.notifications_permission_title)) },
+            text = { Text(stringResource(R.string.notifications_permission_body)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    SettingsStore.notificationPermissionAsked = true
+                    showNotificationRationale = false
+                    notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+                }) {
+                    Text(stringResource(R.string.common_allow))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    SettingsStore.notificationPermissionAsked = true
+                    showNotificationRationale = false
+                    showNotificationDenied = true
+                }) {
+                    Text(stringResource(R.string.common_cancel))
+                }
+            },
+        )
+    }
+
+    if (showNotificationDenied) {
+        val activity = context as? android.app.Activity
+        val canRequestAgain = activity?.shouldShowRequestPermissionRationale(
+            Manifest.permission.POST_NOTIFICATIONS,
+        ) == true
+        AlertDialog(
+            onDismissRequest = { showNotificationDenied = false },
+            title = { Text(stringResource(R.string.notifications_permission_title)) },
+            text = { Text(stringResource(R.string.notifications_permission_denied)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    showNotificationDenied = false
+                    if (canRequestAgain) {
+                        notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    } else {
+                        openNotificationSettings()
+                    }
+                }) {
+                    Text(
+                        stringResource(
+                            if (canRequestAgain) R.string.notifications_permission_retry else R.string.common_open_settings,
+                        ),
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    showNotificationDenied = false
+                    openNotificationSettings()
+                }) {
+                    Text(stringResource(R.string.common_open_settings))
+                }
+            },
+        )
     }
 
     joinRequest?.let { request ->

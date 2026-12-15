@@ -1,0 +1,58 @@
+name: Verify release tag
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  verify-release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Check JDK 21
+        run: java -version 2>&1 | grep -q '"21\.'
+
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4
+        with:
+          packages: "platform-tools platforms;android-37.1 build-tools;37.0.0"
+
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6
+
+      - name: Resolve Gradle plugins
+        run: bash .github/scripts/check-gradle-resolution.sh
+
+      - name: Match tag to app version
+        run: |
+          version_name=$(sed -n 's/^[[:space:]]*versionName = "\([^"]*\)".*/\1/p' app/build.gradle.kts | head -1)
+          test "${GITHUB_REF_NAME}" = "v${version_name}"
+
+      - name: Assemble release with a temporary CI key
+        env:
+          TRAINCHAT_KEYSTORE_PROPERTIES: ${{ runner.temp }}/keystore.properties
+        run: |
+          ci_key_password="$(openssl rand -hex 32)"
+          keytool -genkeypair -keystore "$RUNNER_TEMP/ci-release.jks" -alias ci \
+            -keyalg RSA -keysize 2048 -validity 1 \
+            -storepass "$ci_key_password" -keypass "$ci_key_password" \
+            -dname "CN=TrainChat CI" -noprompt
+          printf 'storeFile=%s/ci-release.jks\nstorePassword=%s\nkeyAlias=ci\nkeyPassword=%s\n' \
+            "$RUNNER_TEMP" "$ci_key_password" "$ci_key_password" > "$TRAINCHAT_KEYSTORE_PROPERTIES"
+          unset ci_key_password
+          bash ./gradlew :app:assembleRelease --no-daemon
+
+      - name: Verify release APK
+        run: |
+          version_code=$(sed -n 's/^[[:space:]]*versionCode = \([0-9][0-9]*\).*/\1/p' app/build.gradle.kts | head -1)
+          version_name=$(sed -n 's/^[[:space:]]*versionName = "\([^"]*\)".*/\1/p' app/build.gradle.kts | head -1)
+          bash .github/scripts/verify-release-apk.sh app/build/outputs/apk/release/app-release.apk \
+            --version-code "$version_code" --version-name "$version_name" --cn "TrainChat CI"

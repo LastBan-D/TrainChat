@@ -3,7 +3,6 @@ package dev.trainchat.chat
 import androidx.annotation.VisibleForTesting
 import dev.trainchat.crypto.DeviceIdentity
 import dev.trainchat.crypto.SoftwareDeviceIdentity
-import dev.trainchat.data.MessageStore
 import dev.trainchat.diag.DiagnosticsLog
 import dev.trainchat.proto.ChatAck
 import dev.trainchat.proto.ChatDelete
@@ -14,11 +13,13 @@ import dev.trainchat.proto.Reaction
 import dev.trainchat.proto.Typing
 import dev.trainchat.util.bestEffort
 import java.util.UUID
+import kotlin.coroutines.ContinuationInterceptor
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.MainCoroutineDispatcher
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -29,9 +30,11 @@ import kotlinx.coroutines.withContext
 
 enum class HistoryIssue { Read, Save, Clear, Switch }
 
+private class StaleChatSessionException : IllegalStateException("Комната чата уже изменилась")
+
 /** Переписка, статусы доставки и сохранение истории текущей комнаты. */
 class ChatRepository(
-    private val transport: ChatTransport,
+    private val transport: RoomTransport,
     private val scope: CoroutineScope,
     private val clock: () -> Long = System::currentTimeMillis,
     private val newId: () -> String = { UUID.randomUUID().toString() },
@@ -62,12 +65,18 @@ class ChatRepository(
      * чтобы проверить вытеснение без гонки десятков тысяч сообщений.
      */
     private val maxTrackedIds: Int = MAX_TRACKED_IDS,
+    private val imageValidator: (String) -> Boolean = ::isSafeChatImage,
     private val expectedRoom: (() -> String?)? = null,
     storageDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
     init {
         require(maxTrackedIds > 0) { "maxTrackedIds должен быть положительным" }
+        require(localId.isNotBlank() && localId.length <= 128) { "localId должен быть длиной 1–128 символов" }
     }
+
+    private val safeLocalName = localName.filterNot { Character.isISOControl(it) }
+        .trim()
+        .take(dev.trainchat.proto.MAX_DEVICE_NAME_CHARS)
 
     private val _messages = MutableStateFlow<List<ChatMessage>>(emptyList())
     val messages: StateFlow<List<ChatMessage>> = _messages.asStateFlow()
@@ -120,7 +129,7 @@ class ChatRepository(
                         (loaded + current)
                             .associateBy { it.id }
                             .values
-                            .sortedWith(compareBy({ it.sentAtMillis }, { it.id }))
+                            .toList()
                             .takeLast(MAX_IN_MEMORY),
                     )
                     all
@@ -163,6 +172,7 @@ class ChatRepository(
         localId = localId,
         maxTrackedIds = maxTrackedIds,
         imageDispatcher = imageDispatcher,
+        imageValidator = imageValidator,
         isReady = { isChatReady() },
         signAck = { signing.sign(it) },
         host = object : ChatInbox.Host {
@@ -223,7 +233,19 @@ class ChatRepository(
     val historyRoom: StateFlow<String?> get() = history.room
     private val roomId: String? get() = history.room.value
     private val historyGeneration: Int get() = history.generation
-    private val signing = ChatMessageSigning(identity) { roomId.orEmpty() }
+    private val signingDispatcher: CoroutineDispatcher =
+        (scope.coroutineContext[ContinuationInterceptor] as? CoroutineDispatcher)
+            ?.takeUnless { it is MainCoroutineDispatcher }
+            ?: Dispatchers.IO
+    private val signing = ChatMessageSigning(identity, signingDispatcher) { roomId.orEmpty() }
+
+    private data class ChatSessionSnapshot(val roomId: String?, val generation: Int)
+
+    private fun captureSession(): ChatSessionSnapshot? = ChatSessionSnapshot(roomId, historyGeneration).takeIf { isChatReady(it.roomId) }
+
+    private fun isCurrentSession(session: ChatSessionSnapshot): Boolean = session.generation == historyGeneration &&
+        session.roomId == roomId &&
+        isChatReady(session.roomId)
 
     fun start() {
         if (job != null) return
@@ -253,6 +275,7 @@ class ChatRepository(
         issue: HistoryIssue? = history.issue.value,
     ): Boolean {
         val expected = expectedRoom
+        if (room == null && expected != null) return false
         return issue != HistoryIssue.Switch && (expected == null || expected() == room)
     }
 
@@ -266,7 +289,7 @@ class ChatRepository(
 
     /** @return отправленное сообщение с итоговым статусом либо null для пустой/слишком длинной строки. */
     suspend fun send(text: String, replyTo: String? = null): ChatMessage? {
-        if (!isChatReady()) return null
+        val session = captureSession() ?: return null
         val body = text.trim()
         if (body.isEmpty() || body.length > MAX_TEXT_CHARS) return null
 
@@ -278,11 +301,12 @@ class ChatRepository(
             status = MessageStatus.Sending,
             replyTo = replyTo,
             senderId = localId,
-            senderName = localName,
+            senderName = safeLocalName,
         )
         append(message)
 
         return try {
+            ensureCurrentSession(session)
             transport.send(
                 signing.sign(
                     ChatMessageWire(
@@ -291,19 +315,21 @@ class ChatRepository(
                         sentAtMillis = message.sentAtMillis,
                         replyTo = replyTo,
                         senderId = localId,
-                        senderName = localName,
+                        senderName = safeLocalName,
                     ),
+                    forRoom = session.roomId.orEmpty(),
                 ),
             )
+            ensureCurrentSession(session)
             updateStatus(message.id, MessageStatus.Sent)
             message.copy(status = MessageStatus.Sent)
         } catch (cancelled: CancellationException) {
             // Отмена (таймаут быстрого ответа/уход из приложения) не должна
             // оставлять вечный статус «отправляется»: разрешаем retry.
-            updateStatus(message.id, MessageStatus.Failed)
+            updateStatusIfCurrent(session, message.id, MessageStatus.Failed)
             throw cancelled
         } catch (_: Throwable) {
-            updateStatus(message.id, MessageStatus.Failed)
+            updateStatusIfCurrent(session, message.id, MessageStatus.Failed)
             message.copy(status = MessageStatus.Failed)
         }
     }
@@ -314,8 +340,7 @@ class ChatRepository(
         caption: String = "",
         replyTo: String? = null,
     ): ChatMessage? {
-        if (!isChatReady()) return null
-        val generation = historyGeneration
+        val session = captureSession() ?: return null
         if (base64.isBlank() || base64.length > MAX_IMAGE_BASE64) return null
 
         val text = caption.trim().take(MAX_TEXT_CHARS)
@@ -328,11 +353,15 @@ class ChatRepository(
             replyTo = replyTo,
             imageBase64 = base64,
             senderId = localId,
-            senderName = localName,
+            senderName = safeLocalName,
         )
         append(message)
 
         return try {
+            if (!withContext(imageDispatcher) { imageValidator(base64) }) {
+                updateStatusIfCurrent(session, message.id, MessageStatus.Failed)
+                return message.copy(status = MessageStatus.Failed)
+            }
             // Тяжёлая нарезка и подпись чанков (Keystore — IPC) уходят с
             // главного потока: 2 МБ текста на Main — jank. Внутри try:
             // отмена на этой точке не должна оставлять сообщение в `Sending`.
@@ -347,11 +376,15 @@ class ChatRepository(
                             data = part,
                             senderId = localId,
                         ),
+                        forRoom = session.roomId.orEmpty(),
                     )
                 }
             }
 
-            if (generation != historyGeneration || !isChatReady()) return null
+            if (!isCurrentSession(session)) {
+                updateStatusIfCurrent(session, message.id, MessageStatus.Failed)
+                return message.copy(status = MessageStatus.Failed)
+            }
             transport.send(
                 signing.sign(
                     ChatMessageWire(
@@ -361,21 +394,26 @@ class ChatRepository(
                         replyTo = replyTo,
                         imageChunks = chunks.size,
                         senderId = localId,
-                        senderName = localName,
+                        senderName = safeLocalName,
                     ),
+                    forRoom = session.roomId.orEmpty(),
                 ),
             )
             chunks.forEach { chunk ->
-                if (generation != historyGeneration || !isChatReady()) return null
+                if (!isCurrentSession(session)) {
+                    updateStatusIfCurrent(session, message.id, MessageStatus.Failed)
+                    return message.copy(status = MessageStatus.Failed)
+                }
                 transport.send(chunk)
             }
+            ensureCurrentSession(session)
             updateStatus(message.id, MessageStatus.Sent)
             message.copy(status = MessageStatus.Sent)
         } catch (cancelled: CancellationException) {
-            updateStatus(message.id, MessageStatus.Failed)
+            updateStatusIfCurrent(session, message.id, MessageStatus.Failed)
             throw cancelled
         } catch (error: Throwable) {
-            updateStatus(message.id, MessageStatus.Failed)
+            updateStatusIfCurrent(session, message.id, MessageStatus.Failed)
             message.copy(status = MessageStatus.Failed)
         }
     }
@@ -454,7 +492,7 @@ class ChatRepository(
             scope.launch {
                 if (generation != historyGeneration || !isChatReady()) return@launch
                 bestEffort {
-                    transport.send(Typing(active = true, senderId = localId, senderName = localName))
+                    transport.send(Typing(active = true, senderId = localId, senderName = safeLocalName))
                 }
             }
         }
@@ -463,27 +501,36 @@ class ChatRepository(
         typingStopJob = scope.launch {
             delay(TYPING_STOP_MS)
             bestEffort {
-                transport.send(Typing(active = false, senderId = localId, senderName = localName))
+                transport.send(Typing(active = false, senderId = localId, senderName = safeLocalName))
             }
         }
     }
 
     /** Редактирование своего текстового сообщения. */
-    suspend fun edit(id: String, newText: String) {
-        if (!isChatReady()) return
+    suspend fun edit(id: String, newText: String): Boolean {
+        val session = captureSession() ?: return false
         val trimmed = newText.trim()
-        if (trimmed.isEmpty()) return
+        if (trimmed.isEmpty() || trimmed.length > MAX_TEXT_CHARS) return false
 
-        val message = _messages.value.firstOrNull { it.id == id } ?: return
-        if (!message.isMine || message.imageBase64 != null) return
+        val message = _messages.value.firstOrNull { it.id == id } ?: return false
+        if (!message.isMine || message.imageBase64 != null) return false
 
         _messages.value = _messages.value.map {
             if (it.id == id) it.copy(text = trimmed) else it
         }
-        bestEffort {
+        return try {
+            ensureCurrentSession(session)
             transport.send(
-                signing.sign(ChatEdit(id = id, text = trimmed, senderId = localId)),
+                signing.sign(ChatEdit(id = id, text = trimmed, senderId = localId), forRoom = session.roomId.orEmpty()),
             )
+            ensureCurrentSession(session)
+            true
+        } catch (cancelled: CancellationException) {
+            restoreEditedMessage(session, id, trimmed, message.text)
+            throw cancelled
+        } catch (_: Throwable) {
+            restoreEditedMessage(session, id, trimmed, message.text)
+            false
         }
     }
 
@@ -494,6 +541,7 @@ class ChatRepository(
      *        `Failed` с прошлой комнаты, не должны уйти новому собеседнику.
      */
     suspend fun retryFailed(sinceMillis: Long = 0L) {
+        val session = captureSession() ?: return
         _messages.value
             .filter {
                 it.isMine &&
@@ -501,18 +549,34 @@ class ChatRepository(
                     it.sentAtMillis >= sinceMillis
             }
             .map { it.id }
-            .forEach { retry(it) }
+            .forEach { id ->
+                if (isCurrentSession(session)) retryInSession(id, session)
+            }
     }
 
     /** Повторная отправка «не отправленного» сообщения. */
-    suspend fun retry(id: String) {
-        if (!isChatReady()) return
-        val message = _messages.value.firstOrNull { it.id == id } ?: return
-        if (!message.isMine || message.status != MessageStatus.Failed) return
+    suspend fun retry(id: String): Boolean {
+        val session = captureSession() ?: return false
+        return retryInSession(id, session)
+    }
+
+    private suspend fun retryInSession(id: String, session: ChatSessionSnapshot): Boolean {
+        if (!isCurrentSession(session)) return false
+        val message = _messages.value.firstOrNull { it.id == id } ?: return false
+        if (!message.isMine || message.status != MessageStatus.Failed) return false
+        if (message.imageBase64?.let { image ->
+                !withContext(imageDispatcher) { imageValidator(image) }
+            } == true
+        ) {
+            return false
+        }
 
         updateStatus(id, MessageStatus.Sending)
         try {
             if (message.imageBase64 != null) {
+                if (!withContext(imageDispatcher) { imageValidator(message.imageBase64) }) {
+                    throw IllegalArgumentException("Некорректное изображение")
+                }
                 val chunks = withContext(imageDispatcher) {
                     val parts = splitByUtf8Bytes(message.imageBase64, IMAGE_CHUNK_BYTES)
                     parts.mapIndexed { index, part ->
@@ -524,9 +588,11 @@ class ChatRepository(
                                 data = part,
                                 senderId = localId,
                             ),
+                            forRoom = session.roomId.orEmpty(),
                         )
                     }
                 }
+                ensureCurrentSession(session)
                 transport.send(
                     signing.sign(
                         ChatMessageWire(
@@ -536,14 +602,17 @@ class ChatRepository(
                             replyTo = message.replyTo,
                             imageChunks = chunks.size,
                             senderId = localId,
-                            senderName = localName,
+                            senderName = safeLocalName,
                         ),
+                        forRoom = session.roomId.orEmpty(),
                     ),
                 )
                 chunks.forEach { chunk ->
+                    ensureCurrentSession(session)
                     transport.send(chunk)
                 }
             } else {
+                ensureCurrentSession(session)
                 transport.send(
                     signing.sign(
                         ChatMessageWire(
@@ -552,32 +621,43 @@ class ChatRepository(
                             sentAtMillis = message.sentAtMillis,
                             replyTo = message.replyTo,
                             senderId = localId,
-                            senderName = localName,
+                            senderName = safeLocalName,
                         ),
+                        forRoom = session.roomId.orEmpty(),
                     ),
                 )
             }
+            ensureCurrentSession(session)
             updateStatus(id, MessageStatus.Sent)
+            return true
         } catch (cancelled: CancellationException) {
-            updateStatus(id, MessageStatus.Failed)
+            updateStatusIfCurrent(session, id, MessageStatus.Failed)
             throw cancelled
         } catch (_: Throwable) {
-            updateStatus(id, MessageStatus.Failed)
+            updateStatusIfCurrent(session, id, MessageStatus.Failed)
+            return false
         }
     }
 
     /** Удаление: своё сообщение удаляется и у собеседника, чужое — только локально. */
-    suspend fun delete(id: String) {
-        if (!isChatReady()) return
-        val message = _messages.value.firstOrNull { it.id == id } ?: return
-        removeMessage(id)
+    suspend fun delete(id: String): Boolean {
+        val session = captureSession() ?: return false
+        val message = _messages.value.firstOrNull { it.id == id } ?: return false
         if (message.isMine) {
-            bestEffort {
+            try {
+                if (!isCurrentSession(session)) return false
                 transport.send(
-                    signing.sign(ChatDelete(id = id, senderId = localId)),
+                    signing.sign(ChatDelete(id = id, senderId = localId), forRoom = session.roomId.orEmpty()),
                 )
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Throwable) {
+                return false
             }
         }
+        if (!isCurrentSession(session)) return false
+        removeMessage(id)
+        return true
     }
 
     private fun removeMessage(id: String) {
@@ -585,26 +665,50 @@ class ChatRepository(
         inbox.removePendingImage(id)
     }
 
-    suspend fun react(id: String, emoji: String) {
-        if (!isChatReady()) return
-        if (emoji.isBlank() || emoji.length > 8) return
-        val message = _messages.value.firstOrNull { it.id == id } ?: return
-        val updated = message.reactions.toMutableMap()
-        updated[emoji] = (updated[emoji] ?: 0) + 1
-        _messages.value = _messages.value.map {
-            if (it.id == id) it.copy(reactions = updated) else it
-        }
-        bestEffort {
+    suspend fun react(id: String, emoji: String): Boolean {
+        val session = captureSession() ?: return false
+        if (emoji.isBlank() || emoji.length > 8) return false
+        val message = _messages.value.firstOrNull { it.id == id } ?: return false
+        return try {
+            ensureCurrentSession(session)
             transport.send(
-                signing.sign(Reaction(id, emoji, senderId = localId, senderName = localName)),
+                signing.sign(Reaction(id, emoji, senderId = localId, senderName = safeLocalName), forRoom = session.roomId.orEmpty()),
             )
+            ensureCurrentSession(session)
+            val latest = _messages.value.firstOrNull { it.id == id } ?: return false
+            val updated = latest.reactions.toMutableMap()
+            updated[emoji] = (updated[emoji] ?: 0) + 1
+            _messages.value = _messages.value.map {
+                if (it.id == id) it.copy(reactions = updated) else it
+            }
+            true
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Throwable) {
+            false
         }
+    }
+
+    private fun restoreEditedMessage(session: ChatSessionSnapshot, id: String, attemptedText: String, previousText: String) {
+        if (!isCurrentSession(session)) return
+        _messages.value = _messages.value.map { message ->
+            if (message.id == id && message.text == attemptedText) message.copy(text = previousText) else message
+        }
+    }
+
+    private fun updateStatusIfCurrent(session: ChatSessionSnapshot, id: String, status: MessageStatus) {
+        if (isCurrentSession(session)) updateStatus(id, status)
+    }
+
+    private fun ensureCurrentSession(session: ChatSessionSnapshot) {
+        if (!isCurrentSession(session)) throw StaleChatSessionException()
     }
 
     private fun append(message: ChatMessage) {
         if (message.isMine) inbox.rememberOwn(message.id)
-        val updated = (_messages.value + message)
-            .sortedWith(compareBy({ it.sentAtMillis }, { it.id }))
+        // Порядок приёма локален и надёжен: часы удалённого пира не должны
+        // переставлять сообщения или вытеснять последние 200 из истории.
+        val updated = _messages.value + message
 
         // Держим в памяти ограниченное окно, иначе долгая сессия съест RAM.
         val limited = if (updated.size > MAX_IN_MEMORY) {
@@ -636,13 +740,13 @@ class ChatRepository(
     companion object {
         const val MAX_TEXT_CHARS = 4_096
 
-        private const val MAX_IN_MEMORY = 1_000
+        const val MAX_IN_MEMORY = 200
 
         /**
          * Лимит дедуп-множеств (seen / seenReactions / receivedThisSession).
          *
-         * В 4 раза больше MAX_IN_MEMORY: дедуп должен покрывать всё, что
-         * реально лежит в `_messages` (≤1000), с запасом на вытеснение из
+         * Дедуп должен покрывать всё, что реально лежит в `_messages` (≤200),
+         * с запасом на вытеснение из
          * списка сообщений. Ключ реакции включает отправителя и id, поэтому
          * при 1000 видимых сообщениях лимит реакций может исчерпаться раньше —
          * повтор старой реакции после вытеснения снова накрутит счётчик;
@@ -656,7 +760,7 @@ class ChatRepository(
         const val PERSIST_DEBOUNCE_MS = 3_000L
         const val IMAGE_CHUNK_BYTES = 40_000
         const val MAX_PENDING_IMAGES = 8
-        const val MAX_IMAGE_BASE64 = 2_000_000
+        const val MAX_IMAGE_BASE64 = 240_000
         const val TYPING_SEND_INTERVAL_MS = 2_000L
         const val TYPING_STOP_MS = 3_000L
     }

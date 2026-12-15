@@ -11,28 +11,38 @@ import dev.trainchat.proto.MessageSession
 import dev.trainchat.proto.MessageSessionState
 import dev.trainchat.transport.Link
 import java.io.IOException
+import kotlin.coroutines.ContinuationInterceptor
 import kotlin.time.Duration.Companion.seconds
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.MainCoroutineDispatcher
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.channels.ClosedReceiveChannelException
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 
 /** Устанавливает защищённый канал и проверяет Hello до решений о допуске в комнату. */
 internal class SessionHandshake(private val scope: CoroutineScope, private val identity: DeviceIdentity) {
+    private val workDispatcher: CoroutineDispatcher =
+        (scope.coroutineContext[ContinuationInterceptor] as? CoroutineDispatcher)
+            ?.takeUnless { it is MainCoroutineDispatcher }
+            ?: Dispatchers.IO
+
     suspend fun open(
         channel: SecureChannel,
         link: Link,
         psk: ByteArray,
         pinnedPeerSigningKey: String? = null,
-        localDevice: () -> DeviceInfo,
+        localDevice: suspend () -> DeviceInfo,
     ): MessageSession {
         openChannel(channel)
         // После защищённого рукопожатия живость проверяет протокол.
         (link as? TcpLink)?.setReadTimeout(0)
         val session = MessageSession(
             channel = channel,
-            local = localDevice(),
+            local = withContext(workDispatcher) { localDevice() },
             scope = scope,
             identity = identity,
             roomId = RoomId.ofPsk(psk),

@@ -1,6 +1,8 @@
 package dev.trainchat.chat
 
+import dev.trainchat.crypto.DeviceIdentity
 import dev.trainchat.crypto.MessageSigner
+import dev.trainchat.crypto.SoftwareDeviceIdentity
 import dev.trainchat.proto.ChatDelete
 import dev.trainchat.proto.ChatEdit
 import dev.trainchat.proto.ChatImageChunk
@@ -13,6 +15,7 @@ import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -36,6 +39,7 @@ class ChatSigningTest {
         localId = "alice",
         localName = "Alice",
         imageDispatcher = UnconfinedTestDispatcher(testScheduler),
+        imageValidator = { true },
     )
 
     @Test
@@ -64,6 +68,27 @@ class ChatSigningTest {
                 signatureBase64 = wire.signature,
             ),
         )
+    }
+
+    @Test
+    fun `identity key access and signing run off the caller thread`() = runTest {
+        val callerThread = Thread.currentThread()
+        val identity = object : DeviceIdentity {
+            override fun publicKeyBase64(): String {
+                assertNotSame("Keystore public key lookup must leave the caller thread", callerThread, Thread.currentThread())
+                return SoftwareDeviceIdentity.publicKeyBase64()
+            }
+
+            override fun sign(data: ByteArray): String {
+                assertNotSame("Keystore signing must leave the caller thread", callerThread, Thread.currentThread())
+                return SoftwareDeviceIdentity.sign(data)
+            }
+        }
+        val signer = ChatMessageSigning(identity) { "room-a" }
+
+        val signed = signer.sign(ChatMessageWire(id = "m1", text = "hello", sentAtMillis = 1_000L))
+
+        assertTrue(!signed.signature.isNullOrBlank())
     }
 
     @Test

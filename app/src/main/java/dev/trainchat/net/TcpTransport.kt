@@ -3,12 +3,10 @@ package dev.trainchat.net
 import android.net.Network
 import dev.trainchat.diag.DiagnosticsLog
 import dev.trainchat.transport.Link
-import java.net.BindException
 import java.net.InetSocketAddress
 import java.net.NetworkInterface
 import java.net.ServerSocket
 import java.net.Socket
-import java.net.SocketException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -16,9 +14,8 @@ import kotlinx.coroutines.withContext
 class TcpServer(
     private val port: Int,
     /**
-     * Адрес интерфейса комнаты. null — слушать все интерфейсы (совместимость
-     * и тесты); в проде передаётся адрес Wi-Fi/точки доступа, чтобы сервер
-     * не был доступен из cellular/VPN/Ethernet.
+     * Адрес интерфейса комнаты. null разрешён только тестами без сетевой
+     * конфигурации; production caller обязан передать выбранный адрес.
      */
     private val bindAddress: String? = null,
     /**
@@ -42,39 +39,26 @@ class TcpServer(
     /** Открыть слушающий сокет один раз; дальше вызывать [accept]. */
     suspend fun start() = withContext(Dispatchers.IO) {
         close()
-        val server = try {
-            bind(bindAddress)
-        } catch (error: BindException) {
-            fallbackToWildcard(bindAddress, error)
-        } catch (error: SocketException) {
-            fallbackToWildcard(bindAddress, error)
-        }
-        serverSocket = server
+        serverSocket = bind(bindAddress)
     }
 
+    @Suppress("TooGenericExceptionCaught") // При любой ошибке bind сокет нужно закрыть и сохранить исходную причину.
     private fun bind(address: String?): ServerSocket {
         val server = ServerSocket()
-        server.reuseAddress = true
-        if (address.isNullOrBlank()) {
-            server.bind(InetSocketAddress(port))
-        } else {
-            // Слушаем только адрес комнаты, а не 0.0.0.0.
-            server.bind(InetSocketAddress(address, port))
-            DiagnosticsLog.add("хост: TCP слушает $address:$port")
+        try {
+            server.reuseAddress = true
+            if (address.isNullOrBlank()) {
+                server.bind(InetSocketAddress(port))
+            } else {
+                // Слушаем только адрес комнаты, а не 0.0.0.0.
+                server.bind(InetSocketAddress(address, port))
+                DiagnosticsLog.add("хост: TCP слушает интерфейс комнаты")
+            }
+            return server
+        } catch (error: Throwable) {
+            runCatching { server.close() }
+            throw error
         }
-        return server
-    }
-
-    /**
-     * Адрес комнаты мог исчезнуть (Wi-Fi переключился, AP ещё не поднялся):
-     * лучше остаться доступным на всех интерфейсах, чем уронить комнату.
-     */
-    private fun fallbackToWildcard(address: String?, error: Exception): ServerSocket {
-        DiagnosticsLog.add(
-            "хост: не удалось слушать $address:$port " +
-                "(${error.javaClass.simpleName}) — слушаем все интерфейсы",
-        )
-        return bind(null)
     }
 
     /** Принять следующего гостя. Не закрывает слушающий сокет. */
@@ -159,14 +143,19 @@ object LocalAddresses {
 /** Проверка, что удалённый адрес принадлежит подсети комнаты. */
 object RoomSubnet {
 
-    fun roomInterface(entries: List<LocalAddresses.Entry>, hotspot: Boolean): LocalAddresses.Entry? {
+    fun roomInterface(
+        entries: List<LocalAddresses.Entry>,
+        hotspot: Boolean,
+        wifiInterfaceNames: Set<String> = emptySet(),
+    ): LocalAddresses.Entry? {
         val supported = entries.filter { it.prefixLength in 1..32 }
         val accessPoint = supported.firstOrNull {
             it.iface.startsWith("ap") || it.iface.startsWith("swlan") || it.iface == "wlan1"
         }
-        val wifi = supported.firstOrNull { it.iface.startsWith("wlan") && it != accessPoint }
+        val systemWifi = supported.firstOrNull { it.iface in wifiInterfaceNames && it != accessPoint }
+        val wifi = systemWifi ?: supported.firstOrNull { it.iface.startsWith("wlan") && it != accessPoint }
         val ethernet = supported.firstOrNull { it.iface.startsWith("eth") }
-        return if (hotspot) accessPoint ?: wifi else wifi ?: ethernet
+        return if (hotspot) accessPoint ?: systemWifi ?: wifi else systemWifi ?: wifi ?: ethernet
     }
 
     fun accepts(subnet: LocalAddresses.Entry?, localAddress: String?, remoteAddress: String): Boolean {

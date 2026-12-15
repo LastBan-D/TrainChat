@@ -47,7 +47,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.trainchat.R
 import dev.trainchat.chat.ChatMessage
-import dev.trainchat.di.AppGraph
+import dev.trainchat.chat.ChatRepository
 import dev.trainchat.ui.chat.rememberChatAutoscroll
 import kotlinx.coroutines.launch
 
@@ -72,10 +72,11 @@ internal fun ChatDock(
     connected: Boolean,
     onStateChange: (ChatDockState) -> Unit,
     onOpenFull: () -> Unit,
+    repository: ChatRepository,
     modifier: Modifier = Modifier,
 ) {
     val listState = rememberLazyListState()
-    val historyRoom by AppGraph.chat.historyRoom.collectAsState()
+    val historyRoom by repository.historyRoom.collectAsState()
     var draft by rememberSaveable { mutableStateOf("") }
     var lastRoom by rememberSaveable { mutableStateOf<String?>(null) }
     var dragTotal by remember { mutableFloatStateOf(0f) }
@@ -269,7 +270,7 @@ internal fun ChatDock(
                             if (text.isNotBlank() && connected) {
                                 draft = ""
                                 followBottom = true
-                                scope.launch { AppGraph.chat.send(text) }
+                                scope.launch { repository.send(text) }
                             }
                         },
                         enabled = draft.isNotBlank() && connected,

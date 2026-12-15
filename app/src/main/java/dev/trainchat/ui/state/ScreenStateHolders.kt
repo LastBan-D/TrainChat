@@ -1,0 +1,121 @@
+package dev.trainchat.ui.state
+
+import android.content.Context
+import android.net.Uri
+import androidx.media3.exoplayer.ExoPlayer
+import dev.trainchat.chat.ChatRepository
+import dev.trainchat.chat.SwitchableTransport
+import dev.trainchat.connect.ConnectionManager
+import dev.trainchat.data.LastSession
+import dev.trainchat.data.RoomHistoryEntry
+import dev.trainchat.data.RoomHistoryRepository
+import dev.trainchat.data.SettingsStore
+import dev.trainchat.media.MediaLibraryStore
+import dev.trainchat.media.MovieSelectionStore
+import dev.trainchat.media.PlaybackController
+import dev.trainchat.sync.SyncEngine
+import kotlinx.coroutines.flow.StateFlow
+
+class HomeStateHolder(
+    val connection: ConnectionManager,
+    val chat: ChatRepository,
+    val lastSession: StateFlow<LastSession?>,
+    private val savedSessionUsable: () -> Boolean,
+) {
+    fun hasSavedSession(): Boolean = savedSessionUsable()
+}
+
+class RoomsStateHolder(
+    val connection: ConnectionManager,
+    val history: StateFlow<List<RoomHistoryEntry>>,
+    private val onClearHistory: () -> Unit,
+) {
+    fun clearHistory() = onClearHistory()
+}
+
+class LibraryStateHolder(
+    val connection: ConnectionManager,
+    private val releaseMovieGrant: (String) -> Unit,
+    private val onEnsureMovieSha: (Uri) -> Unit,
+    private val onSelectPickedMovie: (Uri) -> Unit,
+) {
+    fun releaseMovieGrantUnlessSelected(uri: String) = releaseMovieGrant(uri)
+    fun ensureMovieSha(uri: Uri) = onEnsureMovieSha(uri)
+    fun selectPickedMovie(uri: Uri) = onSelectPickedMovie(uri)
+}
+
+/** Узкий UI-адаптер: все данные чата и соединения приходят из composition root. */
+class ChatStateStore(
+    val repository: ChatRepository,
+    private val connection: ConnectionManager,
+    val transport: SwitchableTransport,
+) {
+    val messages get() = repository.messages
+    val unread get() = repository.unread
+    val peerTyping get() = repository.peerTyping
+    val historyIssue get() = repository.historyIssue
+    val historyRoom get() = repository.historyRoom
+    val peer get() = connection.peer
+    val participants get() = connection.participants
+    val connectionStatus get() = connection.status
+    val deliveryIssue get() = transport.deliveryIssue
+    val deliveryResult get() = transport.deliveryResult
+
+    fun isReady(): Boolean = historyRoom.value != null && repository.isChatReady()
+    fun closeRoom() = connection.closeRoom()
+}
+
+/** Связанные с плеером зависимости экрана; транспорт и граф не читаются из UI. */
+class PlayerStateHolder(
+    val chat: ChatStateStore,
+    val connection: ConnectionManager,
+    val sync: SyncEngine,
+    private val applyRemote: suspend (ExoPlayer) -> Unit,
+) {
+    val selectedUri get() = MovieSelectionStore.uri
+    val selectedName get() = MovieSelectionStore.name
+    val selectedMedia get() = MovieSelectionStore.info
+    val playerGeneration get() = PlaybackController.generation
+    val keepScreenOn get() = SettingsStore.keepScreenOnInPlayer
+
+    fun player(context: Context): ExoPlayer = PlaybackController.get(context)
+    fun markPlayed(uri: Uri) = MediaLibraryStore.markPlayed(uri)
+    fun resumePosition(uri: String): Long = SettingsStore.resumePosition(uri)
+    fun saveResumePosition(uri: String, positionMs: Long) = SettingsStore.setResumePosition(uri, positionMs)
+    suspend fun applyRemoteState(player: ExoPlayer) = applyRemote(player)
+}
+
+/** Состояние и действия Join-экрана, собранные в месте создания маршрута. */
+data class JoinStateHolder(val connection: ConnectionManager)
+
+/** Настройки экрана получают действия через holder, а не через AppGraph. */
+class SettingsStateHolder(
+    private val connection: ConnectionManager,
+    private val chat: ChatRepository,
+) {
+    val connectionStatus get() = connection.status
+    val audioOffsetMs get() = SettingsStore.audioOffsetMs
+    val showTextInNotifications get() = SettingsStore.showTextInNotifications
+    val keepScreenOnInPlayer get() = SettingsStore.keepScreenOnInPlayer
+    val powerSaving get() = SettingsStore.powerSaving
+    val pauseInBackground get() = SettingsStore.pauseInBackground
+
+    fun setAudioOffset(value: Long) {
+        SettingsStore.audioOffsetMs = value
+    }
+    fun setShowTextInNotifications(value: Boolean) {
+        SettingsStore.showTextInNotifications = value
+    }
+    fun setKeepScreenOnInPlayer(value: Boolean) {
+        SettingsStore.keepScreenOnInPlayer = value
+    }
+    fun setPowerSaving(value: Boolean) {
+        SettingsStore.powerSaving = value
+    }
+    fun setPauseInBackground(value: Boolean) {
+        SettingsStore.pauseInBackground = value
+    }
+    fun clearMessages() = chat.clear()
+    fun clearRooms() = RoomHistoryRepository.clearAsync()
+    fun disconnect() = connection.closeRoom()
+}

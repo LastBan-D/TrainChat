@@ -1,6 +1,6 @@
 package dev.trainchat.sync
 
-import dev.trainchat.chat.ChatTransport
+import dev.trainchat.chat.RoomTransport
 import dev.trainchat.proto.Message
 import dev.trainchat.proto.Ping
 import dev.trainchat.proto.PlaybackAction
@@ -38,7 +38,7 @@ data class Correction(
  * целевую позицию сам, поэтому потеря одного пакета ничего не ломает.
  */
 class SyncEngine(
-    private val transport: ChatTransport,
+    private val transport: RoomTransport,
     private val scope: CoroutineScope,
     private val isHost: () -> Boolean,
     private val clockNanos: () -> Long = { System.nanoTime() },
@@ -54,7 +54,7 @@ class SyncEngine(
     /** Локальный id для подписи команд гостя. */
     private val localId: () -> String = { "" },
     /** Подписывает PlaybackCommand ключом установки (в тестах может быть identity). */
-    private val signCommand: (PlaybackCommand) -> PlaybackCommand = { it },
+    private val signCommand: suspend (PlaybackCommand) -> PlaybackCommand = { it },
 ) {
 
     private val offsets = ClockOffsetEstimator()

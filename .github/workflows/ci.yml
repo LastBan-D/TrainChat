@@ -51,7 +51,7 @@ jobs:
         run: bash .github/scripts/check-gradle-resolution.sh
 
       - name: Unit tests
-        run: bash ./gradlew :app:testDebugUnitTest --no-daemon
+        run: bash ./gradlew :app:createDebugUnitTestCoverageReport --no-daemon
 
       - name: Python tools tests
         run: python3 -m unittest discover -s tools
@@ -78,13 +78,14 @@ jobs:
         env:
           TRAINCHAT_KEYSTORE_PROPERTIES: ${{ runner.temp }}/keystore.properties
         run: |
-          # keytool требует пароль минимум из 6 символов: с коротким «ci»
-          # команда падает ещё до сборки. Ключ одноразовый, не для публикации.
-          keytool -genkeypair -keystore ci-release.jks -alias ci \
+          ci_key_password="$(openssl rand -hex 32)"
+          keytool -genkeypair -keystore "$RUNNER_TEMP/ci-release.jks" -alias ci \
             -keyalg RSA -keysize 2048 -validity 1 \
-            -storepass citrainchat -keypass citrainchat \
+            -storepass "$ci_key_password" -keypass "$ci_key_password" \
             -dname "CN=TrainChat CI" -noprompt
-          printf 'storeFile=%s/ci-release.jks\nstorePassword=citrainchat\nkeyAlias=ci\nkeyPassword=citrainchat\n' "$RUNNER_TEMP" > "$TRAINCHAT_KEYSTORE_PROPERTIES"
+          printf 'storeFile=%s/ci-release.jks\nstorePassword=%s\nkeyAlias=ci\nkeyPassword=%s\n' \
+            "$RUNNER_TEMP" "$ci_key_password" "$ci_key_password" > "$TRAINCHAT_KEYSTORE_PROPERTIES"
+          unset ci_key_password
           bash ./gradlew :app:assembleRelease --no-daemon
 
       - name: Verify release APK
@@ -156,9 +157,20 @@ jobs:
           script: |
             # AGP 9.5.3 не может сериализовать navigationJsons в конфигурационный
             # кэш для androidTest — без флага задача падает до запуска тестов.
-            bash ./gradlew :app:connectedDebugAndroidTest --no-daemon --no-configuration-cache
+            bash ./gradlew :app:createDebugAndroidTestCoverageReport --no-daemon --no-configuration-cache
             test -f app/build/outputs/androidTest-results/connected/debug/test-result-exit-code.txt
             test "$(cat app/build/outputs/androidTest-results/connected/debug/test-result-exit-code.txt)" = "0"
+            if [ "${{ matrix.api-level }}" = "36" ]; then
+              bash ./gradlew :app:generateBaselineProfile --no-daemon --no-configuration-cache
+              test -s app/src/release/generated/baselineProfiles/baseline-prof.txt
+              # Эмулятор отмечается benchmark-библиотекой как нереалистичное
+              # устройство; CI сохраняет startup/frame-метрики для регрессий,
+              # но их нельзя трактовать как аппаратную производительность.
+              bash ./gradlew :baselineprofile:connectedBenchmarkReleaseAndroidTest --no-daemon --no-configuration-cache \
+                --project-prop=android.testInstrumentationRunnerArguments.androidx.benchmark.suppressErrors=EMULATOR
+              test -f baselineprofile/build/outputs/androidTest-results/connected/benchmarkRelease/test-result-exit-code.txt
+              test "$(cat baselineprofile/build/outputs/androidTest-results/connected/benchmarkRelease/test-result-exit-code.txt)" = "0"
+            fi
 
       - name: Upload instrumentation results
         if: always()
@@ -168,4 +180,8 @@ jobs:
           # и повторные прогоны лежат отдельными артефактами, а не
           # смешиваются в один instrumentation-results.
           name: instrumentation-results-${{ matrix.api-level }}-${{ github.run_attempt }}
-          path: app/build/outputs/androidTest-results/**
+          path: |
+            app/build/outputs/androidTest-results/**
+            baselineprofile/build/outputs/androidTest-results/**
+            baselineprofile/build/outputs/connected_android_test_additional_output/**
+            baselineprofile/build/reports/androidTests/**

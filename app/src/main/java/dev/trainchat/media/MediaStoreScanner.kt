@@ -5,12 +5,14 @@ import android.content.Context
 import android.provider.MediaStore
 import androidx.core.net.toUri
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 
 /** Сканирование видео через MediaStore. Не копирует файлы и не читает содержимое. */
 object MediaStoreScanner {
 
     internal suspend fun refreshLibrary(context: Context, hasFullAccess: () -> Boolean): Boolean {
+        MediaLibraryStore.loaded.first { it }
         val found = scan(context)
         MediaLibraryStore.addAll(found)
         // Частичный доступ скрывает файлы, которые пользователь не выбрал.

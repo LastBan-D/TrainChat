@@ -86,6 +86,12 @@
     <string name="chat_reply_you">Вы</string>
     <string name="chat_status_not_sent">не отправлено</string>
     <string name="chat_status_read">✓✓ прочитано</string>
+    <string name="chat_edit_failed">Изменение не отправлено. Повторить?</string>
+    <string name="chat_delete_failed">Не удалось удалить сообщение. Повторить?</string>
+    <string name="chat_reaction_failed">Реакция не отправлена. Повторить?</string>
+    <string name="chat_photo_failed">Не удалось подготовить или отправить фото.</string>
+    <string name="chat_delivery_failed">Не доставлено %1$d участникам комнаты.</string>
+    <string name="chat_limits_hint">Одна активная комната · в истории: 200 сообщений, включая до 10 фото</string>
 
     <!-- Плеер. -->
     <string name="player_default_title">Совместный просмотр</string>
@@ -116,6 +122,8 @@
 
     <!-- Присоединение к комнате. -->
     <string name="join_camera_denied">Без камеры QR не отсканировать. Подключитесь вручную или разрешите камеру.</string>
+    <string name="join_camera_permission_title">Нужен доступ к камере</string>
+    <string name="join_camera_permission_body">Разрешите камеру для сканирования QR. Можно войти вручную по коду комнаты.</string>
     <string name="join_history_warning">История чата хранится только для одной комнаты: при подключении к другой комнате история текущей будет заменена.</string>
     <string name="join_hotspot_room">Комната с локальной точкой доступа Wi-Fi</string>
     <string name="join_shared_wifi">Общая Wi-Fi-сеть</string>
@@ -169,7 +177,7 @@
     <string name="create_how_to_body">Точка доступа — приложение само создаст локальную Wi-Fi-сеть. Общая сеть — оба устройства уже подключены к одному роутеру или точке доступа.</string>
     <string name="create_hotspot">Создать точку доступа</string>
     <string name="create_shared_network">Использовать общую сеть</string>
-    <string name="create_no_wifi_permission">Нет доступа к Nearby Wi-Fi. Комната будет работать в общей сети.</string>
+    <string name="create_no_wifi_permission">Доступ к Wi-Fi не выдан, поэтому точка доступа не создана. Разрешите доступ в настройках или выберите общую сеть вручную.</string>
     <string name="create_waiting_approval">Гость просит подключиться. Подтвердите вход в диалоге.</string>
     <string name="create_failed_title">Не удалось создать комнату</string>
     <string name="create_failed_fallback">Попробуйте общую сеть или проверьте разрешения.</string>
@@ -193,6 +201,8 @@
     <string name="diag_role_host">хост</string>
     <string name="diag_role_guest">гость</string>
     <string name="diag_row_addresses">Адреса</string>
+    <string name="diag_network_count">Сетевых интерфейсов: %1$d</string>
+    <string name="diag_peer_connected">Собеседник подключён</string>
     <string name="diag_row_error">Ошибка</string>
     <string name="diag_row_clock_offset">Смещение часов</string>
     <string name="diag_no_samples">нет замеров</string>
@@ -225,6 +235,10 @@
     <string name="settings_section_sound">Звук</string>
     <string name="settings_audio_offset_hint">Подберите на слух, чтобы звук в наушниках совпадал у обоих.</string>
     <string name="settings_section_notifications">Уведомления</string>
+    <string name="notifications_permission_title">Разрешить уведомления?</string>
+    <string name="notifications_permission_body">TrainChat показывает сообщения и состояние соединения в фоне. Разрешение можно изменить в настройках приложения.</string>
+    <string name="notifications_permission_denied">Уведомления отключены. Разрешите их в настройках Android, чтобы видеть сообщения и состояние соединения.</string>
+    <string name="notifications_permission_retry">Попробовать ещё раз</string>
     <string name="settings_show_text_title">Текст в уведомлениях</string>
     <string name="settings_show_text_subtitle">Показывать текст сообщения в уведомлении</string>
     <string name="settings_section_playback">Просмотр и энергия</string>

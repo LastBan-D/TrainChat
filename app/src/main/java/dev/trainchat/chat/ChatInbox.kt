@@ -7,6 +7,7 @@ import dev.trainchat.proto.ChatImageChunk
 import dev.trainchat.proto.ChatMessageWire
 import dev.trainchat.proto.Reaction
 import dev.trainchat.proto.SystemEvent
+import dev.trainchat.proto.SystemEventKind
 import dev.trainchat.proto.Typing
 import dev.trainchat.util.bestEffort
 import kotlinx.coroutines.CoroutineDispatcher
@@ -15,6 +16,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Приём входящих кадров чата: дедупликация, подтверждения, фото, правки,
@@ -26,15 +28,16 @@ import kotlinx.coroutines.launch
  */
 internal class ChatInbox(
     private val scope: CoroutineScope,
-    private val transport: ChatTransport,
+    private val transport: RoomTransport,
     private val clock: () -> Long,
     private val newId: () -> String,
     private val localId: String,
     maxTrackedIds: Int,
-    imageDispatcher: CoroutineDispatcher,
+    private val imageDispatcher: CoroutineDispatcher,
+    private val imageValidator: (String) -> Boolean,
     private val isReady: () -> Boolean,
     private val host: Host,
-    private val signAck: (ChatAck) -> ChatAck = { it },
+    private val signAck: suspend (ChatAck) -> ChatAck = { it },
 ) {
     internal interface Host {
         val messages: List<ChatMessage>
@@ -67,7 +70,7 @@ internal class ChatInbox(
      * собеседника останется Delivered; на лимит памяти это не влияет.
      */
     private val receivedThisSession = BoundedDedupSet(maxTrackedIds)
-    private val pendingImages = ImageChunkAssembler(scope, imageDispatcher)
+    private val pendingImages = ImageChunkAssembler(scope, imageDispatcher, imageValidator)
     private var typingExpireJob: Job? = null
 
     fun start(): Job = scope.launch(start = CoroutineStart.UNDISPATCHED) { receiveMessages() }
@@ -79,7 +82,12 @@ internal class ChatInbox(
                 is ChatMessageWire -> onIncoming(message)
                 is ChatAck -> onAck(message)
                 is ChatImageChunk -> onImageChunk(message)
-                is Typing -> onTyping(message.active)
+                is Typing -> if (
+                    (message.senderId?.length ?: 0) <= MAX_ID_CHARS &&
+                    (message.senderName?.length ?: 0) <= dev.trainchat.proto.MAX_DEVICE_NAME_CHARS
+                ) {
+                    onTyping(message.active)
+                }
                 is ChatEdit -> onEdit(message)
                 is ChatDelete -> onDelete(message.id, message.senderId)
                 is Reaction -> onReaction(message)
@@ -123,10 +131,15 @@ internal class ChatInbox(
 
     fun reactionCount(): Int = seenReactions.size()
 
-    @Suppress("ReturnCount")
+    @Suppress("ReturnCount", "CyclomaticComplexMethod")
     private suspend fun onIncoming(wire: ChatMessageWire) {
         if (wire.id.isBlank() || wire.id.length > MAX_ID_CHARS) return
         if (wire.text.length > MAX_WIRE_TEXT_CHARS) return
+        if (wire.replyTo != null && (wire.replyTo.isBlank() || wire.replyTo.length > MAX_ID_CHARS)) return
+        if ((wire.senderId?.length ?: 0) > MAX_ID_CHARS) return
+        if (wire.senderName != null && wire.senderName.length > dev.trainchat.proto.MAX_DEVICE_NAME_CHARS) return
+        if (wire.senderKey != null && wire.senderKey.length > MAX_SENDER_KEY_CHARS) return
+        if (wire.imageBase64 != null && !withContext(imageDispatcher) { imageValidator(wire.imageBase64) }) return
 
         val isNew = seen.add(wire.id)
         // Ищем всегда: id мог быть вытеснен из seen лимитом, а сообщение
@@ -152,7 +165,7 @@ internal class ChatInbox(
                 ChatMessage(
                     id = wire.id,
                     text = wire.text,
-                    sentAtMillis = wire.sentAtMillis,
+                    sentAtMillis = safePeerTimestamp(wire.sentAtMillis),
                     // E: «моё» определяется тем, что сообщение создано
                     // локально, а не полем senderId из сети. Иначе гость
                     // мог подставить чужой id и выдать себя за собеседника.
@@ -161,7 +174,7 @@ internal class ChatInbox(
                     replyTo = wire.replyTo,
                     imageBase64 = wire.imageBase64,
                     senderId = wire.senderId,
-                    senderName = wire.senderName?.take(dev.trainchat.proto.MAX_DEVICE_NAME_CHARS),
+                    senderName = wire.senderName?.sanitizePeerName(),
                     senderKey = wire.senderKey,
                 ),
             )
@@ -220,7 +233,7 @@ internal class ChatInbox(
 
     private fun onEdit(edit: ChatEdit) {
         if (edit.id.isBlank() || edit.id.length > MAX_ID_CHARS) return
-        if (edit.text.length > MAX_WIRE_TEXT_CHARS) return
+        if (edit.text.isBlank() || edit.text.length > MAX_WIRE_TEXT_CHARS) return
         if (edit.senderId != null && edit.senderId.length > MAX_ID_CHARS) return
         val message = host.messages.firstOrNull { it.id == edit.id } ?: return
         if (message.isMine || message.isSystem) return
@@ -245,6 +258,7 @@ internal class ChatInbox(
     private fun onReaction(reaction: Reaction) {
         if (reaction.messageId.isBlank() || reaction.messageId.length > MAX_ID_CHARS) return
         if (reaction.emoji.isBlank() || reaction.emoji.length > 8) return
+        if (reaction.senderName != null && reaction.senderName.length > dev.trainchat.proto.MAX_DEVICE_NAME_CHARS) return
         // Длина senderId ограничивается до построения ключа: иначе длинный id
         // из сети съедает бюджет seenReactions и приводит к OOM.
         val senderId = reaction.senderId.orEmpty()
@@ -260,12 +274,16 @@ internal class ChatInbox(
     }
 
     private fun onSystem(event: SystemEvent) {
-        val actor = event.actorName?.takeIf { it.isNotBlank() } ?: "Участник"
+        val actor = event.actorName
+            ?.takeIf { it.length <= dev.trainchat.proto.MAX_DEVICE_NAME_CHARS }
+            ?.sanitizePeerName()
+            ?.takeIf { it.isNotBlank() }
+            ?: "Участник"
         val text = when (event.kind) {
-            "join" -> "$actor присоединился к комнате"
-            "leave" -> "$actor покинул комнату"
-            "play" -> "$actor запустил воспроизведение"
-            "pause" -> "$actor поставил на паузу"
+            SystemEventKind.Join -> "$actor присоединился к комнате"
+            SystemEventKind.Leave -> "$actor покинул комнату"
+            SystemEventKind.Play -> "$actor запустил воспроизведение"
+            SystemEventKind.Pause -> "$actor поставил на паузу"
             else -> return
         }
         host.append(
@@ -292,10 +310,30 @@ internal class ChatInbox(
         host.replaceImage(chunk.messageId, assembled)
     }
 
+    private fun safePeerTimestamp(timestamp: Long): Long {
+        val now = clock()
+        val oldestAllowed = (now - MAX_PAST_TIMESTAMP_SKEW_MS).coerceAtLeast(0L)
+        return if (
+            timestamp < oldestAllowed ||
+            timestamp > now + MAX_FUTURE_TIMESTAMP_SKEW_MS
+        ) {
+            now
+        } else {
+            timestamp
+        }
+    }
+
     private companion object {
-        const val MAX_WIRE_TEXT_CHARS = 8_192
+        const val MAX_WIRE_TEXT_CHARS = ChatRepository.MAX_TEXT_CHARS
         const val MAX_ID_CHARS = 128
         const val MAX_IMAGE_CHUNKS = 64
+        const val MAX_SENDER_KEY_CHARS = 256
         const val TYPING_EXPIRE_MS = 4_000L
+        const val MAX_FUTURE_TIMESTAMP_SKEW_MS = 5 * 60 * 1_000L
+        const val MAX_PAST_TIMESTAMP_SKEW_MS = 10L * 365 * 24 * 60 * 60 * 1_000
     }
 }
+
+private fun String.sanitizePeerName(): String = filterNot { Character.isISOControl(it) }
+    .trim()
+    .take(dev.trainchat.proto.MAX_DEVICE_NAME_CHARS)

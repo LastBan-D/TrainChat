@@ -139,12 +139,12 @@ class MessageSessionTest {
         runCurrent()
 
         assertEquals(MessageSessionState.Ready, host.state.value)
-        guest.send(Bye(reason = "room_closed"))
+        guest.send(Bye(reason = CloseReason.RoomClosed))
         runCurrent()
 
         assertEquals(MessageSessionState.Closed, host.state.value)
         assertNotNull(host.peerClosed.value)
-        assertEquals("room_closed", host.peerClosed.value)
+        assertEquals(CloseReason.RoomClosed, host.peerClosed.value)
     }
 
     @Test

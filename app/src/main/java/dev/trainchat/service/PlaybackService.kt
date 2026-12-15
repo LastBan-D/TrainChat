@@ -30,6 +30,11 @@ class PlaybackService : MediaSessionService() {
                 .setNotificationId(NOTIFICATION_ID)
                 .build(),
         )
+        // MediaSessionService asks for a session when a controller binds, but
+        // the system media controls need the session to exist as soon as the
+        // player service starts. Without eagerly creating it, no session is
+        // published to SystemUI while playback runs in the background.
+        addSession(PlaybackController.mediaSession(this))
         PlaybackController.onStopRequested = { stopSelf() }
     }
 

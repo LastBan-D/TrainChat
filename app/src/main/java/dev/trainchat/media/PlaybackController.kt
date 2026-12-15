@@ -100,12 +100,18 @@ object PlaybackController {
     fun peek(): ExoPlayer? = instance
 
     /** Освобождает ExoPlayer и MediaSession; повторный вызов безопасен. */
-    fun release() = synchronized(this) {
-        onStopRequested = null
-        runCatching { session?.release() }
-        session = null
-        runCatching { instance?.release() }
-        instance = null
-        _generation.value += 1
+    fun release() {
+        val oldSession: MediaSession?
+        val oldPlayer: ExoPlayer?
+        synchronized(this) {
+            onStopRequested = null
+            oldSession = session
+            session = null
+            oldPlayer = instance
+            instance = null
+            _generation.value += 1
+        }
+        runCatching { oldSession?.release() }
+        runCatching { oldPlayer?.release() }
     }
 }

@@ -50,12 +50,14 @@ object UdpDiscovery {
         port: Int,
         hostName: String,
         psk: ByteArray,
+        bindAddress: String? = null,
     ) = withContext(Dispatchers.IO) {
         DatagramSocket(null).use { socket ->
             socket.reuseAddress = true
             socket.broadcast = true
             socket.soTimeout = 1_000
-            socket.bind(InetSocketAddress(port))
+            val localBind = bindAddress?.let(InetAddress::getByName)
+            socket.bind(if (localBind == null) InetSocketAddress(port) else InetSocketAddress(localBind, port))
 
             val buffer = ByteArray(MAX_PACKET)
             val safeName = hostName.replace('|', ' ').take(32)

@@ -1,11 +1,17 @@
 package dev.trainchat.proto
 
+import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.descriptors.PrimitiveKind
+import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
+import kotlinx.serialization.descriptors.SerialDescriptor
+import kotlinx.serialization.encoding.Decoder
+import kotlinx.serialization.encoding.Encoder
 
 const val PROTOCOL_VERSION: Int = 4
 
-enum class Role { HOST, GUEST }
+typealias Role = dev.trainchat.model.Role
 
 @Serializable
 data class Participant(
@@ -41,7 +47,7 @@ data class Reaction(
 @Serializable
 @SerialName("system")
 data class SystemEvent(
-    val kind: String,
+    val kind: SystemEventKind,
     val actorName: String? = null,
     val atMillis: Long = 0L,
 ) : Message()
@@ -135,7 +141,83 @@ data class Pong(
 
 @Serializable
 @SerialName("bye")
-data class Bye(val reason: String? = null) : Message()
+data class Bye(val reason: CloseReason? = null) : Message()
+
+/** Системные события остаются строками на wire, неизвестные значения переживают round-trip. */
+@Serializable(with = SystemEventKindSerializer::class)
+sealed interface SystemEventKind {
+    val wireValue: String
+
+    data object Join : SystemEventKind {
+        override val wireValue = "join"
+    }
+    data object Leave : SystemEventKind {
+        override val wireValue = "leave"
+    }
+    data object Play : SystemEventKind {
+        override val wireValue = "play"
+    }
+    data object Pause : SystemEventKind {
+        override val wireValue = "pause"
+    }
+    data class Unknown(override val wireValue: String) : SystemEventKind
+
+    companion object {
+        fun fromWire(value: String): SystemEventKind = when (value) {
+            "join" -> Join
+            "leave" -> Leave
+            "play" -> Play
+            "pause" -> Pause
+            else -> Unknown(value)
+        }
+    }
+}
+
+/** Причины штатного закрытия; незнакомая причина не ломает совместимость версий. */
+@Serializable(with = CloseReasonSerializer::class)
+sealed interface CloseReason {
+    val wireValue: String
+
+    data object Closed : CloseReason {
+        override val wireValue = "closed"
+    }
+    data object RoomClosed : CloseReason {
+        override val wireValue = "room_closed"
+    }
+    data object JoinRejected : CloseReason {
+        override val wireValue = "join_rejected"
+    }
+    data object ApprovalTimeout : CloseReason {
+        override val wireValue = "approval_timeout"
+    }
+    data object IdentityConflict : CloseReason {
+        override val wireValue = "identity_conflict"
+    }
+    data class Unknown(override val wireValue: String) : CloseReason
+
+    companion object {
+        fun fromWire(value: String): CloseReason = when (value) {
+            "closed" -> Closed
+            "room_closed" -> RoomClosed
+            "join_rejected" -> JoinRejected
+            "approval_timeout" -> ApprovalTimeout
+            "identity_conflict" -> IdentityConflict
+            else -> Unknown(value)
+        }
+    }
+}
+
+object SystemEventKindSerializer : KSerializer<SystemEventKind> {
+    override val descriptor: SerialDescriptor = PrimitiveSerialDescriptor("SystemEventKind", PrimitiveKind.STRING)
+    override fun serialize(encoder: Encoder, value: SystemEventKind) = encoder.encodeString(value.wireValue)
+    override fun deserialize(decoder: Decoder): SystemEventKind = SystemEventKind.fromWire(decoder.decodeString())
+}
+
+object CloseReasonSerializer : KSerializer<CloseReason> {
+    override val descriptor: SerialDescriptor = PrimitiveSerialDescriptor("CloseReason", PrimitiveKind.STRING)
+    override fun serialize(encoder: Encoder, value: CloseReason) = encoder.encodeString(value.wireValue)
+    override fun deserialize(decoder: Decoder): CloseReason = CloseReason.fromWire(decoder.decodeString())
+}
 
 @Serializable
 @SerialName("chat")

@@ -19,13 +19,16 @@ object DiagnosticsLog {
 
     private val lines = ArrayDeque<String>()
     private val formatter = SimpleDateFormat("HH:mm:ss.SSS", Locale.US)
+    private val ipv4Address = Regex("(?<![A-Za-z0-9])(?:[0-9]{1,3}\\.){3}[0-9]{1,3}(?![A-Za-z0-9])")
+    private val hardwareAddress = Regex("(?i)(?:[0-9a-f]{2}:){5}[0-9a-f]{2}")
 
     private val _entries = MutableStateFlow<List<String>>(emptyList())
     val entries: StateFlow<List<String>> = _entries.asStateFlow()
 
     @Synchronized
     fun add(message: String) {
-        lines.addLast("${formatter.format(Date())}  $message")
+        val safeMessage = message.replace(ipv4Address, "[IP]").replace(hardwareAddress, "[MAC]")
+        lines.addLast("${formatter.format(Date())}  $safeMessage")
         while (lines.size > MAX_LINES) lines.removeFirst()
         _entries.value = lines.toList()
     }

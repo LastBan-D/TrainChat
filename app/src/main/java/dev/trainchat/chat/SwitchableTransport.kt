@@ -1,6 +1,5 @@
 package dev.trainchat.chat
 
-import dev.trainchat.crypto.MessageSigner
 import dev.trainchat.proto.ChatAck
 import dev.trainchat.proto.ChatDelete
 import dev.trainchat.proto.ChatEdit
@@ -14,10 +13,10 @@ import dev.trainchat.proto.PlaybackCommand
 import dev.trainchat.proto.Reaction
 import dev.trainchat.proto.RoomParticipants
 import dev.trainchat.proto.SystemEvent
+import dev.trainchat.proto.SystemEventKind
 import dev.trainchat.proto.Typing
 import dev.trainchat.util.bestEffort
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.coroutines.ContinuationInterceptor
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -35,18 +34,20 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /**
  * Транспорт комнаты. На хосте держит несколько сессий и ретранслирует
  * чат/события между гостями; на госте — одну сессию до хоста.
  */
-class SwitchableTransport(private val scope: CoroutineScope) : ChatTransport {
+class SwitchableTransport(private val scope: CoroutineScope) : RoomTransport {
 
-    private data class Peer(
-        val session: MessageSession,
-        var info: dev.trainchat.proto.DeviceInfo,
-        var ready: Boolean = false,
+    data class DeliveryIssue(
+        val messageType: String,
+        val failedPeerIds: Set<String>,
+        val atMillis: Long = System.currentTimeMillis(),
     )
 
     private val _incoming = MutableSharedFlow<Message>(extraBufferCapacity = 256)
@@ -55,8 +56,24 @@ class SwitchableTransport(private val scope: CoroutineScope) : ChatTransport {
     private val _participants = MutableStateFlow<List<Participant>>(emptyList())
     val participants: StateFlow<List<Participant>> = _participants.asStateFlow()
 
-    private val peers = CopyOnWriteArrayList<Peer>()
+    private val _deliveryIssue = MutableStateFlow<DeliveryIssue?>(null)
+    val deliveryIssue: StateFlow<DeliveryIssue?> = _deliveryIssue.asStateFlow()
+
+    data class DeliveryResult(
+        val messageType: String,
+        val deliveredPeerIds: Set<String>,
+        val failedPeerIds: Set<String>,
+    )
+
+    private val _deliveryResult = MutableStateFlow<DeliveryResult?>(null)
+    val deliveryResult: StateFlow<DeliveryResult?> = _deliveryResult.asStateFlow()
+
+    private val roster = ParticipantRoster()
+    private val router = RoomRouter()
+    private val verifier = SignedMessageVerifier()
     private val jobs = ConcurrentHashMap<MessageSession, Job>()
+    private val inboundMutex = Mutex()
+    private val deliveryMutex = Mutex()
 
     @Volatile
     private var hostMode = false
@@ -84,11 +101,8 @@ class SwitchableTransport(private val scope: CoroutineScope) : ChatTransport {
             ?.takeUnless { it is MainCoroutineDispatcher }
             ?: Dispatchers.Default
 
-    /** Гость: первый увиденный ключ закрепляется за senderId (TOFU). */
-    private val pinnedKeys = ConcurrentHashMap<String, String>()
-
-    override fun setRoomId(id: String) {
-        roomId = id
+    override fun setRoomId(roomId: String) {
+        this.roomId = roomId
     }
 
     fun configureLocal(id: String, name: String) {
@@ -118,7 +132,7 @@ class SwitchableTransport(private val scope: CoroutineScope) : ChatTransport {
         val raw = newSession.peer.value ?: return false
         val claimed = raw.id.trim()
         if (claimed.isEmpty() || claimed == localId) return false
-        val conflicts = peers.filter { it.info.id == claimed }
+        val conflicts = roster.snapshot().filter { it.info.id == claimed }
         if (conflicts.isNotEmpty()) {
             val sameInstall = raw.signingKey.isNotBlank() &&
                 conflicts.all { it.info.signingKey == raw.signingKey }
@@ -133,12 +147,11 @@ class SwitchableTransport(private val scope: CoroutineScope) : ChatTransport {
 
     @Synchronized
     fun remove(session: MessageSession) {
-        val toRemove = peers.filter { it.session === session }
+        val toRemove = roster.remove(session)
         jobs.remove(session)?.cancel()
         // Нет такой сессии — нечего публиковать: иначе поздний finally
         // старой попытки дёргает `publishParticipants()` в новой комнате.
         if (toRemove.isEmpty()) return
-        peers.removeAll(toRemove.toSet())
         if (hostMode) publishParticipants()
     }
 
@@ -146,10 +159,10 @@ class SwitchableTransport(private val scope: CoroutineScope) : ChatTransport {
     fun detach() {
         jobs.values.forEach { it.cancel() }
         jobs.clear()
-        peers.clear()
+        roster.clear()
         hostMode = false
         localReady = false
-        pinnedKeys.clear()
+        verifier.clearSession()
         _participants.value = emptyList()
     }
 
@@ -160,13 +173,12 @@ class SwitchableTransport(private val scope: CoroutineScope) : ChatTransport {
     @Synchronized
     fun detach(session: MessageSession) {
         jobs.remove(session)?.cancel()
-        val attached = peers.filter { it.session === session }
+        val attached = roster.remove(session)
         if (attached.isEmpty()) return
-        peers.removeAll(attached.toSet())
-        if (peers.isEmpty()) {
+        if (roster.snapshot().isEmpty()) {
             hostMode = false
             localReady = false
-            pinnedKeys.clear()
+            verifier.clearSession()
             _participants.value = emptyList()
         } else if (hostMode) {
             publishParticipants()
@@ -176,15 +188,21 @@ class SwitchableTransport(private val scope: CoroutineScope) : ChatTransport {
     /** Закрыть все живые сессии перед закрытием комнаты. */
     @Synchronized
     fun closeAll() {
-        val snapshot = ArrayList(peers)
-        peers.clear()
+        val snapshot = roster.clear()
+        jobs.values.forEach { it.cancel() }
+        jobs.clear()
+        _deliveryIssue.value = null
+        _deliveryResult.value = null
         _participants.value = emptyList()
         scope.launch {
             snapshot.forEach { bestEffort { it.session.close() } }
         }
     }
 
-    fun broadcastSystem(kind: String, actorName: String?) {
+    @androidx.annotation.VisibleForTesting
+    internal fun activePeerJobCountForTest(): Int = jobs.size
+
+    fun broadcastSystem(kind: SystemEventKind, actorName: String?) {
         val event = SystemEvent(
             kind = kind,
             actorName = actorName,
@@ -192,9 +210,7 @@ class SwitchableTransport(private val scope: CoroutineScope) : ChatTransport {
         )
         scope.launch {
             _incoming.emit(event)
-            peers.forEach { peer ->
-                bestEffort { peer.session.send(event) }
-            }
+            bestEffort { sendToPeers(event, router.broadcast(roster.snapshot())) }
         }
     }
 
@@ -212,25 +228,9 @@ class SwitchableTransport(private val scope: CoroutineScope) : ChatTransport {
 
     override suspend fun send(message: Message) {
         // Kotlin toList() читает size и первый элемент раздельно при одном peer.
-        val snapshot = ArrayList(peers)
+        val snapshot = roster.snapshot()
         if (snapshot.isEmpty()) error("Нет подключения к комнате")
-        // Нельзя глотать все ошибки: чат считал бы сообщение отправленным,
-        // хотя ни одна сессия его не приняла, и retry был бы невозможен.
-        var delivered = 0
-        var lastError: Throwable? = null
-        snapshot.forEach { peer ->
-            try {
-                peer.session.send(message)
-                delivered++
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Throwable) {
-                lastError = error
-            }
-        }
-        if (delivered == 0) {
-            throw lastError ?: IllegalStateException("Сообщение не доставлено")
-        }
+        sendToPeers(message, snapshot)
     }
 
     private fun addPeer(session: MessageSession, assignedId: String? = null) {
@@ -240,8 +240,8 @@ class SwitchableTransport(private val scope: CoroutineScope) : ChatTransport {
             name = raw.name.take(dev.trainchat.proto.MAX_DEVICE_NAME_CHARS),
             id = assignedId ?: raw.id,
         )
-        val peer = Peer(session = session, info = info)
-        peers.add(peer)
+        val peer = TransportPeer(session = session, info = info)
+        roster.add(peer)
         // Проверка подписи — ECDSA + SHA-256: на Main она складывалась бы
         // с потоком кадров фото и вешала интерфейс.
         jobs[session] = scope.launch(start = CoroutineStart.UNDISPATCHED) {
@@ -255,34 +255,27 @@ class SwitchableTransport(private val scope: CoroutineScope) : ChatTransport {
                     session.roster.collect { inbox.send(it) }
                 }
                 withContext(workDispatcher) {
-                    for (message in inbox) handle(peer, message)
+                    for (message in inbox) inboundMutex.withLock { handle(peer, message) }
                 }
             }
         }
         if (hostMode) publishParticipants()
     }
 
-    private suspend fun handle(peer: Peer, message: Message) {
+    private suspend fun handle(peer: TransportPeer, message: Message) {
         if (!hostMode) {
             if (message is RoomParticipants) {
                 _participants.value = message.participants
                 return
             }
-            val accepted = verifyFromHost(message) ?: return
+            val accepted = verifier.verifyFromHost(message, roomId, roster.snapshot().firstOrNull()?.info) ?: return
             _incoming.emit(accepted)
             return
         }
 
         when (message) {
             is ChatMessageWire -> {
-                val accepted = signedFromPeerAccepted(
-                    senderId = message.senderId,
-                    senderKey = message.senderKey,
-                    signature = message.signature,
-                    expectedId = peer.info.id,
-                    expectedKey = peer.info.signingKey,
-                    payload = canonicalPayload(roomId, message),
-                )
+                val accepted = verifier.verifyFromPeer(peer, message, roomId)
                 if (!accepted) return
                 // Идентичность всегда берём из аутентифицированной сессии:
                 // подставленный гостем senderId иначе выдал бы его за другого.
@@ -296,14 +289,7 @@ class SwitchableTransport(private val scope: CoroutineScope) : ChatTransport {
             }
 
             is ChatEdit -> {
-                val accepted = signedFromPeerAccepted(
-                    senderId = message.senderId,
-                    senderKey = message.senderKey,
-                    signature = message.signature,
-                    expectedId = peer.info.id,
-                    expectedKey = peer.info.signingKey,
-                    payload = canonicalPayload(roomId, message),
-                )
+                val accepted = verifier.verifyFromPeer(peer, message, roomId)
                 if (!accepted) return
                 val enriched = message.copy(
                     senderId = peer.info.id,
@@ -314,14 +300,7 @@ class SwitchableTransport(private val scope: CoroutineScope) : ChatTransport {
             }
 
             is ChatDelete -> {
-                val accepted = signedFromPeerAccepted(
-                    senderId = message.senderId,
-                    senderKey = message.senderKey,
-                    signature = message.signature,
-                    expectedId = peer.info.id,
-                    expectedKey = peer.info.signingKey,
-                    payload = canonicalPayload(roomId, message),
-                )
+                val accepted = verifier.verifyFromPeer(peer, message, roomId)
                 if (!accepted) return
                 val enriched = message.copy(
                     senderId = peer.info.id,
@@ -338,14 +317,7 @@ class SwitchableTransport(private val scope: CoroutineScope) : ChatTransport {
             }
 
             is Reaction -> {
-                val accepted = signedFromPeerAccepted(
-                    senderId = message.senderId,
-                    senderKey = message.senderKey,
-                    signature = message.signature,
-                    expectedId = peer.info.id,
-                    expectedKey = peer.info.signingKey,
-                    payload = canonicalPayload(roomId, message),
-                )
+                val accepted = verifier.verifyFromPeer(peer, message, roomId)
                 if (!accepted) return
                 val enriched = message.copy(
                     senderId = peer.info.id,
@@ -357,14 +329,7 @@ class SwitchableTransport(private val scope: CoroutineScope) : ChatTransport {
             }
 
             is ChatAck -> {
-                val accepted = signedFromPeerAccepted(
-                    senderId = message.senderId,
-                    senderKey = message.senderKey,
-                    signature = message.signature,
-                    expectedId = peer.info.id,
-                    expectedKey = peer.info.signingKey,
-                    payload = canonicalPayload(roomId, message),
-                )
+                val accepted = verifier.verifyFromPeer(peer, message, roomId)
                 if (!accepted) return
                 val enriched = message.copy(
                     senderId = peer.info.id,
@@ -378,14 +343,7 @@ class SwitchableTransport(private val scope: CoroutineScope) : ChatTransport {
                 // Заголовок фото уже ушёл всем; без ретрансляции чанков
                 // второй гость получал карточку без картинки. Автора берём
                 // из сессии, чтобы чанк нельзя было подмешать в чужое фото.
-                val accepted = signedFromPeerAccepted(
-                    senderId = message.senderId,
-                    senderKey = message.senderKey,
-                    signature = message.signature,
-                    expectedId = peer.info.id,
-                    expectedKey = peer.info.signingKey,
-                    payload = canonicalPayload(roomId, message),
-                )
+                val accepted = verifier.verifyFromPeer(peer, message, roomId)
                 if (!accepted) return
                 val enriched = message.copy(
                     senderId = peer.info.id,
@@ -404,25 +362,18 @@ class SwitchableTransport(private val scope: CoroutineScope) : ChatTransport {
             is dev.trainchat.proto.MediaUpdate -> {
                 // Медиа гостя обновляет только его карточку у хоста и не
                 // ретранслируется другим как «медиа хоста».
-                peer.info = peer.info.copy(media = message.media)
+                roster.update(peer.session) { it.copy(info = it.info.copy(media = message.media)) }
             }
 
             is dev.trainchat.proto.ReadyState -> {
                 // Атрибуция по аутентифицированной сессии: гость меняет
                 // только собственную запись ready.
-                peer.ready = message.ready
+                roster.update(peer.session) { it.copy(ready = message.ready) }
                 publishParticipants()
             }
 
             is PlaybackCommand -> {
-                val accepted = signedFromPeerAccepted(
-                    senderId = message.senderId,
-                    senderKey = message.senderKey,
-                    signature = message.signature,
-                    expectedId = peer.info.id,
-                    expectedKey = peer.info.signingKey,
-                    payload = canonicalPayload(roomId, message),
-                )
+                val accepted = verifier.verifyFromPeer(peer, message, roomId)
                 if (!accepted) return
                 val enriched = message.copy(
                     senderId = peer.info.id,
@@ -439,107 +390,41 @@ class SwitchableTransport(private val scope: CoroutineScope) : ChatTransport {
         }
     }
 
-    /**
-     * Подписанное сообщение от гостя: подпись должна сходиться с ключом,
-     * выданным при подтверждении, а id — совпадать с id сессии.
-     */
-    private fun signedFromPeerAccepted(
-        senderId: String?,
-        senderKey: String?,
-        signature: String?,
-        expectedId: String,
-        expectedKey: String,
-        payload: ByteArray,
-    ): Boolean {
-        if (signature.isNullOrBlank()) return false
-        if (expectedKey.isBlank()) return false
-        if (senderId != expectedId) return false
-        if (senderKey != expectedKey) return false
-        return MessageSigner.verify(expectedKey, payload, signature)
+    private suspend fun relay(origin: TransportPeer, message: Message) {
+        sendToPeers(message, router.relay(roster.snapshot(), origin))
     }
 
-    /**
-     * Гость проверяет подпись ключом, который приписал хост, и закрепляет
-     * первый валидный ключ за senderId в пределах текущей сессии. При новом
-     * attach (реконнект) закрепление начинается заново: гарантия ограничена
-     * сессией, а стабильность id между реконнектами обеспечивает хост.
-     */
-    @Suppress("ReturnCount")
-    private fun verifyFromHost(message: Message): Message? {
-        val senderId: String?
-        val senderKey: String?
-        val signature: String?
-        val payload: ByteArray
-        when (message) {
-            is ChatMessageWire -> {
-                senderId = message.senderId
-                senderKey = message.senderKey
-                signature = message.signature
-                payload = canonicalPayload(roomId, message)
+    /** Сохраняет одинаковый порядок рассылки у всех участников комнаты. */
+    @Suppress("TooGenericExceptionCaught") // One broken peer must not stop delivery to the rest of the room.
+    private suspend fun sendToPeers(message: Message, snapshot: List<TransportPeer>) = deliveryMutex.withLock {
+        val deliveredPeerIds = linkedSetOf<String>()
+        var lastError: Throwable? = null
+        val failedPeerIds = linkedSetOf<String>()
+        snapshot.forEach { peer ->
+            try {
+                peer.session.send(message)
+                deliveredPeerIds += peer.info.id
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                lastError = error
+                failedPeerIds += peer.info.id
             }
-
-            is ChatEdit -> {
-                senderId = message.senderId
-                senderKey = message.senderKey
-                signature = message.signature
-                payload = canonicalPayload(roomId, message)
-            }
-
-            is ChatDelete -> {
-                senderId = message.senderId
-                senderKey = message.senderKey
-                signature = message.signature
-                payload = canonicalPayload(roomId, message)
-            }
-
-            is Reaction -> {
-                senderId = message.senderId
-                senderKey = message.senderKey
-                signature = message.signature
-                payload = canonicalPayload(roomId, message)
-            }
-
-            is ChatImageChunk -> {
-                senderId = message.senderId
-                senderKey = message.senderKey
-                signature = message.signature
-                payload = canonicalPayload(roomId, message)
-            }
-
-            is ChatAck -> {
-                senderId = message.senderId
-                senderKey = message.senderKey
-                signature = message.signature
-                payload = canonicalPayload(roomId, message)
-            }
-
-            // Команды воспроизведения идут только от гостя хосту.
-            is PlaybackCommand -> return null
-
-            else -> return message
         }
-        if (signature.isNullOrBlank()) {
-            // v4 всегда подписывает; неподписанное — отбрасываем.
-            return null
+        _deliveryIssue.value = failedPeerIds.takeIf { it.isNotEmpty() }?.let {
+            DeliveryIssue(message::class.simpleName ?: "Message", it)
         }
-        val id = senderId.orEmpty()
-        val key = senderKey.orEmpty()
-        if (id.isBlank() || key.isBlank()) return null
-        if (!MessageSigner.verify(key, payload, signature)) return null
-        // Ключ хоста уже подтверждён Hello/QR — требуем именно его.
-        val host = peers.firstOrNull()?.info
-        if (host != null && id == host.id && key != host.signingKey) return null
-        val pinned = pinnedKeys.putIfAbsent(id, key)
-        if (pinned != null && pinned != key) return null
-        return message
-    }
-
-    private fun relay(origin: Peer, message: Message) {
-        peers.filter { it.session !== origin.session }.forEach { peer ->
-            scope.launch { bestEffort { peer.session.send(message) } }
+        _deliveryResult.value = DeliveryResult(
+            messageType = message::class.simpleName ?: "Message",
+            deliveredPeerIds = deliveredPeerIds,
+            failedPeerIds = failedPeerIds,
+        )
+        if (deliveredPeerIds.isEmpty() && snapshot.isNotEmpty()) {
+            throw lastError ?: IllegalStateException("Сообщение не доставлено")
         }
     }
 
+    @Synchronized
     private fun publishParticipants() {
         if (!hostMode) return
         val list = buildList {
@@ -551,7 +436,7 @@ class SwitchableTransport(private val scope: CoroutineScope) : ChatTransport {
                     ready = localReady,
                 ),
             )
-            peers.forEach {
+            roster.snapshot().forEach {
                 add(
                     Participant(
                         id = it.info.id,
@@ -563,10 +448,9 @@ class SwitchableTransport(private val scope: CoroutineScope) : ChatTransport {
             }
         }
         _participants.value = list
+        val snapshot = router.broadcast(roster.snapshot())
         scope.launch {
-            peers.forEach { peer ->
-                bestEffort { peer.session.send(RoomParticipants(list)) }
-            }
+            bestEffort { sendToPeers(RoomParticipants(list), snapshot) }
         }
     }
 }

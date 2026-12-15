@@ -7,7 +7,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 /** Выбранный фильм: URI, отображаемое имя и параметры для сверки с собеседником. */
-object MovieLibrary {
+object MovieSelectionStore {
 
     private val _uri = MutableStateFlow<Uri?>(null)
     val uri: StateFlow<Uri?> = _uri.asStateFlow()
@@ -82,4 +82,22 @@ object MovieLibrary {
         _info.value = null
         _probing.value = false
     }
+}
+
+/** Compatibility facade for older internal tests; state remains owned by MovieSelectionStore. */
+@Deprecated("Use MovieSelectionStore")
+object MovieLibrary {
+    val uri get() = MovieSelectionStore.uri
+    val name get() = MovieSelectionStore.name
+    val info get() = MovieSelectionStore.info
+    val accessLost get() = MovieSelectionStore.accessLost
+    val probing get() = MovieSelectionStore.probing
+    val generation get() = MovieSelectionStore.generation
+
+    fun setAccessLost() = MovieSelectionStore.setAccessLost()
+    fun setProbing(value: Boolean) = MovieSelectionStore.setProbing(value)
+    fun select(uri: Uri, name: String?, info: MediaInfo? = null) = MovieSelectionStore.select(uri, name, info)
+    fun setInfo(info: MediaInfo?) = MovieSelectionStore.setInfo(info)
+    fun update(name: String?, info: MediaInfo?) = MovieSelectionStore.update(name, info)
+    fun clear() = MovieSelectionStore.clear()
 }

@@ -45,6 +45,7 @@ internal fun PlayerTopBar(
     onMenu: () -> Unit,
     onChat: () -> Unit,
     unread: Int,
+    menuContent: @Composable () -> Unit,
 ) {
     // Обычное val, а не делегат: локальный val даёт smart cast (значение
     // Long? проверяется на null ниже), у делегированного свойства его нет.
@@ -133,8 +134,11 @@ internal fun PlayerTopBar(
                 }
             }
         }
-        IconButton(onClick = onMenu) {
-            Icon(Icons.Filled.MoreVert, contentDescription = stringResource(R.string.common_more), tint = Color.White)
+        Box {
+            IconButton(onClick = onMenu) {
+                Icon(Icons.Filled.MoreVert, contentDescription = stringResource(R.string.common_more), tint = Color.White)
+            }
+            menuContent()
         }
     }
 }

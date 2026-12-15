@@ -30,10 +30,13 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.net.toUri
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import dev.trainchat.R
 import dev.trainchat.net.WifiPermissions
 
@@ -43,7 +46,9 @@ internal data class JoinPermissionState(
     val wifiGranted: Boolean,
     val permissionResolved: Boolean,
     val cameraGranted: Boolean,
+    val cameraDenied: Boolean,
     val requestWifi: () -> Unit,
+    val requestCamera: () -> Unit,
     val openAppSettings: () -> Unit,
 )
 
@@ -57,6 +62,7 @@ internal fun rememberJoinPermissionState(
     onWifiGranted: () -> Unit,
 ): JoinPermissionState {
     val context = LocalContext.current
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
     val wifiGrantedInitially = WifiPermissions.allGranted(context)
     var wifiGranted by remember { mutableStateOf(wifiGrantedInitially) }
     var permissionResolved by remember { mutableStateOf(wifiGrantedInitially) }
@@ -66,13 +72,31 @@ internal fun rememberJoinPermissionState(
                 PackageManager.PERMISSION_GRANTED,
         )
     }
+    var cameraDenied by remember { mutableStateOf(false) }
     val currentCameraDenied by rememberUpdatedState(onCameraDenied)
     val currentWifiGranted by rememberUpdatedState(onWifiGranted)
+
+    androidx.compose.runtime.DisposableEffect(lifecycle, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                val wifi = WifiPermissions.allGranted(context)
+                wifiGranted = wifi
+                permissionResolved = true
+                cameraGranted = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+                    PackageManager.PERMISSION_GRANTED
+                cameraDenied = !cameraGranted
+                if (wifi) currentWifiGranted()
+            }
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
 
     val cameraPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
         cameraGranted = granted
+        cameraDenied = !granted
         if (!granted) currentCameraDenied()
     }
 
@@ -106,10 +130,12 @@ internal fun rememberJoinPermissionState(
         wifiGranted = wifiGranted,
         permissionResolved = permissionResolved,
         cameraGranted = cameraGranted,
+        cameraDenied = cameraDenied,
         requestWifi = {
             permissionResolved = false
             wifiPermissionLauncher.launch(WifiPermissions.required())
         },
+        requestCamera = ::requestCameraIfNeeded,
         openAppSettings = { openAppSettings(context) },
     )
 }
@@ -162,6 +188,29 @@ internal fun JoinPermissionDeniedCard(
                 onClick = onOpenSettings,
                 modifier = Modifier.fillMaxWidth(),
             ) {
+                Text(stringResource(R.string.common_open_settings))
+            }
+        }
+    }
+}
+
+@Composable
+internal fun JoinCameraDeniedCard(
+    onAllow: () -> Unit,
+    onOpenSettings: () -> Unit,
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
+    ) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(stringResource(R.string.join_camera_permission_title), style = MaterialTheme.typography.titleMedium)
+            Text(stringResource(R.string.join_camera_permission_body), style = MaterialTheme.typography.bodyMedium)
+            Button(onClick = onAllow, modifier = Modifier.fillMaxWidth()) {
+                Text(stringResource(R.string.common_allow))
+            }
+            OutlinedButton(onClick = onOpenSettings, modifier = Modifier.fillMaxWidth()) {
                 Text(stringResource(R.string.common_open_settings))
             }
         }

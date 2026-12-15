@@ -68,7 +68,6 @@ fun CreateRoomScreen(onBack: () -> Unit) {
             connection.startHosting(createHotspot = true)
         } else {
             notice = noWifiPermissionText
-            connection.startHosting(createHotspot = false)
         }
         pendingHotspot = false
     }
@@ -115,6 +114,7 @@ fun CreateRoomScreen(onBack: () -> Unit) {
                     notice = notice,
                     onHotspot = { startHotspot() },
                     onSharedNetwork = { connection.startHosting(createHotspot = false) },
+                    onOpenSettings = { openAppSettings() },
                 )
             }
 

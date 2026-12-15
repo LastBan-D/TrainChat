@@ -14,8 +14,16 @@ import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.test.core.app.ApplicationProvider
-import dev.trainchat.di.AppGraph
-import dev.trainchat.media.MovieLibrary
+import dev.trainchat.chat.ChatRepository
+import dev.trainchat.chat.SwitchableTransport
+import dev.trainchat.connect.ConnectionManager
+import dev.trainchat.connect.SessionHistory
+import dev.trainchat.data.InstallTokenCipher
+import dev.trainchat.data.RoomHistoryRepository
+import dev.trainchat.data.SettingsStore
+import dev.trainchat.media.MediaLibraryStore
+import dev.trainchat.media.MovieSelectionStore
+import dev.trainchat.sync.SyncEngine
 import dev.trainchat.ui.components.TcBottomNav
 import dev.trainchat.ui.screens.ChatScreen
 import dev.trainchat.ui.screens.HomeScreen
@@ -24,8 +32,24 @@ import dev.trainchat.ui.screens.LibraryScreen
 import dev.trainchat.ui.screens.PlayerScreen
 import dev.trainchat.ui.screens.RoomsScreen
 import dev.trainchat.ui.screens.SettingsScreen
+import dev.trainchat.ui.state.ChatStateStore
+import dev.trainchat.ui.state.HomeStateHolder
+import dev.trainchat.ui.state.JoinStateHolder
+import dev.trainchat.ui.state.LibraryStateHolder
+import dev.trainchat.ui.state.PlayerStateHolder
+import dev.trainchat.ui.state.RoomsStateHolder
+import dev.trainchat.ui.state.SettingsStateHolder
 import dev.trainchat.ui.theme.TrainChatTheme
+import javax.crypto.spec.SecretKeySpec
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.runBlocking
+import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -43,15 +67,61 @@ class UiSmokeTest {
     @get:Rule
     val composeTestRule = createComposeRule()
 
+    private lateinit var screenChat: ChatStateStore
+    private lateinit var playerState: PlayerStateHolder
+    private lateinit var joinState: JoinStateHolder
+    private lateinit var settingsState: SettingsStateHolder
+    private lateinit var scope: CoroutineScope
+    private lateinit var homeState: HomeStateHolder
+    private lateinit var libraryState: LibraryStateHolder
+    private lateinit var roomsState: RoomsStateHolder
+
     @Before
     fun setUp() {
-        AppGraph.init(ApplicationProvider.getApplicationContext())
-        AppGraph.chat.clear()
+        InstallTokenCipher.setKeySourceForTesting {
+            SecretKeySpec(ByteArray(32) { it.toByte() }, "AES")
+        }
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        context.getSharedPreferences("trainchat", android.content.Context.MODE_PRIVATE).edit().clear().commit()
+        SettingsStore.init(context)
+        MediaLibraryStore.init(context)
+        scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val transport = SwitchableTransport(scope)
+        val repository = ChatRepository(
+            transport = transport,
+            scope = scope,
+            expectedRoom = { "ui-smoke-room" },
+        ).apply {
+            start()
+            runBlocking { switchRoom("ui-smoke-room") }
+        }
+        val connection = ConnectionManager(
+            context = context,
+            scope = scope,
+            deviceName = "UI test",
+            transport = transport,
+            localDeviceId = "ui-test-device",
+            sessionHistory = SessionHistory.None,
+        )
+        val sync = SyncEngine(transport = transport, scope = scope, isHost = { false })
+        screenChat = ChatStateStore(repository, connection, transport)
+        playerState = PlayerStateHolder(screenChat, connection, sync) { }
+        joinState = JoinStateHolder(connection)
+        settingsState = SettingsStateHolder(connection, repository)
+        homeState = HomeStateHolder(connection, repository, RoomHistoryRepository.lastSession) { false }
+        libraryState = LibraryStateHolder(connection, {}, {}, {})
+        roomsState = RoomsStateHolder(connection, RoomHistoryRepository.entries, {})
+    }
+
+    @After
+    fun tearDown() {
+        scope.cancel()
+        MediaLibraryStore.resetForTests()
     }
 
     @Test
     fun `player with no movie links to the library`() {
-        MovieLibrary.clear()
+        MovieSelectionStore.clear()
         var libraryOpened = false
         composeTestRule.setContent {
             TrainChatTheme {
@@ -61,6 +131,8 @@ class UiSmokeTest {
                     onOpenSettings = {},
                     onOpenDiagnostics = {},
                     onOpenLibrary = { libraryOpened = true },
+                    onFullscreenChange = {},
+                    state = playerState,
                 )
             }
         }
@@ -84,6 +156,7 @@ class UiSmokeTest {
                     onWatch = {},
                     onOpenChat = {},
                     onRestoreSession = {},
+                    state = homeState,
                 )
             }
         }
@@ -124,6 +197,7 @@ class UiSmokeTest {
                     onWatch = {},
                     onOpenChat = {},
                     onRestoreSession = {},
+                    state = homeState,
                 )
             }
         }
@@ -172,6 +246,7 @@ class UiSmokeTest {
                     onBack = { backClicked = true },
                     onOpenChat = {},
                     onOpenWatch = {},
+                    state = joinState,
                 )
             }
         }
@@ -192,7 +267,7 @@ class UiSmokeTest {
     fun `empty library explains how to add a movie`() {
         composeTestRule.setContent {
             TrainChatTheme {
-                LibraryScreen(onOpenPlayer = {})
+                LibraryScreen(onOpenPlayer = {}, state = libraryState)
             }
         }
 
@@ -217,6 +292,7 @@ class UiSmokeTest {
                     onJoinRoom = { joinRoomClicked = true },
                     onOpenWatch = {},
                     onOpenChat = {},
+                    state = roomsState,
                 )
             }
         }
@@ -241,7 +317,7 @@ class UiSmokeTest {
     fun `chat screen sends text from composer`() {
         composeTestRule.setContent {
             TrainChatTheme {
-                ChatScreen(onBack = {})
+                ChatScreen(onBack = {}, state = screenChat)
             }
         }
 
@@ -266,10 +342,30 @@ class UiSmokeTest {
     }
 
     @Test
+    fun `chat without a selected room cannot create a ghost message`() {
+        val noRoomTransport = SwitchableTransport(scope)
+        val noRoomRepository = ChatRepository(
+            transport = noRoomTransport,
+            scope = scope,
+            expectedRoom = { null },
+        ).apply { start() }
+        val noRoomState = ChatStateStore(noRoomRepository, playerState.connection, noRoomTransport)
+        assertFalse(noRoomState.isReady())
+
+        composeTestRule.setContent {
+            TrainChatTheme { ChatScreen(onBack = {}, state = noRoomState) }
+        }
+        composeTestRule.onNodeWithText("Сообщение").performTextInput("не должно отправиться")
+        composeTestRule.onNodeWithText("→").assertIsNotEnabled()
+        assertNull(runBlocking { noRoomRepository.send("ghost") })
+        assertTrue(noRoomRepository.messages.value.isEmpty())
+    }
+
+    @Test
     fun `long press opens message actions and reply banner`() {
         composeTestRule.setContent {
             TrainChatTheme {
-                ChatScreen(onBack = {})
+                ChatScreen(onBack = {}, state = screenChat)
             }
         }
 
@@ -294,7 +390,7 @@ class UiSmokeTest {
         var diagnosticsOpened = false
         composeTestRule.setContent {
             TrainChatTheme {
-                SettingsScreen(onDiagnostics = { diagnosticsOpened = true })
+                SettingsScreen(onDiagnostics = { diagnosticsOpened = true }, state = settingsState)
             }
         }
 

@@ -1,6 +1,7 @@
 package dev.trainchat.data
 
 import dev.trainchat.chat.ChatMessage
+import dev.trainchat.chat.HistoryLoad
 import dev.trainchat.chat.MessageStatus
 import dev.trainchat.diag.DiagnosticsLog
 import java.io.File
@@ -84,7 +85,7 @@ class MessageStoreTest {
     private fun newStore(
         file: File,
         cipher: HistoryFileCipher = FakeHistoryCipher(),
-        rename: (File, File) -> Boolean = { from, to -> from.renameTo(to) },
+        rename: (File, File) -> Boolean = AtomicFileWriter.Companion::atomicReplace,
         readBytes: () -> ByteArray = { file.readBytes() },
     ) = EncryptedMessageStore(
         file = file,
@@ -93,6 +94,22 @@ class MessageStoreTest {
         readBytes = readBytes,
     )
 
+    private fun golden(name: String): ByteArray = requireNotNull(javaClass.classLoader?.getResourceAsStream("golden/$name"))
+        .use { it.readBytes() }
+
+    @Test
+    fun `golden room scoped chat history formats remain readable and future schema is protected`() {
+        val legacy = parseHistory("room-golden", golden("chat-history-legacy-room.json"))
+        val current = parseHistory("room-golden", golden("chat-history-current.json"))
+
+        assertTrue(legacy is HistoryLoad.Loaded)
+        assertTrue(current is HistoryLoad.Loaded)
+        assertEquals(HistoryLoad.Empty, parseHistory("another-room", golden("chat-history-current.json")))
+        assertEquals(HistoryLoad.Unsupported(77), parseHistory("room-golden", golden("chat-history-future.json")))
+        // Формат 2.3.x без roomId нельзя показывать в произвольной комнате.
+        assertEquals(HistoryLoad.Empty, parseHistory("room-golden", golden("room-history-legacy-list.json")))
+    }
+
     @Test
     fun `history roundtrip returns messages for its own room`() {
         val messages = listOf(message("a"), message("b"))
@@ -100,6 +117,21 @@ class MessageStoreTest {
         val plain = encodeHistory("room-a", messages)
 
         assertEquals(HistoryLoad.Loaded(messages), parseHistory("room-a", plain))
+    }
+
+    @Test
+    fun `unknown chat history schema remains untouched`() {
+        val file = File(dir, "history.enc")
+        val cipher = FakeHistoryCipher()
+        val unsupported = golden("chat-history-future.json")
+        file.writeBytes(cipher.encrypt(unsupported))
+        val store = newStore(file, cipher)
+        val originalBytes = file.readBytes()
+
+        assertEquals(HistoryLoad.Unsupported(77), store.loadOutcome("room-a"))
+        assertFalse("неизвестную схему нельзя перезаписать", store.save("room-a", emptyList()))
+        assertArrayEquals(originalBytes, file.readBytes())
+        assertFalse(File(dir, "history.enc.bak").exists())
     }
 
     @Test
@@ -221,22 +253,21 @@ class MessageStoreTest {
     }
 
     @Test
-    fun `failed decryption is quarantined and can be reset explicitly`() {
+    fun `failed decryption preserves an existing quarantine until explicit clear`() {
         val file = File(dir, "history.enc")
         val corrupt = ByteArray(32) { 9 }
         file.writeBytes(corrupt)
-        // Устаревший карантин должен освободить имя под новый.
-        File(dir, "history.enc.bak").writeBytes(byteArrayOf(1))
+        val existingBackup = byteArrayOf(1)
+        File(dir, "history.enc.bak").writeBytes(existingBackup)
         val cipher = FakeHistoryCipher().apply { failDecrypt = true }
         val store = newStore(file, cipher)
 
         assertEquals(HistoryLoad.Error, store.loadOutcome("room-a"))
 
         val backup = File(dir, "history.enc.bak")
-        assertTrue("битый файл уходит в карантин", backup.exists())
-        assertArrayEquals("старый .bak заменён новым", corrupt, backup.readBytes())
-        assertFalse("основной файл переименован, а не потерян", file.exists())
-        assertEquals("ключ исправен — не сбрасываем, .bak остаётся читаемым", 0, cipher.resetKeyCalls)
+        assertTrue("битый файл остаётся доступным", file.exists())
+        assertArrayEquals("существующий карантин не перезаписывается", existingBackup, backup.readBytes())
+        assertEquals("ключ исправен — не сбрасываем", 0, cipher.resetKeyCalls)
         assertEquals(HistoryLoad.Error, newStore(file, cipher).loadOutcome("room-a"))
         assertTrue(store.clear())
 

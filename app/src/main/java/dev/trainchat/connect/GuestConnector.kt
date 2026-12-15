@@ -6,12 +6,13 @@ import dev.trainchat.diag.DiagnosticsLog
 import dev.trainchat.net.UdpDiscovery
 import dev.trainchat.net.WifiConnector
 import dev.trainchat.net.WifiSetupException
+import dev.trainchat.proto.CloseReason
 import dev.trainchat.transport.BackoffPolicy
 import dev.trainchat.transport.Link
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 
-internal class PeerClosedException(val reason: String) : Exception(reason)
+internal class PeerClosedException(val reason: CloseReason) : Exception(reason.wireValue)
 
 internal class GuestConnector(
     private val wifiConnector: WifiConnector,
@@ -22,10 +23,10 @@ internal class GuestConnector(
         fun isCurrent(): Boolean
         fun status(status: ConnectionStatus)
         fun onWifiFailure(error: WifiSetupException, failures: Int): Boolean
-        fun onClosed(reason: String)
+        fun onClosed(reason: CloseReason)
         fun closeChannel()
         fun fail(error: Throwable)
-        suspend fun onConnected(link: Link): String?
+        suspend fun onConnected(link: Link): CloseReason?
     }
 
     // Цикл повторов сохраняет порядок работы с сетью и состояние попытки.
@@ -55,9 +56,7 @@ internal class GuestConnector(
                     network = wifiConnector.connect(payload.wifiSsid!!, payload.wifiPassword!!)
                     wifiFailures = 0
                     address = wifiConnector.gateway(network) ?: payload.hostAddress
-                    DiagnosticsLog.add(
-                        "гость: Wi-Fi ${payload.wifiSsid}, адрес ${address ?: "неизвестен"}",
-                    )
+                    DiagnosticsLog.add("гость: сеть комнаты подключена")
                 } catch (error: WifiSetupException) {
                     wifiFailures++
                     // «Сеть недоступна» — это и реальное отсутствие сети,
@@ -110,12 +109,12 @@ internal class GuestConnector(
                         continue
                     }
                     address = found.address
-                    DiagnosticsLog.add("гость: найден ${found.address}")
+                    DiagnosticsLog.add("гость: хост найден по UDP")
                 }
 
                 val target = address
                 lifecycle.status(ConnectionStatus.Connecting)
-                DiagnosticsLog.add("гость: подключаемся к $target:${payload.port}")
+                DiagnosticsLog.add("гость: открываем TCP-подключение к порту ${payload.port}")
 
                 try {
                     val link = openLink(target, payload.port, network)
@@ -125,7 +124,7 @@ internal class GuestConnector(
                     // или начать новую: старая попытка не имеет права
                     // менять статус и запускать переподключение.
                     if (!lifecycle.isCurrent()) return
-                    if (closeReason == "approval_timeout") {
+                    if (closeReason == CloseReason.ApprovalTimeout) {
                         failures++
                         DiagnosticsLog.add("гость: хост не подтвердил вовремя, повтор")
                         lifecycle.status(ConnectionStatus.Reconnecting)

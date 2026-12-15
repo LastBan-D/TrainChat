@@ -5,6 +5,7 @@ import dev.trainchat.crypto.MessageSigner
 import dev.trainchat.crypto.SoftwareDeviceIdentity
 import dev.trainchat.transport.FrameChannel
 import dev.trainchat.util.bestEffort
+import kotlin.coroutines.ContinuationInterceptor
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CancellationException
@@ -13,6 +14,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.MainCoroutineDispatcher
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
@@ -22,6 +24,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.SerializationException
 
@@ -64,7 +67,10 @@ class MessageSession(
     private val clock: () -> Long = { System.nanoTime() },
     private val handshakeTimeout: Duration = 5.seconds,
     private val protocolVersion: Int = PROTOCOL_VERSION,
-    private val workDispatcher: CoroutineDispatcher = Dispatchers.Default,
+    private val workDispatcher: CoroutineDispatcher =
+        (scope.coroutineContext[ContinuationInterceptor] as? CoroutineDispatcher)
+            ?.takeUnless { it is MainCoroutineDispatcher }
+            ?: Dispatchers.IO,
     /** Ключ подписи установки; proof строится внутри из Hello. */
     private val identity: DeviceIdentity = SoftwareDeviceIdentity,
     /** Комната, к которой привязаны подписи. */
@@ -84,8 +90,8 @@ class MessageSession(
     val peer: StateFlow<DeviceInfo?> = _peer.asStateFlow()
 
     /** Причина штатного закрытия собеседником; null — обычный обрыв. */
-    private val _peerClosed = MutableStateFlow<String?>(null)
-    val peerClosed: StateFlow<String?> = _peerClosed.asStateFlow()
+    private val _peerClosed = MutableStateFlow<CloseReason?>(null)
+    val peerClosed: StateFlow<CloseReason?> = _peerClosed.asStateFlow()
 
     private val _welcomeReceived = MutableStateFlow(false)
     val welcomeReceived: StateFlow<Boolean> = _welcomeReceived.asStateFlow()
@@ -127,16 +133,17 @@ class MessageSession(
         // комнате, поэтому proof доказывает и владение ключом, и установку.
         val helloAuthToken = local.authToken
             .takeIf { local.role == Role.GUEST && it.isNotBlank() }
-        val helloSigningKey = identity.publicKeyBase64()
-        val helloKeyProof = identity.sign(
-            MessageSigner.helloPayload(
-                roomId = roomId,
-                deviceId = local.id,
-                authToken = helloAuthToken.orEmpty(),
-                role = local.role.name,
-                channelBinding = channelBindingBase64,
-            ),
-        )
+        val (helloSigningKey, helloKeyProof) = withContext(workDispatcher) {
+            identity.publicKeyBase64() to identity.sign(
+                MessageSigner.helloPayload(
+                    roomId = roomId,
+                    deviceId = local.id,
+                    authToken = helloAuthToken.orEmpty(),
+                    role = local.role.name,
+                    channelBinding = channelBindingBase64,
+                ),
+            )
+        }
 
         try {
             coroutineScope {
@@ -300,7 +307,7 @@ class MessageSession(
             }
 
             is Bye -> {
-                _peerClosed.value = message.reason ?: "closed"
+                _peerClosed.value = message.reason ?: CloseReason.Closed
                 _state.value = MessageSessionState.Closed
             }
 

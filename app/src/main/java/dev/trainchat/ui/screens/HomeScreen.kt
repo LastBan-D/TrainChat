@@ -46,11 +46,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.trainchat.R
 import dev.trainchat.connect.ConnectionStatus
-import dev.trainchat.di.AppGraph
-import dev.trainchat.media.MovieLibrary
+import dev.trainchat.media.MovieSelectionStore
 import dev.trainchat.ui.components.LocalNetworkHint
 import dev.trainchat.ui.components.TcSectionHeader
 import dev.trainchat.ui.components.connectionPresentation
+import dev.trainchat.ui.state.HomeStateHolder
 import dev.trainchat.ui.util.formatDuration
 import dev.trainchat.ui.util.formatFileSize
 
@@ -64,20 +64,21 @@ fun HomeScreen(
     onWatch: () -> Unit,
     onOpenChat: () -> Unit,
     onRestoreSession: () -> Unit,
+    state: HomeStateHolder,
 ) {
-    val status by AppGraph.connection.status.collectAsState()
-    val peer by AppGraph.connection.peer.collectAsState()
-    val participants by AppGraph.connection.participants.collectAsState()
-    val unread by AppGraph.chat.unread.collectAsState()
-    val movieUri by MovieLibrary.uri.collectAsState()
-    val movieName by MovieLibrary.name.collectAsState()
-    val movieInfo by MovieLibrary.info.collectAsState()
+    val status by state.connection.status.collectAsState()
+    val peer by state.connection.peer.collectAsState()
+    val participants by state.connection.participants.collectAsState()
+    val unread by state.chat.unread.collectAsState()
+    val movieUri by MovieSelectionStore.uri.collectAsState()
+    val movieName by MovieSelectionStore.name.collectAsState()
+    val movieInfo by MovieSelectionStore.info.collectAsState()
     var showStartSheet by remember { mutableStateOf(false) }
     // initAsync читает зашифрованный файл в IO: ждём flow, иначе кнопка
     // «Вернуться» может не появиться на первом кадре после старта.
-    val lastSession by dev.trainchat.data.RoomHistoryRepository.lastSession.collectAsState()
+    val lastSession by state.lastSession.collectAsState()
     val canRestore = remember(status, lastSession) {
-        status == ConnectionStatus.Idle && AppGraph.hasSavedSession()
+        status == ConnectionStatus.Idle && state.hasSavedSession()
     }
 
     LazyColumn(

@@ -6,6 +6,7 @@ import dev.trainchat.crypto.SecureChannel
 import dev.trainchat.diag.DiagnosticsLog
 import dev.trainchat.net.TcpLink
 import dev.trainchat.proto.Bye
+import dev.trainchat.proto.CloseReason
 import dev.trainchat.proto.DeviceInfo
 import dev.trainchat.proto.MediaInfo
 import dev.trainchat.proto.MessageSession
@@ -156,11 +157,11 @@ internal class ConnectionEstablishment(
                 if (decided == null) {
                     // Хост не успел ответить — это не отказ: гость
                     // должен повторить попытку, а не сдаться навсегда.
-                    bestEffort { session.send(Bye(reason = "approval_timeout")) }
+                    bestEffort { session.send(Bye(reason = CloseReason.ApprovalTimeout)) }
                     throw IOException("Хост не ответил на запрос подключения")
                 }
                 if (!decided) {
-                    bestEffort { session.send(Bye(reason = "join_rejected")) }
+                    bestEffort { session.send(Bye(reason = CloseReason.JoinRejected)) }
                     throw ConnectionRejectedException("Подключение гостя отклонено")
                 }
                 if (!isStillWanted()) throw ConnectionRejectedException("Комната закрыта")
@@ -170,7 +171,7 @@ internal class ConnectionEstablishment(
         if (!isStillWanted()) {
             // Комнату закрыли, пока шло рукопожатие: сообщаем гостю
             // причину, иначе он будет вечно пытаться переподключиться.
-            bestEffort { session.send(Bye(reason = "room_closed")) }
+            bestEffort { session.send(Bye(reason = CloseReason.RoomClosed)) }
             throw ConnectionRejectedException("Комната закрыта")
         }
         if (session.state.value == MessageSessionState.Closed ||
@@ -218,7 +219,7 @@ internal class ConnectionEstablishment(
             when (val reason = session.peerClosed.value) {
                 // Хост не успел подтвердить: это временная ситуация,
                 // гость должен повторить, а не считать комнату закрытой.
-                "approval_timeout" ->
+                CloseReason.ApprovalTimeout ->
                     throw IOException("Хост не подтвердил подключение вовремя")
 
                 null ->

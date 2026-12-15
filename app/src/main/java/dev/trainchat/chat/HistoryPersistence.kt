@@ -1,7 +1,5 @@
 package dev.trainchat.chat
 
-import dev.trainchat.data.HistoryLoad
-import dev.trainchat.data.MessageStore
 import dev.trainchat.util.bestEffort
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -254,6 +252,7 @@ internal class HistoryPersistence(
     /** Готовность принимать сообщения: смена комнаты или чужой id блокируют чат. */
     fun isReady(room: String? = roomId): Boolean {
         val expected = expectedRoom
+        if (room == null && expected != null) return false
         return _issue.value != HistoryIssue.Switch && (expected == null || expected() == room)
     }
 
@@ -290,9 +289,10 @@ internal class HistoryPersistence(
             val merged = withContext(Dispatchers.Main.immediate) {
                 // Пока шла загрузка, комнату могли сменить или очистить.
                 if (generation != this@HistoryPersistence.generation || roomId != room) return@withContext null
-                if (outcome is HistoryLoad.Error) {
+                if (outcome is HistoryLoad.Error || outcome is HistoryLoad.Unsupported) {
                     // Файл битый/ключ отозван: не перезаписываем его,
-                    // и запрещаем запись до следующей смены комнаты.
+                    // либо создан новой версией приложения. Запрещаем запись
+                    // до явной очистки или смены комнаты.
                     loadFailed = true
                     _issue.value = HistoryIssue.Read
                     roomActive = false

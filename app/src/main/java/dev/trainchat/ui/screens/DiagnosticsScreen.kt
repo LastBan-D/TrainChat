@@ -43,12 +43,11 @@ import kotlinx.coroutines.withContext
 fun DiagnosticsScreen(onBack: () -> Unit) {
     val context = LocalContext.current
     val status by AppGraph.connection.status.collectAsState()
-    val peer by AppGraph.connection.peer.collectAsState()
     val error by AppGraph.connection.error.collectAsState()
     val messages by AppGraph.chat.messages.collectAsState()
     val unread by AppGraph.chat.unread.collectAsState()
     val log by DiagnosticsLog.entries.collectAsState()
-    var localAddresses by remember { mutableStateOf<List<String>>(emptyList()) }
+    var localInterfaceCount by remember { mutableStateOf(0) }
 
     var offsetMs by remember { mutableStateOf<Long?>(null) }
     var samples by remember { mutableStateOf(0) }
@@ -67,9 +66,7 @@ fun DiagnosticsScreen(onBack: () -> Unit) {
     // подтормаживать.
     LaunchedEffect(Unit) {
         while (true) {
-            localAddresses = withContext(Dispatchers.IO) {
-                LocalAddresses.detailed().map { (iface, ip) -> "$iface: $ip" }
-            }
+            localInterfaceCount = withContext(Dispatchers.IO) { LocalAddresses.entries().size }
             delay(5_000)
         }
     }
@@ -95,9 +92,13 @@ fun DiagnosticsScreen(onBack: () -> Unit) {
             InfoCard(
                 rows = listOf(
                     stringResource(R.string.diag_row_connection) to status.name,
-                    stringResource(R.string.diag_row_peer) to (peer?.name ?: "—"),
+                    stringResource(R.string.diag_row_peer) to if (status == dev.trainchat.connect.ConnectionStatus.Connected) {
+                        stringResource(R.string.diag_peer_connected)
+                    } else {
+                        "—"
+                    },
                     stringResource(R.string.diag_row_role) to if (AppGraph.connection.isHost) stringResource(R.string.diag_role_host) else stringResource(R.string.diag_role_guest),
-                    stringResource(R.string.diag_row_addresses) to localAddresses.joinToString(", ").ifBlank { "—" },
+                    stringResource(R.string.diag_row_addresses) to stringResource(R.string.diag_network_count, localInterfaceCount),
                     stringResource(R.string.diag_row_error) to (error ?: "—"),
                 ),
             )

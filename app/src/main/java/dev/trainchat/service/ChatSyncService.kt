@@ -11,6 +11,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import dev.trainchat.MainActivity
 import dev.trainchat.R
+import dev.trainchat.connect.ConnectionStatus
 import dev.trainchat.diag.DiagnosticsLog
 import dev.trainchat.notify.NotificationChannels
 import dev.trainchat.notify.SessionActionReceiver
@@ -38,8 +39,10 @@ class ChatSyncService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
-        val peerName = intent.getStringExtra(EXTRA_PEER_NAME)
-        val notification = buildNotification(peerName)
+        val status = intent.getStringExtra(EXTRA_STATUS)
+            ?.let { runCatching { ConnectionStatus.valueOf(it) }.getOrNull() }
+            ?: ConnectionStatus.Idle
+        val notification = buildNotification(status)
 
         // Система может запретить foreground-старт (приложение ушло в фон
         // между startForegroundService и onStartCommand). Без try процесс
@@ -65,7 +68,7 @@ class ChatSyncService : Service() {
         return START_NOT_STICKY
     }
 
-    private fun buildNotification(peerName: String?): Notification {
+    private fun buildNotification(status: ConnectionStatus): Notification {
         val open = PendingIntent.getActivity(
             this,
             0,
@@ -84,10 +87,16 @@ class ChatSyncService : Service() {
             .setSmallIcon(R.drawable.ic_launcher_foreground)
             .setContentTitle("TrainChat")
             .setContentText(
-                if (peerName.isNullOrBlank()) {
-                    "Подключено к собеседнику"
-                } else {
-                    "Подключено к $peerName"
+                when (status) {
+                    ConnectionStatus.StartingHotspot -> "Создаём точку доступа"
+                    ConnectionStatus.Hosting -> "Комната открыта · ожидаем участника"
+                    ConnectionStatus.Searching -> "Ищем комнату"
+                    ConnectionStatus.Connecting -> "Подключаемся к комнате"
+                    ConnectionStatus.Handshaking -> "Проверяем подключение"
+                    ConnectionStatus.WaitingApproval -> "Подтверждение возможно только в открытом приложении"
+                    ConnectionStatus.Reconnecting -> "Восстанавливаем соединение"
+                    ConnectionStatus.Connected -> "Соединение установлено"
+                    else -> "TrainChat работает"
                 },
             )
             .setOngoing(true)
@@ -100,13 +109,13 @@ class ChatSyncService : Service() {
 
     companion object {
         private const val NOTIFICATION_ID = 2001
-        const val EXTRA_PEER_NAME = "peer_name"
+        const val EXTRA_STATUS = "connection_status"
 
-        fun start(context: Context, peerName: String? = null) {
+        fun start(context: Context, status: ConnectionStatus) {
             ContextCompat.startForegroundService(
                 context,
                 Intent(context, ChatSyncService::class.java)
-                    .putExtra(EXTRA_PEER_NAME, peerName),
+                    .putExtra(EXTRA_STATUS, status.name),
             )
         }
 

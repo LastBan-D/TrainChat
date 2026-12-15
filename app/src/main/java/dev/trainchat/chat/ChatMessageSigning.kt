@@ -9,42 +9,63 @@ import dev.trainchat.proto.ChatImageChunk
 import dev.trainchat.proto.ChatMessageWire
 import dev.trainchat.proto.PlaybackCommand
 import dev.trainchat.proto.Reaction
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
-internal class ChatMessageSigning(private val identity: DeviceIdentity, private val roomId: () -> String) {
-    fun sign(message: ChatMessageWire): ChatMessageWire = message.copy(
-        senderKey = identity.publicKeyBase64(),
-        signature = identity.sign(canonicalPayload(roomId(), message)),
-    )
+internal class ChatMessageSigning(
+    private val identity: DeviceIdentity,
+    private val signingDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val roomId: () -> String,
+) {
+    suspend fun sign(message: ChatMessageWire, forRoom: String? = null): ChatMessageWire = withContext(signingDispatcher) {
+        message.copy(
+            senderKey = identity.publicKeyBase64(),
+            signature = identity.sign(canonicalPayload(forRoom ?: roomId(), message)),
+        )
+    }
 
-    fun sign(message: ChatEdit): ChatEdit = message.copy(
-        senderKey = identity.publicKeyBase64(),
-        signature = identity.sign(canonicalPayload(roomId(), message)),
-    )
+    suspend fun sign(message: ChatEdit, forRoom: String? = null): ChatEdit = withContext(signingDispatcher) {
+        message.copy(
+            senderKey = identity.publicKeyBase64(),
+            signature = identity.sign(canonicalPayload(forRoom ?: roomId(), message)),
+        )
+    }
 
-    fun sign(message: ChatDelete): ChatDelete = message.copy(
-        senderKey = identity.publicKeyBase64(),
-        signature = identity.sign(canonicalPayload(roomId(), message)),
-    )
+    suspend fun sign(message: ChatDelete, forRoom: String? = null): ChatDelete = withContext(signingDispatcher) {
+        message.copy(
+            senderKey = identity.publicKeyBase64(),
+            signature = identity.sign(canonicalPayload(forRoom ?: roomId(), message)),
+        )
+    }
 
-    fun sign(message: Reaction): Reaction = message.copy(
-        senderKey = identity.publicKeyBase64(),
-        signature = identity.sign(canonicalPayload(roomId(), message)),
-    )
+    suspend fun sign(message: Reaction, forRoom: String? = null): Reaction = withContext(signingDispatcher) {
+        message.copy(
+            senderKey = identity.publicKeyBase64(),
+            signature = identity.sign(canonicalPayload(forRoom ?: roomId(), message)),
+        )
+    }
 
-    fun sign(message: ChatImageChunk): ChatImageChunk = message.copy(
-        senderKey = identity.publicKeyBase64(),
-        signature = identity.sign(canonicalPayload(roomId(), message)),
-    )
+    suspend fun sign(message: ChatImageChunk, forRoom: String? = null): ChatImageChunk = withContext(signingDispatcher) {
+        message.copy(
+            senderKey = identity.publicKeyBase64(),
+            signature = identity.sign(canonicalPayload(forRoom ?: roomId(), message)),
+        )
+    }
 
-    fun sign(message: ChatAck): ChatAck = message.copy(
-        senderKey = identity.publicKeyBase64(),
-        signature = identity.sign(canonicalPayload(roomId(), message)),
-    )
+    suspend fun sign(message: ChatAck): ChatAck = withContext(signingDispatcher) {
+        message.copy(
+            senderKey = identity.publicKeyBase64(),
+            signature = identity.sign(canonicalPayload(roomId(), message)),
+        )
+    }
 
-    fun sign(message: PlaybackCommand): PlaybackCommand = message.copy(
-        senderKey = identity.publicKeyBase64(),
-        signature = identity.sign(canonicalPayload(roomId(), message)),
-    )
+    suspend fun sign(message: PlaybackCommand): PlaybackCommand = withContext(signingDispatcher) {
+        message.copy(
+            senderKey = identity.publicKeyBase64(),
+            signature = identity.sign(canonicalPayload(roomId(), message)),
+        )
+    }
 }
 
 internal fun canonicalPayload(roomId: String, message: ChatMessageWire): ByteArray = MessageSigner.chatPayload(

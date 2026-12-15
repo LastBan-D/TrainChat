@@ -6,9 +6,16 @@ import androidx.annotation.VisibleForTesting
 import androidx.core.net.toUri
 import dev.trainchat.proto.MediaInfo
 import java.util.Locale
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -46,7 +53,16 @@ object MediaLibraryStore {
 
     private val json = Json { ignoreUnknownKeys = true }
     private lateinit var appContext: Context
+
+    @Volatile
     private var initialized = false
+
+    private val _loaded = MutableStateFlow(false)
+    val loaded: StateFlow<Boolean> = _loaded.asStateFlow()
+
+    private var ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var persistQueue = Channel<List<LibraryMovie>>(Channel.CONFLATED)
+    private var persistJob: Job? = null
 
     private val _movies = MutableStateFlow<List<LibraryMovie>>(emptyList())
     val movies: StateFlow<List<LibraryMovie>> = _movies.asStateFlow()
@@ -55,6 +71,49 @@ object MediaLibraryStore {
         if (initialized) return
         initialized = true
         appContext = context.applicationContext
+        ensurePersistWorker()
+        loadFromPreferences()
+    }
+
+    /** Production-вход: чтение SharedPreferences и JSON идёт только на IO. */
+    fun initAsync(context: Context) {
+        if (initialized) return
+        initialized = true
+        appContext = context.applicationContext
+        ensurePersistWorker()
+        ioScope.launch {
+            loadFromPreferences()
+        }
+    }
+
+    @VisibleForTesting
+    internal fun resetForTests() {
+        persistJob?.cancel()
+        persistQueue.close()
+        ioScope.cancel()
+        ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        persistQueue = Channel(Channel.CONFLATED)
+        persistJob = null
+        initialized = false
+        _loaded.value = false
+        _movies.value = emptyList()
+    }
+
+    private fun ensurePersistWorker() {
+        if (persistJob != null) return
+        persistJob = ioScope.launch {
+            for (snapshot in persistQueue) {
+                runCatching {
+                    appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                        .edit()
+                        .putString(KEY, json.encodeToString(snapshot))
+                        .commit()
+                }
+            }
+        }
+    }
+
+    private fun loadFromPreferences() {
         val raw = appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .getString(KEY, null)
         val stored = raw?.let {
@@ -64,13 +123,8 @@ object MediaLibraryStore {
         val deduped = stored.fold(emptyList<LibraryMovie>()) { acc, movie -> mergeInto(acc, movie) }
         val ordered = deduped.sortedByDescending { it.lastPlayedAt ?: it.addedAt }.take(MAX_ITEMS)
         _movies.value = ordered
+        _loaded.value = true
         if (ordered != stored) persist()
-    }
-
-    @VisibleForTesting
-    internal fun resetForTests() {
-        initialized = false
-        _movies.value = emptyList()
     }
 
     /**
@@ -233,12 +287,7 @@ object MediaLibraryStore {
 
     private fun persist() {
         if (!initialized) return
-        runCatching {
-            appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-                .edit()
-                .putString(KEY, json.encodeToString(_movies.value))
-                .apply()
-        }
+        persistQueue.trySend(_movies.value.toList())
     }
 }
 

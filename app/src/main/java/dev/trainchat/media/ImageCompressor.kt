@@ -52,22 +52,21 @@ object ImageCompressor {
             }
         }.getOrNull() ?: return null
 
-        val oriented = runCatching { applyOrientation(context, uri, decoded) }
-            .getOrDefault(decoded)
-
-        val scale = min(1f, maxSide.toFloat() / maxOf(oriented.width, oriented.height, 1))
-        val scaled = if (scale < 1f) {
-            Bitmap.createScaledBitmap(
-                oriented,
-                (oriented.width * scale).toInt().coerceAtLeast(1),
-                (oriented.height * scale).toInt().coerceAtLeast(1),
-                true,
-            )
-        } else {
-            oriented
-        }
-
+        var oriented = decoded
+        var scaled = decoded
         try {
+            oriented = applyOrientation(context, uri, decoded)
+            val scale = min(1f, maxSide.toFloat() / maxOf(oriented.width, oriented.height, 1))
+            scaled = if (scale < 1f) {
+                Bitmap.createScaledBitmap(
+                    oriented,
+                    (oriented.width * scale).toInt().coerceAtLeast(1),
+                    (oriented.height * scale).toInt().coerceAtLeast(1),
+                    true,
+                )
+            } else {
+                oriented
+            }
             var quality = 85
             while (quality >= 35) {
                 val out = ByteArrayOutputStream()
@@ -96,9 +95,7 @@ object ImageCompressor {
     }
 
     private fun applyOrientation(context: Context, uri: Uri, source: Bitmap): Bitmap {
-        val exif = runCatching {
-            context.contentResolver.openInputStream(uri)?.use { ExifInterface(it) }
-        }.getOrNull() ?: return source
+        val exif = context.contentResolver.openInputStream(uri)?.use { ExifInterface(it) } ?: return source
 
         val orientation = exif.getAttributeInt(
             ExifInterface.TAG_ORIENTATION,
@@ -113,8 +110,6 @@ object ImageCompressor {
             ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.postScale(1f, -1f)
             else -> return source
         }
-        return runCatching {
-            Bitmap.createBitmap(source, 0, 0, source.width, source.height, matrix, true)
-        }.getOrDefault(source)
+        return Bitmap.createBitmap(source, 0, 0, source.width, source.height, matrix, true)
     }
 }

@@ -33,6 +33,22 @@ import org.junit.Test
 @OptIn(ExperimentalCoroutinesApi::class)
 class ChatRepositoryTest {
 
+    @Test
+    fun `production readiness stays false until a room has been selected`() = runTest {
+        var expectedRoom: String? = null
+        val repository = ChatRepository(
+            transport = FakeTransport(),
+            scope = backgroundScope,
+            expectedRoom = { expectedRoom },
+        )
+
+        assertFalse(repository.isChatReady())
+        expectedRoom = "room-1"
+        repository.switchRoom("room-1")
+        runCurrent()
+        assertTrue(repository.isChatReady())
+    }
+
     private class FakeTransport : ChatTransport {
         private val incomingFlow = MutableSharedFlow<Message>(extraBufferCapacity = 64)
 
@@ -111,6 +127,66 @@ class ChatRepositoryTest {
         runCurrent()
 
         assertTrue(repository.messages.value.isEmpty())
+    }
+
+    @Test
+    fun `oversized peer metadata is dropped before entering history`() = runTest {
+        val transport = FakeTransport()
+        val repository = ChatRepository(transport, backgroundScope, clock = { 1_000L })
+        repository.start()
+        runCurrent()
+
+        listOf(
+            ChatMessageWire(id = "reply", text = "x", sentAtMillis = 1L, replyTo = "r".repeat(129)),
+            ChatMessageWire(id = "sender", text = "x", sentAtMillis = 1L, senderId = "s".repeat(129)),
+            ChatMessageWire(id = "name", text = "x", sentAtMillis = 1L, senderName = "n".repeat(33)),
+        ).forEach { transport.deliver(it) }
+        runCurrent()
+
+        assertTrue(repository.messages.value.isEmpty())
+    }
+
+    @Test
+    fun `future peer time cannot reorder or evict by timestamp`() = runTest {
+        val transport = FakeTransport()
+        val repository = ChatRepository(transport, backgroundScope, clock = { 1_000L })
+        repository.start()
+        runCurrent()
+
+        repeat(220) { index ->
+            transport.deliver(
+                ChatMessageWire(
+                    id = "m$index",
+                    text = "message $index",
+                    sentAtMillis = if (index == 219) Long.MAX_VALUE else index.toLong(),
+                    senderId = "peer",
+                ),
+            )
+        }
+        runCurrent()
+
+        assertEquals(200, repository.messages.value.size)
+        assertEquals("m20", repository.messages.value.first().id)
+        assertEquals("m219", repository.messages.value.last().id)
+        assertEquals(1_000L, repository.messages.value.last().sentAtMillis)
+    }
+
+    @Test
+    fun `invalid outgoing photo never reaches the transport`() = runTest {
+        val transport = FakeTransport()
+        val repository = ChatRepository(
+            transport,
+            backgroundScope,
+            imageDispatcher = UnconfinedTestDispatcher(testScheduler),
+            imageValidator = { false },
+        )
+        repository.start()
+        runCurrent()
+
+        val result = repository.sendImage("QUJD")
+
+        assertEquals(MessageStatus.Failed, result?.status)
+        assertTrue(transport.sent.isEmpty())
     }
 
     @Test
@@ -300,11 +376,13 @@ class ChatRepositoryTest {
             clock = { 1_000L },
             newId = { "img-1" },
             imageDispatcher = UnconfinedTestDispatcher(testScheduler),
+            imageValidator = { true },
         )
         val receiver = ChatRepository(
             receiverTransport,
             backgroundScope,
             imageDispatcher = UnconfinedTestDispatcher(testScheduler),
+            imageValidator = { true },
         )
 
         sender.start()
@@ -330,6 +408,7 @@ class ChatRepositoryTest {
             transport,
             backgroundScope,
             imageDispatcher = UnconfinedTestDispatcher(testScheduler),
+            imageValidator = { true },
         )
         repository.start()
         runCurrent()
@@ -617,7 +696,7 @@ class ChatRepositoryTest {
         repository.start()
         runCurrent()
 
-        transport.deliver(dev.trainchat.proto.SystemEvent(kind = "join", actorName = "Гость"))
+        transport.deliver(dev.trainchat.proto.SystemEvent(kind = dev.trainchat.proto.SystemEventKind.Join, actorName = "Гость"))
         runCurrent()
         val system = repository.messages.value.single()
         assertTrue(system.isSystem)
@@ -852,6 +931,7 @@ class ChatRepositoryTest {
             transport,
             backgroundScope,
             imageDispatcher = UnconfinedTestDispatcher(testScheduler),
+            imageValidator = { true },
         )
         repository.start()
         runCurrent()
@@ -878,6 +958,7 @@ class ChatRepositoryTest {
             transport,
             backgroundScope,
             imageDispatcher = UnconfinedTestDispatcher(testScheduler),
+            imageValidator = { true },
         )
         repository.start()
         runCurrent()
@@ -903,6 +984,7 @@ class ChatRepositoryTest {
             transport,
             backgroundScope,
             imageDispatcher = UnconfinedTestDispatcher(testScheduler),
+            imageValidator = { true },
         )
         repository.start()
         runCurrent()
@@ -964,11 +1046,13 @@ class ChatRepositoryTest {
             clock = { 1L },
             newId = { "img-2" },
             imageDispatcher = UnconfinedTestDispatcher(testScheduler),
+            imageValidator = { true },
         )
         val receiver = ChatRepository(
             receiverTransport,
             backgroundScope,
             imageDispatcher = UnconfinedTestDispatcher(testScheduler),
+            imageValidator = { true },
         )
 
         sender.start()
@@ -1044,7 +1128,7 @@ class ChatRepositoryTest {
         }
         runCurrent()
 
-        assertEquals(1_000, repository.messages.value.size)
+        assertEquals(200, repository.messages.value.size)
         assertEquals("сообщение 1199", repository.messages.value.last().text)
     }
 
@@ -1085,7 +1169,7 @@ class ChatRepositoryTest {
     }
 
     @Test
-    fun `messages are ordered by time`() = runTest {
+    fun `messages stay in arrival order when peer clock is skewed`() = runTest {
         val transport = FakeTransport()
         val repository = ChatRepository(transport, backgroundScope)
         repository.start()
@@ -1095,11 +1179,11 @@ class ChatRepositoryTest {
         transport.deliver(ChatMessageWire(id = "a", text = "первое", sentAtMillis = 1_000L))
         runCurrent()
 
-        assertEquals(listOf("a", "b"), repository.messages.value.map { it.id })
+        assertEquals(listOf("b", "a"), repository.messages.value.map { it.id })
     }
 
     @Test
-    fun `incoming messages with equal timestamps use id regardless of arrival order`() = runTest {
+    fun `incoming messages with equal timestamps keep arrival order`() = runTest {
         val transport = FakeTransport()
         val repository = ChatRepository(transport, backgroundScope)
         repository.start()
@@ -1110,14 +1194,14 @@ class ChatRepositoryTest {
         transport.deliver(ChatMessageWire(id = "a", text = "second", sentAtMillis = 2_000L))
         runCurrent()
 
-        assertEquals(listOf("a", "z"), repository.messages.value.map { it.id })
+        assertEquals(listOf("z", "a"), repository.messages.value.map { it.id })
     }
 
     @Test
     fun `restored history ignores system events in unread badge`() = runTest {
         val dispatcher = installMainDispatcher()
         try {
-            val store = object : dev.trainchat.data.MessageStore {
+            val store = object : dev.trainchat.chat.MessageStore {
                 override fun load(roomId: String): List<ChatMessage> = listOf(
                     ChatMessage(
                         id = "peer-1",
@@ -1175,7 +1259,7 @@ class ChatRepositoryTest {
         val loadStarted = java.util.concurrent.CountDownLatch(1)
         val releaseLoad = java.util.concurrent.CountDownLatch(1)
         try {
-            val store = object : dev.trainchat.data.MessageStore {
+            val store = object : dev.trainchat.chat.MessageStore {
                 override fun load(roomId: String): List<ChatMessage> {
                     // Загрузка «висит», пока тест не отправит сообщение:
                     // так гарантированно проверяем именно слияние, а не append.
@@ -1390,6 +1474,7 @@ class ChatRepositoryTest {
                 FakeTransport(),
                 scope,
                 imageDispatcher = gated,
+                imageValidator = { true },
             )
             repository.start()
             val job = launch(kotlinx.coroutines.Dispatchers.Default) {
@@ -1466,7 +1551,7 @@ class ChatRepositoryTest {
         }
     }
 
-    private class RoomMemoryStore : dev.trainchat.data.MessageStore {
+    private class RoomMemoryStore : dev.trainchat.chat.MessageStore {
         val rooms = mutableMapOf<String, List<ChatMessage>>()
 
         override fun load(roomId: String): List<ChatMessage> = rooms[roomId].orEmpty()
@@ -1604,6 +1689,7 @@ class ChatRepositoryTest {
             transport,
             backgroundScope,
             imageDispatcher = UnconfinedTestDispatcher(testScheduler),
+            imageValidator = { true },
         )
         repository.start()
         runCurrent()
@@ -1824,7 +1910,7 @@ class ChatRepositoryTest {
         }
     }
 
-    private class BlockingSaveStore : dev.trainchat.data.MessageStore {
+    private class BlockingSaveStore : dev.trainchat.chat.MessageStore {
         val rooms = mutableMapOf<String, List<ChatMessage>>()
         val firstSaveStarted = java.util.concurrent.CountDownLatch(1)
         val releaseFirstSave = java.util.concurrent.CountDownLatch(1)
@@ -2016,9 +2102,9 @@ class ChatRepositoryTest {
         kotlinx.coroutines.Dispatchers.setMain(dispatcher)
         try {
             var saves = 0
-            val store = object : dev.trainchat.data.MessageStore {
+            val store = object : dev.trainchat.chat.MessageStore {
                 override fun load(roomId: String): List<ChatMessage> = emptyList()
-                override fun loadOutcome(roomId: String) = dev.trainchat.data.HistoryLoad.Error
+                override fun loadOutcome(roomId: String) = dev.trainchat.chat.HistoryLoad.Error
                 override fun save(roomId: String, messages: List<ChatMessage>): Boolean {
                     saves++
                     return true
@@ -2048,7 +2134,7 @@ class ChatRepositoryTest {
     }
 
     /** Имитация одного history.enc: файл принадлежит только одной комнате. */
-    private class SingleFileStore : dev.trainchat.data.MessageStore {
+    private class SingleFileStore : dev.trainchat.chat.MessageStore {
         @Volatile var roomId: String? = null
 
         @Volatile var messages: List<ChatMessage> = emptyList()
@@ -2059,12 +2145,12 @@ class ChatRepositoryTest {
 
         override fun load(roomId: String): List<ChatMessage> = if (this.roomId == roomId) messages else emptyList()
 
-        override fun loadOutcome(roomId: String): dev.trainchat.data.HistoryLoad {
+        override fun loadOutcome(roomId: String): dev.trainchat.chat.HistoryLoad {
             loadCalls++
             return if (this.roomId == roomId) {
-                dev.trainchat.data.HistoryLoad.Loaded(messages)
+                dev.trainchat.chat.HistoryLoad.Loaded(messages)
             } else {
-                dev.trainchat.data.HistoryLoad.Empty
+                dev.trainchat.chat.HistoryLoad.Empty
             }
         }
 

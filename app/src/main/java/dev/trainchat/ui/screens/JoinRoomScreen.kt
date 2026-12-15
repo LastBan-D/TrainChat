@@ -18,6 +18,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -35,10 +36,10 @@ import dev.trainchat.R
 import dev.trainchat.connect.ConnectionFailureKind
 import dev.trainchat.connect.ConnectionStatus
 import dev.trainchat.crypto.PairingPayload
-import dev.trainchat.di.AppGraph
 import dev.trainchat.net.WifiPermissions
 import dev.trainchat.ui.components.TcScreenTopBar
 import dev.trainchat.ui.components.TcStatusPill
+import dev.trainchat.ui.join.JoinCameraDeniedCard
 import dev.trainchat.ui.join.JoinCheckingPermissions
 import dev.trainchat.ui.join.JoinConnectedCard
 import dev.trainchat.ui.join.JoinConnecting
@@ -51,6 +52,8 @@ import dev.trainchat.ui.join.JoinScanError
 import dev.trainchat.ui.join.ManualAddressForm
 import dev.trainchat.ui.join.RoomCodeForm
 import dev.trainchat.ui.join.rememberJoinPermissionState
+import dev.trainchat.ui.state.JoinStateHolder
+import dev.trainchat.ui.util.SecureScreen
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -60,8 +63,10 @@ fun JoinRoomScreen(
     onBack: () -> Unit,
     onOpenChat: () -> Unit,
     onOpenWatch: () -> Unit,
+    state: JoinStateHolder,
 ) {
-    val connection = AppGraph.connection
+    SecureScreen(disableAutofill = true)
+    val connection = state.connection
     val context = LocalContext.current
     val status by connection.status.collectAsState()
     val error by connection.error.collectAsState()
@@ -102,9 +107,15 @@ fun JoinRoomScreen(
     val badCodeText = stringResource(R.string.join_bad_code)
 
     val permissions = rememberJoinPermissionState(
-        onCameraDenied = { scanError = cameraDeniedText },
+        onCameraDenied = {
+            scanError = cameraDeniedText
+            showAdvanced = true
+        },
         onWifiGranted = { scanError = null },
     )
+    LaunchedEffect(permissions.cameraDenied) {
+        if (permissions.cameraDenied) showAdvanced = true
+    }
 
     val connecting = status in setOf(
         ConnectionStatus.StartingHotspot,
@@ -166,6 +177,13 @@ fun JoinRoomScreen(
                     )
                 }
 
+                if (permissions.cameraDenied && permissions.wifiGranted) {
+                    JoinCameraDeniedCard(
+                        onAllow = permissions.requestCamera,
+                        onOpenSettings = permissions.openAppSettings,
+                    )
+                }
+
                 if (!connecting && !hasError && !permissionDenied && !permissions.permissionResolved) {
                     JoinCheckingPermissions()
                 }
@@ -185,7 +203,7 @@ fun JoinRoomScreen(
                             connection.join(payload)
                         },
                         onError = { message ->
-                            scanError = message
+                            scanError = message ?: badCodeText
                             scannerKey++
                         },
                     )

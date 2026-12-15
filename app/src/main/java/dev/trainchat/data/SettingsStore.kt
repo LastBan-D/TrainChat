@@ -7,9 +7,11 @@ import android.content.SharedPreferences
  * Локальные настройки. Пока SharedPreferences — для калибровки звука
  * и будущих переключателей.
  */
+@Suppress("TooManyFunctions") // Одна фасадная точка для настроек; значения по-прежнему живут в одном prefs-файле.
 object SettingsStore {
 
     private var prefs: SharedPreferences? = null
+    private val lock = Any()
 
     fun init(context: Context) {
         prefs = context.applicationContext.getSharedPreferences("trainchat", Context.MODE_PRIVATE)
@@ -19,52 +21,76 @@ object SettingsStore {
     var audioOffsetMs: Long
         get() = prefs?.getLong(KEY_AUDIO_OFFSET, 0L) ?: 0L
         set(value) {
-            prefs?.edit()?.putLong(KEY_AUDIO_OFFSET, value)?.apply()
+            prefs?.edit()?.putLong(KEY_AUDIO_OFFSET, value)?.commit()
         }
 
     var showTextInNotifications: Boolean
-        get() = prefs?.getBoolean(KEY_SHOW_TEXT, true) ?: true
+        get() = prefs?.getBoolean(KEY_SHOW_TEXT, false) ?: false
         set(value) {
-            prefs?.edit()?.putBoolean(KEY_SHOW_TEXT, value)?.apply()
+            prefs?.edit()?.putBoolean(KEY_SHOW_TEXT, value)?.commit()
+        }
+
+    var notificationPermissionAsked: Boolean
+        get() = prefs?.getBoolean(KEY_NOTIFICATION_PERMISSION_ASKED, false) ?: false
+        set(value) {
+            prefs?.edit()?.putBoolean(KEY_NOTIFICATION_PERMISSION_ASKED, value)?.commit()
         }
 
     var keepScreenOnInPlayer: Boolean
         get() = prefs?.getBoolean(KEY_KEEP_SCREEN_ON, true) ?: true
         set(value) {
-            prefs?.edit()?.putBoolean(KEY_KEEP_SCREEN_ON, value)?.apply()
+            prefs?.edit()?.putBoolean(KEY_KEEP_SCREEN_ON, value)?.commit()
         }
 
     /** Режим экономии: реже якоря/пинги и более грубая коррекция дрейфа. */
     var powerSaving: Boolean
         get() = prefs?.getBoolean(KEY_POWER_SAVING, true) ?: true
         set(value) {
-            prefs?.edit()?.putBoolean(KEY_POWER_SAVING, value)?.apply()
+            prefs?.edit()?.putBoolean(KEY_POWER_SAVING, value)?.commit()
         }
 
     /** Ставить видео на паузу, когда приложение уходит в фон. */
     var pauseInBackground: Boolean
         get() = prefs?.getBoolean(KEY_PAUSE_BACKGROUND, false) ?: false
         set(value) {
-            prefs?.edit()?.putBoolean(KEY_PAUSE_BACKGROUND, value)?.apply()
+            prefs?.edit()?.putBoolean(KEY_PAUSE_BACKGROUND, value)?.commit()
         }
 
     var movieUri: String?
         get() = prefs?.getString(KEY_MOVIE_URI, null)
         set(value) {
-            prefs?.edit()?.putString(KEY_MOVIE_URI, value)?.apply()
+            prefs?.edit()?.putString(KEY_MOVIE_URI, value)?.commit()
         }
 
     var movieName: String?
         get() = prefs?.getString(KEY_MOVIE_NAME, null)
         set(value) {
-            prefs?.edit()?.putString(KEY_MOVIE_NAME, value)?.apply()
+            prefs?.edit()?.putString(KEY_MOVIE_NAME, value)?.commit()
         }
 
     /** Позиция просмотра для конкретного фильма (0 — начинать сначала). */
-    fun resumePosition(uri: String): Long = prefs?.getLong("resume_${uri.hashCode()}", 0L) ?: 0L
+    fun resumePosition(uri: String): Long = synchronized(lock) {
+        val store = prefs ?: return@synchronized 0L
+        val stableKey = resumeKey(uri)
+        if (store.contains(stableKey)) return@synchronized store.getLong(stableKey, 0L).coerceAtLeast(0L)
+
+        // Migrate the former hashCode key once; Java hash collisions made it
+        // possible for two different videos to share a resume position.
+        val legacyKey = "resume_${uri.hashCode()}"
+        if (!store.contains(legacyKey)) return@synchronized 0L
+        val oldValue = store.getLong(legacyKey, 0L).coerceAtLeast(0L)
+        store.edit().putLong(stableKey, oldValue).remove(legacyKey).commit()
+        oldValue
+    }
 
     fun setResumePosition(uri: String, positionMs: Long) {
-        prefs?.edit()?.putLong("resume_${uri.hashCode()}", positionMs.coerceAtLeast(0L))?.apply()
+        synchronized(lock) {
+            val store = prefs ?: return
+            store.edit()
+                .putLong(resumeKey(uri), positionMs.coerceAtLeast(0L))
+                .remove("resume_${uri.hashCode()}")
+                .commit()
+        }
     }
 
     /**
@@ -80,10 +106,37 @@ object SettingsStore {
      */
     fun installToken(): String {
         val store = prefs ?: return newInstallToken()
-        store.getString(KEY_INSTALL_TOKEN, null)?.takeIf { it.length >= 32 }?.let { return it }
-        val token = newInstallToken()
-        store.edit().putString(KEY_INSTALL_TOKEN, token).apply()
-        return token
+        return synchronized(lock) {
+            val saved = store.getString(KEY_INSTALL_TOKEN, null)
+            if (saved?.startsWith("v1:") == true) {
+                InstallTokenCipher.decrypt(saved)?.takeIf(::isInstallToken)?.let { return@synchronized it }
+            } else {
+                // Upgrade the previous plaintext preference without changing
+                // the token already known to approved peers.
+                saved?.takeIf(::isInstallToken)?.let { legacy ->
+                    persistWrappedToken(store, legacy)
+                    return@synchronized legacy
+                }
+            }
+            val token = newInstallToken()
+            persistWrappedToken(store, token)
+            token
+        }
+    }
+
+    private fun persistWrappedToken(store: SharedPreferences, token: String) {
+        val wrapped = InstallTokenCipher.encrypt(token)
+        check(store.edit().putString(KEY_INSTALL_TOKEN, wrapped).commit()) {
+            "Не удалось сохранить токен установки"
+        }
+    }
+
+    private fun isInstallToken(value: String): Boolean = value.length == 32 && value.all { it in '0'..'9' || it in 'a'..'f' }
+
+    private fun resumeKey(uri: String): String {
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(uri.toByteArray(Charsets.UTF_8))
+        return "resume_" + digest.joinToString("") { "%02x".format(it.toInt() and 0xFF) }
     }
 
     private fun newInstallToken(): String {
@@ -108,7 +161,9 @@ object SettingsStore {
      * повторный вызов в одном процессе отдаёт то же значение, а разные
      * процессы («устройства») получают разные токены.
      */
-    fun hostScopedToken(hostId: String): String = hostScopedTokens.getOrPut(hostId) { hostScopedToken(installToken(), hostId) }
+    fun hostScopedToken(hostId: String): String = synchronized(lock) {
+        hostScopedTokens.getOrPut(hostId) { hostScopedToken(installToken(), hostId) }
+    }
 
     /**
      * То же, но с явным install-секретом: `ConnectionManager` привязывает
@@ -140,7 +195,9 @@ object SettingsStore {
         val store = prefs ?: return java.util.UUID.randomUUID().toString()
         store.getString(KEY_INSTALL_DEVICE_ID, null)?.takeIf { it.isNotBlank() }?.let { return it }
         val id = java.util.UUID.randomUUID().toString()
-        store.edit().putString(KEY_INSTALL_DEVICE_ID, id).apply()
+        check(store.edit().putString(KEY_INSTALL_DEVICE_ID, id).commit()) {
+            "Не удалось сохранить id установки"
+        }
         return id
     }
 
@@ -159,14 +216,14 @@ object SettingsStore {
         val store = prefs ?: return true
         val existing = store.getString("host_pin_$roomId", null)?.takeIf { it.isNotBlank() }
         if (existing != null) return existing == key
-        store.edit().putString("host_pin_$roomId", key).apply()
-        return true
+        return store.edit().putString("host_pin_$roomId", key).commit()
     }
 
     private const val KEY_MOVIE_URI = "movie_uri"
     private const val KEY_MOVIE_NAME = "movie_name"
     private const val KEY_AUDIO_OFFSET = "audio_offset_ms"
     private const val KEY_SHOW_TEXT = "show_text_notifications"
+    private const val KEY_NOTIFICATION_PERMISSION_ASKED = "notification_permission_asked"
     private const val KEY_KEEP_SCREEN_ON = "keep_screen_on_player"
     private const val KEY_POWER_SAVING = "power_saving"
     private const val KEY_PAUSE_BACKGROUND = "pause_background"

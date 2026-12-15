@@ -33,27 +33,26 @@ import androidx.compose.ui.unit.dp
 import dev.trainchat.BuildConfig
 import dev.trainchat.R
 import dev.trainchat.connect.ConnectionStatus
-import dev.trainchat.data.RoomHistoryRepository
-import dev.trainchat.data.SettingsStore
-import dev.trainchat.di.AppGraph
 import dev.trainchat.ui.components.TcScreenTopBar
 import dev.trainchat.ui.components.TcSectionHeader
+import dev.trainchat.ui.state.SettingsStateHolder
 
 @Suppress("DEPRECATION")
 @Composable
 fun SettingsScreen(
     onDiagnostics: () -> Unit,
+    state: SettingsStateHolder,
 ) {
-    var audioOffset by remember { mutableStateOf(SettingsStore.audioOffsetMs) }
-    var showText by remember { mutableStateOf(SettingsStore.showTextInNotifications) }
-    var keepAwake by remember { mutableStateOf(SettingsStore.keepScreenOnInPlayer) }
-    var powerSaving by remember { mutableStateOf(SettingsStore.powerSaving) }
-    var pauseInBackground by remember { mutableStateOf(SettingsStore.pauseInBackground) }
+    var audioOffset by remember { mutableStateOf(state.audioOffsetMs) }
+    var showText by remember { mutableStateOf(state.showTextInNotifications) }
+    var keepAwake by remember { mutableStateOf(state.keepScreenOnInPlayer) }
+    var powerSaving by remember { mutableStateOf(state.powerSaving) }
+    var pauseInBackground by remember { mutableStateOf(state.pauseInBackground) }
     var confirmClear by remember { mutableStateOf(false) }
     var confirmRooms by remember { mutableStateOf(false) }
     var confirmDisconnect by remember { mutableStateOf(false) }
     var showCrypto by remember { mutableStateOf(false) }
-    val status by AppGraph.connection.status.collectAsState()
+    val status by state.connectionStatus.collectAsState()
     val connected = status != ConnectionStatus.Idle &&
         status != ConnectionStatus.RoomClosed &&
         status != ConnectionStatus.Failed
@@ -81,7 +80,7 @@ fun SettingsScreen(
                             value = audioOffset.toFloat(),
                             onValueChange = { audioOffset = it.toLong() },
                             onValueChangeFinished = {
-                                SettingsStore.audioOffsetMs = audioOffset
+                                state.setAudioOffset(audioOffset)
                             },
                             valueRange = -500f..500f,
                         )
@@ -103,7 +102,7 @@ fun SettingsScreen(
                         checked = showText,
                         onCheckedChange = {
                             showText = it
-                            SettingsStore.showTextInNotifications = it
+                            state.setShowTextInNotifications(it)
                         },
                     )
                 }
@@ -119,7 +118,7 @@ fun SettingsScreen(
                             checked = keepAwake,
                             onCheckedChange = {
                                 keepAwake = it
-                                SettingsStore.keepScreenOnInPlayer = it
+                                state.setKeepScreenOnInPlayer(it)
                             },
                         )
                         SettingRow(
@@ -128,7 +127,7 @@ fun SettingsScreen(
                             checked = powerSaving,
                             onCheckedChange = {
                                 powerSaving = it
-                                SettingsStore.powerSaving = it
+                                state.setPowerSaving(it)
                             },
                         )
                         SettingRow(
@@ -137,7 +136,7 @@ fun SettingsScreen(
                             checked = pauseInBackground,
                             onCheckedChange = {
                                 pauseInBackground = it
-                                SettingsStore.pauseInBackground = it
+                                state.setPauseInBackground(it)
                             },
                         )
                     }
@@ -234,7 +233,7 @@ fun SettingsScreen(
             text = { Text(stringResource(R.string.dialog_clear_history_message)) },
             confirmButton = {
                 TextButton(onClick = {
-                    AppGraph.chat.clear()
+                    state.clearMessages()
                     confirmClear = false
                 }) { Text(stringResource(R.string.common_clear)) }
             },
@@ -251,7 +250,7 @@ fun SettingsScreen(
             text = { Text(stringResource(R.string.dialog_clear_rooms_message)) },
             confirmButton = {
                 TextButton(onClick = {
-                    RoomHistoryRepository.clearAsync()
+                    state.clearRooms()
                     confirmRooms = false
                 }) { Text(stringResource(R.string.common_clear)) }
             },
@@ -268,7 +267,7 @@ fun SettingsScreen(
             text = { Text(stringResource(R.string.dialog_disconnect_message)) },
             confirmButton = {
                 TextButton(onClick = {
-                    AppGraph.connection.closeRoom()
+                    state.disconnect()
                     confirmDisconnect = false
                 }) { Text(stringResource(R.string.common_disconnect)) }
             },

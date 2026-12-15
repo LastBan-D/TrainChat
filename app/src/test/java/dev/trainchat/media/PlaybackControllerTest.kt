@@ -29,7 +29,6 @@ class PlaybackControllerTest {
 
         assertNull("после release плеер освобождён", PlaybackController.peek())
         assertEquals(before + 1, PlaybackController.generation.value)
-        // Повторный release безопасен.
         PlaybackController.release()
         assertEquals(before + 2, PlaybackController.generation.value)
     }

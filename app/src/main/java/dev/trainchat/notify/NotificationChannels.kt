@@ -32,6 +32,7 @@ object NotificationChannels {
         ).apply {
             description = "Постоянное уведомление о подключении к собеседнику"
             setShowBadge(false)
+            lockscreenVisibility = android.app.Notification.VISIBILITY_PRIVATE
         }
 
         val playback = NotificationChannel(
