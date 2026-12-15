@@ -2,7 +2,11 @@ package dev.trainchat.di
 
 import android.content.Context
 import android.os.Build
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.ProcessLifecycleOwner
 import androidx.media3.exoplayer.ExoPlayer
+import dev.trainchat.chat.ChatMessageSigning
 import dev.trainchat.chat.ChatRepository
 import dev.trainchat.chat.HistoryIssue
 import dev.trainchat.chat.SwitchableTransport
@@ -16,11 +20,12 @@ import dev.trainchat.data.RoomHistoryRepository
 import dev.trainchat.data.SettingsStore
 import dev.trainchat.diag.DiagnosticsLog
 import dev.trainchat.media.MediaLibraryStore
-import dev.trainchat.media.MovieLibrary
 import dev.trainchat.media.MovieProbeTokens
+import dev.trainchat.media.MovieSelectionStore
 import dev.trainchat.media.PlaybackController
 import dev.trainchat.media.ShaProbeGuard
 import dev.trainchat.notify.ChatNotificationCoordinator
+import dev.trainchat.notify.NotificationActionGateway
 import dev.trainchat.proto.MediaUpdate
 import dev.trainchat.service.ChatSyncService
 import dev.trainchat.sync.SyncEngine
@@ -50,10 +55,12 @@ object AppGraph {
     private val _openChatEvents = MutableStateFlow(0)
     val openChatEvents: StateFlow<Int> = _openChatEvents.asStateFlow()
 
+    private val _pendingOpenChat = MutableStateFlow(false)
+    val pendingOpenChat: StateFlow<Boolean> = _pendingOpenChat.asStateFlow()
+
     private lateinit var scope: CoroutineScope
     private lateinit var notifications: ChatNotificationCoordinator
     private lateinit var appContext: Context
-    private var serviceStarted = false
 
     /**
      * Токены текущих picker-probe по URI: выбор A → B и возврат к A через
@@ -88,7 +95,7 @@ object AppGraph {
         val appContext = context.applicationContext
         this.appContext = appContext
         SettingsStore.init(appContext)
-        MediaLibraryStore.init(appContext)
+        MediaLibraryStore.initAsync(appContext)
         // Keystore + файл истории комнат читаются в IO-акторе, не на Main.
         RoomHistoryRepository.initAsync(appContext)
         // Одна упавшая корутина не должна молча уносить приложение:
@@ -131,7 +138,8 @@ object AppGraph {
             localDeviceId = deviceId,
             identity = identity,
             transport = transport,
-            localMedia = { MovieLibrary.info.value },
+            sessionHistory = RoomHistoryRepository,
+            localMedia = { MovieSelectionStore.info.value },
             requireApproval = true,
         )
 
@@ -145,6 +153,7 @@ object AppGraph {
             }
         }
 
+        val syncSigning = ChatMessageSigning(identity) { requestedChatRoom().orEmpty() }
         sync = SyncEngine(
             transport = transport,
             scope = scope,
@@ -152,6 +161,8 @@ object AppGraph {
             audioOffsetMs = { SettingsStore.audioOffsetMs },
             powerSaving = { SettingsStore.powerSaving },
             playbackActiveProvider = { playbackIntent(PlaybackController.peek()) },
+            localId = { deviceId },
+            signCommand = { syncSigning.sign(it) },
         )
         syncCoordinator = SyncCoordinator(scope, connection, sync).also { it.start() }
 
@@ -162,11 +173,15 @@ object AppGraph {
             peerName = { connection.peer.value?.name },
         )
         notifications.start()
+        NotificationActionGateway.register(
+            reply = ::sendFromNotification,
+            disconnect = ::disconnectFromNotification,
+        )
 
         // Смена фильма должна сразу обновлять данные у собеседника: иначе
         // предупреждение «Файлы отличаются» остаётся от старого выбора.
         scope.launch {
-            MovieLibrary.info.collect { info ->
+            MovieSelectionStore.info.collect { info ->
                 if (connection.status.value == ConnectionStatus.Connected) {
                     bestEffort { transport.send(MediaUpdate(media = info)) }
                 }
@@ -174,28 +189,43 @@ object AppGraph {
         }
 
         ConnectionObserver(scope, connection, chat, sync, ::startService, ::stopService).start()
+        ProcessLifecycleOwner.get().lifecycle.addObserver(
+            LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_STOP && connection.joinRequest.value != null) {
+                    DiagnosticsLog.add("подключение отклонено: подтверждение доступно только на экране")
+                    connection.approveJoin(false)
+                }
+            },
+        )
+        scope.launch {
+            connection.joinRequest.collect { request ->
+                val appIsVisible = ProcessLifecycleOwner.get().lifecycle.currentState
+                    .isAtLeast(Lifecycle.State.STARTED)
+                if (request != null && !appIsVisible) {
+                    DiagnosticsLog.add("подключение отклонено: подтверждение доступно только на экране")
+                    connection.approveJoin(false)
+                }
+            }
+        }
+        BackgroundPauseController(
+            sync = sync,
+            player = { PlaybackController.peek() },
+            settingEnabled = { SettingsStore.pauseInBackground },
+        ).start()
     }
 
-    private fun startService(peerName: String?) {
+    private fun startService(status: ConnectionStatus) {
         // На Android 12+ запуск FGS из фона может быть запрещён системой.
         // Это не должно убивать подписку на статусы и синхронизацию.
         runCatching {
-            if (!serviceStarted) {
-                ChatSyncService.start(appContext, peerName)
-                serviceStarted = true
-            } else if (peerName != null) {
-                ChatSyncService.start(appContext, peerName)
-            }
+            ChatSyncService.start(appContext, status)
         }.onFailure {
             DiagnosticsLog.add("сервис: запуск отклонён системой: ${it.message}")
         }
     }
 
     private fun stopService() {
-        if (serviceStarted) {
-            runCatching { ChatSyncService.stop(appContext) }
-            serviceStarted = false
-        }
+        runCatching { ChatSyncService.stop(appContext) }
     }
 
     suspend fun applyRemoteState(player: ExoPlayer) = syncCoordinator.applyRemoteState(player)
@@ -203,6 +233,25 @@ object AppGraph {
     fun requestOpenChat() {
         if (!initialized) return
         _openChatEvents.value += 1
+    }
+
+    /** Событие перехода в чат одноразовое: после обработки счётчик сбрасывается. */
+    fun consumeOpenChat(tick: Int) {
+        if (_openChatEvents.value == tick) _openChatEvents.value = 0
+    }
+
+    fun markPendingOpenChat(pending: Boolean) {
+        _pendingOpenChat.value = pending
+    }
+
+    /** Чат готов к показу только при активной комнате и загруженной истории. */
+    fun isChatSessionReady(): Boolean {
+        if (!initialized) return false
+        val status = connection.status.value
+        val room = chat.historyRoom.value
+        return (status == ConnectionStatus.Connected || status == ConnectionStatus.Reconnecting) &&
+            room != null &&
+            chat.isChatReady()
     }
 
     /** Досчитать SHA-256 выбранного фильма (см. [MovieSelectionCoordinator]). */
@@ -215,6 +264,11 @@ object AppGraph {
     fun selectPickedMovie(uri: android.net.Uri) {
         if (!initialized) return
         movieSelection.selectPickedMovie(uri)
+    }
+
+    fun releaseMovieGrantUnlessSelected(uri: String) {
+        if (!initialized) return
+        movieSelection.releaseGrantUnlessSelected(uri)
     }
 
     /**
@@ -248,9 +302,8 @@ object AppGraph {
 
     fun setAppVisible(visible: Boolean) {
         if (initialized) notifications.setAppVisible(visible)
-        // Возврат в приложение — единственная надёжная точка снятия фоновой
-        // паузы: экран плеера мог быть уничтожен в фоне и не прислать ON_START.
-        if (visible) sync.backgroundPaused = false
+        // Фоновой паузой владеет BackgroundPauseController (ProcessLifecycleOwner):
+        // onPause Activity срабатывает и на диалоги, поэтому здесь флаг не трогаем.
         // B: при уходе в фон не ждём 3-секундного debounce — сбрасываем
         // историю на диск, иначе последние сообщения теряются при kill.
         if (!visible && initialized) chat.requestFlush()
@@ -280,9 +333,10 @@ object AppGraph {
 
     fun hasSavedSession(): Boolean {
         if (!initialized) return false
-        val saved = RoomHistoryRepository.lastSession.value ?: return false
-        return saved.savedAt > 0 &&
-            System.currentTimeMillis() - saved.savedAt < 24 * 60 * 60 * 1000L
+        return isSavedSessionUsable(
+            saved = RoomHistoryRepository.lastSession.value,
+            now = System.currentTimeMillis(),
+        )
     }
 
     /**

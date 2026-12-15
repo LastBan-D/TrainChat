@@ -1,6 +1,6 @@
 package dev.trainchat.sync
 
-import dev.trainchat.chat.ChatTransport
+import dev.trainchat.chat.RoomTransport
 import dev.trainchat.proto.Message
 import dev.trainchat.proto.Ping
 import dev.trainchat.proto.PlaybackAction
@@ -22,6 +22,9 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
+/** Верхняя граница позиции воспроизведения (7 суток) для сетевых сообщений. */
+internal const val MAX_POSITION_MS: Long = 604_800_000L
+
 /** Что должен сделать гостевой плеер по итогам сверки. */
 data class Correction(
     val seekToMs: Long? = null,
@@ -35,7 +38,7 @@ data class Correction(
  * целевую позицию сам, поэтому потеря одного пакета ничего не ломает.
  */
 class SyncEngine(
-    private val transport: ChatTransport,
+    private val transport: RoomTransport,
     private val scope: CoroutineScope,
     private val isHost: () -> Boolean,
     private val clockNanos: () -> Long = { System.nanoTime() },
@@ -48,6 +51,10 @@ class SyncEngine(
      * поэтому пинги обязаны восстановиться из состояния плеера, а не из UI.
      */
     private val playbackActiveProvider: (() -> Boolean)? = null,
+    /** Локальный id для подписи команд гостя. */
+    private val localId: () -> String = { "" },
+    /** Подписывает PlaybackCommand ключом установки (в тестах может быть identity). */
+    private val signCommand: suspend (PlaybackCommand) -> PlaybackCommand = { it },
 ) {
 
     private val offsets = ClockOffsetEstimator()
@@ -138,7 +145,16 @@ class SyncEngine(
     /** Гость: попросить хоста выполнить действие. */
     suspend fun sendCommand(action: PlaybackAction, positionMs: Long) {
         if (isHost()) return
-        transport.send(PlaybackCommand(action = action, positionMs = positionMs))
+        if (positionMs !in 0L..MAX_POSITION_MS) return
+        transport.send(
+            signCommand(
+                PlaybackCommand(
+                    action = action,
+                    positionMs = positionMs,
+                    senderId = localId(),
+                ),
+            ),
+        )
     }
 
     /**
@@ -202,13 +218,18 @@ class SyncEngine(
      * даже если Ping/Pong ещё ни разу не прошли (позднее подключение).
      */
     private fun targetFor(anchor: PlaybackAnchorMessage): Long? {
-        val audio = audioOffsetMs()
+        val audio = audioOffsetMs().coerceIn(-MAX_POSITION_MS, MAX_POSITION_MS)
+        val base = anchor.positionMs.coerceIn(0L, MAX_POSITION_MS)
         return if (anchor.playing) {
             val offset = offsets.offsetNanos() ?: return null
-            val elapsedMs = (clockNanos() + offset - anchor.hostTimeNanos) / 1_000_000
-            maxOf(0L, anchor.positionMs + elapsedMs + audio)
+            // Защита от переполнения Long при абсурдных метках времени/позиции.
+            val delta = runCatching {
+                Math.subtractExact(Math.addExact(clockNanos(), offset), anchor.hostTimeNanos)
+            }.getOrDefault(0L)
+            val elapsedMs = (delta / 1_000_000L).coerceIn(-MAX_POSITION_MS, MAX_POSITION_MS)
+            (base + elapsedMs + audio).coerceIn(0L, MAX_POSITION_MS)
         } else {
-            maxOf(0L, anchor.positionMs + audio)
+            (base + audio).coerceIn(0L, MAX_POSITION_MS)
         }
     }
 
@@ -217,11 +238,15 @@ class SyncEngine(
     private suspend fun handle(message: Message) {
         when (message) {
             is PlaybackAnchorMessage -> if (!isHost()) {
+                if (message.positionMs !in 0L..MAX_POSITION_MS) return
                 anchorReceivedAtNanos = clockNanos()
                 _remoteAnchor.value = message
             }
 
-            is PlaybackCommand -> if (isHost()) _commands.emit(message)
+            is PlaybackCommand -> if (isHost()) {
+                if (message.positionMs !in 0L..MAX_POSITION_MS) return
+                _commands.emit(message)
+            }
 
             is Pong -> {
                 // Игнорируем Pong от liveness/heartbeat и от чужих пингов.
@@ -265,7 +290,7 @@ class SyncEngine(
         }
     }
 
-    private companion object {
+    companion object {
         const val PING_INTERVAL_MS = 2_000L
         const val POWER_SAVE_PING_MS = 30_000L
         const val POWER_SAVE_DEAD_ZONE_MS = 120L

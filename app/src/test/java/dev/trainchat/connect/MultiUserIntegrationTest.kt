@@ -161,8 +161,17 @@ class MultiUserIntegrationTest {
                 }
             }
 
+            val signer = dev.trainchat.chat.ChatMessageSigning(
+                dev.trainchat.crypto.SoftwareDeviceIdentity,
+            ) { "" }
             val hostSync = SyncEngine(hostTransport, scope, isHost = { true })
-            val guestSync = SyncEngine(guest1Transport, scope, isHost = { false })
+            val guestSync = SyncEngine(
+                guest1Transport,
+                scope,
+                isHost = { false },
+                localId = { "guest-1" },
+                signCommand = { signer.sign(it) },
+            )
             hostSync.start()
             guestSync.start()
             hostSync.publish(positionMs = 5_000, playing = true)

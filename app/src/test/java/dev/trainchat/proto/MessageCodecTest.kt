@@ -81,9 +81,31 @@ class MessageCodecTest {
 
     @Test
     fun `bye round trip`() {
-        val original = Bye(reason = "done")
+        val original = Bye(reason = CloseReason.Unknown("done"))
 
         assertEquals(original, MessageCodec.decode(MessageCodec.encode(original)))
+    }
+
+    @Test
+    fun `typed wire values preserve legacy strings and unknown values`() {
+        assertEquals(
+            SystemEvent(kind = SystemEventKind.Join),
+            MessageCodec.decode(MessageCodec.encode(SystemEvent(kind = SystemEventKind.Join))),
+        )
+        assertEquals(
+            SystemEvent(kind = SystemEventKind.Unknown("future_event")),
+            MessageCodec.decode(
+                MessageCodec.encode(SystemEvent(kind = SystemEventKind.Unknown("future_event"))),
+            ),
+        )
+        assertEquals(
+            Bye(CloseReason.RoomClosed),
+            MessageCodec.decode(MessageCodec.encode(Bye(CloseReason.RoomClosed))),
+        )
+        assertEquals(
+            Bye(CloseReason.Unknown("future_reason")),
+            MessageCodec.decode(MessageCodec.encode(Bye(CloseReason.Unknown("future_reason")))),
+        )
     }
 
     /**

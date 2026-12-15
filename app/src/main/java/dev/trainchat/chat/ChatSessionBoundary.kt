@@ -1,6 +1,6 @@
 package dev.trainchat.chat
 
-import dev.trainchat.connect.ConnectionStatus
+import dev.trainchat.model.ConnectionStatus
 
 /**
  * Граница текущей чат-сессии: сообщения, оставшиеся `Failed` раньше неё,

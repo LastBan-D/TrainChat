@@ -19,12 +19,14 @@ object MessageSigner {
         deviceId: String,
         authToken: String,
         role: String,
+        channelBinding: String = "",
     ): ByteArray = build(
         "hello",
         roomId,
         deviceId,
         authToken,
         role,
+        channelBinding,
     )
 
     fun chatPayload(
@@ -84,6 +86,21 @@ object MessageSigner {
         messageId: String,
         emoji: String,
     ): ByteArray = build("reaction", roomId, senderId, messageId, emoji)
+
+    fun ackPayload(
+        roomId: String,
+        senderId: String,
+        id: String,
+        read: Boolean,
+        to: String,
+    ): ByteArray = build("ack", roomId, senderId, id, read.toString(), to)
+
+    fun playbackCommandPayload(
+        roomId: String,
+        senderId: String,
+        action: String,
+        positionMs: Long,
+    ): ByteArray = build("playback_command", roomId, senderId, action, positionMs.toString())
 
     fun verify(
         publicKeyBase64: String?,

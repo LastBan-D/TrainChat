@@ -94,6 +94,19 @@ object DeviceIdentityVerifier {
         }.getParameterSpec(ECParameterSpec::class.java)
     }
 
+    /** Проверяет, что строка — корректный X.509-ключ EC P-256. */
+    fun isValidPublicKey(publicKeyBase64: String): Boolean = runCatching {
+        if (publicKeyBase64.isBlank() || publicKeyBase64.length > 512) return false
+        val key = KeyFactory.getInstance("EC").generatePublic(
+            X509EncodedKeySpec(Base64.getDecoder().decode(publicKeyBase64)),
+        ) as ECPublicKey
+        val params = key.params
+        params.curve == p256.curve &&
+            params.generator == p256.generator &&
+            params.order == p256.order &&
+            params.cofactor == p256.cofactor
+    }.getOrDefault(false)
+
     fun verify(
         publicKeyBase64: String,
         data: ByteArray,

@@ -1,6 +1,7 @@
 package dev.trainchat.data
 
 import dev.trainchat.chat.ChatMessage
+import dev.trainchat.chat.HistoryLoad
 import dev.trainchat.chat.MessageStatus
 import dev.trainchat.diag.DiagnosticsLog
 import java.io.File
@@ -84,14 +85,101 @@ class MessageStoreTest {
     private fun newStore(
         file: File,
         cipher: HistoryFileCipher = FakeHistoryCipher(),
-        rename: (File, File) -> Boolean = { from, to -> from.renameTo(to) },
+        rename: (File, File) -> Boolean = AtomicFileWriter.Companion::atomicReplace,
         readBytes: () -> ByteArray = { file.readBytes() },
+        roomDirectory: File? = null,
     ) = EncryptedMessageStore(
         file = file,
         cipher = cipher,
         rename = rename,
         readBytes = readBytes,
+        roomDirectory = roomDirectory,
     )
+
+    private fun golden(name: String): ByteArray = requireNotNull(javaClass.classLoader?.getResourceAsStream("golden/$name"))
+        .use { it.readBytes() }
+
+    @Test
+    fun `golden room scoped chat history formats remain readable and future schema is protected`() {
+        val legacy = parseHistory("room-golden", golden("chat-history-legacy-room.json"))
+        val current = parseHistory("room-golden", golden("chat-history-current.json"))
+
+        assertTrue(legacy is HistoryLoad.Loaded)
+        assertTrue(current is HistoryLoad.Loaded)
+        assertEquals(HistoryLoad.Empty, parseHistory("another-room", golden("chat-history-current.json")))
+        assertEquals(HistoryLoad.Unsupported(77), parseHistory("room-golden", golden("chat-history-future.json")))
+        // Формат 2.3.x без roomId нельзя показывать в произвольной комнате.
+        assertEquals(HistoryLoad.Empty, parseHistory("room-golden", golden("room-history-legacy-list.json")))
+    }
+
+    @Test
+    fun `production mode keeps encrypted histories independently for every room`() {
+        val legacy = File(dir, "history.enc")
+        val roomDirectory = File(dir, "chat-history")
+        val cipher = FakeHistoryCipher()
+        val store = newStore(legacy, cipher, roomDirectory = roomDirectory)
+
+        assertTrue(store.save("room-a", listOf(message("a1"))))
+        assertTrue(store.save("room-b", listOf(message("b1"))))
+
+        val reopened = newStore(legacy, cipher, roomDirectory = roomDirectory)
+        assertEquals(listOf("a1"), reopened.load("room-a").map { it.id })
+        assertEquals(listOf("b1"), reopened.load("room-b").map { it.id })
+        assertEquals("room ids are not exposed in filenames", 2, roomDirectory.listFiles()?.size)
+        assertTrue(reopened.clear())
+        assertTrue(reopened.load("room-a").isEmpty())
+        assertTrue(reopened.load("room-b").isEmpty())
+    }
+
+    @Test
+    fun `room history store preserves all messages and photos beyond legacy caps`() {
+        val file = File(dir, "history.enc")
+        val roomDirectory = File(dir, "chat-history")
+        val store = newStore(file, roomDirectory = roomDirectory)
+        val messages = (0 until 240).map { index ->
+            message("m$index").copy(imageBase64 = "photo-$index")
+        }
+
+        assertTrue(store.save("room-a", messages))
+        val loaded = store.load("room-a")
+
+        assertEquals(240, loaded.size)
+        assertEquals(messages, loaded)
+        assertEquals(HistoryLoad.Empty, store.loadOutcome("room-b"))
+    }
+
+    @Test
+    fun `legacy single room file migrates only to its matching room`() {
+        val legacy = File(dir, "history.enc")
+        val roomDirectory = File(dir, "chat-history")
+        val cipher = FakeHistoryCipher()
+        assertTrue(newStore(legacy, cipher).save("room-a", listOf(message("legacy-a"))))
+
+        val migratedStore = newStore(legacy, cipher, roomDirectory = roomDirectory)
+        assertEquals(listOf("legacy-a"), migratedStore.load("room-a").map { it.id })
+        assertTrue("legacy copy is removed only after a successful migration", !legacy.exists())
+        assertTrue(migratedStore.load("room-b").isEmpty())
+        assertEquals(listOf("legacy-a"), newStore(legacy, cipher, roomDirectory = roomDirectory).load("room-a").map { it.id })
+    }
+
+    @Test
+    fun `clear removes quarantined room files even when their primary is gone`() {
+        val legacy = File(dir, "history.enc")
+        val roomDirectory = File(dir, "chat-history")
+        val roomHash = java.security.MessageDigest.getInstance("SHA-256")
+            .digest("room-a".toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+        val roomFile = File(roomDirectory, "history-$roomHash.enc")
+        val store = newStore(legacy, roomDirectory = roomDirectory)
+        roomDirectory.mkdirs()
+        roomFile.writeBytes(byteArrayOf(0x01))
+
+        assertEquals(HistoryLoad.Error, store.loadOutcome("room-a"))
+        val quarantine = File(roomDirectory, roomFile.name + ".bak")
+        assertTrue(quarantine.exists())
+        assertTrue(store.clear())
+        assertTrue("quarantine removed", !quarantine.exists())
+    }
 
     @Test
     fun `history roundtrip returns messages for its own room`() {
@@ -100,6 +188,21 @@ class MessageStoreTest {
         val plain = encodeHistory("room-a", messages)
 
         assertEquals(HistoryLoad.Loaded(messages), parseHistory("room-a", plain))
+    }
+
+    @Test
+    fun `unknown chat history schema remains untouched`() {
+        val file = File(dir, "history.enc")
+        val cipher = FakeHistoryCipher()
+        val unsupported = golden("chat-history-future.json")
+        file.writeBytes(cipher.encrypt(unsupported))
+        val store = newStore(file, cipher)
+        val originalBytes = file.readBytes()
+
+        assertEquals(HistoryLoad.Unsupported(77), store.loadOutcome("room-a"))
+        assertFalse("неизвестную схему нельзя перезаписать", store.save("room-a", emptyList()))
+        assertArrayEquals(originalBytes, file.readBytes())
+        assertFalse(File(dir, "history.enc.bak").exists())
     }
 
     @Test
@@ -221,22 +324,21 @@ class MessageStoreTest {
     }
 
     @Test
-    fun `failed decryption is quarantined and can be reset explicitly`() {
+    fun `failed decryption preserves an existing quarantine until explicit clear`() {
         val file = File(dir, "history.enc")
         val corrupt = ByteArray(32) { 9 }
         file.writeBytes(corrupt)
-        // Устаревший карантин должен освободить имя под новый.
-        File(dir, "history.enc.bak").writeBytes(byteArrayOf(1))
+        val existingBackup = byteArrayOf(1)
+        File(dir, "history.enc.bak").writeBytes(existingBackup)
         val cipher = FakeHistoryCipher().apply { failDecrypt = true }
         val store = newStore(file, cipher)
 
         assertEquals(HistoryLoad.Error, store.loadOutcome("room-a"))
 
         val backup = File(dir, "history.enc.bak")
-        assertTrue("битый файл уходит в карантин", backup.exists())
-        assertArrayEquals("старый .bak заменён новым", corrupt, backup.readBytes())
-        assertFalse("основной файл переименован, а не потерян", file.exists())
-        assertEquals("ключ исправен — не сбрасываем, .bak остаётся читаемым", 0, cipher.resetKeyCalls)
+        assertTrue("битый файл остаётся доступным", file.exists())
+        assertArrayEquals("существующий карантин не перезаписывается", existingBackup, backup.readBytes())
+        assertEquals("ключ исправен — не сбрасываем", 0, cipher.resetKeyCalls)
         assertEquals(HistoryLoad.Error, newStore(file, cipher).loadOutcome("room-a"))
         assertTrue(store.clear())
 

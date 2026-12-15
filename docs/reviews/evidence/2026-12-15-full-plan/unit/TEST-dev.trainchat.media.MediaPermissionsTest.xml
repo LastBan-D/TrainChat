@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="dev.trainchat.media.MediaPermissionsTest" tests="7" skipped="0" failures="0" errors="0" timestamp="2026-12-15T18:32:31.913Z" hostname="HOME-PC" time="4.15">
+  <properties/>
+  <testcase name="android 13 asks only for video" classname="dev.trainchat.media.MediaPermissionsTest" time="2.045"/>
+  <testcase name="android 12 external storage is full access" classname="dev.trainchat.media.MediaPermissionsTest" time="1.617"/>
+  <testcase name="android 12 asks for external storage" classname="dev.trainchat.media.MediaPermissionsTest" time="0.032"/>
+  <testcase name="android 14 denied is no access" classname="dev.trainchat.media.MediaPermissionsTest" time="0.021"/>
+  <testcase name="android 14 partial grant is access but not full access" classname="dev.trainchat.media.MediaPermissionsTest" time="0.012"/>
+  <testcase name="android 14 full grant is full access" classname="dev.trainchat.media.MediaPermissionsTest" time="0.015"/>
+  <testcase name="android 14 asks for video and selected media" classname="dev.trainchat.media.MediaPermissionsTest" time="0.014"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

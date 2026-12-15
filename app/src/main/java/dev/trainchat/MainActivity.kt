@@ -26,11 +26,15 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        setIntent(intent)
         handleIntent(intent)
     }
 
     private fun handleIntent(intent: Intent?) {
         if (intent?.getBooleanExtra(EXTRA_OPEN_CHAT, false) == true) {
+            // Extra потребляем один раз: пересоздание Activity или повторный
+            // вход из recents не должны снова открывать чат.
+            intent.removeExtra(EXTRA_OPEN_CHAT)
             AppGraph.requestOpenChat()
         }
     }

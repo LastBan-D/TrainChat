@@ -5,6 +5,7 @@ import dev.trainchat.crypto.MessageSigner
 import dev.trainchat.crypto.SoftwareDeviceIdentity
 import dev.trainchat.transport.FrameChannel
 import dev.trainchat.util.bestEffort
+import kotlin.coroutines.ContinuationInterceptor
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CancellationException
@@ -13,6 +14,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.MainCoroutineDispatcher
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
@@ -22,6 +24,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.SerializationException
 
@@ -64,12 +67,21 @@ class MessageSession(
     private val clock: () -> Long = { System.nanoTime() },
     private val handshakeTimeout: Duration = 5.seconds,
     private val protocolVersion: Int = PROTOCOL_VERSION,
-    private val workDispatcher: CoroutineDispatcher = Dispatchers.Default,
+    private val workDispatcher: CoroutineDispatcher =
+        (scope.coroutineContext[ContinuationInterceptor] as? CoroutineDispatcher)
+            ?.takeUnless { it is MainCoroutineDispatcher }
+            ?: Dispatchers.IO,
     /** Ключ подписи установки; proof строится внутри из Hello. */
     private val identity: DeviceIdentity = SoftwareDeviceIdentity,
     /** Комната, к которой привязаны подписи. */
     private val roomId: String = "",
+    /** Транскрипт handshake из SecureChannel: привязывает proof Hello к сессии. */
+    private val channelBinding: ByteArray = ByteArray(0),
+    /** Ожидаемый ключ хоста из QR (v5): несовпадение отклоняет подключение. */
+    private val pinnedPeerSigningKey: String? = null,
 ) {
+    private val channelBindingBase64: String =
+        if (channelBinding.isEmpty()) "" else java.util.Base64.getEncoder().encodeToString(channelBinding)
 
     private val _state = MutableStateFlow(MessageSessionState.Idle)
     val state: StateFlow<MessageSessionState> = _state.asStateFlow()
@@ -78,8 +90,8 @@ class MessageSession(
     val peer: StateFlow<DeviceInfo?> = _peer.asStateFlow()
 
     /** Причина штатного закрытия собеседником; null — обычный обрыв. */
-    private val _peerClosed = MutableStateFlow<String?>(null)
-    val peerClosed: StateFlow<String?> = _peerClosed.asStateFlow()
+    private val _peerClosed = MutableStateFlow<CloseReason?>(null)
+    val peerClosed: StateFlow<CloseReason?> = _peerClosed.asStateFlow()
 
     private val _welcomeReceived = MutableStateFlow(false)
     val welcomeReceived: StateFlow<Boolean> = _welcomeReceived.asStateFlow()
@@ -121,15 +133,17 @@ class MessageSession(
         // комнате, поэтому proof доказывает и владение ключом, и установку.
         val helloAuthToken = local.authToken
             .takeIf { local.role == Role.GUEST && it.isNotBlank() }
-        val helloSigningKey = identity.publicKeyBase64()
-        val helloKeyProof = identity.sign(
-            MessageSigner.helloPayload(
-                roomId = roomId,
-                deviceId = local.id,
-                authToken = helloAuthToken.orEmpty(),
-                role = local.role.name,
-            ),
-        )
+        val (helloSigningKey, helloKeyProof) = withContext(workDispatcher) {
+            identity.publicKeyBase64() to identity.sign(
+                MessageSigner.helloPayload(
+                    roomId = roomId,
+                    deviceId = local.id,
+                    authToken = helloAuthToken.orEmpty(),
+                    role = local.role.name,
+                    channelBinding = channelBindingBase64,
+                ),
+            )
+        }
 
         try {
             coroutineScope {
@@ -200,9 +214,15 @@ class MessageSession(
 
         when (message) {
             is Hello -> {
-                // Повторный Hello после готовности не должен превращать
-                // штатное закрытие в Failed.
-                if (handshake.isCompleted) return
+                // Replay Hello после завершения handshake отклоняем: смена
+                // ключа/роли посреди сессии недопустима, а повтор из другого
+                // соединения не пройдёт проверку channel binding.
+                if (handshake.isCompleted) {
+                    failure = "replayed hello"
+                    bestEffort { send(ProtocolError(code = "replay", detail = failure)) }
+                    _state.value = MessageSessionState.Failed
+                    return
+                }
                 if (message.protocolVersion != protocolVersion) {
                     failure = "protocol ${message.protocolVersion} != $protocolVersion"
                     bestEffort {
@@ -229,13 +249,21 @@ class MessageSession(
                             deviceId = message.deviceId.orEmpty(),
                             authToken = message.authToken.orEmpty(),
                             role = message.role.name,
+                            channelBinding = channelBindingBase64,
                         ),
                         signatureBase64 = proof,
                     )
-                if (!identityValid) {
-                    failure = "identity"
+                val pinnedMismatch = pinnedPeerSigningKey != null &&
+                    (peerKey != pinnedPeerSigningKey || peerKey.length > MAX_SIGNING_KEY_CHARS)
+                if (!identityValid || pinnedMismatch) {
+                    failure = if (pinnedMismatch) "host key mismatch" else "identity"
                     bestEffort {
-                        send(ProtocolError(code = "identity", detail = "bad key proof"))
+                        send(
+                            ProtocolError(
+                                code = "identity",
+                                detail = if (pinnedMismatch) "host key mismatch" else "bad key proof",
+                            ),
+                        )
                     }
                     handshake.completeExceptionally(HandshakeException(failure!!))
                     return
@@ -279,7 +307,7 @@ class MessageSession(
             }
 
             is Bye -> {
-                _peerClosed.value = message.reason ?: "closed"
+                _peerClosed.value = message.reason ?: CloseReason.Closed
                 _state.value = MessageSessionState.Closed
             }
 

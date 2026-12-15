@@ -56,6 +56,41 @@ class SecureChannelTest {
     }
 
     @Test
+    fun `channel binding is equal on both sides and unique per handshake`() = runTest {
+        suspend fun bind(channelPair: FakeLinkPair): Pair<ByteArray, ByteArray> {
+            val host = SecureChannel(
+                channelPair.a,
+                psk.copyOf(),
+                Role.HOST,
+                backgroundScope,
+                workDispatcher = UnconfinedTestDispatcher(testScheduler),
+            )
+            val guest = SecureChannel(
+                channelPair.b,
+                psk.copyOf(),
+                Role.GUEST,
+                backgroundScope,
+                workDispatcher = UnconfinedTestDispatcher(testScheduler),
+            )
+            val hostJob = launch { host.handshake() }
+            val guestJob = launch { guest.handshake() }
+            hostJob.join()
+            guestJob.join()
+            val result = host.channelBinding() to guest.channelBinding()
+            host.close()
+            guest.close()
+            return result
+        }
+
+        val first = bind(FakeLinkPair.create())
+        val second = bind(FakeLinkPair.create())
+
+        assertTrue(first.first.isNotEmpty())
+        assertArrayEquals(first.first, first.second)
+        assertFalse(first.first.contentEquals(second.first))
+    }
+
+    @Test
     fun `different psk fails handshake`() = runTest {
         val pair = FakeLinkPair.create()
         val host = SecureChannel(pair.a, ByteArray(32) { 1 }, Role.HOST, backgroundScope, workDispatcher = UnconfinedTestDispatcher(testScheduler))

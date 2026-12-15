@@ -44,13 +44,12 @@ import androidx.compose.ui.unit.dp
 import dev.trainchat.R
 import dev.trainchat.connect.ConnectionStatus
 import dev.trainchat.data.RoomHistoryEntry
-import dev.trainchat.data.RoomHistoryRepository
-import dev.trainchat.di.AppGraph
 import dev.trainchat.proto.Participant
 import dev.trainchat.ui.components.TcAvatar
 import dev.trainchat.ui.components.TcSectionHeader
 import dev.trainchat.ui.components.TcStatusPill
 import dev.trainchat.ui.components.connectionPresentation
+import dev.trainchat.ui.state.RoomsStateHolder
 import dev.trainchat.ui.util.formatRelativeTime
 
 @Composable
@@ -59,13 +58,14 @@ fun RoomsScreen(
     onJoinRoom: () -> Unit,
     onOpenWatch: () -> Unit,
     onOpenChat: () -> Unit,
+    state: RoomsStateHolder,
 ) {
-    val status by AppGraph.connection.status.collectAsState()
-    val peer by AppGraph.connection.peer.collectAsState()
-    val participants by AppGraph.connection.participants.collectAsState()
-    val isHost = AppGraph.connection.isHost
-    val localId = AppGraph.connection.localParticipantId
-    val history by RoomHistoryRepository.entries.collectAsState()
+    val status by state.connection.status.collectAsState()
+    val peer by state.connection.peer.collectAsState()
+    val participants by state.connection.participants.collectAsState()
+    val isHost = state.connection.isHost
+    val localId = state.connection.localParticipantId
+    val history by state.history.collectAsState()
 
     val recentRooms = remember(history) { buildRecentRoomRows(history) }
 
@@ -83,7 +83,7 @@ fun RoomsScreen(
     ) {
         item {
             Text(
-                text = "Комнаты",
+                text = stringResource(R.string.common_rooms),
                 style = MaterialTheme.typography.headlineMedium,
                 fontWeight = FontWeight.Bold,
             )
@@ -104,7 +104,7 @@ fun RoomsScreen(
                     localId = localId,
                     onToggleReady = {
                         val me = participants.firstOrNull { it.id == localId }
-                        AppGraph.connection.setLocalReady(!(me?.ready ?: false))
+                        state.connection.setLocalReady(!(me?.ready ?: false))
                     },
                     onOpenWatch = onOpenWatch,
                     onOpenChat = onOpenChat,
@@ -118,13 +118,13 @@ fun RoomsScreen(
                         onClick = onCreateRoom,
                         modifier = Modifier.weight(1f).height(48.dp),
                     ) {
-                        Text("Создать комнату")
+                        Text(stringResource(R.string.common_create_room))
                     }
                     FilledTonalButton(
                         onClick = onJoinRoom,
                         modifier = Modifier.weight(1f).height(48.dp),
                     ) {
-                        Text("Присоединиться")
+                        Text(stringResource(R.string.common_join_room))
                     }
                 }
             }
@@ -145,7 +145,7 @@ fun RoomsScreen(
                             style = MaterialTheme.typography.titleMedium,
                         )
                         Text(
-                            text = AppGraph.connection.error.value
+                            text = state.connection.error.value
                                 ?: stringResource(R.string.rooms_error_fallback),
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onErrorContainer,
@@ -160,7 +160,7 @@ fun RoomsScreen(
                 title = stringResource(R.string.rooms_recent_title),
                 actionLabel = if (history.isNotEmpty()) stringResource(R.string.common_clear) else null,
                 onAction = if (history.isNotEmpty()) {
-                    { RoomHistoryRepository.clearAsync() }
+                    state::clearHistory
                 } else {
                     null
                 },
@@ -203,7 +203,7 @@ fun RoomsScreen(
             confirmButton = {
                 TextButton(onClick = {
                     confirmClose = false
-                    AppGraph.connection.closeRoom()
+                    state.connection.closeRoom()
                 }) { Text(stringResource(R.string.common_close)) }
             },
             dismissButton = {
@@ -233,7 +233,7 @@ fun RoomsScreen(
                     if (entry.wasHost) {
                         onCreateRoom()
                     } else {
-                        AppGraph.connection.join(entry.toPayload())
+                        state.connection.join(entry.toPayload())
                     }
                 }) { Text(if (entry.wasHost) stringResource(R.string.common_create) else stringResource(R.string.common_join)) }
             },

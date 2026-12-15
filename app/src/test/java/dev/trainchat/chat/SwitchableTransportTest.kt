@@ -2,9 +2,13 @@ package dev.trainchat.chat
 
 import dev.trainchat.crypto.DeviceIdentity
 import dev.trainchat.crypto.SoftwareDeviceIdentity
+import dev.trainchat.proto.ChatAck
 import dev.trainchat.proto.ChatMessageWire
 import dev.trainchat.proto.DeviceInfo
+import dev.trainchat.proto.Message
 import dev.trainchat.proto.MessageSession
+import dev.trainchat.proto.PlaybackAction
+import dev.trainchat.proto.PlaybackCommand
 import dev.trainchat.proto.Role
 import dev.trainchat.transport.FakeLinkPair
 import java.security.KeyPairGenerator
@@ -97,6 +101,61 @@ class SwitchableTransportTest {
             listOf("host", "second"),
             host.participants.value.map { it.id },
         )
+    }
+
+    @Test
+    fun `host accepts only signed playback commands and acks from the verified participant`() = runTest {
+        val (firstHost, firstGuest) = connect("first")
+        val (secondHost, secondGuest) = connect("second")
+        val host = SwitchableTransport(backgroundScope).apply { configureLocal("host", "Host") }
+        val second = SwitchableTransport(backgroundScope).apply { configureLocal("second", "Second") }
+        assertTrue(host.attachHostPeer(firstHost))
+        assertTrue(host.attachHostPeer(secondHost))
+        second.attach(secondGuest)
+
+        val received = mutableListOf<Message>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            host.incoming.collect { received += it }
+        }
+        val relayed = mutableListOf<Message>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            second.incoming.collect { relayed += it }
+        }
+
+        val unsignedCommand = PlaybackCommand(PlaybackAction.SEEK, 1_000, senderId = "first")
+        val wrongKeyCommand = unsignedCommand.copy(
+            senderKey = EphemeralIdentity().publicKeyBase64(),
+        ).let { it.copy(signature = EphemeralIdentity().sign(canonicalPayload("", it))) }
+        val validCommand = PlaybackCommand(
+            action = PlaybackAction.SEEK,
+            positionMs = 2_000,
+            senderId = "first",
+            senderKey = SoftwareDeviceIdentity.publicKeyBase64(),
+        ).let { it.copy(signature = SoftwareDeviceIdentity.sign(canonicalPayload("", it))) }
+
+        val unsignedAck = ChatAck(id = "m1", read = true, senderId = "first", to = "host")
+        val validAck = ChatAck(
+            id = "m2",
+            read = true,
+            senderId = "first",
+            to = "host",
+            senderKey = SoftwareDeviceIdentity.publicKeyBase64(),
+        ).let { it.copy(signature = SoftwareDeviceIdentity.sign(canonicalPayload("", it))) }
+
+        firstGuest.send(unsignedCommand)
+        firstGuest.send(wrongKeyCommand)
+        firstGuest.send(unsignedAck)
+        firstGuest.send(validCommand)
+        firstGuest.send(validAck)
+        runCurrent()
+
+        val commands = received.filterIsInstance<PlaybackCommand>()
+        val acks = received.filterIsInstance<ChatAck>()
+        assertEquals(listOf(2_000L), commands.map { it.positionMs })
+        assertEquals(listOf("m2"), acks.map { it.id })
+        assertEquals("first", acks.single().senderId)
+        // Команды гостя не ретранслируются другим гостям.
+        assertTrue(relayed.none { it is PlaybackCommand })
     }
 
     private fun TestScope.connect(id: String): Pair<MessageSession, MessageSession> {

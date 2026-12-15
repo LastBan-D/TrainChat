@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="dev.trainchat.ui.screens.RecentRoomsTest" tests="4" skipped="0" failures="0" errors="0" timestamp="2026-12-15T17:20:09.243Z" hostname="HOME-PC" time="0.041">
+  <properties/>
+  <testcase name="three rooms with same peer are three rows" classname="dev.trainchat.ui.screens.RecentRoomsTest" time="0.011"/>
+  <testcase name="host and guest records of one room collapse to the freshest" classname="dev.trainchat.ui.screens.RecentRoomsTest" time="0.008"/>
+  <testcase name="broken psk does not crash row building" classname="dev.trainchat.ui.screens.RecentRoomsTest" time="0.01"/>
+  <testcase name="rows keep same-name rooms distinguishable" classname="dev.trainchat.ui.screens.RecentRoomsTest" time="0.009"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

@@ -1,0 +1,148 @@
+12-15 20:59:03.866  6967  6984 I TestRunner: started: libraryToolbarOpensSystemDocumentPicker(dev.trainchat.MainActivitySmokeTest)
+12-15 20:59:03.882  6967  6984 D IdlingRegistry: Registering idling resources: [androidx.compose.ui.test.EspressoLink@3ceda97]
+12-15 20:59:03.888  6967  6984 W Settings: Setting always_finish_activities has moved from android.provider.Settings.System to android.provider.Settings.Global, returning read-only value.
+12-15 20:59:03.901   734   800 D SplashScreenView: Build android.window.SplashScreenView{2e81e3f V.E...... ......ID 0,0-0,0}
+12-15 20:59:03.901   734   800 D SplashScreenView: Icon: view: null drawable: null size: 0
+12-15 20:59:03.901   734   800 D SplashScreenView: Branding: view: android.view.View{9c6430c G.ED..... ......I. 0,0-0,0 #10204a6 android:id/splashscreen_branding_view} drawable: null size w: 0 h: 0
+12-15 20:59:03.914  6967  6967 D LifecycleMonitor: Lifecycle status change: dev.trainchat.MainActivity@b4699fa in: PRE_ON_CREATE
+12-15 20:59:03.915  6967  6967 V ActivityScenario: Activity lifecycle changed event received but ignored because the reported transition was not ON_CREATE while the last known transition was PRE_ON_CREATE
+12-15 20:59:03.924   361   390 D goldfish-address-space: claimShared: Ask to claim region [0x3ec9a4000 0x3ed348000]
+12-15 20:59:03.929   361   390 D goldfish-address-space: claimShared: Ask to claim region [0x3ed348000 0x3edcec000]
+12-15 20:59:03.931   361   390 D goldfish-address-space: claimShared: Ask to claim region [0x3f0000000 0x3f09a4000]
+12-15 20:59:03.946  6967  6967 D LifecycleMonitor: Lifecycle status change: dev.trainchat.MainActivity@b4699fa in: CREATED
+12-15 20:59:03.947  6967  6967 V ActivityScenario: Update currentActivityStage to CREATED, currentActivity=dev.trainchat.MainActivity@b4699fa
+12-15 20:59:03.948  6967  6967 D LifecycleMonitor: Lifecycle status change: dev.trainchat.MainActivity@b4699fa in: STARTED
+12-15 20:59:03.961  6967  6967 V ActivityScenario: Update currentActivityStage to STARTED, currentActivity=dev.trainchat.MainActivity@b4699fa
+12-15 20:59:03.964  6967  6967 D LifecycleMonitor: Lifecycle status change: dev.trainchat.MainActivity@b4699fa in: RESUMED
+12-15 20:59:03.965  6967  6967 V ActivityScenario: Update currentActivityStage to RESUMED, currentActivity=dev.trainchat.MainActivity@b4699fa
+12-15 20:59:04.030  1288  1288 I GsaVoiceInteractionSrv: Handling ACTION_STOP_HOTWORD
+12-15 20:59:04.032  1288  1288 E HwDetectorWithState: a: 3
+12-15 20:59:04.034   550   870 D ConnectivityService: requestNetwork for uid/pid:10164/6967 activeRequest: null callbackRequest: 198 [NetworkRequest [ REQUEST id=199, [ Capabilities: INTERNET&NOT_RESTRICTED&TRUSTED&NOT_VCN_MANAGED Uid: 10164 RequestorUid: 10164 RequestorPkg: dev.trainchat.debug] ]] callback flags: 0 priority: 2147483647
+12-15 20:59:04.035   550   667 D ConnectivityService: NetReassign [199 : null → 100]
+12-15 20:59:04.038   550   660 D WifiNetworkFactory: got request NetworkRequest [ REQUEST id=199, [ Capabilities: INTERNET&NOT_RESTRICTED&TRUSTED&NOT_VCN_MANAGED Uid: 10164 RequestorUid: 10164 RequestorPkg: dev.trainchat.debug] ]
+12-15 20:59:04.038   550   660 D UntrustedWifiNetworkFactory: got request NetworkRequest [ REQUEST id=199, [ Capabilities: INTERNET&NOT_RESTRICTED&TRUSTED&NOT_VCN_MANAGED Uid: 10164 RequestorUid: 10164 RequestorPkg: dev.trainchat.debug] ]
+12-15 20:59:04.039   550   660 D OemPaidWifiNetworkFactory: got request NetworkRequest [ REQUEST id=199, [ Capabilities: INTERNET&NOT_RESTRICTED&TRUSTED&NOT_VCN_MANAGED Uid: 10164 RequestorUid: 10164 RequestorPkg: dev.trainchat.debug] ]
+12-15 20:59:04.078   361   390 D goldfish-address-space: claimShared: Ask to claim region [0x3f0fd0000 0x3f1974000]
+12-15 20:59:04.117   361   390 D goldfish-address-space: claimShared: Ask to claim region [0x3f21fe000 0x3f2ba2000]
+12-15 20:59:04.134   361   390 D goldfish-address-space: claimShared: Ask to claim region [0x3f4000000 0x3f49a4000]
+12-15 20:59:04.142   550   572 I ActivityTaskManager: Displayed dev.trainchat.debug/dev.trainchat.MainActivity: +249ms
+12-15 20:59:04.167  1209  1209 I GoogleInputMethodService: GoogleInputMethodService.onFinishInput():3420 
+12-15 20:59:04.168  1209  1209 I GoogleInputMethodService: GoogleInputMethodService.onStartInput():2002 
+12-15 20:59:04.173  1209  1209 I DeviceUnlockedTag: DeviceUnlockedTag.notifyDeviceLockStatusChanged():31 Notify device unlocked.
+12-15 20:59:04.464   415   524 D AudioFlinger: mixer(0x711c23b58a70) throttle end: throttle time(33)
+12-15 20:59:04.502   550  1809 W InputManager-JNI: Input channel object 'fdac236 Splash Screen dev.trainchat.debug (client)' was disposed without first being removed with the input manager!
+12-15 20:59:04.584  6967  6975 I trainchat.debu: JIT allocated 50KB for compiled code of void androidx.compose.foundation.text.CoreTextFieldKt.CoreTextField(androidx.compose.ui.text.input.TextFieldValue, kotlin.jvm.functions.Function1, androidx.compose.ui.Modifier, androidx.compose.ui.text.TextStyle, androidx.compose.ui.text.input.VisualTransformation, kotlin.jvm.functions.Function1, androidx.compose.foundation.interaction.MutableInteractionSource, androidx.compose.ui.graphics.Brush, boolean, int, int, androidx.compose.ui.text.input.ImeOptions, androidx.compose.foundation.text.KeyboardActions, boolean, boolean, kotlin.jvm.functions.Function3, androidx.compose.foundation.text.TextFieldScrollerPosition, androidx.compose.runtime.Composer, int, int, int)
+12-15 20:59:04.586  6967  6975 I trainchat.debu: Compiler allocated 7839KB to compile void androidx.compose.foundation.text.CoreTextFieldKt.CoreTextField(androidx.compose.ui.text.input.TextFieldValue, kotlin.jvm.functions.Function1, androidx.compose.ui.Modifier, androidx.compose.ui.text.TextStyle, androidx.compose.ui.text.input.VisualTransformation, kotlin.jvm.functions.Function1, androidx.compose.foundation.interaction.MutableInteractionSource, androidx.compose.ui.graphics.Brush, boolean, int, int, androidx.compose.ui.text.input.ImeOptions, androidx.compose.foundation.text.KeyboardActions, boolean, boolean, kotlin.jvm.functions.Function3, androidx.compose.foundation.text.TextFieldScrollerPosition, androidx.compose.runtime.Composer, int, int, int)
+12-15 20:59:04.973  6967  6984 D UiDevice: Waiting 10000ms for SearchCondition[findObject=BySelector [DESC='\QДобавить фильм\E']].
+12-15 20:59:04.974  6967  6984 D UiDevice: Retrieving node with selector: BySelector [DESC='\QДобавить фильм\E'].
+12-15 20:59:05.435  6967  6996 D EGL_emulation: app_time_stats: avg=21.35ms min=3.83ms max=282.30ms count=46
+12-15 20:59:06.030  6967  6984 D UiObject2: Clicking on (992, 233).
+12-15 20:59:06.030  6967  6984 W UiObject2: Clicking on non-clickable object: android.view.accessibility.AccessibilityNodeInfo@2161d; boundsInParent: Rect(0, 0 - 0, 0); boundsInScreen: Rect(959, 200 - 1025, 266); packageName: dev.trainchat.debug; className: android.view.View; text: null; error: null; maxTextLength: -1; stateDescription: null; contentDescription: Добавить фильм; tooltipText: null; viewIdResName: null; checkable: false; checked: false; focusable: false; focused: false; selected: false; clickable: false; longClickable: false; contextClickable: false; enabled: true; password: false; scrollable: false; importantForAccessibility: true; visible: true; actions: [AccessibilityAction: ACTION_ACCESSIBILITY_FOCUS - null, AccessibilityAction: ACTION_SET_SELECTION - null, AccessibilityAction: ACTION_NEXT_AT_MOVEMENT_GRANULARITY - null, AccessibilityAction: ACTION_PREVIOUS_AT_MOVEMENT_GRANULARITY - null]
+12-15 20:59:06.081   415   524 D AudioFlinger: mixer(0x711c23b58a70) throttle end: throttle time(44)
+12-15 20:59:06.093  6967  6984 W GestureController: Gestures took longer than expected (61ms >> 16ms), device might be in a busy state.
+12-15 20:59:06.095  6967  6984 D UiDevice: Waiting 15000ms for SearchCondition[hasObject=BySelector [PKG='com\.(android|google\.android)\.documentsui']].
+12-15 20:59:06.095  6967  6984 D UiDevice: Searching for node with selector: BySelector [PKG='com\.(android|google\.android)\.documentsui'].
+12-15 20:59:06.148  6967  6967 D LifecycleMonitor: Lifecycle status change: dev.trainchat.MainActivity@b4699fa in: PAUSED
+12-15 20:59:06.149  6967  6967 V ActivityScenario: Update currentActivityStage to PAUSED, currentActivity=dev.trainchat.MainActivity@b4699fa
+12-15 20:59:06.190  4292  4292 D PickActivity: Created new state object: State{action=3, acceptMimes=[video/*], allowMultiple=false, localOnly=false, stack=DocumentStack{root=null, docStack=[], stackTouched=false}, dirConfigs={}, excludedAuthorities=[], openableOnly=false, restrictScopeStorage=true, sortModel=SortModel{dimensions={16908304=SortDimension{id=16908304, labelId=2131755247, dataType=0, sortCapability=0, defaultSortDirection=1, sortDirection=0, visibility=4}, 16908310=SortDimension{id=16908310, labelId=2131755241, dataType=0, sortCapability=3, defaultSortDirection=1, sortDirection=0, visibility=0}, 2131296377=SortDimension{id=2131296377, labelId=2131755234, dataType=1, sortCapability=3, defaultSortDirection=2, sortDirection=0, visibility=0}, 2131296425=SortDimension{id=2131296425, labelId=2131755238, dataType=0, sortCapability=3, defaultSortDirection=1, sortDirection=0, visibility=0}, 2131296571=SortDimension{id=2131296571, labelId=2131755244, dataType=1, sortCapability=3, defaultSortDirection=1, sortDirection=0, visibility=0}}, defaultDimensionId=0, sortedDimension=null}}
+12-15 20:59:06.190  4292  4292 D DrawerController: Calculated drawer width:280.0
+12-15 20:59:06.207  4292  4292 D PickerActionHandler: Load last accessed stack.
+12-15 20:59:06.207  4292  4292 D PickerActionHandler: Attempting to load last used stack for calling package.
+12-15 20:59:06.213  4292  4292 D ProvidersAccess: Matched roots: [Root{userId=0, authority=null, rootId=null, title=Recent, isUsb=false, isSd=false, isMtp=false} @ content:/root/null, Root{userId=0, authority=com.android.externalstorage.documents, rootId=primary, title=sdk_gphone64_x86_64, isUsb=false, isSd=false, isMtp=false} @ content://com.android.externalstorage.documents/root/primary, Root{userId=0, authority=com.android.providers.downloads.documents, rootId=downloads, title=Downloads, isUsb=false, isSd=false, isMtp=false} @ content://com.android.providers.downloads.documents/root/downloads, Root{userId=0, authority=com.android.providers.media.documents, rootId=videos_root, title=Videos, isUsb=false, isSd=false, isMtp=false} @ content://com.android.providers.media.documents/root/videos_root]
+12-15 20:59:06.213  4292  4292 D DocumentStack: Root changed to: Root{userId=0, authority=null, rootId=null, title=Recent, isUsb=false, isSd=false, isMtp=false} @ content:/root/null
+12-15 20:59:06.213  4292  4292 D DocumentStack: Adding doc to stack: DocumentInfo{docId=null, userId=0, name=null, mimeType=null, isContainer=false, isDirectory=false, isArchive=false, isInArchive=false, isPartial=false, isVirtual=false, isDeleteSupported=false, isCreateSupported=false, isMoveSupported=false, isRenameSupported=false, isMetadataSupported=false, isBlockedFromTree=false} @ content:/document/null
+12-15 20:59:06.215  4292  4292 E oid.documentsu: No package ID ff found for ID 0xffffffff.
+12-15 20:59:06.218  4292  4292 D DirectoryFragment: Creating new fragment null directory
+12-15 20:59:06.224  4292  4292 W SelectionTracker: Setting gestureTooltypes is likely to result in unexpected behavior.
+12-15 20:59:06.225  4292  4292 D AbstractActionHandler: Creating new loader recents.
+12-15 20:59:06.226  4292  4401 W RefreshTask: Failed to refresh
+12-15 20:59:06.226  4292  4401 W RefreshTask: java.lang.NullPointerException: name
+12-15 20:59:06.226  4292  4401 W RefreshTask: 	at java.util.Objects.requireNonNull(Objects.java:245)
+12-15 20:59:06.226  4292  4401 W RefreshTask: 	at android.content.ContentResolver.acquireUnstableContentProviderClient(ContentResolver.java:2629)
+12-15 20:59:06.226  4292  4401 W RefreshTask: 	at com.android.documentsui.DocumentsApplication.acquireUnstableProviderOrThrow(DocumentsApplication.java:85)
+12-15 20:59:06.226  4292  4401 W RefreshTask: 	at com.android.documentsui.RefreshTask.run(RefreshTask.java:108)
+12-15 20:59:06.226  4292  4401 W RefreshTask: 	at com.android.documentsui.RefreshTask.run(RefreshTask.java:43)
+12-15 20:59:06.226  4292  4401 W RefreshTask: 	at com.android.documentsui.base.CheckedTask.doInBackground(CheckedTask.java:65)
+12-15 20:59:06.226  4292  4401 W RefreshTask: 	at android.os.AsyncTask$3.call(AsyncTask.java:394)
+12-15 20:59:06.226  4292  4401 W RefreshTask: 	at java.util.concurrent.FutureTask.run(FutureTask.java:266)
+12-15 20:59:06.226  4292  4401 W RefreshTask: 	at com.android.documentsui.ProviderExecutor.run(ProviderExecutor.java:104)
+12-15 20:59:06.226  4292  4292 E oid.documentsu: No package ID ff found for ID 0xffffffff.
+12-15 20:59:06.227  4292  6719 D ProvidersAccess: Matched roots: [Root{userId=0, authority=null, rootId=null, title=Recent, isUsb=false, isSd=false, isMtp=false} @ content:/root/null, Root{userId=0, authority=com.android.externalstorage.documents, rootId=primary, title=sdk_gphone64_x86_64, isUsb=false, isSd=false, isMtp=false} @ content://com.android.externalstorage.documents/root/primary, Root{userId=0, authority=com.android.providers.downloads.documents, rootId=downloads, title=Downloads, isUsb=false, isSd=false, isMtp=false} @ content://com.android.providers.downloads.documents/root/downloads, Root{userId=0, authority=com.android.providers.media.documents, rootId=videos_root, title=Videos, isUsb=false, isSd=false, isMtp=false} @ content://com.android.providers.media.documents/root/videos_root]
+12-15 20:59:06.228  4292  7098 D ProvidersAccess: Matched roots: [Root{userId=0, authority=null, rootId=null, title=Recent, isUsb=false, isSd=false, isMtp=false} @ content:/root/null, Root{userId=0, authority=com.android.externalstorage.documents, rootId=primary, title=sdk_gphone64_x86_64, isUsb=false, isSd=false, isMtp=false} @ content://com.android.externalstorage.documents/root/primary, Root{userId=0, authority=com.android.providers.downloads.documents, rootId=downloads, title=Downloads, isUsb=false, isSd=false, isMtp=false} @ content://com.android.providers.downloads.documents/root/downloads, Root{userId=0, authority=com.android.providers.media.documents, rootId=videos_root, title=Videos, isUsb=false, isSd=false, isMtp=false} @ content://com.android.providers.media.documents/root/videos_root]
+12-15 20:59:06.240  4292  4292 V RefreshTask: Provider does not support refresh and did not refresh
+12-15 20:59:06.246  4292  4292 E oid.documentsu: No package ID ff found for ID 0xffffffff.
+12-15 20:59:06.270   361   390 D goldfish-address-space: claimShared: Ask to claim region [0x3ee944000 0x3ef2e8000]
+12-15 20:59:06.273   361   390 D goldfish-address-space: claimShared: Ask to claim region [0x3ec9a4000 0x3ed348000]
+12-15 20:59:06.278   361   390 D goldfish-address-space: claimShared: Ask to claim region [0x3ed348000 0x3edcec000]
+12-15 20:59:06.291  4292  7102 I ProvidersCache: Provider returned no roots. Possibly naughty: com.google.android.apps.docs.storage
+12-15 20:59:06.318  4292  4292 E oid.documentsu: No package ID ff found for ID 0xffffffff.
+12-15 20:59:06.329  4292  7098 D ProvidersAccess: Matched roots: [Root{userId=0, authority=null, rootId=null, title=Recent, isUsb=false, isSd=false, isMtp=false} @ content:/root/null, Root{userId=0, authority=com.android.externalstorage.documents, rootId=primary, title=sdk_gphone64_x86_64, isUsb=false, isSd=false, isMtp=false} @ content://com.android.externalstorage.documents/root/primary, Root{userId=0, authority=com.android.providers.downloads.documents, rootId=downloads, title=Downloads, isUsb=false, isSd=false, isMtp=false} @ content://com.android.providers.downloads.documents/root/downloads, Root{userId=0, authority=com.android.providers.media.documents, rootId=videos_root, title=Videos, isUsb=false, isSd=false, isMtp=false} @ content://com.android.providers.media.documents/root/videos_root]
+12-15 20:59:06.353   550   572 I ActivityTaskManager: Displayed com.google.android.documentsui/com.android.documentsui.picker.PickActivity: +281ms
+12-15 20:59:06.359  4292  6719 D MultiRootDocsLoader: Found 2 of 2 queries done
+12-15 20:59:06.393  4292  4292 E oid.documentsu: No package ID ff found for ID 0xffffffff.
+12-15 20:59:06.421  4292  4292 D AbstractActionHandler: Loader has finished for: content:/document/null
+12-15 20:59:06.422  4292  4292 I Model   : Updating model with new result set.
+12-15 20:59:06.422  4292  4292 D DirectoryFragment: Received model update. Loading=false
+12-15 20:59:06.423  4292  4292 D DefaultSelectionTracker: Ignoring onDataSetChange. No active selection.
+12-15 20:59:06.429  1209  1209 I GoogleInputMethodService: GoogleInputMethodService.onFinishInput():3420 
+12-15 20:59:06.430  1209  1209 I GoogleInputMethodService: GoogleInputMethodService.onStartInput():2002 
+12-15 20:59:06.435  1209  1209 I DeviceUnlockedTag: DeviceUnlockedTag.notifyDeviceLockStatusChanged():31 Notify device unlocked.
+12-15 20:59:06.450  6967  6996 D EGL_emulation: app_time_stats: avg=48.03ms min=3.87ms max=709.31ms count=18
+12-15 20:59:06.646   550   575 I system_server: Explicit concurrent copying GC freed 94995(3543KB) AllocSpace objects, 14(376KB) LOS objects, 49% free, 16MB/33MB, paused 467us,87us total 138.047ms
+12-15 20:59:06.776  6967  6996 D OpenGLRenderer: endAllActiveAnimators on 0x72bbd6545640 (UnprojectedRipple) with handle 0x72bae6521450
+12-15 20:59:06.784  6967  6967 D LifecycleMonitor: Lifecycle status change: dev.trainchat.MainActivity@b4699fa in: STOPPED
+12-15 20:59:06.784  6967  6967 V ActivityScenario: Update currentActivityStage to STOPPED, currentActivity=dev.trainchat.MainActivity@b4699fa
+12-15 20:59:07.124  6967  6984 D UiDevice: Pressing back button.
+12-15 20:59:07.155   361   390 D goldfish-address-space: claimShared: Ask to claim region [0x3ee318000 0x3ee944000]
+12-15 20:59:07.204  6967  6967 D LifecycleMonitor: Lifecycle status change: dev.trainchat.MainActivity@b4699fa in: RESTARTED
+12-15 20:59:07.204  6967  6967 V ActivityScenario: Update currentActivityStage to RESTARTED, currentActivity=dev.trainchat.MainActivity@b4699fa
+12-15 20:59:07.204  6967  6967 D LifecycleMonitor: Lifecycle status change: dev.trainchat.MainActivity@b4699fa in: STARTED
+12-15 20:59:07.204  6967  6967 V ActivityScenario: Update currentActivityStage to STARTED, currentActivity=dev.trainchat.MainActivity@b4699fa
+12-15 20:59:07.208  6967  6967 D LifecycleMonitor: Lifecycle status change: dev.trainchat.MainActivity@b4699fa in: RESUMED
+12-15 20:59:07.208  6967  6967 V ActivityScenario: Update currentActivityStage to RESUMED, currentActivity=dev.trainchat.MainActivity@b4699fa
+12-15 20:59:07.236   361   390 D goldfish-address-space: claimShared: Ask to claim region [0x3ec000000 0x3ec9a4000]
+12-15 20:59:07.252   361   390 D goldfish-address-space: claimShared: Ask to claim region [0x3f0000000 0x3f09a4000]
+12-15 20:59:07.253   361   390 D goldfish-address-space: claimShared: Ask to claim region [0x3f09a4000 0x3f1348000]
+12-15 20:59:07.301  1209  1209 I GoogleInputMethodService: GoogleInputMethodService.onFinishInput():3420 
+12-15 20:59:07.301  1209  1209 I GoogleInputMethodService: GoogleInputMethodService.onStartInput():2002 
+12-15 20:59:07.302  1209  1209 I DeviceUnlockedTag: DeviceUnlockedTag.notifyDeviceLockStatusChanged():31 Notify device unlocked.
+12-15 20:59:07.742   550  1704 W InputManager-JNI: Input channel object 'dce3d91 com.google.android.documentsui/com.android.documentsui.picker.PickActivity (client)' was disposed without first being removed with the input manager!
+12-15 20:59:07.787   734   800 D SplashScreenView: Build android.window.SplashScreenView{c535ed3 V.E...... ......ID 0,0-0,0}
+12-15 20:59:07.787   734   800 D SplashScreenView: Icon: view: null drawable: null size: 0
+12-15 20:59:07.787   734   800 D SplashScreenView: Branding: view: android.view.View{95da10 G.ED..... ......I. 0,0-0,0 #10204a6 android:id/splashscreen_branding_view} drawable: null size w: 0 h: 0
+12-15 20:59:07.791  6967  6967 D LifecycleMonitor: Lifecycle status change: dev.trainchat.MainActivity@b4699fa in: PAUSED
+12-15 20:59:07.792  6967  6967 V ActivityScenario: Update currentActivityStage to PAUSED, currentActivity=dev.trainchat.MainActivity@b4699fa
+12-15 20:59:07.822   361   390 D goldfish-address-space: claimShared: Ask to claim region [0x3ee944000 0x3ef2e8000]
+12-15 20:59:07.830   361   390 D goldfish-address-space: claimShared: Ask to claim region [0x3ec9a4000 0x3ed348000]
+12-15 20:59:07.840   361   390 D goldfish-address-space: claimShared: Ask to claim region [0x3ed348000 0x3edcec000]
+12-15 20:59:07.855   361   390 D goldfish-address-space: claimShared: Ask to claim region [0x3f1348000 0x3f1cec000]
+12-15 20:59:07.858   361   390 D goldfish-address-space: claimShared: Ask to claim region [0x3f1cec000 0x3f2690000]
+12-15 20:59:07.871   361   390 D goldfish-address-space: claimShared: Ask to claim region [0x3f4000000 0x3f49a4000]
+12-15 20:59:07.902  1515  1515 I A       : onApplyWindowInsets: systemWindowInsets=Insets{left=0, top=145, right=0, bottom=132}
+12-15 20:59:07.902  1515  1515 I A       : onApplyWindowInsets: Adjusting for display cutouts. Safe insets: left=0, top=136, right=0, bottom=0
+12-15 20:59:07.902  1515  1515 I A       : onApplyWindowInsets: systemWindowInsets=Insets{left=0, top=145, right=0, bottom=132}
+12-15 20:59:07.906   361   390 D goldfish-address-space: claimShared: Ask to claim region [0x3ec9a4000 0x3ed348000]
+12-15 20:59:07.909   550  1704 W InputManager-JNI: Input channel object 'a475bec dev.trainchat.debug.test/androidx.test.core.app.InstrumentationActivityInvoker$EmptyActivity (client)' was disposed without first being removed with the input manager!
+12-15 20:59:07.913   361   390 D goldfish-address-space: claimShared: Ask to claim region [0x3ed348000 0x3edcec000]
+12-15 20:59:07.914   361   390 D goldfish-address-space: claimShared: Ask to claim region [0x3f1cec000 0x3f2690000]
+12-15 20:59:07.920   550  1864 W InputManager-JNI: Input channel object 'a86ea66 Splash Screen dev.trainchat.debug.test (client)' was disposed without first being removed with the input manager!
+12-15 20:59:07.943  1288  1288 I GsaVoiceInteractionSrv: Handling ACTION_START_HOTWORD
+12-15 20:59:07.946   361   390 D goldfish-address-space: claimShared: Ask to claim region [0x3f1348000 0x3f1cec000]
+12-15 20:59:07.952  1288  1288 I GsaVoiceInteractionSrv: disregardVoiceMatch: false
+12-15 20:59:07.953  1288  1288 I GsaVoiceInteractionSrv: Cannot start hotword, hotword has been explicitly disabled.
+12-15 20:59:07.958   361   390 D goldfish-address-space: claimShared: Ask to claim region [0x3f4000000 0x3f49a4000]
+12-15 20:59:07.959   361   390 D goldfish-address-space: claimShared: Ask to claim region [0x3f49a4000 0x3f5348000]
+12-15 20:59:07.998  1515  1555 I OpenGLRenderer: Davey! duration=8014ms; Flags=1, FrameTimelineVsyncId=11346, IntendedVsync=1024753192038, Vsync=1024753192038, InputEventId=0, HandleInputStart=1024755157200, AnimationStart=1024755180500, PerformTraversalsStart=1024755213200, DrawStart=1024852072900, FrameDeadline=1024786525370, FrameInterval=1024754971900, FrameStartTime=16666666, SyncQueued=1024852241600, SyncStart=1024853248300, IssueDrawCommandsStart=1024854102800, SwapBuffers=1024854596800, FrameCompleted=1032768421800, DequeueBufferDuration=27600, QueueBufferDuration=3490500, GpuCompleted=1032768421800, SwapBuffersCompleted=1024875471600, DisplayPresentTime=281479271743489, 
+12-15 20:59:08.040   361   390 D goldfish-address-space: claimShared: Ask to claim region [0x3edcec000 0x3ee318000]
+12-15 20:59:08.096  1209  1209 I GoogleInputMethodService: GoogleInputMethodService.onFinishInput():3420 
+12-15 20:59:08.096  1209  1209 I GoogleInputMethodService: GoogleInputMethodService.onStartInput():2002 
+12-15 20:59:08.097   734   826 D EGL_emulation: app_time_stats: avg=751.63ms min=28.94ms max=3934.47ms count=6
+12-15 20:59:08.098  1209  1209 I DeviceUnlockedTag: DeviceUnlockedTag.notifyDeviceLockStatusChanged():31 Notify device unlocked.
+12-15 20:59:08.101   734   826 D EGL_emulation: app_time_stats: avg=740.02ms min=10.52ms max=3917.59ms count=6
+12-15 20:59:08.470  6967  6967 D LifecycleMonitor: Lifecycle status change: dev.trainchat.MainActivity@b4699fa in: STOPPED
+12-15 20:59:08.471  6967  6967 V ActivityScenario: Update currentActivityStage to STOPPED, currentActivity=dev.trainchat.MainActivity@b4699fa
+12-15 20:59:08.504  6967  6967 D LifecycleMonitor: Lifecycle status change: dev.trainchat.MainActivity@b4699fa in: DESTROYED
+12-15 20:59:08.505  6967  6967 V ActivityScenario: Update currentActivityStage to DESTROYED, currentActivity=null
+12-15 20:59:08.508  6967  6984 D IdlingRegistry: Unregistering idling resources: [androidx.compose.ui.test.EspressoLink@3ceda97]
+12-15 20:59:08.512   550   870 W InputManager-JNI: Input channel object '218b009 dev.trainchat.debug/dev.trainchat.MainActivity (client)' was disposed without first being removed with the input manager!
+12-15 20:59:08.520  6967  6984 I TestRunner: finished: libraryToolbarOpensSystemDocumentPicker(dev.trainchat.MainActivitySmokeTest)

@@ -1,0 +1,3494 @@
+{
+    "$schema" : "https://docs.oasis-open.org/sarif/sarif/v2.1.0/errata01/os/schemas/sarif-schema-2.1.0.json",
+    "version" : "2.1.0",
+    "runs" : [
+        {
+            "tool": {
+                "driver": {
+                    "name": "Android Lint",
+                    "fullName": "Android Lint (in gradle)",
+                    "version": "9.5.3",
+                    "semanticVersion": "9.5.3",
+                    "organization": "Google",
+                    "informationUri": "https://developer.android.com/studio/write/lint",
+                    "fullDescription": {
+                        "text": "Static analysis originally for Android source code but now performing general analysis"
+                    },
+                    "language": "en-US",
+                    "rules": [
+                        {
+                            "id": "ApplySharedPref",
+                            "shortDescription": {
+                                "text": "Use apply() on SharedPreferences",
+                                "markdown": "Use `apply()` on `SharedPreferences`"
+                            },
+                            "fullDescription": {
+                                "text": "Consider using apply() instead of commit on shared preferences. Whereas commit blocks and writes its data to persistent storage immediately, apply will handle it in the background.",
+                                "markdown": "Consider using `apply()` instead of `commit` on shared preferences. Whereas `commit` blocks and writes its data to persistent storage immediately, `apply` will handle it in the background."
+                            },
+                            "defaultConfiguration": {
+                                "level": "warning",
+                                "rank": 50
+                            },
+                            "properties": {
+                                "tags": [
+                                    "Correctness"
+                                ]
+                            }
+                        },
+                        {
+                            "id": "AutoboxingStateCreation",
+                            "shortDescription": {
+                                "text": "State<T> will autobox values assigned to this state. Use a specialized state type instead.",
+                                "markdown": "`State<T>` will autobox values assigned to this state. Use a specialized state type instead."
+                            },
+                            "fullDescription": {
+                                "text": "Calling mutableStateOf<T>() when T is either backed by a primitive type on the JVM or is a value class results in a state implementation that requires all state values to be boxed. This usually causes an additional allocation for each state write, and adds some additional work to auto-unbox values when reading the value of the state. Instead, prefer to use a specialized primitive state implementation for Int, Long, Float, and Double when the state does not need to track null values and does not override the default SnapshotMutationPolicy. See mutableIntStateOf(), mutableLongStateOf(), mutableFloatStateOf(), and mutableDoubleStateOf() for more information.",
+                                "markdown": "Calling `mutableStateOf<T>()` when `T` is either backed by a primitive type on the JVM or is a value class results in a state implementation that requires all state values to be boxed. This usually causes an additional allocation for each state write, and adds some additional work to auto-unbox values when reading the value of the state. Instead, prefer to use a specialized primitive state implementation for `Int`, `Long`, `Float`, and `Double` when the state does not need to track null values and does not override the default `SnapshotMutationPolicy`. See `mutableIntStateOf()`, `mutableLongStateOf()`, `mutableFloatStateOf()`, and `mutableDoubleStateOf()` for more information."
+                            },
+                            "defaultConfiguration": {
+                                "level": "note",
+                                "rank": 80
+                            },
+                            "properties": {
+                                "tags": [
+                                    "Performance"
+                                ]
+                            }
+                        },
+                        {
+                            "id": "GradleDependency",
+                            "shortDescription": {
+                                "text": "Obsolete Gradle Dependency"
+                            },
+                            "fullDescription": {
+                                "text": "This detector looks for usages of libraries where the version you are using is not the current stable release. Using older versions is fine, and there are cases where you deliberately want to stick with an older version. However, you may simply not be aware that a more recent version is available, and that is what this lint check helps find."
+                            },
+                            "defaultConfiguration": {
+                                "level": "warning",
+                                "rank": 70
+                            },
+                            "properties": {
+                                "tags": [
+                                    "Correctness"
+                                ]
+                            }
+                        },
+                        {
+                            "id": "InlinedApi",
+                            "shortDescription": {
+                                "text": "Using inlined constants on older versions"
+                            },
+                            "fullDescription": {
+                                "text": "This check scans through all the Android API field references in the application and flags certain constants, such as static final integers and Strings, which were introduced in later versions. These will actually be copied into the class files rather than being referenced, which means that the value is available even when running on older devices. In some cases that's fine, and in other cases it can result in a runtime crash or incorrect behavior. It depends on the context, so consider the code carefully and decide whether it's safe and can be suppressed or whether the code needs to be guarded.\n\nIf you really want to use this API and don't need to support older devices just set the minSdkVersion in your build.gradle or AndroidManifest.xml files.\n\nIf your code is deliberately accessing newer APIs, and you have ensured (e.g. with conditional execution) that this code will only ever be called on a supported platform, then you can annotate your class or method with the @TargetApi annotation specifying the local minimum SDK to apply, such as @TargetApi(11), such that this check considers 11 rather than your manifest file's minimum SDK as the required API level.",
+                                "markdown": "This check scans through all the Android API field references in the application and flags certain constants, such as static final integers and Strings, which were introduced in later versions. These will actually be copied into the class files rather than being referenced, which means that the value is available even when running on older devices. In some cases that's fine, and in other cases it can result in a runtime crash or incorrect behavior. It depends on the context, so consider the code carefully and decide whether it's safe and can be suppressed or whether the code needs to be guarded.\n\nIf you really want to use this API and don't need to support older devices just set the `minSdkVersion` in your `build.gradle` or `AndroidManifest.xml` files.\n\nIf your code is **deliberately** accessing newer APIs, and you have ensured (e.g. with conditional execution) that this code will only ever be called on a supported platform, then you can annotate your class or method with the `@TargetApi` annotation specifying the local minimum SDK to apply, such as `@TargetApi(11)`, such that this check considers 11 rather than your manifest file's minimum SDK as the required API level."
+                            },
+                            "defaultConfiguration": {
+                                "level": "warning",
+                                "rank": 50
+                            },
+                            "properties": {
+                                "tags": [
+                                    "Correctness"
+                                ]
+                            }
+                        },
+                        {
+                            "id": "ModifierParameter",
+                            "shortDescription": {
+                                "text": "Guidelines for Modifier parameters in a Composable function"
+                            },
+                            "fullDescription": {
+                                "text": "The first (or only) Modifier parameter in a Composable function should follow the following rules:\n- Be named modifier\n- Have a type of Modifier\n- Either have no default value, or have a default value of Modifier\n- If optional, be the first optional parameter in the parameter list",
+                                "markdown": "The first (or only) Modifier parameter in a Composable function should follow the following rules:\n- Be named `modifier`\n- Have a type of `Modifier`\n- Either have no default value, or have a default value of `Modifier`\n- If optional, be the first optional parameter in the parameter list"
+                            },
+                            "defaultConfiguration": {
+                                "level": "warning",
+                                "rank": 80
+                            },
+                            "properties": {
+                                "tags": [
+                                    "Correctness"
+                                ]
+                            }
+                        },
+                        {
+                            "id": "ObsoleteSdkInt",
+                            "shortDescription": {
+                                "text": "Obsolete SDK_INT Version Check"
+                            },
+                            "fullDescription": {
+                                "text": "This check flags version checks that are not necessary, because the minSdkVersion (or surrounding known API level) is already at least as high as the version checked for.\n\nSimilarly, it also looks for resources in -vNN folders, such as values-v14 where the version qualifier is less than or equal to the minSdkVersion, where the contents should be merged into the best folder.",
+                                "markdown": "This check flags version checks that are not necessary, because the `minSdkVersion` (or surrounding known API level) is already at least as high as the version checked for.\n\nSimilarly, it also looks for resources in `-vNN` folders, such as `values-v14` where the version qualifier is less than or equal to the `minSdkVersion`, where the contents should be merged into the best folder."
+                            },
+                            "defaultConfiguration": {
+                                "level": "warning",
+                                "rank": 50
+                            },
+                            "properties": {
+                                "tags": [
+                                    "Performance"
+                                ]
+                            }
+                        },
+                        {
+                            "id": "OldTargetApi",
+                            "shortDescription": {
+                                "text": "Target SDK attribute is not targeting latest version"
+                            },
+                            "fullDescription": {
+                                "text": "When your application or sdk runs on a version of Android that is more recent than your targetSdk specifies that it has been tested with, various compatibility modes kick in. This ensures that your application continues to work, but it may look out of place. For example, if the targetSdk is less than 14, your app may get an option button in the UI.\n\nTo fix this issue, set the targetSdk to the highest available value. Then test your app to make sure everything works correctly. You may want to consult the compatibility notes to see what changes apply to each version you are adding support for: https://developer.android.com/reference/android/os/Build.VERSION_CODES.html as well as follow this guide:\nhttps://developer.android.com/distribute/best-practices/develop/target-sdk.html",
+                                "markdown": "When your application or sdk runs on a version of Android that is more recent than your `targetSdk` specifies that it has been tested with, various compatibility modes kick in. This ensures that your application continues to work, but it may look out of place. For example, if the `targetSdk` is less than 14, your app may get an option button in the UI.\n\nTo fix this issue, set the `targetSdk` to the highest available value. Then test your app to make sure everything works correctly. You may want to consult the compatibility notes to see what changes apply to each version you are adding support for: https://developer.android.com/reference/android/os/Build.VERSION_CODES.html as well as follow this guide:\nhttps://developer.android.com/distribute/best-practices/develop/target-sdk.html"
+                            },
+                            "defaultConfiguration": {
+                                "level": "warning",
+                                "rank": 50
+                            },
+                            "properties": {
+                                "tags": [
+                                    "Correctness"
+                                ]
+                            }
+                        },
+                        {
+                            "id": "StaticFieldLeak",
+                            "shortDescription": {
+                                "text": "Static Field Leaks"
+                            },
+                            "fullDescription": {
+                                "text": "A static field will leak contexts.\n\nNon-static inner classes have an implicit reference to their outer class. If that outer class is for example a Fragment or Activity, then this reference means that the long-running handler/loader/task will hold a reference to the activity which prevents it from getting garbage collected.\n\nSimilarly, direct field references to activities and fragments from these longer running instances can cause leaks.\n\nViewModel classes should never point to Views or non-application Contexts.",
+                                "markdown": "A static field will leak contexts.\n\nNon-static inner classes have an implicit reference to their outer class. If that outer class is for example a `Fragment` or `Activity`, then this reference means that the long-running handler/loader/task will hold a reference to the activity which prevents it from getting garbage collected.\n\nSimilarly, direct field references to activities and fragments from these longer running instances can cause leaks.\n\nViewModel classes should never point to Views or non-application Contexts."
+                            },
+                            "defaultConfiguration": {
+                                "level": "warning",
+                                "rank": 50
+                            },
+                            "properties": {
+                                "tags": [
+                                    "Performance"
+                                ]
+                            }
+                        },
+                        {
+                            "id": "UseKtx",
+                            "shortDescription": {
+                                "text": "Use KTX extension function"
+                            },
+                            "fullDescription": {
+                                "text": "The Android KTX libraries decorates the Android platform SDK as well as various libraries with more convenient extension functions available from Kotlin, allowing you to use default parameters, named parameters, and more."
+                            },
+                            "defaultConfiguration": {
+                                "level": "warning",
+                                "rank": 50
+                            },
+                            "properties": {
+                                "tags": [
+                                    "Productivity"
+                                ]
+                            }
+                        },
+                        {
+                            "id": "VisibleForTests",
+                            "shortDescription": {
+                                "text": "Visible Only For Tests"
+                            },
+                            "fullDescription": {
+                                "text": "This check looks for accesses from production code (e.g. not tests) where the access would not have been allowed with the intended production visibility.\n\nDepending on your development environment, you may be able to use an @VisibleForTesting annotation to specify the intended visibility if the method had not been more widely visible for the tests.\n\nWhen using androidx.annotations.VisibleForTesting, the production visibility is assumed to be private unless specified with the otherwise= parameter. com.google.common.annotations.VisibleForTesting and com.android.internal.annotations.VisibleForTesting work similarly with their own parameters called productionVisibility and visibility.\n\nIf instead you use org.jetbrains.annotations.VisibleForTesting, there is no such parameter, and the production visibility is instead assumed to be \"one step down\" from the testing visibility. For example, if the testing visibility is public, the production visibility is assumed to be package-private.",
+                                "markdown": "This check looks for accesses from production code (e.g. not tests) where the access would not have been allowed with the intended production visibility.\n\nDepending on your development environment, you may be able to use an `@VisibleForTesting` annotation to specify the intended visibility if the method had not been more widely visible for the tests.\n\nWhen using `androidx.annotations.VisibleForTesting`, the production visibility is assumed to be private unless specified with the `otherwise=` parameter. `com.google.common.annotations.VisibleForTesting` and `com.android.internal.annotations.VisibleForTesting` work similarly with their own parameters called `productionVisibility` and `visibility`.\n\nIf instead you use `org.jetbrains.annotations.VisibleForTesting`, there is no such parameter, and the production visibility is instead assumed to be \"one step down\" from the testing visibility. For example, if the testing visibility is public, the production visibility is assumed to be package-private."
+                            },
+                            "defaultConfiguration": {
+                                "level": "warning",
+                                "rank": 70
+                            },
+                            "properties": {
+                                "tags": [
+                                    "Correctness"
+                                ]
+                            }
+                        }
+                    ]
+                }
+            },
+            "originalUriBaseIds": {
+                "%SRCROOT%": {
+                    "uri": "file:///C:/Dev/TrainChat/"
+                }
+            },
+            "results": [
+                {
+                    "ruleId": "ApplySharedPref",
+                    "ruleIndex": 0,
+                    "message": {
+                        "text": "Consider using apply() instead; commit writes its data to persistent storage immediately, whereas apply will handle it in the background",
+                        "markdown": "Consider using `apply()` instead; `commit` writes its data to persistent storage immediately, whereas `apply` will handle it in the background"
+                    },
+                    "locations": [
+                        {
+                            "physicalLocation": {
+                                "artifactLocation": {
+                                    "uriBaseId": "%SRCROOT%",
+                                    "uri": "app/src/main/java/dev/trainchat/data/SettingsStore.kt"
+                                },
+                                "region": {
+                                    "startLine": 24,
+                                    "startColumn": 62,
+                                    "endLine": 24,
+                                    "endColumn": 70,
+                                    "charOffset": 814,
+                                    "charLength": 8,
+                                    "snippet": {
+                                        "text": "commit()"
+                                    }
+                                },
+                                "contextRegion": {
+                                    "startLine": 22,
+                                    "endLine": 27,
+                                    "snippet": {
+                                        "text": "        get() = prefs?.getLong(KEY_AUDIO_OFFSET, 0L) ?: 0L\n        set(value) {\n            prefs?.edit()?.putLong(KEY_AUDIO_OFFSET, value)?.commit()\n        }\n\n"
+                                    }
+                                }
+                            }
+                        }
+                    ],
+                    "fixes": [
+                        {
+                            "description": {
+                                "text": "Replace commit() with apply()"
+                            },
+                            "artifactChanges": [
+                                {
+                                    "artifactLocation": {
+                                        "uriBaseId": "%SRCROOT%",
+                                        "uri": "app/src/main/java/dev/trainchat/data/SettingsStore.kt"
+                                    },
+                                    "replacements": [
+                                        {
+                                            "deletedRegion": {
+                                                "startLine": 24,
+                                                "startColumn": 62,
+                                                "charOffset": 814,
+                                                "endLine": 24,
+                                                "endColumn": 68,
+                                                "charLength": 6
+                                            },
+                                            "insertedContent": {
+                                                "text": "apply"
+                                            }
+                                        }
+                                    ]
+                                }
+                            ]
+                        }
+                    ],
+                    "partialFingerprints": {
+                        "sourceContext/v1": "115173c026494580"
+                    }
+                },
+                {
+                    "ruleId": "ApplySharedPref",
+                    "ruleIndex": 0,
+                    "message": {
+                        "text": "Consider using apply() instead; commit writes its data to persistent storage immediately, whereas apply will handle it in the background",
+                        "markdown": "Consider using `apply()` instead; `commit` writes its data to persistent storage immediately, whereas `apply` will handle it in the background"
+                    },
+                    "locations": [
+                        {
+                            "physicalLocation": {
+                                "artifactLocation": {
+                                    "uriBaseId": "%SRCROOT%",
+                                    "uri": "app/src/main/java/dev/trainchat/data/SettingsStore.kt"
+                                },
+                                "region": {
+                                    "startLine": 30,
+                                    "startColumn": 62,
+                                    "endLine": 30,
+                                    "endColumn": 70,
+                                    "charOffset": 1022,
+                                    "charLength": 8,
+                                    "snippet": {
+                                        "text": "commit()"
+                                    }
+                                },
+                                "contextRegion": {
+                                    "startLine": 28,
+                                    "endLine": 33,
+                                    "snippet": {
+                                        "text": "        get() = prefs?.getBoolean(KEY_SHOW_TEXT, false) ?: false\n        set(value) {\n            prefs?.edit()?.putBoolean(KEY_SHOW_TEXT, value)?.commit()\n        }\n\n"
+                                    }
+                                }
+                            }
+                        }
+                    ],
+                    "fixes": [
+                        {
+                            "description": {
+                                "text": "Replace commit() with apply()"
+                            },
+                            "artifactChanges": [
+                                {
+                                    "artifactLocation": {
+                                        "uriBaseId": "%SRCROOT%",
+                                        "uri": "app/src/main/java/dev/trainchat/data/SettingsStore.kt"
+                                    },
+                                    "replacements": [
+                                        {
+                                            "deletedRegion": {
+                                                "startLine": 30,
+                                                "startColumn": 62,
+                                                "charOffset": 1022,
+                                                "endLine": 30,
+                                                "endColumn": 68,
+                                                "charLength": 6
+                                            },
+                                            "insertedContent": {
+                                                "text": "apply"
+                                            }
+                                        }
+                                    ]
+                                }
+                            ]
+                        }
+                    ],
+                    "partialFingerprints": {
+                        "sourceContext/v1": "c7308d64f78b1130"
+                    }
+                },
+                {
+                    "ruleId": "ApplySharedPref",
+                    "ruleIndex": 0,
+                    "message": {
+                        "text": "Consider using apply() instead; commit writes its data to persistent storage immediately, whereas apply will handle it in the background",
+                        "markdown": "Consider using `apply()` instead; `commit` writes its data to persistent storage immediately, whereas `apply` will handle it in the background"
+                    },
+                    "locations": [
+                        {
+                            "physicalLocation": {
+                                "artifactLocation": {
+                                    "uriBaseId": "%SRCROOT%",
+                                    "uri": "app/src/main/java/dev/trainchat/data/SettingsStore.kt"
+                                },
+                                "region": {
+                                    "startLine": 36,
+                                    "startColumn": 82,
+                                    "endLine": 36,
+                                    "endColumn": 90,
+                                    "charOffset": 1274,
+                                    "charLength": 8,
+                                    "snippet": {
+                                        "text": "commit()"
+                                    }
+                                },
+                                "contextRegion": {
+                                    "startLine": 34,
+                                    "endLine": 39,
+                                    "snippet": {
+                                        "text": "        get() = prefs?.getBoolean(KEY_NOTIFICATION_PERMISSION_ASKED, false) ?: false\n        set(value) {\n            prefs?.edit()?.putBoolean(KEY_NOTIFICATION_PERMISSION_ASKED, value)?.commit()\n        }\n\n"
+                                    }
+                                }
+                            }
+                        }
+                    ],
+                    "fixes": [
+                        {
+                            "description": {
+                                "text": "Replace commit() with apply()"
+                            },
+                            "artifactChanges": [
+                                {
+                                    "artifactLocation": {
+                                        "uriBaseId": "%SRCROOT%",
+                                        "uri": "app/src/main/java/dev/trainchat/data/SettingsStore.kt"
+                                    },
+                                    "replacements": [
+                                        {
+                                            "deletedRegion": {
+                                                "startLine": 36,
+                                                "startColumn": 82,
+                                                "charOffset": 1274,
+                                                "endLine": 36,
+                                                "endColumn": 88,
+                                                "charLength": 6
+                                            },
+                                            "insertedContent": {
+                                                "text": "apply"
+                                            }
+                                        }
+                                    ]
+                                }
+                            ]
+                        }
+                    ],
+                    "partialFingerprints": {
+                        "sourceContext/v1": "5585c5582b7f2238"
+                    }
+                },
+                {
+                    "ruleId": "ApplySharedPref",
+                    "ruleIndex": 0,
+                    "message": {
+                        "text": "Consider using apply() instead; commit writes its data to persistent storage immediately, whereas apply will handle it in the background",
+                        "markdown": "Consider using `apply()` instead; `commit` writes its data to persistent storage immediately, whereas `apply` will handle it in the background"
+                    },
+                    "locations": [
+                        {
+                            "physicalLocation": {
+                                "artifactLocation": {
+                                    "uriBaseId": "%SRCROOT%",
+                                    "uri": "app/src/main/java/dev/trainchat/data/SettingsStore.kt"
+                                },
+                                "region": {
+                                    "startLine": 42,
+                                    "startColumn": 67,
+                                    "endLine": 42,
+                                    "endColumn": 75,
+                                    "charOffset": 1487,
+                                    "charLength": 8,
+                                    "snippet": {
+                                        "text": "commit()"
+                                    }
+                                },
+                                "contextRegion": {
+                                    "startLine": 40,
+                                    "endLine": 45,
+                                    "snippet": {
+                                        "text": "        get() = prefs?.getBoolean(KEY_KEEP_SCREEN_ON, true) ?: true\n        set(value) {\n            prefs?.edit()?.putBoolean(KEY_KEEP_SCREEN_ON, value)?.commit()\n        }\n\n"
+                                    }
+                                }
+                            }
+                        }
+                    ],
+                    "fixes": [
+                        {
+                            "description": {
+                                "text": "Replace commit() with apply()"
+                            },
+                            "artifactChanges": [
+                                {
+                                    "artifactLocation": {
+                                        "uriBaseId": "%SRCROOT%",
+                                        "uri": "app/src/main/java/dev/trainchat/data/SettingsStore.kt"
+                                    },
+                                    "replacements": [
+                                        {
+                                            "deletedRegion": {
+                                                "startLine": 42,
+                                                "startColumn": 67,
+                                                "charOffset": 1487,
+                                                "endLine": 42,
+                                                "endColumn": 73,
+                                                "charLength": 6
+                                            },
+                                            "insertedContent": {
+                                                "text": "apply"
+                                            }
+                                        }
+                                    ]
+                                }
+                            ]
+                        }
+                    ],
+                    "partialFingerprints": {
+                        "sourceContext/v1": "320ac1929a00e2a5"
+                    }
+                },
+                {
+                    "ruleId": "ApplySharedPref",
+                    "ruleIndex": 0,
+                    "message": {
+                        "text": "Consider using apply() instead; commit writes its data to persistent storage immediately, whereas apply will handle it in the background",
+                        "markdown": "Consider using `apply()` instead; `commit` writes its data to persistent storage immediately, whereas `apply` will handle it in the background"
+                    },
+                    "locations": [
+                        {
+                            "physicalLocation": {
+                                "artifactLocation": {
+                                    "uriBaseId": "%SRCROOT%",
+                                    "uri": "app/src/main/java/dev/trainchat/data/SettingsStore.kt"
+                                },
+                                "region": {
+                                    "startLine": 49,
+                                    "startColumn": 65,
+                                    "endLine": 49,
+                                    "endColumn": 73,
+                                    "charOffset": 1764,
+                                    "charLength": 8,
+                                    "snippet": {
+                                        "text": "commit()"
+                                    }
+                                },
+                                "contextRegion": {
+                                    "startLine": 47,
+                                    "endLine": 52,
+                                    "snippet": {
+                                        "text": "        get() = prefs?.getBoolean(KEY_POWER_SAVING, true) ?: true\n        set(value) {\n            prefs?.edit()?.putBoolean(KEY_POWER_SAVING, value)?.commit()\n        }\n\n"
+                                    }
+                                }
+                            }
+                        }
+                    ],
+                    "fixes": [
+                        {
+                            "description": {
+                                "text": "Replace commit() with apply()"
+                            },
+                            "artifactChanges": [
+                                {
+                                    "artifactLocation": {
+                                        "uriBaseId": "%SRCROOT%",
+                                        "uri": "app/src/main/java/dev/trainchat/data/SettingsStore.kt"
+                                    },
+                                    "replacements": [
+                                        {
+                                            "deletedRegion": {
+                                                "startLine": 49,
+                                                "startColumn": 65,
+                                                "charOffset": 1764,
+                                                "endLine": 49,
+                                                "endColumn": 71,
+                                                "charLength": 6
+                                            },
+                                            "insertedContent": {
+                                                "text": "apply"
+                                            }
+                                        }
+                                    ]
+                                }
+                            ]
+                        }
+                    ],
+                    "partialFingerprints": {
+                        "sourceContext/v1": "c95e02c7422aa4c1"
+                    }
+                },
+                {
+                    "ruleId": "ApplySharedPref",
+                    "ruleIndex": 0,
+                    "message": {
+                        "text": "Consider using apply() instead; commit writes its data to persistent storage immediately, whereas apply will handle it in the background",
+                        "markdown": "Consider using `apply()` instead; `commit` writes its data to persistent storage immediately, whereas `apply` will handle it in the background"
+                    },
+                    "locations": [
+                        {
+                            "physicalLocation": {
+                                "artifactLocation": {
+                                    "uriBaseId": "%SRCROOT%",
+                                    "uri": "app/src/main/java/dev/trainchat/data/SettingsStore.kt"
+                                },
+                                "region": {
+                                    "startLine": 56,
+                                    "startColumn": 69,
+                                    "endLine": 56,
+                                    "endColumn": 77,
+                                    "charOffset": 2046,
+                                    "charLength": 8,
+                                    "snippet": {
+                                        "text": "commit()"
+                                    }
+                                },
+                                "contextRegion": {
+                                    "startLine": 54,
+                                    "endLine": 59,
+                                    "snippet": {
+                                        "text": "        get() = prefs?.getBoolean(KEY_PAUSE_BACKGROUND, false) ?: false\n        set(value) {\n            prefs?.edit()?.putBoolean(KEY_PAUSE_BACKGROUND, value)?.commit()\n        }\n\n"
+                                    }
+                                }
+                            }
+                        }
+                    ],
+                    "fixes": [
+                        {
+                            "description": {
+                                "text": "Replace commit() with apply()"
+                            },
+                            "artifactChanges": [
+                                {
+                                    "artifactLocation": {
+                                        "uriBaseId": "%SRCROOT%",
+                                        "uri": "app/src/main/java/dev/trainchat/data/SettingsStore.kt"
+                                    },
+                                    "replacements": [
+                                        {
+                                            "deletedRegion": {
+                                                "startLine": 56,
+                                                "startColumn": 69,
+                                                "charOffset": 2046,
+                                                "endLine": 56,
+                                                "endColumn": 75,
+                                                "charLength": 6
+                                            },
+                                            "insertedContent": {
+                                                "text": "apply"
+                                            }
+                                        }
+                                    ]
+                                }
+                            ]
+                        }
+                    ],
+                    "partialFingerprints": {
+                        "sourceContext/v1": "0d8fdd0b9e54d94e"
+                    }
+                },
+                {
+                    "ruleId": "ApplySharedPref",
+                    "ruleIndex": 0,
+                    "message": {
+                        "text": "Consider using apply() instead; commit writes its data to persistent storage immediately, whereas apply will handle it in the background",
+                        "markdown": "Consider using `apply()` instead; `commit` writes its data to persistent storage immediately, whereas `apply` will handle it in the background"
+                    },
+                    "locations": [
+                        {
+                            "physicalLocation": {
+                                "artifactLocation": {
+                                    "uriBaseId": "%SRCROOT%",
+                                    "uri": "app/src/main/java/dev/trainchat/data/SettingsStore.kt"
+                                },
+                                "region": {
+                                    "startLine": 62,
+                                    "startColumn": 61,
+                                    "endLine": 62,
+                                    "endColumn": 69,
+                                    "charOffset": 2227,
+                                    "charLength": 8,
+                                    "snippet": {
+                                        "text": "commit()"
+                                    }
+                                },
+                                "contextRegion": {
+                                    "startLine": 60,
+                                    "endLine": 65,
+                                    "snippet": {
+                                        "text": "        get() = prefs?.getString(KEY_MOVIE_URI, null)\n        set(value) {\n            prefs?.edit()?.putString(KEY_MOVIE_URI, value)?.commit()\n        }\n\n"
+                                    }
+                                }
+                            }
+                        }
+                    ],
+                    "fixes": [
+                        {
+                            "description": {
+                                "text": "Replace commit() with apply()"
+                            },
+                            "artifactChanges": [
+                                {
+                                    "artifactLocation": {
+                                        "uriBaseId": "%SRCROOT%",
+                                        "uri": "app/src/main/java/dev/trainchat/data/SettingsStore.kt"
+                                    },
+                                    "replacements": [
+                                        {
+                                            "deletedRegion": {
+                                                "startLine": 62,
+                                                "startColumn": 61,
+                                                "charOffset": 2227,
+                                                "endLine": 62,
+                                                "endColumn": 67,
+                                                "charLength": 6
+                                            },
+                                            "insertedContent": {
+                                                "text": "apply"
+                                            }
+                                        }
+                                    ]
+                                }
+                            ]
+                        }
+                    ],
+                    "partialFingerprints": {
+                        "sourceContext/v1": "da4384b8c6b2242c"
+                    }
+                },
+                {
+                    "ruleId": "ApplySharedPref",
+                    "ruleIndex": 0,
+                    "message": {
+                        "text": "Consider using apply() instead; commit writes its data to persistent storage immediately, whereas apply will handle it in the background",
+                        "markdown": "Consider using `apply()` instead; `commit` writes its data to persistent storage immediately, whereas `apply` will handle it in the background"
+                    },
+                    "locations": [
+                        {
+                            "physicalLocation": {
+                                "artifactLocation": {
+                                    "uriBaseId": "%SRCROOT%",
+                                    "uri": "app/src/main/java/dev/trainchat/data/SettingsStore.kt"
+                                },
+                                "region": {
+                                    "startLine": 68,
+                                    "startColumn": 62,
+                                    "endLine": 68,
+                                    "endColumn": 70,
+                                    "charOffset": 2411,
+                                    "charLength": 8,
+                                    "snippet": {
+                                        "text": "commit()"
+                                    }
+                                },
+                                "contextRegion": {
+                                    "startLine": 66,
+                                    "endLine": 71,
+                                    "snippet": {
+                                        "text": "        get() = prefs?.getString(KEY_MOVIE_NAME, null)\n        set(value) {\n            prefs?.edit()?.putString(KEY_MOVIE_NAME, value)?.commit()\n        }\n\n"
+                                    }
+                                }
+                            }
+                        }
+                    ],
+                    "fixes": [
+                        {
+                            "description": {
+                                "text": "Replace commit() with apply()"
+                            },
+                            "artifactChanges": [
+                                {
+                                    "artifactLocation": {
+                                        "uriBaseId": "%SRCROOT%",
+                                        "uri": "app/src/main/java/dev/trainchat/data/SettingsStore.kt"
+                                    },
+                                    "replacements": [
+                                        {
+                                            "deletedRegion": {
+                                                "startLine": 68,
+                                                "startColumn": 62,
+                                                "charOffset": 2411,
+                                                "endLine": 68,
+                                                "endColumn": 68,
+                                                "charLength": 6
+                                            },
+                                            "insertedContent": {
+                                                "text": "apply"
+                                            }
+                                        }
+                                    ]
+                                }
+                            ]
+                        }
+                    ],
+                    "partialFingerprints": {
+                        "sourceContext/v1": "9e6cf06dfa1870c2"
+                    }
+                },
+                {
+                    "ruleId": "ApplySharedPref",
+                    "ruleIndex": 0,
+                    "message": {
+                        "text": "Consider using apply() instead; commit writes its data to persistent storage immediately, whereas apply will handle it in the background",
+                        "markdown": "Consider using `apply()` instead; `commit` writes its data to persistent storage immediately, whereas `apply` will handle it in the background"
+                    },
+                    "locations": [
+                        {
+                            "physicalLocation": {
+                                "artifactLocation": {
+                                    "uriBaseId": "%SRCROOT%",
+                                    "uri": "app/src/main/java/dev/trainchat/data/SettingsStore.kt"
+                                },
+                                "region": {
+                                    "startLine": 82,
+                                    "startColumn": 69,
+                                    "endLine": 82,
+                                    "endColumn": 77,
+                                    "charOffset": 3173,
+                                    "charLength": 8,
+                                    "snippet": {
+                                        "text": "commit()"
+                                    }
+                                },
+                                "contextRegion": {
+                                    "startLine": 80,
+                                    "endLine": 85,
+                                    "snippet": {
+                                        "text": "        if (!store.contains(legacyKey)) return@synchronized 0L\n        val oldValue = store.getLong(legacyKey, 0L).coerceAtLeast(0L)\n        store.edit().putLong(stableKey, oldValue).remove(legacyKey).commit()\n        oldValue\n    }\n"
+                                    }
+                                }
+                            }
+                        }
+                    ],
+                    "fixes": [
+                        {
+                            "description": {
+                                "text": "Replace commit() with apply()"
+                            },
+                            "artifactChanges": [
+                                {
+                                    "artifactLocation": {
+                                        "uriBaseId": "%SRCROOT%",
+                                        "uri": "app/src/main/java/dev/trainchat/data/SettingsStore.kt"
+                                    },
+                                    "replacements": [
+                                        {
+                                            "deletedRegion": {
+                                                "startLine": 82,
+                                                "startColumn": 69,
+                                                "charOffset": 3173,
+                                                "endLine": 82,
+                                                "endColumn": 75,
+                                                "charLength": 6
+                                            },
+                                            "insertedContent": {
+                                                "text": "apply"
+                                            }
+                                        }
+                                    ]
+                                }
+                            ]
+                        }
+                    ],
+                    "partialFingerprints": {
+                        "sourceContext/v1": "ff5d42afc0bad2ec"
+                    }
+                },
+                {
+                    "ruleId": "InlinedApi",
+                    "ruleIndex": 3,
+                    "message": {
+                        "text": "Field requires API level 33 (current min is 31): android.Manifest.permission#POST_NOTIFICATIONS",
+                        "markdown": "Field requires API level 33 (current min is 31): `android.Manifest.permission#POST_NOTIFICATIONS`"
+                    },
+                    "locations": [
+                        {
+                            "physicalLocation": {
+                                "artifactLocation": {
+                                    "uriBaseId": "%SRCROOT%",
+                                    "uri": "app/src/main/java/dev/trainchat/ui/AppNavHost.kt"
+                                },
+                                "region": {
+                                    "startLine": 420,
+                                    "startColumn": 51,
+                                    "endLine": 420,
+                                    "endColumn": 89,
+                                    "charOffset": 17706,
+                                    "charLength": 38,
+                                    "snippet": {
+                                        "text": "Manifest.permission.POST_NOTIFICATIONS"
+                                    }
+                                },
+                                "contextRegion": {
+                                    "startLine": 418,
+                                    "endLine": 423,
+                                    "snippet": {
+                                        "text": "                    SettingsStore.notificationPermissionAsked = true\n                    showNotificationRationale = false\n                    notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)\n                }) {\n                    Text(stringResource(R.string.common_allow))\n"
+                                    }
+                                }
+                            }
+                        }
+                    ],
+                    "fixes": [
+                    ],
+                    "partialFingerprints": {
+                        "sourceContext/v1": "d76345b87c6accee"
+                    }
+                },
+                {
+                    "ruleId": "InlinedApi",
+                    "ruleIndex": 3,
+                    "message": {
+                        "text": "Field requires API level 33 (current min is 31): android.Manifest.permission#POST_NOTIFICATIONS",
+                        "markdown": "Field requires API level 33 (current min is 31): `android.Manifest.permission#POST_NOTIFICATIONS`"
+                    },
+                    "locations": [
+                        {
+                            "physicalLocation": {
+                                "artifactLocation": {
+                                    "uriBaseId": "%SRCROOT%",
+                                    "uri": "app/src/main/java/dev/trainchat/ui/AppNavHost.kt"
+                                },
+                                "region": {
+                                    "startLine": 440,
+                                    "startColumn": 13,
+                                    "endLine": 440,
+                                    "endColumn": 51,
+                                    "charOffset": 18422,
+                                    "charLength": 38,
+                                    "snippet": {
+                                        "text": "Manifest.permission.POST_NOTIFICATIONS"
+                                    }
+                                },
+                                "contextRegion": {
+                                    "startLine": 438,
+                                    "endLine": 443,
+                                    "snippet": {
+                                        "text": "        val activity = context as? android.app.Activity\n        val canRequestAgain = activity?.shouldShowRequestPermissionRationale(\n            Manifest.permission.POST_NOTIFICATIONS,\n        ) == true\n        AlertDialog(\n"
+                                    }
+                                }
+                            }
+                        }
+                    ],
+                    "fixes": [
+                    ],
+                    "partialFingerprints": {
+                        "sourceContext/v1": "6e51c407b575519d"
+                    }
+                },
+                {
+                    "ruleId": "InlinedApi",
+                    "ruleIndex": 3,
+                    "message": {
+                        "text": "Field requires API level 33 (current min is 31): android.Manifest.permission#POST_NOTIFICATIONS",
+                        "markdown": "Field requires API level 33 (current min is 31): `android.Manifest.permission#POST_NOTIFICATIONS`"
+                    },
+                    "locations": [
+                        {
+                            "physicalLocation": {
+                                "artifactLocation": {
+                                    "uriBaseId": "%SRCROOT%",
+                                    "uri": "app/src/main/java/dev/trainchat/ui/AppNavHost.kt"
+                                },
+                                "region": {
+                                    "startLine": 450,
+                                    "startColumn": 55,
+                                    "endLine": 450,
+                                    "endColumn": 93,
+                                    "charOffset": 18959,
+                                    "charLength": 38,
+                                    "snippet": {
+                                        "text": "Manifest.permission.POST_NOTIFICATIONS"
+                                    }
+                                },
+                                "contextRegion": {
+                                    "startLine": 448,
+                                    "endLine": 453,
+                                    "snippet": {
+                                        "text": "                    showNotificationDenied = false\n                    if (canRequestAgain) {\n                        notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)\n                    } else {\n                        openNotificationSettings()\n"
+                                    }
+                                }
+                            }
+                        }
+                    ],
+                    "fixes": [
+                    ],
+                    "partialFingerprints": {
+                        "sourceContext/v1": "69654d491bfe3348"
+                    }
+                },
+                {
+                    "ruleId": "OldTargetApi",
+                    "ruleIndex": 6,
+                    "message": {
+                        "text": "Not targeting the latest versions of Android; compatibility modes apply. Consider testing and updating this version. Consult the android.os.Build.VERSION_CODES javadoc for details.",
+                        "markdown": "Not targeting the latest versions of Android; compatibility modes apply. Consider testing and updating this version. Consult the `android.os.Build.VERSION_CODES` javadoc for details."
+                    },
+                    "locations": [
+                        {
+                            "physicalLocation": {
+                                "artifactLocation": {
+                                    "uriBaseId": "%SRCROOT%",
+                                    "uri": "app/build.gradle.kts"
+                                },
+                                "region": {
+                                    "startLine": 87,
+                                    "startColumn": 9,
+                                    "endLine": 87,
+                                    "endColumn": 23,
+                                    "charOffset": 2868,
+                                    "charLength": 14,
+                                    "snippet": {
+                                        "text": "targetSdk = 36"
+                                    }
+                                },
+                                "contextRegion": {
+                                    "startLine": 85,
+                                    "endLine": 90,
+                                    "snippet": {
+                                        "text": "        applicationId = \"dev.trainchat\"\n        minSdk = 31\n        targetSdk = 36\n        versionCode = 36\n        versionName = \"2.4.0\"\n"
+                                    }
+                                }
+                            }
+                        }
+                    ],
+                    "fixes": [
+                        {
+                            "description": {
+                                "text": "Update targetSdkVersion to 37"
+                            },
+                            "artifactChanges": [
+                                {
+                                    "artifactLocation": {
+                                        "uriBaseId": "%SRCROOT%",
+                                        "uri": "app/build.gradle.kts"
+                                    },
+                                    "replacements": [
+                                        {
+                                            "deletedRegion": {
+                                                "startLine": 87,
+                                                "startColumn": 21,
+                                                "charOffset": 2880,
+                                                "endLine": 87,
+                                                "endColumn": 23,
+                                                "charLength": 2
+                                            },
+                                            "insertedContent": {
+                                                "text": "37"
+                                            }
+                                        }
+                                    ]
+                                }
+                            ]
+                        }
+                    ],
+                    "partialFingerprints": {
+                        "sourceContext/v1": "b00b915fbf8d35e2"
+                    }
+                },
+                {
+                    "ruleId": "GradleDependency",
+                    "ruleIndex": 2,
+                    "message": {
+                        "text": "A newer version of androidx.profileinstaller:profileinstaller than 1.4.0 is available: 1.4.1"
+                    },
+                    "locations": [
+                        {
+                            "physicalLocation": {
+                                "artifactLocation": {
+                                    "uriBaseId": "%SRCROOT%",
+                                    "uri": "gradle/libs.versions.toml"
+                                },
+                                "region": {
+                                    "startLine": 22,
+                                    "startColumn": 20,
+                                    "endLine": 22,
+                                    "endColumn": 27,
+                                    "charOffset": 489,
+                                    "charLength": 7,
+                                    "snippet": {
+                                        "text": "\"1.4.0\""
+                                    }
+                                },
+                                "contextRegion": {
+                                    "startLine": 20,
+                                    "endLine": 25,
+                                    "snippet": {
+                                        "text": "benchmark = \"1.5.0\"\r\nbaselineProfile = \"1.5.0\"\r\nprofileInstaller = \"1.4.0\"\r\njacoco = \"0.8.14\"\r\nktlintGradle = \"15.0.1\"\r\n"
+                                    }
+                                }
+                            }
+                        }
+                    ],
+                    "fixes": [
+                        {
+                            "description": {
+                                "text": "Change to 1.4.1"
+                            },
+                            "artifactChanges": [
+                                {
+                                    "artifactLocation": {
+                                        "uriBaseId": "%SRCROOT%",
+                                        "uri": "gradle/libs.versions.toml"
+                                    },
+                                    "replacements": [
+                                        {
+                                            "deletedRegion": {
+                                                "startLine": 22,
+                                                "startColumn": 21,
+                                                "charOffset": 490,
+                                                "endLine": 22,
+                                                "endColumn": 26,
+                                                "charLength": 5
+                                            },
+                                            "insertedContent": {
+                                                "text": "1.4.1"
+                                            }
+                                        }
+                                    ]
+                                }
+                            ]
+                        }
+                    ],
+                    "partialFingerprints": {
+                        "sourceContext/v1": "3eac7a21514f6740"
+                    }
+                },
+                {
+                    "ruleId": "VisibleForTests",
+                    "ruleIndex": 9,
+                    "message": {
+                        "text": "This class should only be accessed from tests or within private scope"
+                    },
+                    "locations": [
+                        {
+                            "physicalLocation": {
+                                "artifactLocation": {
+                                    "uriBaseId": "%SRCROOT%",
+                                    "uri": "app/src/main/java/dev/trainchat/connect/ConnectionEstablishment.kt"
+                                },
+                                "region": {
+                                    "startLine": 62,
+                                    "startColumn": 8,
+                                    "endLine": 62,
+                                    "endColumn": 37,
+                                    "charOffset": 2387,
+                                    "charLength": 29,
+                                    "snippet": {
+                                        "text": "ConnectionManager.Established"
+                                    }
+                                },
+                                "contextRegion": {
+                                    "startLine": 60,
+                                    "endLine": 65,
+                                    "snippet": {
+                                        "text": "        isStillWanted: () -> Boolean = { true },\n        pinnedHostSigningKey: String? = null,\n    ): ConnectionManager.Established {\n        if (role == Role.GUEST || transport.participants.value.size <= 1) {\n            setStatus(ConnectionStatus.Handshaking)\n"
+                                    }
+                                }
+                            }
+                        }
+                    ],
+                    "partialFingerprints": {
+                        "sourceContext/v1": "944674c602f1383f"
+                    }
+                },
+                {
+                    "ruleId": "VisibleForTests",
+                    "ruleIndex": 9,
+                    "message": {
+                        "text": "This method should only be accessed from tests or within private scope"
+                    },
+                    "locations": [
+                        {
+                            "physicalLocation": {
+                                "artifactLocation": {
+                                    "uriBaseId": "%SRCROOT%",
+                                    "uri": "app/src/main/java/dev/trainchat/connect/ConnectionEstablishment.kt"
+                                },
+                                "region": {
+                                    "startLine": 117,
+                                    "startColumn": 38,
+                                    "endLine": 117,
+                                    "endColumn": 49,
+                                    "charOffset": 4937,
+                                    "charLength": 11,
+                                    "snippet": {
+                                        "text": "Established"
+                                    }
+                                },
+                                "contextRegion": {
+                                    "startLine": 115,
+                                    "endLine": 120,
+                                    "snippet": {
+                                        "text": "            }\n\n            return ConnectionManager.Established(session = session, channel = channel)\n        } catch (cancelled: CancellationException) {\n            attachedGuestSession?.let { transport.detach(it) }\n"
+                                    }
+                                }
+                            }
+                        }
+                    ],
+                    "partialFingerprints": {
+                        "sourceContext/v1": "143178b6c800ebfb"
+                    }
+                },
+                {
+                    "ruleId": "ModifierParameter",
+                    "ruleIndex": 4,
+                    "message": {
+                        "text": "Modifier parameter should be named modifier"
+                    },
+                    "locations": [
+                        {
+                            "physicalLocation": {
+                                "artifactLocation": {
+                                    "uriBaseId": "%SRCROOT%",
+                                    "uri": "app/src/main/java/dev/trainchat/ui/join/JoinAdvancedForm.kt"
+                                },
+                                "region": {
+                                    "startLine": 24,
+                                    "startColumn": 5,
+                                    "endLine": 24,
+                                    "endColumn": 18,
+                                    "charOffset": 816,
+                                    "charLength": 13,
+                                    "snippet": {
+                                        "text": "fieldModifier"
+                                    }
+                                },
+                                "contextRegion": {
+                                    "startLine": 22,
+                                    "endLine": 27,
+                                    "snippet": {
+                                        "text": "    manualAddressAllowed: Boolean,\n    hasPayload: Boolean,\n    fieldModifier: Modifier,\n    onChange: (String) -> Unit,\n    onJoin: () -> Unit,\n"
+                                    }
+                                }
+                            }
+                        }
+                    ],
+                    "fixes": [
+                        {
+                            "description": {
+                                "text": "Change name to modifier"
+                            },
+                            "artifactChanges": [
+                                {
+                                    "artifactLocation": {
+                                        "uriBaseId": "%SRCROOT%",
+                                        "uri": "app/src/main/java/dev/trainchat/ui/join/JoinAdvancedForm.kt"
+                                    },
+                                    "replacements": [
+                                        {
+                                            "deletedRegion": {
+                                                "startLine": 24,
+                                                "startColumn": 5,
+                                                "charOffset": 816,
+                                                "endLine": 24,
+                                                "endColumn": 18,
+                                                "charLength": 13
+                                            },
+                                            "insertedContent": {
+                                                "text": "modifier"
+                                            }
+                                        }
+                                    ]
+                                }
+                            ]
+                        }
+                    ],
+                    "partialFingerprints": {
+                        "sourceContext/v1": "b7b536a83d68346a"
+                    }
+                },
+                {
+                    "ruleId": "ModifierParameter",
+                    "ruleIndex": 4,
+                    "message": {
+                        "text": "Modifier parameter should be named modifier"
+                    },
+                    "locations": [
+                        {
+                            "physicalLocation": {
+                                "artifactLocation": {
+                                    "uriBaseId": "%SRCROOT%",
+                                    "uri": "app/src/main/java/dev/trainchat/ui/join/JoinAdvancedForm.kt"
+                                },
+                                "region": {
+                                    "startLine": 74,
+                                    "startColumn": 45,
+                                    "endLine": 74,
+                                    "endColumn": 58,
+                                    "charOffset": 2526,
+                                    "charLength": 13,
+                                    "snippet": {
+                                        "text": "fieldModifier"
+                                    }
+                                },
+                                "contextRegion": {
+                                    "startLine": 72,
+                                    "endLine": 77,
+                                    "snippet": {
+                                        "text": "@Suppress(\"FunctionNaming\")\n@Composable\ninternal fun RoomCodeForm(roomCode: String, fieldModifier: Modifier, onChange: (String) -> Unit, onJoin: () -> Unit) {\n    Text(\n        text = stringResource(R.string.join_no_camera_hint),\n"
+                                    }
+                                }
+                            }
+                        }
+                    ],
+                    "fixes": [
+                        {
+                            "description": {
+                                "text": "Change name to modifier"
+                            },
+                            "artifactChanges": [
+                                {
+                                    "artifactLocation": {
+                                        "uriBaseId": "%SRCROOT%",
+                                        "uri": "app/src/main/java/dev/trainchat/ui/join/JoinAdvancedForm.kt"
+                                    },
+                                    "replacements": [
+                                        {
+                                            "deletedRegion": {
+                                                "startLine": 74,
+                                                "startColumn": 45,
+                                                "charOffset": 2526,
+                                                "endLine": 74,
+                                                "endColumn": 58,
+                                                "charLength": 13
+                                            },
+                                            "insertedContent": {
+                                                "text": "modifier"
+                                            }
+                                        }
+                                    ]
+                                }
+                            ]
+                        }
+                    ],
+                    "partialFingerprints": {
+                        "sourceContext/v1": "5c2e2a987711701d"
+                    }
+                },
+                {
+                    "ruleId": "ObsoleteSdkInt",
+                    "ruleIndex": 5,
+                    "message": {
+                        "text": "Unnecessary; SDK_INT is always >= 31",
+                        "markdown": "Unnecessary; `SDK_INT` is always >= 31"
+                    },
+                    "locations": [
+                        {
+                            "physicalLocation": {
+                                "artifactLocation": {
+                                    "uriBaseId": "%SRCROOT%",
+                                    "uri": "app/src/main/java/dev/trainchat/ui/util/SecureUi.kt"
+                                },
+                                "region": {
+                                    "startLine": 68,
+                                    "startColumn": 32,
+                                    "endLine": 68,
+                                    "endColumn": 78,
+                                    "charOffset": 2796,
+                                    "charLength": 46,
+                                    "snippet": {
+                                        "text": "Build.VERSION.SDK_INT >= Build.VERSION_CODES.O"
+                                    }
+                                },
+                                "contextRegion": {
+                                    "startLine": 66,
+                                    "endLine": 71,
+                                    "snippet": {
+                                        "text": "        val decor = window?.decorView\n        val oldAutofillImportance = decor?.importantForAutofill\n        if (disableAutofill && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {\n            decor?.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS\n        }\n"
+                                    }
+                                }
+                            }
+                        }
+                    ],
+                    "fixes": [
+                    ],
+                    "partialFingerprints": {
+                        "sourceContext/v1": "a87bc430986e0850"
+                    }
+                },
+                {
+                    "ruleId": "ObsoleteSdkInt",
+                    "ruleIndex": 5,
+                    "message": {
+                        "text": "Unnecessary; SDK_INT is always >= 31",
+                        "markdown": "Unnecessary; `SDK_INT` is always >= 31"
+                    },
+                    "locations": [
+                        {
+                            "physicalLocation": {
+                                "artifactLocation": {
+                                    "uriBaseId": "%SRCROOT%",
+                                    "uri": "app/src/main/java/dev/trainchat/ui/util/SecureUi.kt"
+                                },
+                                "region": {
+                                    "startLine": 73,
+                                    "startColumn": 69,
+                                    "endLine": 73,
+                                    "endColumn": 115,
+                                    "charOffset": 3108,
+                                    "charLength": 46,
+                                    "snippet": {
+                                        "text": "Build.VERSION.SDK_INT >= Build.VERSION_CODES.O"
+                                    }
+                                },
+                                "contextRegion": {
+                                    "startLine": 71,
+                                    "endLine": 76,
+                                    "snippet": {
+                                        "text": "        onDispose {\n            window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)\n            if (disableAutofill && oldAutofillImportance != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {\n                decor?.importantForAutofill = oldAutofillImportance\n            }\n"
+                                    }
+                                }
+                            }
+                        }
+                    ],
+                    "fixes": [
+                    ],
+                    "partialFingerprints": {
+                        "sourceContext/v1": "267c5436b9b4d7c4"
+                    }
+                },
+                {
+                    "ruleId": "StaticFieldLeak",
+                    "ruleIndex": 7,
+                    "message": {
+                        "text": "Do not place Android context classes in static fields (static reference to ChatNotificationCoordinator which has field context pointing to Context); this is a memory leak",
+                        "markdown": "Do not place Android context classes in static fields (static reference to `ChatNotificationCoordinator` which has field `context` pointing to `Context`); this is a memory leak"
+                    },
+                    "locations": [
+                        {
+                            "physicalLocation": {
+                                "artifactLocation": {
+                                    "uriBaseId": "%SRCROOT%",
+                                    "uri": "app/src/main/java/dev/trainchat/di/AppGraph.kt"
+                                },
+                                "region": {
+                                    "startLine": 62,
+                                    "startColumn": 5,
+                                    "endLine": 62,
+                                    "endColumn": 68,
+                                    "charOffset": 2323,
+                                    "charLength": 63,
+                                    "snippet": {
+                                        "text": "private lateinit var notifications: ChatNotificationCoordinator"
+                                    }
+                                },
+                                "contextRegion": {
+                                    "startLine": 60,
+                                    "endLine": 65,
+                                    "snippet": {
+                                        "text": "\n    private lateinit var scope: CoroutineScope\n    private lateinit var notifications: ChatNotificationCoordinator\n    private lateinit var appContext: Context\n\n"
+                                    }
+                                }
+                            }
+                        }
+                    ],
+                    "partialFingerprints": {
+                        "sourceContext/v1": "e1725d68a7fca3f0"
+                    }
+                },
+                {
+                    "ruleId": "AutoboxingStateCreation",
+                    "ruleIndex": 1,
+                    "message": {
+                        "text": "Prefer mutableIntStateOf instead of mutableStateOf",
+                        "markdown": "Prefer `mutableIntStateOf` instead of `mutableStateOf`"
+                    },
+                    "locations": [
+                        {
+                            "physicalLocation": {
+                                "artifactLocation": {
+                                    "uriBaseId": "%SRCROOT%",
+                                    "uri": "app/src/main/java/dev/trainchat/ui/screens/DiagnosticsScreen.kt"
+                                },
+                                "region": {
+                                    "startLine": 50,
+                                    "startColumn": 43,
+                                    "endLine": 50,
+                                    "endColumn": 57,
+                                    "charOffset": 2140,
+                                    "charLength": 14,
+                                    "snippet": {
+                                        "text": "mutableStateOf"
+                                    }
+                                },
+                                "contextRegion": {
+                                    "startLine": 48,
+                                    "endLine": 53,
+                                    "snippet": {
+                                        "text": "    val unread by AppGraph.chat.unread.collectAsState()\n    val log by DiagnosticsLog.entries.collectAsState()\n    var localInterfaceCount by remember { mutableStateOf(0) }\n\n    var offsetMs by remember { mutableStateOf<Long?>(null) }\n"
+                                    }
+                                }
+                            }
+                        }
+                    ],
+                    "fixes": [
+                        {
+                            "description": {
+                                "text": "Replace with mutableIntStateOf"
+                            },
+                            "artifactChanges": [
+                                {
+                                    "artifactLocation": {
+                                        "uriBaseId": "%SRCROOT%",
+                                        "uri": "app/src/main/java/dev/trainchat/ui/screens/DiagnosticsScreen.kt"
+                                    },
+                                    "replacements": [
+                                        {
+                                            "deletedRegion": {
+                                                "startLine": 50,
+                                                "startColumn": 43,
+                                                "charOffset": 2140,
+                                                "endLine": 50,
+                                                "endColumn": 57,
+                                                "charLength": 14
+                                            },
+                                            "insertedContent": {
+                                                "text": "androidx.compose.runtime.mutableIntStateOf"
+                                            }
+                                        }
+                                    ]
+                                }
+                            ]
+                        }
+                    ],
+                    "partialFingerprints": {
+                        "sourceContext/v1": "dda34247499df0fe"
+                    }
+                },
+                {
+                    "ruleId": "AutoboxingStateCreation",
+                    "ruleIndex": 1,
+                    "message": {
+                        "text": "Prefer mutableIntStateOf instead of mutableStateOf",
+                        "markdown": "Prefer `mutableIntStateOf` instead of `mutableStateOf`"
+                    },
+                    "locations": [
+                        {
+                            "physicalLocation": {
+                                "artifactLocation": {
+                                    "uriBaseId": "%SRCROOT%",
+                                    "uri": "app/src/main/java/dev/trainchat/ui/screens/DiagnosticsScreen.kt"
+                                },
+                                "region": {
+                                    "startLine": 53,
+                                    "startColumn": 31,
+                                    "endLine": 53,
+                                    "endColumn": 45,
+                                    "charOffset": 2252,
+                                    "charLength": 14,
+                                    "snippet": {
+                                        "text": "mutableStateOf"
+                                    }
+                                },
+                                "contextRegion": {
+                                    "startLine": 51,
+                                    "endLine": 56,
+                                    "snippet": {
+                                        "text": "\n    var offsetMs by remember { mutableStateOf<Long?>(null) }\n    var samples by remember { mutableStateOf(0) }\n\n    LaunchedEffect(Unit) {\n"
+                                    }
+                                }
+                            }
+                        }
+                    ],
+                    "fixes": [
+                        {
+                            "description": {
+                                "text": "Replace with mutableIntStateOf"
+                            },
+                            "artifactChanges": [
+                                {
+                                    "artifactLocation": {
+                                        "uriBaseId": "%SRCROOT%",
+                                        "uri": "app/src/main/java/dev/trainchat/ui/screens/DiagnosticsScreen.kt"
+                                    },
+                                    "replacements": [
+                                        {
+                                            "deletedRegion": {
+                                                "startLine": 53,
+                                                "startColumn": 31,
+                                                "charOffset": 2252,
+                                                "endLine": 53,
+                                                "endColumn": 45,
+                                                "charLength": 14
+                                            },
+                                            "insertedContent": {
+                                                "text": "androidx.compose.runtime.mutableIntStateOf"
+                                            }
+                                        }
+                                    ]
+                                }
+                            ]
+                        }
+                    ],
+                    "partialFingerprints": {
+                        "sourceContext/v1": "4b98d91deabf30a8"
+                    }
+                },
+                {
+                    "ruleId": "AutoboxingStateCreation",
+                    "ruleIndex": 1,
+                    "message": {
+                        "text": "Prefer mutableLongStateOf instead of mutableStateOf",
+                        "markdown": "Prefer `mutableLongStateOf` instead of `mutableStateOf`"
+                    },
+                    "locations": [
+                        {
+                            "physicalLocation": {
+                                "artifactLocation": {
+                                    "uriBaseId": "%SRCROOT%",
+                                    "uri": "app/src/main/java/dev/trainchat/ui/player/PlaybackTicker.kt"
+                                },
+                                "region": {
+                                    "startLine": 9,
+                                    "startColumn": 22,
+                                    "endLine": 9,
+                                    "endColumn": 36,
+                                    "charOffset": 270,
+                                    "charLength": 14,
+                                    "snippet": {
+                                        "text": "mutableStateOf"
+                                    }
+                                },
+                                "contextRegion": {
+                                    "startLine": 7,
+                                    "endLine": 12,
+                                    "snippet": {
+                                        "text": "@Stable\ninternal class PlaybackTicker {\n    val positionMs = mutableStateOf(0L)\n    val durationMs = mutableStateOf(0L)\n    val isPlaying = mutableStateOf(false)\n"
+                                    }
+                                }
+                            }
+                        }
+                    ],
+                    "fixes": [
+                        {
+                            "description": {
+                                "text": "Replace with mutableLongStateOf"
+                            },
+                            "artifactChanges": [
+                                {
+                                    "artifactLocation": {
+                                        "uriBaseId": "%SRCROOT%",
+                                        "uri": "app/src/main/java/dev/trainchat/ui/player/PlaybackTicker.kt"
+                                    },
+                                    "replacements": [
+                                        {
+                                            "deletedRegion": {
+                                                "startLine": 9,
+                                                "startColumn": 22,
+                                                "charOffset": 270,
+                                                "endLine": 9,
+                                                "endColumn": 36,
+                                                "charLength": 14
+                                            },
+                                            "insertedContent": {
+                                                "text": "androidx.compose.runtime.mutableLongStateOf"
+                                            }
+                                        }
+                                    ]
+                                }
+                            ]
+                        }
+                    ],
+                    "partialFingerprints": {
+                        "sourceContext/v1": "3073f71bcdeafd1a"
+                    }
+                },
+                {
+                    "ruleId": "AutoboxingStateCreation",
+                    "ruleIndex": 1,
+                    "message": {
+                        "text": "Prefer mutableLongStateOf instead of mutableStateOf",
+                        "markdown": "Prefer `mutableLongStateOf` instead of `mutableStateOf`"
+                    },
+                    "locations": [
+                        {
+                            "physicalLocation": {
+                                "artifactLocation": {
+                                    "uriBaseId": "%SRCROOT%",
+                                    "uri": "app/src/main/java/dev/trainchat/ui/player/PlaybackTicker.kt"
+                                },
+                                "region": {
+                                    "startLine": 10,
+                                    "startColumn": 22,
+                                    "endLine": 10,
+                                    "endColumn": 36,
+                                    "charOffset": 310,
+                                    "charLength": 14,
+                                    "snippet": {
+                                        "text": "mutableStateOf"
+                                    }
+                                },
+                                "contextRegion": {
+                                    "startLine": 8,
+                                    "endLine": 13,
+                                    "snippet": {
+                                        "text": "internal class PlaybackTicker {\n    val positionMs = mutableStateOf(0L)\n    val durationMs = mutableStateOf(0L)\n    val isPlaying = mutableStateOf(false)\n    val isBuffering = mutableStateOf(false)\n"
+                                    }
+                                }
+                            }
+                        }
+                    ],
+                    "fixes": [
+                        {
+                            "description": {
+                                "text": "Replace with mutableLongStateOf"
+                            },
+                            "artifactChanges": [
+                                {
+                                    "artifactLocation": {
+                                        "uriBaseId": "%SRCROOT%",
+                                        "uri": "app/src/main/java/dev/trainchat/ui/player/PlaybackTicker.kt"
+                                    },
+                                    "replacements": [
+                                        {
+                                            "deletedRegion": {
+                                                "startLine": 10,
+                                                "startColumn": 22,
+                                                "charOffset": 310,
+                                                "endLine": 10,
+                                                "endColumn": 36,
+                                                "charLength": 14
+                                            },
+                                            "insertedContent": {
+                                                "text": "androidx.compose.runtime.mutableLongStateOf"
+                                            }
+                                        }
+                                    ]
+                                }
+                            ]
+                        }
+                    ],
+                    "partialFingerprints": {
+                        "sourceContext/v1": "9ff98a6ef60f7a6c"
+                    }
+                },
+                {
+                    "ruleId": "AutoboxingStateCreation",
+                    "ruleIndex": 1,
+                    "message": {
+                        "text": "Prefer mutableLongStateOf instead of mutableStateOf",
+                        "markdown": "Prefer `mutableLongStateOf` instead of `mutableStateOf`"
+                    },
+                    "locations": [
+                        {
+                            "physicalLocation": {
+                                "artifactLocation": {
+                                    "uriBaseId": "%SRCROOT%",
+                                    "uri": "app/src/main/java/dev/trainchat/ui/screens/SettingsScreen.kt"
+                                },
+                                "region": {
+                                    "startLine": 46,
+                                    "startColumn": 35,
+                                    "endLine": 46,
+                                    "endColumn": 49,
+                                    "charOffset": 1815,
+                                    "charLength": 14,
+                                    "snippet": {
+                                        "text": "mutableStateOf"
+                                    }
+                                },
+                                "contextRegion": {
+                                    "startLine": 44,
+                                    "endLine": 49,
+                                    "snippet": {
+                                        "text": "    state: SettingsStateHolder,\n) {\n    var audioOffset by remember { mutableStateOf(state.audioOffsetMs) }\n    var showText by remember { mutableStateOf(state.showTextInNotifications) }\n    var keepAwake by remember { mutableStateOf(state.keepScreenOnInPlayer) }\n"
+                                    }
+                                }
+                            }
+                        }
+                    ],
+                    "fixes": [
+                        {
+                            "description": {
+                                "text": "Replace with mutableLongStateOf"
+                            },
+                            "artifactChanges": [
+                                {
+                                    "artifactLocation": {
+                                        "uriBaseId": "%SRCROOT%",
+                                        "uri": "app/src/main/java/dev/trainchat/ui/screens/SettingsScreen.kt"
+                                    },
+                                    "replacements": [
+                                        {
+                                            "deletedRegion": {
+                                                "startLine": 46,
+                                                "startColumn": 35,
+                                                "charOffset": 1815,
+                                                "endLine": 46,
+                                                "endColumn": 49,
+                                                "charLength": 14
+                                            },
+                                            "insertedContent": {
+                                                "text": "androidx.compose.runtime.mutableLongStateOf"
+                                            }
+                                        }
+                                    ]
+                                }
+                            ]
+                        }
+                    ],
+                    "partialFingerprints": {
+                        "sourceContext/v1": "37635ff173884588"
+                    }
+                },
+                {
+                    "ruleId": "UseKtx",
+                    "ruleIndex": 8,
+                    "message": {
+                        "text": "Use the KTX extension function Bitmap.scale instead?",
+                        "markdown": "Use the KTX extension function `Bitmap.scale` instead?"
+                    },
+                    "locations": [
+                        {
+                            "physicalLocation": {
+                                "artifactLocation": {
+                                    "uriBaseId": "%SRCROOT%",
+                                    "uri": "app/src/main/java/dev/trainchat/media/ImageCompressor.kt"
+                                },
+                                "region": {
+                                    "startLine": 61,
+                                    "startColumn": 17,
+                                    "endLine": 66,
+                                    "endColumn": 18,
+                                    "charOffset": 2268,
+                                    "charLength": 243,
+                                    "snippet": {
+                                        "text": "Bitmap.createScaledBitmap(\n                    oriented,\n                    (oriented.width * scale).toInt().coerceAtLeast(1),\n                    (oriented.height * scale).toInt().coerceAtLeast(1),\n                    true,\n                )"
+                                    }
+                                },
+                                "contextRegion": {
+                                    "startLine": 59,
+                                    "endLine": 69,
+                                    "snippet": {
+                                        "text": "            val scale = min(1f, maxSide.toFloat() / maxOf(oriented.width, oriented.height, 1))\n            scaled = if (scale < 1f) {\n                Bitmap.createScaledBitmap(\n                    oriented,\n                    (oriented.width * scale).toInt().coerceAtLeast(1),\n                    (oriented.height * scale).toInt().coerceAtLeast(1),\n                    true,\n                )\n            } else {\n                oriented\n"
+                                    }
+                                }
+                            }
+                        }
+                    ],
+                    "fixes": [
+                        {
+                            "description": {
+                                "text": "Replace with the scale extension function"
+                            },
+                            "artifactChanges": [
+                                {
+                                    "artifactLocation": {
+                                        "uriBaseId": "%SRCROOT%",
+                                        "uri": "app/src/main/java/dev/trainchat/media/ImageCompressor.kt"
+                                    },
+                                    "replacements": [
+                                        {
+                                            "deletedRegion": {
+                                                "startLine": 61,
+                                                "startColumn": 17,
+                                                "charOffset": 2268,
+                                                "endLine": 66,
+                                                "endColumn": 18,
+                                                "charLength": 243
+                                            },
+                                            "insertedContent": {
+                                                "text": "oriented.scale((oriented.width * scale).toInt().coerceAtLeast(1), (oriented.height * scale).toInt().coerceAtLeast(1), )"
+                                            }
+                                        }
+                                    ]
+                                }
+                            ]
+                        }
+                    ],
+                    "partialFingerprints": {
+                        "sourceContext/v1": "2ddec415c76aa3b7"
+                    }
+                },
+                {
+                    "ruleId": "UseKtx",
+                    "ruleIndex": 8,
+                    "message": {
+                        "text": "Use the KTX extension function SharedPreferences.edit instead?",
+                        "markdown": "Use the KTX extension function `SharedPreferences.edit` instead?"
+                    },
+                    "locations": [
+                        {
+                            "physicalLocation": {
+                                "artifactLocation": {
+                                    "uriBaseId": "%SRCROOT%",
+                                    "uri": "app/src/main/java/dev/trainchat/media/MediaLibraryStore.kt"
+                                },
+                                "region": {
+                                    "startLine": 107,
+                                    "startColumn": 21,
+                                    "endLine": 108,
+                                    "endColumn": 32,
+                                    "charOffset": 3502,
+                                    "charLength": 92,
+                                    "snippet": {
+                                        "text": "appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)\n                        .edit()"
+                                    }
+                                },
+                                "contextRegion": {
+                                    "startLine": 105,
+                                    "endLine": 111,
+                                    "snippet": {
+                                        "text": "            for (snapshot in persistQueue) {\n                runCatching {\n                    appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)\n                        .edit()\n                        .putString(KEY, json.encodeToString(snapshot))\n                        .commit()\n"
+                                    }
+                                }
+                            }
+                        }
+                    ],
+                    "fixes": [
+                        {
+                            "description": {
+                                "text": "Replace with the edit extension function"
+                            },
+                            "artifactChanges": [
+                                {
+                                    "artifactLocation": {
+                                        "uriBaseId": "%SRCROOT%",
+                                        "uri": "app/src/main/java/dev/trainchat/media/MediaLibraryStore.kt"
+                                    },
+                                    "replacements": [
+                                        {
+                                            "deletedRegion": {
+                                                "startLine": 108,
+                                                "startColumn": 26,
+                                                "charOffset": 3588,
+                                                "endLine": 108,
+                                                "endColumn": 31,
+                                                "charLength": 5
+                                            },
+                                            "insertedContent": {
+                                                "text": "edit"
+                                            }
+                                        },
+                                        {
+                                            "deletedRegion": {
+                                                "startLine": 108,
+                                                "startColumn": 31,
+                                                "charOffset": 3593,
+                                                "endLine": 108,
+                                                "endColumn": 32,
+                                                "charLength": 1
+                                            },
+                                            "insertedContent": {
+                                                "text": "(commit = true) {"
+                                            }
+                                        },
+                                        {
+                                            "deletedRegion": {
+                                                "startLine": 109,
+                                                "startColumn": 25,
+                                                "charOffset": 3619,
+                                                "endLine": 109,
+                                                "endColumn": 26,
+                                                "charLength": 1
+                                            },
+                                            "insertedContent": {
+                                                "text": ""
+                                            }
+                                        },
+                                        {
+                                            "deletedRegion": {
+                                                "startLine": 110,
+                                                "startColumn": 25,
+                                                "charOffset": 3690,
+                                                "endLine": 110,
+                                                "endColumn": 34,
+                                                "charLength": 9
+                                            },
+                                            "insertedContent": {
+                                                "text": "}"
+                                            }
+                                        },
+                                        {
+                                            "deletedRegion": {
+                                                "startLine": 109,
+                                                "startColumn": 1,
+                                                "charOffset": 3595
+                                            },
+                                            "insertedContent": {
+                                                "text": "    "
+                                            }
+                                        }
+                                    ]
+                                }
+                            ]
+                        }
+                    ],
+                    "partialFingerprints": {
+                        "sourceContext/v1": "a5d11391efac9619"
+                    }
+                },
+                {
+                    "ruleId": "UseKtx",
+                    "ruleIndex": 8,
+                    "message": {
+                        "text": "Use the KTX extension function String.toUri instead?",
+                        "markdown": "Use the KTX extension function `String.toUri` instead?"
+                    },
+                    "locations": [
+                        {
+                            "physicalLocation": {
+                                "artifactLocation": {
+                                    "uriBaseId": "%SRCROOT%",
+                                    "uri": "app/src/main/java/dev/trainchat/di/MovieSelectionCoordinator.kt"
+                                },
+                                "region": {
+                                    "startLine": 75,
+                                    "startColumn": 19,
+                                    "endLine": 75,
+                                    "endColumn": 33,
+                                    "charOffset": 3265,
+                                    "charLength": 14,
+                                    "snippet": {
+                                        "text": "Uri.parse(key)"
+                                    }
+                                },
+                                "contextRegion": {
+                                    "startLine": 73,
+                                    "endLine": 78,
+                                    "snippet": {
+                                        "text": "    fun restoreLastMovie() {\n        val key = SettingsStore.movieUri ?: return\n        val uri = Uri.parse(key)\n        scope.launch {\n            MediaLibraryStore.loaded.first { it }\n"
+                                    }
+                                }
+                            }
+                        }
+                    ],
+                    "fixes": [
+                        {
+                            "description": {
+                                "text": "Replace with the toUri extension function"
+                            },
+                            "artifactChanges": [
+                                {
+                                    "artifactLocation": {
+                                        "uriBaseId": "%SRCROOT%",
+                                        "uri": "app/src/main/java/dev/trainchat/di/MovieSelectionCoordinator.kt"
+                                    },
+                                    "replacements": [
+                                        {
+                                            "deletedRegion": {
+                                                "startLine": 75,
+                                                "startColumn": 19,
+                                                "charOffset": 3265,
+                                                "endLine": 75,
+                                                "endColumn": 33,
+                                                "charLength": 14
+                                            },
+                                            "insertedContent": {
+                                                "text": "key.toUri()"
+                                            }
+                                        }
+                                    ]
+                                }
+                            ]
+                        }
+                    ],
+                    "partialFingerprints": {
+                        "sourceContext/v1": "b3f94eda947c78f7"
+                    }
+                },
+                {
+                    "ruleId": "UseKtx",
+                    "ruleIndex": 8,
+                    "message": {
+                        "text": "Use the KTX extension function String.toUri instead?",
+                        "markdown": "Use the KTX extension function `String.toUri` instead?"
+                    },
+                    "locations": [
+                        {
+                            "physicalLocation": {
+                                "artifactLocation": {
+                                    "uriBaseId": "%SRCROOT%",
+                                    "uri": "app/src/main/java/dev/trainchat/di/MovieSelectionCoordinator.kt"
+                                },
+                                "region": {
+                                    "startLine": 222,
+                                    "startColumn": 17,
+                                    "endLine": 222,
+                                    "endColumn": 31,
+                                    "charOffset": 9759,
+                                    "charLength": 14,
+                                    "snippet": {
+                                        "text": "Uri.parse(uri)"
+                                    }
+                                },
+                                "contextRegion": {
+                                    "startLine": 220,
+                                    "endLine": 225,
+                                    "snippet": {
+                                        "text": "    if (uri == null) return\n    try {\n        release(Uri.parse(uri), Intent.FLAG_GRANT_READ_URI_PERMISSION)\n    } catch (_: Exception) {\n        // The picker grant may already have expired or been revoked by Android.\n"
+                                    }
+                                }
+                            }
+                        }
+                    ],
+                    "fixes": [
+                        {
+                            "description": {
+                                "text": "Replace with the toUri extension function"
+                            },
+                            "artifactChanges": [
+                                {
+                                    "artifactLocation": {
+                                        "uriBaseId": "%SRCROOT%",
+                                        "uri": "app/src/main/java/dev/trainchat/di/MovieSelectionCoordinator.kt"
+                                    },
+                                    "replacements": [
+                                        {
+                                            "deletedRegion": {
+                                                "startLine": 222,
+                                                "startColumn": 17,
+                                                "charOffset": 9759,
+                                                "endLine": 222,
+                                                "endColumn": 31,
+                                                "charLength": 14
+                                            },
+                                            "insertedContent": {
+                                                "text": "uri.toUri()"
+                                            }
+                                        }
+                                    ]
+                                }
+                            ]
+                        }
+                    ],
+                    "partialFingerprints": {
+                        "sourceContext/v1": "d8f6f13714463717"
+                    }
+                },
+                {
+                    "ruleId": "UseKtx",
+                    "ruleIndex": 8,
+                    "message": {
+                        "text": "Use the KTX function createBitmap instead?",
+                        "markdown": "Use the KTX function `createBitmap` instead?"
+                    },
+                    "locations": [
+                        {
+                            "physicalLocation": {
+                                "artifactLocation": {
+                                    "uriBaseId": "%SRCROOT%",
+                                    "uri": "app/src/main/java/dev/trainchat/ui/qr/QrCode.kt"
+                                },
+                                "region": {
+                                    "startLine": 69,
+                                    "startColumn": 12,
+                                    "endLine": 69,
+                                    "endColumn": 72,
+                                    "charOffset": 2359,
+                                    "charLength": 60,
+                                    "snippet": {
+                                        "text": "Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)"
+                                    }
+                                },
+                                "contextRegion": {
+                                    "startLine": 67,
+                                    "endLine": 72,
+                                    "snippet": {
+                                        "text": "        }\n    }\n    return Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888).apply {\n        setPixels(pixels, 0, sizePx, 0, 0, sizePx, sizePx)\n    }\n"
+                                    }
+                                }
+                            }
+                        }
+                    ],
+                    "fixes": [
+                        {
+                            "description": {
+                                "text": "Replace with the createBitmap function"
+                            },
+                            "artifactChanges": [
+                                {
+                                    "artifactLocation": {
+                                        "uriBaseId": "%SRCROOT%",
+                                        "uri": "app/src/main/java/dev/trainchat/ui/qr/QrCode.kt"
+                                    },
+                                    "replacements": [
+                                        {
+                                            "deletedRegion": {
+                                                "startLine": 69,
+                                                "startColumn": 12,
+                                                "charOffset": 2359,
+                                                "endLine": 69,
+                                                "endColumn": 72,
+                                                "charLength": 60
+                                            },
+                                            "insertedContent": {
+                                                "text": "createBitmap(sizePx, sizePx)"
+                                            }
+                                        }
+                                    ]
+                                }
+                            ]
+                        }
+                    ],
+                    "partialFingerprints": {
+                        "sourceContext/v1": "3ef616cde7eb8fd6"
+                    }
+                },
+                {
+                    "ruleId": "UseKtx",
+                    "ruleIndex": 8,
+                    "message": {
+                        "text": "Use the KTX extension function SharedPreferences.edit instead?",
+                        "markdown": "Use the KTX extension function `SharedPreferences.edit` instead?"
+                    },
+                    "locations": [
+                        {
+                            "physicalLocation": {
+                                "artifactLocation": {
+                                    "uriBaseId": "%SRCROOT%",
+                                    "uri": "app/src/main/java/dev/trainchat/data/SettingsStore.kt"
+                                },
+                                "region": {
+                                    "startLine": 24,
+                                    "startColumn": 13,
+                                    "endLine": 24,
+                                    "endColumn": 26,
+                                    "charOffset": 765,
+                                    "charLength": 13,
+                                    "snippet": {
+                                        "text": "prefs?.edit()"
+                                    }
+                                },
+                                "contextRegion": {
+                                    "startLine": 22,
+                                    "endLine": 27,
+                                    "snippet": {
+                                        "text": "        get() = prefs?.getLong(KEY_AUDIO_OFFSET, 0L) ?: 0L\n        set(value) {\n            prefs?.edit()?.putLong(KEY_AUDIO_OFFSET, value)?.commit()\n        }\n\n"
+                                    }
+                                }
+                            }
+                        }
+                    ],
+                    "fixes": [
+                        {
+                            "description": {
+                                "text": "Replace with the edit extension function"
+                            },
+                            "artifactChanges": [
+                                {
+                                    "artifactLocation": {
+                                        "uriBaseId": "%SRCROOT%",
+                                        "uri": "app/src/main/java/dev/trainchat/data/SettingsStore.kt"
+                                    },
+                                    "replacements": [
+                                        {
+                                            "deletedRegion": {
+                                                "startLine": 24,
+                                                "startColumn": 20,
+                                                "charOffset": 772,
+                                                "endLine": 24,
+                                                "endColumn": 25,
+                                                "charLength": 5
+                                            },
+                                            "insertedContent": {
+                                                "text": "edit"
+                                            }
+                                        },
+                                        {
+                                            "deletedRegion": {
+                                                "startLine": 24,
+                                                "startColumn": 25,
+                                                "charOffset": 777,
+                                                "endLine": 24,
+                                                "endColumn": 26,
+                                                "charLength": 1
+                                            },
+                                            "insertedContent": {
+                                                "text": "(commit = true) {"
+                                            }
+                                        },
+                                        {
+                                            "deletedRegion": {
+                                                "startLine": 24,
+                                                "startColumn": 13,
+                                                "charOffset": 765,
+                                                "endLine": 24,
+                                                "endColumn": 70,
+                                                "charLength": 57
+                                            },
+                                            "insertedContent": {
+                                                "text": "}"
+                                            }
+                                        }
+                                    ]
+                                }
+                            ]
+                        }
+                    ],
+                    "partialFingerprints": {
+                        "sourceContext/v1": "115173c026494580"
+                    }
+                },
+                {
+                    "ruleId": "UseKtx",
+                    "ruleIndex": 8,
+                    "message": {
+                        "text": "Use the KTX extension function SharedPreferences.edit instead?",
+                        "markdown": "Use the KTX extension function `SharedPreferences.edit` instead?"
+                    },
+                    "locations": [
+                        {
+                            "physicalLocation": {
+                                "artifactLocation": {
+                                    "uriBaseId": "%SRCROOT%",
+                                    "uri": "app/src/main/java/dev/trainchat/data/SettingsStore.kt"
+                                },
+                                "region": {
+                                    "startLine": 30,
+                                    "startColumn": 13,
+                                    "endLine": 30,
+                                    "endColumn": 26,
+                                    "charOffset": 973,
+                                    "charLength": 13,
+                                    "snippet": {
+                                        "text": "prefs?.edit()"
+                                    }
+                                },
+                                "contextRegion": {
+                                    "startLine": 28,
+                                    "endLine": 33,
+                                    "snippet": {
+                                        "text": "        get() = prefs?.getBoolean(KEY_SHOW_TEXT, false) ?: false\n        set(value) {\n            prefs?.edit()?.putBoolean(KEY_SHOW_TEXT, value)?.commit()\n        }\n\n"
+                                    }
+                                }
+                            }
+                        }
+                    ],
+                    "fixes": [
+                        {
+                            "description": {
+                                "text": "Replace with the edit extension function"
+                            },
+                            "artifactChanges": [
+                                {
+                                    "artifactLocation": {
+                                        "uriBaseId": "%SRCROOT%",
+                                        "uri": "app/src/main/java/dev/trainchat/data/SettingsStore.kt"
+                                    },
+                                    "replacements": [
+                                        {
+                                            "deletedRegion": {
+                                                "startLine": 30,
+                                                "startColumn": 20,
+                                                "charOffset": 980,
+                                                "endLine": 30,
+                                                "endColumn": 25,
+                                                "charLength": 5
+                                            },
+                                            "insertedContent": {
+                                                "text": "edit"
+                                            }
+                                        },
+                                        {
+                                            "deletedRegion": {
+                                                "startLine": 30,
+                                                "startColumn": 25,
+                                                "charOffset": 985,
+                                                "endLine": 30,
+                                                "endColumn": 26,
+                                                "charLength": 1
+                                            },
+                                            "insertedContent": {
+                                                "text": "(commit = true) {"
+                                            }
+                                        },
+                                        {
+                                            "deletedRegion": {
+                                                "startLine": 30,
+                                                "startColumn": 13,
+                                                "charOffset": 973,
+                                                "endLine": 30,
+                                                "endColumn": 70,
+                                                "charLength": 57
+                                            },
+                                            "insertedContent": {
+                                                "text": "}"
+                                            }
+                                        }
+                                    ]
+                                }
+                            ]
+                        }
+                    ],
+                    "partialFingerprints": {
+                        "sourceContext/v1": "c7308d64f78b1130"
+                    }
+                },
+                {
+                    "ruleId": "UseKtx",
+                    "ruleIndex": 8,
+                    "message": {
+                        "text": "Use the KTX extension function SharedPreferences.edit instead?",
+                        "markdown": "Use the KTX extension function `SharedPreferences.edit` instead?"
+                    },
+                    "locations": [
+                        {
+                            "physicalLocation": {
+                                "artifactLocation": {
+                                    "uriBaseId": "%SRCROOT%",
+                                    "uri": "app/src/main/java/dev/trainchat/data/SettingsStore.kt"
+                                },
+                                "region": {
+                                    "startLine": 36,
+                                    "startColumn": 13,
+                                    "endLine": 36,
+                                    "endColumn": 26,
+                                    "charOffset": 1205,
+                                    "charLength": 13,
+                                    "snippet": {
+                                        "text": "prefs?.edit()"
+                                    }
+                                },
+                                "contextRegion": {
+                                    "startLine": 34,
+                                    "endLine": 39,
+                                    "snippet": {
+                                        "text": "        get() = prefs?.getBoolean(KEY_NOTIFICATION_PERMISSION_ASKED, false) ?: false\n        set(value) {\n            prefs?.edit()?.putBoolean(KEY_NOTIFICATION_PERMISSION_ASKED, value)?.commit()\n        }\n\n"
+                                    }
+                                }
+                            }
+                        }
+                    ],
+                    "fixes": [
+                        {
+                            "description": {
+                                "text": "Replace with the edit extension function"
+                            },
+                            "artifactChanges": [
+                                {
+                                    "artifactLocation": {
+                                        "uriBaseId": "%SRCROOT%",
+                                        "uri": "app/src/main/java/dev/trainchat/data/SettingsStore.kt"
+                                    },
+                                    "replacements": [
+                                        {
+                                            "deletedRegion": {
+                                                "startLine": 36,
+                                                "startColumn": 20,
+                                                "charOffset": 1212,
+                                                "endLine": 36,
+                                                "endColumn": 25,
+                                                "charLength": 5
+                                            },
+                                            "insertedContent": {
+                                                "text": "edit"
+                                            }
+                                        },
+                                        {
+                                            "deletedRegion": {
+                                                "startLine": 36,
+                                                "startColumn": 25,
+                                                "charOffset": 1217,
+                                                "endLine": 36,
+                                                "endColumn": 26,
+                                                "charLength": 1
+                                            },
+                                            "insertedContent": {
+                                                "text": "(commit = true) {"
+                                            }
+                                        },
+                                        {
+                                            "deletedRegion": {
+                                                "startLine": 36,
+                                                "startColumn": 13,
+                                                "charOffset": 1205,
+                                                "endLine": 36,
+                                                "endColumn": 90,
+                                                "charLength": 77
+                                            },
+                                            "insertedContent": {
+                                                "text": "}"
+                                            }
+                                        }
+                                    ]
+                                }
+                            ]
+                        }
+                    ],
+                    "partialFingerprints": {
+                        "sourceContext/v1": "5585c5582b7f2238"
+                    }
+                },
+                {
+                    "ruleId": "UseKtx",
+                    "ruleIndex": 8,
+                    "message": {
+                        "text": "Use the KTX extension function SharedPreferences.edit instead?",
+                        "markdown": "Use the KTX extension function `SharedPreferences.edit` instead?"
+                    },
+                    "locations": [
+                        {
+                            "physicalLocation": {
+                                "artifactLocation": {
+                                    "uriBaseId": "%SRCROOT%",
+                                    "uri": "app/src/main/java/dev/trainchat/data/SettingsStore.kt"
+                                },
+                                "region": {
+                                    "startLine": 42,
+                                    "startColumn": 13,
+                                    "endLine": 42,
+                                    "endColumn": 26,
+                                    "charOffset": 1433,
+                                    "charLength": 13,
+                                    "snippet": {
+                                        "text": "prefs?.edit()"
+                                    }
+                                },
+                                "contextRegion": {
+                                    "startLine": 40,
+                                    "endLine": 45,
+                                    "snippet": {
+                                        "text": "        get() = prefs?.getBoolean(KEY_KEEP_SCREEN_ON, true) ?: true\n        set(value) {\n            prefs?.edit()?.putBoolean(KEY_KEEP_SCREEN_ON, value)?.commit()\n        }\n\n"
+                                    }
+                                }
+                            }
+                        }
+                    ],
+                    "fixes": [
+                        {
+                            "description": {
+                                "text": "Replace with the edit extension function"
+                            },
+                            "artifactChanges": [
+                                {
+                                    "artifactLocation": {
+                                        "uriBaseId": "%SRCROOT%",
+                                        "uri": "app/src/main/java/dev/trainchat/data/SettingsStore.kt"
+                                    },
+                                    "replacements": [
+                                        {
+                                            "deletedRegion": {
+                                                "startLine": 42,
+                                                "startColumn": 20,
+                                                "charOffset": 1440,
+                                                "endLine": 42,
+                                                "endColumn": 25,
+                                                "charLength": 5
+                                            },
+                                            "insertedContent": {
+                                                "text": "edit"
+                                            }
+                                        },
+                                        {
+                                            "deletedRegion": {
+                                                "startLine": 42,
+                                                "startColumn": 25,
+                                                "charOffset": 1445,
+                                                "endLine": 42,
+                                                "endColumn": 26,
+                                                "charLength": 1
+                                            },
+                                            "insertedContent": {
+                                                "text": "(commit = true) {"
+                                            }
+                                        },
+                                        {
+                                            "deletedRegion": {
+                                                "startLine": 42,
+                                                "startColumn": 13,
+                                                "charOffset": 1433,
+                                                "endLine": 42,
+                                                "endColumn": 75,
+                                                "charLength": 62
+                                            },
+                                            "insertedContent": {
+                                                "text": "}"
+                                            }
+                                        }
+                                    ]
+                                }
+                            ]
+                        }
+                    ],
+                    "partialFingerprints": {
+                        "sourceContext/v1": "320ac1929a00e2a5"
+                    }
+                },
+                {
+                    "ruleId": "UseKtx",
+                    "ruleIndex": 8,
+                    "message": {
+                        "text": "Use the KTX extension function SharedPreferences.edit instead?",
+                        "markdown": "Use the KTX extension function `SharedPreferences.edit` instead?"
+                    },
+                    "locations": [
+                        {
+                            "physicalLocation": {
+                                "artifactLocation": {
+                                    "uriBaseId": "%SRCROOT%",
+                                    "uri": "app/src/main/java/dev/trainchat/data/SettingsStore.kt"
+                                },
+                                "region": {
+                                    "startLine": 49,
+                                    "startColumn": 13,
+                                    "endLine": 49,
+                                    "endColumn": 26,
+                                    "charOffset": 1712,
+                                    "charLength": 13,
+                                    "snippet": {
+                                        "text": "prefs?.edit()"
+                                    }
+                                },
+                                "contextRegion": {
+                                    "startLine": 47,
+                                    "endLine": 52,
+                                    "snippet": {
+                                        "text": "        get() = prefs?.getBoolean(KEY_POWER_SAVING, true) ?: true\n        set(value) {\n            prefs?.edit()?.putBoolean(KEY_POWER_SAVING, value)?.commit()\n        }\n\n"
+                                    }
+                                }
+                            }
+                        }
+                    ],
+                    "fixes": [
+                        {
+                            "description": {
+                                "text": "Replace with the edit extension function"
+                            },
+                            "artifactChanges": [
+                                {
+                                    "artifactLocation": {
+                                        "uriBaseId": "%SRCROOT%",
+                                        "uri": "app/src/main/java/dev/trainchat/data/SettingsStore.kt"
+                                    },
+                                    "replacements": [
+                                        {
+                                            "deletedRegion": {
+                                                "startLine": 49,
+                                                "startColumn": 20,
+                                                "charOffset": 1719,
+                                                "endLine": 49,
+                                                "endColumn": 25,
+                                                "charLength": 5
+                                            },
+                                            "insertedContent": {
+                                                "text": "edit"
+                                            }
+                                        },
+                                        {
+                                            "deletedRegion": {
+                                                "startLine": 49,
+                                                "startColumn": 25,
+                                                "charOffset": 1724,
+                                                "endLine": 49,
+                                                "endColumn": 26,
+                                                "charLength": 1
+                                            },
+                                            "insertedContent": {
+                                                "text": "(commit = true) {"
+                                            }
+                                        },
+                                        {
+                                            "deletedRegion": {
+                                                "startLine": 49,
+                                                "startColumn": 13,
+                                                "charOffset": 1712,
+                                                "endLine": 49,
+                                                "endColumn": 73,
+                                                "charLength": 60
+                                            },
+                                            "insertedContent": {
+                                                "text": "}"
+                                            }
+                                        }
+                                    ]
+                                }
+                            ]
+                        }
+                    ],
+                    "partialFingerprints": {
+                        "sourceContext/v1": "c95e02c7422aa4c1"
+                    }
+                },
+                {
+                    "ruleId": "UseKtx",
+                    "ruleIndex": 8,
+                    "message": {
+                        "text": "Use the KTX extension function SharedPreferences.edit instead?",
+                        "markdown": "Use the KTX extension function `SharedPreferences.edit` instead?"
+                    },
+                    "locations": [
+                        {
+                            "physicalLocation": {
+                                "artifactLocation": {
+                                    "uriBaseId": "%SRCROOT%",
+                                    "uri": "app/src/main/java/dev/trainchat/data/SettingsStore.kt"
+                                },
+                                "region": {
+                                    "startLine": 56,
+                                    "startColumn": 13,
+                                    "endLine": 56,
+                                    "endColumn": 26,
+                                    "charOffset": 1990,
+                                    "charLength": 13,
+                                    "snippet": {
+                                        "text": "prefs?.edit()"
+                                    }
+                                },
+                                "contextRegion": {
+                                    "startLine": 54,
+                                    "endLine": 59,
+                                    "snippet": {
+                                        "text": "        get() = prefs?.getBoolean(KEY_PAUSE_BACKGROUND, false) ?: false\n        set(value) {\n            prefs?.edit()?.putBoolean(KEY_PAUSE_BACKGROUND, value)?.commit()\n        }\n\n"
+                                    }
+                                }
+                            }
+                        }
+                    ],
+                    "fixes": [
+                        {
+                            "description": {
+                                "text": "Replace with the edit extension function"
+                            },
+                            "artifactChanges": [
+                                {
+                                    "artifactLocation": {
+                                        "uriBaseId": "%SRCROOT%",
+                                        "uri": "app/src/main/java/dev/trainchat/data/SettingsStore.kt"
+                                    },
+                                    "replacements": [
+                                        {
+                                            "deletedRegion": {
+                                                "startLine": 56,
+                                                "startColumn": 20,
+                                                "charOffset": 1997,
+                                                "endLine": 56,
+                                                "endColumn": 25,
+                                                "charLength": 5
+                                            },
+                                            "insertedContent": {
+                                                "text": "edit"
+                                            }
+                                        },
+                                        {
+                                            "deletedRegion": {
+                                                "startLine": 56,
+                                                "startColumn": 25,
+                                                "charOffset": 2002,
+                                                "endLine": 56,
+                                                "endColumn": 26,
+                                                "charLength": 1
+                                            },
+                                            "insertedContent": {
+                                                "text": "(commit = true) {"
+                                            }
+                                        },
+                                        {
+                                            "deletedRegion": {
+                                                "startLine": 56,
+                                                "startColumn": 13,
+                                                "charOffset": 1990,
+                                                "endLine": 56,
+                                                "endColumn": 77,
+                                                "charLength": 64
+                                            },
+                                            "insertedContent": {
+                                                "text": "}"
+                                            }
+                                        }
+                                    ]
+                                }
+                            ]
+                        }
+                    ],
+                    "partialFingerprints": {
+                        "sourceContext/v1": "0d8fdd0b9e54d94e"
+                    }
+                },
+                {
+                    "ruleId": "UseKtx",
+                    "ruleIndex": 8,
+                    "message": {
+                        "text": "Use the KTX extension function SharedPreferences.edit instead?",
+                        "markdown": "Use the KTX extension function `SharedPreferences.edit` instead?"
+                    },
+                    "locations": [
+                        {
+                            "physicalLocation": {
+                                "artifactLocation": {
+                                    "uriBaseId": "%SRCROOT%",
+                                    "uri": "app/src/main/java/dev/trainchat/data/SettingsStore.kt"
+                                },
+                                "region": {
+                                    "startLine": 62,
+                                    "startColumn": 13,
+                                    "endLine": 62,
+                                    "endColumn": 26,
+                                    "charOffset": 2179,
+                                    "charLength": 13,
+                                    "snippet": {
+                                        "text": "prefs?.edit()"
+                                    }
+                                },
+                                "contextRegion": {
+                                    "startLine": 60,
+                                    "endLine": 65,
+                                    "snippet": {
+                                        "text": "        get() = prefs?.getString(KEY_MOVIE_URI, null)\n        set(value) {\n            prefs?.edit()?.putString(KEY_MOVIE_URI, value)?.commit()\n        }\n\n"
+                                    }
+                                }
+                            }
+                        }
+                    ],
+                    "fixes": [
+                        {
+                            "description": {
+                                "text": "Replace with the edit extension function"
+                            },
+                            "artifactChanges": [
+                                {
+                                    "artifactLocation": {
+                                        "uriBaseId": "%SRCROOT%",
+                                        "uri": "app/src/main/java/dev/trainchat/data/SettingsStore.kt"
+                                    },
+                                    "replacements": [
+                                        {
+                                            "deletedRegion": {
+                                                "startLine": 62,
+                                                "startColumn": 20,
+                                                "charOffset": 2186,
+                                                "endLine": 62,
+                                                "endColumn": 25,
+                                                "charLength": 5
+                                            },
+                                            "insertedContent": {
+                                                "text": "edit"
+                                            }
+                                        },
+                                        {
+                                            "deletedRegion": {
+                                                "startLine": 62,
+                                                "startColumn": 25,
+                                                "charOffset": 2191,
+                                                "endLine": 62,
+                                                "endColumn": 26,
+                                                "charLength": 1
+                                            },
+                                            "insertedContent": {
+                                                "text": "(commit = true) {"
+                                            }
+                                        },
+                                        {
+                                            "deletedRegion": {
+                                                "startLine": 62,
+                                                "startColumn": 13,
+                                                "charOffset": 2179,
+                                                "endLine": 62,
+                                                "endColumn": 69,
+                                                "charLength": 56
+                                            },
+                                            "insertedContent": {
+                                                "text": "}"
+                                            }
+                                        }
+                                    ]
+                                }
+                            ]
+                        }
+                    ],
+                    "partialFingerprints": {
+                        "sourceContext/v1": "da4384b8c6b2242c"
+                    }
+                },
+                {
+                    "ruleId": "UseKtx",
+                    "ruleIndex": 8,
+                    "message": {
+                        "text": "Use the KTX extension function SharedPreferences.edit instead?",
+                        "markdown": "Use the KTX extension function `SharedPreferences.edit` instead?"
+                    },
+                    "locations": [
+                        {
+                            "physicalLocation": {
+                                "artifactLocation": {
+                                    "uriBaseId": "%SRCROOT%",
+                                    "uri": "app/src/main/java/dev/trainchat/data/SettingsStore.kt"
+                                },
+                                "region": {
+                                    "startLine": 68,
+                                    "startColumn": 13,
+                                    "endLine": 68,
+                                    "endColumn": 26,
+                                    "charOffset": 2362,
+                                    "charLength": 13,
+                                    "snippet": {
+                                        "text": "prefs?.edit()"
+                                    }
+                                },
+                                "contextRegion": {
+                                    "startLine": 66,
+                                    "endLine": 71,
+                                    "snippet": {
+                                        "text": "        get() = prefs?.getString(KEY_MOVIE_NAME, null)\n        set(value) {\n            prefs?.edit()?.putString(KEY_MOVIE_NAME, value)?.commit()\n        }\n\n"
+                                    }
+                                }
+                            }
+                        }
+                    ],
+                    "fixes": [
+                        {
+                            "description": {
+                                "text": "Replace with the edit extension function"
+                            },
+                            "artifactChanges": [
+                                {
+                                    "artifactLocation": {
+                                        "uriBaseId": "%SRCROOT%",
+                                        "uri": "app/src/main/java/dev/trainchat/data/SettingsStore.kt"
+                                    },
+                                    "replacements": [
+                                        {
+                                            "deletedRegion": {
+                                                "startLine": 68,
+                                                "startColumn": 20,
+                                                "charOffset": 2369,
+                                                "endLine": 68,
+                                                "endColumn": 25,
+                                                "charLength": 5
+                                            },
+                                            "insertedContent": {
+                                                "text": "edit"
+                                            }
+                                        },
+                                        {
+                                            "deletedRegion": {
+                                                "startLine": 68,
+                                                "startColumn": 25,
+                                                "charOffset": 2374,
+                                                "endLine": 68,
+                                                "endColumn": 26,
+                                                "charLength": 1
+                                            },
+                                            "insertedContent": {
+                                                "text": "(commit = true) {"
+                                            }
+                                        },
+                                        {
+                                            "deletedRegion": {
+                                                "startLine": 68,
+                                                "startColumn": 13,
+                                                "charOffset": 2362,
+                                                "endLine": 68,
+                                                "endColumn": 70,
+                                                "charLength": 57
+                                            },
+                                            "insertedContent": {
+                                                "text": "}"
+                                            }
+                                        }
+                                    ]
+                                }
+                            ]
+                        }
+                    ],
+                    "partialFingerprints": {
+                        "sourceContext/v1": "9e6cf06dfa1870c2"
+                    }
+                },
+                {
+                    "ruleId": "UseKtx",
+                    "ruleIndex": 8,
+                    "message": {
+                        "text": "Use the KTX extension function SharedPreferences.edit instead?",
+                        "markdown": "Use the KTX extension function `SharedPreferences.edit` instead?"
+                    },
+                    "locations": [
+                        {
+                            "physicalLocation": {
+                                "artifactLocation": {
+                                    "uriBaseId": "%SRCROOT%",
+                                    "uri": "app/src/main/java/dev/trainchat/data/SettingsStore.kt"
+                                },
+                                "region": {
+                                    "startLine": 82,
+                                    "startColumn": 9,
+                                    "endLine": 82,
+                                    "endColumn": 21,
+                                    "charOffset": 3113,
+                                    "charLength": 12,
+                                    "snippet": {
+                                        "text": "store.edit()"
+                                    }
+                                },
+                                "contextRegion": {
+                                    "startLine": 80,
+                                    "endLine": 85,
+                                    "snippet": {
+                                        "text": "        if (!store.contains(legacyKey)) return@synchronized 0L\n        val oldValue = store.getLong(legacyKey, 0L).coerceAtLeast(0L)\n        store.edit().putLong(stableKey, oldValue).remove(legacyKey).commit()\n        oldValue\n    }\n"
+                                    }
+                                }
+                            }
+                        }
+                    ],
+                    "fixes": [
+                        {
+                            "description": {
+                                "text": "Replace with the edit extension function"
+                            },
+                            "artifactChanges": [
+                                {
+                                    "artifactLocation": {
+                                        "uriBaseId": "%SRCROOT%",
+                                        "uri": "app/src/main/java/dev/trainchat/data/SettingsStore.kt"
+                                    },
+                                    "replacements": [
+                                        {
+                                            "deletedRegion": {
+                                                "startLine": 82,
+                                                "startColumn": 15,
+                                                "charOffset": 3119,
+                                                "endLine": 82,
+                                                "endColumn": 20,
+                                                "charLength": 5
+                                            },
+                                            "insertedContent": {
+                                                "text": "edit"
+                                            }
+                                        },
+                                        {
+                                            "deletedRegion": {
+                                                "startLine": 82,
+                                                "startColumn": 20,
+                                                "charOffset": 3124,
+                                                "endLine": 82,
+                                                "endColumn": 21,
+                                                "charLength": 1
+                                            },
+                                            "insertedContent": {
+                                                "text": "(commit = true) {"
+                                            }
+                                        },
+                                        {
+                                            "deletedRegion": {
+                                                "startLine": 82,
+                                                "startColumn": 21,
+                                                "charOffset": 3125,
+                                                "endLine": 82,
+                                                "endColumn": 22,
+                                                "charLength": 1
+                                            },
+                                            "insertedContent": {
+                                                "text": ""
+                                            }
+                                        },
+                                        {
+                                            "deletedRegion": {
+                                                "startLine": 82,
+                                                "startColumn": 68,
+                                                "charOffset": 3172,
+                                                "endLine": 82,
+                                                "endColumn": 77,
+                                                "charLength": 9
+                                            },
+                                            "insertedContent": {
+                                                "text": "}"
+                                            }
+                                        }
+                                    ]
+                                }
+                            ]
+                        }
+                    ],
+                    "partialFingerprints": {
+                        "sourceContext/v1": "ff5d42afc0bad2ec"
+                    }
+                },
+                {
+                    "ruleId": "UseKtx",
+                    "ruleIndex": 8,
+                    "message": {
+                        "text": "Use the KTX extension function SharedPreferences.edit instead?",
+                        "markdown": "Use the KTX extension function `SharedPreferences.edit` instead?"
+                    },
+                    "locations": [
+                        {
+                            "physicalLocation": {
+                                "artifactLocation": {
+                                    "uriBaseId": "%SRCROOT%",
+                                    "uri": "app/src/main/java/dev/trainchat/data/SettingsStore.kt"
+                                },
+                                "region": {
+                                    "startLine": 89,
+                                    "startColumn": 13,
+                                    "endLine": 89,
+                                    "endColumn": 25,
+                                    "charOffset": 3346,
+                                    "charLength": 12,
+                                    "snippet": {
+                                        "text": "store.edit()"
+                                    }
+                                },
+                                "contextRegion": {
+                                    "startLine": 87,
+                                    "endLine": 92,
+                                    "snippet": {
+                                        "text": "        synchronized(lock) {\n            val store = prefs ?: return\n            store.edit()\n                .putLong(resumeKey(uri), positionMs.coerceAtLeast(0L))\n                .remove(\"resume_${uri.hashCode()}\")\n"
+                                    }
+                                }
+                            }
+                        }
+                    ],
+                    "fixes": [
+                        {
+                            "description": {
+                                "text": "Replace with the edit extension function"
+                            },
+                            "artifactChanges": [
+                                {
+                                    "artifactLocation": {
+                                        "uriBaseId": "%SRCROOT%",
+                                        "uri": "app/src/main/java/dev/trainchat/data/SettingsStore.kt"
+                                    },
+                                    "replacements": [
+                                        {
+                                            "deletedRegion": {
+                                                "startLine": 89,
+                                                "startColumn": 19,
+                                                "charOffset": 3352,
+                                                "endLine": 89,
+                                                "endColumn": 24,
+                                                "charLength": 5
+                                            },
+                                            "insertedContent": {
+                                                "text": "edit"
+                                            }
+                                        },
+                                        {
+                                            "deletedRegion": {
+                                                "startLine": 89,
+                                                "startColumn": 24,
+                                                "charOffset": 3357,
+                                                "endLine": 89,
+                                                "endColumn": 25,
+                                                "charLength": 1
+                                            },
+                                            "insertedContent": {
+                                                "text": "(commit = true) {"
+                                            }
+                                        },
+                                        {
+                                            "deletedRegion": {
+                                                "startLine": 90,
+                                                "startColumn": 17,
+                                                "charOffset": 3375,
+                                                "endLine": 90,
+                                                "endColumn": 18,
+                                                "charLength": 1
+                                            },
+                                            "insertedContent": {
+                                                "text": ""
+                                            }
+                                        },
+                                        {
+                                            "deletedRegion": {
+                                                "startLine": 92,
+                                                "startColumn": 17,
+                                                "charOffset": 3498,
+                                                "endLine": 92,
+                                                "endColumn": 26,
+                                                "charLength": 9
+                                            },
+                                            "insertedContent": {
+                                                "text": "}"
+                                            }
+                                        },
+                                        {
+                                            "deletedRegion": {
+                                                "startLine": 90,
+                                                "startColumn": 1,
+                                                "charOffset": 3359
+                                            },
+                                            "insertedContent": {
+                                                "text": "    "
+                                            }
+                                        },
+                                        {
+                                            "deletedRegion": {
+                                                "startLine": 91,
+                                                "startColumn": 1,
+                                                "charOffset": 3430
+                                            },
+                                            "insertedContent": {
+                                                "text": "    "
+                                            }
+                                        }
+                                    ]
+                                }
+                            ]
+                        }
+                    ],
+                    "partialFingerprints": {
+                        "sourceContext/v1": "bafadeecd84baa67"
+                    }
+                },
+                {
+                    "ruleId": "UseKtx",
+                    "ruleIndex": 8,
+                    "message": {
+                        "text": "Use the KTX extension function SharedPreferences.edit instead?",
+                        "markdown": "Use the KTX extension function `SharedPreferences.edit` instead?"
+                    },
+                    "locations": [
+                        {
+                            "physicalLocation": {
+                                "artifactLocation": {
+                                    "uriBaseId": "%SRCROOT%",
+                                    "uri": "app/src/main/java/dev/trainchat/data/SettingsStore.kt"
+                                },
+                                "region": {
+                                    "startLine": 129,
+                                    "startColumn": 15,
+                                    "endLine": 129,
+                                    "endColumn": 27,
+                                    "charOffset": 4991,
+                                    "charLength": 12,
+                                    "snippet": {
+                                        "text": "store.edit()"
+                                    }
+                                },
+                                "contextRegion": {
+                                    "startLine": 127,
+                                    "endLine": 132,
+                                    "snippet": {
+                                        "text": "    private fun persistWrappedToken(store: SharedPreferences, token: String) {\n        val wrapped = InstallTokenCipher.encrypt(token)\n        check(store.edit().putString(KEY_INSTALL_TOKEN, wrapped).commit()) {\n            \"Не удалось сохранить токен установки\"\n        }\n"
+                                    }
+                                }
+                            }
+                        }
+                    ],
+                    "fixes": [
+                        {
+                            "description": {
+                                "text": "Replace with the edit extension function"
+                            },
+                            "artifactChanges": [
+                                {
+                                    "artifactLocation": {
+                                        "uriBaseId": "%SRCROOT%",
+                                        "uri": "app/src/main/java/dev/trainchat/data/SettingsStore.kt"
+                                    },
+                                    "replacements": [
+                                        {
+                                            "deletedRegion": {
+                                                "startLine": 129,
+                                                "startColumn": 21,
+                                                "charOffset": 4997,
+                                                "endLine": 129,
+                                                "endColumn": 26,
+                                                "charLength": 5
+                                            },
+                                            "insertedContent": {
+                                                "text": "edit"
+                                            }
+                                        },
+                                        {
+                                            "deletedRegion": {
+                                                "startLine": 129,
+                                                "startColumn": 26,
+                                                "charOffset": 5002,
+                                                "endLine": 129,
+                                                "endColumn": 27,
+                                                "charLength": 1
+                                            },
+                                            "insertedContent": {
+                                                "text": "(commit = true) {"
+                                            }
+                                        },
+                                        {
+                                            "deletedRegion": {
+                                                "startLine": 129,
+                                                "startColumn": 27,
+                                                "charOffset": 5003,
+                                                "endLine": 129,
+                                                "endColumn": 28,
+                                                "charLength": 1
+                                            },
+                                            "insertedContent": {
+                                                "text": ""
+                                            }
+                                        },
+                                        {
+                                            "deletedRegion": {
+                                                "startLine": 129,
+                                                "startColumn": 65,
+                                                "charOffset": 5041,
+                                                "endLine": 129,
+                                                "endColumn": 74,
+                                                "charLength": 9
+                                            },
+                                            "insertedContent": {
+                                                "text": "}"
+                                            }
+                                        }
+                                    ]
+                                }
+                            ]
+                        }
+                    ],
+                    "partialFingerprints": {
+                        "sourceContext/v1": "4651c310bbdc2510"
+                    }
+                },
+                {
+                    "ruleId": "UseKtx",
+                    "ruleIndex": 8,
+                    "message": {
+                        "text": "Use the KTX extension function SharedPreferences.edit instead?",
+                        "markdown": "Use the KTX extension function `SharedPreferences.edit` instead?"
+                    },
+                    "locations": [
+                        {
+                            "physicalLocation": {
+                                "artifactLocation": {
+                                    "uriBaseId": "%SRCROOT%",
+                                    "uri": "app/src/main/java/dev/trainchat/data/SettingsStore.kt"
+                                },
+                                "region": {
+                                    "startLine": 198,
+                                    "startColumn": 15,
+                                    "endLine": 198,
+                                    "endColumn": 27,
+                                    "charOffset": 8392,
+                                    "charLength": 12,
+                                    "snippet": {
+                                        "text": "store.edit()"
+                                    }
+                                },
+                                "contextRegion": {
+                                    "startLine": 196,
+                                    "endLine": 201,
+                                    "snippet": {
+                                        "text": "        store.getString(KEY_INSTALL_DEVICE_ID, null)?.takeIf { it.isNotBlank() }?.let { return it }\n        val id = java.util.UUID.randomUUID().toString()\n        check(store.edit().putString(KEY_INSTALL_DEVICE_ID, id).commit()) {\n            \"Не удалось сохранить id установки\"\n        }\n"
+                                    }
+                                }
+                            }
+                        }
+                    ],
+                    "fixes": [
+                        {
+                            "description": {
+                                "text": "Replace with the edit extension function"
+                            },
+                            "artifactChanges": [
+                                {
+                                    "artifactLocation": {
+                                        "uriBaseId": "%SRCROOT%",
+                                        "uri": "app/src/main/java/dev/trainchat/data/SettingsStore.kt"
+                                    },
+                                    "replacements": [
+                                        {
+                                            "deletedRegion": {
+                                                "startLine": 198,
+                                                "startColumn": 21,
+                                                "charOffset": 8398,
+                                                "endLine": 198,
+                                                "endColumn": 26,
+                                                "charLength": 5
+                                            },
+                                            "insertedContent": {
+                                                "text": "edit"
+                                            }
+                                        },
+                                        {
+                                            "deletedRegion": {
+                                                "startLine": 198,
+                                                "startColumn": 26,
+                                                "charOffset": 8403,
+                                                "endLine": 198,
+                                                "endColumn": 27,
+                                                "charLength": 1
+                                            },
+                                            "insertedContent": {
+                                                "text": "(commit = true) {"
+                                            }
+                                        },
+                                        {
+                                            "deletedRegion": {
+                                                "startLine": 198,
+                                                "startColumn": 27,
+                                                "charOffset": 8404,
+                                                "endLine": 198,
+                                                "endColumn": 28,
+                                                "charLength": 1
+                                            },
+                                            "insertedContent": {
+                                                "text": ""
+                                            }
+                                        },
+                                        {
+                                            "deletedRegion": {
+                                                "startLine": 198,
+                                                "startColumn": 64,
+                                                "charOffset": 8441,
+                                                "endLine": 198,
+                                                "endColumn": 73,
+                                                "charLength": 9
+                                            },
+                                            "insertedContent": {
+                                                "text": "}"
+                                            }
+                                        }
+                                    ]
+                                }
+                            ]
+                        }
+                    ],
+                    "partialFingerprints": {
+                        "sourceContext/v1": "ea502d04aa7d75e6"
+                    }
+                },
+                {
+                    "ruleId": "UseKtx",
+                    "ruleIndex": 8,
+                    "message": {
+                        "text": "Use the KTX extension function SharedPreferences.edit instead?",
+                        "markdown": "Use the KTX extension function `SharedPreferences.edit` instead?"
+                    },
+                    "locations": [
+                        {
+                            "physicalLocation": {
+                                "artifactLocation": {
+                                    "uriBaseId": "%SRCROOT%",
+                                    "uri": "app/src/main/java/dev/trainchat/data/SettingsStore.kt"
+                                },
+                                "region": {
+                                    "startLine": 219,
+                                    "startColumn": 16,
+                                    "endLine": 219,
+                                    "endColumn": 28,
+                                    "charOffset": 9232,
+                                    "charLength": 12,
+                                    "snippet": {
+                                        "text": "store.edit()"
+                                    }
+                                },
+                                "contextRegion": {
+                                    "startLine": 217,
+                                    "endLine": 222,
+                                    "snippet": {
+                                        "text": "        val existing = store.getString(\"host_pin_$roomId\", null)?.takeIf { it.isNotBlank() }\n        if (existing != null) return existing == key\n        return store.edit().putString(\"host_pin_$roomId\", key).commit()\n    }\n\n"
+                                    }
+                                }
+                            }
+                        }
+                    ],
+                    "fixes": [
+                        {
+                            "description": {
+                                "text": "Replace with the edit extension function"
+                            },
+                            "artifactChanges": [
+                                {
+                                    "artifactLocation": {
+                                        "uriBaseId": "%SRCROOT%",
+                                        "uri": "app/src/main/java/dev/trainchat/data/SettingsStore.kt"
+                                    },
+                                    "replacements": [
+                                        {
+                                            "deletedRegion": {
+                                                "startLine": 219,
+                                                "startColumn": 22,
+                                                "charOffset": 9238,
+                                                "endLine": 219,
+                                                "endColumn": 27,
+                                                "charLength": 5
+                                            },
+                                            "insertedContent": {
+                                                "text": "edit"
+                                            }
+                                        },
+                                        {
+                                            "deletedRegion": {
+                                                "startLine": 219,
+                                                "startColumn": 27,
+                                                "charOffset": 9243,
+                                                "endLine": 219,
+                                                "endColumn": 28,
+                                                "charLength": 1
+                                            },
+                                            "insertedContent": {
+                                                "text": "(commit = true) {"
+                                            }
+                                        },
+                                        {
+                                            "deletedRegion": {
+                                                "startLine": 219,
+                                                "startColumn": 28,
+                                                "charOffset": 9244,
+                                                "endLine": 219,
+                                                "endColumn": 29,
+                                                "charLength": 1
+                                            },
+                                            "insertedContent": {
+                                                "text": ""
+                                            }
+                                        },
+                                        {
+                                            "deletedRegion": {
+                                                "startLine": 219,
+                                                "startColumn": 63,
+                                                "charOffset": 9279,
+                                                "endLine": 219,
+                                                "endColumn": 72,
+                                                "charLength": 9
+                                            },
+                                            "insertedContent": {
+                                                "text": "}"
+                                            }
+                                        }
+                                    ]
+                                }
+                            ]
+                        }
+                    ],
+                    "partialFingerprints": {
+                        "sourceContext/v1": "13f9694fd7744060"
+                    }
+                }
+            ]
+        }
+    ]
+}

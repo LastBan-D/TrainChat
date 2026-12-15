@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="dev.trainchat.ui.UiSmokeTest" tests="14" skipped="0" failures="0" errors="0" timestamp="2026-12-15T18:32:40.961Z" hostname="HOME-PC" time="7.159">
+  <properties/>
+  <testcase name="bottom nav keeps accessible labels without visual overflow at 200 percent" classname="dev.trainchat.ui.UiSmokeTest" time="2.606"/>
+  <testcase name="player with no movie links to the library" classname="dev.trainchat.ui.UiSmokeTest" time="0.694"/>
+  <testcase name="chat without a selected room cannot create a ghost message" classname="dev.trainchat.ui.UiSmokeTest" time="1.009"/>
+  <testcase name="join screen renders without starting a connection" classname="dev.trainchat.ui.UiSmokeTest" time="0.204"/>
+  <testcase name="chat screen sends text from composer" classname="dev.trainchat.ui.UiSmokeTest" time="0.287"/>
+  <testcase name="message deletion requires confirmation" classname="dev.trainchat.ui.UiSmokeTest" time="0.478"/>
+  <testcase name="bottom nav exposes four root sections" classname="dev.trainchat.ui.UiSmokeTest" time="0.114"/>
+  <testcase name="library search has a reset action when it finds nothing" classname="dev.trainchat.ui.UiSmokeTest" time="0.216"/>
+  <testcase name="settings screen exposes actions" classname="dev.trainchat.ui.UiSmokeTest" time="0.309"/>
+  <testcase name="rooms screen offers create and join" classname="dev.trainchat.ui.UiSmokeTest" time="0.16"/>
+  <testcase name="long press opens message actions and reply banner" classname="dev.trainchat.ui.UiSmokeTest" time="0.338"/>
+  <testcase name="empty library explains how to add a movie" classname="dev.trainchat.ui.UiSmokeTest" time="0.112"/>
+  <testcase name="home screen shows title and cards" classname="dev.trainchat.ui.UiSmokeTest" time="0.479"/>
+  <testcase name="home renders in dark theme" classname="dev.trainchat.ui.UiSmokeTest" time="0.143"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

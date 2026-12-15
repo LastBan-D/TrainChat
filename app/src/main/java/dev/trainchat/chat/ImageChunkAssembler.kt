@@ -11,37 +11,70 @@ import kotlinx.coroutines.withContext
 internal class ImageChunkAssembler(
     private val scope: CoroutineScope,
     private val dispatcher: CoroutineDispatcher,
+    private val imageValidator: (String) -> Boolean,
 ) {
-    private class PendingImage(val slots: Array<String?>, val senderId: String?) {
+    private class PendingImage(
+        val slots: Array<String?>,
+        val senderId: String?,
+        val senderKey: String?,
+    ) {
         var timeout: Job? = null
+        var storedChars = 0
+
+        fun matches(
+            count: Int,
+            expectedSenderId: String?,
+            expectedSenderKey: String?,
+        ): Boolean = senderId == expectedSenderId &&
+            senderKey == expectedSenderKey &&
+            slots.size == count
     }
 
     private val pending = mutableMapOf<String, PendingImage>()
+    private var pendingChars = 0
     val size: Int get() = pending.size
+    val pendingCharacterCount: Int get() = pendingChars
 
-    fun begin(id: String, count: Int, senderId: String?) {
-        if (pending.size >= ChatRepository.MAX_PENDING_IMAGES && id !in pending) return
-        val image = PendingImage(arrayOfNulls(count), senderId)
-        pending.put(id, image)?.timeout?.cancel()
+    /**
+     * Начать сборку фото. Повторный заголовок с тем же id не может сменить
+     * автора/ключ: чужой pending отклоняется, а не перезаписывается.
+     */
+    fun begin(id: String, count: Int, senderId: String?, senderKey: String?): Boolean {
+        val existing = pending[id]
+        if (existing != null && !existing.matches(count, senderId, senderKey)) {
+            return false
+        }
+        if (existing != null) return true
+        if (pending.size >= ChatRepository.MAX_PENDING_IMAGES) return false
+        val image = PendingImage(arrayOfNulls(count), senderId, senderKey)
+        pending[id] = image
         image.timeout = scope.launch {
             delay(IMAGE_TRANSFER_TIMEOUT_MS)
-            pending.remove(id, image)
+            if (pending.remove(id, image)) pendingChars -= image.storedChars
         }
+        return true
     }
 
     fun remove(id: String) {
-        pending.remove(id)?.timeout?.cancel()
+        pending.remove(id)?.let { image ->
+            image.timeout?.cancel()
+            pendingChars -= image.storedChars
+        }
     }
 
     fun clear() {
         pending.values.forEach { it.timeout?.cancel() }
         pending.clear()
+        pendingChars = 0
     }
 
+    @Suppress("ReturnCount")
     suspend fun add(chunk: ChatImageChunk): String? {
         val image = pending[chunk.messageId] ?: return null
-        // Обе стороны, поддерживающие senderId, привязывают чанк к автору заголовка.
-        if (chunk.senderId != null && image.senderId != null && chunk.senderId != image.senderId) return null
+        // Чанк должен прийти от того же автора и с тем же ключом, что и заголовок.
+        if (chunk.senderId != image.senderId) return null
+        if (chunk.senderKey != image.senderKey) return null
+        if (chunk.senderId.isNullOrBlank() || chunk.senderKey.isNullOrBlank()) return null
         val slots = image.slots
         if (chunk.total != slots.size ||
             chunk.index !in slots.indices ||
@@ -49,16 +82,27 @@ internal class ImageChunkAssembler(
         ) {
             return null
         }
-        slots[chunk.index] = chunk.data
+        val existing = slots[chunk.index]
+        if (existing != null) {
+            // A duplicate may be harmless, but it may not replace an occupied
+            // slot with a different value and alter the assembled image.
+            if (existing != chunk.data) return null
+        } else {
+            if (chunk.data.length > MAX_PENDING_IMAGE_CHARS - pendingChars) return null
+            slots[chunk.index] = chunk.data
+            image.storedChars += chunk.data.length
+            pendingChars += chunk.data.length
+        }
         if (slots.any { it == null }) return null
 
         val assembled = withContext(dispatcher) {
             slots.joinToString(separator = "") { it.orEmpty() }
+                .takeIf { it.length <= ChatRepository.MAX_IMAGE_BASE64 && imageValidator(it) }
         }
         // Очистка комнаты, удаление либо новый заголовок могли прийти во время склейки.
         if (pending[chunk.messageId] !== image) return null
         remove(chunk.messageId)
-        return assembled.takeIf { it.length <= ChatRepository.MAX_IMAGE_BASE64 }
+        return assembled
     }
 
     private companion object {

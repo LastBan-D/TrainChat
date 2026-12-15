@@ -30,6 +30,33 @@ class PairingPayloadTest {
     }
 
     @Test
+    fun `v5 round trip carries host signing key`() {
+        val hostKey = SoftwareDeviceIdentity.publicKeyBase64()
+        val original = payload().copy(hostSigningKey = hostKey)
+
+        val restored = PairingPayload.decode(original.encode())
+
+        assertEquals(hostKey, restored.hostSigningKey)
+        assertEquals(5, restored.version)
+    }
+
+    @Test
+    fun `v5 with invalid host key is rejected`() {
+        val text = payload().copy(hostSigningKey = "не-ключ").encode()
+
+        assertThrows(IllegalArgumentException::class.java) { PairingPayload.decode(text) }
+    }
+
+    @Test
+    fun `legacy v4 payload without host key is still readable`() {
+        val stream = Base64.getUrlEncoder().withoutPadding().encodeToString("Pixel 7".toByteArray())
+        val restored = PairingPayload.decode("4|8988|$psk|$stream|||")
+
+        assertEquals(4, restored.version)
+        assertEquals(null, restored.hostSigningKey)
+    }
+
+    @Test
     fun `invalid port is rejected`() {
         val text = payload().encode().replace("|8988|", "|80|")
 
@@ -46,7 +73,7 @@ class PairingPayloadTest {
 
     @Test
     fun `unknown version is rejected`() {
-        val text = payload().encode().replaceFirst("4|", "2|")
+        val text = payload().encode().replaceFirst("5|", "2|")
 
         assertThrows(IllegalArgumentException::class.java) { PairingPayload.decode(text) }
     }

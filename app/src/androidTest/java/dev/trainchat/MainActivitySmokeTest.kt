@@ -27,6 +27,7 @@ import java.util.Base64
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.regex.Pattern
 import kotlin.io.path.createTempDirectory
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -61,9 +62,42 @@ class MainActivitySmokeTest {
 
     @Test
     fun homeScreenOpens() {
-        compose.onNodeWithText("TrainChat").assertIsDisplayed()
-        compose.onNodeWithText("Смотреть вместе").assertIsDisplayed()
-        compose.onNodeWithText("Начать").assertIsDisplayed()
+        compose.onNodeWithText(appText(R.string.app_name)).assertIsDisplayed()
+        compose.onNodeWithText(appText(R.string.common_watch_together)).assertIsDisplayed()
+        compose.onNodeWithText(appText(R.string.common_start)).assertIsDisplayed()
+    }
+
+    @Test
+    fun homeSurvivesLandscapeRotation() {
+        val device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
+        try {
+            device.setOrientationLeft()
+            assertTrue(device.wait(Until.hasObject(By.text(appText(R.string.common_watch_together))), 10_000))
+            assertTrue(device.hasObject(By.text(appText(R.string.common_start))))
+        } finally {
+            device.setOrientationNatural()
+        }
+    }
+
+    @Test
+    fun secureScreenSetsAndClearsWindowFlag() {
+        val device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
+        compose.onNodeWithText(appText(R.string.common_start)).performClick()
+        compose.onNodeWithText(appText(R.string.common_join_room)).performClick()
+        compose.waitForIdle()
+        assertTrue(
+            compose.activity.window.attributes.flags and android.view.WindowManager.LayoutParams.FLAG_SECURE != 0,
+        )
+
+        // Join requests camera on entry; dismiss the system dialog before returning.
+        denyPermissionDialog(timeoutMillis = 10_000)
+        device.pressBack()
+        compose.waitForIdle()
+        compose.onNodeWithText(appText(R.string.common_watch_together)).assertIsDisplayed()
+        assertEquals(
+            0,
+            compose.activity.window.attributes.flags and android.view.WindowManager.LayoutParams.FLAG_SECURE,
+        )
     }
 
     @Test
@@ -111,28 +145,28 @@ class MainActivitySmokeTest {
 
     @Test
     fun bottomNavigationSwitchesScreens() {
-        openTab("Комнаты")
-        waitForText("Локальная сеть, без интернета")
-        compose.onNodeWithText("Недавние комнаты").assertIsDisplayed()
+        openTab(appText(R.string.common_rooms))
+        waitForText(appText(R.string.rooms_subtitle))
+        compose.onNodeWithText(appText(R.string.rooms_recent_title)).assertIsDisplayed()
 
-        openTab("Библиотека")
-        waitForText("Поиск по библиотеке")
+        openTab(appText(R.string.common_library))
+        waitForText(appText(R.string.lib_search_hint))
 
-        openTab("Настройки")
-        waitForText("Сдвиг звука")
+        openTab(appText(R.string.common_settings))
+        waitForText(appText(R.string.settings_audio_offset_title))
 
-        openTab("Главная")
-        waitForText("Кино рядом, без интернета")
-        compose.onNodeWithText("Начать").assertIsDisplayed()
+        openTab(appText(R.string.common_home))
+        waitForText(appText(R.string.home_tagline))
+        compose.onNodeWithText(appText(R.string.common_start)).assertIsDisplayed()
     }
 
     @Test
     fun libraryToolbarOpensSystemDocumentPicker() {
-        openTab("Библиотека")
-        waitForText("Поиск по библиотеке")
+        openTab(appText(R.string.common_library))
+        waitForText(appText(R.string.lib_search_hint))
 
         val device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
-        val addButton = checkNotNull(device.wait(Until.findObject(By.desc("Добавить фильм")), 10_000))
+        val addButton = checkNotNull(device.wait(Until.findObject(By.desc(appText(R.string.common_add_movie))), 10_000))
         addButton.click()
 
         try {
@@ -148,19 +182,19 @@ class MainActivitySmokeTest {
 
     @Test
     fun createRoomOpensAndReturns() {
-        compose.onNodeWithText("Начать").performClick()
-        waitForText("Создать комнату")
-        compose.onNodeWithText("Создать комнату").performClick()
+        compose.onNodeWithText(appText(R.string.common_start)).performClick()
+        waitForText(appText(R.string.common_create_room))
+        compose.onNodeWithText(appText(R.string.common_create_room)).performClick()
 
-        waitForText("Новая комната")
-        compose.onNodeWithText("Создайте комнату и покажите QR-код второму устройству.")
+        waitForText(appText(R.string.create_title))
+        compose.onNodeWithText(appText(R.string.create_intro))
             .assertIsDisplayed()
-        compose.onNodeWithText("Создать точку доступа").assertIsDisplayed()
-        compose.onNodeWithText("Использовать общую сеть").assertIsDisplayed()
+        compose.onNodeWithText(appText(R.string.create_hotspot)).assertIsDisplayed()
+        compose.onNodeWithText(appText(R.string.create_shared_network)).assertIsDisplayed()
 
-        compose.onNodeWithText("Назад").performClick()
-        waitForText("TrainChat")
-        compose.onNodeWithText("Начать").assertIsDisplayed()
+        compose.onNodeWithText(appText(R.string.common_back)).performClick()
+        waitForText(appText(R.string.app_name))
+        compose.onNodeWithText(appText(R.string.common_start)).assertIsDisplayed()
     }
 
     @Test
@@ -169,8 +203,8 @@ class MainActivitySmokeTest {
         // присоединения: его первая отрисовка в debug-сборке на эмуляторе
         // с программным рендером занимает десятки секунд, а текст ошибки
         // медиа-доступа не зависит от состояния подключения и не исчезает.
-        openTab("Библиотека")
-        waitForText("Сканировать")
+        openTab(appText(R.string.common_library))
+        waitForText(appText(R.string.lib_scan))
 
         // Fail-fast вместо 120 с ожидания диалога, которого не будет:
         // доступ уже выдан с прошлого запуска на этом эмуляторе.
@@ -182,7 +216,7 @@ class MainActivitySmokeTest {
             },
         )
 
-        compose.onNodeWithText("Сканировать").performClick()
+        compose.onNodeWithText(appText(R.string.lib_scan)).performClick()
         // Первый диалог обязан появиться: иначе установка не чистая
         // (доступ уже выдан) или образ не совпал ни с одним селектором.
         assertTrue(
@@ -190,8 +224,8 @@ class MainActivitySmokeTest {
             denyPermissionDialog(timeoutMillis = 120_000),
         )
 
-        waitForText("Нет доступа к видео. Разрешите чтение медиа.", timeoutMillis = 60_000)
-        compose.onNodeWithText("Сканировать").assertIsDisplayed()
+        waitForText(appText(R.string.lib_error_no_permission), timeoutMillis = 60_000)
+        compose.onNodeWithText(appText(R.string.lib_scan)).assertIsDisplayed()
 
         // Повтор запроса: диалог может как появиться снова, так и сразу
         // вернуть отказ после первого запрета (auto-deny, ждать тут нечего).
@@ -199,11 +233,13 @@ class MainActivitySmokeTest {
         // сбросилось; сам факт повторного callback тем же текстом ошибки
         // по UI не отличить, поэтому диалог ждём недолго и результат
         // второго ожидания не требуем.
-        compose.onNodeWithText("Сканировать").performClick()
+        compose.onNodeWithText(appText(R.string.lib_scan)).performClick()
         denyPermissionDialog(timeoutMillis = 15_000)
-        waitForText("Нет доступа к видео. Разрешите чтение медиа.", timeoutMillis = 60_000)
-        compose.onNodeWithText("Сканировать").assertIsDisplayed()
+        waitForText(appText(R.string.lib_error_no_permission), timeoutMillis = 60_000)
+        compose.onNodeWithText(appText(R.string.lib_scan)).assertIsDisplayed()
     }
+
+    private fun appText(resource: Int): String = compose.activity.getString(resource)
 
     private fun openTab(label: String) {
         compose.onNode(hasText(label) and isSelectable()).performClick()

@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="dev.trainchat.data.RoomHistoryRepositoryTest" tests="24" skipped="0" failures="0" errors="0" timestamp="2026-12-15T18:32:28.984Z" hostname="HOME-PC" time="1.349">
+  <properties/>
+  <testcase name="failed tmp write deletes the partial tmp and keeps the old file" classname="dev.trainchat.data.RoomHistoryRepositoryTest" time="0.172"/>
+  <testcase name="rooms with the same address but different psk are not merged" classname="dev.trainchat.data.RoomHistoryRepositoryTest" time="0.067"/>
+  <testcase name="clear removes quarantined backup and temp file" classname="dev.trainchat.data.RoomHistoryRepositoryTest" time="0.057"/>
+  <testcase name="partial clear is reported and retry keeps the last session cleared" classname="dev.trainchat.data.RoomHistoryRepositoryTest" time="0.102"/>
+  <testcase name="legacy list file is read and rewritten in new format" classname="dev.trainchat.data.RoomHistoryRepositoryTest" time="0.041"/>
+  <testcase name="failed room and session updates retain the confirmed snapshot and can be retried" classname="dev.trainchat.data.RoomHistoryRepositoryTest" time="0.085"/>
+  <testcase name="closing session rewrites null even when memory was already null" classname="dev.trainchat.data.RoomHistoryRepositoryTest" time="0.05"/>
+  <testcase name="unreadable file is quarantined without destroying the key" classname="dev.trainchat.data.RoomHistoryRepositoryTest" time="0.04"/>
+  <testcase name="hotspot session is not offered for return" classname="dev.trainchat.data.RoomHistoryRepositoryTest" time="0.041"/>
+  <testcase name="incomplete legacy prefs are fully removed" classname="dev.trainchat.data.RoomHistoryRepositoryTest" time="0.062"/>
+  <testcase name="golden room history snapshots support legacy current and future schema detection" classname="dev.trainchat.data.RoomHistoryRepositoryTest" time="0.027"/>
+  <testcase name="hotspot session in legacy prefs is dropped with the keys" classname="dev.trainchat.data.RoomHistoryRepositoryTest" time="0.039"/>
+  <testcase name="last session survives restart with its role" classname="dev.trainchat.data.RoomHistoryRepositoryTest" time="0.043"/>
+  <testcase name="no direct write to the main file" classname="dev.trainchat.data.RoomHistoryRepositoryTest" time="0.046"/>
+  <testcase name="unknown room history schema remains untouched" classname="dev.trainchat.data.RoomHistoryRepositoryTest" time="0.028"/>
+  <testcase name="failed migration keeps legacy keys for the next launch" classname="dev.trainchat.data.RoomHistoryRepositoryTest" time="0.034"/>
+  <testcase name="legacy file is rewritten after a successful load" classname="dev.trainchat.data.RoomHistoryRepositoryTest" time="0.047"/>
+  <testcase name="hotspot session after guest clears saved session on disk" classname="dev.trainchat.data.RoomHistoryRepositoryTest" time="0.05"/>
+  <testcase name="atomic write succeeds and replaces the file" classname="dev.trainchat.data.RoomHistoryRepositoryTest" time="0.045"/>
+  <testcase name="legacy shared prefs session is migrated and removed" classname="dev.trainchat.data.RoomHistoryRepositoryTest" time="0.046"/>
+  <testcase name="temporary copy is recovered when main file is missing" classname="dev.trainchat.data.RoomHistoryRepositoryTest" time="0.043"/>
+  <testcase name="closing session keeps room history" classname="dev.trainchat.data.RoomHistoryRepositoryTest" time="0.077"/>
+  <testcase name="failed rename keeps the old file and the tmp copy" classname="dev.trainchat.data.RoomHistoryRepositoryTest" time="0.05"/>
+  <testcase name="failed replacement leaves both versions readable" classname="dev.trainchat.data.RoomHistoryRepositoryTest" time="0.04"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

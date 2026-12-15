@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="dev.trainchat.notify.NotificationChannelsTest" tests="3" skipped="0" failures="0" errors="0" timestamp="2026-12-15T17:20:02.971Z" hostname="HOME-PC" time="0.031">
+  <properties/>
+  <testcase name="playback channel is low importance and private on the lock screen" classname="dev.trainchat.notify.NotificationChannelsTest" time="0.01"/>
+  <testcase name="all channels are created" classname="dev.trainchat.notify.NotificationChannelsTest" time="0.01"/>
+  <testcase name="messages channel hides content on the lock screen" classname="dev.trainchat.notify.NotificationChannelsTest" time="0.009"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

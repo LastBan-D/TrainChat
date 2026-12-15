@@ -1,0 +1,10 @@
+Scenario: P-01 seek
+App: dev.trainchat debug APK, SHA-256 B9749D560DD0D0136A4921063F5A1001D8E4D92F95FB0C3085E06EF2F9D98EFD
+Device: TrainChat_API36 (AVD), serial emulator-5554, Android 16 / API 36
+Role/network: solo playback from a local document URI; no room/network peer
+Media: test.mp4, 1:01
+
+Before: paused at 0:09 / 1:01; accessibility state for center control was "Играть".
+Action: tapped the seek bar near 84%.
+After: paused at 0:52 / 1:01; center control remained "Играть" and the video frame changed.
+Result: PASS. Screenshot with full video frame was not retained because the source clip contains people; the playback time/state observation is recorded here.

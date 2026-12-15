@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="dev.trainchat.connect.PreAuthLimiterTest" tests="5" skipped="0" failures="0" errors="0" timestamp="2026-12-15T18:32:27.901Z" hostname="HOME-PC" time="0.003">
+  <properties/>
+  <testcase name="total limit rejects the extra connection" classname="dev.trainchat.connect.PreAuthLimiterTest" time="0.001"/>
+  <testcase name="release frees the slot for a new connection" classname="dev.trainchat.connect.PreAuthLimiterTest" time="0.0"/>
+  <testcase name="unknown addresses are grouped together" classname="dev.trainchat.connect.PreAuthLimiterTest" time="0.0"/>
+  <testcase name="one address cannot take all the slots" classname="dev.trainchat.connect.PreAuthLimiterTest" time="0.0"/>
+  <testcase name="double release does not corrupt the counters" classname="dev.trainchat.connect.PreAuthLimiterTest" time="0.001"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

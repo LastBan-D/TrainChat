@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="dev.trainchat.integration.VirtualPhonesIntegrationTest" tests="4" skipped="0" failures="0" errors="0" timestamp="2026-12-15T20:07:34.709Z" hostname="HOME-PC" time="0.165">
+  <properties/>
+  <testcase name="wrong psk is rejected on both sides" classname="dev.trainchat.integration.VirtualPhonesIntegrationTest" time="0.005"/>
+  <testcase name="full session between two virtual phones" classname="dev.trainchat.integration.VirtualPhonesIntegrationTest" time="0.076"/>
+  <testcase name="three peer stress keeps broadcasts aligned and closeAll cancels collectors" classname="dev.trainchat.integration.VirtualPhonesIntegrationTest" time="0.075"/>
+  <testcase name="guest cannot spoof system event on host" classname="dev.trainchat.integration.VirtualPhonesIntegrationTest" time="0.009"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

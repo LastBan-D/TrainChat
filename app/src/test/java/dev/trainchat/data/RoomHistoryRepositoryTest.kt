@@ -117,6 +117,22 @@ class RoomHistoryRepositoryTest {
     private val historyFile get() = File(context.filesDir, "room_history.enc")
     private val tmpFile get() = File(context.filesDir, "room_history.enc.tmp")
 
+    private fun golden(name: String): String = requireNotNull(javaClass.classLoader?.getResourceAsStream("golden/$name"))
+        .use { it.readBytes().toString(Charsets.UTF_8) }
+
+    @Test
+    fun `golden room history snapshots support legacy current and future schema detection`() {
+        val legacy = decodeRoomHistorySnapshot(golden("room-history-legacy-list.json"))
+        val current = decodeRoomHistorySnapshot(golden("room-history-current.json"))
+        val future = decodeRoomHistorySnapshot(golden("room-history-future.json"))
+
+        assertEquals(1, legacy.schemaVersion)
+        assertEquals("entry-legacy", legacy.entries.single().id)
+        assertEquals(CURRENT_ROOM_HISTORY_SCHEMA, current.schemaVersion)
+        assertEquals("entry-current", current.entries.single().id)
+        assertEquals(77, future.schemaVersion)
+    }
+
     /** Расшифрованный основной файл: «что реально лежит на диске». */
     private fun readHistoryFile(): RoomHistoryFile = json.decodeFromString(
         cipher.decrypt(historyFile.readBytes()).toString(Charsets.UTF_8),
@@ -169,6 +185,21 @@ class RoomHistoryRepositoryTest {
     }
 
     @Test
+    fun `unknown room history schema remains untouched`() {
+        val plain = golden("room-history-future.json").toByteArray(Charsets.UTF_8)
+        historyFile.writeBytes(cipher.encrypt(plain))
+        val originalBytes = historyFile.readBytes()
+
+        RoomHistoryRepository.init(context)
+        RoomHistoryRepository.saveSessionAsync("guest", payload())
+        RoomHistoryRepository.awaitWritesForTests()
+
+        assertEquals(RoomHistoryIssue.Read, RoomHistoryRepository.issue.value)
+        assertArrayEquals(originalBytes, historyFile.readBytes())
+        assertFalse(File(context.filesDir, "room_history.enc.bak").exists())
+    }
+
+    @Test
     fun `last session survives restart with its role`() {
         RoomHistoryRepository.init(context)
         RoomHistoryRepository.saveSessionAsync("guest", payload())
@@ -209,13 +240,13 @@ class RoomHistoryRepositoryTest {
         assertNull(RoomHistoryRepository.lastSession.value)
         assertEquals(1, RoomHistoryRepository.entries.value.size)
 
-        // «Очистить историю комнат» не должно заодно стирать последнюю сессию.
+        // «Очистить историю комнат» стирает и маршрут восстановления.
         RoomHistoryRepository.saveSessionAsync("guest", payload())
         RoomHistoryRepository.awaitWritesForTests()
         RoomHistoryRepository.clearAsync()
         RoomHistoryRepository.awaitWritesForTests()
         assertEquals(0, RoomHistoryRepository.entries.value.size)
-        assertNotNull(RoomHistoryRepository.lastSession.value)
+        assertNull(RoomHistoryRepository.lastSession.value)
     }
 
     @Test
@@ -250,6 +281,25 @@ class RoomHistoryRepositoryTest {
         RoomHistoryRepository.rememberAsync(payload(pskByte = 1), "Телефон", wasHost = false)
         RoomHistoryRepository.awaitWritesForTests()
         assertEquals(2, RoomHistoryRepository.entries.value.size)
+    }
+
+    @Test
+    fun `room directory keeps every room until explicit clear`() {
+        RoomHistoryRepository.init(context)
+
+        repeat(24) { index ->
+            RoomHistoryRepository.rememberAsync(payload(pskByte = index + 1), "Телефон $index", wasHost = false)
+        }
+        RoomHistoryRepository.awaitWritesForTests()
+
+        assertEquals(24, RoomHistoryRepository.entries.value.size)
+        RoomHistoryRepository.resetForTests(cipher)
+        RoomHistoryRepository.init(context)
+        assertEquals(24, RoomHistoryRepository.entries.value.size)
+
+        RoomHistoryRepository.clearAsync()
+        RoomHistoryRepository.awaitWritesForTests()
+        assertTrue(RoomHistoryRepository.entries.value.isEmpty())
     }
 
     @Test
@@ -568,7 +618,7 @@ class RoomHistoryRepositoryTest {
     }
 
     @Test
-    fun `partial clear is reported and retry leaves the last session after restart`() = runBlocking {
+    fun `partial clear is reported and retry keeps the last session cleared`() = runBlocking {
         val repository = RoomHistoryRepository
         val backup = File(context.filesDir, "room_history.enc.bak")
         var failBackupDelete = true
@@ -588,7 +638,7 @@ class RoomHistoryRepositoryTest {
         repository.awaitWritesForTests()
         assertEquals(RoomHistoryIssue.Clear, repository.issue.value)
         assertTrue(backup.isFile)
-        assertEquals(RoomHistoryFile(emptyList(), session), readHistoryFile())
+        assertEquals(RoomHistoryFile(emptyList(), null), readHistoryFile())
 
         failBackupDelete = false
         repository.retryAsync()
@@ -598,7 +648,7 @@ class RoomHistoryRepositoryTest {
             repository.resetForTests(cipher)
             repository.init(context)
             assertTrue(repository.entries.value.isEmpty())
-            assertEquals(session, repository.lastSession.value)
+            assertNull(repository.lastSession.value)
         }
     }
 }

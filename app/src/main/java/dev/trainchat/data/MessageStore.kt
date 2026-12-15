@@ -3,8 +3,10 @@ package dev.trainchat.data
 import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
-import dev.trainchat.chat.ChatMessage
+import dev.trainchat.chat.HistoryLoad
+import dev.trainchat.chat.MessageStore
 import dev.trainchat.diag.DiagnosticsLog
+import dev.trainchat.model.ChatMessage
 import java.io.File
 import java.io.IOException
 import java.security.KeyStore
@@ -20,53 +22,22 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 
-/**
- * Результат чтения истории: важно отличать «пусто» от «не прочитали».
- *
- * [Error] — настоящий сбой чтения, который не удалось устранить: в этом
- * случае файл нельзя перезаписывать, иначе ошибочное чтение превращается
- * в потерю данных. Данные прежнего формата без комнаты не показываются.
- */
-sealed interface HistoryLoad {
-    data class Loaded(val messages: List<ChatMessage>, val migrationPending: Boolean = false) : HistoryLoad
-
-    /** Подходящего снимка нет или он относится к другой комнате. */
-    data object Empty : HistoryLoad
-
-    /** Чтение не удалось или карантин не удался: файл трогать нельзя. */
-    data object Error : HistoryLoad
-}
-
-interface MessageStore {
-    /** @return историю только этой комнаты; для чужой комнаты — пусто. */
-    fun load(roomId: String): List<ChatMessage>
-
-    /**
-     * Аккуратное чтение с различением пустой комнаты и ошибки.
-     * Реализации по умолчанию достаточно для тестовых in-memory сторов.
-     */
-    fun loadOutcome(roomId: String): HistoryLoad = try {
-        val messages = load(roomId)
-        if (messages.isEmpty()) HistoryLoad.Empty else HistoryLoad.Loaded(messages)
-    } catch (e: CancellationException) {
-        throw e
-    } catch (_: Throwable) {
-        HistoryLoad.Error
-    }
-
-    /** true, если снимок подтверждён на диске. */
-    fun save(roomId: String, messages: List<ChatMessage>): Boolean
-    fun clear(): Boolean
-}
-
 /** Формат файла истории: комната + сообщения. */
 @kotlinx.serialization.Serializable
 internal data class StoredHistory(
     val roomId: String? = null,
     val messages: List<ChatMessage> = emptyList(),
+    val schemaVersion: Int = CURRENT_HISTORY_SCHEMA,
 )
 
-private val historyJson = Json { ignoreUnknownKeys = true }
+internal const val CURRENT_HISTORY_SCHEMA = 1
+
+private class UnsupportedHistorySchemaException(val version: Int) : Exception("unknown chat history schema: $version")
+
+private val historyJson = Json {
+    ignoreUnknownKeys = true
+    encodeDefaults = true
+}
 
 /** Сериализация истории в байты: вынесено из [EncryptedMessageStore] ради тестов скоупинга. */
 internal fun encodeHistory(roomId: String, messages: List<ChatMessage>): ByteArray = historyJson.encodeToString(StoredHistory(roomId = roomId, messages = messages))
@@ -81,6 +52,7 @@ internal fun encodeHistory(roomId: String, messages: List<ChatMessage>): ByteArr
  */
 internal fun parseHistory(roomId: String, plain: ByteArray): HistoryLoad = runCatching {
     val stored = historyJson.decodeFromString<StoredHistory>(plain.toString(Charsets.UTF_8))
+    if (stored.schemaVersion != CURRENT_HISTORY_SCHEMA) return@runCatching HistoryLoad.Unsupported(stored.schemaVersion)
     if (stored.roomId == roomId) HistoryLoad.Loaded(stored.messages) else HistoryLoad.Empty
 }.getOrDefault(HistoryLoad.Empty)
 
@@ -121,7 +93,7 @@ internal fun readHistory(
 }
 
 /**
- * Шифрование файла истории чата (`history.enc`).
+ * Шифрование файла истории чата (`history-<room-hash>.enc`).
  *
  * Интерфейс нужен unit-тестам: Android Keystore в JVM недоступен,
  * поэтому продовый код использует [AndroidKeyStoreHistoryFileCipher],
@@ -245,15 +217,17 @@ internal object AndroidKeyStoreHistoryFileCipher : HistoryFileCipher {
  * `trainchat/file/v2/chat-history`, внутри — [StoredHistory].
  * Файлы 2.3.x читаются легаси-веткой и сразу переписываются в новый формат.
  *
- * История принадлежит одной комнате: при входе в другую комнату файл
- * перезаписывается. Файлы версии 2.3.1 (просто список сообщений) не
+ * В production история каждой комнаты хранится в отдельном файле с именем,
+ * полученным из SHA-256 roomId. Старый `history.enc` переносится лениво при
+ * первом открытии соответствующей комнаты и удаляется только после успешной
+ * атомарной записи нового файла. Файлы версии 2.3.1 (просто список сообщений) не
  * привязываются ни к какой комнате и не показываются — неизвестно, кому
  * они принадлежали; продовый путь уводит такой файл в карантин как
  * нерасшифруемый, но не удаляет ключ.
  *
  * При ошибке чтения снимки сохраняются до восстановления или явной очистки.
 
- * @param file файл истории; в проде — `history.enc` в filesDir.
+ * @param file legacy-файл истории; в проде — `history.enc` в filesDir.
  * @param cipher выделен, чтобы тесты подменяли Android Keystore.
  * @param rename шов для renameTo: на разных ФС он ведёт себя по-разному.
  * @param readBytes шов для чтения: тесты подменяют сбой ввода-вывода.
@@ -266,9 +240,14 @@ class EncryptedMessageStore internal constructor(
     rename: (File, File) -> Boolean = AtomicFileWriter.Companion::atomicReplace,
     private val readBytes: () -> ByteArray = { file.readBytes() },
     private val writer: AtomicFileWriter = AtomicFileWriter(rename = rename),
+    private val roomDirectory: File? = null,
 ) : MessageStore {
 
-    constructor(context: Context) : this(File(context.filesDir, "history.enc"))
+    /** Production stores use one encrypted file per room and migrate the old history.enc lazily. */
+    constructor(context: Context) : this(
+        file = File(context.filesDir, "history.enc"),
+        roomDirectory = File(context.filesDir, "chat-history"),
+    )
 
     override fun load(roomId: String): List<ChatMessage> = when (val result = loadOutcome(roomId)) {
         is HistoryLoad.Loaded -> result.messages
@@ -277,32 +256,47 @@ class EncryptedMessageStore internal constructor(
 
     private data class Snapshot(val history: StoredHistory, val rewrite: Boolean)
 
-    private var lostKey = false
-    private var readFailed = false
+    private val lostKeyRooms = mutableSetOf<String>()
+    private val failedRooms = mutableSetOf<String>()
 
     @Synchronized
     @Suppress("TooGenericExceptionCaught") // Keystore и файловый слой могут вернуть разные типы ошибок.
-    override fun loadOutcome(roomId: String): HistoryLoad = try {
-        val snapshot = writer.readRecoverable(file) { source ->
-            readSnapshot(if (source == file) readBytes() else source.readBytes())
+    override fun loadOutcome(roomId: String): HistoryLoad {
+        val destination = roomFile(roomId)
+        val legacySource = roomDirectory?.let { legacy ->
+            if (destination == file || hasRecoverableCopy(destination)) null else file.takeIf(::hasRecoverableCopy)
         }
-        readFailed = false
-        lostKey = false
-        if (snapshot == null || snapshot.history.roomId != roomId) {
-            HistoryLoad.Empty
-        } else {
-            val migrationPending = snapshot.rewrite && !save(roomId, snapshot.history.messages)
-            HistoryLoad.Loaded(snapshot.history.messages, migrationPending)
+        val source = legacySource ?: destination
+        val sourceWriter = if (source == file) writer else AtomicFileWriter(rename = AtomicFileWriter.Companion::atomicReplace)
+        return try {
+            val snapshot = sourceWriter.readRecoverable(source) { candidate ->
+                readSnapshot(if (candidate == source && source == file) readBytes() else candidate.readBytes())
+            }
+            failedRooms.remove(roomId)
+            lostKeyRooms.remove(roomId)
+            if (snapshot == null || snapshot.history.roomId != roomId) {
+                HistoryLoad.Empty
+            } else {
+                val mustMigrate = legacySource != null || snapshot.rewrite
+                val saved = !mustMigrate || saveTo(roomId, snapshot.history.messages, destination)
+                if (legacySource != null && saved) writer.clear(file)
+                HistoryLoad.Loaded(snapshot.history.messages, migrationPending = !saved)
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            if (error.isLostKey()) lostKeyRooms.add(roomId)
+            failedRooms.add(roomId)
+            DiagnosticsLog.add("история: не удалось прочитать файл (${error.javaClass.simpleName})")
+            generateSequence(error as Throwable?) { it.cause }
+                .filterIsInstance<UnsupportedHistorySchemaException>()
+                .firstOrNull()
+                ?.let { HistoryLoad.Unsupported(it.version) }
+                ?: HistoryLoad.Error
         }
-    } catch (cancelled: CancellationException) {
-        throw cancelled
-    } catch (error: Exception) {
-        lostKey = lostKey || error.isLostKey()
-        readFailed = true
-        DiagnosticsLog.add("история: не удалось прочитать файл (${error.javaClass.simpleName})")
-        HistoryLoad.Error
     }
 
+    @Suppress("ThrowsCount")
     private fun readSnapshot(bytes: ByteArray): Snapshot {
         if (bytes.size < EncryptedFileFormat.LEGACY_MIN_BYTES) throw CiphertextCorruptedException("обрезанный файл истории")
         val plain = cipher.decrypt(bytes).toString(Charsets.UTF_8)
@@ -318,17 +312,30 @@ class EncryptedMessageStore internal constructor(
             if (!legacy) throw CiphertextCorruptedException("неверный формат истории")
             StoredHistory()
         }
+        if (history.schemaVersion != CURRENT_HISTORY_SCHEMA) {
+            throw UnsupportedHistorySchemaException(history.schemaVersion)
+        }
         return Snapshot(history, cipher.needsRewrite(bytes))
     }
 
     @Synchronized
     @Suppress("TooGenericExceptionCaught") // Преобразуем ошибки записи и Keystore в явный результат.
-    override fun save(roomId: String, messages: List<ChatMessage>): Boolean {
-        if (readFailed) return false
+    override fun save(roomId: String, messages: List<ChatMessage>): Boolean =
+        saveTo(roomId, messages, roomFile(roomId))
+
+    @Suppress("TooGenericExceptionCaught") // Ошибка Keystore/шифрования и атомарной записи должна стать результатом save=false.
+    private fun saveTo(roomId: String, messages: List<ChatMessage>, target: File): Boolean {
+        if (roomId in failedRooms) return false
         return try {
             val bytes = cipher.encrypt(encodeHistory(roomId, messages))
-            writer.writeAtomic(file, bytes).also { saved ->
-                if (!saved) logSaveFailure(roomId, IOException("не удалось заменить ${file.name}"))
+            val targetWriter = if (target == file) writer else AtomicFileWriter(rename = AtomicFileWriter.Companion::atomicReplace)
+            target.parentFile?.let { parent ->
+                if (!parent.exists() && !parent.mkdirs()) {
+                    throw IOException("не удалось создать каталог истории")
+                }
+            }
+            targetWriter.writeAtomic(target, bytes).also { saved ->
+                if (!saved) logSaveFailure(roomId, IOException("не удалось заменить ${target.name}"))
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -340,14 +347,31 @@ class EncryptedMessageStore internal constructor(
 
     @Synchronized
     override fun clear(): Boolean {
+        val roomFiles = roomDirectory?.listFiles().orEmpty()
+            .mapNotNull { child -> ROOM_HISTORY_ARTIFACT.matchEntire(child.name)?.groupValues?.get(1) }
+            .distinct()
+            .map { baseName -> File(roomDirectory, baseName) }
+        if (roomFiles.any { target -> !AtomicFileWriter().clear(target) }) return false
         if (!writer.clear(file)) return false
-        if (lostKey) {
+        if (lostKeyRooms.isNotEmpty()) {
             cipher.resetKey()
-            lostKey = false
         }
-        readFailed = false
+        lostKeyRooms.clear()
+        failedRooms.clear()
         return true
     }
+
+    private fun roomFile(roomId: String): File {
+        val directory = roomDirectory ?: return file
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(roomId.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+        return File(directory, "history-$digest.enc")
+    }
+
+    private fun hasRecoverableCopy(target: File): Boolean = target.exists() ||
+        File(target.parentFile, target.name + ".tmp").exists() ||
+        File(target.parentFile, target.name + ".tmp.write").exists()
 
     /**
      * Троттлинг: сбой записи может повторяться каждые 3 секунды, и без
@@ -375,6 +399,7 @@ class EncryptedMessageStore internal constructor(
     }
 
     private companion object {
+        val ROOM_HISTORY_ARTIFACT = Regex("""(history-[0-9a-f]{64}\.enc)(?:\.tmp(?:\.write)?|\.bak)?""")
         const val SAVE_ERROR_LOG_INTERVAL_MS = 60_000L
         val LOG_LOCK = Any()
 

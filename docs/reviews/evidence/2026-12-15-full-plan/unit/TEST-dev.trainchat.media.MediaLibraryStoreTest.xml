@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="dev.trainchat.media.MediaLibraryStoreTest" tests="13" skipped="0" failures="0" errors="0" timestamp="2026-12-15T18:32:31.406Z" hostname="HOME-PC" time="0.503">
+  <properties/>
+  <testcase name="legacy duplicates are collapsed on init" classname="dev.trainchat.media.MediaLibraryStoreTest" time="0.037"/>
+  <testcase name="library never grows past max items" classname="dev.trainchat.media.MediaLibraryStoreTest" time="0.043"/>
+  <testcase name="markPlayed and remove work by uri" classname="dev.trainchat.media.MediaLibraryStoreTest" time="0.033"/>
+  <testcase name="record without metadata is keyed by uri" classname="dev.trainchat.media.MediaLibraryStoreTest" time="0.035"/>
+  <testcase name="sha256 wins over different name" classname="dev.trainchat.media.MediaLibraryStoreTest" time="0.048"/>
+  <testcase name="broken json in prefs does not crash init" classname="dev.trainchat.media.MediaLibraryStoreTest" time="0.049"/>
+  <testcase name="upsertInfo merges by content when uri differs" classname="dev.trainchat.media.MediaLibraryStoreTest" time="0.027"/>
+  <testcase name="repeated upsert keeps one record and stable order" classname="dev.trainchat.media.MediaLibraryStoreTest" time="0.041"/>
+  <testcase name="upsertInfo keeps good name when probe failed" classname="dev.trainchat.media.MediaLibraryStoreTest" time="0.05"/>
+  <testcase name="same file via two uris becomes one record" classname="dev.trainchat.media.MediaLibraryStoreTest" time="0.037"/>
+  <testcase name="different sha256 keeps records apart" classname="dev.trainchat.media.MediaLibraryStoreTest" time="0.031"/>
+  <testcase name="different size keeps records apart" classname="dev.trainchat.media.MediaLibraryStoreTest" time="0.032"/>
+  <testcase name="repeated scan does not grow the list" classname="dev.trainchat.media.MediaLibraryStoreTest" time="0.034"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

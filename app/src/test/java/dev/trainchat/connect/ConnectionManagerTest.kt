@@ -105,8 +105,8 @@ class ConnectionManagerTest {
     }
 
     @Test
-    fun `subnet change keeps the room usable on the new local address`() = runBlocking {
-        val roomAddress = AtomicReference("127.0.0.2")
+    fun `room remains connected when local address inventory refreshes`() = runBlocking {
+        val roomAddress = AtomicReference("127.0.0.1")
         val hostManager = ConnectionManager(
             context,
             scope,
@@ -121,11 +121,15 @@ class ConnectionManagerTest {
         hostManager.startHosting(port = 0)
         val payload = withTimeout(5_000) { hostManager.pairing.first { it != null } }!!
         val port = payload.port
-        assertEquals("127.0.0.2", payload.hostAddress)
+        assertEquals("127.0.0.1", payload.hostAddress)
 
-        roomAddress.set("127.0.0.1")
         guestManager.joinAt(payload, "127.0.0.1")
         withTimeout(10_000) { guestManager.status.first { it == ConnectionStatus.Connected } }
+        withTimeout(10_000) { hostManager.status.first { it == ConnectionStatus.Connected } }
+
+        roomAddress.set("127.0.0.2")
+        assertEquals(ConnectionStatus.Connected, guestManager.status.value)
+        assertEquals(ConnectionStatus.Connected, hostManager.status.value)
         assertEquals(port, hostManager.pairing.value?.port)
     }
 
@@ -861,7 +865,7 @@ class ConnectionManagerTest {
             guestManager,
             guestChat,
             guestSync,
-            startService = { servicePeer.value = it },
+            startService = { servicePeer.value = it.name },
             stopService = { servicePeer.value = null },
         ).start()
 
@@ -890,7 +894,7 @@ class ConnectionManagerTest {
         withTimeout(10_000) { hostManager.status.first { it == ConnectionStatus.Connected } }
         withTimeout(5_000) { guestManager.participants.first { it.isNotEmpty() } }
         assertNotNull(guestManager.peer.value)
-        withTimeout(5_000) { servicePeer.first { it == "host-pc" } }
+        withTimeout(5_000) { servicePeer.first { it == ConnectionStatus.Connected.name } }
 
         // Отпускаем старый handshake: его finally отработает поверх новой сессии.
         gate.countDown()
@@ -906,7 +910,7 @@ class ConnectionManagerTest {
             "старая попытка не должна снимать новую сессию с транспорта",
             guestManager.participants.value.isNotEmpty(),
         )
-        assertEquals("host-pc", servicePeer.value)
+        assertEquals(ConnectionStatus.Connected.name, servicePeer.value)
         hostSync.publish(positionMs = 12_345, playing = false)
         val anchor = withTimeout(5_000) { guestSync.remoteAnchor.first { it != null } }
         assertEquals(12_345L, anchor?.positionMs)

@@ -10,6 +10,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.PersistableBundle
+import android.view.View
 import android.view.WindowManager
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -43,17 +44,36 @@ fun copySensitiveClipboard(context: Context, text: String, clearAfterMs: Long = 
     }, clearAfterMs)
 }
 
+/** Clear a sensitive clip on app background, but preserve a newer user clip. */
+fun clearSensitiveClipboardIfMatches(context: Context, text: String) {
+    val manager = context.getSystemService(ClipboardManager::class.java) ?: return
+    val current = runCatching {
+        manager.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString()
+    }.getOrNull()
+    if (current == text) runCatching { manager.clearPrimaryClip() }
+}
+
 /**
  * Запрещает скриншоты и превью в списке задач на время показа экрана
  * (QR-код комнаты, ручной код).
  */
 @Composable
-fun SecureScreen() {
+fun SecureScreen(disableAutofill: Boolean = false) {
     val context = LocalContext.current
     DisposableEffect(Unit) {
         val window = context.findActivity()?.window
         window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        onDispose { window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE) }
+        val decor = window?.decorView
+        val oldAutofillImportance = decor?.importantForAutofill
+        if (disableAutofill && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            decor?.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
+        }
+        onDispose {
+            window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            if (disableAutofill && oldAutofillImportance != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                decor?.importantForAutofill = oldAutofillImportance
+            }
+        }
     }
 }
 

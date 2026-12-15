@@ -1,6 +1,7 @@
 package dev.trainchat.data
 
 import androidx.test.core.app.ApplicationProvider
+import javax.crypto.spec.SecretKeySpec
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -9,13 +10,15 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class SettingsStoreTest {
 
     @Before
     fun setUp() {
+        InstallTokenCipher.setKeySourceForTesting {
+            SecretKeySpec(ByteArray(32) { it.toByte() }, "AES")
+        }
         SettingsStore.init(ApplicationProvider.getApplicationContext())
     }
 
@@ -55,6 +58,24 @@ class SettingsStoreTest {
 
         assertTrue("токен должен быть не короче 32 символов", first.length >= 32)
         assertEquals(first, second)
+        assertTrue(
+            "токен в prefs хранится только в оболочке Keystore",
+            ApplicationProvider.getApplicationContext<android.content.Context>()
+                .getSharedPreferences("trainchat", android.content.Context.MODE_PRIVATE)
+                .getString("install_token", null)
+                ?.startsWith("v1:") == true,
+        )
+    }
+
+    @Test
+    fun `legacy plaintext install token is migrated without rotating it`() {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val prefs = context.getSharedPreferences("trainchat", android.content.Context.MODE_PRIVATE)
+        val legacy = "0123456789abcdef0123456789abcdef"
+        prefs.edit().putString("install_token", legacy).commit()
+
+        assertEquals(legacy, SettingsStore.installToken())
+        assertTrue(prefs.getString("install_token", null)?.startsWith("v1:") == true)
     }
 
     @Test

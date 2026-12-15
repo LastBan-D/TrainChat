@@ -3,6 +3,7 @@ import java.util.Properties
 
 plugins {
     alias(libs.plugins.android.application)
+    alias(libs.plugins.androidx.baselineprofile)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.kotlin.serialization)
     alias(libs.plugins.ktlint)
@@ -24,11 +25,21 @@ detekt {
     parallel = true
 }
 
-val keystorePropertiesFile = rootProject.file("keystore.properties")
+// Release credentials stay outside the checkout by default. An environment
+// override supports CI and isolated build environments without committing
+// credentials or relying on a project-local ignored file.
+val keystorePropertiesFile = File(
+    System.getenv("TRAINCHAT_KEYSTORE_PROPERTIES")
+        ?: File(System.getProperty("user.home"), ".trainchat/secrets/keystore.properties").path,
+)
 val keystoreProperties = Properties().apply {
     if (keystorePropertiesFile.exists()) {
         FileInputStream(keystorePropertiesFile).use { load(it) }
     }
+}
+val configuredKeystoreFile = keystoreProperties.getProperty("storeFile")?.let(::File)
+val keystoreFile = configuredKeystoreFile?.let {
+    if (it.isAbsolute) it else rootProject.file(it)
 }
 
 // Release без подписи собирался «успешно» и давал APK, который не установится
@@ -47,9 +58,8 @@ val failClosedReleaseCheck: () -> Unit = {
             throw GradleException("keystore.properties: не задано свойство $key")
         }
     }
-    val store = rootProject.file(keystoreProperties.getProperty("storeFile")!!)
-    if (!store.exists()) {
-        throw GradleException("keystore.properties: файл ключа не найден: ${store.path}")
+    if (keystoreFile?.exists() != true) {
+        throw GradleException("keystore.properties: файл ключа не найден: ${keystoreFile?.path}")
     }
 }
 
@@ -87,8 +97,7 @@ android {
             // Полнота свойств проверяется в failClosedReleaseCheck только для
             // release-задач: неполный файл не должен ломать debug/IDE-синк.
             create("release") {
-                storeFile = keystoreProperties.getProperty("storeFile")
-                    ?.let { rootProject.file(it) }
+                storeFile = keystoreFile
                 storePassword = keystoreProperties.getProperty("storePassword")
                 keyAlias = keystoreProperties.getProperty("keyAlias")
                 keyPassword = keystoreProperties.getProperty("keyPassword")
@@ -102,13 +111,18 @@ android {
 
     buildTypes {
         debug {
+            // Можно установить debug-сборку рядом с подписанным релизом на AVD.
+            applicationIdSuffix = ".debug"
             versionNameSuffix = "-dev"
+            enableUnitTestCoverage = true
+            enableAndroidTestCoverage = true
         }
         release {
             // G: R8 + shrinkResources. Правила — в proguard-rules.pro;
             // после включения обязателен полный E2E на устройстве.
             isMinifyEnabled = true
             isShrinkResources = true
+            isProfileable = true
             signingConfig = if (keystorePropertiesFile.exists()) {
                 signingConfigs.getByName("release")
             } else {
@@ -122,15 +136,16 @@ android {
     }
 
     compileOptions {
-        sourceCompatibility = JavaVersion.VERSION_17
-        targetCompatibility = JavaVersion.VERSION_17
+        sourceCompatibility = JavaVersion.VERSION_21
+        targetCompatibility = JavaVersion.VERSION_21
     }
 
     // Явный jvmTarget: без него Kotlin и Java могут разъехаться по версии
     // байткода при смене toolchain в IDE/CI.
     kotlin {
+        jvmToolchain(21)
         compilerOptions {
-            jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
+            jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_21)
         }
     }
 
@@ -148,11 +163,20 @@ android {
         compose = true
         buildConfig = true
     }
+
+    baselineProfile {
+        saveInSrc = true
+    }
+
+    testCoverage {
+        jacocoVersion = libs.versions.jacoco.get()
+    }
 }
 
 dependencies {
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.compose)
+    implementation(libs.androidx.lifecycle.process)
     implementation(libs.androidx.activity.compose)
 
     implementation(platform(libs.androidx.compose.bom))
@@ -175,6 +199,8 @@ dependencies {
     implementation(libs.androidx.media3.exoplayer)
     implementation(libs.androidx.media3.session)
     implementation(libs.androidx.media3.ui)
+    implementation(libs.androidx.profileinstaller)
+    baselineProfile(project(":baselineprofile"))
 
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)

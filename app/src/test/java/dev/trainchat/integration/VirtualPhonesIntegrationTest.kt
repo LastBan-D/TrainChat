@@ -10,6 +10,8 @@ import dev.trainchat.proto.MessageSession
 import dev.trainchat.proto.MessageSessionState
 import dev.trainchat.proto.Role
 import dev.trainchat.proto.SystemEvent
+import dev.trainchat.proto.SystemEventKind
+import dev.trainchat.sync.SyncEngine
 import dev.trainchat.transport.FakeLinkPair
 import dev.trainchat.transport.Link
 import java.util.Base64
@@ -53,6 +55,8 @@ class VirtualPhonesIntegrationTest {
         hostLink: Link,
         guestLink: Link,
         dispatcher: CoroutineDispatcher,
+        hostId: String = "host-device",
+        guestId: String = "guest-device",
     ): Pair<ConnectedPeer, ConnectedPeer> {
         val hostChannel = SecureChannel(
             raw = hostLink,
@@ -81,13 +85,13 @@ class VirtualPhonesIntegrationTest {
 
         val hostSession = MessageSession(
             channel = hostChannel,
-            local = DeviceInfo(role = Role.HOST, name = "Pixel", id = "host-device"),
+            local = DeviceInfo(role = Role.HOST, name = "Pixel", id = hostId),
             scope = backgroundScope,
             workDispatcher = dispatcher,
         )
         val guestSession = MessageSession(
             channel = guestChannel,
-            local = DeviceInfo(role = Role.GUEST, name = "Galaxy", id = "guest-device"),
+            local = DeviceInfo(role = Role.GUEST, name = "Galaxy", id = guestId),
             scope = backgroundScope,
             workDispatcher = dispatcher,
         )
@@ -124,6 +128,7 @@ class VirtualPhonesIntegrationTest {
             localId = "host-device",
             localName = "Pixel",
             imageDispatcher = UnconfinedTestDispatcher(testScheduler),
+            imageValidator = { true },
         )
         val guestChat = ChatRepository(
             transport = guestTransport,
@@ -133,11 +138,16 @@ class VirtualPhonesIntegrationTest {
             localId = "guest-device",
             localName = "Galaxy",
             imageDispatcher = UnconfinedTestDispatcher(testScheduler),
+            imageValidator = { true },
         )
         hostTransport.attach(hostLink.session)
         guestTransport.attach(guestLink.session)
         hostChat.start()
         guestChat.start()
+        val hostSync = SyncEngine(hostTransport, backgroundScope, isHost = { true })
+        val guestSync = SyncEngine(guestTransport, backgroundScope, isHost = { false })
+        hostSync.start()
+        guestSync.start()
         runCurrent()
 
         // Текст
@@ -190,6 +200,11 @@ class VirtualPhonesIntegrationTest {
         assertEquals(90_000, photo.imageBase64?.length)
         assertEquals("фото", photo.text)
 
+        // Playback seek travels over the same authenticated two-peer channel.
+        hostSync.publish(positionMs = 125_000, playing = false)
+        runCurrent()
+        assertEquals(125_000L, guestSync.correctionFor(currentPositionMs = 0)?.seekToMs)
+
         // Удаление своего у обоих
         val guestMessageId = guestChat.messages.value.first { it.text == "ответ" }.id
         guestChat.delete(guestMessageId)
@@ -221,6 +236,8 @@ class VirtualPhonesIntegrationTest {
 
         hostChat.close()
         guestChat.close()
+        hostSync.stop()
+        guestSync.stop()
     }
 
     @Test
@@ -256,7 +273,7 @@ class VirtualPhonesIntegrationTest {
         runCurrent()
 
         // Гость шлёт поддельное событие напрямую в транспорт, минуя UI.
-        guestTransport.send(SystemEvent(kind = "join", actorName = "Взломщик", atMillis = 1))
+        guestTransport.send(SystemEvent(kind = SystemEventKind.Join, actorName = "Взломщик", atMillis = 1))
         runCurrent()
         assertTrue(
             "подделка не должна попасть в историю хоста: ${hostChat.messages.value.map { it.text }}",
@@ -264,7 +281,7 @@ class VirtualPhonesIntegrationTest {
         )
 
         // Легитимное событие хоста по-прежнему доходит до всех.
-        hostTransport.broadcastSystem("join", "Galaxy")
+        hostTransport.broadcastSystem(SystemEventKind.Join, "Galaxy")
         runCurrent()
         assertTrue(
             "событие хоста видно у хоста",
@@ -316,5 +333,70 @@ class VirtualPhonesIntegrationTest {
         assertTrue(hostFailed)
         assertEquals(SecureChannelState.Failed, host.state.value)
         guestJob.cancel()
+    }
+
+    @Test
+    fun `three peer stress keeps broadcasts aligned and closeAll cancels collectors`() = runTest {
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val hostA = FakeLinkPair.create()
+        val hostB = FakeLinkPair.create()
+        val (hostSessionA, guestSessionA) = connectPair(
+            hostA.a,
+            hostA.b,
+            dispatcher,
+            guestId = "guest-one",
+        )
+        val (hostSessionB, guestSessionB) = connectPair(
+            hostB.a,
+            hostB.b,
+            dispatcher,
+            guestId = "guest-two",
+        )
+
+        val host = SwitchableTransport(backgroundScope).apply { configureLocal("host-device", "Pixel") }
+        val guestOne = SwitchableTransport(backgroundScope).apply { configureLocal("guest-one", "Galaxy") }
+        val guestTwo = SwitchableTransport(backgroundScope).apply { configureLocal("guest-two", "Tablet") }
+        val receivedOne = mutableListOf<SystemEvent>()
+        val receivedTwo = mutableListOf<SystemEvent>()
+        val collectOne = backgroundScope.launch { guestOne.incoming.collect { if (it is SystemEvent) receivedOne += it } }
+        val collectTwo = backgroundScope.launch { guestTwo.incoming.collect { if (it is SystemEvent) receivedTwo += it } }
+
+        assertTrue(host.attachHostPeer(hostSessionA.session))
+        assertTrue(host.attachHostPeer(hostSessionB.session))
+        guestOne.attach(guestSessionA.session)
+        guestTwo.attach(guestSessionB.session)
+        runCurrent()
+
+        kotlinx.coroutines.coroutineScope {
+            repeat(75) { index ->
+                launch { host.broadcastSystem(SystemEventKind.Join, "Участник $index") }
+            }
+        }
+        runCurrent()
+
+        assertEquals(75, receivedOne.size)
+        assertEquals(75, receivedTwo.size)
+        assertEquals(receivedOne.map { it.actorName }, receivedTwo.map { it.actorName })
+        assertEquals(3, host.participants.value.size)
+
+        hostSessionB.channel.close()
+        runCurrent()
+        host.broadcastSystem(SystemEventKind.Join, "частичная доставка")
+        runCurrent()
+        assertEquals(setOf("guest-two"), host.deliveryIssue.value?.failedPeerIds)
+        assertEquals(setOf("guest-one"), host.deliveryResult.value?.deliveredPeerIds)
+
+        host.closeAll()
+        runCurrent()
+        assertTrue(host.participants.value.isEmpty())
+        assertEquals(MessageSessionState.Closed, hostSessionA.session.state.value)
+        assertEquals(MessageSessionState.Closed, hostSessionB.session.state.value)
+        assertEquals(0, host.activePeerJobCountForTest())
+        host.broadcastSystem(SystemEventKind.Join, "после закрытия")
+        runCurrent()
+        assertEquals(76, receivedOne.size)
+        assertEquals(75, receivedTwo.size)
+        collectOne.cancel()
+        collectTwo.cancel()
     }
 }

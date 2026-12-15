@@ -9,6 +9,7 @@ object NotificationChannels {
 
     const val MESSAGES = "messages"
     const val SERVICE = "service"
+    const val PLAYBACK = "playback"
 
     fun create(context: Context) {
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
@@ -31,8 +32,19 @@ object NotificationChannels {
         ).apply {
             description = "Постоянное уведомление о подключении к собеседнику"
             setShowBadge(false)
+            lockscreenVisibility = android.app.Notification.VISIBILITY_PRIVATE
         }
 
-        manager.createNotificationChannels(listOf(messages, service))
+        val playback = NotificationChannel(
+            PLAYBACK,
+            "Воспроизведение",
+            NotificationManager.IMPORTANCE_LOW,
+        ).apply {
+            description = "Управление воспроизведением фильма"
+            setShowBadge(false)
+            lockscreenVisibility = android.app.Notification.VISIBILITY_PRIVATE
+        }
+
+        manager.createNotificationChannels(listOf(messages, service, playback))
     }
 }

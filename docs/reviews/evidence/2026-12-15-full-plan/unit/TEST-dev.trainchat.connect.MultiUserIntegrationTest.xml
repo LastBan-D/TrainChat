@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="dev.trainchat.connect.MultiUserIntegrationTest" tests="2" skipped="0" failures="0" errors="0" timestamp="2026-12-15T18:32:27.544Z" hostname="HOME-PC" time="0.327">
+  <properties/>
+  <testcase name="one of two guests leaves and host stays connected" classname="dev.trainchat.connect.MultiUserIntegrationTest" time="0.067"/>
+  <testcase name="host and two guests exchange chat and ready state" classname="dev.trainchat.connect.MultiUserIntegrationTest" time="0.257"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

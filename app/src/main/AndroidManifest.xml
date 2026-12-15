@@ -8,7 +8,7 @@
         android:name="android.permission.WAKE_LOCK"
         tools:node="remove" />
 
-    <!-- Сеть -->
+    <!-- Локальные сокеты и ручной запрос версии GitHub из настроек. -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- Нужно ConnectivityManager.requestNetwork() для WifiNetworkSpecifier.
@@ -50,6 +50,8 @@
         android:required="false" />
 
     <application
+        android:localeConfig="@xml/locales_config"
+        android:name=".TrainChatApplication"
         android:allowBackup="false"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:icon="@mipmap/ic_launcher"
@@ -79,10 +81,18 @@
         <service
             android:name=".service.ChatSyncService"
             android:exported="false"
-            android:foregroundServiceType="specialUse|mediaPlayback">
+            android:foregroundServiceType="specialUse">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="local_wifi_chat_sync" />
+        </service>
+        <service
+            android:name=".service.PlaybackService"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback">
+            <intent-filter>
+                <action android:name="androidx.media3.session.MediaSessionService" />
+            </intent-filter>
         </service>
 
     </application>

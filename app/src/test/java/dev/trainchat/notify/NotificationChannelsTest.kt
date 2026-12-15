@@ -43,9 +43,20 @@ class NotificationChannelsTest {
     }
 
     @Test
-    fun `both channels are created`() {
+    fun `all channels are created`() {
         val manager = context.getSystemService(NotificationManager::class.java)
         assertNotNull(manager?.getNotificationChannel(NotificationChannels.MESSAGES))
         assertNotNull(manager?.getNotificationChannel(NotificationChannels.SERVICE))
+        assertNotNull(manager?.getNotificationChannel(NotificationChannels.PLAYBACK))
+    }
+
+    @Test
+    fun `playback channel is low importance and private on the lock screen`() {
+        val manager = context.getSystemService(NotificationManager::class.java)
+        val channel = manager?.getNotificationChannel(NotificationChannels.PLAYBACK)
+
+        assertNotNull("канал плеера должен быть создан", channel)
+        assertEquals(NotificationManager.IMPORTANCE_LOW, channel?.importance)
+        assertEquals(Notification.VISIBILITY_PRIVATE, channel?.lockscreenVisibility)
     }
 }

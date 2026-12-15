@@ -1,0 +1,4 @@
+12-15 20:59:12.694 15177 15195 I TestRunner: started: playerIsReusedAndReleasedExplicitly(dev.trainchat.media.PlaybackControllerReleaseTest)
+12-15 20:59:12.698 15177 15195 I ExoPlayerImpl: Init b088a5f [AndroidXMedia3/1.11.1] [emu64xa, sdk_gphone64_x86_64, Google, 36]
+12-15 20:59:12.701 15177 15195 I ExoPlayerImpl: Release b088a5f [AndroidXMedia3/1.11.1] [emu64xa, sdk_gphone64_x86_64, Google, 36] [media3.common, media3.exoplayer, media3.decoder, media3.session]
+12-15 20:59:12.702 15177 15195 I TestRunner: finished: playerIsReusedAndReleasedExplicitly(dev.trainchat.media.PlaybackControllerReleaseTest)

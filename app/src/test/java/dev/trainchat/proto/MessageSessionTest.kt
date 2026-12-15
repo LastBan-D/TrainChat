@@ -139,12 +139,12 @@ class MessageSessionTest {
         runCurrent()
 
         assertEquals(MessageSessionState.Ready, host.state.value)
-        guest.send(Bye(reason = "room_closed"))
+        guest.send(Bye(reason = CloseReason.RoomClosed))
         runCurrent()
 
         assertEquals(MessageSessionState.Closed, host.state.value)
         assertNotNull(host.peerClosed.value)
-        assertEquals("room_closed", host.peerClosed.value)
+        assertEquals(CloseReason.RoomClosed, host.peerClosed.value)
     }
 
     @Test
@@ -501,6 +501,124 @@ class MessageSessionTest {
         assertEquals(MessageSessionState.Ready, guest.state.value)
         assertEquals(key, host.peer.value?.signingKey)
         assertEquals(key, guest.peer.value?.signingKey)
+    }
+
+    @Test
+    fun `hello proof is bound to the handshake transcript`() = runTest {
+        val pair = FakeLinkPair.create()
+
+        val host = MessageSession(
+            channel = pair.a,
+            local = DeviceInfo(Role.HOST, "Pixel 7", id = "host"),
+            scope = backgroundScope,
+            workDispatcher = UnconfinedTestDispatcher(testScheduler),
+            roomId = "room-1",
+            channelBinding = byteArrayOf(1, 2, 3),
+        )
+        val guest = MessageSession(
+            channel = pair.b,
+            local = DeviceInfo(Role.GUEST, "Galaxy S23", id = "guest"),
+            scope = backgroundScope,
+            workDispatcher = UnconfinedTestDispatcher(testScheduler),
+            roomId = "room-1",
+            // Proof из другого handshake не должен подойти к этому каналу.
+            channelBinding = byteArrayOf(4, 5, 6),
+        )
+
+        host.start()
+        guest.start()
+        runCurrent()
+
+        assertEquals(MessageSessionState.Failed, host.state.value)
+        assertEquals(MessageSessionState.Failed, guest.state.value)
+    }
+
+    @Test
+    fun `replayed hello after ready fails the session`() = runTest {
+        val pair = FakeLinkPair.create()
+        val host = MessageSession(
+            channel = pair.a,
+            local = DeviceInfo(Role.HOST, "Pixel 7", id = "host"),
+            scope = backgroundScope,
+            workDispatcher = UnconfinedTestDispatcher(testScheduler),
+            roomId = "room-1",
+        )
+        val guest = MessageSession(
+            channel = pair.b,
+            local = DeviceInfo(Role.GUEST, "Galaxy S23", id = "guest"),
+            scope = backgroundScope,
+            workDispatcher = UnconfinedTestDispatcher(testScheduler),
+            roomId = "room-1",
+        )
+        host.start()
+        guest.start()
+        runCurrent()
+        assertEquals(MessageSessionState.Ready, host.state.value)
+
+        guest.send(
+            Hello(
+                role = Role.GUEST,
+                deviceName = "Galaxy S23",
+                deviceId = "guest",
+                signingKey = "key",
+                keyProof = "proof",
+            ),
+        )
+        runCurrent()
+
+        assertEquals(MessageSessionState.Failed, host.state.value)
+    }
+
+    @Test
+    fun `hello with mismatched pinned host key is rejected`() = runTest {
+        val pair = FakeLinkPair.create()
+        val host = MessageSession(
+            channel = pair.a,
+            local = DeviceInfo(Role.HOST, "Pixel 7", id = "host"),
+            scope = backgroundScope,
+            workDispatcher = UnconfinedTestDispatcher(testScheduler),
+            roomId = "room-1",
+        )
+        val guest = MessageSession(
+            channel = pair.b,
+            local = DeviceInfo(Role.GUEST, "Galaxy S23", id = "guest"),
+            scope = backgroundScope,
+            workDispatcher = UnconfinedTestDispatcher(testScheduler),
+            roomId = "room-1",
+            pinnedPeerSigningKey = "другой-ключ",
+        )
+
+        host.start()
+        guest.start()
+        runCurrent()
+
+        assertEquals(MessageSessionState.Failed, guest.state.value)
+    }
+
+    @Test
+    fun `hello with matching pinned host key is accepted`() = runTest {
+        val pair = FakeLinkPair.create()
+        val host = MessageSession(
+            channel = pair.a,
+            local = DeviceInfo(Role.HOST, "Pixel 7", id = "host"),
+            scope = backgroundScope,
+            workDispatcher = UnconfinedTestDispatcher(testScheduler),
+            roomId = "room-1",
+        )
+        val guest = MessageSession(
+            channel = pair.b,
+            local = DeviceInfo(Role.GUEST, "Galaxy S23", id = "guest"),
+            scope = backgroundScope,
+            workDispatcher = UnconfinedTestDispatcher(testScheduler),
+            roomId = "room-1",
+            pinnedPeerSigningKey = dev.trainchat.crypto.SoftwareDeviceIdentity.publicKeyBase64(),
+        )
+
+        host.start()
+        guest.start()
+        runCurrent()
+
+        assertEquals(MessageSessionState.Ready, guest.state.value)
     }
 
     @Test

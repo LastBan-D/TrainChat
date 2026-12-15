@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="dev.trainchat.di.SessionRestorePolicyTest" tests="8" skipped="0" failures="0" errors="0" timestamp="2026-12-15T20:07:34.699Z" hostname="HOME-PC" time="0.006">
+  <properties/>
+  <testcase name="home and active sessions stay on their route" classname="dev.trainchat.di.SessionRestorePolicyTest" time="0.001"/>
+  <testcase name="old last session json without stage decodes with default stage" classname="dev.trainchat.di.SessionRestorePolicyTest" time="0.001"/>
+  <testcase name="protected route with saved session restores once" classname="dev.trainchat.di.SessionRestorePolicyTest" time="0.001"/>
+  <testcase name="open chat from notification opens only a ready chat or restores saved session" classname="dev.trainchat.di.SessionRestorePolicyTest" time="0.001"/>
+  <testcase name="saved session is usable inside the ttl window" classname="dev.trainchat.di.SessionRestorePolicyTest" time="0.0"/>
+  <testcase name="protected route without saved session goes home only after history is loaded" classname="dev.trainchat.di.SessionRestorePolicyTest" time="0.0"/>
+  <testcase name="last session stage round trips" classname="dev.trainchat.di.SessionRestorePolicyTest" time="0.001"/>
+  <testcase name="saved session expires after ttl and rejects invalid payloads" classname="dev.trainchat.di.SessionRestorePolicyTest" time="0.0"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

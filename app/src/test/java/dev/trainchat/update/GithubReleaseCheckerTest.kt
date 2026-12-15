@@ -1,0 +1,61 @@
+package dev.trainchat.update
+
+import java.io.IOException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class GithubReleaseCheckerTest {
+    @Test
+    fun `parses only releases from the project repository`() {
+        assertEquals(
+            GithubRelease("2.5.0", "https://github.com/LastBan-D/TrainChat/releases/tag/v2.5.0"),
+            GithubReleaseChecker.parseRelease(
+                """{"tag_name":"v2.5.0","html_url":"https://github.com/LastBan-D/TrainChat/releases/tag/v2.5.0"}""",
+            ),
+        )
+        assertEquals(
+            null,
+            GithubReleaseChecker.parseRelease(
+                """{"tag_name":"v2.5.0","html_url":"https://attacker.example/release"}""",
+            ),
+        )
+    }
+
+    @Test
+    fun `compares installed version and ignores development suffix`() = runBlocking {
+        val newer = GithubReleaseChecker.check("2.4.0-dev") {
+            GithubRelease("v2.5.0", "https://github.com/LastBan-D/TrainChat/releases/tag/v2.5.0")
+        }
+        val current = GithubReleaseChecker.check("2.4.0") {
+            GithubRelease("v2.4.0", "https://github.com/LastBan-D/TrainChat/releases/tag/v2.4.0")
+        }
+
+        assertTrue(newer is VersionCheckResult.UpdateAvailable)
+        assertTrue(current is VersionCheckResult.UpToDate)
+    }
+
+    @Test
+    fun `network failure is a user visible result`() = runBlocking {
+        val result = GithubReleaseChecker.check("2.4.0") { throw IOException("offline") }
+        assertEquals(VersionCheckResult.Failed(VersionCheckResult.Reason.NETWORK), result)
+    }
+
+    @Test
+    fun `GitHub rate limit is reported as a temporary service failure`() = runBlocking {
+        val result = GithubReleaseChecker.check("2.4.0") { throw ReleaseServiceUnavailableException() }
+        assertEquals(VersionCheckResult.Failed(VersionCheckResult.Reason.SERVICE_UNAVAILABLE), result)
+    }
+
+    @Test
+    fun `coroutine cancellation is not converted into a network failure`() = runBlocking {
+        val cancellation = CancellationException("cancelled")
+        val thrown = runCatching {
+            GithubReleaseChecker.check("2.4.0") { throw cancellation }
+        }.exceptionOrNull()
+
+        assertTrue(thrown === cancellation)
+    }
+}

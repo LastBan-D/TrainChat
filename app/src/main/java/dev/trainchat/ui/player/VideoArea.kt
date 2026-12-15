@@ -19,6 +19,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -68,6 +69,7 @@ internal fun VideoArea(
     onTogglePlay: () -> Unit,
     onSeek: (Long) -> Unit,
     onOpenLibrary: () -> Unit,
+    onRetryError: () -> Unit,
     landscape: Boolean,
     modifier: Modifier = Modifier,
 ) {
@@ -132,6 +134,13 @@ internal fun VideoArea(
                         )
                     }
                 }
+                val isBuffering by ticker.isBuffering
+                if (isBuffering && playerError == null) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.align(Alignment.Center),
+                        color = Color.White,
+                    )
+                }
                 if (playerError != null) {
                     Card(
                         modifier = Modifier
@@ -152,6 +161,14 @@ internal fun VideoArea(
                                 maxLines = 3,
                                 overflow = TextOverflow.Ellipsis,
                             )
+                            Row(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)) {
+                                TextButton(onClick = onRetryError) {
+                                    Text(stringResource(R.string.common_retry))
+                                }
+                                TextButton(onClick = onOpenLibrary) {
+                                    Text(stringResource(R.string.common_open_library))
+                                }
+                            }
                         }
                     }
                 }

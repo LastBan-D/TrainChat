@@ -49,7 +49,7 @@ cd C:\Dev\TrainChat
 .\gradlew.bat :app:testDebugUnitTest --rerun-tasks
 .\gradlew.bat :app:lintDebug --rerun-tasks
 
-# Release APK (нужен keystore.properties, иначе Gradle упадёт)
+# Release APK (секреты в %USERPROFILE%\.trainchat\secrets\)
 .\gradlew.bat :app:assembleRelease
 # APK: app\build\outputs\apk\release\app-release.apk
 
@@ -65,6 +65,15 @@ adb logcat --pid=$(adb shell pidof -s dev.trainchat)
 # Запустить Android Studio
 C:\Android\android-studio\bin\studio64.exe
 ```
+
+## Release-подпись
+
+Gradle читает `%USERPROFILE%\.trainchat\secrets\keystore.properties`
+по умолчанию. Хранилище JKS и этот файл держите вне каталога проекта;
+ограничьте ACL каталога своей учётной записью и храните офлайн-копии отдельно.
+Скопируйте `keystore.properties.example` в защищённый каталог, укажите
+абсолютный путь к JKS в `storeFile` и заполните значения. Для другого
+расположения задайте `TRAINCHAT_KEYSTORE_PROPERTIES` с путём к properties-файлу.
 
 ## Заметки
 

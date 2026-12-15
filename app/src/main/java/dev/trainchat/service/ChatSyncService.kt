@@ -11,6 +11,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import dev.trainchat.MainActivity
 import dev.trainchat.R
+import dev.trainchat.connect.ConnectionStatus
 import dev.trainchat.diag.DiagnosticsLog
 import dev.trainchat.notify.NotificationChannels
 import dev.trainchat.notify.SessionActionReceiver
@@ -38,34 +39,38 @@ class ChatSyncService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
-        val peerName = intent.getStringExtra(EXTRA_PEER_NAME)
-        val notification = buildNotification(peerName)
+        val status = intent.getStringExtra(EXTRA_STATUS)
+            ?.let { runCatching { ConnectionStatus.valueOf(it) }.getOrNull() }
+            ?: ConnectionStatus.Idle
+        val notification = buildNotification(status)
 
         // Система может запретить foreground-старт (приложение ушло в фон
         // между startForegroundService и onStartCommand). Без try процесс
         // упал бы целиком, поэтому просто снимаем уведомление и сервис.
-        val started = runCatching {
-            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                startForeground(
-                    NOTIFICATION_ID,
-                    notification,
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
-                )
-            } else {
-                // На Android 12–13 типа specialUse ещё нет.
-                startForeground(NOTIFICATION_ID, notification)
-            }
-        }
-        if (started.isFailure) {
-            DiagnosticsLog.add("сервис: foreground запрещён: ${started.exceptionOrNull()?.message}")
-            stopSelf()
-        }
+        startForegroundOrStop(
+            start = {
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                    startForeground(
+                        NOTIFICATION_ID,
+                        notification,
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
+                    )
+                } else {
+                    // На Android 12–13 типа specialUse ещё нет.
+                    startForeground(NOTIFICATION_ID, notification)
+                }
+            },
+            stop = { error ->
+                DiagnosticsLog.add("сервис: foreground запрещён: ${error.message}")
+                stopSelf()
+            },
+        )
         // Соединение живёт только вместе с процессом: перезапуск «с нуля»
         // давал бы вечное уведомление без сети.
         return START_NOT_STICKY
     }
 
-    private fun buildNotification(peerName: String?): Notification {
+    private fun buildNotification(status: ConnectionStatus): Notification {
         val open = PendingIntent.getActivity(
             this,
             0,
@@ -84,10 +89,16 @@ class ChatSyncService : Service() {
             .setSmallIcon(R.drawable.ic_launcher_foreground)
             .setContentTitle("TrainChat")
             .setContentText(
-                if (peerName.isNullOrBlank()) {
-                    "Подключено к собеседнику"
-                } else {
-                    "Подключено к $peerName"
+                when (status) {
+                    ConnectionStatus.StartingHotspot -> "Создаём точку доступа"
+                    ConnectionStatus.Hosting -> "Комната открыта · ожидаем участника"
+                    ConnectionStatus.Searching -> "Ищем комнату"
+                    ConnectionStatus.Connecting -> "Подключаемся к комнате"
+                    ConnectionStatus.Handshaking -> "Проверяем подключение"
+                    ConnectionStatus.WaitingApproval -> "Подтверждение возможно только в открытом приложении"
+                    ConnectionStatus.Reconnecting -> "Восстанавливаем соединение"
+                    ConnectionStatus.Connected -> "Соединение установлено"
+                    else -> "TrainChat работает"
                 },
             )
             .setOngoing(true)
@@ -100,13 +111,13 @@ class ChatSyncService : Service() {
 
     companion object {
         private const val NOTIFICATION_ID = 2001
-        const val EXTRA_PEER_NAME = "peer_name"
+        const val EXTRA_STATUS = "connection_status"
 
-        fun start(context: Context, peerName: String? = null) {
+        fun start(context: Context, status: ConnectionStatus) {
             ContextCompat.startForegroundService(
                 context,
                 Intent(context, ChatSyncService::class.java)
-                    .putExtra(EXTRA_PEER_NAME, peerName),
+                    .putExtra(EXTRA_STATUS, status.name),
             )
         }
 
@@ -114,4 +125,10 @@ class ChatSyncService : Service() {
             context.stopService(Intent(context, ChatSyncService::class.java))
         }
     }
+}
+
+internal fun startForegroundOrStop(start: () -> Unit, stop: (Throwable) -> Unit): Boolean {
+    val result = runCatching(start)
+    result.exceptionOrNull()?.let(stop)
+    return result.isSuccess
 }

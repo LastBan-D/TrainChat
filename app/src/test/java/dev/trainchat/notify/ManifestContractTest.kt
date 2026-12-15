@@ -53,4 +53,26 @@ class ManifestContractTest {
         }
         assertFalse("ChatSyncService должен быть exported=false", info.exported)
     }
+
+    @Test
+    fun `playback service is a non-exported media playback foreground service`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val info = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+            context.packageManager.getServiceInfo(
+                ComponentName(context, dev.trainchat.service.PlaybackService::class.java),
+                PackageManager.ComponentInfoFlags.of(0),
+            )
+        } else {
+            @Suppress("DEPRECATION")
+            context.packageManager.getServiceInfo(
+                ComponentName(context, dev.trainchat.service.PlaybackService::class.java),
+                0,
+            )
+        }
+        assertFalse("PlaybackService должен быть exported=false", info.exported)
+        assertTrue(
+            "PlaybackService должен иметь тип mediaPlayback",
+            info.foregroundServiceType and android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK != 0,
+        )
+    }
 }

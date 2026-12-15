@@ -1,15 +1,15 @@
 package dev.trainchat.connect
 
 import android.content.Context
+import android.net.ConnectivityManager
 import android.net.Network
+import android.net.NetworkCapabilities
 import androidx.annotation.VisibleForTesting
 import dev.trainchat.chat.SwitchableTransport
 import dev.trainchat.crypto.DeviceIdentity
 import dev.trainchat.crypto.PairingPayload
 import dev.trainchat.crypto.SecureChannel
 import dev.trainchat.crypto.SoftwareDeviceIdentity
-import dev.trainchat.data.RoomHistoryRepository
-import dev.trainchat.data.SettingsStore
 import dev.trainchat.diag.DiagnosticsLog
 import dev.trainchat.net.LocalAddresses
 import dev.trainchat.net.TcpClient
@@ -17,9 +17,9 @@ import dev.trainchat.net.TcpServer
 import dev.trainchat.net.WifiConnector
 import dev.trainchat.net.WifiErrorKind
 import dev.trainchat.net.WifiHotspotController
-import dev.trainchat.net.WifiRetryPolicy
 import dev.trainchat.net.WifiSetupException
 import dev.trainchat.proto.Bye
+import dev.trainchat.proto.CloseReason
 import dev.trainchat.proto.DeviceInfo
 import dev.trainchat.proto.MediaInfo
 import dev.trainchat.proto.MessageSession
@@ -30,7 +30,6 @@ import dev.trainchat.proto.Welcome
 import dev.trainchat.transport.BackoffPolicy
 import dev.trainchat.transport.Link
 import dev.trainchat.util.bestEffort
-import java.util.Base64
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -42,49 +41,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
-
-enum class ConnectionStatus {
-    Idle,
-    StartingHotspot,
-    Hosting,
-    Searching,
-    Connecting,
-    Handshaking,
-    Connected,
-    WaitingApproval,
-    Reconnecting,
-    RoomClosed,
-    Failed,
-}
-
-enum class ConnectionFailureKind {
-    NONE,
-    PERMISSION,
-    LOCATION_OFF,
-    WIFI_OFF,
-    NETWORK_UNAVAILABLE,
-    HOST_NOT_FOUND,
-    HANDSHAKE,
-    ROOM_CLOSED,
-    JOIN_REJECTED,
-    OTHER,
-}
-
-data class ConnectionFailure(
-    val kind: ConnectionFailureKind,
-    val message: String,
-)
-
-/** Гость, ожидающий подтверждения входа на хосте. */
-data class JoinRequest(
-    val peer: DeviceInfo,
-)
-
-/** Рукопожатие не удалось: неверный ключ, версия или отказ собеседника. */
-class ConnectionRejectedException(
-    message: String,
-    cause: Throwable? = null,
-) : Exception(message, cause)
 
 /**
  * Подключение по локальной сети с бесконечным переподключением.
@@ -117,15 +73,12 @@ class ConnectionManager(
         TcpClient.connect(host, port, network = network)
     },
     private val localAddressEntries: () -> List<LocalAddresses.Entry> = LocalAddresses::entries,
+    private val sessionHistory: SessionHistory = SessionHistory.None,
 ) {
 
     private val appContext = context.applicationContext
 
-    /** Явно переданный токен: используется как есть, без привязки к комнате. */
-    private val explicitAuthToken: String? = authToken.takeIf { it.isNotBlank() }
-
-    /** Секрет установки: из него выводится токен, который шлёт гость в Hello. */
-    private val localAuthToken: String = explicitAuthToken ?: SettingsStore.installToken()
+    private val authTokens = ConnectionAuthTokens(authToken)
     private val backoff = BackoffPolicy()
     private val hotspot = WifiHotspotController(appContext)
     private val wifiConnector = WifiConnector(appContext)
@@ -147,7 +100,17 @@ class ConnectionManager(
      * занимал бы все слоты и комната была бы недоступна легальным гостям.
      */
     private val preAuthLimiter = PreAuthLimiter()
-    private val hostServer = HostServer(scope, deviceName, hotspot, localAddressEntries, backoff, peerJobs, preAuthLimiter)
+    private val hostServer = HostServer(
+        scope,
+        deviceName,
+        hotspot,
+        localAddressEntries,
+        backoff,
+        peerJobs,
+        preAuthLimiter,
+        identity::publicKeyBase64,
+        ::wifiInterfaceNames,
+    )
 
     // Одобрение действует в пределах текущего хостинга.
     @Volatile
@@ -162,7 +125,7 @@ class ConnectionManager(
         identity = identity,
         localMedia = localMedia,
         requireApproval = requireApproval,
-        authTokenForHello = ::authTokenForHello,
+        authTokenForHello = authTokens::forHello,
         approvedGuests = { approvedGuests },
         peerApproval = peerApproval,
         approvalMutex = approvalMutex,
@@ -251,7 +214,7 @@ class ConnectionManager(
                     override fun room(payload: PairingPayload) {
                         _pairing.value = payload
                         _lastPayload.value = payload
-                        saveSession(Role.HOST)
+                        saveSession(Role.HOST, stage = "hosting")
                     }
 
                     override fun fail(error: Throwable) = this@ConnectionManager.fail(error)
@@ -287,13 +250,13 @@ class ConnectionManager(
 
                     override fun onWifiFailure(error: WifiSetupException, failures: Int): Boolean = failWifiIfNeeded(error, failures)
 
-                    override fun onClosed(reason: String) = handleGuestClose(reason, attemptGeneration)
+                    override fun onClosed(reason: CloseReason) = handleGuestClose(reason, attemptGeneration)
 
                     override fun closeChannel() = this@ConnectionManager.closeChannel()
 
                     override fun fail(error: Throwable) = this@ConnectionManager.fail(error)
 
-                    override suspend fun onConnected(link: Link): String? {
+                    override suspend fun onConnected(link: Link): CloseReason? {
                         val psk = payload.psk()
                         return finishConnection(link, psk, Role.GUEST, attemptGeneration) {
                             isCurrent() && roleOfSession == Role.GUEST
@@ -320,7 +283,7 @@ class ConnectionManager(
     fun closeRoom() {
         generation++
         val attemptGeneration = generation
-        RoomHistoryRepository.clearLastSessionAsync()
+        sessionHistory.clearLastSessionAsync()
         roleOfSession?.let { role ->
             DiagnosticsLog.add("комната: закрытие (${role.name})")
         }
@@ -331,7 +294,7 @@ class ConnectionManager(
         // `Bye` уходит сразу и не в отменяемой задаче: reset() отменяет
         // closeJob, но собеседник всё равно должен узнать о закрытии.
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
-            bestEffort { transport.send(Bye(reason = "room_closed")) }
+            bestEffort { transport.send(Bye(reason = CloseReason.RoomClosed)) }
         }
         closeJob = scope.launch {
             delay(150)
@@ -346,7 +309,7 @@ class ConnectionManager(
      */
     private fun endSessionLocally() {
         generation++
-        RoomHistoryRepository.clearLastSessionAsync()
+        sessionHistory.clearLastSessionAsync()
         disconnect()
     }
 
@@ -431,9 +394,12 @@ class ConnectionManager(
         var peerWatch: Job? = null
         try {
             established = try {
-                establishment.establish(link, psk, Role.HOST) {
-                    attemptGeneration == generation && roleOfSession == Role.HOST
-                }
+                establishment.establish(
+                    link = link,
+                    psk = psk,
+                    role = Role.HOST,
+                    isStillWanted = { attemptGeneration == generation && roleOfSession == Role.HOST },
+                )
             } finally {
                 // Рукопожатие завершено (успехом или отказом): pre-auth слот
                 // больше не нужен, его нельзя держать до конца сессии.
@@ -446,7 +412,7 @@ class ConnectionManager(
             if (!transport.attachHostPeer(session)) {
                 // id уже занят другой установкой: подпись не должна
                 // расходиться с выданным id, поэтому не пускаем.
-                bestEffort { session.send(Bye(reason = "identity_conflict")) }
+                bestEffort { session.send(Bye(reason = CloseReason.IdentityConflict)) }
                 throw ConnectionRejectedException("Устройство с таким id уже подключено")
             }
             // Гость может отправить первое сообщение сразу после Welcome.
@@ -464,10 +430,10 @@ class ConnectionManager(
                 }
             }
             _status.value = ConnectionStatus.Connected
-            transport.broadcastSystem("join", session.peer.value?.name)
-            DiagnosticsLog.add("хост: подключён ${session.peer.value?.name ?: "гость"}")
+            transport.broadcastSystem(dev.trainchat.proto.SystemEventKind.Join, session.peer.value?.name)
+            DiagnosticsLog.add("хост: участник подключён")
 
-            liveness = scope.launch { runLivenessLoop(scope, link, session) }
+            liveness = scope.launch(kotlinx.coroutines.Dispatchers.IO) { runLivenessLoop(link, session) }
             session.state.first {
                 it == MessageSessionState.Closed || it == MessageSessionState.Failed
             }
@@ -489,7 +455,7 @@ class ConnectionManager(
                 // Поздний finally старой хост-попытки не должен рассылать
                 // «гость вышел» участникам уже новой комнаты.
                 if (attemptGeneration == generation) {
-                    transport.broadcastSystem("leave", active.session.peer.value?.name)
+                    transport.broadcastSystem(dev.trainchat.proto.SystemEventKind.Leave, active.session.peer.value?.name)
                 }
                 bestEffort { active.session.close() }
                 bestEffort { active.channel.close() }
@@ -502,7 +468,7 @@ class ConnectionManager(
                 }
                 if (transport.participants.value.size <= 1) {
                     val noOtherPeerJobs = synchronized(peerJobs) { peerJobs.size <= 1 }
-                    if (closeReason == "room_closed" && noOtherPeerJobs) {
+                    if (closeReason == CloseReason.RoomClosed && noOtherPeerJobs) {
                         // Гость нажал «Отключиться»: в сценарии двух телефонов
                         // комната закрывается у обоих, а не остаётся висеть
                         // у ведущего в режиме ожидания. Если параллельно ещё
@@ -526,12 +492,22 @@ class ConnectionManager(
         role: Role,
         attemptGeneration: Int,
         isStillWanted: () -> Boolean = { true },
-    ): String? {
+    ): CloseReason? {
         var established: Established? = null
         var liveness: Job? = null
         var peerWatch: Job? = null
         try {
-            established = establishment.establish(link, psk, role, isStillWanted)
+            established = establishment.establish(
+                link = link,
+                psk = psk,
+                role = role,
+                isStillWanted = isStillWanted,
+                pinnedHostSigningKey = if (role == Role.GUEST) {
+                    _lastPayload.value?.hostSigningKey
+                } else {
+                    null
+                },
+            )
             // Пока шло рукопожатие, комнату закрыли или начали новое
             // подключение: не публикуем устаревшее состояние.
             if (!isStillWanted()) return null
@@ -550,10 +526,10 @@ class ConnectionManager(
                 }
             }
             _status.value = ConnectionStatus.Connected
-            if (isStillWanted()) saveSession(role)
-            DiagnosticsLog.add("подключено: ${session.peer.value?.name ?: "собеседник"}")
+            if (isStillWanted()) saveSession(role, stage = "connected")
+            DiagnosticsLog.add("соединение установлено")
 
-            liveness = scope.launch { runLivenessLoop(scope, link, session) }
+            liveness = scope.launch(kotlinx.coroutines.Dispatchers.IO) { runLivenessLoop(link, session) }
             session.state.first {
                 it == MessageSessionState.Closed || it == MessageSessionState.Failed
             }
@@ -564,24 +540,6 @@ class ConnectionManager(
             closeEstablished(established)
             bestEffort { link.close() }
         }
-    }
-
-    /**
-     * Что кладём в `Hello.authToken`.
-     *
-     * Хост не отправляет свой install-секрет вообще: до одобрения его
-     * прочитал бы любой подключившийся, а хосту для approve/reconnect
-     * нужен токен ГОСТЯ — он и так приходит в Hello. Гость шлёт токен,
-     * привязанный к конкретной комнате (PSK из QR): утечка такой
-     * производной действует только на эту комнату и умирает вместе с
-     * PSK при смене комнаты. Явный токен из конструктора не привязываем —
-     * на нём проверяются границы длины 31/32 символа в тестах протокола.
-     */
-    private fun authTokenForHello(role: Role, psk: ByteArray): String {
-        if (role == Role.HOST) return ""
-        explicitAuthToken?.let { return it }
-        val roomKey = Base64.getEncoder().encodeToString(psk)
-        return SettingsStore.hostScopedToken(localAuthToken, roomKey)
     }
 
     private fun reset() {
@@ -605,22 +563,20 @@ class ConnectionManager(
         _failure.value = null
     }
 
-    private fun saveSession(role: Role) {
+    private fun saveSession(role: Role, stage: String = "connected") {
         val payload = if (role == Role.HOST) _pairing.value else _lastPayload.value
         if (payload == null) return
-        RoomHistoryRepository.saveSessionAsync(role.name.lowercase(), payload)
+        sessionHistory.saveSessionAsync(role.name.lowercase(), payload, stage)
     }
 
-    private fun isTransientWifiError(error: WifiSetupException): Boolean = when (error.kind) {
-        WifiErrorKind.WIFI_OFF,
-        WifiErrorKind.LOCATION_OFF,
-        WifiErrorKind.NETWORK_UNAVAILABLE,
-        WifiErrorKind.OTHER,
-        -> true
-
-        WifiErrorKind.PERMISSION,
-        WifiErrorKind.INVALID_CONFIG,
-        -> false
+    /** Use OS-reported names when OEM Wi-Fi interfaces do not follow common naming patterns. */
+    private fun wifiInterfaceNames(): Set<String> {
+        val manager = appContext.getSystemService(ConnectivityManager::class.java) ?: return emptySet()
+        return manager.allNetworks.mapNotNull { network ->
+            val capabilities = manager.getNetworkCapabilities(network) ?: return@mapNotNull null
+            if (!capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) return@mapNotNull null
+            manager.getLinkProperties(network)?.interfaceName
+        }.toSet()
     }
 
     /**
@@ -628,8 +584,8 @@ class ConnectionManager(
      *         `Failed` и цикл подключения должен завершиться.
      */
     private fun failWifiIfNeeded(error: WifiSetupException, failures: Int): Boolean {
-        val giveUp = WifiRetryPolicy.shouldGiveUp(error.kind, failures)
-        if (isTransientWifiError(error) && !giveUp) return false
+        val giveUp = ConnectionFailurePolicy.shouldGiveUp(error, failures)
+        if (ConnectionFailurePolicy.isTransientWifiError(error) && !giveUp) return false
         if (giveUp) {
             DiagnosticsLog.add("гость: Wi-Fi недоступен $failures раз(а), автоповтор остановлен")
             // Исходная формулировка «сеть не найдена или пользователь
@@ -648,11 +604,11 @@ class ConnectionManager(
         return true
     }
 
-    private fun handleGuestClose(reason: String, attemptGeneration: Int) {
+    private fun handleGuestClose(reason: CloseReason, attemptGeneration: Int) {
         // Закрытие относится к уже неактуальной попытке — новую не трогаем.
         if (attemptGeneration != generation) return
-        RoomHistoryRepository.clearLastSessionAsync()
-        if (reason == "join_rejected") {
+        sessionHistory.clearLastSessionAsync()
+        if (reason == CloseReason.JoinRejected) {
             setFailure(ConnectionFailureKind.JOIN_REJECTED, "Ведущий отклонил подключение")
         } else {
             val message = "Ведущий закрыл комнату"
@@ -669,18 +625,7 @@ class ConnectionManager(
 
     private fun fail(error: Throwable) {
         if (error is CancellationException) throw error
-        val kind = when (error) {
-            is WifiSetupException -> when (error.kind) {
-                WifiErrorKind.PERMISSION -> ConnectionFailureKind.PERMISSION
-                WifiErrorKind.LOCATION_OFF -> ConnectionFailureKind.LOCATION_OFF
-                WifiErrorKind.WIFI_OFF -> ConnectionFailureKind.WIFI_OFF
-                WifiErrorKind.NETWORK_UNAVAILABLE -> ConnectionFailureKind.NETWORK_UNAVAILABLE
-                else -> ConnectionFailureKind.OTHER
-            }
-
-            is ConnectionRejectedException -> ConnectionFailureKind.HANDSHAKE
-            else -> ConnectionFailureKind.OTHER
-        }
+        val kind = ConnectionFailurePolicy.classify(error)
         setFailure(kind = kind, message = error.message ?: error::class.simpleName.orEmpty())
         hotspot.stop()
         wifiConnector.release()

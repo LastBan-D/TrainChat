@@ -6,11 +6,20 @@
 Выпуск делается из проверенного коммита `master` после принятия PR: тег
 ставится на этот коммит, отдельная релизная ветка не создаётся.
 
+## Целевой выпуск
+
+- TrainChat **2.4.0**, `versionCode 36`, minSdk/API 31; проверочная матрица — AVD API 31 и 36.
+- Канал распространения — GitHub Release после прохождения всех gates. Отправка AAB в Google Play в этот выпуск не входит и требует отдельного решения.
+- Согласованный объём и ограничения: раздельная зашифрованная история комнат, полный RU/EN ресурсный набор, локальная диагностика, ручная GitHub-проверка версии без телеметрии, актуальный Baseline Profile; расширение multi-peer 3+ отложено.
+- Актуальный статус, аудит R0–R5 и незакрытые gates: [полный аудит](docs/reviews/2026-12-15-full-plan-audit.md). До закрытия gate запрещено ставить тег или создавать Release.
+
 ## 0. Подготовка
 
-- `keystore.properties` и `trainchat-release.jks` лежат вне git; перед
-  тегом убедиться, что копия ключа существует и открывается:
-  `& "$env:JAVA_HOME\bin\keytool.exe" -list -v -keystore trainchat-release.jks`.
+- `keystore.properties` и `trainchat-release.jks` лежат вне каталога проекта,
+  в `%USERPROFILE%\.trainchat\secrets\` (Windows) или
+  `~/.trainchat/secrets/`. ACL каталога ограничен владельцем. Перед тегом
+  убедиться, что копия ключа существует и открывается; вводить пароль
+  интерактивно, не добавлять его в командную строку или отчёт.
 - Версия в `app/build.gradle.kts` (`versionCode`/`versionName`) поднята
   отдельным коммитом до сборки.
 - Рабочее дерево чистое: `git status --short`.
@@ -47,23 +56,28 @@ CodeQL записывается отдельно: внешний блокер Ko
 .\gradlew.bat :app:ktlintCheck
 .\gradlew.bat :app:detekt
 .\gradlew.bat :app:assembleRelease
+.\gradlew.bat :app:bundleRelease
 ```
 
 Проверить:
 
 - тесты: 0 failures/errors; число не меньше зафиксированного в плане;
 - lint: 0 errors, предупреждений не больше зафиксированного;
-- APK: `aapt2 dump badging` — ожидаемые `versionCode`/`versionName`;
-- `aapt2 dump permissions` — 16 `android.permission.*`, без `WAKE_LOCK`
-  (служебное `dev.trainchat.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION` не
-  входит);
 - Проверить версии ключевых библиотек в
   `app/build/outputs/sdk-dependencies/release/sdkDependencies.txt`.
-- Проверить подпись командой
-  `apksigner verify --verbose --print-certs --min-sdk-version 31 <apk>`.
-  Сертификат должен иметь `CN=TrainChat`. Для этого уровня API apksigner
-  может сообщить только об используемой схеме v3.
-- SHA-256 и размер записать в план.
+- Проверить APK скриптом (подпись v3, `CN=TrainChat` и SHA-256 сертификата,
+  `versionCode`/`versionName`, `minSdk=31`, `debuggable=false`,
+  `allowBackup=false`, ровно 16 разрешений без `WAKE_LOCK`, SHA-256 и размер):
+
+```powershell
+& "$env:ProgramFiles\Git\bin\bash.exe" .github/scripts/verify-release-apk.sh app/build/outputs/apk/release/app-release.apk `
+  --version-code 36 --version-name 2.4.0 `
+  --cert-sha256 57924ea72ad0e2a935d0d7928acc9275f1c3e767f8c0600db5e0418ff1cb7d9d
+```
+
+- SHA-256 и размер APK записать в план.
+- Убедиться, что AAB создан для `dev.trainchat`, версии 2.4.0 / 36, подписан тем же production-сертификатом и проходит `jarsigner -verify`. Записать его SHA-256 и размер; проверить наличие base manifest/dex и R8 mapping metadata. Отдельно сохранить `app/build/outputs/mapping/release/mapping.txt`.
+- Подготовить [Data Safety draft](docs/privacy/data-safety-2.4.0.md) по фактическому dependency graph и сетевым потокам. Это материал подготовки, не отметка формы Play Console.
 
 ## 2. Два эмулятора
 
@@ -72,6 +86,7 @@ CodeQL записывается отдельно: внешний блокер Ko
   [матрицу G4](PLAN.md#g4).
 - Тег ставится после полного прогона матрицы. В отчёте указать имена AVD,
   API, роли, параметры виртуальной сети и результат каждого сценария.
+- Повторить миграцию/изоляцию/очистку комнат, RU/EN, ручную проверку GitHub версии, отсутствие фоновых telemetry запросов, process death и установку AAB на соответствие package/version/signature. QR-камера, если не работает в AVD, отмечается ограничением и сама по себе не считается пройденной.
 
 ## 3. Публикация
 
@@ -95,6 +110,8 @@ git push origin v<версия>
 
 - GitHub Release: приложить APK из `dist/`, тело — из `docs/releases/<версия>.md`
   без SHA, versionCode и числа тестов.
+- В локальный архив включить подписанный APK/AAB, R8 mapping, полный аудит и evidence, а также APK 2.3.3 для проверки обновления. Не помещать в архив keystore, `keystore.properties` или пароли.
+- Google Play не отправлять; решение о Play-загрузке принимается отдельно.
 - Отметить факт публикации в плане после проверки GitHub Release.
 
 ## 4. Откат

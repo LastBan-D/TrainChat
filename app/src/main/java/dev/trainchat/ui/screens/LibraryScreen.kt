@@ -1,8 +1,10 @@
 package dev.trainchat.ui.screens
 
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -46,28 +48,30 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.core.net.toUri
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import dev.trainchat.R
 import dev.trainchat.data.SettingsStore
-import dev.trainchat.di.AppGraph
 import dev.trainchat.media.LibraryMovie
 import dev.trainchat.media.MediaLibraryStore
 import dev.trainchat.media.MediaPermissions
 import dev.trainchat.media.MediaStoreScanner
-import dev.trainchat.media.MovieLibrary
+import dev.trainchat.media.MovieSelectionStore
 import dev.trainchat.media.asUri
 import dev.trainchat.media.autoMatchMovie
 import dev.trainchat.proto.MediaInfo
@@ -75,6 +79,7 @@ import dev.trainchat.ui.components.MovieThumbnail
 import dev.trainchat.ui.components.TcEmptyState
 import dev.trainchat.ui.components.TcLoadingState
 import dev.trainchat.ui.components.TcScreenTopBar
+import dev.trainchat.ui.state.LibraryStateHolder
 import dev.trainchat.ui.util.formatDuration
 import dev.trainchat.ui.util.formatFileSize
 import kotlinx.coroutines.launch
@@ -84,18 +89,20 @@ private enum class LibraryView { Grid, List }
 @Composable
 fun LibraryScreen(
     onOpenPlayer: () -> Unit,
+    state: LibraryStateHolder,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val movies by MediaLibraryStore.movies.collectAsState()
-    val selectedUri by MovieLibrary.uri.collectAsState()
-    val probing by MovieLibrary.probing.collectAsState()
+    val selectedUri by MovieSelectionStore.uri.collectAsState()
+    val probing by MovieSelectionStore.probing.collectAsState()
 
-    var query by remember { mutableStateOf("") }
-    var view by remember { mutableStateOf(LibraryView.List) }
+    var query by rememberSaveable { mutableStateOf("") }
+    var view by rememberSaveable { mutableStateOf(LibraryView.List) }
     var scanning by remember { mutableStateOf(false) }
-    val accessLost by MovieLibrary.accessLost.collectAsState()
+    val accessLost by MovieSelectionStore.accessLost.collectAsState()
     var error by remember { mutableStateOf<String?>(null) }
+    var showMediaSettings by remember { mutableStateOf(false) }
     // Строки ошибок для корутин и permission-колбэков: внутри них
     // `context.getString` не учитывает смену конфигурации
     // (LocalContextGetResourceValueCall).
@@ -103,18 +110,19 @@ fun LibraryScreen(
     val noMediaPermissionText = stringResource(R.string.lib_error_no_permission)
 
     fun select(movie: LibraryMovie) {
+        state.releaseMovieGrantUnlessSelected(movie.uri)
         val info = MediaInfo(
             name = movie.name,
             sizeBytes = movie.sizeBytes,
             durationMs = movie.durationMs,
             sha256 = movie.sha256,
         )
-        MovieLibrary.select(movie.asUri(), movie.name, info)
+        MovieSelectionStore.select(movie.asUri(), movie.name, info)
         SettingsStore.movieUri = movie.uri
         SettingsStore.movieName = movie.name
         // Запись без хеша (старая, прерванный probe) досчитываем в фоне:
         // иначе предупреждение «Файлы отличаются» и выбор по хешу не работают.
-        if (movie.sha256 == null) AppGraph.ensureMovieSha(movie.asUri())
+        if (movie.sha256 == null) state.ensureMovieSha(movie.asUri())
     }
 
     fun startScan(silent: Boolean = false) {
@@ -136,17 +144,32 @@ fun LibraryScreen(
         ActivityResultContracts.RequestMultiplePermissions(),
     ) { grants ->
         if (hasMediaAccess(context, grants)) {
+            showMediaSettings = false
             startScan()
         } else {
             error = noMediaPermissionText
+            showMediaSettings = true
         }
     }
 
     fun scanWithPermission() {
-        if (hasMediaAccess(context)) {
+        // Partial Android 14 access can hide newer files. Reopen the system
+        // picker so the user can extend the selected media set.
+        if (fullMediaAccess(context)) {
             startScan()
         } else {
             scanPermissionLauncher.launch(mediaPermissions())
+        }
+    }
+
+    fun openMediaSettings() {
+        runCatching {
+            context.startActivity(
+                Intent(
+                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    "package:${context.packageName}".toUri(),
+                ),
+            )
         }
     }
 
@@ -157,7 +180,7 @@ fun LibraryScreen(
             // Всё разрешение имени/параметров — в app-scope (A6b): закрытие
             // экрана больше не оставляет «Фильм» в настройках, а заглушка в
             // MovieLibrary.info не уходит собеседнику.
-            AppGraph.selectPickedMovie(uri)
+            state.selectPickedMovie(uri)
         }
     }
 
@@ -168,6 +191,7 @@ fun LibraryScreen(
     DisposableEffect(lifecycle) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME && hasMediaAccess(context)) {
+                showMediaSettings = false
                 startScan(silent = true)
             }
         }
@@ -196,19 +220,19 @@ fun LibraryScreen(
     // явный выбор: при открытии плеера `movies` пересортировывается
     // (`markPlayed`), эффект перезапускается и возвращает фильм собеседника —
     // в итоге открывался старый фильм вместо выбранного нового.
-    val peerInfo by AppGraph.connection.peer.collectAsState()
+    val peerInfo by state.connection.peer.collectAsState()
     val remoteMedia = peerInfo?.media
     LaunchedEffect(remoteMedia?.sha256, remoteMedia?.sizeBytes, remoteMedia?.durationMs, movies) {
         autoMatchMovie(
             movies = movies,
             remote = remoteMedia,
-            localSelection = MovieLibrary.uri.value?.toString(),
+            localSelection = MovieSelectionStore.uri.value?.toString(),
         )?.let { select(it) }
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
         TcScreenTopBar(
-            title = "Библиотека",
+            title = stringResource(R.string.common_library),
             actions = {
                 IconButton(onClick = { view = if (view == LibraryView.Grid) LibraryView.List else LibraryView.Grid }) {
                     Icon(
@@ -217,7 +241,7 @@ fun LibraryScreen(
                     )
                 }
                 IconButton(onClick = { picker.launch(arrayOf("video/*")) }) {
-                    Icon(Icons.Filled.Add, contentDescription = "Добавить фильм")
+                    Icon(Icons.Filled.Add, contentDescription = stringResource(R.string.common_add_movie))
                 }
             },
         )
@@ -244,7 +268,7 @@ fun LibraryScreen(
                 text = when {
                     scanning -> stringResource(R.string.lib_scanning)
                     filtered.isEmpty() -> stringResource(R.string.lib_no_videos)
-                    else -> stringResource(R.string.lib_video_count, filtered.size)
+                    else -> pluralStringResource(R.plurals.lib_video_count, filtered.size, filtered.size)
                 },
                 modifier = Modifier.weight(1f),
                 style = MaterialTheme.typography.labelMedium,
@@ -256,12 +280,18 @@ fun LibraryScreen(
         }
 
         (error ?: stringResource(R.string.lib_error_movie_access).takeIf { accessLost })?.let {
-            Text(
-                text = it,
-                modifier = Modifier.padding(horizontal = 16.dp),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.error,
-            )
+            Column(modifier = Modifier.padding(horizontal = 16.dp)) {
+                Text(
+                    text = it,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+                if (showMediaSettings) {
+                    TextButton(onClick = ::openMediaSettings) {
+                        Text(stringResource(R.string.common_open_settings))
+                    }
+                }
+            }
         }
 
         if (scanning || probing) {
@@ -273,11 +303,19 @@ fun LibraryScreen(
 
         Box(modifier = Modifier.weight(1f)) {
             when {
+                filtered.isEmpty() && !scanning && query.isNotBlank() -> TcEmptyState(
+                    title = stringResource(R.string.common_search_no_results),
+                    message = stringResource(R.string.common_search_no_results_hint),
+                    modifier = Modifier.fillMaxSize(),
+                    actionLabel = stringResource(R.string.common_search_reset),
+                    onAction = { query = "" },
+                )
+
                 filtered.isEmpty() && !scanning -> TcEmptyState(
-                    title = "Библиотека пуста",
+                    title = stringResource(R.string.lib_empty_title),
                     message = stringResource(R.string.lib_empty_message),
                     modifier = Modifier.fillMaxSize(),
-                    actionLabel = "Добавить фильм",
+                    actionLabel = stringResource(R.string.common_add_movie),
                     onAction = { picker.launch(arrayOf("video/*")) },
                 )
 

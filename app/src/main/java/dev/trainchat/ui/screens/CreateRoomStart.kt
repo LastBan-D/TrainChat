@@ -19,7 +19,12 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import dev.trainchat.R
 
-internal fun LazyListScope.createRoomStart(notice: String?, onHotspot: () -> Unit, onSharedNetwork: () -> Unit) {
+internal fun LazyListScope.createRoomStart(
+    notice: String?,
+    onHotspot: () -> Unit,
+    onSharedNetwork: () -> Unit,
+    onOpenSettings: () -> Unit,
+) {
     item {
         Card(
             shape = RoundedCornerShape(20.dp),
@@ -61,13 +66,18 @@ internal fun LazyListScope.createRoomStart(notice: String?, onHotspot: () -> Uni
     }
     notice?.let { message ->
         item {
-            Text(
-                text = message,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.error,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.fillMaxWidth(),
-            )
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = message,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedButton(onClick = onOpenSettings, modifier = Modifier.fillMaxWidth()) {
+                    Text(stringResource(R.string.common_open_settings))
+                }
+            }
         }
     }
 }

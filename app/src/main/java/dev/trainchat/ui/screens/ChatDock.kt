@@ -36,6 +36,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -46,7 +47,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.trainchat.R
 import dev.trainchat.chat.ChatMessage
-import dev.trainchat.di.AppGraph
+import dev.trainchat.chat.ChatRepository
 import dev.trainchat.ui.chat.rememberChatAutoscroll
 import kotlinx.coroutines.launch
 
@@ -71,12 +72,20 @@ internal fun ChatDock(
     connected: Boolean,
     onStateChange: (ChatDockState) -> Unit,
     onOpenFull: () -> Unit,
+    repository: ChatRepository,
     modifier: Modifier = Modifier,
 ) {
     val listState = rememberLazyListState()
-    val historyRoom by AppGraph.chat.historyRoom.collectAsState()
-    var draft by remember(historyRoom) { mutableStateOf("") }
+    val historyRoom by repository.historyRoom.collectAsState()
+    var draft by rememberSaveable { mutableStateOf("") }
+    var lastRoom by rememberSaveable { mutableStateOf<String?>(null) }
     var dragTotal by remember { mutableFloatStateOf(0f) }
+
+    LaunchedEffect(historyRoom) {
+        val room = historyRoom ?: return@LaunchedEffect
+        if (lastRoom != null && lastRoom != room) draft = ""
+        lastRoom = room
+    }
     val scope = rememberCoroutineScope()
     val photoLabel = stringResource(R.string.common_photo)
 
@@ -261,7 +270,7 @@ internal fun ChatDock(
                             if (text.isNotBlank() && connected) {
                                 draft = ""
                                 followBottom = true
-                                scope.launch { AppGraph.chat.send(text) }
+                                scope.launch { repository.send(text) }
                             }
                         },
                         enabled = draft.isNotBlank() && connected,

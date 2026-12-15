@@ -1,0 +1,11 @@
+TrainChat 2.4.0 candidate, source SHA e5eaeaa4109e017b62c51abc9a640d8d21e0abe4
+APK SHA-256: c49ab423cc5a997d985a74d826082034e6d79ea3abc8919910d7519671727f71
+APK bytes: 6825895
+AAB SHA-256: 1b5460db4f755d6ab4e26a9e6cd1afe913f705db1bfdef324f6c950098018cea
+AAB bytes: 9109430
+Signing certificate SHA-256: 57924ea72ad0e2a935d0d7928acc9275f1c3e767f8c0600db5e0418ff1cb7d9d
+Release APK verifier: passed; package dev.trainchat, 2.4.0/36, minSdk 31, 16 permissions, no WAKE_LOCK.
+AAB jarsigner verify: passed; bundletool 1.18.3 validate: passed; manifest package/version dev.trainchat 2.4.0/36.
+R8 mapping bytes: 74298013
+Cold install/launch after updating the 2.3.3 installs: API 31 888 ms, API 36 852 ms. The earlier 2.3.3-to-2.4.0 update was performed with candidate d089018; this e5eaeaa build replaced that candidate using same package/versionCode. Existing chat message/photo retention was not proven: the API31 previous install contained an empty recent room only.
+Release manual matrix: incomplete. Host/guest pairing was not completed on this candidate; QR-camera, Wi-Fi/hotspot reconnect, approval, photos/reactions/edits, player/background/notifications, process death/rotation and a 20+ minute session were not all repeated on this final APK.

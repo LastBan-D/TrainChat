@@ -14,7 +14,7 @@ internal class ConnectionObserver(
     private val connection: ConnectionManager,
     private val chat: ChatRepository,
     private val sync: SyncEngine,
-    private val startService: (String?) -> Unit,
+    private val startService: (ConnectionStatus) -> Unit,
     private val stopService: () -> Unit,
 ) {
     private var sessionStartedAtMillis = 0L
@@ -43,7 +43,7 @@ internal class ConnectionObserver(
                         // История комнаты читается только после установки связи:
                         // чужой QR или неудачный join не должны её затирать.
                         chat.activateRoom()
-                        startService(connection.peer.value?.name)
+                        startService(status)
                         sync.start()
                         connection.lastPayload.value?.takeIf { !it.hasWifi }?.let { payload ->
                             RoomHistoryRepository.rememberAsync(
@@ -69,7 +69,7 @@ internal class ConnectionObserver(
                     -> {
                         // Сервис поднимаем с момента создания комнаты, пока приложение
                         // на переднем плане: из фона Android не даст это сделать.
-                        startService(null)
+                        startService(status)
                         sync.stop()
                     }
                 }

@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="dev.trainchat.connect.ConnectionFailurePolicyTest" tests="2" skipped="0" failures="0" errors="0" timestamp="2026-12-15T18:32:22.731Z" hostname="HOME-PC" time="0.009">
+  <properties/>
+  <testcase name="wifi retry policy separates transient loss from user action" classname="dev.trainchat.connect.ConnectionFailurePolicyTest" time="0.005"/>
+  <testcase name="failure classification is stable for connection and permission errors" classname="dev.trainchat.connect.ConnectionFailurePolicyTest" time="0.004"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

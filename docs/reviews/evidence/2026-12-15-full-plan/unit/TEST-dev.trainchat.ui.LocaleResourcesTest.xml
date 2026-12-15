@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="dev.trainchat.ui.LocaleResourcesTest" tests="1" skipped="0" failures="0" errors="0" timestamp="2026-12-15T18:32:38.439Z" hostname="HOME-PC" time="2.495">
+  <properties/>
+  <testcase name="supported Android locales select complete translated resources" classname="dev.trainchat.ui.LocaleResourcesTest" time="2.379"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

@@ -1,0 +1,33 @@
+<?xml version='1.0' encoding='UTF-8' ?>
+<testsuites tests="10" failures="0" errors="0" skipped="0" time="0.000" timestamp="2026-12-15T13:11:35" hostname="localhost">
+  <testsuite name="dev.trainchat.MainActivitySmokeTest" tests="6" failures="0" errors="0" skipped="0" time="19.449" timestamp="2026-12-15T13:11:35" hostname="localhost">
+    <properties>
+      <property name="device" value="emulator-5554" />
+    </properties>
+    <testcase name="mediaPermissionDeniedShowsRetryError" classname="dev.trainchat.MainActivitySmokeTest" time="9.032" />
+    <testcase name="createRoomOpensAndReturns" classname="dev.trainchat.MainActivitySmokeTest" time="2.159" />
+    <testcase name="bottomNavigationSwitchesScreens" classname="dev.trainchat.MainActivitySmokeTest" time="2.346" />
+    <testcase name="roomHistorySaveFailureCanBeRetriedFromTheBanner" classname="dev.trainchat.MainActivitySmokeTest" time="0.939" />
+    <testcase name="libraryToolbarOpensSystemDocumentPicker" classname="dev.trainchat.MainActivitySmokeTest" time="4.059" />
+    <testcase name="homeScreenOpens" classname="dev.trainchat.MainActivitySmokeTest" time="0.914" />
+  </testsuite>
+  <testsuite name="dev.trainchat.data.ReleasedHistoryMigrationTest" tests="2" failures="0" errors="0" skipped="0" time="0.285" timestamp="2026-12-15T13:11:35" hostname="localhost">
+    <properties>
+      <property name="device" value="emulator-5554" />
+    </properties>
+    <testcase name="migrates233ChatAndRoomHistory" classname="dev.trainchat.data.ReleasedHistoryMigrationTest" time="0.180" />
+    <testcase name="migrates232ChatAndRoomHistory" classname="dev.trainchat.data.ReleasedHistoryMigrationTest" time="0.105" />
+  </testsuite>
+  <testsuite name="dev.trainchat.media.MediaLibraryStoreStrictModeTest" tests="1" failures="0" errors="0" skipped="0" time="0.022" timestamp="2026-12-15T13:11:35" hostname="localhost">
+    <properties>
+      <property name="device" value="emulator-5554" />
+    </properties>
+    <testcase name="media metadata updates and persistence do not perform disk work on main" classname="dev.trainchat.media.MediaLibraryStoreStrictModeTest" time="0.022" />
+  </testsuite>
+  <testsuite name="dev.trainchat.media.PlaybackControllerReleaseTest" tests="1" failures="0" errors="0" skipped="0" time="0.245" timestamp="2026-12-15T13:11:35" hostname="localhost">
+    <properties>
+      <property name="device" value="emulator-5554" />
+    </properties>
+    <testcase name="playerIsReusedAndReleasedExplicitly" classname="dev.trainchat.media.PlaybackControllerReleaseTest" time="0.245" />
+  </testsuite>
+</testsuites>

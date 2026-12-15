@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="dev.trainchat.ui.util.FormattersTest" tests="15" skipped="0" failures="0" errors="0" timestamp="2026-12-15T20:07:47.911Z" hostname="HOME-PC" time="0.004">
+  <properties/>
+  <testcase name="formatDuration formats seconds and minutes without hours" classname="dev.trainchat.ui.util.FormattersTest" time="0.001"/>
+  <testcase name="formatPosition formats seconds minutes and hours" classname="dev.trainchat.ui.util.FormattersTest" time="0.0"/>
+  <testcase name="formatDuration formats hours when present" classname="dev.trainchat.ui.util.FormattersTest" time="0.0"/>
+  <testcase name="formatRelativeTime says just now for fresh and future timestamps" classname="dev.trainchat.ui.util.FormattersTest" time="0.0"/>
+  <testcase name="pluralRu handles hundreds and their exceptions" classname="dev.trainchat.ui.util.FormattersTest" time="0.0"/>
+  <testcase name="pluralRu uses many form for 0, 5-20 and 11-14" classname="dev.trainchat.ui.util.FormattersTest" time="0.0"/>
+  <testcase name="formatPosition clamps negative input to zero" classname="dev.trainchat.ui.util.FormattersTest" time="0.0"/>
+  <testcase name="formatFileSize picks unit by magnitude" classname="dev.trainchat.ui.util.FormattersTest" time="0.001"/>
+  <testcase name="formatDuration returns null for missing and non-positive values" classname="dev.trainchat.ui.util.FormattersTest" time="0.0"/>
+  <testcase name="formatFileSize returns null for missing and negative values" classname="dev.trainchat.ui.util.FormattersTest" time="0.0"/>
+  <testcase name="pluralRu handles negative counts by absolute value" classname="dev.trainchat.ui.util.FormattersTest" time="0.0"/>
+  <testcase name="pluralRu uses one form for 1 and 21" classname="dev.trainchat.ui.util.FormattersTest" time="0.0"/>
+  <testcase name="formatRelativeTime buckets minutes hours and days" classname="dev.trainchat.ui.util.FormattersTest" time="0.0"/>
+  <testcase name="formatRelativeTime falls back to short date for old timestamps" classname="dev.trainchat.ui.util.FormattersTest" time="0.001"/>
+  <testcase name="pluralRu uses few form for 2-4 and 22-24" classname="dev.trainchat.ui.util.FormattersTest" time="0.0"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

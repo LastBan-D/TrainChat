@@ -238,29 +238,16 @@ class WifiConnector(context: Context) {
 
         release()
 
-        val first = try {
-            requestNetwork(manager, buildRequest(ssid, passphrase, wpa3 = false), timeoutMs)
-        } catch (error: WifiSetupException) {
-            if (error.kind == WifiErrorKind.NETWORK_UNAVAILABLE) {
-                // Некоторые точки доступа поднимаются в WPA3/WPA2-transition.
-                release()
-                requestNetwork(manager, buildRequest(ssid, passphrase, wpa3 = true), timeoutMs)
-            } else {
-                throw error
-            }
-        }
-        return first
+        // Android сообщает одинаковую NETWORK_UNAVAILABLE для отмены
+        // пользователем и для несовместимого security type. Не открываем
+        // второй (WPA3) системный диалог автоматически: повтор выполняется
+        // только по явному действию пользователя на карточке ошибки.
+        return requestNetwork(manager, buildRequest(ssid, passphrase), timeoutMs)
     }
 
-    private fun buildRequest(ssid: String, passphrase: String, wpa3: Boolean): NetworkRequest {
+    private fun buildRequest(ssid: String, passphrase: String): NetworkRequest {
         val specifier = try {
-            WifiNetworkSpecifier.Builder().setSsid(ssid).let {
-                if (wpa3) {
-                    it.setWpa3Passphrase(passphrase)
-                } else {
-                    it.setWpa2Passphrase(passphrase)
-                }
-            }.build()
+            WifiNetworkSpecifier.Builder().setSsid(ssid).setWpa2Passphrase(passphrase).build()
         } catch (error: IllegalArgumentException) {
             throw WifiSetupException(
                 "Некорректные SSID или пароль Wi-Fi",

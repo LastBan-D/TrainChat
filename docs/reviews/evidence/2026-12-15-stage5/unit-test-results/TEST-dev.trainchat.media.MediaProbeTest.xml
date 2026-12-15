@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="dev.trainchat.media.MediaProbeTest" tests="1" skipped="0" failures="0" errors="0" timestamp="2026-12-15T17:20:01.270Z" hostname="HOME-PC" time="0.015">
+  <properties/>
+  <testcase name="sha256ComputesOnlyWhenRequested" classname="dev.trainchat.media.MediaProbeTest" time="0.014"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

@@ -18,12 +18,14 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
@@ -34,10 +36,10 @@ import dev.trainchat.R
 import dev.trainchat.connect.ConnectionFailureKind
 import dev.trainchat.connect.ConnectionStatus
 import dev.trainchat.crypto.PairingPayload
-import dev.trainchat.di.AppGraph
 import dev.trainchat.net.WifiPermissions
 import dev.trainchat.ui.components.TcScreenTopBar
 import dev.trainchat.ui.components.TcStatusPill
+import dev.trainchat.ui.join.JoinCameraDeniedCard
 import dev.trainchat.ui.join.JoinCheckingPermissions
 import dev.trainchat.ui.join.JoinConnectedCard
 import dev.trainchat.ui.join.JoinConnecting
@@ -50,6 +52,8 @@ import dev.trainchat.ui.join.JoinScanError
 import dev.trainchat.ui.join.ManualAddressForm
 import dev.trainchat.ui.join.RoomCodeForm
 import dev.trainchat.ui.join.rememberJoinPermissionState
+import dev.trainchat.ui.state.JoinStateHolder
+import dev.trainchat.ui.util.SecureScreen
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -59,20 +63,26 @@ fun JoinRoomScreen(
     onBack: () -> Unit,
     onOpenChat: () -> Unit,
     onOpenWatch: () -> Unit,
+    state: JoinStateHolder,
 ) {
-    val connection = AppGraph.connection
+    SecureScreen(disableAutofill = true)
+    val connection = state.connection
     val context = LocalContext.current
     val status by connection.status.collectAsState()
     val error by connection.error.collectAsState()
     val failure by connection.failure.collectAsState()
     val peer by connection.peer.collectAsState()
 
-    var scanError by remember { mutableStateOf<String?>(null) }
-    var manualIp by remember { mutableStateOf("") }
-    var roomCode by remember { mutableStateOf("") }
-    var showAdvanced by remember { mutableStateOf(false) }
-    var lastPayload by remember { mutableStateOf<PairingPayload?>(null) }
-    var scannerKey by remember { mutableIntStateOf(0) }
+    var scanError by rememberSaveable { mutableStateOf<String?>(null) }
+    var manualIp by rememberSaveable { mutableStateOf("") }
+    var roomCode by rememberSaveable { mutableStateOf("") }
+    var showAdvanced by rememberSaveable { mutableStateOf(false) }
+    // PairingPayload не Parcelable: в saved state храним только encode()-строку.
+    var lastPayloadEncoded by rememberSaveable { mutableStateOf<String?>(null) }
+    val lastPayload = remember(lastPayloadEncoded) {
+        lastPayloadEncoded?.let { runCatching { PairingPayload.decode(it) }.getOrNull() }
+    }
+    var scannerKey by rememberSaveable { mutableIntStateOf(0) }
     val scrollScope = rememberCoroutineScope()
     val ipRequester = remember { BringIntoViewRequester() }
     val codeRequester = remember { BringIntoViewRequester() }
@@ -97,9 +107,15 @@ fun JoinRoomScreen(
     val badCodeText = stringResource(R.string.join_bad_code)
 
     val permissions = rememberJoinPermissionState(
-        onCameraDenied = { scanError = cameraDeniedText },
+        onCameraDenied = {
+            scanError = cameraDeniedText
+            showAdvanced = true
+        },
         onWifiGranted = { scanError = null },
     )
+    LaunchedEffect(permissions.cameraDenied) {
+        if (permissions.cameraDenied) showAdvanced = true
+    }
 
     val connecting = status in setOf(
         ConnectionStatus.StartingHotspot,
@@ -119,7 +135,7 @@ fun JoinRoomScreen(
             .fillMaxSize()
             .windowInsetsPadding(WindowInsets.ime.exclude(WindowInsets.navigationBars)),
     ) {
-        TcScreenTopBar(title = "Присоединиться", onBack = onBack)
+        TcScreenTopBar(title = stringResource(R.string.common_join_room), onBack = onBack)
 
         Column(
             modifier = Modifier
@@ -161,6 +177,13 @@ fun JoinRoomScreen(
                     )
                 }
 
+                if (permissions.cameraDenied && permissions.wifiGranted) {
+                    JoinCameraDeniedCard(
+                        onAllow = permissions.requestCamera,
+                        onOpenSettings = permissions.openAppSettings,
+                    )
+                }
+
                 if (!connecting && !hasError && !permissionDenied && !permissions.permissionResolved) {
                     JoinCheckingPermissions()
                 }
@@ -175,12 +198,12 @@ fun JoinRoomScreen(
                     JoinQrSection(
                         scannerKey = scannerKey,
                         onDecoded = { payload ->
-                            lastPayload = payload
+                            lastPayloadEncoded = payload.encode()
                             scanError = null
                             connection.join(payload)
                         },
                         onError = { message ->
-                            scanError = message
+                            scanError = message ?: badCodeText
                             scannerKey++
                         },
                     )
@@ -242,7 +265,7 @@ fun JoinRoomScreen(
                         onJoin = {
                             runCatching { PairingPayload.decode(roomCode.trim()) }
                                 .onSuccess {
-                                    lastPayload = it
+                                    lastPayloadEncoded = it.encode()
                                     scanError = null
                                     connection.join(it)
                                 }

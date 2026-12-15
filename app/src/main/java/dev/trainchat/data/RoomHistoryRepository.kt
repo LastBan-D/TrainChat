@@ -3,6 +3,7 @@ package dev.trainchat.data
 import android.content.Context
 import android.content.SharedPreferences
 import androidx.core.content.edit
+import dev.trainchat.connect.SessionHistory
 import dev.trainchat.crypto.PairingPayload
 import dev.trainchat.diag.DiagnosticsLog
 import java.io.File
@@ -51,6 +52,8 @@ data class LastSession(
     val role: String,
     val payload: String,
     val savedAt: Long,
+    /** Последний известный этап: connecting / hosting / connected. */
+    val stage: String = "connected",
 )
 
 /** Новый формат файла: история комнат и последняя сессия в одном шифре. */
@@ -58,7 +61,28 @@ data class LastSession(
 data class RoomHistoryFile(
     val entries: List<RoomHistoryEntry> = emptyList(),
     val lastSession: LastSession? = null,
+    val schemaVersion: Int = CURRENT_ROOM_HISTORY_SCHEMA,
 )
+
+internal const val CURRENT_ROOM_HISTORY_SCHEMA = 1
+private class UnsupportedRoomHistorySchemaException(val version: Int) : Exception("unknown room history schema: $version")
+
+/** Reads the current envelope and the earlier bare entry-list snapshot. */
+internal fun decodeRoomHistorySnapshot(text: String): RoomHistoryFile {
+    val json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+    }
+    return try {
+        json.decodeFromString<RoomHistoryFile>(text)
+    } catch (_: SerializationException) {
+        try {
+            RoomHistoryFile(entries = json.decodeFromString<List<RoomHistoryEntry>>(text))
+        } catch (_: SerializationException) {
+            throw CiphertextCorruptedException("неверный формат истории комнат")
+        }
+    }
+}
 
 /**
  * История комнат и последняя сессия в одном зашифрованном файле.
@@ -69,7 +93,8 @@ data class RoomHistoryFile(
  */
 enum class RoomHistoryIssue { Read, Save, Clear }
 
-object RoomHistoryRepository {
+@Suppress("TooManyFunctions") // One serialized repository owns the room snapshot and its migration queue.
+object RoomHistoryRepository : SessionHistory {
 
     private const val PREFS_NAME = "trainchat"
     private const val FILE_NAME = "room_history.enc"
@@ -77,7 +102,10 @@ object RoomHistoryRepository {
     private const val LEGACY_KEY_PAYLOAD = "session_payload"
     private const val LEGACY_KEY_AT = "session_at"
 
-    private val json = Json { ignoreUnknownKeys = true }
+    private val json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+    }
 
     /** Сериализует загрузку, восстановление, запись и очистку снимка. */
     private val lock = Any()
@@ -137,6 +165,11 @@ object RoomHistoryRepository {
     private val _lastSession = MutableStateFlow<LastSession?>(null)
     val lastSession: StateFlow<LastSession?> = _lastSession.asStateFlow()
 
+    private val _loaded = MutableStateFlow(false)
+
+    /** Асинхронная загрузка завершена (успешно или с ошибкой чтения). */
+    val loaded: StateFlow<Boolean> = _loaded.asStateFlow()
+
     fun init(context: Context) {
         if (initialized) return
         val appContext = context.applicationContext
@@ -154,6 +187,7 @@ object RoomHistoryRepository {
                 // Файл не прочитан: не перезаписываем его и не мигрируем
                 // legacy-prefs, иначе транзиентный сбой станет потерей.
                 initialized = true
+                _loaded.value = true
                 return
             }
             if (loaded.rewrite) {
@@ -161,6 +195,7 @@ object RoomHistoryRepository {
             }
             migrateLegacyPrefs(appContext)
             initialized = true
+            _loaded.value = true
         }
     }
 
@@ -198,11 +233,11 @@ object RoomHistoryRepository {
         enqueue { remember(payload, peerName, wasHost) }
     }
 
-    fun saveSessionAsync(role: String, payload: PairingPayload) {
-        enqueue { saveSession(role, payload) }
+    override fun saveSessionAsync(role: String, payload: PairingPayload, stage: String) {
+        enqueue { saveSession(role, payload, stage) }
     }
 
-    fun clearLastSessionAsync() {
+    override fun clearLastSessionAsync() {
         enqueue { clearLastSession() }
     }
 
@@ -237,7 +272,6 @@ object RoomHistoryRepository {
             }
             val updated = (_entries.value.filterNot { it.id == existing?.id } + entry)
                 .sortedByDescending { it.lastConnectedAt }
-                .take(20)
             _entries.value = updated
             writeLocked(updated, _lastSession.value)
         }
@@ -248,7 +282,7 @@ object RoomHistoryRepository {
      * и пароль живут только в этом процессе, после перезапуска «Вернуться»
      * отправил бы гостя в несуществующую сеть.
      */
-    private fun saveSession(role: String, payload: PairingPayload) {
+    private fun saveSession(role: String, payload: PairingPayload, stage: String) {
         synchronized(lock) {
             if (!initialized || readFailed) return
             _lastSession.value = if (payload.hasWifi) {
@@ -258,6 +292,7 @@ object RoomHistoryRepository {
                     role = role,
                     payload = payload.encode(),
                     savedAt = System.currentTimeMillis(),
+                    stage = stage,
                 )
             }
             writeLocked(_entries.value, _lastSession.value)
@@ -277,13 +312,14 @@ object RoomHistoryRepository {
         }
     }
 
-    /** Очистить список комнат. Последнюю сессию не трогаем: это не история. */
+    /** Очистить недавние комнаты и сохранённый маршрут восстановления. */
     private fun clear() {
         synchronized(lock) {
             if (!initialized) return
             clearPending = true
             _entries.value = emptyList()
-            writeLocked(emptyList(), _lastSession.value)
+            _lastSession.value = null
+            writeLocked(emptyList(), null)
         }
     }
 
@@ -305,23 +341,23 @@ object RoomHistoryRepository {
         LoadResult(emptyList(), null, readFailed = true)
     }
 
+    @Suppress("ThrowsCount")
     private fun readSnapshot(source: File): LoadResult {
         val bytes = source.readBytes()
         if (bytes.size < EncryptedFileFormat.LEGACY_MIN_BYTES) {
             throw CiphertextCorruptedException("обрезанный файл истории комнат")
         }
         val text = cipher.decrypt(bytes).toString(Charsets.UTF_8)
-        return try {
-            val snapshot = json.decodeFromString<RoomHistoryFile>(text)
-            LoadResult(snapshot.entries, snapshot.lastSession, rewrite = cipher.needsRewrite(bytes))
-        } catch (_: SerializationException) {
-            try {
-                val legacy = json.decodeFromString<List<RoomHistoryEntry>>(text)
-                LoadResult(legacy, null, rewrite = true)
-            } catch (_: SerializationException) {
-                throw CiphertextCorruptedException("неверный формат истории комнат")
-            }
+        val snapshot = decodeRoomHistorySnapshot(text)
+        if (snapshot.schemaVersion != CURRENT_ROOM_HISTORY_SCHEMA) {
+            throw UnsupportedRoomHistorySchemaException(snapshot.schemaVersion)
         }
+        val hasSchemaMarker = text.contains("\"schemaVersion\"")
+        return LoadResult(
+            snapshot.entries,
+            snapshot.lastSession,
+            rewrite = cipher.needsRewrite(bytes) || !hasSchemaMarker,
+        )
     }
 
     private fun writeLocked(entries: List<RoomHistoryEntry>, lastSession: LastSession?): Boolean {
@@ -425,6 +461,7 @@ object RoomHistoryRepository {
                 _issue.value = null
                 _entries.value = emptyList()
                 _lastSession.value = null
+                _loaded.value = false
             }
         }
     }

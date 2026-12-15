@@ -1,0 +1,43 @@
+<?xml version='1.0' encoding='UTF-8' ?>
+<testsuites tests="15" failures="0" errors="0" skipped="0" time="0.000" timestamp="2026-12-15T18:33:14" hostname="localhost">
+  <testsuite name="dev.trainchat.MainActivitySmokeTest" tests="8" failures="0" errors="0" skipped="0" time="37.676" timestamp="2026-12-15T18:33:14" hostname="localhost">
+    <properties>
+      <property name="device" value="emulator-5556" />
+    </properties>
+    <testcase name="mediaPermissionDeniedShowsRetryError" classname="dev.trainchat.MainActivitySmokeTest" time="10.796" />
+    <testcase name="createRoomOpensAndReturns" classname="dev.trainchat.MainActivitySmokeTest" time="4.254" />
+    <testcase name="bottomNavigationSwitchesScreens" classname="dev.trainchat.MainActivitySmokeTest" time="4.434" />
+    <testcase name="secureScreenSetsAndClearsWindowFlag" classname="dev.trainchat.MainActivitySmokeTest" time="6.495" />
+    <testcase name="roomHistorySaveFailureCanBeRetriedFromTheBanner" classname="dev.trainchat.MainActivitySmokeTest" time="1.548" />
+    <testcase name="homeSurvivesLandscapeRotation" classname="dev.trainchat.MainActivitySmokeTest" time="4.295" />
+    <testcase name="libraryToolbarOpensSystemDocumentPicker" classname="dev.trainchat.MainActivitySmokeTest" time="4.622" />
+    <testcase name="homeScreenOpens" classname="dev.trainchat.MainActivitySmokeTest" time="1.232" />
+  </testsuite>
+  <testsuite name="dev.trainchat.data.MultiRoomHistoryTest" tests="2" failures="0" errors="0" skipped="0" time="0.248" timestamp="2026-12-15T18:33:14" hostname="localhost">
+    <properties>
+      <property name="device" value="emulator-5556" />
+    </properties>
+    <testcase name="legacy room history migrates without assigning it to another room" classname="dev.trainchat.data.MultiRoomHistoryTest" time="0.172" />
+    <testcase name="production store isolates and clears every room" classname="dev.trainchat.data.MultiRoomHistoryTest" time="0.076" />
+  </testsuite>
+  <testsuite name="dev.trainchat.data.ReleasedHistoryMigrationTest" tests="2" failures="0" errors="0" skipped="0" time="0.334" timestamp="2026-12-15T18:33:14" hostname="localhost">
+    <properties>
+      <property name="device" value="emulator-5556" />
+    </properties>
+    <testcase name="migrates233ChatAndRoomHistory" classname="dev.trainchat.data.ReleasedHistoryMigrationTest" time="0.181" />
+    <testcase name="migrates232ChatAndRoomHistory" classname="dev.trainchat.data.ReleasedHistoryMigrationTest" time="0.153" />
+  </testsuite>
+  <testsuite name="dev.trainchat.media.MediaLibraryStoreStrictModeTest" tests="1" failures="0" errors="0" skipped="0" time="0.029" timestamp="2026-12-15T18:33:14" hostname="localhost">
+    <properties>
+      <property name="device" value="emulator-5556" />
+    </properties>
+    <testcase name="media metadata updates and persistence do not perform disk work on main" classname="dev.trainchat.media.MediaLibraryStoreStrictModeTest" time="0.029" />
+  </testsuite>
+  <testsuite name="dev.trainchat.media.PlaybackControllerReleaseTest" tests="2" failures="0" errors="0" skipped="0" time="0.611" timestamp="2026-12-15T18:33:14" hostname="localhost">
+    <properties>
+      <property name="device" value="emulator-5556" />
+    </properties>
+    <testcase name="playbackServicePublishesSessionAndReleasesPlayerWhenDestroyed" classname="dev.trainchat.media.PlaybackControllerReleaseTest" time="0.602" />
+    <testcase name="playerIsReusedAndReleasedExplicitly" classname="dev.trainchat.media.PlaybackControllerReleaseTest" time="0.009" />
+  </testsuite>
+</testsuites>

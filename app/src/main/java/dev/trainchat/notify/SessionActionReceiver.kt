@@ -3,7 +3,6 @@ package dev.trainchat.notify
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import dev.trainchat.di.AppGraph
 
 /**
  * Кнопка «Отключиться» в постоянном уведомлении. Работает и у ведущего,
@@ -16,12 +15,8 @@ class SessionActionReceiver : BroadcastReceiver() {
         // Дешёвый no-op для чужого action: граф не поднимаем.
         if (intent.action != ACTION_DISCONNECT) return
 
-        // После смерти процесса AppGraph ещё не создан — поднимаем.
-        if (!AppGraph.isInitialized) {
-            AppGraph.init(context.applicationContext)
-        }
         handleSessionAction(intent.action) {
-            AppGraph.disconnectFromNotification()
+            NotificationActionGateway.disconnect()
         }
     }
 

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="dev.trainchat.service.ChatSyncServiceTest" tests="3" skipped="0" failures="0" errors="0" timestamp="2026-12-15T18:32:38.296Z" hostname="HOME-PC" time="0.052">
+  <properties/>
+  <testcase name="system restart without intent stops instead of claiming a live session" classname="dev.trainchat.service.ChatSyncServiceTest" time="0.019"/>
+  <testcase name="foreground denial stops the service instead of crashing" classname="dev.trainchat.service.ChatSyncServiceTest" time="0.012"/>
+  <testcase name="connection status is reflected in foreground notification" classname="dev.trainchat.service.ChatSyncServiceTest" time="0.016"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

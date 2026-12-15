@@ -37,6 +37,8 @@ internal class HostServer(
     private val backoff: BackoffPolicy,
     private val peerJobs: MutableSet<Job>,
     private val preAuthLimiter: PreAuthLimiter,
+    private val signingKey: () -> String,
+    private val wifiInterfaceNames: () -> Set<String>,
 ) {
     private val secureRandom = SecureRandom()
 
@@ -76,7 +78,7 @@ internal class HostServer(
                 try {
                     val credentials = withTimeoutOrNull(15.seconds) { hotspot.start() }
                         ?: throw WifiSetupException("Таймаут создания точки доступа")
-                    DiagnosticsLog.add("хост: точка доступа ${credentials.ssid} запущена")
+                    DiagnosticsLog.add("хост: точка доступа запущена")
                     credentials
                 } catch (error: WifiSetupException) {
                     lifecycle.fail(error)
@@ -89,8 +91,8 @@ internal class HostServer(
             val addresses = withContext(Dispatchers.IO) { localAddressEntries() }
             val displayAddresses = addresses.map { "${it.iface}: ${it.address}" }
             lifecycle.addresses(displayAddresses)
-            DiagnosticsLog.add("хост: адреса ${displayAddresses.joinToString(", ")}")
-            val roomEntry = RoomSubnet.roomInterface(addresses, createHotspot)
+            DiagnosticsLog.add("хост: найдено интерфейсов: ${displayAddresses.size}")
+            val roomEntry = RoomSubnet.roomInterface(addresses, createHotspot, wifiInterfaceNames())
             if (bindHost == null && roomEntry == null) {
                 throw WifiSetupException("Не найден интерфейс локальной сети для комнаты")
             }
@@ -101,9 +103,11 @@ internal class HostServer(
             // упавшем bind в память/сохранённую сессию не попадает
             // payload на мёртвый порт.
             var failures = 0
+            val roomBindAddress = bindHost ?: roomEntry?.address
+                ?: throw WifiSetupException("Не найден адрес интерфейса комнаты")
             val server = TcpServer(
                 port = requestedPort,
-                bindAddress = bindHost,
+                bindAddress = roomBindAddress,
                 firstFrameReadTimeoutMs = PREAUTH_FIRST_FRAME_TIMEOUT_MS,
                 handshakeReadTimeoutMs = HANDSHAKE_READ_TIMEOUT_MS,
             )
@@ -122,6 +126,7 @@ internal class HostServer(
                     // из LinkProperties; список интерфейсов хоста может содержать
                     // Ethernet/VPN и ввести в заблуждение.
                     hostAddress = hostAddress,
+                    hostSigningKey = signingKey().takeIf { it.isNotBlank() },
                 ),
             )
             lifecycle.status(ConnectionStatus.Hosting)
@@ -129,7 +134,7 @@ internal class HostServer(
 
             launch {
                 DiagnosticsLog.add("хост: UDP-ответчик запущен")
-                bestEffort { UdpDiscovery.respond(listenPort, deviceName, psk) }
+                bestEffort { UdpDiscovery.respond(listenPort, deviceName, psk, roomBindAddress) }
             }
 
             // Хост принимает несколько гостей; каждая сессия живёт
@@ -161,7 +166,7 @@ internal class HostServer(
                         LocalAddresses.Entry("", bindHost, 32)
                     } else {
                         withContext(Dispatchers.IO) {
-                            RoomSubnet.roomInterface(localAddressEntries(), createHotspot)
+                            RoomSubnet.roomInterface(localAddressEntries(), createHotspot, wifiInterfaceNames())
                         }
                     }
                 } catch (cancelled: CancellationException) {

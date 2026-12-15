@@ -1,7 +1,5 @@
 package dev.trainchat.chat
 
-import dev.trainchat.data.HistoryLoad
-import dev.trainchat.data.MessageStore
 import dev.trainchat.util.bestEffort
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -98,9 +96,8 @@ internal class HistoryPersistence(
         private set
 
     /**
-     * A7: history.enc хранит историю только одной комнаты. Пока комната не
-     * установила соединение, её файл трогать нельзя — иначе чужой QR или
-     * неудачный join затирает историю предыдущей комнаты.
+     * Пока комната не установила соединение, её файл трогать нельзя: чужой QR
+     * или неудачный join не должен создавать/перезаписывать историю комнаты.
      */
     @Volatile
     private var roomLoaded = false
@@ -128,17 +125,15 @@ internal class HistoryPersistence(
                         // всплывать в следующей комнате.
                         val room = roomId ?: return@collect
                         if (!mayPersistHistory()) return@collect
-                        // Файл принадлежит комнате только после успешной
-                        // активации. Для уже активной комнаты писать можно
-                        // и во время перезагрузки истории (roomLoaded=false).
+                        // Записывать можно только после успешной активации.
+                        // Для уже активной комнаты запись допускается и во
+                        // время перезагрузки её отдельного файла.
                         if (!roomLoaded && !roomActive) return@collect
                         val generation = generation
 
-                        // A7: пустой снапшот может прийти из switchRoom —
-                        // это очистка состояния, а не удаление истории.
-                        // history.enc хранит историю только одной комнаты,
-                        // поэтому writable только если файл уже принадлежит
-                        // этой комнате. Иначе пишем поверх чужой истории.
+                        // Пустой снапшот может прийти из switchRoom — это
+                        // очистка состояния в памяти, а не команда удалить
+                        // сохранённую историю этой комнаты.
                         if (snapshot.isEmpty()) {
                             val outcome = mutex.withLock { read(messageStore, room) }
                             if (outcome !is HistoryLoad.Loaded) return@collect
@@ -254,6 +249,7 @@ internal class HistoryPersistence(
     /** Готовность принимать сообщения: смена комнаты или чужой id блокируют чат. */
     fun isReady(room: String? = roomId): Boolean {
         val expected = expectedRoom
+        if (room == null && expected != null) return false
         return _issue.value != HistoryIssue.Switch && (expected == null || expected() == room)
     }
 
@@ -290,9 +286,10 @@ internal class HistoryPersistence(
             val merged = withContext(Dispatchers.Main.immediate) {
                 // Пока шла загрузка, комнату могли сменить или очистить.
                 if (generation != this@HistoryPersistence.generation || roomId != room) return@withContext null
-                if (outcome is HistoryLoad.Error) {
+                if (outcome is HistoryLoad.Error || outcome is HistoryLoad.Unsupported) {
                     // Файл битый/ключ отозван: не перезаписываем его,
-                    // и запрещаем запись до следующей смены комнаты.
+                    // либо создан новой версией приложения. Запрещаем запись
+                    // до явной очистки или смены комнаты.
                     loadFailed = true
                     _issue.value = HistoryIssue.Read
                     roomActive = false
@@ -461,7 +458,7 @@ internal class HistoryPersistence(
     }
 
     fun save(store: MessageStore, room: String, snapshot: List<ChatMessage>): Boolean = try {
-        store.save(room, compactImages(snapshot.takeLast(MAX_STORED)))
+        store.save(room, snapshot)
     } catch (cancelled: CancellationException) {
         throw cancelled
     } catch (_: Exception) {
@@ -474,9 +471,5 @@ internal class HistoryPersistence(
         throw cancelled
     } catch (_: Exception) {
         false
-    }
-
-    private companion object {
-        const val MAX_STORED = 200
     }
 }

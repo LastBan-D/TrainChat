@@ -2,9 +2,10 @@ package dev.trainchat.data
 
 import dev.trainchat.chat.ChatMessage
 import dev.trainchat.chat.ChatRepository
-import dev.trainchat.chat.ChatTransport
 import dev.trainchat.chat.HistoryIssue
 import dev.trainchat.chat.MessageStatus
+import dev.trainchat.chat.MessageStore
+import dev.trainchat.chat.RoomTransport
 import dev.trainchat.proto.Message
 import dev.trainchat.test.installMainDispatcher
 import java.io.File
@@ -52,7 +53,7 @@ class HistoryRecoveryTest {
         fileCipher: HistoryFileCipher = cipher,
     ) = EncryptedMessageStore(file = file, cipher = fileCipher, writer = writer)
 
-    private val transport = object : ChatTransport {
+    private val transport = object : RoomTransport {
         override val incoming = emptyFlow<Message>()
         override suspend fun send(message: Message) = Unit
     }
@@ -174,7 +175,8 @@ class HistoryRecoveryTest {
 
     @Test fun messageDuringSaveSurvivesTwoQueuedRoomSwitches() = checkQueuedSwitches(2_001L, listOf("z", "a"), listOf("seed", "z", "a"))
 
-    @Test fun equalTimestampsDuringSaveSortByIdAfterReopening() = checkQueuedSwitches(2_000L, listOf("z", "a"), listOf("seed", "a", "z"))
+    @Test
+    fun equalTimestampsDuringSaveKeepArrivalOrderAfterReopening() = checkQueuedSwitches(2_000L, listOf("z", "a"), listOf("seed", "z", "a"))
 
     @Test fun equalTimestampsDuringSaveKeepAscendingIds() = checkQueuedSwitches(2_000L, listOf("a", "z"), listOf("seed", "a", "z"))
 

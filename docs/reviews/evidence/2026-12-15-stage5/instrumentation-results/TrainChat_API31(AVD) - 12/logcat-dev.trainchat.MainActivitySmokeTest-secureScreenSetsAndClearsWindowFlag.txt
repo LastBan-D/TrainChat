@@ -1,0 +1,140 @@
+12-15 20:58:52.574  6967  6984 I TestRunner: started: secureScreenSetsAndClearsWindowFlag(dev.trainchat.MainActivitySmokeTest)
+12-15 20:58:52.613  6967  6984 D IdlingRegistry: Registering idling resources: [androidx.compose.ui.test.EspressoLink@43df1f4]
+12-15 20:58:52.635  6967  6984 W Settings: Setting always_finish_activities has moved from android.provider.Settings.System to android.provider.Settings.Global, returning read-only value.
+12-15 20:58:52.687   734   800 D SplashScreenView: Build android.window.SplashScreenView{23720db V.E...... ......ID 0,0-0,0}
+12-15 20:58:52.687   734   800 D SplashScreenView: Icon: view: null drawable: null size: 0
+12-15 20:58:52.687   734   800 D SplashScreenView: Branding: view: android.view.View{1dde778 G.ED..... ......I. 0,0-0,0 #10204a6 android:id/splashscreen_branding_view} drawable: null size w: 0 h: 0
+12-15 20:58:52.757   361   390 D goldfish-address-space: claimShared: Ask to claim region [0x3f4000000 0x3f49a4000]
+12-15 20:58:52.759   361   390 D goldfish-address-space: claimShared: Ask to claim region [0x3f6581000 0x3f6f25000]
+12-15 20:58:52.765  6967  6967 D LifecycleMonitor: Lifecycle status change: dev.trainchat.MainActivity@a72a1db in: PRE_ON_CREATE
+12-15 20:58:52.768  6967  6967 V ActivityScenario: Activity lifecycle changed event received but ignored because the reported transition was not ON_CREATE while the last known transition was PRE_ON_CREATE
+12-15 20:58:52.771   361   390 D goldfish-address-space: claimShared: Ask to claim region [0x3f6f25000 0x3f78c9000]
+12-15 20:58:52.797  6967  6967 D LifecycleMonitor: Lifecycle status change: dev.trainchat.MainActivity@a72a1db in: CREATED
+12-15 20:58:52.797  6967  6967 V ActivityScenario: Update currentActivityStage to CREATED, currentActivity=dev.trainchat.MainActivity@a72a1db
+12-15 20:58:52.799  6967  6967 D LifecycleMonitor: Lifecycle status change: dev.trainchat.MainActivity@a72a1db in: STARTED
+12-15 20:58:52.799  6967  6967 V ActivityScenario: Update currentActivityStage to STARTED, currentActivity=dev.trainchat.MainActivity@a72a1db
+12-15 20:58:52.822  6967  6967 D LifecycleMonitor: Lifecycle status change: dev.trainchat.MainActivity@a72a1db in: RESUMED
+12-15 20:58:52.825  6967  6967 V ActivityScenario: Update currentActivityStage to RESUMED, currentActivity=dev.trainchat.MainActivity@a72a1db
+12-15 20:58:52.829  1288  1288 I GsaVoiceInteractionSrv: Handling ACTION_STOP_HOTWORD
+12-15 20:58:52.829  1288  1288 E HwDetectorWithState: a: 3
+12-15 20:58:52.956   550  1809 D ConnectivityService: requestNetwork for uid/pid:10164/6967 activeRequest: null callbackRequest: 190 [NetworkRequest [ REQUEST id=191, [ Capabilities: INTERNET&NOT_RESTRICTED&TRUSTED&NOT_VCN_MANAGED Uid: 10164 RequestorUid: 10164 RequestorPkg: dev.trainchat.debug] ]] callback flags: 0 priority: 2147483647
+12-15 20:58:52.963   550   667 D ConnectivityService: NetReassign [191 : null → 100]
+12-15 20:58:52.995   550   660 D WifiNetworkFactory: got request NetworkRequest [ REQUEST id=191, [ Capabilities: INTERNET&NOT_RESTRICTED&TRUSTED&NOT_VCN_MANAGED Uid: 10164 RequestorUid: 10164 RequestorPkg: dev.trainchat.debug] ]
+12-15 20:58:52.996   550   660 D UntrustedWifiNetworkFactory: got request NetworkRequest [ REQUEST id=191, [ Capabilities: INTERNET&NOT_RESTRICTED&TRUSTED&NOT_VCN_MANAGED Uid: 10164 RequestorUid: 10164 RequestorPkg: dev.trainchat.debug] ]
+12-15 20:58:52.996   550   660 D OemPaidWifiNetworkFactory: got request NetworkRequest [ REQUEST id=191, [ Capabilities: INTERNET&NOT_RESTRICTED&TRUSTED&NOT_VCN_MANAGED Uid: 10164 RequestorUid: 10164 RequestorPkg: dev.trainchat.debug] ]
+12-15 20:58:53.036   361   390 D goldfish-address-space: claimShared: Ask to claim region [0x3ec000000 0x3ec9a4000]
+12-15 20:58:53.040   361   390 D goldfish-address-space: claimShared: Ask to claim region [0x3f1974000 0x3f2318000]
+12-15 20:58:53.042   361   390 D goldfish-address-space: claimShared: Ask to claim region [0x3f2318000 0x3f2cbc000]
+12-15 20:58:53.082   550  1809 W InputManager-JNI: Input channel object 'c0b974c dev.trainchat.debug.test/androidx.test.core.app.InstrumentationActivityInvoker$EmptyActivity (client)' was disposed without first being removed with the input manager!
+12-15 20:58:53.103   550   572 I ActivityTaskManager: Displayed dev.trainchat.debug/dev.trainchat.MainActivity: +433ms
+12-15 20:58:53.138  1515  1515 I A       : onApplyWindowInsets: systemWindowInsets=Insets{left=0, top=145, right=0, bottom=132}
+12-15 20:58:53.139  1515  1515 I A       : onApplyWindowInsets: Adjusting for display cutouts. Safe insets: left=0, top=136, right=0, bottom=0
+12-15 20:58:53.140  1515  1515 I A       : onApplyWindowInsets: systemWindowInsets=Insets{left=0, top=145, right=0, bottom=132}
+12-15 20:58:53.173   348  6775 E android.hardware.audio@6.0-impl.ranchu: pcmWrite:203 pcm_write failed with  (-5)
+12-15 20:58:53.173   348  6775 E android.hardware.audio@6.0-impl.ranchu: device/generic/goldfish/audio/talsa.cpp:pcmWrite:204 failure: false
+12-15 20:58:53.180  1209  1209 I GoogleInputMethodService: GoogleInputMethodService.onFinishInput():3420 
+12-15 20:58:53.180  1209  1209 I GoogleInputMethodService: GoogleInputMethodService.onStartInput():2002 
+12-15 20:58:53.191  1209  1209 I DeviceUnlockedTag: DeviceUnlockedTag.notifyDeviceLockStatusChanged():31 Notify device unlocked.
+12-15 20:58:53.409   550  2566 W InputManager-JNI: Input channel object 'ab6792d Splash Screen dev.trainchat.debug (client)' was disposed without first being removed with the input manager!
+12-15 20:58:53.579   361   390 D goldfish-address-space: claimShared: Ask to claim region [0x3ecfd0000 0x3ed974000]
+12-15 20:58:53.608   361   390 D goldfish-address-space: claimShared: Ask to claim region [0x3ed974000 0x3ee318000]
+12-15 20:58:53.611   361   390 D goldfish-address-space: claimShared: Ask to claim region [0x3ee318000 0x3eecbc000]
+12-15 20:58:53.895  1209  1209 I GoogleInputMethodService: GoogleInputMethodService.onFinishInput():3420 
+12-15 20:58:53.895  1209  1209 I GoogleInputMethodService: GoogleInputMethodService.onStartInput():2002 
+12-15 20:58:53.897  1209  1209 I DeviceUnlockedTag: DeviceUnlockedTag.notifyDeviceLockStatusChanged():31 Notify device unlocked.
+12-15 20:58:54.026   415   524 D AudioFlinger: mixer(0x711c23b58a70) throttle end: throttle time(53)
+12-15 20:58:54.047  6967  6996 D OpenGLRenderer: endAllActiveAnimators on 0x72bbd6535b30 (UnprojectedRipple) with handle 0x72bae6551ed0
+12-15 20:58:54.049   550  2566 W InputManager-JNI: Input channel object '99f9aed dev.trainchat.debug/dev.trainchat.MainActivity (client)' was disposed without first being removed with the input manager!
+12-15 20:58:54.203  6967  6975 I trainchat.debu: JIT allocated 52KB for compiled code of void dev.trainchat.ui.screens.JoinRoomScreenKt.JoinRoomScreen(kotlin.jvm.functions.Function0, kotlin.jvm.functions.Function0, kotlin.jvm.functions.Function0, dev.trainchat.ui.state.JoinStateHolder, androidx.compose.runtime.Composer, int)
+12-15 20:58:54.203  6967  6975 I trainchat.debu: Compiler allocated 10MB to compile void dev.trainchat.ui.screens.JoinRoomScreenKt.JoinRoomScreen(kotlin.jvm.functions.Function0, kotlin.jvm.functions.Function0, kotlin.jvm.functions.Function0, dev.trainchat.ui.state.JoinStateHolder, androidx.compose.runtime.Composer, int)
+12-15 20:58:54.308  6967  6996 D EGL_emulation: app_time_stats: avg=30.22ms min=4.66ms max=223.64ms count=35
+12-15 20:58:54.365  6967  6975 I trainchat.debu: Compiler allocated 4245KB to compile void androidx.compose.material3.internal.TextFieldImplKt.CommonDecorationBox(java.lang.CharSequence, kotlin.jvm.functions.Function2, androidx.compose.material3.TextFieldLabelPosition, kotlin.jvm.functions.Function3, kotlin.jvm.functions.Function2, kotlin.jvm.functions.Function2, kotlin.jvm.functions.Function2, kotlin.jvm.functions.Function2, kotlin.jvm.functions.Function2, kotlin.jvm.functions.Function2, boolean, boolean, boolean, androidx.compose.foundation.interaction.InteractionSource, androidx.compose.foundation.layout.PaddingValues, androidx.compose.material3.TextFieldColors, kotlin.jvm.functions.Function2, androidx.compose.runtime.Composer, int, int)
+12-15 20:58:54.449  6967  6967 D LifecycleMonitor: Lifecycle status change: dev.trainchat.MainActivity@a72a1db in: PAUSED
+12-15 20:58:54.449  6967  6967 V ActivityScenario: Update currentActivityStage to PAUSED, currentActivity=dev.trainchat.MainActivity@a72a1db
+12-15 20:58:54.465  1209  1209 I GoogleInputMethodService: GoogleInputMethodService.onFinishInput():3420 
+12-15 20:58:54.466  1209  1209 I GoogleInputMethodService: GoogleInputMethodService.onStartInput():2002 
+12-15 20:58:54.469  1209  1209 I DeviceUnlockedTag: DeviceUnlockedTag.notifyDeviceLockStatusChanged():31 Notify device unlocked.
+12-15 20:58:54.520  6967  6984 D UiDevice: Retrieving node with selector: BySelector [RES='\Qcom.android.permissioncontroller:id/permission_deny_button\E'].
+12-15 20:58:54.539   550   572 I ActivityTaskManager: Displayed com.google.android.permissioncontroller/com.android.permissioncontroller.permission.ui.GrantPermissionsActivity: +374ms
+12-15 20:58:54.569   734   826 D EGL_emulation: app_time_stats: avg=205.71ms min=15.17ms max=1439.54ms count=10
+12-15 20:58:54.583   734   826 D EGL_emulation: app_time_stats: avg=209.06ms min=33.21ms max=1446.34ms count=10
+12-15 20:58:54.610   361   390 D goldfish-address-space: claimShared: Ask to claim region [0x3ecfd0000 0x3eda10000]
+12-15 20:58:54.634   361   390 D goldfish-address-space: claimShared: Ask to claim region [0x3eda10000 0x3ee450000]
+12-15 20:58:54.712   361   390 D goldfish-address-space: claimShared: Ask to claim region [0x3ee450000 0x3eee90000]
+12-15 20:58:55.230  6967  6984 D UiObject2: Clicking on (540, 1795).
+12-15 20:58:55.311  6967  6984 W GestureController: Gestures took longer than expected (82ms >> 16ms), device might be in a busy state.
+12-15 20:58:55.312  6967  6984 D UiDevice: Retrieving node with selector: BySelector [RES='\Qcom.android.permissioncontroller:id/permission_deny_button\E'].
+12-15 20:58:55.356  3289  3289 V GrantPermissionsViewModel: Logged buttons presented and clicked permissionGroupName=android.permission-group.LOCATION uid=10164 selectedLocations=3 package=dev.trainchat.debug presentedButtons=44 clickedButton=8 sessionId=-7600342234587860774 targetSdk=36
+12-15 20:58:55.361  3289  3289 V GrantPermissionsViewModel: Permission grant result requestId=-7600342234587860774 callingUid=10164 callingPackage=dev.trainchat.debug permission=android.permission.ACCESS_COARSE_LOCATION isImplicit=false result=6
+12-15 20:58:55.361  3289  3289 V GrantPermissionsViewModel: Permission grant result requestId=-7600342234587860774 callingUid=10164 callingPackage=dev.trainchat.debug permission=android.permission.ACCESS_FINE_LOCATION isImplicit=false result=6
+12-15 20:58:55.363   361   390 D goldfish-address-space: claimShared: Ask to claim region [0x3eee90000 0x3ef4bc000]
+12-15 20:58:55.420   415   524 D AudioFlinger: mixer(0x711c23b58a70) throttle end: throttle time(20)
+12-15 20:58:55.487  6967  6967 D LifecycleMonitor: Lifecycle status change: dev.trainchat.MainActivity@a72a1db in: RESUMED
+12-15 20:58:55.487  6967  6967 V ActivityScenario: Update currentActivityStage to RESUMED, currentActivity=dev.trainchat.MainActivity@a72a1db
+12-15 20:58:55.525  1209  1209 I GoogleInputMethodService: GoogleInputMethodService.onFinishInput():3420 
+12-15 20:58:55.525  1209  1209 I GoogleInputMethodService: GoogleInputMethodService.onStartInput():2002 
+12-15 20:58:55.526  1209  1209 I DeviceUnlockedTag: DeviceUnlockedTag.notifyDeviceLockStatusChanged():31 Notify device unlocked.
+12-15 20:58:55.599  6967  6976 I trainchat.debu: Background concurrent copying GC freed 445392(17MB) AllocSpace objects, 2(36KB) LOS objects, 49% free, 10004KB/19MB, paused 418us,84us total 103.569ms
+12-15 20:58:55.619   734   826 D EGL_emulation: app_time_stats: avg=113.84ms min=6.11ms max=783.05ms count=9
+12-15 20:58:55.622   734   826 D EGL_emulation: app_time_stats: avg=112.14ms min=4.49ms max=782.18ms count=9
+12-15 20:58:55.735   550  1704 W InputManager-JNI: Input channel object '91efef6 com.google.android.permissioncontroller/com.android.permissioncontroller.permission.ui.GrantPermissionsActivity (client)' was disposed without first being removed with the input manager!
+12-15 20:58:55.932  6967  6984 D UiDevice: Retrieving node with selector: BySelector [RES='\Qcom.android.permissioncontroller:id/permission_deny_button\E'].
+12-15 20:58:56.383  6967  6975 I trainchat.debu: JIT allocated 56KB for compiled code of void androidx.compose.ui.platform.AndroidComposeViewAccessibilityDelegateCompat.populateAccessibilityNodeInfoProperties(int, androidx.core.view.accessibility.AccessibilityNodeInfoCompat, androidx.compose.ui.semantics.SemanticsNode)
+12-15 20:58:56.385  6967  6975 I trainchat.debu: Compiler allocated 6220KB to compile void androidx.compose.ui.platform.AndroidComposeViewAccessibilityDelegateCompat.populateAccessibilityNodeInfoProperties(int, androidx.core.view.accessibility.AccessibilityNodeInfoCompat, androidx.compose.ui.semantics.SemanticsNode)
+12-15 20:58:56.397  6967  6996 D EGL_emulation: app_time_stats: avg=223.45ms min=5.90ms max=1868.11ms count=9
+12-15 20:58:56.446  6967  6984 D UiDevice: Node not found with selector: BySelector [RES='\Qcom.android.permissioncontroller:id/permission_deny_button\E'].
+12-15 20:58:56.446  6967  6984 D UiDevice: Retrieving node with selector: BySelector [RES='\Qcom.google.android.permissioncontroller:id/permission_deny_button\E'].
+12-15 20:58:56.932  6967  6984 D UiDevice: Node not found with selector: BySelector [RES='\Qcom.google.android.permissioncontroller:id/permission_deny_button\E'].
+12-15 20:58:56.932  6967  6984 D UiDevice: Retrieving node with selector: BySelector [TEXT='\QDon’t allow\E'].
+12-15 20:58:56.941  6967  6984 D UiDevice: Node not found with selector: BySelector [TEXT='\QDon’t allow\E'].
+12-15 20:58:56.941  6967  6984 D UiDevice: Retrieving node with selector: BySelector [TEXT='\QDon't allow\E'].
+12-15 20:58:56.953  6967  6984 D UiDevice: Node not found with selector: BySelector [TEXT='\QDon't allow\E'].
+12-15 20:58:56.953  6967  6984 D UiDevice: Retrieving node with selector: BySelector [TEXT='\QЗапретить\E'].
+12-15 20:58:56.963  6967  6984 D UiDevice: Node not found with selector: BySelector [TEXT='\QЗапретить\E'].
+12-15 20:58:56.964  6967  6984 D UiDevice: Pressing back button.
+12-15 20:58:58.015  6967  6984 W InteractionController: Timed out waiting 1000ms for command and events.
+12-15 20:58:58.070   550  1704 D ConnectivityService: requestNetwork for uid/pid:10164/6967 activeRequest: null callbackRequest: 192 [NetworkRequest [ REQUEST id=193, [ Capabilities: INTERNET&NOT_RESTRICTED&TRUSTED&NOT_VCN_MANAGED Uid: 10164 RequestorUid: 10164 RequestorPkg: dev.trainchat.debug] ]] callback flags: 0 priority: 2147483647
+12-15 20:58:58.070   550   667 D ConnectivityService: NetReassign [193 : null → 100]
+12-15 20:58:58.072   550   660 D WifiNetworkFactory: got request NetworkRequest [ REQUEST id=193, [ Capabilities: INTERNET&NOT_RESTRICTED&TRUSTED&NOT_VCN_MANAGED Uid: 10164 RequestorUid: 10164 RequestorPkg: dev.trainchat.debug] ]
+12-15 20:58:58.072   550   660 D UntrustedWifiNetworkFactory: got request NetworkRequest [ REQUEST id=193, [ Capabilities: INTERNET&NOT_RESTRICTED&TRUSTED&NOT_VCN_MANAGED Uid: 10164 RequestorUid: 10164 RequestorPkg: dev.trainchat.debug] ]
+12-15 20:58:58.072   550   660 D OemPaidWifiNetworkFactory: got request NetworkRequest [ REQUEST id=193, [ Capabilities: INTERNET&NOT_RESTRICTED&TRUSTED&NOT_VCN_MANAGED Uid: 10164 RequestorUid: 10164 RequestorPkg: dev.trainchat.debug] ]
+12-15 20:58:58.172  6967  6996 D EGL_emulation: app_time_stats: avg=1774.06ms min=1774.06ms max=1774.06ms count=1
+12-15 20:58:58.231   734   800 D SplashScreenView: Build android.window.SplashScreenView{7f26dc1 V.E...... ......ID 0,0-0,0}
+12-15 20:58:58.231   734   800 D SplashScreenView: Icon: view: null drawable: null size: 0
+12-15 20:58:58.231   734   800 D SplashScreenView: Branding: view: android.view.View{3efb966 G.ED..... ......I. 0,0-0,0 #10204a6 android:id/splashscreen_branding_view} drawable: null size w: 0 h: 0
+12-15 20:58:58.234  6967  6967 D LifecycleMonitor: Lifecycle status change: dev.trainchat.MainActivity@a72a1db in: PAUSED
+12-15 20:58:58.234  6967  6967 V ActivityScenario: Update currentActivityStage to PAUSED, currentActivity=dev.trainchat.MainActivity@a72a1db
+12-15 20:58:58.273   361   390 D goldfish-address-space: claimShared: Ask to claim region [0x3ecfd0000 0x3ed974000]
+12-15 20:58:58.286   361   390 D goldfish-address-space: claimShared: Ask to claim region [0x3ed974000 0x3ee318000]
+12-15 20:58:58.287   361   390 D goldfish-address-space: claimShared: Ask to claim region [0x3ee318000 0x3eecbc000]
+12-15 20:58:58.292   361   390 D goldfish-address-space: claimShared: Ask to claim region [0x3f0000000 0x3f09a4000]
+12-15 20:58:58.297   361   390 D goldfish-address-space: claimShared: Ask to claim region [0x3f09a4000 0x3f1348000]
+12-15 20:58:58.317   361   390 D goldfish-address-space: claimShared: Ask to claim region [0x3f5bdd000 0x3f6581000]
+12-15 20:58:58.346  1515  1515 I A       : onApplyWindowInsets: systemWindowInsets=Insets{left=0, top=145, right=0, bottom=132}
+12-15 20:58:58.346  1515  1515 I A       : onApplyWindowInsets: Adjusting for display cutouts. Safe insets: left=0, top=136, right=0, bottom=0
+12-15 20:58:58.347  1515  1515 I A       : onApplyWindowInsets: systemWindowInsets=Insets{left=0, top=145, right=0, bottom=132}
+12-15 20:58:58.347   361   390 D goldfish-address-space: claimShared: Ask to claim region [0x3f09a4000 0x3f1348000]
+12-15 20:58:58.349   550  3763 W InputManager-JNI: Input channel object '57c3bfd Splash Screen dev.trainchat.debug.test (client)' was disposed without first being removed with the input manager!
+12-15 20:58:58.351   361   390 D goldfish-address-space: claimShared: Ask to claim region [0x3ed974000 0x3ee318000]
+12-15 20:58:58.353   361   390 D goldfish-address-space: claimShared: Ask to claim region [0x3ee318000 0x3eecbc000]
+12-15 20:58:58.353   550  4310 W InputManager-JNI: Input channel object 'e0414c1 dev.trainchat.debug.test/androidx.test.core.app.InstrumentationActivityInvoker$EmptyActivity (client)' was disposed without first being removed with the input manager!
+12-15 20:58:58.380  1515  1555 I OpenGLRenderer: Davey! duration=68617ms; Flags=1, FrameTimelineVsyncId=8995, IntendedVsync=954586528178, Vsync=954586528178, InputEventId=0, HandleInputStart=954591703700, AnimationStart=954591734800, PerformTraversalsStart=954591784700, DrawStart=954608674300, FrameDeadline=954619861510, FrameInterval=954591689500, FrameStartTime=16666666, SyncQueued=954608883300, SyncStart=954609197900, IssueDrawCommandsStart=954609381100, SwapBuffers=954609494300, FrameCompleted=1023204687900, DequeueBufferDuration=295400, QueueBufferDuration=1147000, GpuCompleted=1023204687900, SwapBuffersCompleted=954617398000, DisplayPresentTime=3940688328785933, 
+12-15 20:58:58.380   361   390 D goldfish-address-space: claimShared: Ask to claim region [0x3ecfd0000 0x3ed974000]
+12-15 20:58:58.381  1288  1288 I GsaVoiceInteractionSrv: Handling ACTION_START_HOTWORD
+12-15 20:58:58.381  1288  1288 I GsaVoiceInteractionSrv: disregardVoiceMatch: false
+12-15 20:58:58.381  1288  1288 I GsaVoiceInteractionSrv: Cannot start hotword, hotword has been explicitly disabled.
+12-15 20:58:58.386   361   390 D goldfish-address-space: claimShared: Ask to claim region [0x3f0000000 0x3f09a4000]
+12-15 20:58:58.387   361   390 D goldfish-address-space: claimShared: Ask to claim region [0x3f5bdd000 0x3f6581000]
+12-15 20:58:58.414   361   390 D goldfish-address-space: claimShared: Ask to claim region [0x3f1348000 0x3f1974000]
+12-15 20:58:58.461  1209  1209 I GoogleInputMethodService: GoogleInputMethodService.onFinishInput():3420 
+12-15 20:58:58.461  1209  1209 I GoogleInputMethodService: GoogleInputMethodService.onStartInput():2002 
+12-15 20:58:58.462  1209  1209 I DeviceUnlockedTag: DeviceUnlockedTag.notifyDeviceLockStatusChanged():31 Notify device unlocked.
+12-15 20:58:58.484   734   826 D EGL_emulation: app_time_stats: avg=945.27ms min=19.76ms max=2790.06ms count=3
+12-15 20:58:58.488   734   826 D EGL_emulation: app_time_stats: avg=955.28ms min=29.50ms max=2779.87ms count=3
+12-15 20:58:58.798  6967  6967 D LifecycleMonitor: Lifecycle status change: dev.trainchat.MainActivity@a72a1db in: STOPPED
+12-15 20:58:58.799  6967  6967 V ActivityScenario: Update currentActivityStage to STOPPED, currentActivity=dev.trainchat.MainActivity@a72a1db
+12-15 20:58:58.868  6967  6967 D LifecycleMonitor: Lifecycle status change: dev.trainchat.MainActivity@a72a1db in: DESTROYED
+12-15 20:58:58.868  6967  6967 V ActivityScenario: Update currentActivityStage to DESTROYED, currentActivity=null
+12-15 20:58:58.871  6967  6984 D IdlingRegistry: Unregistering idling resources: [androidx.compose.ui.test.EspressoLink@43df1f4]
+12-15 20:58:58.874   550   900 W InputManager-JNI: Input channel object '7f8099 dev.trainchat.debug/dev.trainchat.MainActivity (client)' was disposed without first being removed with the input manager!
+12-15 20:58:58.882  6967  6984 I TestRunner: finished: secureScreenSetsAndClearsWindowFlag(dev.trainchat.MainActivitySmokeTest)

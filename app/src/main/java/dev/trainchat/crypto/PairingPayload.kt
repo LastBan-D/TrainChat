@@ -6,11 +6,12 @@ import java.util.Base64
 /**
  * Содержимое QR-кода для подключения по локальной сети.
  *
- * v4: `4|Порт|PSK(base64)|Имя(base64url)|SSID(base64url)|Пароль(base64url)|Адрес(base64url)`
+ * v5: `5|Порт|PSK(base64)|Имя(base64url)|SSID(base64url)|Пароль(base64url)|Адрес(base64url)|КлючХоста(base64url)`
  *
  * SSID/пароль нужны для автоматического подключения к LocalOnlyHotspot.
  * Поля кодируются base64url, чтобы `|` в имени/SSID не ломал формат.
- * v3 (старый формат `3|Порт|PSK|Имя`) продолжает читаться.
+ * Ключ хоста в v5 пиннит подпись Hello и не даёт подменить хоста при
+ * известном PSK. v4 (без ключа) и v3 читаются для совместимости.
  */
 data class PairingPayload(
     val port: Int,
@@ -19,6 +20,8 @@ data class PairingPayload(
     val wifiSsid: String? = null,
     val wifiPassword: String? = null,
     val hostAddress: String? = null,
+    /** Публичный ключ подписи хоста (X.509 DER, base64) из QR v5. */
+    val hostSigningKey: String? = null,
     val version: Int = VERSION,
 ) {
 
@@ -38,11 +41,13 @@ data class PairingPayload(
         encodeText(wifiSsid.orEmpty()),
         encodeText(wifiPassword.orEmpty()),
         encodeText(hostAddress.orEmpty()),
+        encodeText(hostSigningKey.orEmpty()),
     ).joinToString(SEPARATOR)
 
     companion object {
-        const val VERSION: Int = 4
+        const val VERSION: Int = 5
         private const val LEGACY_VERSION: Int = 3
+        private const val VERSION_V4: Int = 4
         private const val SEPARATOR = "|"
         private const val PSK_SIZE = 32
         private const val MAX_NAME = 32
@@ -91,7 +96,8 @@ data class PairingPayload(
 
             return when (version) {
                 LEGACY_VERSION -> decodeLegacy(parts)
-                VERSION -> decodeV4(parts)
+                VERSION_V4 -> decodeV4(parts, version = VERSION_V4)
+                VERSION -> decodeV5(parts)
                 else -> throw IllegalArgumentException("неподдерживаемая версия QR: $version")
             }
         }
@@ -117,7 +123,19 @@ data class PairingPayload(
             )
         }
 
-        private fun decodeV4(parts: List<String>): PairingPayload {
+        private fun decodeV5(parts: List<String>): PairingPayload {
+            require(parts.size == 8) { "ожидалось 8 полей, получено ${parts.size}" }
+            val base = decodeV4(parts.take(7), version = VERSION)
+            val hostKey = decodeText(parts[7]).ifBlank { null }
+            hostKey?.let {
+                require(DeviceIdentityVerifier.isValidPublicKey(it)) {
+                    "некорректный ключ подписи хоста"
+                }
+            }
+            return base.copy(hostSigningKey = hostKey)
+        }
+
+        private fun decodeV4(parts: List<String>, version: Int): PairingPayload {
             require(parts.size == 7) { "ожидалось 7 полей, получено ${parts.size}" }
 
             val port = parts[1].toIntOrNull()
@@ -163,7 +181,7 @@ data class PairingPayload(
                 wifiSsid = ssid,
                 wifiPassword = password,
                 hostAddress = address,
-                version = VERSION,
+                version = version,
             )
         }
 

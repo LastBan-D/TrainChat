@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="dev.trainchat.update.GithubReleaseCheckerTest" tests="5" skipped="0" failures="0" errors="0" timestamp="2026-12-15T18:32:48.312Z" hostname="HOME-PC" time="0.043">
+  <properties/>
+  <testcase name="parses only releases from the project repository" classname="dev.trainchat.update.GithubReleaseCheckerTest" time="0.02"/>
+  <testcase name="GitHub rate limit is reported as a temporary service failure" classname="dev.trainchat.update.GithubReleaseCheckerTest" time="0.012"/>
+  <testcase name="compares installed version and ignores development suffix" classname="dev.trainchat.update.GithubReleaseCheckerTest" time="0.004"/>
+  <testcase name="network failure is a user visible result" classname="dev.trainchat.update.GithubReleaseCheckerTest" time="0.001"/>
+  <testcase name="coroutine cancellation is not converted into a network failure" classname="dev.trainchat.update.GithubReleaseCheckerTest" time="0.005"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

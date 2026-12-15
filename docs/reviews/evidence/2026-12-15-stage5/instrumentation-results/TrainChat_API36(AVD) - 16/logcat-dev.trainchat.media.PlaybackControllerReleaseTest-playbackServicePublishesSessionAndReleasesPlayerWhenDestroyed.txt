@@ -1,0 +1,28 @@
+12-15 20:59:12.207 15177 15195 I TestRunner: started: playbackServicePublishesSessionAndReleasesPlayerWhenDestroyed(dev.trainchat.media.PlaybackControllerReleaseTest)
+12-15 20:59:12.319 15177 15177 I ExoPlayerImpl: Init 9e6c002 [AndroidXMedia3/1.11.1] [emu64xa, sdk_gphone64_x86_64, Google, 36]
+12-15 20:59:12.480 15177 15313 D AudioSystem: onNewServiceWithAdapter: media.audio_flinger service obtained 0x7a583a4467c0
+12-15 20:59:12.483 15177 15313 D AudioSystem: getService: checking for service media.audio_flinger: 0x7a58aa47a790
+12-15 20:59:12.492 15177 15313 W WakeLockManager: WAKE_LOCK permission not granted, can't acquire wake lock for playback
+12-15 20:59:12.503 15177 15177 I MediaSessionImpl: Init 4d84d5a [AndroidXMedia3/1.11.1] [emu64xa, sdk_gphone64_x86_64, Google, 36]
+12-15 20:59:12.547 15177 15177 I MediaSessionCompat: Couldn't find a unique registered media button receiver in the given context.
+12-15 20:59:12.558  7104  7104 I PlayerSettingsManager: getPlayerRepeatMode: no active player
+12-15 20:59:12.558  7104  7104 I PlayerSettingsManager: getPlayerShuffleMode: no active player
+12-15 20:59:12.558  7104  7104 I PlayerSettingsManager: updateRemoteDevice: STATE_REPEAT_OFF, STATE_SHUFFLE_OFF
+12-15 20:59:12.559  7104  7104 I bluetooth: system/btif/avrcp/avrcp_service.cc:582 SendPlayerSettingsChanged: {attribute=PlayerAttribute::REPEAT : value=PlayerRepeatValue::OFF}, {attribute=PlayerAttribute::SHUFFLE : value=PlayerShuffleValue::OFF}
+12-15 20:59:12.589   694  1881 D MediaSessionService: onSessionPlaybackStateChanged: record=dev.trainchat.debug/androidx.media3.session.id./11 (userId=0) playbackState=PlaybackState {state=NONE(0), position=0, buffered position=0, speed=0.0, updated=14551962, actions=7339653, custom actions=[Action:mName='Остановить, mIcon=2131165432, mExtras=Bundle[mParcelledData.dataSize=140]], active item id=0, error=null}
+12-15 20:59:12.591   694  1881 D MediaSessionService: onSessionActiveStateChanged: record=dev.trainchat.debug/androidx.media3.session.id./11 (userId=0) playbackState=PlaybackState {state=NONE(0), position=0, buffered position=0, speed=0.0, updated=14551962, actions=7339653, custom actions=[Action:mName='Остановить, mIcon=2131165432, mExtras=Bundle[mParcelledData.dataSize=140]], active item id=0, error=null}
+12-15 20:59:12.595   694  1881 D MediaSessionService: onSessionPlaybackStateChanged: record=dev.trainchat.debug/androidx.media3.session.id./11 (userId=0) playbackState=PlaybackState {state=NONE(0), position=0, buffered position=0, speed=0.0, updated=14551970, actions=7339653, custom actions=[Action:mName='Остановить, mIcon=2131165432, mExtras=Bundle[mParcelledData.dataSize=140]], active item id=0, error=null}
+12-15 20:59:12.603  7104  7104 I MediaPlayerList: Adding wrapped media player: dev.trainchat.debug at key: 1
+12-15 20:59:12.603   955  1296 I ndroid.systemui: AssetManager2(0x7a58ba46d7d8) locale list changing from [] to [en-US]
+12-15 20:59:12.610  7104  7104 I MediaPlayerList: Adding wrapped media player: dev.trainchat.debug at key: 1
+12-15 20:59:12.617 15177 15177 I MediaController: Init 33de526 [AndroidXMedia3/1.11.1] [emu64xa, sdk_gphone64_x86_64, Google, 36]
+12-15 20:59:12.651   694  1161 D MediaSessionService: onSessionPlaybackStateChanged: record=dev.trainchat.debug/androidx.media3.session.id./11 (userId=0) playbackState=PlaybackState {state=NONE(0), position=0, buffered position=0, speed=0.0, updated=14552026, actions=7339653, custom actions=[Action:mName='Остановить, mIcon=2131165432, mExtras=Bundle[mParcelledData.dataSize=140]], active item id=0, error=null}
+12-15 20:59:12.671 15177 15177 I MediaSessionImpl: Release 4d84d5a [AndroidXMedia3/1.11.1] [emu64xa, sdk_gphone64_x86_64, Google, 36] [media3.common, media3.exoplayer, media3.decoder, media3.session]
+12-15 20:59:12.674   694  1161 D MediaSessionService: destroySessionLocked: record=dev.trainchat.debug/androidx.media3.session.id./11 (userId=0)
+12-15 20:59:12.676 15177 15177 I MediaController: Release 33de526 [AndroidXMedia3/1.11.1] [emu64xa, sdk_gphone64_x86_64, Google, 36] [media3.common, media3.exoplayer, media3.decoder, media3.session]
+12-15 20:59:12.678  7104  7104 I PlayerSettingsManager: getPlayerRepeatMode: no active player
+12-15 20:59:12.678  7104  7104 I PlayerSettingsManager: getPlayerShuffleMode: no active player
+12-15 20:59:12.678  7104  7104 I PlayerSettingsManager: updateRemoteDevice: STATE_REPEAT_OFF, STATE_SHUFFLE_OFF
+12-15 20:59:12.678  7104  7104 I bluetooth: system/btif/avrcp/avrcp_service.cc:582 SendPlayerSettingsChanged: {attribute=PlayerAttribute::REPEAT : value=PlayerRepeatValue::OFF}, {attribute=PlayerAttribute::SHUFFLE : value=PlayerShuffleValue::OFF}
+12-15 20:59:12.685 15177 15177 I ExoPlayerImpl: Release 9e6c002 [AndroidXMedia3/1.11.1] [emu64xa, sdk_gphone64_x86_64, Google, 36] [media3.common, media3.exoplayer, media3.decoder, media3.session]
+12-15 20:59:12.690 15177 15195 I TestRunner: finished: playbackServicePublishesSessionAndReleasesPlayerWhenDestroyed(dev.trainchat.media.PlaybackControllerReleaseTest)

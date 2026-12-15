@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="dev.trainchat.ui.player.PlaybackSyncPolicyTest" tests="4" skipped="0" failures="0" errors="0" timestamp="2026-12-15T17:20:09.237Z" hostname="HOME-PC" time="0.002">
+  <properties/>
+  <testcase name="connected host restarts ended player and publishes the restart" classname="dev.trainchat.ui.player.PlaybackSyncPolicyTest" time="0.001"/>
+  <testcase name="disconnected player restarts locally without publishing" classname="dev.trainchat.ui.player.PlaybackSyncPolicyTest" time="0.0"/>
+  <testcase name="connected guest waits for host at end of media" classname="dev.trainchat.ui.player.PlaybackSyncPolicyTest" time="0.0"/>
+  <testcase name="seek route follows host and guest roles" classname="dev.trainchat.ui.player.PlaybackSyncPolicyTest" time="0.0"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

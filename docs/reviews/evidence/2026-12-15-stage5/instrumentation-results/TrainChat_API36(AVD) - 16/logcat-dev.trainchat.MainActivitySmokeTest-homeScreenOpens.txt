@@ -1,0 +1,109 @@
+12-15 20:59:11.049 15177 15195 I TestRunner: started: homeScreenOpens(dev.trainchat.MainActivitySmokeTest)
+12-15 20:59:11.075 15177 15195 D IdlingRegistry: Registering idling resources: [androidx.compose.ui.test.EspressoLink@65c6fba]
+12-15 20:59:11.076 15177 15195 W Settings: Setting always_finish_activities has moved from android.provider.Settings.System to android.provider.Settings.Global, returning read-only value.
+12-15 20:59:11.084  1099  1099 D RecentsView: onTaskRemoved: 235, not handling task stack changes
+12-15 20:59:11.084  1099  1099 D RecentsView: onTaskRemoved: 235, not handling task stack changes
+12-15 20:59:11.091   694  1900 V GrammaticalInflectionUtils: AttributionSource: AttributionSource { uid = 10263, packageName = null, attributionTag = null, token = android.os.Binder@4582e14, deviceId = 0, next = null } does not have READ_SYSTEM_GRAMMATICAL_GENDER permission.
+12-15 20:59:11.098   955  1070 D SplashScreenView: Build android.window.SplashScreenView{854e5d4 V.E...... ......ID 0,0-0,0}
+12-15 20:59:11.098   955  1070 D SplashScreenView: Icon: view: null drawable: null size: 0
+12-15 20:59:11.098   955  1070 D SplashScreenView: Branding: view: android.view.View{24a37d G.ED..... ......I. 0,0-0,0 #1020541 android:id/splashscreen_branding_view} drawable: null size w: 0 h: 0
+12-15 20:59:11.150 15177 15177 D LifecycleMonitor: Lifecycle status change: dev.trainchat.MainActivity@27fc85b in: PRE_ON_CREATE
+12-15 20:59:11.154 15177 15177 V ActivityScenario: Activity lifecycle changed event received but ignored because the reported transition was not ON_CREATE while the last known transition was PRE_ON_CREATE
+12-15 20:59:11.169 15177 15177 D LifecycleMonitor: Lifecycle status change: dev.trainchat.MainActivity@27fc85b in: CREATED
+12-15 20:59:11.169 15177 15177 V ActivityScenario: Update currentActivityStage to CREATED, currentActivity=dev.trainchat.MainActivity@27fc85b
+12-15 20:59:11.170 15177 15177 D LifecycleMonitor: Lifecycle status change: dev.trainchat.MainActivity@27fc85b in: STARTED
+12-15 20:59:11.170 15177 15177 V ActivityScenario: Update currentActivityStage to STARTED, currentActivity=dev.trainchat.MainActivity@27fc85b
+12-15 20:59:11.171 15177 15177 D AutofillManager: Fill dialog is enabled:false, hints=[]
+12-15 20:59:11.182 15177 15177 D LifecycleMonitor: Lifecycle status change: dev.trainchat.MainActivity@27fc85b in: RESUMED
+12-15 20:59:11.182 15177 15177 V ActivityScenario: Update currentActivityStage to RESUMED, currentActivity=dev.trainchat.MainActivity@27fc85b
+12-15 20:59:11.221   524  3919 I RanchuHwc: logCompositionFallbackIfChanged: layer 892 CompositionType fallback from 3 to 1
+12-15 20:59:11.253   616  7147 W IPCThreadState: Sending oneway calls to frozen process.
+12-15 20:59:11.265 15224 15224 D VRI[InstrumentationActivityInvoker$EmptyActivity]: visibilityChanged oldVisibility=true newVisibility=false
+12-15 20:59:11.276   694   716 D ConnectivityService: requestNetwork for uid/pid:10263/15177 activeRequest: null callbackRequest: 476 [NetworkRequest [ REQUEST id=477, [ Capabilities: INTERNET&NOT_RESTRICTED&TRUSTED&NOT_VCN_MANAGED&NOT_BANDWIDTH_CONSTRAINED Uid: 10263 RequestorUid: 10263 RequestorPkg: dev.trainchat.debug UnderlyingNetworks: Null] ]] callback flags: 0 order: 2147483647 isUidTracked: false declaredMethods: AVAIL|LOST|NC
+12-15 20:59:11.283   694   858 D ConnectivityService: NetReassign [477 : null → 102] [c 1] [a 0] [i 0]
+12-15 20:59:11.293   694   850 D OemPaidWifiNetworkFactory: got request NetworkRequest [ REQUEST id=477, [ Capabilities: INTERNET&NOT_RESTRICTED&TRUSTED&NOT_VCN_MANAGED&NOT_BANDWIDTH_CONSTRAINED Uid: 10263 RequestorUid: 10263 RequestorPkg: dev.trainchat.debug UnderlyingNetworks: Null] ]
+12-15 20:59:11.293   694   850 D MultiInternetWifiNetworkFactory: got request NetworkRequest [ REQUEST id=477, [ Capabilities: INTERNET&NOT_RESTRICTED&TRUSTED&NOT_VCN_MANAGED&NOT_BANDWIDTH_CONSTRAINED Uid: 10263 RequestorUid: 10263 RequestorPkg: dev.trainchat.debug UnderlyingNetworks: Null] ]
+12-15 20:59:11.294   694   850 D WifiNetworkFactory: got request NetworkRequest [ REQUEST id=477, [ Capabilities: INTERNET&NOT_RESTRICTED&TRUSTED&NOT_VCN_MANAGED&NOT_BANDWIDTH_CONSTRAINED Uid: 10263 RequestorUid: 10263 RequestorPkg: dev.trainchat.debug UnderlyingNetworks: Null] ]
+12-15 20:59:11.294   694   850 V WifiNetworkFactory: Accepted network request NetworkRequest [ REQUEST id=477, [ Capabilities: INTERNET&NOT_RESTRICTED&TRUSTED&NOT_VCN_MANAGED&NOT_BANDWIDTH_CONSTRAINED Uid: 10263 RequestorUid: 10263 RequestorPkg: dev.trainchat.debug UnderlyingNetworks: Null] ]
+12-15 20:59:11.294   694   850 D UntrustedWifiNetworkFactory: got request NetworkRequest [ REQUEST id=477, [ Capabilities: INTERNET&NOT_RESTRICTED&TRUSTED&NOT_VCN_MANAGED&NOT_BANDWIDTH_CONSTRAINED Uid: 10263 RequestorUid: 10263 RequestorPkg: dev.trainchat.debug UnderlyingNetworks: Null] ]
+12-15 20:59:11.313   694   711 I system_server: NativeAlloc concurrent mark compact GC freed 9871KB AllocSpace bytes, 31(624KB) LOS objects, 39% free, 36MB/60MB, paused 2.087ms,4.011ms total 325.958ms
+12-15 20:59:11.367   694   721 I ActivityTaskManager: Displayed dev.trainchat.debug/dev.trainchat.MainActivity for user 0: +278ms
+12-15 20:59:11.374 15224 15224 W WindowOnBackDispatcher: sendCancelIfRunning: isInProgress=false callback=android.app.Activity$$ExternalSyntheticLambda0@586e7b6
+12-15 20:59:11.382 15224 15224 D ViewRootImpl: Skipping stats log for color mode
+12-15 20:59:11.393  1099  1099 D RecentsView: onTaskRemoved: 236, not handling task stack changes
+12-15 20:59:11.396  1099  1099 D RecentsView: onTaskRemoved: 236, not handling task stack changes
+12-15 20:59:11.462   694   815 I ImeTracker: dev.trainchat.debug:e79c88b: onRequestHide at ORIGIN_SERVER reason HIDE_UNSPECIFIED_WINDOW fromUser false
+12-15 20:59:11.466 15177 15177 D InsetsController: hide(ime(), fromIme=false)
+12-15 20:59:11.467 15177 15177 I ImeTracker: dev.trainchat.debug:e79c88b: onCancelled at PHASE_CLIENT_ALREADY_HIDDEN
+12-15 20:59:11.470  1354  1354 I GoogleInputMethodService: GoogleInputMethodService.onFinishInput():2043 
+12-15 20:59:11.473  1354  1354 I Module  : DeviceLockedStatusModuleProvider$Module.updateDeviceLockedStatus():100 repeatCheckTimes = 0, locked = false
+12-15 20:59:11.476  1354  1354 I GoogleInputMethodService: GoogleInputMethodService.onStartInput():1293 onStartInput(EditorInfo{EditorInfo{packageName=dev.trainchat.debug, inputType=0, inputTypeString=NULL, enableLearning=false, autoCorrection=false, autoComplete=false, imeOptions=0, privateImeOptions=null, actionName=UNSPECIFIED, actionLabel=null, initialSelStart=-1, initialSelEnd=-1, initialCapsMode=0, label=null, fieldId=0, fieldName=null, extras=null, hintText=null, hintLocales=[]}}, false)
+12-15 20:59:11.479  1354  1354 I Module  : DeviceLockedStatusModuleProvider$Module.updateDeviceLockedStatus():100 repeatCheckTimes = 1, locked = false
+12-15 20:59:11.479  1354  1354 I EmojiCompatManager: EmojiCompatManager.getEmojiCompatIfLoaded():343 EmojiCompat.init() was never called.
+12-15 20:59:11.479  1354  1354 I EmojiCompatManager: java.lang.IllegalStateException: EmojiCompat is not initialized. Please call EmojiCompat.init() first
+12-15 20:59:11.479  1354  1354 I EmojiCompatManager: 	at asx.p(PG:6)
+12-15 20:59:11.479  1354  1354 I EmojiCompatManager: 	at axb.b(PG:13)
+12-15 20:59:11.479  1354  1354 I EmojiCompatManager: 	at jnr.b(PG:2)
+12-15 20:59:11.479  1354  1354 I EmojiCompatManager: 	at jnr.c(PG:4)
+12-15 20:59:11.479  1354  1354 I EmojiCompatManager: 	at jnr.f(PG:3)
+12-15 20:59:11.479  1354  1354 I EmojiCompatManager: 	at jnx.c(PG:3)
+12-15 20:59:11.479  1354  1354 I EmojiCompatManager: 	at kif.cz(PG:47)
+12-15 20:59:11.479  1354  1354 I EmojiCompatManager: 	at lhl.run(PG:1025)
+12-15 20:59:11.479  1354  1354 I EmojiCompatManager: 	at jaf.execute(PG:12)
+12-15 20:59:11.479  1354  1354 I EmojiCompatManager: 	at nco.v(PG:13)
+12-15 20:59:11.479  1354  1354 I EmojiCompatManager: 	at lhn.m(PG:96)
+12-15 20:59:11.479  1354  1354 I EmojiCompatManager: 	at lhn.k(PG:25)
+12-15 20:59:11.479  1354  1354 I EmojiCompatManager: 	at kgn.onStartInput(PG:250)
+12-15 20:59:11.479  1354  1354 I EmojiCompatManager: 	at android.inputmethodservice.InputMethodService.doStartInput(InputMethodService.java:3521)
+12-15 20:59:11.479  1354  1354 I EmojiCompatManager: 	at android.inputmethodservice.InputMethodService$InputMethodImpl.startInput(InputMethodService.java:879)
+12-15 20:59:11.479  1354  1354 I EmojiCompatManager: 	at android.inputmethodservice.InputMethodService$InputMethodImpl.dispatchStartInput(InputMethodService.java:908)
+12-15 20:59:11.479  1354  1354 I EmojiCompatManager: 	at android.inputmethodservice.IInputMethodWrapper.executeMessage(IInputMethodWrapper.java:201)
+12-15 20:59:11.479  1354  1354 I EmojiCompatManager: 	at com.android.internal.os.HandlerCaller$MyHandler.handleMessage(HandlerCaller.java:44)
+12-15 20:59:11.479  1354  1354 I EmojiCompatManager: 	at android.os.Handler.dispatchMessage(Handler.java:110)
+12-15 20:59:11.479  1354  1354 I EmojiCompatManager: 	at android.os.Looper.loopOnce(Looper.java:248)
+12-15 20:59:11.479  1354  1354 I EmojiCompatManager: 	at android.os.Looper.loop(Looper.java:338)
+12-15 20:59:11.479  1354  1354 I EmojiCompatManager: 	at android.app.ActivityThread.main(ActivityThread.java:9067)
+12-15 20:59:11.479  1354  1354 I EmojiCompatManager: 	at java.lang.reflect.Method.invoke(Native Method)
+12-15 20:59:11.479  1354  1354 I EmojiCompatManager: 	at com.android.internal.os.RuntimeInit$MethodAndArgsCaller.run(RuntimeInit.java:593)
+12-15 20:59:11.479  1354  1354 I EmojiCompatManager: 	at com.android.internal.os.ZygoteInit.main(ZygoteInit.java:932)
+12-15 20:59:11.490   694  1637 I ImeTracker: system_server:a4c02663: onRequestHide at ORIGIN_SERVER reason IME_REQUESTED_CHANGED_LISTENER fromUser false
+12-15 20:59:11.494   694   724 I ImeTracker: system_server:a4c02663: onCancelled at PHASE_SERVER_SHOULD_HIDE
+12-15 20:59:11.509   694  1896 V GrammaticalInflectionUtils: AttributionSource: AttributionSource { uid = 10264, packageName = null, attributionTag = null, token = android.os.Binder@4582e14, deviceId = 0, next = null } does not have READ_SYSTEM_GRAMMATICAL_GENDER permission.
+12-15 20:59:11.515   558   754 I BpBinder: onLastStrongRef automatically unlinking death recipients: 
+12-15 20:59:11.519   955  1070 D SplashScreenView: Build android.window.SplashScreenView{70f792a V.E...... ......ID 0,0-0,0}
+12-15 20:59:11.519   955  1070 D SplashScreenView: Icon: view: null drawable: null size: 0
+12-15 20:59:11.519   955  1070 D SplashScreenView: Branding: view: android.view.View{8fd931b G.ED..... ......I. 0,0-0,0 #1020541 android:id/splashscreen_branding_view} drawable: null size w: 0 h: 0
+12-15 20:59:11.526   496  3911 D android.hardware.audio@7.1-impl.ranchu: threadLoop: entering standby, frames: 11555648
+12-15 20:59:11.526   496  3911 D android.hardware.audio@7.1-impl.ranchu: ~TinyalsaSink: joining consumeThread
+12-15 20:59:11.532 15177 15177 D LifecycleMonitor: Lifecycle status change: dev.trainchat.MainActivity@27fc85b in: PAUSED
+12-15 20:59:11.534 15177 15177 V ActivityScenario: Update currentActivityStage to PAUSED, currentActivity=dev.trainchat.MainActivity@27fc85b
+12-15 20:59:11.541   616  7147 W IPCThreadState: Sending oneway calls to frozen process.
+12-15 20:59:11.541 15224 15238 I EGL_emulation: Opening libGLESv1_CM_emulation.so
+12-15 20:59:11.543 15224 15238 I EGL_emulation: Opening libGLESv2_emulation.so
+12-15 20:59:11.550   496 15289 D android.hardware.audio@7.1-impl.ranchu: consumeThread: exiting
+12-15 20:59:11.550   496  3911 D android.hardware.audio@7.1-impl.ranchu: ~TinyalsaSink: stopping PCM stream
+12-15 20:59:11.555   558   558 I BpBinder: onLastStrongRef automatically unlinking death recipients: 
+12-15 20:59:11.556 15224 15238 W HWUI    : Failed to choose config with EGL_SWAP_BEHAVIOR_PRESERVED, retrying without...
+12-15 20:59:11.556 15224 15238 W HWUI    : Failed to initialize 101010-2 format, error = EGL_SUCCESS
+12-15 20:59:11.586 15224 15224 D AutofillManager: Fill dialog is enabled:false, hints=[]
+12-15 20:59:11.638   524  3919 I RanchuHwc: logCompositionFallbackIfChanged: layer 895 CompositionType fallback from 3 to 1
+12-15 20:59:11.646 15177 15177 D VRI[MainActivity]: visibilityChanged oldVisibility=true newVisibility=false
+12-15 20:59:11.684   694   721 I ActivityTaskManager: Displayed dev.trainchat.debug.test/androidx.test.core.app.InstrumentationActivityInvoker$EmptyActivity for user 0: +172ms
+12-15 20:59:11.687   558   558 I BpBinder: onLastStrongRef automatically unlinking death recipients: 
+12-15 20:59:11.687   558   938 I BpBinder: onLastStrongRef automatically unlinking death recipients: 
+12-15 20:59:11.698   616  7147 W IPCThreadState: Sending oneway calls to frozen process.
+12-15 20:59:11.710 15177 15177 D LifecycleMonitor: Lifecycle status change: dev.trainchat.MainActivity@27fc85b in: STOPPED
+12-15 20:59:11.715 13234 13267 I EGL_emulation: Opening libGLESv1_CM_emulation.so
+12-15 20:59:11.716 13234 13267 I EGL_emulation: Opening libGLESv2_emulation.so
+12-15 20:59:11.728 15177 15177 V ActivityScenario: Update currentActivityStage to STOPPED, currentActivity=dev.trainchat.MainActivity@27fc85b
+12-15 20:59:11.732 13234 13267 W HWUI    : Failed to choose config with EGL_SWAP_BEHAVIOR_PRESERVED, retrying without...
+12-15 20:59:11.732 13234 13267 W HWUI    : Failed to initialize 101010-2 format, error = EGL_SUCCESS
+12-15 20:59:11.793 15177 15177 W WindowOnBackDispatcher: sendCancelIfRunning: isInProgress=false callback=android.app.Activity$$ExternalSyntheticLambda0@6c42c3c
+12-15 20:59:11.796 15177 15177 D LifecycleMonitor: Lifecycle status change: dev.trainchat.MainActivity@27fc85b in: DESTROYED
+12-15 20:59:11.798 15177 15177 V ActivityScenario: Update currentActivityStage to DESTROYED, currentActivity=null
+12-15 20:59:11.803 15177 15177 D ViewRootImpl: Skipping stats log for color mode
+12-15 20:59:11.807 15177 15195 D IdlingRegistry: Unregistering idling resources: [androidx.compose.ui.test.EspressoLink@65c6fba]
+12-15 20:59:11.819   694  1161 I ImeTracker: system_server:6b9589df: onRequestHide at ORIGIN_SERVER reason IME_REQUESTED_CHANGED_LISTENER fromUser false
+12-15 20:59:11.822   524  3919 I RanchuHwc: logCompositionFallbackIfChanged: layer 898 CompositionType fallback from 3 to 1
+12-15 20:59:11.830 15224 15224 D VRI[InstrumentationActivityInvoker$EmptyActivity]: visibilityChanged oldVisibility=true newVisibility=false
+12-15 20:59:11.835 15177 15195 I TestRunner: finished: homeScreenOpens(dev.trainchat.MainActivitySmokeTest)

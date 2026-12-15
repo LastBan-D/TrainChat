@@ -1,0 +1,320 @@
+12-15 20:59:00.082  6967  6984 I TestRunner: started: homeSurvivesLandscapeRotation(dev.trainchat.MainActivitySmokeTest)
+12-15 20:59:00.085  1209  1209 I GoogleInputMethodService: GoogleInputMethodService.onFinishInput():3420 
+12-15 20:59:00.090  1209  1209 I GoogleInputMethodService: GoogleInputMethodService.onStartInput():2002 
+12-15 20:59:00.104  1209  1209 I DeviceUnlockedTag: DeviceUnlockedTag.notifyDeviceLockStatusChanged():31 Notify device unlocked.
+12-15 20:59:00.109  6967  6984 D IdlingRegistry: Registering idling resources: [androidx.compose.ui.test.EspressoLink@cf582dc]
+12-15 20:59:00.116  6967  6984 W Settings: Setting always_finish_activities has moved from android.provider.Settings.System to android.provider.Settings.Global, returning read-only value.
+12-15 20:59:00.198  6967  6967 D LifecycleMonitor: Lifecycle status change: dev.trainchat.MainActivity@403eee3 in: PRE_ON_CREATE
+12-15 20:59:00.198  6967  6967 V ActivityScenario: Activity lifecycle changed event received but ignored because the reported transition was not ON_CREATE while the last known transition was PRE_ON_CREATE
+12-15 20:59:00.266  6967  6967 D LifecycleMonitor: Lifecycle status change: dev.trainchat.MainActivity@403eee3 in: CREATED
+12-15 20:59:00.267  6967  6967 V ActivityScenario: Update currentActivityStage to CREATED, currentActivity=dev.trainchat.MainActivity@403eee3
+12-15 20:59:00.268  6967  6967 D LifecycleMonitor: Lifecycle status change: dev.trainchat.MainActivity@403eee3 in: STARTED
+12-15 20:59:00.268  6967  6967 V ActivityScenario: Update currentActivityStage to STARTED, currentActivity=dev.trainchat.MainActivity@403eee3
+12-15 20:59:00.270  6967  6967 D LifecycleMonitor: Lifecycle status change: dev.trainchat.MainActivity@403eee3 in: RESUMED
+12-15 20:59:00.270  6967  6967 V ActivityScenario: Update currentActivityStage to RESUMED, currentActivity=dev.trainchat.MainActivity@403eee3
+12-15 20:59:00.273   734   826 D EGL_emulation: app_time_stats: avg=174.55ms min=17.61ms max=1104.06ms count=10
+12-15 20:59:00.276  1288  1288 I GsaVoiceInteractionSrv: Handling ACTION_STOP_HOTWORD
+12-15 20:59:00.277  1288  1288 E HwDetectorWithState: a: 3
+12-15 20:59:00.278   734   826 D EGL_emulation: app_time_stats: avg=176.25ms min=12.52ms max=1086.82ms count=10
+12-15 20:59:00.287   734   800 D SplashScreenView: Build android.window.SplashScreenView{2ef1fa3 V.E...... ......ID 0,0-0,0}
+12-15 20:59:00.287   734   800 D SplashScreenView: Icon: view: null drawable: null size: 0
+12-15 20:59:00.287   734   800 D SplashScreenView: Branding: view: android.view.View{68652a0 G.ED..... ......I. 0,0-0,0 #10204a6 android:id/splashscreen_branding_view} drawable: null size w: 0 h: 0
+12-15 20:59:00.323   550  2017 W InputManager-JNI: Input channel object '46e990d Splash Screen dev.trainchat.debug.test (client)' was disposed without first being removed with the input manager!
+12-15 20:59:00.343   550  3763 D ConnectivityService: requestNetwork for uid/pid:10164/6967 activeRequest: null callbackRequest: 196 [NetworkRequest [ REQUEST id=197, [ Capabilities: INTERNET&NOT_RESTRICTED&TRUSTED&NOT_VCN_MANAGED Uid: 10164 RequestorUid: 10164 RequestorPkg: dev.trainchat.debug] ]] callback flags: 0 priority: 2147483647
+12-15 20:59:00.344   550   667 D ConnectivityService: NetReassign [197 : null → 100]
+12-15 20:59:00.357   550   660 D WifiNetworkFactory: got request NetworkRequest [ REQUEST id=197, [ Capabilities: INTERNET&NOT_RESTRICTED&TRUSTED&NOT_VCN_MANAGED Uid: 10164 RequestorUid: 10164 RequestorPkg: dev.trainchat.debug] ]
+12-15 20:59:00.358   550   660 D UntrustedWifiNetworkFactory: got request NetworkRequest [ REQUEST id=197, [ Capabilities: INTERNET&NOT_RESTRICTED&TRUSTED&NOT_VCN_MANAGED Uid: 10164 RequestorUid: 10164 RequestorPkg: dev.trainchat.debug] ]
+12-15 20:59:00.358   550   660 D OemPaidWifiNetworkFactory: got request NetworkRequest [ REQUEST id=197, [ Capabilities: INTERNET&NOT_RESTRICTED&TRUSTED&NOT_VCN_MANAGED Uid: 10164 RequestorUid: 10164 RequestorPkg: dev.trainchat.debug] ]
+12-15 20:59:00.377   361   390 D goldfish-address-space: claimShared: Ask to claim region [0x3ecfd0000 0x3ed974000]
+12-15 20:59:00.394   361   390 D goldfish-address-space: claimShared: Ask to claim region [0x3f6581000 0x3f6f25000]
+12-15 20:59:00.396   361   393 D goldfish-address-space: claimShared: Ask to claim region [0x3fa7d0000 0x3fb174000]
+12-15 20:59:00.431   361   393 D goldfish-address-space: claimShared: Ask to claim region [0x3f8000000 0x3f89a4000]
+12-15 20:59:00.435   361   393 D goldfish-address-space: claimShared: Ask to claim region [0x3f89a4000 0x3f9348000]
+12-15 20:59:00.437   361   393 D goldfish-address-space: claimShared: Ask to claim region [0x3f9348000 0x3f9cec000]
+12-15 20:59:00.542   550   572 I ActivityTaskManager: Displayed dev.trainchat.debug/dev.trainchat.MainActivity: +420ms
+12-15 20:59:00.553   550  3763 W InputManager-JNI: Input channel object '9eadcc5 dev.trainchat.debug.test/androidx.test.core.app.InstrumentationActivityInvoker$EmptyActivity (client)' was disposed without first being removed with the input manager!
+12-15 20:59:00.567  1209  1209 I GoogleInputMethodService: GoogleInputMethodService.onFinishInput():3420 
+12-15 20:59:00.567  1209  1209 I GoogleInputMethodService: GoogleInputMethodService.onStartInput():2002 
+12-15 20:59:00.568  1209  1209 I DeviceUnlockedTag: DeviceUnlockedTag.notifyDeviceLockStatusChanged():31 Notify device unlocked.
+12-15 20:59:00.762  6967  6984 D UiDevice: Setting orientation to left.
+12-15 20:59:00.779  6967  6984 D UiDevice: Waiting 2000ms for Condition[displayRotation=1, displayId=0].
+12-15 20:59:00.804   361   393 D goldfish-address-space: claimShared: Ask to claim region [0x3ec000000 0x3ec9a4000]
+12-15 20:59:00.838   550   573 W ImageReader_JNI: Unable to acquire a buffer item, very likely client tried to acquire more than maxImages buffers
+12-15 20:59:00.861  1515  1515 I A       : onApplyWindowInsets: systemWindowInsets=Insets{left=0, top=145, right=0, bottom=132}
+12-15 20:59:00.862  1515  1515 I A       : onApplyWindowInsets: Adjusting for display cutouts. Safe insets: left=0, top=136, right=0, bottom=0
+12-15 20:59:00.862  1515  1515 I A       : onApplyWindowInsets: systemWindowInsets=Insets{left=0, top=145, right=0, bottom=132}
+12-15 20:59:00.869  1209  1209 W GoogleInputMethodService: GoogleInputMethodService.onConfigurationChanged():1661 onConfigurationChanged() : NewConfig = {1.0 ?mcc?mnc [en_US] ldltr sw392dp w753dp h364dp 440dpi nrml long land finger qwerty/v/v -nav/h winConfig={ mBounds=Rect(0, 0 - 2340, 1080) mAppBounds=Rect(136, 0 - 2208, 1080) mMaxBounds=Rect(0, 0 - 2340, 1080) mWindowingMode=fullscreen mDisplayWindowingMode=fullscreen mActivityType=undefined mAlwaysOnTop=undefined mRotation=ROTATION_90} s.226 fontWeightAdjustment=0}
+12-15 20:59:00.869  1209  1209 I NormalModeController: NormalModeController.getKeyboardBodyViewHolderPaddingBottom():109 currentPrimeKeyboardType:SOFT systemPaddingBottom:-1
+12-15 20:59:00.870  1209  1209 I NormalModeController: NormalModeController.getKeyboardBodyViewHolderPaddingBottom():109 currentPrimeKeyboardType:SOFT systemPaddingBottom:-1
+12-15 20:59:00.872  1209  1209 I GoogleInputMethodService: GoogleInputMethodService.initializeKeyboardTheme():1399 Apply keyboard theme: theme_border_stylesheet_googleblue_materiallight_builtin_google_blue_light.binarypb_land
+12-15 20:59:00.885  1209  1209 I Environment: Environment.getDeviceMode():833 Get device mode by ui mode:1 and smallestScreenWidthDp:392
+12-15 20:59:00.885  1209  1209 I Environment: Environment.getDeviceMode():833 Get device mode by ui mode:1 and smallestScreenWidthDp:392
+12-15 20:59:00.885  1209  1209 I Environment: Environment.getDeviceMode():833 Get device mode by ui mode:1 and smallestScreenWidthDp:392
+12-15 20:59:00.885  1209  1209 I Environment: Environment.getDeviceMode():833 Get device mode by ui mode:1 and smallestScreenWidthDp:392
+12-15 20:59:00.885  1209  1209 I Environment: Environment.getDeviceMode():833 Get device mode by ui mode:1 and smallestScreenWidthDp:392
+12-15 20:59:00.886  1209  1209 I Environment: Environment.getDeviceMode():833 Get device mode by ui mode:1 and smallestScreenWidthDp:392
+12-15 20:59:00.886  1209  1209 I Environment: Environment.getDeviceMode():833 Get device mode by ui mode:1 and smallestScreenWidthDp:392
+12-15 20:59:00.886  1209  1209 I Environment: Environment.getDeviceMode():833 Get device mode by ui mode:1 and smallestScreenWidthDp:392
+12-15 20:59:00.887  1209  1998 I Environment: Environment.getDeviceMode():833 Get device mode by ui mode:1 and smallestScreenWidthDp:392
+12-15 20:59:00.887  1209  1998 I Environment: Environment.getDeviceMode():833 Get device mode by ui mode:1 and smallestScreenWidthDp:392
+12-15 20:59:00.887  1209  2069 I Environment: Environment.getDeviceMode():833 Get device mode by ui mode:1 and smallestScreenWidthDp:392
+12-15 20:59:00.890  1209  1209 I KeyboardViewUtil: KeyboardViewUtil.getKeyboardHeightRatio():166 systemKeyboardHeightRatio:1.000000; userKeyboardHeightRatio:1.000000.
+12-15 20:59:00.892  1209  2069 I Environment: Environment.getDeviceMode():833 Get device mode by ui mode:1 and smallestScreenWidthDp:392
+12-15 20:59:00.898   550   575 I InputManager-JNI: Viewport [0] to add: local:4619827259835644672, isActive: true
+12-15 20:59:00.902   550   900 W InputManager-JNI: Input channel object '7cb2691 Splash Screen dev.trainchat.debug (client)' was disposed without first being removed with the input manager!
+12-15 20:59:00.902   550   643 I InputReader: Reconfiguring input devices, changes=DISPLAY_INFO | 
+12-15 20:59:00.903   550   643 I InputReader: Touch device 'virtio_input_multi_touch_8' could not query the properties of its associated display.  The device will be inoperable until the display size becomes available.
+12-15 20:59:00.903   550   643 I InputReader: Touch device 'virtio_input_multi_touch_6' could not query the properties of its associated display.  The device will be inoperable until the display size becomes available.
+12-15 20:59:00.903   550   643 I InputReader: Touch device 'virtio_input_multi_touch_5' could not query the properties of its associated display.  The device will be inoperable until the display size becomes available.
+12-15 20:59:00.903   550   643 I InputReader: Touch device 'virtio_input_multi_touch_2' could not query the properties of its associated display.  The device will be inoperable until the display size becomes available.
+12-15 20:59:00.903   550   643 I InputReader: Touch device 'virtio_input_multi_touch_7' could not query the properties of its associated display.  The device will be inoperable until the display size becomes available.
+12-15 20:59:00.904   550   643 I InputReader: Touch device 'virtio_input_multi_touch_11' could not query the properties of its associated display.  The device will be inoperable until the display size becomes available.
+12-15 20:59:00.904   550   643 I InputReader: Touch device 'virtio_input_multi_touch_9' could not query the properties of its associated display.  The device will be inoperable until the display size becomes available.
+12-15 20:59:00.904   550   643 I InputReader: Touch device 'virtio_input_multi_touch_3' could not query the properties of its associated display.  The device will be inoperable until the display size becomes available.
+12-15 20:59:00.904   550   643 I InputReader: Touch device 'virtio_input_multi_touch_10' could not query the properties of its associated display.  The device will be inoperable until the display size becomes available.
+12-15 20:59:00.904   550   643 I InputReader: Touch device 'virtio_input_multi_touch_4' could not query the properties of its associated display.  The device will be inoperable until the display size becomes available.
+12-15 20:59:00.904   550   643 I InputReader: Device reconfigured: id=2, name='virtio_input_multi_touch_1', size 1080x2340, orientation 1, mode 1, display id 0
+12-15 20:59:00.915  1209  1209 I GoogleInputMethodService: GoogleInputMethodService.onStartInput():2002 
+12-15 20:59:00.924  1209  1209 I DeviceUnlockedTag: DeviceUnlockedTag.notifyDeviceLockStatusChanged():31 Notify device unlocked.
+12-15 20:59:00.925  1209  1209 W SessionManager: SessionManager.beginSession():53 Try to begin an already begun session [INPUT_SESSION], end it first
+12-15 20:59:00.926  1209  1209 I Environment: Environment.getDeviceMode():833 Get device mode by ui mode:1 and smallestScreenWidthDp:392
+12-15 20:59:00.926  1209  1209 I Environment: Environment.getDeviceMode():833 Get device mode by ui mode:1 and smallestScreenWidthDp:392
+12-15 20:59:00.931   734   734 D StatusBar: disable<e i a s b h r c s > disable2<q i n >
+12-15 20:59:00.931   905   926 D TelephonyProvider: subIdString = -1 subId = -1
+12-15 20:59:00.940  1209  1209 I GoogleInputMethodService: GoogleInputMethodService.lambda$setDecorViewApplyWindowInsetsListener$9():1105 update screenHeightWithoutNaviBar to: 948
+12-15 20:59:00.941  1209  1209 I GoogleInputMethodService: GoogleInputMethodService.lambda$setDecorViewApplyWindowInsetsListener$9():1112 update max height when insets changes
+12-15 20:59:00.943  1209  1209 I GoogleInputMethodService: GoogleInputMethodService.lambda$setDecorViewApplyWindowInsetsListener$9():1105 update screenHeightWithoutNaviBar to: 1080
+12-15 20:59:00.943  1209  1209 I GoogleInputMethodService: GoogleInputMethodService.lambda$setDecorViewApplyWindowInsetsListener$9():1112 update max height when insets changes
+12-15 20:59:00.944  1209  1209 I DictionarySuperpacksManager: DictionarySuperpacksManager$1.onEnabledInputMethodEntriesChanged():60 onEnabledInputMethodEntriesChanged
+12-15 20:59:00.967   361   393 D goldfish-address-space: claimShared: Ask to claim region [0x3efa14000 0x3efaa0000]
+12-15 20:59:00.972   361   393 D goldfish-address-space: claimShared: Ask to claim region [0x3ef707000 0x3ef861000]
+12-15 20:59:00.979   361   393 D goldfish-address-space: claimShared: Ask to claim region [0x3eff03000 0x3eff0a000]
+12-15 20:59:00.982   361   390 D goldfish-address-space: claimShared: Ask to claim region [0x3eff0a000 0x3eff45000]
+12-15 20:59:00.982   361   393 D goldfish-address-space: claimShared: Ask to claim region [0x3ecfd0000 0x3ed974000]
+12-15 20:59:00.986   734  1193 D HostConnection: createUnique: call
+12-15 20:59:00.986   734  1193 D HostConnection: HostConnection::get() New Host Connection established 0x72bb564f7410, tid 1193
+12-15 20:59:00.988   734  1193 D HostConnection: HostComposition ext ANDROID_EMU_CHECKSUM_HELPER_v1 ANDROID_EMU_native_sync_v2 ANDROID_EMU_dma_v1 ANDROID_EMU_direct_mem ANDROID_EMU_host_composition_v1 ANDROID_EMU_host_composition_v2 ANDROID_EMU_vulkan ANDROID_EMU_deferred_vulkan_commands ANDROID_EMU_vulkan_null_optional_strings ANDROID_EMU_vulkan_create_resources_with_requirements ANDROID_EMU_YUV_Cache ANDROID_EMU_vulkan_ignored_handles ANDROID_EMU_has_shared_slots_host_memory_allocator ANDROID_EMU_vulkan_free_memory_sync ANDROID_EMU_vulkan_shader_float16_int8 ANDROID_EMU_vulkan_async_queue_submit ANDROID_EMU_vulkan_queue_submit_with_commands ANDROID_EMU_sync_buffer_data ANDROID_EMU_vulkan_async_qsri ANDROID_EMU_read_color_buffer_dma ANDROID_EMU_hwc_color_transform ANDROID_EMU_hwc_display_power_mode GL_OES_EGL_image_external_essl3 GL_OES_vertex_array_object GL_KHR_texture_compression_astc_ldr ANDROID_EMU_host_side_tracing ANDROID_EMU_gles_max_version_3_0 
+12-15 20:59:00.988   734  1193 W OpenGLRenderer: Failed to initialize 101010-2 format, error = EGL_SUCCESS
+12-15 20:59:00.989   734  1193 D EGL_emulation: eglCreateContext: 0x72bb564f7ad0: maj 3 min 0 rcv 3
+12-15 20:59:00.992   734  1193 D EGL_emulation: eglMakeCurrent: 0x72bb564f7ad0: ver 3 0 (tinfo 0x72bd704b8200) (first time)
+12-15 20:59:00.995   361   393 D goldfish-address-space: claimShared: Ask to claim region [0x3eff45000 0x3eff80000]
+12-15 20:59:00.998   361   393 D goldfish-address-space: claimShared: Ask to claim region [0x3eff80000 0x3eff87000]
+12-15 20:59:01.002   361   390 D goldfish-address-space: claimShared: Ask to claim region [0x3eff87000 0x3effc2000]
+12-15 20:59:01.004   361   393 D goldfish-address-space: claimShared: Ask to claim region [0x3ed974000 0x3ee318000]
+12-15 20:59:01.008   361   393 D goldfish-address-space: claimShared: Ask to claim region [0x3effc2000 0x3effc9000]
+12-15 20:59:01.009   361   393 D goldfish-address-space: claimShared: Ask to claim region [0x3ef4bc000 0x3ef4f7000]
+12-15 20:59:01.020   361   393 D goldfish-address-space: claimShared: Ask to claim region [0x3f0000000 0x3f09a4000]
+12-15 20:59:01.023   550   564 I system_server: NativeAlloc concurrent copying GC freed 125125(5048KB) AllocSpace objects, 12(320KB) LOS objects, 50% free, 17MB/35MB, paused 314us,107us total 200.934ms
+12-15 20:59:01.025   361   393 D goldfish-address-space: claimShared: Ask to claim region [0x3f1974000 0x3f21fe000]
+12-15 20:59:01.035   361   393 D goldfish-address-space: claimShared: Ask to claim region [0x3effc9000 0x3effd0000]
+12-15 20:59:01.036   550   576 W ImageReader_JNI: Unable to acquire a buffer item, very likely client tried to acquire more than maxImages buffers
+12-15 20:59:01.043   361   393 D goldfish-address-space: claimShared: Ask to claim region [0x3efc05000 0x3efc91000]
+12-15 20:59:01.054   361   393 D goldfish-address-space: claimShared: Ask to claim region [0x3ef4f7000 0x3ef5a7000]
+12-15 20:59:01.065   361   393 D goldfish-address-space: claimShared: Ask to claim region [0x3ef5a7000 0x3ef657000]
+12-15 20:59:01.067   734   734 I OpaEnabledReceiver: Dispatching OPA eligble = false; AGSA = true; OPA enabled = false
+12-15 20:59:01.067   734   734 I OpaLayout: Setting opa enabled to false
+12-15 20:59:01.067   734   734 I OpaLayout: Setting opa enabled to false
+12-15 20:59:01.070   361   393 D goldfish-address-space: claimShared: Ask to claim region [0x3efe6a000 0x3efea5000]
+12-15 20:59:01.082   361   393 D goldfish-address-space: claimShared: Ask to claim region [0x3efd31000 0x3efdbd000]
+12-15 20:59:01.086   361   393 D goldfish-address-space: claimShared: Ask to claim region [0x3efc05000 0x3efc91000]
+12-15 20:59:01.088   363   363 W RanchuHwc: validateDisplay: layer 184 CompositionType 1, fallback
+12-15 20:59:01.090   363   363 W RanchuHwc: presentDisplay display has no layers to compose, flushing client target buffer.
+12-15 20:59:01.096   361   393 D goldfish-address-space: claimShared: Ask to claim region [0x3efea5000 0x3efee0000]
+12-15 20:59:01.097   361   393 D goldfish-address-space: claimShared: Ask to claim region [0x3ef5a7000 0x3ef657000]
+12-15 20:59:01.102   361   393 D goldfish-address-space: claimShared: Ask to claim region [0x3ef657000 0x3ef707000]
+12-15 20:59:01.108   363   363 W RanchuHwc: validateDisplay: layer 184 CompositionType 1, fallback
+12-15 20:59:01.113   363   363 W RanchuHwc: presentDisplay display has no layers to compose, flushing client target buffer.
+12-15 20:59:01.116   361   393 D goldfish-address-space: claimShared: Ask to claim region [0x3efb50000 0x3efbdc000]
+12-15 20:59:01.121   363   363 W RanchuHwc: validateDisplay: layer 184 CompositionType 1, fallback
+12-15 20:59:01.123   361   393 D goldfish-address-space: claimShared: Ask to claim region [0x3ef707000 0x3ef7b7000]
+12-15 20:59:01.127   363   363 W RanchuHwc: presentDisplay display has no layers to compose, flushing client target buffer.
+12-15 20:59:01.153   363   363 W RanchuHwc: validateDisplay: layer 184 CompositionType 1, fallback
+12-15 20:59:01.158   363   363 W RanchuHwc: presentDisplay display has no layers to compose, flushing client target buffer.
+12-15 20:59:01.160   363   363 W RanchuHwc: validateDisplay: layer 184 CompositionType 1, fallback
+12-15 20:59:01.162   363   363 W RanchuHwc: presentDisplay display has no layers to compose, flushing client target buffer.
+12-15 20:59:01.185   363   363 W RanchuHwc: validateDisplay: layer 188 CompositionType 1, fallback
+12-15 20:59:01.188   363   363 W RanchuHwc: presentDisplay display has no layers to compose, flushing client target buffer.
+12-15 20:59:01.189   363   363 W RanchuHwc: validateDisplay: layer 188 CompositionType 1, fallback
+12-15 20:59:01.198   363   363 W RanchuHwc: presentDisplay display has no layers to compose, flushing client target buffer.
+12-15 20:59:01.216   363   363 W RanchuHwc: validateDisplay: layer 188 CompositionType 1, fallback
+12-15 20:59:01.218   363   363 W RanchuHwc: presentDisplay display has no layers to compose, flushing client target buffer.
+12-15 20:59:01.223   363   363 W RanchuHwc: validateDisplay: layer 188 CompositionType 1, fallback
+12-15 20:59:01.231   363   363 W RanchuHwc: presentDisplay display has no layers to compose, flushing client target buffer.
+12-15 20:59:01.246   363   363 W RanchuHwc: validateDisplay: layer 188 CompositionType 1, fallback
+12-15 20:59:01.249   363   363 W RanchuHwc: presentDisplay display has no layers to compose, flushing client target buffer.
+12-15 20:59:01.261   363   363 W RanchuHwc: validateDisplay: layer 188 CompositionType 1, fallback
+12-15 20:59:01.265   363   363 W RanchuHwc: presentDisplay display has no layers to compose, flushing client target buffer.
+12-15 20:59:01.277   363   363 W RanchuHwc: validateDisplay: layer 188 CompositionType 1, fallback
+12-15 20:59:01.279   363   363 W RanchuHwc: presentDisplay display has no layers to compose, flushing client target buffer.
+12-15 20:59:01.293   363   363 W RanchuHwc: validateDisplay: layer 188 CompositionType 1, fallback
+12-15 20:59:01.297   363   363 W RanchuHwc: presentDisplay display has no layers to compose, flushing client target buffer.
+12-15 20:59:01.308   363   363 W RanchuHwc: validateDisplay: layer 188 CompositionType 1, fallback
+12-15 20:59:01.311   363   363 W RanchuHwc: presentDisplay display has no layers to compose, flushing client target buffer.
+12-15 20:59:01.324   363   363 W RanchuHwc: validateDisplay: layer 188 CompositionType 1, fallback
+12-15 20:59:01.327   363   363 W RanchuHwc: presentDisplay display has no layers to compose, flushing client target buffer.
+12-15 20:59:01.340   363   363 W RanchuHwc: validateDisplay: layer 188 CompositionType 1, fallback
+12-15 20:59:01.346   363   363 W RanchuHwc: presentDisplay display has no layers to compose, flushing client target buffer.
+12-15 20:59:01.668  6967  6984 D UiDevice: Waiting 10000ms for SearchCondition[hasObject=BySelector [TEXT='\QСмотреть вместе\E']].
+12-15 20:59:01.668  6967  6984 D UiDevice: Searching for node with selector: BySelector [TEXT='\QСмотреть вместе\E'].
+12-15 20:59:01.678  6967  6984 D UiDevice: Searching for node with selector: BySelector [TEXT='\QНачать\E'].
+12-15 20:59:02.300  6967  6984 D UiDevice: Setting orientation to natural.
+12-15 20:59:02.303  6967  6984 D UiDevice: Waiting 2000ms for Condition[displayRotation=0, displayId=0].
+12-15 20:59:02.305   361   393 D goldfish-address-space: claimShared: Ask to claim region [0x3ec000000 0x3ec9a4000]
+12-15 20:59:02.313   550   573 W ImageReader_JNI: Unable to acquire a buffer item, very likely client tried to acquire more than maxImages buffers
+12-15 20:59:02.329  1209  1209 W GoogleInputMethodService: GoogleInputMethodService.onConfigurationChanged():1661 onConfigurationChanged() : NewConfig = {1.0 ?mcc?mnc [en_US] ldltr sw392dp w392dp h750dp 440dpi nrml long port finger qwerty/v/v -nav/h winConfig={ mBounds=Rect(0, 0 - 1080, 2340) mAppBounds=Rect(0, 136 - 1080, 2208) mMaxBounds=Rect(0, 0 - 1080, 2340) mWindowingMode=fullscreen mDisplayWindowingMode=fullscreen mActivityType=undefined mAlwaysOnTop=undefined mRotation=ROTATION_0} s.260 fontWeightAdjustment=0}
+12-15 20:59:02.329  1209  1209 I NormalModeController: NormalModeController.getKeyboardBodyViewHolderPaddingBottom():109 currentPrimeKeyboardType:SOFT systemPaddingBottom:-1
+12-15 20:59:02.336  1209  1209 I NormalModeController: NormalModeController.getKeyboardBodyViewHolderPaddingBottom():109 currentPrimeKeyboardType:SOFT systemPaddingBottom:-1
+12-15 20:59:02.340  1209  1209 I GoogleInputMethodService: GoogleInputMethodService.initializeKeyboardTheme():1399 Apply keyboard theme: theme_border_bottom4dp_keyboard4dp_stylesheet_googleblue_materiallight_builtin_google_blue_light.binarypb_port
+12-15 20:59:02.340   550   575 I InputManager-JNI: Viewport [0] to add: local:4619827259835644672, isActive: true
+12-15 20:59:02.347  1209  1209 I Environment: Environment.getDeviceMode():833 Get device mode by ui mode:1 and smallestScreenWidthDp:392
+12-15 20:59:02.347  1209  1209 I Environment: Environment.getDeviceMode():833 Get device mode by ui mode:1 and smallestScreenWidthDp:392
+12-15 20:59:02.349   550   643 I InputReader: Reconfiguring input devices, changes=DISPLAY_INFO | 
+12-15 20:59:02.349   550   643 I InputReader: Touch device 'virtio_input_multi_touch_8' could not query the properties of its associated display.  The device will be inoperable until the display size becomes available.
+12-15 20:59:02.349  1209  1209 I Environment: Environment.getDeviceMode():833 Get device mode by ui mode:1 and smallestScreenWidthDp:392
+12-15 20:59:02.349  1209  1209 I Environment: Environment.getDeviceMode():833 Get device mode by ui mode:1 and smallestScreenWidthDp:392
+12-15 20:59:02.350   550   643 I InputReader: Touch device 'virtio_input_multi_touch_6' could not query the properties of its associated display.  The device will be inoperable until the display size becomes available.
+12-15 20:59:02.350   550   643 I InputReader: Touch device 'virtio_input_multi_touch_5' could not query the properties of its associated display.  The device will be inoperable until the display size becomes available.
+12-15 20:59:02.351   550   643 I InputReader: Touch device 'virtio_input_multi_touch_2' could not query the properties of its associated display.  The device will be inoperable until the display size becomes available.
+12-15 20:59:02.351   550   643 I InputReader: Touch device 'virtio_input_multi_touch_7' could not query the properties of its associated display.  The device will be inoperable until the display size becomes available.
+12-15 20:59:02.351   550   643 I InputReader: Touch device 'virtio_input_multi_touch_11' could not query the properties of its associated display.  The device will be inoperable until the display size becomes available.
+12-15 20:59:02.351  1209  1209 I Environment: Environment.getDeviceMode():833 Get device mode by ui mode:1 and smallestScreenWidthDp:392
+12-15 20:59:02.351   550   643 I InputReader: Touch device 'virtio_input_multi_touch_9' could not query the properties of its associated display.  The device will be inoperable until the display size becomes available.
+12-15 20:59:02.351   550   643 I InputReader: Touch device 'virtio_input_multi_touch_3' could not query the properties of its associated display.  The device will be inoperable until the display size becomes available.
+12-15 20:59:02.351  1209  1209 I Environment: Environment.getDeviceMode():833 Get device mode by ui mode:1 and smallestScreenWidthDp:392
+12-15 20:59:02.351   550   643 I InputReader: Touch device 'virtio_input_multi_touch_10' could not query the properties of its associated display.  The device will be inoperable until the display size becomes available.
+12-15 20:59:02.351  1209  1209 I Environment: Environment.getDeviceMode():833 Get device mode by ui mode:1 and smallestScreenWidthDp:392
+12-15 20:59:02.351   550   643 I InputReader: Touch device 'virtio_input_multi_touch_4' could not query the properties of its associated display.  The device will be inoperable until the display size becomes available.
+12-15 20:59:02.351  1209  1209 I Environment: Environment.getDeviceMode():833 Get device mode by ui mode:1 and smallestScreenWidthDp:392
+12-15 20:59:02.351   550   643 I InputReader: Device reconfigured: id=2, name='virtio_input_multi_touch_1', size 1080x2340, orientation 0, mode 1, display id 0
+12-15 20:59:02.352  1209  2069 I Environment: Environment.getDeviceMode():833 Get device mode by ui mode:1 and smallestScreenWidthDp:392
+12-15 20:59:02.352  1209  1998 I Environment: Environment.getDeviceMode():833 Get device mode by ui mode:1 and smallestScreenWidthDp:392
+12-15 20:59:02.352  1209  1998 I Environment: Environment.getDeviceMode():833 Get device mode by ui mode:1 and smallestScreenWidthDp:392
+12-15 20:59:02.353  1209  2069 I Environment: Environment.getDeviceMode():833 Get device mode by ui mode:1 and smallestScreenWidthDp:392
+12-15 20:59:02.354  1209  1209 I KeyboardViewUtil: KeyboardViewUtil.getKeyboardHeightRatio():166 systemKeyboardHeightRatio:1.000000; userKeyboardHeightRatio:1.000000.
+12-15 20:59:02.369  1209  1209 I GoogleInputMethodService: GoogleInputMethodService.onStartInput():2002 
+12-15 20:59:02.369  1209  1209 I DeviceUnlockedTag: DeviceUnlockedTag.notifyDeviceLockStatusChanged():31 Notify device unlocked.
+12-15 20:59:02.370  1209  1209 W SessionManager: SessionManager.beginSession():53 Try to begin an already begun session [INPUT_SESSION], end it first
+12-15 20:59:02.371  1209  1209 I Environment: Environment.getDeviceMode():833 Get device mode by ui mode:1 and smallestScreenWidthDp:392
+12-15 20:59:02.371  1209  1209 I Environment: Environment.getDeviceMode():833 Get device mode by ui mode:1 and smallestScreenWidthDp:392
+12-15 20:59:02.371   361   393 D goldfish-address-space: claimShared: Ask to claim region [0x3f21fe000 0x3f2ba2000]
+12-15 20:59:02.374   734   734 D StatusBar: disable<e i a s b h r c s > disable2<q i n >
+12-15 20:59:02.390  1209  1209 I GoogleInputMethodService: GoogleInputMethodService.lambda$setDecorViewApplyWindowInsetsListener$9():1105 update screenHeightWithoutNaviBar to: 2340
+12-15 20:59:02.390  1209  1209 I GoogleInputMethodService: GoogleInputMethodService.lambda$setDecorViewApplyWindowInsetsListener$9():1112 update max height when insets changes
+12-15 20:59:02.393   905   926 D TelephonyProvider: subIdString = -1 subId = -1
+12-15 20:59:02.397  1209  1209 I GoogleInputMethodService: GoogleInputMethodService.lambda$setDecorViewApplyWindowInsetsListener$9():1105 update screenHeightWithoutNaviBar to: 2208
+12-15 20:59:02.397  1209  1209 I GoogleInputMethodService: GoogleInputMethodService.lambda$setDecorViewApplyWindowInsetsListener$9():1112 update max height when insets changes
+12-15 20:59:02.397  1209  1209 I DictionarySuperpacksManager: DictionarySuperpacksManager$1.onEnabledInputMethodEntriesChanged():60 onEnabledInputMethodEntriesChanged
+12-15 20:59:02.406   361   393 D goldfish-address-space: claimShared: Ask to claim region [0x3efdbd000 0x3efe3b000]
+12-15 20:59:02.411   361   393 D goldfish-address-space: claimShared: Ask to claim region [0x3efc91000 0x3efd31000]
+12-15 20:59:02.420   361   393 D goldfish-address-space: claimShared: Ask to claim region [0x3ef7b7000 0x3ef857000]
+12-15 20:59:02.422   361   393 D goldfish-address-space: claimShared: Ask to claim region [0x3ec9a4000 0x3ed348000]
+12-15 20:59:02.434   361   393 D goldfish-address-space: claimShared: Ask to claim region [0x3ec9a4000 0x3ed348000]
+12-15 20:59:02.435   361   393 D goldfish-address-space: claimShared: Ask to claim region [0x3efdbd000 0x3efe5d000]
+12-15 20:59:02.450   361   393 D goldfish-address-space: claimShared: Ask to claim region [0x3ed348000 0x3edcec000]
+12-15 20:59:02.452   361   393 D goldfish-address-space: claimShared: Ask to claim region [0x3f2e8a000 0x3f3714000]
+12-15 20:59:02.454   361   393 D goldfish-address-space: claimShared: Ask to claim region [0x3ef857000 0x3ef8f7000]
+12-15 20:59:02.463   550   576 W ImageReader_JNI: Unable to acquire a buffer item, very likely client tried to acquire more than maxImages buffers
+12-15 20:59:02.477   361   393 D goldfish-address-space: claimShared: Ask to claim region [0x3ef8f7000 0x3ef983000]
+12-15 20:59:02.494   361   393 D goldfish-address-space: claimShared: Ask to claim region [0x3effd0000 0x3effd7000]
+12-15 20:59:02.497   361   393 D goldfish-address-space: claimShared: Ask to claim region [0x3effd7000 0x3effde000]
+12-15 20:59:02.503   361   393 D goldfish-address-space: claimShared: Ask to claim region [0x3effde000 0x3effe5000]
+12-15 20:59:02.504   361   393 D goldfish-address-space: claimShared: Ask to claim region [0x3ef983000 0x3efa23000]
+12-15 20:59:02.514   361   393 D goldfish-address-space: claimShared: Ask to claim region [0x3effe5000 0x3effec000]
+12-15 20:59:02.521   361   393 D goldfish-address-space: claimShared: Ask to claim region [0x3efc05000 0x3efc91000]
+12-15 20:59:02.535   361   393 D goldfish-address-space: claimShared: Ask to claim region [0x3efb50000 0x3efbf0000]
+12-15 20:59:02.539   363   363 W RanchuHwc: validateDisplay: layer 189 CompositionType 1, fallback
+12-15 20:59:02.545   363   363 W RanchuHwc: presentDisplay display has no layers to compose, flushing client target buffer.
+12-15 20:59:02.546   361   393 D goldfish-address-space: claimShared: Ask to claim region [0x3efe5d000 0x3efef6000]
+12-15 20:59:02.555   363   363 W RanchuHwc: validateDisplay: layer 189 CompositionType 1, fallback
+12-15 20:59:02.556   361   393 D goldfish-address-space: claimShared: Ask to claim region [0x3efa23000 0x3efabc000]
+12-15 20:59:02.560   363   363 W RanchuHwc: presentDisplay display has no layers to compose, flushing client target buffer.
+12-15 20:59:02.560   734   734 I OpaEnabledReceiver: Dispatching OPA eligble = false; AGSA = true; OPA enabled = false
+12-15 20:59:02.561   734   734 I OpaLayout: Setting opa enabled to false
+12-15 20:59:02.562   734   734 I OpaLayout: Setting opa enabled to false
+12-15 20:59:02.568   361   393 D goldfish-address-space: claimShared: Ask to claim region [0x3efabc000 0x3efb48000]
+12-15 20:59:02.572   363   363 W RanchuHwc: validateDisplay: layer 189 CompositionType 1, fallback
+12-15 20:59:02.572   361   393 D goldfish-address-space: claimShared: Ask to claim region [0x3ef657000 0x3ef6f0000]
+12-15 20:59:02.574   363   363 W RanchuHwc: presentDisplay display has no layers to compose, flushing client target buffer.
+12-15 20:59:02.602   363   363 W RanchuHwc: validateDisplay: layer 189 CompositionType 1, fallback
+12-15 20:59:02.604   363   363 W RanchuHwc: presentDisplay display has no layers to compose, flushing client target buffer.
+12-15 20:59:02.609   363   363 W RanchuHwc: validateDisplay: layer 189 CompositionType 1, fallback
+12-15 20:59:02.613   363   363 W RanchuHwc: presentDisplay display has no layers to compose, flushing client target buffer.
+12-15 20:59:02.633   363   363 W RanchuHwc: validateDisplay: layer 193 CompositionType 1, fallback
+12-15 20:59:02.636   363   363 W RanchuHwc: presentDisplay display has no layers to compose, flushing client target buffer.
+12-15 20:59:02.638   363   363 W RanchuHwc: validateDisplay: layer 193 CompositionType 1, fallback
+12-15 20:59:02.649   363   363 W RanchuHwc: presentDisplay display has no layers to compose, flushing client target buffer.
+12-15 20:59:02.663   363   363 W RanchuHwc: validateDisplay: layer 193 CompositionType 1, fallback
+12-15 20:59:02.672   363   363 W RanchuHwc: presentDisplay display has no layers to compose, flushing client target buffer.
+12-15 20:59:02.673   363   363 W RanchuHwc: validateDisplay: layer 193 CompositionType 1, fallback
+12-15 20:59:02.679   363   363 W RanchuHwc: presentDisplay display has no layers to compose, flushing client target buffer.
+12-15 20:59:02.695   363   363 W RanchuHwc: validateDisplay: layer 193 CompositionType 1, fallback
+12-15 20:59:02.702   363   363 W RanchuHwc: presentDisplay display has no layers to compose, flushing client target buffer.
+12-15 20:59:02.710   363   363 W RanchuHwc: validateDisplay: layer 193 CompositionType 1, fallback
+12-15 20:59:02.714   363   363 W RanchuHwc: presentDisplay display has no layers to compose, flushing client target buffer.
+12-15 20:59:02.726   363   363 W RanchuHwc: validateDisplay: layer 193 CompositionType 1, fallback
+12-15 20:59:02.729   363   363 W RanchuHwc: presentDisplay display has no layers to compose, flushing client target buffer.
+12-15 20:59:02.742   363   363 W RanchuHwc: validateDisplay: layer 193 CompositionType 1, fallback
+12-15 20:59:02.748   363   363 W RanchuHwc: presentDisplay display has no layers to compose, flushing client target buffer.
+12-15 20:59:02.758   363   363 W RanchuHwc: validateDisplay: layer 193 CompositionType 1, fallback
+12-15 20:59:02.761   363   363 W RanchuHwc: presentDisplay display has no layers to compose, flushing client target buffer.
+12-15 20:59:02.773   363   363 W RanchuHwc: validateDisplay: layer 193 CompositionType 1, fallback
+12-15 20:59:02.779   363   363 W RanchuHwc: presentDisplay display has no layers to compose, flushing client target buffer.
+12-15 20:59:02.788   363   363 W RanchuHwc: validateDisplay: layer 193 CompositionType 1, fallback
+12-15 20:59:02.791   363   363 W RanchuHwc: presentDisplay display has no layers to compose, flushing client target buffer.
+12-15 20:59:03.172   734   800 D SplashScreenView: Build android.window.SplashScreenView{24cfcdf V.E...... ......ID 0,0-0,0}
+12-15 20:59:03.172   734   800 D SplashScreenView: Icon: view: null drawable: null size: 0
+12-15 20:59:03.172   734   800 D SplashScreenView: Branding: view: android.view.View{34dcd2c G.ED..... ......I. 0,0-0,0 #10204a6 android:id/splashscreen_branding_view} drawable: null size w: 0 h: 0
+12-15 20:59:03.178  6967  6967 D LifecycleMonitor: Lifecycle status change: dev.trainchat.MainActivity@403eee3 in: PAUSED
+12-15 20:59:03.178  6967  6967 V ActivityScenario: Update currentActivityStage to PAUSED, currentActivity=dev.trainchat.MainActivity@403eee3
+12-15 20:59:03.210   361   393 D goldfish-address-space: claimShared: Ask to claim region [0x3f0000000 0x3f09a4000]
+12-15 20:59:03.214   361   393 D goldfish-address-space: claimShared: Ask to claim region [0x3f21fe000 0x3f2ba2000]
+12-15 20:59:03.215   361   393 D goldfish-address-space: claimShared: Ask to claim region [0x3f55b1000 0x3f5f55000]
+12-15 20:59:03.223   361   393 D goldfish-address-space: claimShared: Ask to claim region [0x3f5f55000 0x3f68f9000]
+12-15 20:59:03.226   361   393 D goldfish-address-space: claimShared: Ask to claim region [0x3f68f9000 0x3f729d000]
+12-15 20:59:03.227   361   390 D goldfish-address-space: claimShared: Ask to claim region [0x3f729d000 0x3f7c41000]
+12-15 20:59:03.265  1515  1515 I A       : onApplyWindowInsets: systemWindowInsets=Insets{left=0, top=145, right=0, bottom=132}
+12-15 20:59:03.265  1515  1515 I A       : onApplyWindowInsets: Adjusting for display cutouts. Safe insets: left=0, top=136, right=0, bottom=0
+12-15 20:59:03.265  1515  1515 I A       : onApplyWindowInsets: systemWindowInsets=Insets{left=0, top=145, right=0, bottom=132}
+12-15 20:59:03.266   361   390 D goldfish-address-space: claimShared: Ask to claim region [0x3f21fe000 0x3f2ba2000]
+12-15 20:59:03.270   361   390 D goldfish-address-space: claimShared: Ask to claim region [0x3f55b1000 0x3f5f55000]
+12-15 20:59:03.271   361   390 D goldfish-address-space: claimShared: Ask to claim region [0x3f4000000 0x3f49a4000]
+12-15 20:59:03.290   550  1864 W InputManager-JNI: Input channel object '737374e dev.trainchat.debug.test/androidx.test.core.app.InstrumentationActivityInvoker$EmptyActivity (client)' was disposed without first being removed with the input manager!
+12-15 20:59:03.298   550  1809 W InputManager-JNI: Input channel object '5adaf76 Splash Screen dev.trainchat.debug.test (client)' was disposed without first being removed with the input manager!
+12-15 20:59:03.299  1515  1555 I OpenGLRenderer: Davey! duration=10918ms; Flags=1, FrameTimelineVsyncId=10595, IntendedVsync=1017203192340, Vsync=1017203192340, InputEventId=0, HandleInputStart=1017205636800, AnimationStart=1017205663800, PerformTraversalsStart=1017205703800, DrawStart=1017222033500, FrameDeadline=1017236525672, FrameInterval=1017205608900, FrameStartTime=16666666, SyncQueued=1017222379700, SyncStart=1017222560800, IssueDrawCommandsStart=1017222618500, SwapBuffers=1017222760400, FrameCompleted=1028121586000, DequeueBufferDuration=571600, QueueBufferDuration=586800, GpuCompleted=1028121586000, SwapBuffersCompleted=1017231323400, DisplayPresentTime=562958543421442, 
+12-15 20:59:03.315   361   390 D goldfish-address-space: claimShared: Ask to claim region [0x3f0000000 0x3f09a4000]
+12-15 20:59:03.319   361   393 D goldfish-address-space: claimShared: Ask to claim region [0x3f49a4000 0x3f5348000]
+12-15 20:59:03.320  1515  1515 I A       : onApplyWindowInsets: systemWindowInsets=Insets{left=0, top=145, right=0, bottom=132}
+12-15 20:59:03.321  1515  1515 I A       : onApplyWindowInsets: Adjusting for display cutouts. Safe insets: left=0, top=136, right=0, bottom=0
+12-15 20:59:03.321  1515  1515 I A       : onApplyWindowInsets: systemWindowInsets=Insets{left=0, top=145, right=0, bottom=132}
+12-15 20:59:03.330   361   393 D goldfish-address-space: claimShared: Ask to claim region [0x3f4000000 0x3f49a4000]
+12-15 20:59:03.332   361   390 D goldfish-address-space: claimShared: Ask to claim region [0x3f55b1000 0x3f5f55000]
+12-15 20:59:03.350   361   390 D goldfish-address-space: claimShared: Ask to claim region [0x3f5f55000 0x3f68f9000]
+12-15 20:59:03.361   361   390 D goldfish-address-space: claimShared: Ask to claim region [0x3edcec000 0x3ee318000]
+12-15 20:59:03.369  1288  1288 I GsaVoiceInteractionSrv: Handling ACTION_START_HOTWORD
+12-15 20:59:03.369  1288  1288 I GsaVoiceInteractionSrv: disregardVoiceMatch: false
+12-15 20:59:03.369  1288  1288 I GsaVoiceInteractionSrv: Cannot start hotword, hotword has been explicitly disabled.
+12-15 20:59:03.382   361   390 D goldfish-address-space: claimShared: Ask to claim region [0x3f68f9000 0x3f729d000]
+12-15 20:59:03.421   361   390 D goldfish-address-space: claimShared: Ask to claim region [0x3f729d000 0x3f7c41000]
+12-15 20:59:03.430  1209  1209 I GoogleInputMethodService: GoogleInputMethodService.onFinishInput():3420 
+12-15 20:59:03.430  1209  1209 I GoogleInputMethodService: GoogleInputMethodService.onStartInput():2002 
+12-15 20:59:03.431  1209  1209 I DeviceUnlockedTag: DeviceUnlockedTag.notifyDeviceLockStatusChanged():31 Notify device unlocked.
+12-15 20:59:03.440  1021  1036 W System  : A resource failed to call release. 
+12-15 20:59:03.440  1021  1036 W System  : A resource failed to call release. 
+12-15 20:59:03.440  1021  1036 W System  : A resource failed to call release. 
+12-15 20:59:03.441  1021  1036 W System  : A resource failed to call release. 
+12-15 20:59:03.441  1021  1036 W System  : A resource failed to call release. 
+12-15 20:59:03.441  1021  1036 W System  : A resource failed to call release. 
+12-15 20:59:03.441  1021  1036 W System  : A resource failed to call release. 
+12-15 20:59:03.441  1021  1036 W System  : A resource failed to call release. 
+12-15 20:59:03.441  1021  1036 W System  : A resource failed to call release. 
+12-15 20:59:03.442  1021  1036 W System  : A resource failed to call release. 
+12-15 20:59:03.477   361   390 D goldfish-address-space: claimShared: Ask to claim region [0x3ee944000 0x3ef2e8000]
+12-15 20:59:03.585   734   826 D EGL_emulation: app_time_stats: avg=200.19ms min=6.71ms max=847.68ms count=5
+12-15 20:59:03.612   734   826 D EGL_emulation: app_time_stats: avg=217.66ms min=45.74ms max=855.92ms count=5
+12-15 20:59:03.819  6967  6967 D LifecycleMonitor: Lifecycle status change: dev.trainchat.MainActivity@403eee3 in: STOPPED
+12-15 20:59:03.819  6967  6967 V ActivityScenario: Update currentActivityStage to STOPPED, currentActivity=dev.trainchat.MainActivity@403eee3
+12-15 20:59:03.846  6967  6967 D LifecycleMonitor: Lifecycle status change: dev.trainchat.MainActivity@403eee3 in: DESTROYED
+12-15 20:59:03.847  6967  6967 V ActivityScenario: Update currentActivityStage to DESTROYED, currentActivity=null
+12-15 20:59:03.856  6967  6984 D IdlingRegistry: Unregistering idling resources: [androidx.compose.ui.test.EspressoLink@cf582dc]
+12-15 20:59:03.859   550   870 W InputManager-JNI: Input channel object 'd9fbe15 dev.trainchat.debug/dev.trainchat.MainActivity (client)' was disposed without first being removed with the input manager!
+12-15 20:59:03.863  6967  6984 I TestRunner: finished: homeSurvivesLandscapeRotation(dev.trainchat.MainActivitySmokeTest)

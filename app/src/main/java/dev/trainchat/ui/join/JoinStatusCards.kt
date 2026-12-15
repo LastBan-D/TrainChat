@@ -140,7 +140,7 @@ internal fun JoinErrorCard(
                         onClick = onOpenSettings,
                         modifier = Modifier.weight(1f),
                     ) {
-                        Text("Настройки")
+                        Text(stringResource(R.string.common_settings))
                     }
                 }
                 TextButton(

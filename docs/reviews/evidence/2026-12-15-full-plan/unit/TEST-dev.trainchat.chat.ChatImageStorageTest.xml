@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="dev.trainchat.chat.ChatImageStorageTest" tests="2" skipped="0" failures="0" errors="0" timestamp="2026-12-15T18:32:16.604Z" hostname="HOME-PC" time="4.314">
+  <properties/>
+  <testcase name="malformed and oversized images are rejected" classname="dev.trainchat.chat.ChatImageStorageTest" time="2.823"/>
+  <testcase name="valid bounded jpeg passes format and decode checks" classname="dev.trainchat.chat.ChatImageStorageTest" time="0.304"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

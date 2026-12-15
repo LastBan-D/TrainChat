@@ -9,6 +9,7 @@ import dev.trainchat.diag.DiagnosticsLog
 import dev.trainchat.media.PlaybackController
 import dev.trainchat.media.RemoteControlGuard
 import dev.trainchat.proto.PlaybackAction
+import dev.trainchat.sync.MAX_POSITION_MS
 import dev.trainchat.sync.SyncEngine
 import dev.trainchat.util.bestEffort
 import kotlinx.coroutines.CancellationException
@@ -44,13 +45,14 @@ internal class SyncCoordinator(
         scope.launch {
             sync.commands.collect { command ->
                 val player = PlaybackController.peek() ?: return@collect
-                RemoteControlGuard.markRemoteChange(command.positionMs)
+                val safePosition = command.positionMs.coerceIn(0L, MAX_POSITION_MS)
+                RemoteControlGuard.markRemoteChange(safePosition)
 
                 try {
                     when (command.action) {
                         PlaybackAction.PLAY -> player.play()
                         PlaybackAction.PAUSE -> player.pause()
-                        PlaybackAction.SEEK -> player.seekTo(command.positionMs)
+                        PlaybackAction.SEEK -> player.seekTo(safePosition)
                     }
                 } catch (cancelled: CancellationException) {
                     throw cancelled
@@ -61,15 +63,15 @@ internal class SyncCoordinator(
                 }
 
                 if (command.action == PlaybackAction.SEEK) {
-                    DiagnosticsLog.add("хост: команда SEEK → ${command.positionMs} мс")
+                    DiagnosticsLog.add("хост: команда SEEK → $safePosition мс")
                 }
 
                 bestEffort {
                     sync.publish(
                         positionMs = when (command.action) {
                             // seekTo асинхронно: currentPosition может быть ещё старым.
-                            PlaybackAction.SEEK -> command.positionMs
-                            else -> player.currentPosition
+                            PlaybackAction.SEEK -> safePosition
+                            else -> player.currentPosition.coerceIn(0L, MAX_POSITION_MS)
                         },
                         playing = playbackIntent(player),
                     )
@@ -113,7 +115,11 @@ internal class SyncCoordinator(
                     // Якорь, из которого посчитан target, уже отыгран —
                     // пока не придёт следующий, повторно не корректируем.
                     val duration = player.duration
-                    val safeTarget = if (duration > 0) target.coerceIn(0L, duration) else target
+                    val safeTarget = if (duration > 0) {
+                        target.coerceIn(0L, duration)
+                    } else {
+                        target.coerceIn(0L, MAX_POSITION_MS)
+                    }
                     sync.noteLocalChange()
                     RemoteControlGuard.markRemoteChange(safeTarget)
                     DiagnosticsLog.add("гость: подгонка позиции → $safeTarget мс")
@@ -150,7 +156,7 @@ internal class SyncCoordinator(
                     if (connection.isHost) {
                         bestEffort {
                             sync.publish(
-                                positionMs = player.currentPosition,
+                                positionMs = player.currentPosition.coerceIn(0L, MAX_POSITION_MS),
                                 playing = playbackIntent(player),
                             )
                         }

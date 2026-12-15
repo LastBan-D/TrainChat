@@ -9,5 +9,6 @@ internal class PlaybackTicker {
     val positionMs = mutableStateOf(0L)
     val durationMs = mutableStateOf(0L)
     val isPlaying = mutableStateOf(false)
+    val isBuffering = mutableStateOf(false)
     val syncErrorMs = mutableStateOf<Long?>(null)
 }
