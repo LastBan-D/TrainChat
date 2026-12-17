@@ -12,7 +12,7 @@ use tokio::sync::mpsc;
 
 use trainchat_app::engine::{GuestConfig, HOST_ID, HostConfig, NetworkEngine, SessionHandle};
 use trainchat_app::events::{AppEvent, ConnectionStatus};
-use trainchat_app::platform::{EventQueue, Platform, PlatformEvent};
+use trainchat_app::platform::{EventQueue, Platform, PlatformEvent, WifiCredentials};
 use trainchat_app::settings::AppSettings;
 use trainchat_core::crypto::identity::{DeviceSigner, SoftwareIdentity};
 use trainchat_core::crypto::pairing::PairingPayload;
@@ -37,14 +37,25 @@ struct TestPlatform {
     data_dir: PathBuf,
     events: EventQueue,
     player: Mutex<PlayerState>,
+    fail_connect_wifi: AtomicBool,
+    fail_bind_socket: AtomicBool,
 }
 
 impl TestPlatform {
+    fn set_wifi_failures(&self, fail: bool) {
+        self.fail_connect_wifi
+            .store(fail, std::sync::atomic::Ordering::SeqCst);
+        self.fail_bind_socket
+            .store(fail, std::sync::atomic::Ordering::SeqCst);
+    }
+
     fn new(identity: Arc<dyn DeviceSigner>, data_dir: PathBuf) -> Arc<Self> {
         Arc::new(Self {
             identity,
             data_dir,
             events: EventQueue::default(),
+            fail_connect_wifi: AtomicBool::new(false),
+            fail_bind_socket: AtomicBool::new(false),
             player: Mutex::new(PlayerState {
                 speed: 1.0,
                 duration_ms: 0,
@@ -76,6 +87,23 @@ impl Platform for TestPlatform {
     fn set_foreground_service(&self, _active: bool, _title: &str, _text: &str) {}
     fn notify_message(&self, _sender: &str, _text: &str) {}
     fn copy_text(&self, _text: &str) {}
+    fn connect_wifi(&self, _ssid: &str, _passphrase: &str) -> std::result::Result<(), String> {
+        if self
+            .fail_connect_wifi
+            .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            Err("тест: Wi-Fi недоступен".into())
+        } else {
+            Ok(())
+        }
+    }
+
+    fn bind_socket_to_wifi(&self, _fd: i32) -> bool {
+        !self
+            .fail_bind_socket
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
     fn player_load(&self, path: &str) {
         let mut player = self.player.lock().unwrap();
         player.path = Some(path.to_string());
@@ -2429,4 +2457,79 @@ fn reaction_author_survives_guest_reconnect() {
 
     guest1.stop();
     pair.stop();
+}
+
+#[test]
+fn guest_falls_back_to_plain_tcp_when_wifi_connect_and_bind_fail() {
+    let dir = tempfile::tempdir().unwrap();
+    let host_identity: Arc<dyn DeviceSigner> = Arc::new(SoftwareIdentity::generate());
+    let guest_identity: Arc<dyn DeviceSigner> = Arc::new(SoftwareIdentity::generate());
+    let host_platform = TestPlatform::new(host_identity.clone(), dir.path().join("host"));
+    let guest_platform = TestPlatform::new(guest_identity.clone(), dir.path().join("guest"));
+    // NET-02/NET-04 fallback: отказ Wi-Fi и отказ привязки сокета не должны
+    // блокировать обычное TCP-подключение в той же LAN.
+    guest_platform.set_wifi_failures(true);
+    let host_store = Arc::new(Mutex::new(Store::open_in_memory().unwrap()));
+    let guest_store = Arc::new(Mutex::new(Store::open_in_memory().unwrap()));
+    let psk = [43u8; 32];
+    let room_id = room_id_of_psk(&psk);
+    let settings = guest_settings();
+
+    let engine = NetworkEngine::new().unwrap();
+    let (host_tx, mut host_rx) = mpsc::unbounded_channel();
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let host_handle = engine
+        .start_host(
+            HostConfig {
+                room_id: room_id.clone(),
+                psk,
+                device_name: "Хост".into(),
+                identity: host_identity.clone(),
+                platform: host_platform,
+                store: host_store,
+                settings: settings.clone(),
+                events: host_tx,
+            },
+            listener,
+        )
+        .unwrap();
+
+    let (guest_tx, mut guest_rx) = mpsc::unbounded_channel();
+    let guest_handle = engine.start_guest_with_wifi(
+        GuestConfig {
+            room_id,
+            psk,
+            host_address: "127.0.0.1".into(),
+            port,
+            device_name: "Гость".into(),
+            device_id: "guest-wifi-fallback".into(),
+            identity: guest_identity.clone(),
+            pinned_host_key: Some(host_identity.public_key()),
+            platform: guest_platform,
+            store: guest_store,
+            settings,
+            events: guest_tx,
+            app_backgrounded: Arc::new(AtomicBool::new(false)),
+        },
+        Some(WifiCredentials {
+            ssid: "TrainChat-Test".into(),
+            passphrase: "test-passphrase".into(),
+        }),
+    );
+
+    approve_next_guest(&host_handle, &mut host_rx);
+    assert!(
+        wait_for(&mut guest_rx, Duration::from_secs(8), |event| match event {
+            AppEvent::PeerJoined { name, .. } if name == "Хост" => Some(()),
+            _ => None,
+        })
+        .is_some(),
+        "гость должен подключиться по обычному TCP после отказа Wi-Fi"
+    );
+    assert!(guest_handle.connected());
+
+    guest_handle.stop();
+    host_handle.stop();
+    std::thread::sleep(Duration::from_millis(200));
 }

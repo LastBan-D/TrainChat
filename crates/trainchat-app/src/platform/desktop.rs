@@ -10,8 +10,8 @@ use std::time::Instant;
 use trainchat_core::crypto::identity::DeviceSigner;
 
 use super::{
-    EventQueue, PickedVideo, Platform, PlatformEvent, default_device_name, load_or_create_file_key,
-    load_or_create_identity, random_hex,
+    EventQueue, PickedVideo, Platform, PlatformEvent, WifiCredentials, default_device_name,
+    load_or_create_file_key, load_or_create_identity, random_hex,
 };
 
 pub struct DesktopPlatform {
@@ -285,5 +285,23 @@ impl Platform for DesktopPlatform {
 
     fn player_is_ended(&self) -> bool {
         self.player.lock().unwrap().ended
+    }
+
+    // NET-02/NET-04: на десктопе точки доступа и Wi-Fi-подключения нет —
+    // движок работает через общую сеть и не привязывает сокеты к Wi-Fi-сети.
+    fn start_hotspot(&self) -> std::result::Result<WifiCredentials, String> {
+        Err("локальная точка доступа Wi-Fi недоступна на десктопе".into())
+    }
+
+    fn stop_hotspot(&self) {}
+
+    fn connect_wifi(&self, _ssid: &str, _passphrase: &str) -> std::result::Result<(), String> {
+        Err("подключение к Wi-Fi недоступно на десктопе".into())
+    }
+
+    fn disconnect_wifi(&self) {}
+
+    fn bind_socket_to_wifi(&self, _fd: i32) -> bool {
+        true
     }
 }

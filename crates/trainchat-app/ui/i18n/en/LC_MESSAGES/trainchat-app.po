@@ -1,0 +1,525 @@
+# English translation for the Rust + Slint UI.
+msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=UTF-8\n"
+"Language: en\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+msgid "Назад"
+msgstr "Back"
+
+msgid "Пока нет сообщений"
+msgstr "No messages yet"
+
+msgid "Нет видео"
+msgstr "No videos"
+
+msgid "0 мс"
+msgstr "0 ms"
+
+msgid "нет замеров"
+msgstr "no samples yet"
+
+msgid "Сетевых интерфейсов: 0"
+msgstr "Network interfaces: 0"
+
+msgid "ОК"
+msgstr "OK"
+
+msgid "Кино рядом, без интернета"
+msgstr "Movies together, no internet"
+
+msgid "Локальная Wi-Fi-сеть · интернет не нужен"
+msgstr "Local Wi-Fi network · no internet needed"
+
+msgid "Комната открыта"
+msgstr "Room is open"
+
+msgid "Смотреть вместе"
+msgstr "Watch together"
+
+msgid "Собеседник: {}"
+msgstr "Peer: {}"
+
+msgid "Открыть просмотр"
+msgstr "Open player"
+
+msgid "Чат · {}"
+msgstr "Chat · {}"
+
+msgid "Чат"
+msgstr "Chat"
+
+msgid "Начать"
+msgstr "Start"
+
+msgid "Открыть комнату"
+msgstr "Open room"
+
+msgid "Сейчас смотрите"
+msgstr "Now watching"
+
+msgid "В библиотеку"
+msgstr "Go to library"
+
+msgid "Смотреть"
+msgstr "Watch"
+
+msgid "Библиотека"
+msgstr "Library"
+
+msgid "Выберите фильм"
+msgstr "Choose a movie"
+
+msgid "Файл должен быть на обоих устройствах"
+msgstr "The file must be on both devices"
+
+msgid "Комнаты"
+msgstr "Rooms"
+
+msgid "Локальная сеть, без интернета"
+msgstr "Local network, no internet"
+
+msgid "Вы — ведущий"
+msgstr "You are the host"
+
+msgid "Вы — участник"
+msgstr "You are a guest"
+
+msgid "Ожидаем участника"
+msgstr "Waiting for a participant"
+
+msgid "{} (вы)"
+msgstr "{} (you)"
+
+msgid "Я не готов"
+msgstr "I am not ready"
+
+msgid "Я готов"
+msgstr "I am ready"
+
+msgid "Закрыть"
+msgstr "Close"
+
+msgid "Закрыть комнату?"
+msgstr "Close the room?"
+
+msgid "Участники потеряют соединение с вами."
+msgstr "Participants will lose connection with you."
+
+msgid "Создать комнату"
+msgstr "Create room"
+
+msgid "Присоединиться"
+msgstr "Join"
+
+msgid "Не удалось подключиться"
+msgstr "Connection failed"
+
+msgid "Недавние комнаты"
+msgstr "Recent rooms"
+
+msgid "Очистить"
+msgstr "Clear"
+
+msgid "Очистить историю комнат?"
+msgstr "Clear room history?"
+
+msgid "Недавние комнаты и вся история переписки будут удалены с этого телефона безвозвратно."
+msgstr "Recent rooms and all chat history will be permanently deleted from this phone."
+
+msgid "Здесь появятся комнаты, к которым вы подключались."
+msgstr "Rooms you have connected to will appear here."
+
+msgid "Нажмите на комнату, чтобы подключиться снова."
+msgstr "Tap a room to reconnect."
+
+msgid "Новая комната"
+msgstr "New room"
+
+msgid "Создайте комнату и покажите QR-код второму устройству."
+msgstr "Create a room and show the QR code to the second device."
+
+msgid "Как подключить гостя"
+msgstr "How to connect a guest"
+
+msgid "Оба устройства должны быть в одной Wi-Fi-сети. Нажмите «Создать комнату» и покажите QR-код гостю — он отсканирует его в приложении."
+msgstr "Both devices must be on the same Wi-Fi network. Tap \"Create room\" and show the QR code to the guest — they will scan it in the app."
+
+msgid "Покажите этот код гостю"
+msgstr "Show this code to the guest"
+
+msgid "Ключ: {}"
+msgstr "Key: {}"
+
+msgid "Адрес: {}:{}"
+msgstr "Address: {}:{}"
+
+msgid "не определён"
+msgstr "not determined"
+
+msgid "Скопировать код комнаты"
+msgstr "Copy room code"
+
+msgid "Код содержит ключ шифрования — отправляйте его только гостю."
+msgstr "The code contains the encryption key — share it only with the guest."
+
+msgid "Скрыть код"
+msgstr "Hide code"
+
+msgid "Показать код"
+msgstr "Show code"
+
+msgid "Если камера недоступна, отправьте гостю этот код и попросите вставить его на экране «Присоединиться»."
+msgstr "If the camera is unavailable, send this code to the guest and ask them to paste it on the \"Join\" screen."
+
+msgid "Гость подключён"
+msgstr "Guest connected"
+
+msgid "Можно переходить к совместному просмотру."
+msgstr "You can start watching together."
+
+msgid "Закрыть комнату"
+msgstr "Close room"
+
+msgid "Подключено"
+msgstr "Connected"
+
+msgid "Собеседник"
+msgstr "Peer"
+
+msgid "Восстанавливаем соединение…"
+msgstr "Reconnecting…"
+
+msgid "Ищем устройство и подключаемся…"
+msgstr "Looking for the device and connecting…"
+
+msgid "Проверьте, что оба устройства подключены к одной Wi-Fi-сети."
+msgstr "Make sure both devices are connected to the same Wi-Fi network."
+
+msgid "Наведите камеру на QR-код ведущего"
+msgstr "Point the camera at the host's QR code"
+
+msgid "QR-код комнаты"
+msgstr "Room QR code"
+
+msgid "Сканировать QR-код"
+msgstr "Scan QR code"
+
+msgid "Повторить"
+msgstr "Retry"
+
+msgid "Скрыть дополнительные способы"
+msgstr "Hide other methods"
+
+msgid "Другие способы подключения"
+msgstr "Other connection methods"
+
+msgid "Код комнаты"
+msgstr "Room code"
+
+msgid "Подключиться по коду"
+msgstr "Connect by code"
+
+msgid "Нет камеры? Вставьте код комнаты с экрана ведущего."
+msgstr "No camera? Paste the room code from the host's screen."
+
+msgid "Адрес хоста, например 192.168.43.1"
+msgstr "Host address, e.g. 192.168.43.1"
+
+msgid "Подключиться по адресу"
+msgstr "Connect by address"
+
+msgid "Адрес нужен, если хост в общей Wi-Fi-сети. Для ручного ввода вставьте код комнаты (PSK или код из QR-кода)."
+msgstr "An address is needed if the host is on a shared Wi-Fi network. For manual entry, paste the room code (PSK or the code from the QR code)."
+
+msgid "Отменить подключение"
+msgstr "Cancel connection"
+
+msgid "не подключено"
+msgstr "not connected"
+
+msgid "печатает…"
+msgstr "typing…"
+
+msgid "Отключиться от комнаты?"
+msgstr "Disconnect from the room?"
+
+msgid "Комната закроется для всех участников."
+msgstr "The room will close for all participants."
+
+msgid "Отключиться"
+msgstr "Disconnect"
+
+msgid "Связь потеряна. Сообщения отправятся после восстановления."
+msgstr "Connection lost. Messages will be sent once it is restored."
+
+msgid "Нет соединения с комнатой."
+msgstr "No connection to the room."
+
+msgid "Напишите первым — сообщение появится у собеседника."
+msgstr "Write first — your message will appear on the other device."
+
+msgid "Отправить «Привет!»"
+msgstr "Send \"Hello!\""
+
+msgid "Сообщение удалено"
+msgstr "Message deleted"
+
+msgid "История каждой комнаты хранится до удаления"
+msgstr "Each room's history is kept until deleted"
+
+msgid "Изменение"
+msgstr "Edit"
+
+msgid "Ответ"
+msgstr "Reply"
+
+msgid "Фото прикреплено"
+msgstr "Photo attached"
+
+msgid "Сообщение"
+msgstr "Message"
+
+msgid "Ответить"
+msgstr "Reply"
+
+msgid "Копировать"
+msgstr "Copy"
+
+msgid "Изменить"
+msgstr "Edit"
+
+msgid "Удалить"
+msgstr "Delete"
+
+msgid "Удалить сообщение?"
+msgstr "Delete the message?"
+
+msgid "Сообщение будет удалено у всех участников комнаты."
+msgstr "The message will be deleted for all room participants."
+
+msgid "Совместный просмотр"
+msgstr "Watch together"
+
+msgid "Открыть библиотеку"
+msgstr "Open library"
+
+msgid "Нет связи — отправка недоступна"
+msgstr "No connection — sending is unavailable"
+
+msgid "Развернуть чат"
+msgstr "Expand chat"
+
+msgid "Открыть чат"
+msgstr "Open chat"
+
+msgid "Звук и калибровка"
+msgstr "Sound & calibration"
+
+msgid "Диагностика"
+msgstr "Diagnostics"
+
+msgid "Поиск по библиотеке"
+msgstr "Search library"
+
+msgid "Сканировать"
+msgstr "Scan"
+
+msgid "Ничего не найдено"
+msgstr "Nothing found"
+
+msgid "Библиотека пуста"
+msgstr "Library is empty"
+
+msgid "Измените запрос или очистите поиск."
+msgstr "Change the query or clear the search."
+
+msgid "Добавьте видео вручную или найдите файлы в памяти устройства."
+msgstr "Add a video manually or find files in device storage."
+
+msgid "Сбросить поиск"
+msgstr "Clear search"
+
+msgid "Добавить фильм"
+msgstr "Add movie"
+
+msgid "Настройки"
+msgstr "Settings"
+
+msgid "Звук"
+msgstr "Sound"
+
+msgid "Сдвиг звука"
+msgstr "Audio offset"
+
+msgid "Подберите на слух, чтобы звук в наушниках совпадал у обоих."
+msgstr "Adjust by ear so the sound matches on both devices."
+
+msgid "Уведомления"
+msgstr "Notifications"
+
+msgid "Текст в уведомлениях"
+msgstr "Text in notifications"
+
+msgid "Показывать текст сообщения в уведомлении"
+msgstr "Show message text in notifications"
+
+msgid "Просмотр и энергия"
+msgstr "Playback & power"
+
+msgid "Не гасить экран в плеере"
+msgstr "Keep screen on in player"
+
+msgid "Пока идёт воспроизведение"
+msgstr "While playback is active"
+
+msgid "Экономия батареи"
+msgstr "Battery saver"
+
+msgid "Реже якоря и пинги во время просмотра"
+msgstr "Fewer anchors and pings during playback"
+
+msgid "Пауза в фоне"
+msgstr "Pause in background"
+
+msgid "Останавливать видео при сворачивании приложения"
+msgstr "Pause video when the app is in the background"
+
+msgid "Оформление"
+msgstr "Appearance"
+
+msgid "Тёмная тема"
+msgstr "Dark theme"
+
+msgid "Тёмные цвета интерфейса"
+msgstr "Dark interface colors"
+
+msgid "Язык"
+msgstr "Language"
+
+msgid "Язык интерфейса"
+msgstr "Interface language"
+
+msgid "Система"
+msgstr "System"
+
+msgid "Русский"
+msgstr "Russian"
+
+msgid "Безопасность"
+msgstr "Security"
+
+msgid "Переписка защищена"
+msgstr "Chat is protected"
+
+msgid "Скрыть"
+msgstr "Hide"
+
+msgid "Подробнее"
+msgstr "Details"
+
+msgid "AES-256-GCM. Ключ выводится из QR-кода или кода комнаты и эфемерных ключей ECDH и не передаётся по сети."
+msgstr "AES-256-GCM. The key is derived from the QR code or room code and ephemeral ECDH keys and is never sent over the network."
+
+msgid "Данные"
+msgstr "Data"
+
+msgid "Очистить историю сообщений"
+msgstr "Clear message history"
+
+msgid "Очистить историю?"
+msgstr "Clear history?"
+
+msgid "Все сохранённые истории чатов будут удалены с этого телефона безвозвратно."
+msgstr "All saved chat histories will be permanently deleted from this phone."
+
+msgid "Очистить историю комнат"
+msgstr "Clear room history"
+
+msgid "Отключиться от собеседника"
+msgstr "Disconnect from peer"
+
+msgid "Отключиться?"
+msgstr "Disconnect?"
+
+msgid "Журнал подключения, адреса и смещение часов."
+msgstr "Connection log, addresses and clock offset."
+
+msgid "Открыть диагностику"
+msgstr "Open diagnostics"
+
+msgid "TrainChat Rust · Slint 1.19 · локальная сеть без интернета"
+msgstr "TrainChat Rust · Slint 1.19 · local network, no internet"
+
+msgid "Соединение"
+msgstr "Connection"
+
+msgid "Собеседник подключён"
+msgstr "Peer connected"
+
+msgid "Роль"
+msgstr "Role"
+
+msgid "хост"
+msgstr "host"
+
+msgid "гость"
+msgstr "guest"
+
+msgid "Адреса"
+msgstr "Addresses"
+
+msgid "Ошибка"
+msgstr "Error"
+
+msgid "Смещение часов"
+msgstr "Clock offset"
+
+msgid "Замеров"
+msgstr "Samples"
+
+msgid "Сообщений"
+msgstr "Messages"
+
+msgid "Непрочитанных"
+msgstr "Unread"
+
+msgid "Если соединения нет: оба телефона должны быть в одной Wi-Fi-сети. Проверьте, что устройства подключены к одной сети."
+msgstr "If there is no connection: both phones must be on the same Wi-Fi network. Check that the devices are connected to the same network."
+
+msgid "Журнал"
+msgstr "Log"
+
+msgid "Пока пусто"
+msgstr "Empty for now"
+
+msgid "Поделиться журналом"
+msgstr "Share log"
+
+msgid "Главная"
+msgstr "Home"
+
+msgid "Создайте комнату на этом телефоне или присоединитесь к уже открытой."
+msgstr "Create a room on this phone or join an existing one."
+
+msgid "Отмена"
+msgstr "Cancel"
+
+msgid "Запрос на подключение"
+msgstr "Join request"
+
+msgid "Новый гость хочет войти в комнату"
+msgstr "A new guest wants to join the room"
+
+msgid "«{}» прошёл проверку кода комнаты."
+msgstr "\"{}\" passed the room code check."
+
+msgid "Подключите его, только если ждёте этого собеседника."
+msgstr "Approve only if you are expecting this peer."
+
+msgid "Отклонить"
+msgstr "Decline"
+
+msgid "Подключить"
+msgstr "Connect"

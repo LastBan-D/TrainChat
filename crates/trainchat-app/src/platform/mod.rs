@@ -6,6 +6,7 @@
 //! в Rust.
 
 use std::collections::VecDeque;
+use std::net::{Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -29,6 +30,32 @@ pub struct PickedVideo {
     pub path: String,
     pub size_bytes: Option<i64>,
     pub duration_ms: Option<i64>,
+}
+
+/// IPv4-адрес не-loopback интерфейса с длиной сетевого префикса
+/// (аналог `LocalAddresses.Entry` из старого Kotlin-приложения).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LocalIfaceAddress {
+    pub interface: String,
+    pub address: Ipv4Addr,
+    pub prefix_length: u8,
+}
+
+/// Параметры Wi-Fi сети: точка доступа хоста (NET-02) или сеть из QR-кода,
+/// к которой подключается гость.
+#[derive(Clone, PartialEq, Eq)]
+pub struct WifiCredentials {
+    pub ssid: String,
+    pub passphrase: String,
+}
+
+impl std::fmt::Debug for WifiCredentials {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WifiCredentials")
+            .field("ssid", &self.ssid)
+            .field("passphrase", &"***")
+            .finish()
+    }
 }
 
 /// События от платформы (Java-колбэки, диалоги выбора файлов).
@@ -102,6 +129,102 @@ pub trait Platform: Send + Sync {
     }
     fn player_is_ended(&self) -> bool {
         false
+    }
+
+    // Wi-Fi (NET-02, NET-04). На десктопе и в тестах по умолчанию это
+    // заглушки: хост продолжает работать в общей сети, гость — без Wi-Fi.
+
+    /// Поднимает локальную точку доступа (Android `LocalOnlyHotspot`).
+    ///
+    /// Блокирующий вызов (до 15 с), движок вызывает его из фонового потока.
+    /// Ошибка означает fallback на общую сеть, а не отказ комнаты.
+    fn start_hotspot(&self) -> std::result::Result<WifiCredentials, String> {
+        Err("локальная точка доступа Wi-Fi не поддерживается на этой платформе".into())
+    }
+
+    fn stop_hotspot(&self) {}
+
+    /// Подключает гостя к Wi-Fi сети хоста по SSID/паролю из QR-кода
+    /// (Android `WifiNetworkSpecifier`). Блокирующий вызов.
+    fn connect_wifi(&self, _ssid: &str, _passphrase: &str) -> std::result::Result<(), String> {
+        Err("подключение к Wi-Fi не поддерживается на этой платформе".into())
+    }
+
+    /// Освобождает запрошенную Wi-Fi сеть и callback после завершения сессии.
+    fn disconnect_wifi(&self) {}
+
+    /// Привязывает уже созданный сокет к выбранной Wi-Fi-сети (NET-04).
+    /// `true` — привязка не требуется (десктоп) или выполнена успешно.
+    fn bind_socket_to_wifi(&self, _fd: i32) -> bool {
+        true
+    }
+
+    /// IPv4-адреса не-loopback интерфейсов с префиксами; на Android берутся
+    /// через `NetworkInterface` (аналог Kotlin `LocalAddresses`).
+    fn local_addresses(&self) -> Vec<LocalIfaceAddress> {
+        Vec::new()
+    }
+
+    /// Адрес, к которому привязывать TCP-слушатель комнаты. `None` — запасной
+    /// вариант `0.0.0.0` (адрес интерфейса не определён).
+    fn host_bind_address(&self) -> Option<String> {
+        self.local_address()
+    }
+
+    /// Адрес назначения UDP-запроса поиска хоста (NET-03): по умолчанию
+    /// широковещательный `255.255.255.255:<port>`.
+    fn discovery_target(&self, port: u16) -> SocketAddr {
+        SocketAddr::from(([255, 255, 255, 255], port))
+    }
+}
+
+/// Разбирает строки `iface|addr|prefix` Java-моста (`WifiBridge.localAddressEntries`).
+pub fn parse_local_addresses(text: &str) -> Vec<LocalIfaceAddress> {
+    text.lines()
+        .filter_map(|line| {
+            let mut parts = line.split('|');
+            let interface = parts.next()?.trim();
+            let address: Ipv4Addr = parts.next()?.trim().parse().ok()?;
+            let prefix_length: u8 = parts.next()?.trim().parse().ok()?;
+            if interface.is_empty() || !(1..=32).contains(&prefix_length) {
+                return None;
+            }
+            Some(LocalIfaceAddress {
+                interface: interface.to_string(),
+                address,
+                prefix_length,
+            })
+        })
+        .collect()
+}
+
+/// Выбирает интерфейс комнаты в порядке приоритета Kotlin
+/// `RoomSubnet.roomInterface`: при активной точке доступа — `ap*`/`swlan*`/
+/// `wlan1`, затем Wi-Fi (`wlan*`), затем Ethernet (`eth*`).
+pub fn select_room_interface(
+    entries: &[LocalIfaceAddress],
+    hotspot: bool,
+) -> Option<&LocalIfaceAddress> {
+    let supported = || {
+        entries
+            .iter()
+            .filter(|entry| (1..=32).contains(&entry.prefix_length))
+    };
+    let access_point = supported().find(|entry| {
+        entry.interface.starts_with("ap")
+            || entry.interface.starts_with("swlan")
+            || entry.interface == "wlan1"
+    });
+    let wifi = supported().find(|entry| {
+        entry.interface.starts_with("wlan")
+            && access_point
+                .is_none_or(|ap| ap.interface != entry.interface || ap.address != entry.address)
+    });
+    let ethernet = supported().find(|entry| entry.interface.starts_with("eth"));
+    if hotspot {
+        access_point.or(wifi).or(ethernet)
+    } else {
+        wifi.or(ethernet)
     }
 }
 
@@ -238,7 +361,56 @@ pub fn default_device_name() -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::jni_call_failed;
+    use super::{LocalIfaceAddress, jni_call_failed, parse_local_addresses, select_room_interface};
+    use std::net::Ipv4Addr;
+
+    fn entry(interface: &str, address: [u8; 4], prefix_length: u8) -> LocalIfaceAddress {
+        LocalIfaceAddress {
+            interface: interface.into(),
+            address: Ipv4Addr::from(address),
+            prefix_length,
+        }
+    }
+
+    #[test]
+    fn local_address_entries_are_parsed_and_invalid_lines_skipped() {
+        let parsed = parse_local_addresses(
+            "wlan0|192.168.1.23|24\nap0|192.168.43.1|24\n\nbad|not-an-ip|24\neth0|10.0.0.5|33\n",
+        );
+        assert_eq!(
+            parsed,
+            vec![
+                entry("wlan0", [192, 168, 1, 23], 24),
+                entry("ap0", [192, 168, 43, 1], 24),
+            ]
+        );
+    }
+
+    #[test]
+    fn room_interface_prefers_hotspot_access_point_then_wifi_then_ethernet() {
+        let entries = vec![
+            entry("eth0", [10, 0, 0, 2], 24),
+            entry("wlan0", [192, 168, 1, 5], 24),
+            entry("ap0", [192, 168, 43, 1], 24),
+        ];
+        assert_eq!(
+            select_room_interface(&entries, true).map(|entry| entry.interface.as_str()),
+            Some("ap0")
+        );
+        assert_eq!(
+            select_room_interface(&entries, false).map(|entry| entry.interface.as_str()),
+            Some("wlan0")
+        );
+        let wired_only = vec![
+            entry("rmnet0", [10, 1, 0, 2], 24),
+            entry("eth0", [10, 0, 0, 2], 24),
+        ];
+        assert_eq!(
+            select_room_interface(&wired_only, true).map(|entry| entry.interface.as_str()),
+            Some("eth0")
+        );
+        assert!(select_room_interface(&[], true).is_none());
+    }
 
     #[test]
     fn pending_or_uncheckable_java_exception_fails_the_jni_call() {

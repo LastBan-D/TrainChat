@@ -2,6 +2,7 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::platform::WifiCredentials;
 use trainchat_core::diagnostics::LogLevel;
 use trainchat_core::model::ChatMessage;
 use trainchat_core::proto::{MediaInfo, Participant};
@@ -148,6 +149,9 @@ pub enum AppEvent {
         result: std::result::Result<Vec<u8>, String>,
     },
     Toast(String),
+    /// Точка доступа хоста поднялась (NET-02): креды нужно вписать в QR-код.
+    /// Пароль в `Debug` не печатается (редактированная реализация типа).
+    HotspotStarted(WifiCredentials),
 }
 
 pub fn now_millis() -> i64 {

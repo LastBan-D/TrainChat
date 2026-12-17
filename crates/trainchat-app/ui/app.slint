@@ -280,7 +280,7 @@ component TcTopBar inherits Rectangle {
         spacing: 4px;
         cross-axis-alignment: center;
         TcTextButton {
-            text: "Назад";
+            text: @tr("Назад");
             clicked => { root.back(); }
         }
         Text {
@@ -547,7 +547,7 @@ export component AppWindow inherits Window {
     in-out property <int> unread: 0;
     in-out property <string> unread-text: "";
     in-out property <length> chat-scroll-y: 0px;
-    in-out property <string> last-chat-preview: "Пока нет сообщений";
+    in-out property <string> last-chat-preview: @tr("Пока нет сообщений");
 
     // ── Плеер ─────────────────────────────────────────────────────────
     in-out property <bool> has-media: false;
@@ -573,7 +573,7 @@ export component AppWindow inherits Window {
     in-out property <[MovieItem]> movies;
     in-out property <[LogItem]> logs;
     in-out property <string> library-query: "";
-    in-out property <string> library-count-text: "Нет видео";
+    in-out property <string> library-count-text: @tr("Нет видео");
 
     // ── Настройки ─────────────────────────────────────────────────────
     in-out property <bool> pause-in-background: true;
@@ -581,21 +581,23 @@ export component AppWindow inherits Window {
     in-out property <bool> keep-awake: true;
     in-out property <bool> power-saving: false;
     in-out property <int> audio-offset-ms: 0;
-    in-out property <string> audio-offset-label: "0 мс";
+    in-out property <string> audio-offset-label: @tr("0 мс");
     in-out property <bool> crypto-expanded: false;
+    // Язык интерфейса: 0 — системный, 1 — русский, 2 — английский.
+    in-out property <int> language: 0;
 
     // ── Диагностика ───────────────────────────────────────────────────
-    in-out property <string> diag-offset-text: "нет замеров";
+    in-out property <string> diag-offset-text: @tr("нет замеров");
     in-out property <string> diag-samples-text: "0";
     in-out property <string> diag-messages-text: "0";
     in-out property <string> diag-unread-text: "0";
-    in-out property <string> diag-addresses-text: "Сетевых интерфейсов: 0";
+    in-out property <string> diag-addresses-text: @tr("Сетевых интерфейсов: 0");
 
     // ── Диалог подтверждения ──────────────────────────────────────────
     in-out property <bool> dialog-visible: false;
     in-out property <string> dialog-title: "";
     in-out property <string> dialog-body: "";
-    in-out property <string> dialog-confirm-text: "ОК";
+    in-out property <string> dialog-confirm-text: @tr("ОК");
     in-out property <string> dialog-action: "";
     in-out property <bool> dialog-danger: false;
 
@@ -656,6 +658,7 @@ export component AppWindow inherits Window {
     callback set-power-saving(bool);
     callback set-pause-background(bool);
     callback set-dark(bool);
+    callback set-language(int);
     callback copy-logs();
     callback library-query-edited(string);
 
@@ -706,8 +709,8 @@ export component AppWindow inherits Window {
                         vertical-stretch: 0;
                         spacing: 2px;
                         Text { text: "TrainChat"; color: Theme.on-background; font-size: 26px; font-weight: 700; }
-                        Text { text: "Кино рядом, без интернета"; color: Theme.on-surface-variant; font-size: 14px; }
-                        Text { text: "Локальная Wi-Fi-сеть · интернет не нужен"; color: Theme.on-surface-variant; font-size: 12px; font-weight: 500; }
+                        Text { text: @tr("Кино рядом, без интернета"); color: Theme.on-surface-variant; font-size: 14px; }
+                        Text { text: @tr("Локальная Wi-Fi-сеть · интернет не нужен"); color: Theme.on-surface-variant; font-size: 12px; font-weight: 500; }
                     }
 
                     // Hero-карточка
@@ -722,7 +725,7 @@ export component AppWindow inherits Window {
                             alignment: start;
                             spacing: 10px;
                             Text {
-                                text: root.connected ? "Комната открыта" : "Смотреть вместе";
+                                text: root.connected ? @tr("Комната открыта") : @tr("Смотреть вместе");
                                 color: Theme.on-primary-container;
                                 font-size: 20px;
                                 font-weight: 600;
@@ -730,7 +733,7 @@ export component AppWindow inherits Window {
                             }
                             Text {
                                 text: root.connected
-                                    ? (root.peer-name != "" ? "Собеседник: " + root.peer-name : root.status-detail)
+                                    ? (root.peer-name != "" ? @tr("Собеседник: {}", root.peer-name) : root.status-detail)
                                     : root.status-detail;
                                 color: Theme.on-primary-container;
                                 font-size: 14px;
@@ -742,26 +745,26 @@ export component AppWindow inherits Window {
                                 alignment: start;
                                 spacing: 8px;
                                 if root.connected : TcButton {
-                                    text: "Открыть просмотр";
+                                    text: @tr("Открыть просмотр");
                                     compact: true;
                                     width: 190px;
                                     clicked => { root.go-player(); }
                                 }
                                 if root.connected : TcButton {
-                                    text: root.unread > 0 ? "Чат · " + root.unread-text : "Чат";
+                                    text: root.unread > 0 ? @tr("Чат · {}", root.unread-text) : @tr("Чат");
                                     kind: 1;
                                     compact: true;
                                     width: root.unread > 0 ? 116px : 88px;
                                     clicked => { root.go-chat(); }
                                 }
                                 if !root.connected && root.status-kind == 0 : TcButton {
-                                    text: "Начать";
+                                    text: @tr("Начать");
                                     compact: true;
                                     width: 112px;
                                     clicked => { root.start-sheet = true; }
                                 }
                                 if !root.connected && root.status-kind != 0 : TcButton {
-                                    text: "Открыть комнату";
+                                    text: @tr("Открыть комнату");
                                     compact: true;
                                     width: 184px;
                                     clicked => { root.go-rooms(); }
@@ -771,8 +774,8 @@ export component AppWindow inherits Window {
                     }
 
                     if root.has-current-movie : TcSectionHeader {
-                        title: "Сейчас смотрите";
-                        action: "В библиотеку";
+                        title: @tr("Сейчас смотрите");
+                        action: @tr("В библиотеку");
                         action-clicked => { root.go-library(); }
                     }
                     if root.has-current-movie : Rectangle {
@@ -795,12 +798,12 @@ export component AppWindow inherits Window {
                                 Text { text: root.current-movie-title; color: Theme.on-surface; font-size: 16px; font-weight: 600; overflow: elide; }
                                 if root.current-movie-meta != "" : Text { text: root.current-movie-meta; color: Theme.on-surface-variant; font-size: 12px; font-weight: 500; overflow: elide; }
                             }
-                            TcButton { text: "Смотреть"; compact: true; horizontal-stretch: 0; clicked => { root.go-player(); } }
+                            TcButton { text: @tr("Смотреть"); compact: true; horizontal-stretch: 0; clicked => { root.go-player(); } }
                         }
                         TouchArea { clicked => { root.go-player(); } }
                     }
 
-                    if !root.has-current-movie : TcSectionHeader { title: "Библиотека"; }
+                    if !root.has-current-movie : TcSectionHeader { title: @tr("Библиотека"); }
                     if !root.has-current-movie : Rectangle {
                         height: 72px;
                         border-radius: 20px;
@@ -817,8 +820,8 @@ export component AppWindow inherits Window {
                                 horizontal-stretch: 1;
                                 alignment: center;
                                 spacing: 2px;
-                                Text { text: "Выберите фильм"; color: Theme.on-surface; font-size: 16px; font-weight: 600; overflow: elide; }
-                                Text { text: "Файл должен быть на обоих устройствах"; color: Theme.on-surface-variant; font-size: 14px; overflow: elide; }
+                                Text { text: @tr("Выберите фильм"); color: Theme.on-surface; font-size: 16px; font-weight: 600; overflow: elide; }
+                                Text { text: @tr("Файл должен быть на обоих устройствах"); color: Theme.on-surface-variant; font-size: 14px; overflow: elide; }
                             }
                             Text { text: "›"; color: Theme.on-surface; font-size: 24px; vertical-alignment: center; }
                         }
@@ -846,8 +849,8 @@ export component AppWindow inherits Window {
                     VerticalLayout {
                         vertical-stretch: 0;
                         spacing: 2px;
-                        Text { text: "Комнаты"; color: Theme.on-background; font-size: 24px; font-weight: 700; }
-                        Text { text: "Локальная сеть, без интернета"; color: Theme.on-surface-variant; font-size: 14px; }
+                        Text { text: @tr("Комнаты"); color: Theme.on-background; font-size: 24px; font-weight: 700; }
+                        Text { text: @tr("Локальная сеть, без интернета"); color: Theme.on-surface-variant; font-size: 14px; }
                     }
 
                     if root.has-room : Rectangle {
@@ -873,8 +876,8 @@ export component AppWindow inherits Window {
                                     horizontal-stretch: 1;
                                     alignment: center;
                                     spacing: 1px;
-                                    Text { text: root.is-host ? "Вы — ведущий" : "Вы — участник"; color: Theme.primary; font-size: 12px; font-weight: 500; }
-                                    Text { text: root.peer-name != "" ? root.peer-name : "Ожидаем участника"; color: Theme.on-surface; font-size: 20px; font-weight: 600; overflow: elide; }
+                                    Text { text: root.is-host ? @tr("Вы — ведущий") : @tr("Вы — участник"); color: Theme.primary; font-size: 12px; font-weight: 500; }
+                                    Text { text: root.peer-name != "" ? root.peer-name : @tr("Ожидаем участника"); color: Theme.on-surface; font-size: 20px; font-weight: 600; overflow: elide; }
                                 }
                                 HorizontalLayout {
                                     alignment: center;
@@ -895,7 +898,7 @@ export component AppWindow inherits Window {
                                         avatar-size: 26px;
                                     }
                                     Text {
-                                        text: participant.name + (participant.is-me ? " (вы)" : "");
+                                        text: participant.is-me ? @tr("{} (вы)", participant.name) : participant.name;
                                         color: Theme.on-surface;
                                         font-size: 14px;
                                         horizontal-stretch: 1;
@@ -910,7 +913,7 @@ export component AppWindow inherits Window {
                                     }
                                 }
                                 if root.connected && !root.is-host : TcTextButton {
-                                    text: root.i-ready ? "Я не готов" : "Я готов";
+                                    text: root.i-ready ? @tr("Я не готов") : @tr("Я готов");
                                     tint: Theme.primary;
                                     clicked => { root.toggle-ready(); }
                                 }
@@ -920,28 +923,28 @@ export component AppWindow inherits Window {
                                 alignment: start;
                                 spacing: 8px;
                                 if root.connected : TcButton {
-                                    text: "Смотреть";
+                                    text: @tr("Смотреть");
                                     icon: Paths.play;
                                     compact: true;
                                     width: 140px;
                                     clicked => { root.go-player(); }
                                 }
                                 if root.connected : TcButton {
-                                    text: "Чат";
+                                    text: @tr("Чат");
                                     kind: 1;
                                     compact: true;
                                     width: 84px;
                                     clicked => { root.go-chat(); }
                                 }
                                 TcButton {
-                                    text: "Закрыть";
+                                    text: @tr("Закрыть");
                                     kind: 3;
                                     compact: true;
                                     width: 92px;
                                     clicked => {
-                                        root.dialog-title = "Закрыть комнату?";
-                                        root.dialog-body = "Участники потеряют соединение с вами.";
-                                        root.dialog-confirm-text = "Закрыть";
+                                        root.dialog-title = @tr("Закрыть комнату?");
+                                        root.dialog-body = @tr("Участники потеряют соединение с вами.");
+                                        root.dialog-confirm-text = @tr("Закрыть");
                                         root.dialog-action = "close_room";
                                         root.dialog-danger = false;
                                         root.dialog-visible = true;
@@ -954,8 +957,8 @@ export component AppWindow inherits Window {
                     if !root.has-room : HorizontalLayout {
                         height: 48px;
                         spacing: 12px;
-                        TcButton { text: "Создать комнату"; clicked => { root.go-create(); } }
-                        TcButton { text: "Присоединиться"; kind: 1; clicked => { root.go-join(); } }
+                        TcButton { text: @tr("Создать комнату"); clicked => { root.go-create(); } }
+                        TcButton { text: @tr("Присоединиться"); kind: 1; clicked => { root.go-join(); } }
                     }
 
                     if root.status-kind == 4 && root.status-text != "" : Rectangle {
@@ -968,18 +971,18 @@ export component AppWindow inherits Window {
                             width: parent.width - 32px;
                             alignment: start;
                             spacing: 4px;
-                            Text { text: "Не удалось подключиться"; color: Theme.on-error-container; font-size: 16px; font-weight: 600; }
+                            Text { text: @tr("Не удалось подключиться"); color: Theme.on-error-container; font-size: 16px; font-weight: 600; }
                             Text { text: root.status-detail; color: Theme.on-error-container; font-size: 14px; wrap: word-wrap; }
                         }
                     }
 
                     TcSectionHeader {
-                        title: "Недавние комнаты";
-                        action: root.rooms.length > 0 ? "Очистить" : "";
+                        title: @tr("Недавние комнаты");
+                        action: root.rooms.length > 0 ? @tr("Очистить") : "";
                         action-clicked => {
-                            root.dialog-title = "Очистить историю комнат?";
-                            root.dialog-body = "Недавние комнаты и вся история переписки будут удалены с этого телефона безвозвратно.";
-                            root.dialog-confirm-text = "Очистить";
+                            root.dialog-title = @tr("Очистить историю комнат?");
+                            root.dialog-body = @tr("Недавние комнаты и вся история переписки будут удалены с этого телефона безвозвратно.");
+                            root.dialog-confirm-text = @tr("Очистить");
                             root.dialog-action = "clear_rooms";
                             root.dialog-danger = false;
                             root.dialog-visible = true;
@@ -987,7 +990,7 @@ export component AppWindow inherits Window {
                     }
 
                     if root.rooms.length == 0 : Text {
-                        text: "Здесь появятся комнаты, к которым вы подключались.";
+                        text: @tr("Здесь появятся комнаты, к которым вы подключались.");
                         color: Theme.on-surface-variant;
                         font-size: 14px;
                     }
@@ -1018,7 +1021,7 @@ export component AppWindow inherits Window {
                     }
 
                     Text {
-                        text: "Нажмите на комнату, чтобы подключиться снова.";
+                        text: @tr("Нажмите на комнату, чтобы подключиться снова.");
                         color: Theme.on-surface-variant;
                         font-size: 12px;
                         font-weight: 500;
@@ -1033,7 +1036,7 @@ export component AppWindow inherits Window {
             background: Theme.background;
             VerticalLayout {
                 spacing: 0px;
-                TcTopBar { title: "Новая комната"; back => { root.go-back(); } }
+                TcTopBar { title: @tr("Новая комната"); back => { root.go-back(); } }
                 ScrollView {
                     vertical-stretch: 1;
                     width: parent.width;
@@ -1046,7 +1049,7 @@ export component AppWindow inherits Window {
                         spacing: 14px;
 
                         Text {
-                            text: "Создайте комнату и покажите QR-код второму устройству.";
+                            text: @tr("Создайте комнату и покажите QR-код второму устройству.");
                             color: Theme.on-surface-variant;
                             font-size: 14px;
                             wrap: word-wrap;
@@ -1062,9 +1065,9 @@ export component AppWindow inherits Window {
                                 width: parent.width - 32px;
                                 alignment: start;
                                 spacing: 8px;
-                                Text { text: "Как подключить гостя"; color: Theme.on-surface; font-size: 16px; font-weight: 600; }
+                                Text { text: @tr("Как подключить гостя"); color: Theme.on-surface; font-size: 16px; font-weight: 600; }
                                 Text {
-                                    text: "Оба устройства должны быть в одной Wi-Fi-сети. Нажмите «Создать комнату» и покажите QR-код гостю — он отсканирует его в приложении.";
+                                    text: @tr("Оба устройства должны быть в одной Wi-Fi-сети. Нажмите «Создать комнату» и покажите QR-код гостю — он отсканирует его в приложении.");
                                     color: Theme.on-surface-variant;
                                     font-size: 14px;
                                     wrap: word-wrap;
@@ -1072,12 +1075,12 @@ export component AppWindow inherits Window {
                             }
                         }
                         if root.room-code == "" : TcButton {
-                            text: "Создать комнату";
+                            text: @tr("Создать комнату");
                             icon: Paths.plus;
                             clicked => { root.create-room(); }
                         }
                         if root.room-code == "" : TcButton {
-                            text: "Присоединиться";
+                            text: @tr("Присоединиться");
                             kind: 2;
                             icon: Paths.person;
                             clicked => { root.go-join(); }
@@ -1093,7 +1096,7 @@ export component AppWindow inherits Window {
                                 width: parent.width - 32px;
                                 alignment: start;
                                 spacing: 8px;
-                                Text { text: "Покажите этот код гостю"; color: Theme.on-surface; font-size: 16px; font-weight: 600; horizontal-alignment: center; }
+                                Text { text: @tr("Покажите этот код гостю"); color: Theme.on-surface; font-size: 16px; font-weight: 600; horizontal-alignment: center; }
                                 HorizontalLayout {
                                     alignment: center;
                                     Rectangle {
@@ -1104,14 +1107,14 @@ export component AppWindow inherits Window {
                                         Image { source: root.qr-image; x: 8px; y: 8px; width: parent.width - 16px; height: parent.height - 16px; image-fit: contain; }
                                     }
                                 }
-                                Text { text: "Ключ: " + root.room-fingerprint; color: Theme.on-surface-variant; font-size: 12px; font-weight: 500; horizontal-alignment: center; }
-                                Text { text: "Адрес: " + (root.host-address == "" ? "не определён" : root.host-address) + ":" + root.port; color: Theme.on-surface-variant; font-size: 12px; horizontal-alignment: center; wrap: word-wrap; }
+                                Text { text: @tr("Ключ: {}", root.room-fingerprint); color: Theme.on-surface-variant; font-size: 12px; font-weight: 500; horizontal-alignment: center; }
+                                Text { text: @tr("Адрес: {}:{}", root.host-address == "" ? @tr("не определён") : root.host-address, root.port); color: Theme.on-surface-variant; font-size: 12px; horizontal-alignment: center; wrap: word-wrap; }
                                 HorizontalLayout {
                                     alignment: center;
-                                    TcTextButton { text: "Скопировать код комнаты"; clicked => { root.copy-code(); } }
+                                    TcTextButton { text: @tr("Скопировать код комнаты"); clicked => { root.copy-code(); } }
                                 }
                                 Text {
-                                    text: "Код содержит ключ шифрования — отправляйте его только гостю.";
+                                    text: @tr("Код содержит ключ шифрования — отправляйте его только гостю.");
                                     color: Theme.on-surface-variant;
                                     font-size: 12px;
                                     font-weight: 500;
@@ -1121,12 +1124,12 @@ export component AppWindow inherits Window {
                                 HorizontalLayout {
                                     alignment: center;
                                     TcTextButton {
-                                        text: root.show-code ? "Скрыть код" : "Показать код";
+                                        text: root.show-code ? @tr("Скрыть код") : @tr("Показать код");
                                         clicked => { root.show-code = !root.show-code; }
                                     }
                                 }
                                 if root.show-code : Text {
-                                    text: "Если камера недоступна, отправьте гостю этот код и попросите вставить его на экране «Присоединиться».";
+                                    text: @tr("Если камера недоступна, отправьте гостю этот код и попросите вставить его на экране «Присоединиться».");
                                     color: Theme.on-surface-variant;
                                     font-size: 12px;
                                     font-weight: 500;
@@ -1165,13 +1168,13 @@ export component AppWindow inherits Window {
                                 width: parent.width - 32px;
                                 alignment: start;
                                 spacing: 6px;
-                                Text { text: "Гость подключён"; color: Theme.on-primary-container; font-size: 16px; font-weight: 600; }
-                                Text { text: "Можно переходить к совместному просмотру."; color: Theme.on-primary-container; font-size: 14px; }
+                                Text { text: @tr("Гость подключён"); color: Theme.on-primary-container; font-size: 16px; font-weight: 600; }
+                                Text { text: @tr("Можно переходить к совместному просмотру."); color: Theme.on-primary-container; font-size: 14px; }
                                 HorizontalLayout {
                                     height: 40px;
                                     alignment: start;
                                     TcTextButton {
-                                        text: "Открыть комнату";
+                                        text: @tr("Открыть комнату");
                                         tint: Theme.on-primary-container;
                                         clicked => { root.go-chat(); }
                                     }
@@ -1180,12 +1183,12 @@ export component AppWindow inherits Window {
                         }
 
                         if root.room-code != "" : TcButton {
-                            text: "Закрыть комнату";
+                            text: @tr("Закрыть комнату");
                             kind: 1;
                             clicked => {
-                                root.dialog-title = "Закрыть комнату?";
-                                root.dialog-body = "Участники потеряют соединение с вами.";
-                                root.dialog-confirm-text = "Закрыть";
+                                root.dialog-title = @tr("Закрыть комнату?");
+                                root.dialog-body = @tr("Участники потеряют соединение с вами.");
+                                root.dialog-confirm-text = @tr("Закрыть");
                                 root.dialog-action = "close_room";
                                 root.dialog-danger = false;
                                 root.dialog-visible = true;
@@ -1202,7 +1205,7 @@ export component AppWindow inherits Window {
             background: Theme.background;
             VerticalLayout {
                 spacing: 0px;
-                TcTopBar { title: "Присоединиться"; back => { root.go-back(); } }
+                TcTopBar { title: @tr("Присоединиться"); back => { root.go-back(); } }
                 ScrollView {
                     vertical-stretch: 1;
                     width: parent.width;
@@ -1223,14 +1226,14 @@ export component AppWindow inherits Window {
                                 width: parent.width - 36px;
                                 alignment: start;
                                 spacing: 8px;
-                                Text { text: "Подключено"; color: Theme.on-primary-container; font-size: 20px; font-weight: 600; }
-                                Text { text: root.peer-name != "" ? root.peer-name : "Собеседник"; color: Theme.on-primary-container; font-size: 14px; }
+                                Text { text: @tr("Подключено"); color: Theme.on-primary-container; font-size: 20px; font-weight: 600; }
+                                Text { text: root.peer-name != "" ? root.peer-name : @tr("Собеседник"); color: Theme.on-primary-container; font-size: 14px; }
                                 HorizontalLayout {
                                     height: 40px;
                                     alignment: start;
                                     spacing: 8px;
-                                    TcButton { text: "Смотреть"; compact: true; width: 130px; clicked => { root.go-player(); } }
-                                    TcButton { text: "Чат"; kind: 2; compact: true; width: 82px; clicked => { root.go-chat(); } }
+                                    TcButton { text: @tr("Смотреть"); compact: true; width: 130px; clicked => { root.go-player(); } }
+                                    TcButton { text: @tr("Чат"); kind: 2; compact: true; width: 82px; clicked => { root.go-chat(); } }
                                 }
                             }
                         }
@@ -1245,14 +1248,14 @@ export component AppWindow inherits Window {
                             vertical-stretch: 0;
                             spacing: 4px;
                             Text {
-                                text: root.status-kind == 2 && root.has-room ? "Восстанавливаем соединение…" : "Ищем устройство и подключаемся…";
+                                text: root.status-kind == 2 && root.has-room ? @tr("Восстанавливаем соединение…") : @tr("Ищем устройство и подключаемся…");
                                 color: Theme.on-surface;
                                 font-size: 16px;
                                 font-weight: 600;
                                 horizontal-alignment: center;
                             }
                             Text {
-                                text: "Проверьте, что оба устройства подключены к одной Wi-Fi-сети.";
+                                text: @tr("Проверьте, что оба устройства подключены к одной Wi-Fi-сети.");
                                 color: Theme.on-surface-variant;
                                 font-size: 14px;
                                 horizontal-alignment: center;
@@ -1261,7 +1264,7 @@ export component AppWindow inherits Window {
                         }
 
                         if !root.connected : Text {
-                            text: "Наведите камеру на QR-код ведущего";
+                            text: @tr("Наведите камеру на QR-код ведущего");
                             color: Theme.on-surface-variant;
                             font-size: 14px;
                             horizontal-alignment: center;
@@ -1278,9 +1281,9 @@ export component AppWindow inherits Window {
                                     background: Theme.primary-container;
                                     TcIcon { icon: Paths.camera; tint: Theme.on-primary-container; x: 18px; y: 18px; width: 36px; height: 36px; }
                                 }
-                                Text { text: "QR-код комнаты"; color: Theme.on-surface; font-size: 16px; font-weight: 600; horizontal-alignment: center; }
+                                Text { text: @tr("QR-код комнаты"); color: Theme.on-surface; font-size: 16px; font-weight: 600; horizontal-alignment: center; }
                                 TcButton {
-                                    text: "Сканировать QR-код";
+                                    text: @tr("Сканировать QR-код");
                                     icon: Paths.camera;
                                     compact: true;
                                     width: 200px;
@@ -1303,7 +1306,7 @@ export component AppWindow inherits Window {
                                 HorizontalLayout {
                                     height: 40px;
                                     alignment: center;
-                                    TcTextButton { text: "Повторить"; clicked => { root.join-room(); } }
+                                    TcTextButton { text: @tr("Повторить"); clicked => { root.join-room(); } }
                                 }
                             }
                         }
@@ -1312,7 +1315,7 @@ export component AppWindow inherits Window {
                             height: 40px;
                             alignment: center;
                             TcTextButton {
-                                text: root.join-advanced ? "Скрыть дополнительные способы" : "Другие способы подключения";
+                                text: root.join-advanced ? @tr("Скрыть дополнительные способы") : @tr("Другие способы подключения");
                                 clicked => { root.join-advanced = !root.join-advanced; }
                             }
                         }
@@ -1320,20 +1323,20 @@ export component AppWindow inherits Window {
                         if !root.connected && root.join-advanced : VerticalLayout {
                             vertical-stretch: 0;
                             spacing: 8px;
-                            Text { text: "Код комнаты"; color: Theme.on-surface-variant; font-size: 12px; font-weight: 500; }
+                            Text { text: @tr("Код комнаты"); color: Theme.on-surface-variant; font-size: 12px; font-weight: 500; }
                             TcOutlinedField {
                                 text <=> root.join-code;
-                                placeholder: "Код комнаты";
+                                placeholder: @tr("Код комнаты");
                                 accepted(t) => { root.join-room(); }
                             }
                             TcButton {
-                                text: "Подключиться по коду";
+                                text: @tr("Подключиться по коду");
                                 kind: 2;
                                 enabled: root.join-code != "";
                                 clicked => { root.join-room(); }
                             }
                             Text {
-                                text: "Нет камеры? Вставьте код комнаты с экрана ведущего.";
+                                text: @tr("Нет камеры? Вставьте код комнаты с экрана ведущего.");
                                 color: Theme.on-surface-variant;
                                 font-size: 12px;
                                 font-weight: 500;
@@ -1342,17 +1345,17 @@ export component AppWindow inherits Window {
                             Rectangle { height: 4px; background: transparent; }
                             TcOutlinedField {
                                 text <=> root.join-host;
-                                placeholder: "Адрес хоста, например 192.168.43.1";
+                                placeholder: @tr("Адрес хоста, например 192.168.43.1");
                                 accepted(t) => { root.join-room(); }
                             }
                             TcButton {
-                                text: "Подключиться по адресу";
+                                text: @tr("Подключиться по адресу");
                                 kind: 2;
                                 enabled: root.join-host != "" && root.join-code != "";
                                 clicked => { root.join-room(); }
                             }
                             Text {
-                                text: "Адрес нужен, если хост в общей Wi-Fi-сети. Для ручного ввода вставьте код комнаты (PSK или код из QR-кода).";
+                                text: @tr("Адрес нужен, если хост в общей Wi-Fi-сети. Для ручного ввода вставьте код комнаты (PSK или код из QR-кода).");
                                 color: Theme.on-surface-variant;
                                 font-size: 12px;
                                 font-weight: 500;
@@ -1363,7 +1366,7 @@ export component AppWindow inherits Window {
                         if root.has-room && !root.connected : HorizontalLayout {
                             height: 40px;
                             alignment: center;
-                            TcTextButton { text: "Отменить подключение"; clicked => { root.cancel-join(); } }
+                            TcTextButton { text: @tr("Отменить подключение"); clicked => { root.cancel-join(); } }
                         }
                     }
                 }
@@ -1386,27 +1389,27 @@ export component AppWindow inherits Window {
                         padding-right: 4px;
                         spacing: 2px;
                         cross-axis-alignment: center;
-                        TcTextButton { text: "Назад"; clicked => { root.go-back(); } }
+                        TcTextButton { text: @tr("Назад"); clicked => { root.go-back(); } }
                         VerticalLayout {
                             horizontal-stretch: 1;
                             alignment: center;
                             spacing: 0px;
                             Text {
-                                text: root.peer-name != "" ? root.peer-name : "Чат";
+                                text: root.peer-name != "" ? root.peer-name : @tr("Чат");
                                 color: Theme.on-surface;
                                 font-size: 20px;
                                 font-weight: 600;
                                 overflow: elide;
                             }
-                            if !root.connected : Text { text: "не подключено"; color: Theme.on-surface-variant; font-size: 12px; font-weight: 500; }
-                            if root.connected && root.typing-text != "" : Text { text: "печатает…"; color: Theme.on-surface-variant; font-size: 12px; font-weight: 500; }
+                            if !root.connected : Text { text: @tr("не подключено"); color: Theme.on-surface-variant; font-size: 12px; font-weight: 500; }
+                            if root.connected && root.typing-text != "" : Text { text: @tr("печатает…"); color: Theme.on-surface-variant; font-size: 12px; font-weight: 500; }
                         }
                         TcIconButton {
                             icon: Paths.more;
                             clicked => {
-                                root.dialog-title = "Отключиться от комнаты?";
-                                root.dialog-body = "Комната закроется для всех участников.";
-                                root.dialog-confirm-text = "Отключиться";
+                                root.dialog-title = @tr("Отключиться от комнаты?");
+                                root.dialog-body = @tr("Комната закроется для всех участников.");
+                                root.dialog-confirm-text = @tr("Отключиться");
                                 root.dialog-action = "disconnect";
                                 root.dialog-danger = true;
                                 root.dialog-visible = true;
@@ -1426,8 +1429,8 @@ export component AppWindow inherits Window {
                         width: parent.width - 32px;
                         height: parent.height;
                         text: root.status-kind == 1 || root.status-kind == 2
-                            ? "Связь потеряна. Сообщения отправятся после восстановления."
-                            : "Нет соединения с комнатой.";
+                            ? @tr("Связь потеряна. Сообщения отправятся после восстановления.")
+                            : @tr("Нет соединения с комнатой.");
                         color: Theme.on-secondary-container;
                         font-size: 12px;
                         font-weight: 500;
@@ -1447,9 +1450,9 @@ export component AppWindow inherits Window {
                         spacing: 4px;
                         padding-left: 24px;
                         padding-right: 24px;
-                        Text { text: "Пока нет сообщений"; color: Theme.on-surface; font-size: 16px; font-weight: 600; horizontal-alignment: center; }
-                        Text { text: "Напишите первым — сообщение появится у собеседника."; color: Theme.on-surface-variant; font-size: 14px; horizontal-alignment: center; wrap: word-wrap; }
-                        if root.connected : TcTextButton { text: "Отправить «Привет!»"; clicked => { root.send-greeting(); } }
+                        Text { text: @tr("Пока нет сообщений"); color: Theme.on-surface; font-size: 16px; font-weight: 600; horizontal-alignment: center; }
+                        Text { text: @tr("Напишите первым — сообщение появится у собеседника."); color: Theme.on-surface-variant; font-size: 14px; horizontal-alignment: center; wrap: word-wrap; }
+                        if root.connected : TcTextButton { text: @tr("Отправить «Привет!»"); clicked => { root.send-greeting(); } }
                     }
 
                     if root.messages.length > 0 : ScrollView {
@@ -1511,7 +1514,7 @@ export component AppWindow inherits Window {
                                             }
                                         }
                                         if msg.deleted : Text {
-                                            text: "Сообщение удалено";
+                                            text: @tr("Сообщение удалено");
                                             color: Theme.on-surface-variant;
                                             font-size: 14px;
                                             font-italic: true;
@@ -1577,7 +1580,7 @@ export component AppWindow inherits Window {
                         padding-left: 16px;
                         padding-right: 16px;
                         Text {
-                            text: "История каждой комнаты хранится до удаления";
+                            text: @tr("История каждой комнаты хранится до удаления");
                             color: Theme.on-surface-variant;
                             font-size: 12px;
                             font-weight: 500;
@@ -1596,7 +1599,7 @@ export component AppWindow inherits Window {
                             horizontal-stretch: 1;
                             alignment: center;
                             spacing: 0px;
-                            Text { text: root.editing ? "Изменение" : "Ответ"; color: Theme.primary; font-size: 12px; font-weight: 500; }
+                            Text { text: root.editing ? @tr("Изменение") : @tr("Ответ"); color: Theme.primary; font-size: 12px; font-weight: 500; }
                             Text { text: root.reply-preview; color: Theme.on-surface; font-size: 12px; overflow: elide; }
                         }
                         TcIconButton { icon: Paths.close; clicked => { root.cancel-composer-mode(); } }
@@ -1612,7 +1615,7 @@ export component AppWindow inherits Window {
                             width: 52px; height: 52px; border-radius: 10px; background: Theme.surface-variant; clip: true;
                             Image { x: 0; y: 0; width: parent.width; height: parent.height; source: root.pending-image; image-fit: cover; }
                         }
-                        Text { text: "Фото прикреплено"; color: Theme.on-surface; font-size: 14px; vertical-alignment: center; horizontal-stretch: 1; }
+                        Text { text: @tr("Фото прикреплено"); color: Theme.on-surface; font-size: 14px; vertical-alignment: center; horizontal-stretch: 1; }
                         TcIconButton { icon: Paths.close; tint: Theme.error; clicked => { root.cancel-image(); } }
                     }
 
@@ -1627,7 +1630,7 @@ export component AppWindow inherits Window {
                         TcIconButton { icon: Paths.attach; clicked => { root.attach-image(); } }
                         TcOutlinedField {
                             text <=> root.composer-text;
-                            placeholder: "Сообщение";
+                            placeholder: @tr("Сообщение");
                             multiline: false;
                             height: 52px;
                             edited(t) => { root.composer-edited(t); }
@@ -1676,17 +1679,17 @@ export component AppWindow inherits Window {
                         spacing: 0px;
                         Rectangle {
                             height: 40px; background: transparent;
-                            Text { x: 12px; y: 0; height: parent.height; text: "Ответить"; color: Theme.on-surface; font-size: 14px; vertical-alignment: center; }
+                            Text { x: 12px; y: 0; height: parent.height; text: @tr("Ответить"); color: Theme.on-surface; font-size: 14px; vertical-alignment: center; }
                             TouchArea { clicked => { root.reply-selected(); } }
                         }
                         if root.selected-preview != "" : Rectangle {
                             height: 40px; background: transparent;
-                            Text { x: 12px; y: 0; height: parent.height; text: "Копировать"; color: Theme.on-surface; font-size: 14px; vertical-alignment: center; }
+                            Text { x: 12px; y: 0; height: parent.height; text: @tr("Копировать"); color: Theme.on-surface; font-size: 14px; vertical-alignment: center; }
                             TouchArea { clicked => { root.copy-selected(); root.clear-selection(); } }
                         }
                         if root.selected-mine && !root.selected-deleted && !root.selected-has-image : Rectangle {
                             height: 40px; background: transparent;
-                            Text { x: 12px; y: 0; height: parent.height; text: "Изменить"; color: Theme.on-surface; font-size: 14px; vertical-alignment: center; }
+                            Text { x: 12px; y: 0; height: parent.height; text: @tr("Изменить"); color: Theme.on-surface; font-size: 14px; vertical-alignment: center; }
                             TouchArea { clicked => { root.edit-selected(); } }
                         }
                         Rectangle {
@@ -1706,12 +1709,12 @@ export component AppWindow inherits Window {
                         }
                         if root.selected-mine && !root.selected-deleted : Rectangle {
                             height: 40px; background: transparent;
-                            Text { x: 12px; y: 0; height: parent.height; text: "Удалить"; color: Theme.on-surface; font-size: 14px; vertical-alignment: center; }
+                            Text { x: 12px; y: 0; height: parent.height; text: @tr("Удалить"); color: Theme.on-surface; font-size: 14px; vertical-alignment: center; }
                             TouchArea {
                                 clicked => {
-                                    root.dialog-title = "Удалить сообщение?";
-                                    root.dialog-body = "Сообщение будет удалено у всех участников комнаты.";
-                                    root.dialog-confirm-text = "Удалить";
+                                    root.dialog-title = @tr("Удалить сообщение?");
+                                    root.dialog-body = @tr("Сообщение будет удалено у всех участников комнаты.");
+                                    root.dialog-confirm-text = @tr("Удалить");
                                     root.dialog-action = "delete_message";
                                     root.dialog-danger = true;
                                     root.dialog-visible = true;
@@ -1739,9 +1742,9 @@ export component AppWindow inherits Window {
                         padding-right: 4px;
                         spacing: 2px;
                         cross-axis-alignment: center;
-                        TcTextButton { text: "Назад"; tint: #FFFFFF; clicked => { root.player-menu = false; root.go-back(); } }
+                        TcTextButton { text: @tr("Назад"); tint: #FFFFFF; clicked => { root.player-menu = false; root.go-back(); } }
                         Text {
-                            text: root.media-title != "" ? root.media-title : "Совместный просмотр";
+                            text: root.media-title != "" ? root.media-title : @tr("Совместный просмотр");
                             color: #FFFFFF;
                             font-size: 16px;
                             font-weight: 600;
@@ -1777,7 +1780,7 @@ export component AppWindow inherits Window {
                         spacing: 10px;
                         height: 28px;
                         for participant in root.participants : Text {
-                            text: participant.name + (participant.is-me ? " (вы)" : "") + (participant.ready ? " ✓" : " …");
+                            text: (participant.is-me ? @tr("{} (вы)", participant.name) : participant.name) + (participant.ready ? " ✓" : " …");
                             color: #FFFFFF;
                             font-size: 11px;
                             overflow: elide;
@@ -1805,8 +1808,8 @@ export component AppWindow inherits Window {
                     if !root.has-player-media : VerticalLayout {
                         alignment: center;
                         spacing: 8px;
-                        Text { text: "Выберите фильм"; color: #FFFFFF; font-size: 20px; font-weight: 600; horizontal-alignment: center; }
-                        TcTextButton { text: "Открыть библиотеку"; tint: #FFFFFF; clicked => { root.go-library(); } }
+                        Text { text: @tr("Выберите фильм"); color: #FFFFFF; font-size: 20px; font-weight: 600; horizontal-alignment: center; }
+                        TcTextButton { text: @tr("Открыть библиотеку"); tint: #FFFFFF; clicked => { root.go-library(); } }
                     }
                 }
 
@@ -1888,22 +1891,22 @@ export component AppWindow inherits Window {
                                 horizontal-stretch: 1;
                                 alignment: center;
                                 spacing: 2px;
-                                Text { text: root.unread > 0 ? "Чат · " + root.unread-text : "Чат"; color: Theme.on-surface; font-size: 16px; font-weight: 600; }
+                                Text { text: root.unread > 0 ? @tr("Чат · {}", root.unread-text) : @tr("Чат"); color: Theme.on-surface; font-size: 16px; font-weight: 600; }
                                 Text {
-                                    text: root.connected ? root.last-chat-preview : "Нет связи — отправка недоступна";
+                                    text: root.connected ? root.last-chat-preview : @tr("Нет связи — отправка недоступна");
                                     color: root.connected ? Theme.on-surface-variant : Theme.error;
                                     font-size: 12px;
                                     overflow: elide;
                                 }
                             }
-                            TcTextButton { text: "Развернуть чат"; clicked => { root.go-chat(); } }
+                            TcTextButton { text: @tr("Развернуть чат"); clicked => { root.go-chat(); } }
                         }
                         HorizontalLayout {
                             height: 48px;
                             padding-right: 12px;
                             alignment: end;
                             cross-axis-alignment: center;
-                            TcTextButton { text: "Открыть чат"; clicked => { root.go-chat(); } }
+                            TcTextButton { text: @tr("Открыть чат"); clicked => { root.go-chat(); } }
                         }
                     }
                 }
@@ -1927,17 +1930,17 @@ export component AppWindow inherits Window {
                         x: 0px; y: 8px; width: parent.width; height: parent.height - 16px; alignment: start; spacing: 0px;
                         Rectangle {
                             height: 42px; background: transparent;
-                            Text { x: 12px; y: 0; height: parent.height; text: "Звук и калибровка"; color: Theme.on-surface; font-size: 14px; vertical-alignment: center; }
+                            Text { x: 12px; y: 0; height: parent.height; text: @tr("Звук и калибровка"); color: Theme.on-surface; font-size: 14px; vertical-alignment: center; }
                             TouchArea { clicked => { root.player-menu = false; root.go-settings(); } }
                         }
                         Rectangle {
                             height: 42px; background: transparent;
-                            Text { x: 12px; y: 0; height: parent.height; text: "Диагностика"; color: Theme.on-surface; font-size: 14px; vertical-alignment: center; }
+                            Text { x: 12px; y: 0; height: parent.height; text: @tr("Диагностика"); color: Theme.on-surface; font-size: 14px; vertical-alignment: center; }
                             TouchArea { clicked => { root.player-menu = false; root.go-diagnostics(); } }
                         }
                         Rectangle {
                             height: 42px; background: transparent;
-                            Text { x: 12px; y: 0; height: parent.height; text: "Открыть библиотеку"; color: Theme.on-surface; font-size: 14px; vertical-alignment: center; }
+                            Text { x: 12px; y: 0; height: parent.height; text: @tr("Открыть библиотеку"); color: Theme.on-surface; font-size: 14px; vertical-alignment: center; }
                             TouchArea { clicked => { root.player-menu = false; root.go-library(); } }
                         }
                     }
@@ -1959,7 +1962,7 @@ export component AppWindow inherits Window {
                     padding-bottom: 4px;
                     spacing: 0px;
                     cross-axis-alignment: center;
-                    Text { text: "Библиотека"; color: Theme.on-surface; font-size: 20px; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; }
+                    Text { text: @tr("Библиотека"); color: Theme.on-surface; font-size: 20px; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; }
                     Rectangle {
                         width: 40px; height: 40px; background: transparent;
                         TcIcon { icon: Paths.list; tint: Theme.on-surface-variant; x: 8px; y: 8px; width: 24px; height: 24px; }
@@ -1981,7 +1984,7 @@ export component AppWindow inherits Window {
                         TcIcon { icon: Paths.search; tint: Theme.on-surface-variant; x: 14px; y: 16px; width: 24px; height: 24px; }
                         if root.library-query == "" : Text {
                             x: 50px; y: 0; width: parent.width - 64px; height: parent.height;
-                            text: "Поиск по библиотеке"; color: Theme.on-surface-variant; font-size: 16px; vertical-alignment: center;
+                            text: @tr("Поиск по библиотеке"); color: Theme.on-surface-variant; font-size: 16px; vertical-alignment: center;
                         }
                         TextInput {
                             x: 50px; y: 0; width: parent.width - 64px; height: parent.height;
@@ -2002,7 +2005,7 @@ export component AppWindow inherits Window {
                     padding-bottom: 2px;
                     spacing: 8px;
                     Text { text: root.library-count-text; color: Theme.on-surface-variant; font-size: 12px; font-weight: 500; vertical-alignment: center; horizontal-stretch: 1; }
-                    TcTextButton { text: "Сканировать"; clicked => { root.pick-movie(); } }
+                    TcTextButton { text: @tr("Сканировать"); clicked => { root.pick-movie(); } }
                 }
 
                 if root.movies.length == 0 : Rectangle {
@@ -2020,17 +2023,17 @@ export component AppWindow inherits Window {
                             TcIcon { icon: Paths.list; tint: Theme.on-primary-container; x: 18px; y: 18px; width: 28px; height: 28px; }
                         }
                         Text {
-                            text: root.library-query != "" ? "Ничего не найдено" : "Библиотека пуста";
+                            text: root.library-query != "" ? @tr("Ничего не найдено") : @tr("Библиотека пуста");
                             color: Theme.on-surface; font-size: 16px; font-weight: 600; horizontal-alignment: center;
                         }
                         Text {
                             text: root.library-query != ""
-                                ? "Измените запрос или очистите поиск."
-                                : "Добавьте видео вручную или найдите файлы в памяти устройства.";
+                                ? @tr("Измените запрос или очистите поиск.")
+                                : @tr("Добавьте видео вручную или найдите файлы в памяти устройства.");
                             color: Theme.on-surface-variant; font-size: 14px; horizontal-alignment: center; wrap: word-wrap;
                         }
                         TcButton {
-                            text: root.library-query != "" ? "Сбросить поиск" : "Добавить фильм";
+                            text: root.library-query != "" ? @tr("Сбросить поиск") : @tr("Добавить фильм");
                             kind: 2;
                             compact: true;
                             width: 176px;
@@ -2098,7 +2101,7 @@ export component AppWindow inherits Window {
                     padding-right: 16px;
                     padding-top: 4px;
                     padding-bottom: 4px;
-                    Text { text: "Настройки"; color: Theme.on-surface; font-size: 20px; font-weight: 600; vertical-alignment: center; }
+                    Text { text: @tr("Настройки"); color: Theme.on-surface; font-size: 20px; font-weight: 600; vertical-alignment: center; }
                 }
                 ScrollView {
                     vertical-stretch: 1;
@@ -2111,7 +2114,7 @@ export component AppWindow inherits Window {
                         padding-bottom: 28px;
                         spacing: 10px;
 
-                        TcSectionHeader { title: "Звук"; }
+                        TcSectionHeader { title: @tr("Звук"); }
                         Rectangle {
                             height: sound-layout.preferred-height + 32px;
                             border-radius: 18px;
@@ -2123,7 +2126,7 @@ export component AppWindow inherits Window {
                                 spacing: 4px;
                                 HorizontalLayout {
                                     height: 24px;
-                                    Text { text: "Сдвиг звука"; color: Theme.on-surface; font-size: 16px; horizontal-stretch: 1; vertical-alignment: center; }
+                                    Text { text: @tr("Сдвиг звука"); color: Theme.on-surface; font-size: 16px; horizontal-stretch: 1; vertical-alignment: center; }
                                     Text { text: root.audio-offset-label; color: Theme.primary; font-size: 14px; font-weight: 500; vertical-alignment: center; }
                                 }
                                 TcSlider {
@@ -2134,65 +2137,101 @@ export component AppWindow inherits Window {
                                     changed(v) => { root.audio-offset-ms = round(v); }
                                     released(v) => { root.audio-offset-ms = round(v); root.set-audio-offset(round(v)); }
                                 }
-                                Text { text: "Подберите на слух, чтобы звук в наушниках совпадал у обоих."; color: Theme.on-surface-variant; font-size: 12px; wrap: word-wrap; }
+                                Text { text: @tr("Подберите на слух, чтобы звук в наушниках совпадал у обоих."); color: Theme.on-surface-variant; font-size: 12px; wrap: word-wrap; }
                             }
                         }
 
-                        TcSectionHeader { title: "Уведомления"; }
+                        TcSectionHeader { title: @tr("Уведомления"); }
                         Rectangle {
                             height: 62px;
                             border-radius: 18px;
                             background: Theme.surface-container;
                             TcSettingRow {
-                                title: "Текст в уведомлениях";
-                                subtitle: "Показывать текст сообщения в уведомлении";
+                                title: @tr("Текст в уведомлениях");
+                                subtitle: @tr("Показывать текст сообщения в уведомлении");
                                 checked: root.show-text-notifications;
                                 toggled(c) => { root.show-text-notifications = c; root.set-show-notification-text(c); }
                             }
                         }
 
-                        TcSectionHeader { title: "Просмотр и энергия"; }
+                        TcSectionHeader { title: @tr("Просмотр и энергия"); }
                         Rectangle {
                             height: 200px;
                             border-radius: 18px;
                             background: Theme.surface-container;
                             VerticalLayout {
                                 TcSettingRow {
-                                    title: "Не гасить экран в плеере";
-                                    subtitle: "Пока идёт воспроизведение";
+                                    title: @tr("Не гасить экран в плеере");
+                                    subtitle: @tr("Пока идёт воспроизведение");
                                     checked: root.keep-awake;
                                     toggled(c) => { root.keep-awake = c; root.set-keep-awake(c); }
                                 }
                                 TcSettingRow {
-                                    title: "Экономия батареи";
-                                    subtitle: "Реже якоря и пинги во время просмотра";
+                                    title: @tr("Экономия батареи");
+                                    subtitle: @tr("Реже якоря и пинги во время просмотра");
                                     checked: root.power-saving;
                                     toggled(c) => { root.power-saving = c; root.set-power-saving(c); }
                                 }
                                 TcSettingRow {
                                     tall: true;
-                                    title: "Пауза в фоне";
-                                    subtitle: "Останавливать видео при сворачивании приложения";
+                                    title: @tr("Пауза в фоне");
+                                    subtitle: @tr("Останавливать видео при сворачивании приложения");
                                     checked: root.pause-in-background;
                                     toggled(c) => { root.pause-in-background = c; root.set-pause-background(c); }
                                 }
                             }
                         }
 
-                        TcSectionHeader { title: "Оформление"; }
+                        TcSectionHeader { title: @tr("Оформление"); }
                         Rectangle {
                             height: 62px;
                             border-radius: 18px;
                             background: Theme.surface-container;
                             TcSettingRow {
-                                title: "Тёмная тема";
-                                subtitle: "Тёмные цвета интерфейса";
+                                title: @tr("Тёмная тема");
+                                subtitle: @tr("Тёмные цвета интерфейса");
                                 checked: root.dark;
                                 toggled(c) => { root.dark = c; root.set-dark(c); }
                             }
                         }
 
-                        TcSectionHeader { title: "Безопасность"; }
+                        TcSectionHeader { title: @tr("Язык"); }
+                        Rectangle {
+                            height: lang-layout.preferred-height + 16px;
+                            border-radius: 18px;
+                            background: Theme.surface-container;
+                            lang-layout := VerticalLayout {
+                                x: 16px; y: 8px;
+                                width: parent.width - 32px;
+                                alignment: start;
+                                spacing: 4px;
+                                Text { text: @tr("Язык интерфейса"); color: Theme.on-surface; font-size: 14px; }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    height: 40px;
+                                    TcButton {
+                                        text: @tr("Система");
+                                        kind: root.language == 0 ? 1 : 2;
+                                        compact: true;
+                                        clicked => { root.set-language(0); }
+                                    }
+                                    TcButton {
+                                        text: @tr("Русский");
+                                        kind: root.language == 1 ? 1 : 2;
+                                        compact: true;
+                                        clicked => { root.set-language(1); }
+                                    }
+                                    TcButton {
+                                        text: "English";
+                                        kind: root.language == 2 ? 1 : 2;
+                                        compact: true;
+                                        clicked => { root.set-language(2); }
+                                    }
+                                }
+                            }
+                        }
+
+                        TcSectionHeader { title: @tr("Безопасность"); }
                         Rectangle {
                             height: crypto-layout.preferred-height + 32px;
                             border-radius: 18px;
@@ -2204,14 +2243,14 @@ export component AppWindow inherits Window {
                                 spacing: 4px;
                                 HorizontalLayout {
                                     height: 40px;
-                                    Text { text: "Переписка защищена"; color: Theme.on-surface; font-size: 14px; horizontal-stretch: 1; vertical-alignment: center; }
+                                    Text { text: @tr("Переписка защищена"); color: Theme.on-surface; font-size: 14px; horizontal-stretch: 1; vertical-alignment: center; }
                                     TcTextButton {
-                                        text: root.crypto-expanded ? "Скрыть" : "Подробнее";
+                                        text: root.crypto-expanded ? @tr("Скрыть") : @tr("Подробнее");
                                         clicked => { root.crypto-expanded = !root.crypto-expanded; }
                                     }
                                 }
                                 if root.crypto-expanded : Text {
-                                    text: "AES-256-GCM. Ключ выводится из QR-кода или кода комнаты и эфемерных ключей ECDH и не передаётся по сети.";
+                                    text: @tr("AES-256-GCM. Ключ выводится из QR-кода или кода комнаты и эфемерных ключей ECDH и не передаётся по сети.");
                                     color: Theme.on-surface-variant;
                                     font-size: 12px;
                                     wrap: word-wrap;
@@ -2219,7 +2258,7 @@ export component AppWindow inherits Window {
                             }
                         }
 
-                        TcSectionHeader { title: "Данные"; }
+                        TcSectionHeader { title: @tr("Данные"); }
                         Rectangle {
                             height: data-layout.preferred-height + 16px;
                             border-radius: 18px;
@@ -2230,42 +2269,42 @@ export component AppWindow inherits Window {
                                 alignment: start;
                                 spacing: 0px;
                                 TcButton {
-                                    text: "Очистить историю сообщений";
+                                    text: @tr("Очистить историю сообщений");
                                     kind: 3;
                                     compact: true;
                                     danger: true;
                                     clicked => {
-                                        root.dialog-title = "Очистить историю?";
-                                        root.dialog-body = "Все сохранённые истории чатов будут удалены с этого телефона безвозвратно.";
-                                        root.dialog-confirm-text = "Очистить";
+                                        root.dialog-title = @tr("Очистить историю?");
+                                        root.dialog-body = @tr("Все сохранённые истории чатов будут удалены с этого телефона безвозвратно.");
+                                        root.dialog-confirm-text = @tr("Очистить");
                                         root.dialog-action = "clear_messages";
                                         root.dialog-danger = true;
                                         root.dialog-visible = true;
                                     }
                                 }
                                 TcButton {
-                                    text: "Очистить историю комнат";
+                                    text: @tr("Очистить историю комнат");
                                     kind: 3;
                                     compact: true;
                                     danger: true;
                                     clicked => {
-                                        root.dialog-title = "Очистить историю комнат?";
-                                        root.dialog-body = "Недавние комнаты и вся история переписки будут удалены с этого телефона безвозвратно.";
-                                        root.dialog-confirm-text = "Очистить";
+                                        root.dialog-title = @tr("Очистить историю комнат?");
+                                        root.dialog-body = @tr("Недавние комнаты и вся история переписки будут удалены с этого телефона безвозвратно.");
+                                        root.dialog-confirm-text = @tr("Очистить");
                                         root.dialog-action = "clear_rooms";
                                         root.dialog-danger = true;
                                         root.dialog-visible = true;
                                     }
                                 }
                                 if root.has-room : TcButton {
-                                    text: "Отключиться от собеседника";
+                                    text: @tr("Отключиться от собеседника");
                                     kind: 3;
                                     compact: true;
                                     danger: true;
                                     clicked => {
-                                        root.dialog-title = "Отключиться?";
-                                        root.dialog-body = "Комната закроется для всех участников.";
-                                        root.dialog-confirm-text = "Отключиться";
+                                        root.dialog-title = @tr("Отключиться?");
+                                        root.dialog-body = @tr("Комната закроется для всех участников.");
+                                        root.dialog-confirm-text = @tr("Отключиться");
                                         root.dialog-action = "disconnect";
                                         root.dialog-danger = true;
                                         root.dialog-visible = true;
@@ -2274,7 +2313,7 @@ export component AppWindow inherits Window {
                             }
                         }
 
-                        TcSectionHeader { title: "Диагностика"; }
+                        TcSectionHeader { title: @tr("Диагностика"); }
                         Rectangle {
                             height: diag-card-layout.preferred-height + 32px;
                             border-radius: 18px;
@@ -2284,13 +2323,13 @@ export component AppWindow inherits Window {
                                 width: parent.width - 32px;
                                 alignment: start;
                                 spacing: 8px;
-                                Text { text: "Журнал подключения, адреса и смещение часов."; color: Theme.on-surface-variant; font-size: 12px; wrap: word-wrap; }
-                                TcButton { text: "Открыть диагностику"; clicked => { root.go-diagnostics(); } }
+                                Text { text: @tr("Журнал подключения, адреса и смещение часов."); color: Theme.on-surface-variant; font-size: 12px; wrap: word-wrap; }
+                                TcButton { text: @tr("Открыть диагностику"); clicked => { root.go-diagnostics(); } }
                             }
                         }
 
                         Text {
-                            text: "TrainChat Rust · Slint 1.19 · локальная сеть без интернета";
+                            text: @tr("TrainChat Rust · Slint 1.19 · локальная сеть без интернета");
                             color: Theme.on-surface-variant;
                             font-size: 12px;
                             font-weight: 500;
@@ -2307,7 +2346,7 @@ export component AppWindow inherits Window {
             background: Theme.background;
             VerticalLayout {
                 spacing: 0px;
-                TcTopBar { title: "Диагностика"; back => { root.go-back(); } }
+                TcTopBar { title: @tr("Диагностика"); back => { root.go-back(); } }
                 ScrollView {
                     vertical-stretch: 1;
                     width: parent.width;
@@ -2328,11 +2367,11 @@ export component AppWindow inherits Window {
                                 width: parent.width - 32px;
                                 alignment: start;
                                 spacing: 6px;
-                                HorizontalLayout { height: 20px; Text { text: "Соединение"; color: Theme.on-surface-variant; font-size: 14px; horizontal-stretch: 1; vertical-alignment: center; } Text { text: root.status-text; color: Theme.on-surface; font-size: 14px; vertical-alignment: center; } }
-                                HorizontalLayout { height: 20px; Text { text: "Собеседник"; color: Theme.on-surface-variant; font-size: 14px; horizontal-stretch: 1; vertical-alignment: center; } Text { text: root.connected ? "Собеседник подключён" : "—"; color: Theme.on-surface; font-size: 14px; vertical-alignment: center; } }
-                                HorizontalLayout { height: 20px; Text { text: "Роль"; color: Theme.on-surface-variant; font-size: 14px; horizontal-stretch: 1; vertical-alignment: center; } Text { text: root.is-host ? "хост" : "гость"; color: Theme.on-surface; font-size: 14px; vertical-alignment: center; } }
-                                HorizontalLayout { height: 20px; Text { text: "Адреса"; color: Theme.on-surface-variant; font-size: 14px; horizontal-stretch: 1; vertical-alignment: center; } Text { text: root.diag-addresses-text; color: Theme.on-surface; font-size: 14px; vertical-alignment: center; } }
-                                HorizontalLayout { height: 20px; Text { text: "Ошибка"; color: Theme.on-surface-variant; font-size: 14px; horizontal-stretch: 1; vertical-alignment: center; } Text { text: root.status-kind == 4 ? root.status-detail : "—"; color: Theme.on-surface; font-size: 14px; vertical-alignment: center; overflow: elide; } }
+                                HorizontalLayout { height: 20px; Text { text: @tr("Соединение"); color: Theme.on-surface-variant; font-size: 14px; horizontal-stretch: 1; vertical-alignment: center; } Text { text: root.status-text; color: Theme.on-surface; font-size: 14px; vertical-alignment: center; } }
+                                HorizontalLayout { height: 20px; Text { text: @tr("Собеседник"); color: Theme.on-surface-variant; font-size: 14px; horizontal-stretch: 1; vertical-alignment: center; } Text { text: root.connected ? @tr("Собеседник подключён") : "—"; color: Theme.on-surface; font-size: 14px; vertical-alignment: center; } }
+                                HorizontalLayout { height: 20px; Text { text: @tr("Роль"); color: Theme.on-surface-variant; font-size: 14px; horizontal-stretch: 1; vertical-alignment: center; } Text { text: root.is-host ? @tr("хост") : @tr("гость"); color: Theme.on-surface; font-size: 14px; vertical-alignment: center; } }
+                                HorizontalLayout { height: 20px; Text { text: @tr("Адреса"); color: Theme.on-surface-variant; font-size: 14px; horizontal-stretch: 1; vertical-alignment: center; } Text { text: root.diag-addresses-text; color: Theme.on-surface; font-size: 14px; vertical-alignment: center; } }
+                                HorizontalLayout { height: 20px; Text { text: @tr("Ошибка"); color: Theme.on-surface-variant; font-size: 14px; horizontal-stretch: 1; vertical-alignment: center; } Text { text: root.status-kind == 4 ? root.status-detail : "—"; color: Theme.on-surface; font-size: 14px; vertical-alignment: center; overflow: elide; } }
                             }
                         }
 
@@ -2345,16 +2384,16 @@ export component AppWindow inherits Window {
                                 width: parent.width - 32px;
                                 alignment: start;
                                 spacing: 6px;
-                                HorizontalLayout { height: 20px; Text { text: "Смещение часов"; color: Theme.on-surface-variant; font-size: 14px; horizontal-stretch: 1; vertical-alignment: center; } Text { text: root.diag-offset-text; color: Theme.on-surface; font-size: 14px; vertical-alignment: center; } }
-                                HorizontalLayout { height: 20px; Text { text: "Замеров"; color: Theme.on-surface-variant; font-size: 14px; horizontal-stretch: 1; vertical-alignment: center; } Text { text: root.diag-samples-text; color: Theme.on-surface; font-size: 14px; vertical-alignment: center; } }
-                                HorizontalLayout { height: 20px; Text { text: "Сообщений"; color: Theme.on-surface-variant; font-size: 14px; horizontal-stretch: 1; vertical-alignment: center; } Text { text: root.diag-messages-text; color: Theme.on-surface; font-size: 14px; vertical-alignment: center; } }
-                                HorizontalLayout { height: 20px; Text { text: "Непрочитанных"; color: Theme.on-surface-variant; font-size: 14px; horizontal-stretch: 1; vertical-alignment: center; } Text { text: root.diag-unread-text; color: Theme.on-surface; font-size: 14px; vertical-alignment: center; } }
-                                HorizontalLayout { height: 20px; Text { text: "Сдвиг звука"; color: Theme.on-surface-variant; font-size: 14px; horizontal-stretch: 1; vertical-alignment: center; } Text { text: root.audio-offset-label; color: Theme.on-surface; font-size: 14px; vertical-alignment: center; } }
+                                HorizontalLayout { height: 20px; Text { text: @tr("Смещение часов"); color: Theme.on-surface-variant; font-size: 14px; horizontal-stretch: 1; vertical-alignment: center; } Text { text: root.diag-offset-text; color: Theme.on-surface; font-size: 14px; vertical-alignment: center; } }
+                                HorizontalLayout { height: 20px; Text { text: @tr("Замеров"); color: Theme.on-surface-variant; font-size: 14px; horizontal-stretch: 1; vertical-alignment: center; } Text { text: root.diag-samples-text; color: Theme.on-surface; font-size: 14px; vertical-alignment: center; } }
+                                HorizontalLayout { height: 20px; Text { text: @tr("Сообщений"); color: Theme.on-surface-variant; font-size: 14px; horizontal-stretch: 1; vertical-alignment: center; } Text { text: root.diag-messages-text; color: Theme.on-surface; font-size: 14px; vertical-alignment: center; } }
+                                HorizontalLayout { height: 20px; Text { text: @tr("Непрочитанных"); color: Theme.on-surface-variant; font-size: 14px; horizontal-stretch: 1; vertical-alignment: center; } Text { text: root.diag-unread-text; color: Theme.on-surface; font-size: 14px; vertical-alignment: center; } }
+                                HorizontalLayout { height: 20px; Text { text: @tr("Сдвиг звука"); color: Theme.on-surface-variant; font-size: 14px; horizontal-stretch: 1; vertical-alignment: center; } Text { text: root.audio-offset-label; color: Theme.on-surface; font-size: 14px; vertical-alignment: center; } }
                             }
                         }
 
                         Text {
-                            text: "Если соединения нет: оба телефона должны быть в одной Wi-Fi-сети. Проверьте, что устройства подключены к одной сети.";
+                            text: @tr("Если соединения нет: оба телефона должны быть в одной Wi-Fi-сети. Проверьте, что устройства подключены к одной сети.");
                             color: Theme.on-surface-variant;
                             font-size: 12px;
                             wrap: word-wrap;
@@ -2371,8 +2410,8 @@ export component AppWindow inherits Window {
                                 width: parent.width - 32px;
                                 alignment: start;
                                 spacing: 6px;
-                                Text { text: "Журнал"; color: Theme.on-surface; font-size: 14px; font-weight: 600; }
-                                if root.logs.length == 0 : Text { text: "Пока пусто"; color: Theme.on-surface-variant; font-size: 12px; }
+                                Text { text: @tr("Журнал"); color: Theme.on-surface; font-size: 14px; font-weight: 600; }
+                                if root.logs.length == 0 : Text { text: @tr("Пока пусто"); color: Theme.on-surface-variant; font-size: 12px; }
                                 for entry in root.logs : Text {
                                     text: "[" + entry.time + "] " + entry.level + " " + entry.text;
                                     color: Theme.on-surface-variant;
@@ -2382,7 +2421,7 @@ export component AppWindow inherits Window {
                             }
                         }
 
-                        TcButton { text: "Поделиться журналом"; clicked => { root.copy-logs(); } }
+                        TcButton { text: @tr("Поделиться журналом"); clicked => { root.copy-logs(); } }
                         Rectangle { height: 8px; background: transparent; }
                     }
                 }
@@ -2416,7 +2455,7 @@ export component AppWindow inherits Window {
                         background: root.screen == 0 ? Theme.primary-container : transparent;
                         TcIcon { icon: Paths.home; tint: root.screen == 0 ? Theme.on-primary-container : Theme.on-surface-variant; x: 20px; y: 4px; width: 24px; height: 24px; }
                     }
-                    Text { text: "Главная"; color: root.screen == 0 ? Theme.primary : Theme.on-surface-variant; font-size: 12px; font-weight: 500; horizontal-alignment: center; }
+                    Text { text: @tr("Главная"); color: root.screen == 0 ? Theme.primary : Theme.on-surface-variant; font-size: 12px; font-weight: 500; horizontal-alignment: center; }
                 }
                 TouchArea { clicked => { root.go-home(); } }
             }
@@ -2432,7 +2471,7 @@ export component AppWindow inherits Window {
                         background: root.screen == 5 ? Theme.primary-container : transparent;
                         TcIcon { icon: Paths.list; tint: root.screen == 5 ? Theme.on-primary-container : Theme.on-surface-variant; x: 20px; y: 4px; width: 24px; height: 24px; }
                     }
-                    Text { text: "Библиотека"; color: root.screen == 5 ? Theme.primary : Theme.on-surface-variant; font-size: 12px; font-weight: 500; horizontal-alignment: center; }
+                    Text { text: @tr("Библиотека"); color: root.screen == 5 ? Theme.primary : Theme.on-surface-variant; font-size: 12px; font-weight: 500; horizontal-alignment: center; }
                 }
                 TouchArea { clicked => { root.go-library(); } }
             }
@@ -2448,7 +2487,7 @@ export component AppWindow inherits Window {
                         background: root.screen == 8 ? Theme.primary-container : transparent;
                         TcIcon { icon: Paths.person; tint: root.screen == 8 ? Theme.on-primary-container : Theme.on-surface-variant; x: 20px; y: 4px; width: 24px; height: 24px; }
                     }
-                    Text { text: "Комнаты"; color: root.screen == 8 ? Theme.primary : Theme.on-surface-variant; font-size: 12px; font-weight: 500; horizontal-alignment: center; }
+                    Text { text: @tr("Комнаты"); color: root.screen == 8 ? Theme.primary : Theme.on-surface-variant; font-size: 12px; font-weight: 500; horizontal-alignment: center; }
                 }
                 TouchArea { clicked => { root.go-rooms(); } }
             }
@@ -2464,7 +2503,7 @@ export component AppWindow inherits Window {
                         background: root.screen == 6 ? Theme.primary-container : transparent;
                         TcIcon { icon: Paths.settings; tint: root.screen == 6 ? Theme.on-primary-container : Theme.on-surface-variant; x: 20px; y: 4px; width: 24px; height: 24px; }
                     }
-                    Text { text: "Настройки"; color: root.screen == 6 ? Theme.primary : Theme.on-surface-variant; font-size: 12px; font-weight: 500; horizontal-alignment: center; }
+                    Text { text: @tr("Настройки"); color: root.screen == 6 ? Theme.primary : Theme.on-surface-variant; font-size: 12px; font-weight: 500; horizontal-alignment: center; }
                 }
                 TouchArea { clicked => { root.go-settings(); } }
             }
@@ -2496,16 +2535,16 @@ export component AppWindow inherits Window {
                     background: transparent;
                     Rectangle { x: (parent.width - 32px) / 2; y: 8px; width: 32px; height: 4px; border-radius: 2px; background: Theme.outline-variant; }
                 }
-                Text { text: "Смотреть вместе"; color: Theme.on-surface; font-size: 20px; font-weight: 600; }
-                Text { text: "Создайте комнату на этом телефоне или присоединитесь к уже открытой."; color: Theme.on-surface-variant; font-size: 14px; wrap: word-wrap; }
+                Text { text: @tr("Смотреть вместе"); color: Theme.on-surface; font-size: 20px; font-weight: 600; }
+                Text { text: @tr("Создайте комнату на этом телефоне или присоединитесь к уже открытой."); color: Theme.on-surface-variant; font-size: 14px; wrap: word-wrap; }
                 Rectangle { height: 4px; background: transparent; }
                 TcButton {
-                    text: "Создать комнату";
+                    text: @tr("Создать комнату");
                     icon: Paths.plus;
                     clicked => { root.start-sheet = false; root.go-create(); }
                 }
                 TcButton {
-                    text: "Присоединиться";
+                    text: @tr("Присоединиться");
                     kind: 2;
                     icon: Paths.person;
                     clicked => { root.start-sheet = false; root.go-join(); }
@@ -2539,7 +2578,7 @@ export component AppWindow inherits Window {
                     height: 40px;
                     alignment: end;
                     spacing: 4px;
-                    TcTextButton { text: "Отмена"; clicked => { root.dialog-visible = false; } }
+                    TcTextButton { text: @tr("Отмена"); clicked => { root.dialog-visible = false; } }
                     TcTextButton { text: root.dialog-confirm-text; tint: root.dialog-danger ? Theme.error : Theme.primary; clicked => { root.dialog-confirm(); } }
                 }
             }
@@ -2583,18 +2622,18 @@ export component AppWindow inherits Window {
                         vertical-stretch: 1;
                         alignment: center;
                         spacing: 2px;
-                        Text { text: "Запрос на подключение"; color: Theme.on-surface; font-size: 18px; font-weight: 600; }
-                        Text { text: "Новый гость хочет войти в комнату"; color: Theme.on-surface-variant; font-size: 12px; }
+                        Text { text: @tr("Запрос на подключение"); color: Theme.on-surface; font-size: 18px; font-weight: 600; }
+                        Text { text: @tr("Новый гость хочет войти в комнату"); color: Theme.on-surface-variant; font-size: 12px; }
                     }
                 }
                 Text {
-                    text: "«" + root.join-request-name + "» прошёл проверку кода комнаты.";
+                    text: @tr("«{}» прошёл проверку кода комнаты.", root.join-request-name);
                     color: Theme.on-surface;
                     font-size: 14px;
                     wrap: word-wrap;
                 }
                 Text {
-                    text: "Подключите его, только если ждёте этого собеседника.";
+                    text: @tr("Подключите его, только если ждёте этого собеседника.");
                     color: Theme.on-surface-variant;
                     font-size: 12px;
                     wrap: word-wrap;
@@ -2603,8 +2642,8 @@ export component AppWindow inherits Window {
                     height: 40px;
                     alignment: end;
                     spacing: 8px;
-                    TcTextButton { text: "Отклонить"; tint: Theme.error; clicked => { root.reject-join(); } }
-                    TcButton { text: "Подключить"; compact: true; width: 132px; clicked => { root.approve-join(); } }
+                    TcTextButton { text: @tr("Отклонить"); tint: Theme.error; clicked => { root.reject-join(); } }
+                    TcButton { text: @tr("Подключить"); compact: true; width: 132px; clicked => { root.approve-join(); } }
                 }
             }
         }

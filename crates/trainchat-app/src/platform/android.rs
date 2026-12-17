@@ -15,10 +15,15 @@ use rand_core::{OsRng, RngCore};
 use trainchat_core::crypto::identity::{DeviceSigner, PUBLIC_KEY_SIZE, validate_public_key};
 use trainchat_core::error::{Error, Result};
 
-use super::{EventQueue, Platform, PlatformEvent, detect_local_ipv4, jni_call_failed, random_hex};
+use super::{
+    EventQueue, LocalIfaceAddress, Platform, PlatformEvent, WifiCredentials, detect_local_ipv4,
+    jni_call_failed, parse_local_addresses, random_hex, select_room_interface,
+};
 
 const BRIDGE: &str = "dev/trainchat/app/NativeBridge";
 const PLAYER: &str = "dev/trainchat/app/PlayerBridge";
+/// Wi-Fi-мост (LocalOnlyHotspot, WifiNetworkSpecifier, привязка сокетов).
+const WIFI: &str = "dev/trainchat/app/WifiBridge";
 
 static ANDROID_EVENTS: OnceLock<EventQueue> = OnceLock::new();
 
@@ -103,6 +108,37 @@ impl AndroidJni {
             value.j()
         })
         .unwrap_or(0)
+    }
+
+    fn call_bool_int(&self, class: &str, name: &str, sig: &str, value: i32) -> bool {
+        self.with_env(|env| {
+            let result: JValueOwned =
+                env.call_static_method(class, name, sig, &[JValue::Int(value as jni::sys::jint)])?;
+            result.z()
+        })
+        .unwrap_or(false)
+    }
+
+    fn call_bool_str2(
+        &self,
+        class: &str,
+        name: &str,
+        sig: &str,
+        first: &str,
+        second: &str,
+    ) -> bool {
+        self.with_env(|env| {
+            let a = env.new_string(first)?;
+            let b = env.new_string(second)?;
+            let result: JValueOwned = env.call_static_method(
+                class,
+                name,
+                sig,
+                &[JValue::Object(&a), JValue::Object(&b)],
+            )?;
+            result.z()
+        })
+        .unwrap_or(false)
     }
 
     fn call_string(&self, class: &str, name: &str, sig: &str) -> Option<String> {
@@ -478,6 +514,95 @@ impl Platform for AndroidPlatform {
             .map(|value| value.trim().to_string())
             .filter(|value| !value.is_empty());
         address.or_else(detect_local_ipv4)
+    }
+
+    fn start_hotspot(&self) -> std::result::Result<WifiCredentials, String> {
+        if !self.jni.call_bool(WIFI, "startHotspot", "()Z") {
+            let detail = self
+                .jni
+                .call_string(WIFI, "lastHotspotError", "()Ljava/lang/String;")
+                .filter(|text| !text.trim().is_empty())
+                .unwrap_or_else(|| "не удалось запустить точку доступа Wi-Fi".into());
+            return Err(detail);
+        }
+        let ssid = self
+            .jni
+            .call_string(WIFI, "hotspotSsid", "()Ljava/lang/String;")
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| "точка доступа не сообщила SSID".to_string())?;
+        let passphrase = self
+            .jni
+            .call_string(WIFI, "hotspotPassphrase", "()Ljava/lang/String;")
+            .filter(|value| !value.trim().is_empty())
+            .ok_or_else(|| "точка доступа не сообщила пароль".to_string())?;
+        Ok(WifiCredentials { ssid, passphrase })
+    }
+
+    fn stop_hotspot(&self) {
+        self.jni.call_void(WIFI, "stopHotspot", "()V");
+    }
+
+    fn connect_wifi(&self, ssid: &str, passphrase: &str) -> std::result::Result<(), String> {
+        if self.jni.call_bool_str2(
+            WIFI,
+            "connectToWifi",
+            "(Ljava/lang/String;Ljava/lang/String;)Z",
+            ssid,
+            passphrase,
+        ) {
+            return Ok(());
+        }
+        let detail = self
+            .jni
+            .call_string(WIFI, "lastWifiError", "()Ljava/lang/String;")
+            .filter(|text| !text.trim().is_empty())
+            .unwrap_or_else(|| "не удалось подключиться к Wi-Fi сети хоста".into());
+        Err(detail)
+    }
+
+    fn disconnect_wifi(&self) {
+        self.jni.call_void(WIFI, "disconnectWifi", "()V");
+    }
+
+    fn bind_socket_to_wifi(&self, fd: i32) -> bool {
+        self.jni.call_bool_int(WIFI, "bindSocket", "(I)Z", fd)
+    }
+
+    fn local_addresses(&self) -> Vec<LocalIfaceAddress> {
+        self.jni
+            .call_string(WIFI, "localAddressEntries", "()Ljava/lang/String;")
+            .map(|text| parse_local_addresses(&text))
+            .unwrap_or_default()
+    }
+
+    fn discovery_target(&self, port: u16) -> std::net::SocketAddr {
+        // На Android адресная рассылка 255.255.255.255 через сеть из
+        // WifiNetworkSpecifier может не попасть в подсеть точки доступа:
+        // используем directed broadcast интерфейса гостя (wlan*, выдан
+        // точкой доступа хоста). Нет интерфейса — общий broadcast.
+        let entries = self.local_addresses();
+        if let Some(entry) = select_room_interface(&entries, false) {
+            let mask = if entry.prefix_length == 32 {
+                u32::MAX
+            } else {
+                u32::MAX << (32 - u32::from(entry.prefix_length))
+            };
+            let broadcast = std::net::Ipv4Addr::from(u32::from(entry.address) | !mask);
+            return std::net::SocketAddr::from((broadcast, port));
+        }
+        <Self as Platform>::discovery_target(self, port)
+    }
+
+    fn host_bind_address(&self) -> Option<String> {
+        let entries = self.local_addresses();
+        let hotspot = self.jni.call_bool(WIFI, "hotspotActive", "()Z");
+        if let Some(entry) = select_room_interface(&entries, hotspot) {
+            return Some(entry.address.to_string());
+        }
+        // Запасной вариант — прежний выбор Wi-Fi/Ethernet через ConnectivityManager
+        // и эвристику UDP-маршрута; если адрес не найден, движок привяжет 0.0.0.0.
+        self.local_address()
     }
 
     fn set_foreground_service(&self, active: bool, title: &str, text: &str) {

@@ -6,12 +6,12 @@
 
 use std::collections::{HashMap, HashSet};
 use std::io::ErrorKind;
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::{TcpListener, TcpSocket, TcpStream, UdpSocket, lookup_host};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinSet;
 use tokio::time::{MissedTickBehavior, interval, timeout};
@@ -20,6 +20,7 @@ use trainchat_core::chat::{
     BoundedDedupSet, IMAGE_CHUNK_BYTES, ImageAssembler, MAX_IMAGE_CHUNKS, needs_chunks,
     split_image_chunks, validate_image,
 };
+use trainchat_core::crypto::hmac_sha256;
 use trainchat_core::crypto::identity::{
     DeviceSigner, VerifyingKeyCache, validate_public_key, verify_signature,
 };
@@ -37,7 +38,7 @@ use trainchat_core::sync::{
 };
 
 use crate::events::{AppEvent, ConnectionStatus, now_nanos};
-use crate::platform::Platform;
+use crate::platform::{Platform, WifiCredentials, random_hex};
 use crate::settings::AppSettings;
 
 /// Стабильный идентификатор хоста в протоколе (у гостя — его device_id).
@@ -68,6 +69,8 @@ const RECONNECT_BASE_DELAY: Duration = Duration::from_secs(1);
 const RECONNECT_MAX_DELAY: Duration = Duration::from_secs(8);
 /// Раз в три ошибки гость должен повторить UDP-поиск (DHCP мог выдать новый адрес).
 const UDP_REDISCOVERY_EVERY: u32 = 3;
+/// Сколько гость ждёт ответа хоста на UDP-запрос поиска (как Kotlin UdpDiscovery).
+const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(15);
 /// Kotlin `WifiRetryPolicy`: после двух подряд «сеть недоступна» автоповтор
 /// прекращается и пользователю показывается ошибка с кнопкой повтора.
 const MAX_CONSECUTIVE_UNAVAILABLE: u32 = 2;
@@ -205,6 +208,7 @@ impl NetworkEngine {
         let _guard = self.runtime.enter();
         listener.set_nonblocking(true)?;
         let listener = TcpListener::from_std(listener)?;
+        let listener_addr = listener.local_addr()?;
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         let outgoing: Arc<RwLock<Option<mpsc::UnboundedSender<Message>>>> =
             Arc::new(RwLock::new(None));
@@ -231,6 +235,59 @@ impl NetworkEngine {
         self.runtime.spawn(async move {
             let events = cfg.events.clone();
             let mut shutdown_rx = shutdown_rx;
+            // NET-02: по возможности поднимаем локальную точку доступа. Запуск
+            // блокирующий (до 15 с), поэтому в отдельном blocking-потоке; при
+            // отказе (нет разрешения, занято, десктоп) работаем в общей сети.
+            let hotspot_platform = cfg.platform.clone();
+            let hotspot_result =
+                tokio::task::spawn_blocking(move || hotspot_platform.start_hotspot()).await;
+            match hotspot_result {
+                Ok(Ok(credentials)) => {
+                    send_log(
+                        &events,
+                        LogLevel::Info,
+                        &format!(
+                            "хост: точка доступа Wi-Fi запущена (SSID {})",
+                            credentials.ssid
+                        ),
+                    );
+                    send_event(&events, AppEvent::HotspotStarted(credentials));
+                }
+                Ok(Err(reason)) => send_log(
+                    &events,
+                    LogLevel::Info,
+                    &format!(
+                        "хост: локальная точка доступа недоступна ({reason}) — работаем в общей сети"
+                    ),
+                ),
+                Err(error) => send_log(
+                    &events,
+                    LogLevel::Warn,
+                    &format!(
+                        "хост: ошибка запуска точки доступа ({error}) — работаем в общей сети"
+                    ),
+                ),
+            }
+            // Сессию могли остановить, пока поднималась точка доступа:
+            // не запускаем discovery/accept и сразу освобождаем reservation.
+            if *shutdown_rx.borrow() {
+                cfg.platform.stop_hotspot();
+                return;
+            }
+            // NET-04: фильтр подсети считаем только после запуска hotspot —
+            // до него на устройстве виден лишь прежний (домашний) wlan-адрес,
+            // и гости из подсети точки доступа (192.168.43.x) были бы отклонены.
+            let room_filter = room_filter_for_listener(listener_addr.ip(), cfg.platform.as_ref());
+            // NET-03: UDP-ответчик поиска хоста на том же порту, что и TCP.
+            let discovery_task = spawn_discovery_responder(
+                listener_addr.ip(),
+                listener_addr.port(),
+                cfg.psk,
+                cfg.device_name.clone(),
+                room_filter,
+                shutdown_rx.clone(),
+                events.clone(),
+            );
             // Авторство реакций переживает переподключения гостей в рамках
             // одной сессии хоста: счётчик в БД, голоса — здесь.
             let reaction_authors: ReactionAuthors = Arc::new(Mutex::new(HashMap::new()));
@@ -394,6 +451,15 @@ impl NetworkEngine {
                             }
                         };
                         let ip = addr.ip();
+                        if !room_filter.allows(ip) {
+                            send_log(
+                                &events,
+                                LogLevel::Warn,
+                                &format!("хост: отклонено подключение из чужой подсети: {ip}"),
+                            );
+                            drop(stream);
+                            continue;
+                        }
                         let slot = match limiter.admit(ip) {
                             Admission::Admitted(slot) => slot,
                             Admission::Banned { remaining } => {
@@ -445,6 +511,10 @@ impl NetworkEngine {
             };
             let _ = tokio::time::timeout(Duration::from_secs(2), drain).await;
             connections.abort_all();
+            discovery_task.abort();
+            // Точка доступа принадлежит сессии хоста: при остановке комнаты
+            // освобождаем reservation, иначе система держит её до закрытия приложения.
+            cfg.platform.stop_hotspot();
             *outgoing.write().unwrap_or_else(|p| p.into_inner()) = None;
             let active_preauth = limiter.active_total();
             send_log(
@@ -461,6 +531,19 @@ impl NetworkEngine {
 
     /// Запускает гостя: подключение, автопереподключение, чат и синхронизация.
     pub fn start_guest(&self, cfg: GuestConfig) -> SessionHandle {
+        self.start_guest_with_wifi(cfg, None)
+    }
+
+    /// То же, что [`Self::start_guest`], но перед TCP-подключением гость
+    /// подключается к Wi-Fi сети хоста из QR-кода (NET-02). Если Wi-Fi
+    /// недоступен (нет разрешения, десктоп, устройство уже в той же LAN),
+    /// гость не останавливается: предупреждение в журнал/тост, а TCP
+    /// пробуется обычным маршрутом (fallback на общую сеть).
+    pub fn start_guest_with_wifi(
+        &self,
+        cfg: GuestConfig,
+        wifi: Option<WifiCredentials>,
+    ) -> SessionHandle {
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         let outgoing: Arc<RwLock<Option<mpsc::UnboundedSender<Message>>>> =
             Arc::new(RwLock::new(None));
@@ -483,8 +566,46 @@ impl NetworkEngine {
         self.runtime.spawn(async move {
             let events = cfg.events.clone();
             let mut shutdown_rx = shutdown_rx;
+            let has_wifi = wifi.is_some();
+            if let Some(wifi) = wifi {
+                send_log(
+                    &events,
+                    LogLevel::Info,
+                    &format!("гость: подключение к Wi-Fi сети хоста «{}»", wifi.ssid),
+                );
+                let platform = cfg.platform.clone();
+                let ssid = wifi.ssid;
+                let passphrase = wifi.passphrase;
+                let connected = tokio::task::spawn_blocking(move || {
+                    platform.connect_wifi(&ssid, &passphrase)
+                })
+                .await
+                .unwrap_or_else(|error| Err(format!("ошибка фонового подключения к Wi-Fi: {error}")));
+                if let Err(reason) = connected {
+                    // Не блокируем fallback: устройство может уже быть в той
+                    // же LAN (домашний роутер, десктоп без Wi-Fi API), и TCP
+                    // по обычному маршруту тогда подключается успешно.
+                    send_log(
+                        &events,
+                        LogLevel::Warn,
+                        &format!(
+                            "гость: не удалось подключиться к Wi-Fi хоста: {reason} — пробуем обычную сеть"
+                        ),
+                    );
+                    send_event(
+                        &events,
+                        AppEvent::Toast(format!(
+                            "Не удалось подключиться к Wi-Fi хоста ({reason}) — пробуем обычную сеть"
+                        )),
+                    );
+                } else {
+                    send_log(&events, LogLevel::Info, "гость: Wi-Fi сеть хоста подключена");
+                }
+            }
             // Голоса по реакциям живут дольше одного TCP-соединения гостя.
             let reaction_authors: ReactionAuthors = Arc::new(Mutex::new(HashMap::new()));
+            // Текущий адрес хоста: после UDP-поиска (NET-03) может измениться.
+            let mut host_address = cfg.host_address.clone();
             // Счётчик только для статуса UI: 0 — первое подключение.
             let mut attempt: u32 = 0;
             // Счётчик ошибок для backoff 1/2/4/8 и повтора поиска раз в 3.
@@ -507,7 +628,7 @@ impl NetworkEngine {
                 let connected = tokio::select! {
                     biased;
                     _ = shutdown_rx.changed() => None,
-                    result = guest_connect_once(&cfg) => Some(result),
+                    result = guest_connect_once(&cfg, &host_address) => Some(result),
                 };
                 let Some(connected) = connected else {
                     break;
@@ -596,8 +717,40 @@ impl NetworkEngine {
                         send_status(&events, ConnectionStatus::Reconnecting);
                     }
                 }
-                let delay = backoff_delay(failures);
-                note_discovery_retry(&events, failures);
+                let mut delay = backoff_delay(failures);
+                if should_retry_discovery(failures) {
+                    send_log(
+                        &events,
+                        LogLevel::Info,
+                        "гость: повтор поиска хоста через UDP после 3 ошибок подключения",
+                    );
+                    let target = cfg.platform.discovery_target(cfg.port);
+                    let found = tokio::select! {
+                        biased;
+                        _ = shutdown_rx.changed() => None,
+                        found = find_host_by_udp(
+                            cfg.platform.as_ref(),
+                            &cfg.psk,
+                            target,
+                            DISCOVERY_TIMEOUT,
+                        ) => found,
+                    };
+                    if let Some(found) = found {
+                        send_log(
+                            &events,
+                            LogLevel::Info,
+                            &format!(
+                                "гость: хост найден через UDP: {} ({})",
+                                found.address, found.name
+                            ),
+                        );
+                        if found.address != host_address {
+                            host_address = found.address;
+                        }
+                        // Хост ответил — пробуем сразу, не дожидаясь backoff.
+                        delay = Duration::from_millis(100);
+                    }
+                }
                 tokio::select! {
                     biased;
                     _ = shutdown_rx.changed() => {
@@ -607,6 +760,9 @@ impl NetworkEngine {
                     }
                     _ = tokio::time::sleep(delay) => {}
                 }
+            }
+            if has_wifi {
+                cfg.platform.disconnect_wifi();
             }
             *outgoing.write().unwrap_or_else(|p| p.into_inner()) = None;
             send_log(&events, LogLevel::Info, "гость: остановлено");
@@ -628,21 +784,403 @@ fn backoff_delay(failures: u32) -> Duration {
         .min(RECONNECT_MAX_DELAY)
 }
 
-/// Возврат к UDP-поиску раз в три ошибки (как в Kotlin `GuestConnector`).
-/// NET-03 ещё не реализован: точка расширения только логирует намерение и
-/// оставляет адрес из конфигурации, не создавая сокет и не меняя поведение.
+/// Возврат к UDP-поиску раз в три ошибки (как в Kotlin `GuestConnector`):
+/// DHCP мог выдать хосту новый адрес, и старый из QR/сессии перестал отвечать.
 fn should_retry_discovery(failures: u32) -> bool {
     failures > 0 && (failures / UDP_REDISCOVERY_EVERY) * UDP_REDISCOVERY_EVERY == failures
 }
 
-fn note_discovery_retry(events: &mpsc::UnboundedSender<AppEvent>, failures: u32) {
-    if should_retry_discovery(failures) {
-        send_log(
-            events,
-            LogLevel::Info,
-            "гость: повтор поиска хоста после 3 ошибок (NET-03: UDP-поиск ещё не реализован)",
-        );
+/// Привязывает TCP-слушатель хоста к адресу конкретного Wi-Fi/Ethernet
+/// интерфейса (NET-04, аналог Kotlin `LocalAddresses`). Если адрес не
+/// определён или занять его не удалось, используется запасной `0.0.0.0`.
+pub fn bind_host_listener(
+    platform: &dyn Platform,
+    port: u16,
+) -> std::io::Result<std::net::TcpListener> {
+    if let Some(address) = platform
+        .host_bind_address()
+        .filter(|address| !address.trim().is_empty())
+    {
+        match std::net::TcpListener::bind((address.as_str(), port)) {
+            Ok(listener) => return Ok(listener),
+            Err(error) => {
+                eprintln!(
+                    "[TrainChat] не удалось привязать TCP к {address}:{port} ({error}), используем 0.0.0.0"
+                );
+            }
+        }
     }
+    std::net::TcpListener::bind(("0.0.0.0", port))
+}
+
+/// Подсеть комнаты (аналог Kotlin `RoomSubnet`): хост принимает новых
+/// гостей только с адресов той же подсети, что и его Wi-Fi/Ethernet-интерфейс.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RoomSubnet {
+    address: Ipv4Addr,
+    prefix_length: u8,
+}
+
+impl RoomSubnet {
+    pub fn new(address: Ipv4Addr, prefix_length: u8) -> Option<Self> {
+        (1..=32).contains(&prefix_length).then_some(Self {
+            address,
+            prefix_length,
+        })
+    }
+
+    pub fn address(&self) -> Ipv4Addr {
+        self.address
+    }
+
+    pub fn prefix_length(&self) -> u8 {
+        self.prefix_length
+    }
+
+    /// Совпадает ли `remote` с подсетью комнаты по маске префикса.
+    pub fn accepts(&self, remote: IpAddr) -> bool {
+        let IpAddr::V4(remote) = remote else {
+            return false;
+        };
+        let mask = if self.prefix_length == 32 {
+            u32::MAX
+        } else {
+            u32::MAX << (32 - u32::from(self.prefix_length))
+        };
+        (u32::from(self.address) & mask) == (u32::from(remote) & mask)
+    }
+}
+
+/// Фильтр новых подключений хоста по подсети комнаты. Loopback-слушатель
+/// пускает только loopback (чтобы работали интеграционные тесты на 127.0.0.1);
+/// если адрес интерфейса не определён — фильтр выключен.
+#[derive(Clone, Copy, Debug)]
+enum RoomFilter {
+    Any,
+    Subnet(RoomSubnet),
+    LoopbackOnly,
+}
+
+impl RoomFilter {
+    fn allows(&self, remote: IpAddr) -> bool {
+        match self {
+            Self::Any => true,
+            Self::Subnet(subnet) => subnet.accepts(remote),
+            Self::LoopbackOnly => remote.is_loopback(),
+        }
+    }
+}
+
+fn room_filter_for_listener(listener_ip: IpAddr, platform: &dyn Platform) -> RoomFilter {
+    let prefix_for = |address: Ipv4Addr| -> Option<u8> {
+        platform
+            .local_addresses()
+            .into_iter()
+            .find(|entry| entry.address == address)
+            .map(|entry| entry.prefix_length)
+            .filter(|prefix| (1..=32).contains(prefix))
+    };
+    match listener_ip {
+        IpAddr::V4(ip) if ip.is_loopback() => {
+            RoomSubnet::new(ip, 8).map_or(RoomFilter::Any, RoomFilter::Subnet)
+        }
+        IpAddr::V4(ip) if !ip.is_unspecified() => {
+            let prefix = prefix_for(ip).unwrap_or(24);
+            RoomSubnet::new(ip, prefix).map_or(RoomFilter::Any, RoomFilter::Subnet)
+        }
+        IpAddr::V4(_) => {
+            // После старта hotspot host_bind_address на Android выбирает
+            // AP-интерфейс; local_address() может вернуть прежний wlan0.
+            let Some(address) = platform
+                .host_bind_address()
+                .and_then(|value| value.trim().parse::<Ipv4Addr>().ok())
+                .or_else(|| {
+                    platform
+                        .local_address()
+                        .and_then(|value| value.trim().parse::<Ipv4Addr>().ok())
+                })
+            else {
+                return RoomFilter::Any;
+            };
+            let prefix = prefix_for(address).unwrap_or(24);
+            RoomSubnet::new(address, prefix).map_or(RoomFilter::Any, RoomFilter::Subnet)
+        }
+        IpAddr::V6(ip) if ip.is_loopback() => RoomFilter::LoopbackOnly,
+        IpAddr::V6(_) => RoomFilter::Any,
+    }
+}
+
+const DISCOVERY_QUERY_PREFIX: &str = "TC2Q";
+const DISCOVERY_ANSWER_PREFIX: &str = "TC2A";
+const DISCOVERY_NONCE_BYTES: usize = 8;
+const DISCOVERY_MAX_PACKET: usize = 512;
+/// Как часто гость повторяет запрос с новым nonce, пока не истёк общий таймаут.
+const DISCOVERY_RESEND_INTERVAL: Duration = Duration::from_secs(1);
+
+/// Найденный через UDP хост (адрес и имя из подписанного HMAC ответа).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DiscoveredHost {
+    pub address: String,
+    pub name: String,
+}
+
+/// Формат UDP-пакетов поиска хоста (NET-03, совместим с Kotlin
+/// `UdpDiscovery.kt`; аддитивно к протоколу v1). Пакеты — UTF-8 строки:
+///
+/// * запрос гостя:  `TC2Q|<nonce>|<hmac>`
+///   `nonce` — 8 случайных байт в hex (16 символов),
+///   `hmac = HMAC-SHA256(PSK, "TC2Q|<nonce>")` в hex (64 символа);
+/// * ответ хоста:   `TC2A|<nonce>|<name>|<address>|<hmac>`
+///   `name` — имя хоста (до 32 символов, `|` заменён пробелом),
+///   `address` — IPv4 хоста в десятичной записи,
+///   `hmac = HMAC-SHA256(PSK, "TC2A|<nonce>|<name>|<address>")` в hex.
+///
+/// Гость проверяет nonce, HMAC и что `<address>` совпадает с IP-адресом
+/// источника UDP-ответа: привязать MAC-адрес к сокету на Android нельзя,
+/// поэтому привязываемся к IP ответа и дополнительно проверяем HMAC(PSK).
+fn discovery_hmac_hex(psk: &[u8], data: &str) -> String {
+    hmac_sha256(psk, data.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn discovery_constant_time_eq(left: &str, right: &str) -> bool {
+    let left = left.as_bytes();
+    let right = right.as_bytes();
+    if left.len() != right.len() {
+        return false;
+    }
+    left.iter()
+        .zip(right)
+        .fold(0u8, |diff, (a, b)| diff | (a ^ b))
+        == 0
+}
+
+fn new_discovery_nonce() -> String {
+    random_hex(DISCOVERY_NONCE_BYTES)
+}
+
+pub(crate) fn build_discovery_query(nonce: &str, psk: &[u8]) -> String {
+    let mac = discovery_hmac_hex(psk, &format!("{DISCOVERY_QUERY_PREFIX}|{nonce}"));
+    format!("{DISCOVERY_QUERY_PREFIX}|{nonce}|{mac}")
+}
+
+/// Проверяет HMAC запроса; возвращает nonce, если запрос подлинный.
+pub(crate) fn parse_discovery_query(text: &str, psk: &[u8]) -> Option<String> {
+    let parts: Vec<&str> = text.split('|').collect();
+    if parts.len() != 3 || parts[0] != DISCOVERY_QUERY_PREFIX {
+        return None;
+    }
+    let nonce = parts[1];
+    if nonce.is_empty() || nonce.len() > 32 || !nonce.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    let expected = discovery_hmac_hex(psk, &format!("{DISCOVERY_QUERY_PREFIX}|{nonce}"));
+    discovery_constant_time_eq(&expected, parts[2]).then(|| nonce.to_string())
+}
+
+pub(crate) fn build_discovery_answer(psk: &[u8], nonce: &str, name: &str, address: &str) -> String {
+    let safe_name: String = name.replace('|', " ").chars().take(32).collect();
+    let mac = discovery_hmac_hex(
+        psk,
+        &format!("{DISCOVERY_ANSWER_PREFIX}|{nonce}|{safe_name}|{address}"),
+    );
+    format!("{DISCOVERY_ANSWER_PREFIX}|{nonce}|{safe_name}|{address}|{mac}")
+}
+
+/// Проверяет ответ хоста: nonce, HMAC и совпадение `<address>` с IP
+/// источника пакета (как Kotlin `parseAnswer`: привязка к адресу ответа).
+pub(crate) fn parse_discovery_answer(
+    psk: &[u8],
+    expected_nonce: Option<&str>,
+    text: &str,
+    source: IpAddr,
+) -> Option<DiscoveredHost> {
+    let expected_nonce = expected_nonce?;
+    let parts: Vec<&str> = text.split('|').collect();
+    if parts.len() != 5 || parts[0] != DISCOVERY_ANSWER_PREFIX {
+        return None;
+    }
+    let nonce = parts[1];
+    if nonce != expected_nonce {
+        return None;
+    }
+    let name: String = parts[2].chars().take(32).collect();
+    let address = parts[3];
+    if address != source.to_string() {
+        return None;
+    }
+    let expected = discovery_hmac_hex(
+        psk,
+        &format!("{DISCOVERY_ANSWER_PREFIX}|{nonce}|{name}|{address}"),
+    );
+    if !discovery_constant_time_eq(&expected, parts[4]) {
+        return None;
+    }
+    Some(DiscoveredHost {
+        address: address.to_string(),
+        name,
+    })
+}
+
+/// Локальный IPv4-адрес интерфейса, через который уходит маршрут к `remote`.
+/// `connect` на UDP пакетов не отправляет — только выбирает маршрут.
+fn local_ipv4_toward(remote: Ipv4Addr) -> Option<Ipv4Addr> {
+    let socket = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+    socket.connect((remote, 9)).ok()?;
+    match socket.local_addr().ok()?.ip() {
+        IpAddr::V4(ip) if !ip.is_unspecified() => Some(ip),
+        _ => None,
+    }
+}
+
+/// Хост: отвечает на `TC2Q` с валидным HMAC(PSK) подписанным `TC2A`,
+/// в котором указан собственный адрес (гость сверит его с источником).
+async fn respond_discovery_on_socket(
+    socket: UdpSocket,
+    psk: [u8; 32],
+    host_name: String,
+    filter: RoomFilter,
+    mut shutdown_rx: watch::Receiver<bool>,
+) {
+    let bound_ip = socket.local_addr().ok().map(|address| address.ip());
+    let mut buffer = [0u8; DISCOVERY_MAX_PACKET];
+    loop {
+        tokio::select! {
+            biased;
+            changed = shutdown_rx.changed() => {
+                if changed.is_err() || *shutdown_rx.borrow() {
+                    break;
+                }
+            }
+            received = socket.recv_from(&mut buffer) => {
+                let Ok((len, source)) = received else {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    continue;
+                };
+                if !filter.allows(source.ip()) {
+                    continue;
+                }
+                let Ok(text) = std::str::from_utf8(&buffer[..len]) else {
+                    continue;
+                };
+                let Some(nonce) = parse_discovery_query(text, &psk) else {
+                    continue;
+                };
+                let answer_ip = match bound_ip {
+                    Some(IpAddr::V4(ip)) if !ip.is_unspecified() => Some(ip),
+                    _ => match source.ip() {
+                        IpAddr::V4(remote) => local_ipv4_toward(remote),
+                        IpAddr::V6(_) => None,
+                    },
+                };
+                let Some(answer_ip) = answer_ip else {
+                    continue;
+                };
+                let answer =
+                    build_discovery_answer(&psk, &nonce, &host_name, &answer_ip.to_string());
+                let _ = socket.send_to(answer.as_bytes(), source).await;
+            }
+        }
+    }
+}
+
+/// Запускает UDP-ответчик хоста на адресе слушателя (если он unspecified —
+/// на `0.0.0.0`). Ошибка bind не ломает комнату: TCP продолжает работать.
+fn spawn_discovery_responder(
+    bind_ip: IpAddr,
+    port: u16,
+    psk: [u8; 32],
+    host_name: String,
+    filter: RoomFilter,
+    shutdown_rx: watch::Receiver<bool>,
+    events: mpsc::UnboundedSender<AppEvent>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let bind_ip = if bind_ip.is_ipv4() {
+            bind_ip
+        } else {
+            IpAddr::V4(Ipv4Addr::UNSPECIFIED)
+        };
+        let bind_addr = SocketAddr::new(bind_ip, port);
+        let socket = match UdpSocket::bind(bind_addr).await {
+            Ok(socket) => socket,
+            Err(error) => {
+                send_log(
+                    &events,
+                    LogLevel::Warn,
+                    &format!("хост: UDP-поиск не запущен на {bind_addr}: {error}"),
+                );
+                return;
+            }
+        };
+        let _ = socket.set_broadcast(true);
+        send_log(
+            &events,
+            LogLevel::Info,
+            &format!("хост: UDP-поиск хоста запущен на {bind_addr}"),
+        );
+        respond_discovery_on_socket(socket, psk, host_name, filter, shutdown_rx).await;
+    })
+}
+
+/// Гость: шлёт `TC2Q` на `target`, повторяя запрос с новым nonce раз в
+/// секунду, пока не получит валидный `TC2A` или не истечёт `timeout`.
+async fn find_host_with_socket(
+    socket: UdpSocket,
+    psk: &[u8; 32],
+    target: SocketAddr,
+    limit: Duration,
+) -> Option<DiscoveredHost> {
+    let overall_deadline = Instant::now() + limit;
+    let mut buffer = [0u8; DISCOVERY_MAX_PACKET];
+    loop {
+        if Instant::now() >= overall_deadline {
+            return None;
+        }
+        let nonce = new_discovery_nonce();
+        let query = build_discovery_query(&nonce, psk);
+        if socket.send_to(query.as_bytes(), target).await.is_err() {
+            return None;
+        }
+        let query_deadline = (Instant::now() + DISCOVERY_RESEND_INTERVAL).min(overall_deadline);
+        loop {
+            let remaining = query_deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            match timeout(remaining, socket.recv_from(&mut buffer)).await {
+                Ok(Ok((len, source))) => {
+                    if let Ok(text) = std::str::from_utf8(&buffer[..len])
+                        && let Some(found) =
+                            parse_discovery_answer(psk, Some(&nonce), text, source.ip())
+                    {
+                        return Some(found);
+                    }
+                }
+                Ok(Err(_)) => return None,
+                Err(_) => break,
+            }
+        }
+    }
+}
+
+/// Гость: UDP-поиск хоста с привязкой сокета к выбранной Wi-Fi-сети (NET-04).
+async fn find_host_by_udp(
+    platform: &dyn Platform,
+    psk: &[u8; 32],
+    target: SocketAddr,
+    timeout: Duration,
+) -> Option<DiscoveredHost> {
+    let std_socket = std::net::UdpSocket::bind(("0.0.0.0", 0)).ok()?;
+    std_socket.set_nonblocking(true).ok()?;
+    let socket = UdpSocket::from_std(std_socket).ok()?;
+    // Привязка не удалась (hidden API на новом Android) — пробуем поиск
+    // обычным маршрутом: он может уже вести в сеть хоста.
+    let _ = bind_socket_to_network(&socket, platform);
+    let _ = socket.set_broadcast(true);
+    find_host_with_socket(socket, psk, target, timeout).await
 }
 
 /// Ошибки, которые означают отсутствие сети, а не отсутствие хоста: именно
@@ -1611,32 +2149,69 @@ fn handshake_failure(error: CoreError) -> ConnectFailure {
     }
 }
 
+/// Привязывает сокет (tokio TcpSocket/UdpSocket) к выбранной Wi-Fi-сети.
+/// На десктопе/Windows привязка не требуется — заглушка возвращает true.
+#[cfg(unix)]
+fn bind_socket_to_network<T: std::os::fd::AsRawFd>(socket: &T, platform: &dyn Platform) -> bool {
+    platform.bind_socket_to_wifi(socket.as_raw_fd())
+}
+
+#[cfg(not(unix))]
+fn bind_socket_to_network<T>(_socket: &T, platform: &dyn Platform) -> bool {
+    let _ = platform;
+    true
+}
+
+/// Гость: TCP-подключение к хосту с привязкой сокета к выбранной Wi-Fi-сети
+/// (NET-04). Имя хоста резолвится, адреса пробуются по очереди в пределах
+/// общего таймаута 6 с.
+async fn connect_tcp(
+    platform: &dyn Platform,
+    host: &str,
+    port: u16,
+) -> std::result::Result<TcpStream, ConnectFailure> {
+    timeout(Duration::from_secs(6), async {
+        let addresses = lookup_host((host, port)).await.map_err(|error| {
+            ConnectFailure::transient(format!("не удалось разрешить адрес {host}:{port}: {error}"))
+        })?;
+        let mut last_error: Option<std::io::Error> = None;
+        for address in addresses {
+            let socket = match address {
+                SocketAddr::V4(_) => TcpSocket::new_v4(),
+                SocketAddr::V6(_) => TcpSocket::new_v6(),
+            }
+            .map_err(|error| {
+                ConnectFailure::transient(format!("не удалось создать TCP-сокет: {error}"))
+            })?;
+            // Привязка к Wi-Fi сети необязательна для попытки подключения:
+            // при недоступной привязке пробуем обычный маршрут — на устройстве,
+            // уже находящемся в LAN хоста, он может оказаться рабочим.
+            let _ = bind_socket_to_network(&socket, platform);
+            match socket.connect(address).await {
+                Ok(stream) => return Ok(stream),
+                Err(error) => last_error = Some(error),
+            }
+        }
+        let error = last_error.unwrap_or_else(|| {
+            std::io::Error::new(ErrorKind::InvalidInput, "хост не вернул адресов")
+        });
+        let message = format!("не удалось подключиться к {host}:{port}: {error}");
+        if is_network_unavailable(&error.kind()) {
+            Err(ConnectFailure::network_unavailable(message))
+        } else {
+            Err(ConnectFailure::transient(message))
+        }
+    })
+    .await
+    .map_err(|_| ConnectFailure::transient(format!("таймаут подключения к {host}:{port}")))?
+}
+
 /// Гость: TCP, рукопожатие, Hello/Welcome и проверка ключа хоста.
 async fn guest_connect_once(
     cfg: &GuestConfig,
+    host_address: &str,
 ) -> std::result::Result<(SecureStream<TcpStream>, HostInfo), ConnectFailure> {
-    let stream = timeout(
-        Duration::from_secs(6),
-        TcpStream::connect((cfg.host_address.as_str(), cfg.port)),
-    )
-    .await
-    .map_err(|_| {
-        ConnectFailure::transient(format!(
-            "таймаут подключения к {}:{}",
-            cfg.host_address, cfg.port
-        ))
-    })?
-    .map_err(|error| {
-        let message = format!(
-            "не удалось подключиться к {}:{}: {error}",
-            cfg.host_address, cfg.port
-        );
-        if is_network_unavailable(&error.kind()) {
-            ConnectFailure::network_unavailable(message)
-        } else {
-            ConnectFailure::transient(message)
-        }
-    })?;
+    let stream = connect_tcp(cfg.platform.as_ref(), host_address, cfg.port).await?;
     let _ = stream.set_nodelay(true);
 
     let mut secure = timeout(
@@ -3778,5 +4353,86 @@ mod tests {
         assert!(should_retry_discovery(3));
         assert!(!should_retry_discovery(4));
         assert!(should_retry_discovery(6));
+    }
+
+    #[test]
+    fn room_subnet_accepts_only_the_room_prefix() {
+        let subnet = RoomSubnet::new(Ipv4Addr::new(192, 168, 43, 1), 24).unwrap();
+        assert!(subnet.accepts(Ipv4Addr::new(192, 168, 43, 2).into()));
+        assert!(!subnet.accepts(Ipv4Addr::new(192, 168, 1, 2).into()));
+        assert!(!subnet.accepts(Ipv6Addr::LOCALHOST.into()));
+        let host_only = RoomSubnet::new(Ipv4Addr::new(10, 0, 0, 5), 32).unwrap();
+        assert!(host_only.accepts(Ipv4Addr::new(10, 0, 0, 5).into()));
+        assert!(!host_only.accepts(Ipv4Addr::new(10, 0, 0, 6).into()));
+        assert!(RoomSubnet::new(Ipv4Addr::LOCALHOST, 0).is_none());
+        assert!(RoomSubnet::new(Ipv4Addr::LOCALHOST, 33).is_none());
+        // Loopback-фильтр /8 прежнего поведения тестов не ломает.
+        let loopback = RoomSubnet::new(Ipv4Addr::LOCALHOST, 8).unwrap();
+        assert!(loopback.accepts(IpAddr::V4(Ipv4Addr::LOCALHOST)));
+    }
+
+    #[test]
+    fn discovery_hmac_checks_nonce_psk_and_answer_source() {
+        let psk = [9u8; 32];
+        let nonce = "0123456789abcdef";
+        let query = build_discovery_query(nonce, &psk);
+        assert_eq!(parse_discovery_query(&query, &psk).as_deref(), Some(nonce));
+        assert_eq!(parse_discovery_query(&query, &[8u8; 32]), None);
+        // Поддельный nonce в запросе без знания PSK не пройдёт.
+        assert_eq!(
+            parse_discovery_query("TC2Q|0123456789abcdef|0000", &psk),
+            None
+        );
+
+        let answer = build_discovery_answer(&psk, nonce, "Хост", "192.168.43.1");
+        let found = parse_discovery_answer(
+            &psk,
+            Some(nonce),
+            &answer,
+            IpAddr::V4(Ipv4Addr::new(192, 168, 43, 1)),
+        )
+        .expect("валидный ответ");
+        assert_eq!(found.address, "192.168.43.1");
+        assert_eq!(found.name, "Хост");
+        // Чужой nonce (replay старого ответа) отклоняется.
+        assert_eq!(
+            parse_discovery_answer(
+                &psk,
+                Some("fedcba9876543210"),
+                &answer,
+                IpAddr::V4(Ipv4Addr::new(192, 168, 43, 1)),
+            ),
+            None
+        );
+        // Источник пакета не совпал с адресом в ответе — отказ.
+        assert_eq!(
+            parse_discovery_answer(
+                &psk,
+                Some(nonce),
+                &answer,
+                IpAddr::V4(Ipv4Addr::new(192, 168, 43, 9)),
+            ),
+            None
+        );
+        // Чужой PSK / подменённый MAC — отказ.
+        assert_eq!(
+            parse_discovery_answer(
+                [8u8; 32].as_slice(),
+                Some(nonce),
+                &answer,
+                IpAddr::V4(Ipv4Addr::new(192, 168, 43, 1)),
+            ),
+            None
+        );
+        let tampered = answer.replace("192.168.43.1", "192.168.43.2");
+        assert_eq!(
+            parse_discovery_answer(
+                &psk,
+                Some(nonce),
+                &tampered,
+                IpAddr::V4(Ipv4Addr::new(192, 168, 43, 2)),
+            ),
+            None
+        );
     }
 }
