@@ -183,6 +183,121 @@ fn attachment_is_sealed(raw: &[u8]) -> bool {
     raw.len() >= 1 + NONCE_SIZE + TAG_SIZE && raw[0] == 1
 }
 
+/// Запечатывает текстовое поле заданным ключом (не текущим ключом `Store`).
+fn seal_text_with_key(
+    key: &[u8; KEY_SIZE],
+    table: &str,
+    field: &str,
+    id: &str,
+    value: &str,
+) -> Result<String> {
+    let sealed = seal_field(key, table, field, id, value.as_bytes())?;
+    let mut out = String::with_capacity(AT_REST_TEXT_PREFIX.len() + sealed.len().div_ceil(3) * 4);
+    out.push_str(AT_REST_TEXT_PREFIX);
+    BASE64_STANDARD.encode_string(sealed, &mut out);
+    Ok(out)
+}
+
+/// Открывает только запечатанное (`tcenc:v1:`) текстовое поле заданным ключом,
+/// без legacy/downgrade-проверок вызывающего `Store`. Нужна ротации: публичный
+/// `open_text` при `at_rest_ready` отклоняет plaintext, но ротация должна
+/// открывать конверты старым ключом в обход этой проверки.
+fn open_sealed_text_with_key(
+    key: &[u8; KEY_SIZE],
+    table: &str,
+    field: &str,
+    id: &str,
+    raw: &str,
+) -> Result<String> {
+    let Some(encoded) = raw.strip_prefix(AT_REST_TEXT_PREFIX) else {
+        return Err(Error::crypto(format!(
+            "unsupported at-rest ciphertext version in {table}.{field} (id {id:?})"
+        )));
+    };
+    let payload = BASE64_STANDARD.decode(encoded).map_err(|_| {
+        Error::crypto(format!(
+            "malformed at-rest ciphertext in {table}.{field} (id {id:?})"
+        ))
+    })?;
+    let plaintext = open_field(key, table, field, id, &payload)?;
+    String::from_utf8(plaintext).map_err(|_| {
+        Error::crypto(format!(
+            "at-rest plaintext for {table}.{field} (id {id:?}) is not valid UTF-8"
+        ))
+    })
+}
+
+/// Запечатывает BLOB-поле заданным ключом в бинарный конверт.
+fn seal_blob_with_key(
+    key: &[u8; KEY_SIZE],
+    table: &str,
+    field: &str,
+    id: &str,
+    value: &[u8],
+) -> Result<Vec<u8>> {
+    let sealed = seal_field(key, table, field, id, value)?;
+    let mut out = Vec::with_capacity(AT_REST_BLOB_MAGIC.len() + sealed.len());
+    out.extend_from_slice(AT_REST_BLOB_MAGIC);
+    out.extend_from_slice(&sealed);
+    Ok(out)
+}
+
+/// Открывает только запечатанное BLOB-поле заданным ключом (см.
+/// [`open_sealed_text_with_key`] о bypass-пути без downgrade-проверок).
+fn open_sealed_blob_with_key(
+    key: &[u8; KEY_SIZE],
+    table: &str,
+    field: &str,
+    id: &str,
+    raw: &[u8],
+) -> Result<Vec<u8>> {
+    let Some(payload) = raw.strip_prefix(AT_REST_BLOB_MAGIC) else {
+        return Err(Error::crypto(format!(
+            "unsupported at-rest ciphertext version in {table}.{field} (id {id:?})"
+        )));
+    };
+    open_field(key, table, field, id, payload)
+}
+
+/// Запечатывает вложение заданным ключом в формате `[1][nonce][ct+tag]`
+/// (AAD = id вложения) — тот же формат, что у `Store::seal_blob`.
+fn seal_attachment_with_key(key: &[u8; KEY_SIZE], id: &str, data: &[u8]) -> Result<Vec<u8>> {
+    let mut nonce = [0u8; NONCE_SIZE];
+    OsRng.fill_bytes(&mut nonce);
+    let ciphertext = aes_gcm_encrypt(key, &nonce, data, Some(id.as_bytes()))?;
+    let mut out = Vec::with_capacity(1 + nonce.len() + ciphertext.len());
+    out.push(1);
+    out.extend_from_slice(&nonce);
+    out.extend_from_slice(&ciphertext);
+    Ok(out)
+}
+
+/// Открывает вложение заданным ключом; незапечаданные данные — ошибка.
+fn open_attachment_with_key(key: &[u8; KEY_SIZE], id: &str, data: &[u8]) -> Result<Vec<u8>> {
+    if !attachment_is_sealed(data) {
+        return Err(Error::crypto("attachment is not encrypted"));
+    }
+    let mut nonce = [0u8; NONCE_SIZE];
+    nonce.copy_from_slice(&data[1..1 + NONCE_SIZE]);
+    aes_gcm_decrypt(key, &nonce, &data[1 + NONCE_SIZE..], Some(id.as_bytes()))
+}
+
+/// Строки комнат/сообщений/фильмов для прохода перешифровки.
+type RoomRowForReseal = (String, String, Option<Vec<u8>>, Option<String>);
+type MessageRowForReseal = (String, String, Option<String>, Option<String>);
+type MovieRowForReseal = (String, String, String, Option<String>);
+
+/// Режим перешифровки в транзакции: миграция legacy текущим ключом либо
+/// ротация ключом `old_key` в `new_key` ключ.
+#[derive(Clone, Copy)]
+enum AtRestReseal<'a> {
+    Migrate,
+    Rotate {
+        old_key: &'a [u8; KEY_SIZE],
+        new_key: &'a [u8; KEY_SIZE],
+    },
+}
+
 pub struct Store {
     conn: Connection,
     at_rest_key: Option<[u8; 32]>,
@@ -236,6 +351,61 @@ impl Store {
         Ok(())
     }
 
+    /// Ротирует at-rest ключ: перешифровывает каждое защищённое значение
+    /// (все поля из [`Store::migrate_at_rest`], включая вложения в формате
+    /// `[1][nonce][ct+tag]`) старым ключом в новый внутри одной транзакции
+    /// `BEGIN IMMEDIATE`/`COMMIT` и возвращает число перешифрованных значений.
+    ///
+    /// - Ключ ещё не установлен — эквивалент `set_at_rest_key(new_key)`
+    ///   (legacy plaintext мигрируется новым ключом).
+    /// - `new_key` равен текущему — `Ok(0)`, идемпотентно, БД не трогается.
+    /// - Иначе: каждое значение открывается старым ключом и запечатывается
+    ///   новым. Plaintext при `at_rest_ready == true` — признак downgrade:
+    ///   ротация падает (как публичное чтение), а не «отмывает» его новым
+    ///   ключом; plaintext до первой установки ключа (`at_rest_ready == false`)
+    ///   мигрируется новым ключом.
+    ///
+    /// При любой ошибке (неверный старый ключ, битый/неподдерживаемый
+    /// шифртекст, downgrade-plaintext) — `ROLLBACK`, текущий ключ и БД не
+    /// меняются: данные остаются читаемыми старым ключом (fail-closed, без
+    /// частичной порчи). После успешного `COMMIT` ключ заменяется на новый,
+    /// выставляется `at_rest_ready`, а при `> 0` миграций вызывается
+    /// `purge_removed_data` (как в `migrate_at_rest`), чтобы старые
+    /// шифртексты не остались в свободных страницах/WAL. Если упадёт уже
+    /// purge после коммита, ошибка вернётся, но БД и ключ в памяти уже на
+    /// новом ключе — состояние согласовано, история не теряется.
+    pub fn rotate_at_rest_key(&mut self, new_key: [u8; 32]) -> Result<usize> {
+        let Some(old_key) = self.at_rest_key else {
+            // Эквивалент set_at_rest_key, но с числом перешифрованных значений.
+            self.at_rest_key = Some(new_key);
+            let migrated = self.migrate_at_rest()?;
+            self.at_rest_ready = true;
+            return Ok(migrated);
+        };
+        if old_key == new_key {
+            return Ok(0);
+        }
+        self.conn.execute_batch("BEGIN IMMEDIATE")?;
+        match self.rotate_at_rest_in_tx(&old_key, &new_key) {
+            Ok(rotated) => {
+                if let Err(error) = self.conn.execute_batch("COMMIT") {
+                    let _ = self.conn.execute_batch("ROLLBACK");
+                    return Err(error.into());
+                }
+                self.at_rest_key = Some(new_key);
+                self.at_rest_ready = true;
+                if rotated > 0 {
+                    self.purge_removed_data()?;
+                }
+                Ok(rotated)
+            }
+            Err(error) => {
+                let _ = self.conn.execute_batch("ROLLBACK");
+                Err(error)
+            }
+        }
+    }
+
     fn at_rest_key(&self) -> Option<&[u8; KEY_SIZE]> {
         self.at_rest_key.as_ref()
     }
@@ -246,12 +416,7 @@ impl Store {
         let Some(key) = self.at_rest_key() else {
             return Ok(value.to_owned());
         };
-        let sealed = seal_field(key, table, field, id, value.as_bytes())?;
-        let mut out =
-            String::with_capacity(AT_REST_TEXT_PREFIX.len() + sealed.len().div_ceil(3) * 4);
-        out.push_str(AT_REST_TEXT_PREFIX);
-        BASE64_STANDARD.encode_string(sealed, &mut out);
-        Ok(out)
+        seal_text_with_key(key, table, field, id, value)
     }
 
     /// Обратное к [`Store::seal_text`]: plaintext-совместимый разбор.
@@ -273,22 +438,7 @@ impl Store {
             }
             return Ok(raw.to_owned());
         }
-        let Some(encoded) = raw.strip_prefix(AT_REST_TEXT_PREFIX) else {
-            return Err(Error::crypto(format!(
-                "unsupported at-rest ciphertext version in {table}.{field} (id {id:?})"
-            )));
-        };
-        let payload = BASE64_STANDARD.decode(encoded).map_err(|_| {
-            Error::crypto(format!(
-                "malformed at-rest ciphertext in {table}.{field} (id {id:?})"
-            ))
-        })?;
-        let plaintext = open_field(key, table, field, id, &payload)?;
-        String::from_utf8(plaintext).map_err(|_| {
-            Error::crypto(format!(
-                "at-rest plaintext for {table}.{field} (id {id:?}) is not valid UTF-8"
-            ))
-        })
+        open_sealed_text_with_key(key, table, field, id, raw)
     }
 
     fn seal_opt_text(
@@ -319,11 +469,7 @@ impl Store {
         let Some(key) = self.at_rest_key() else {
             return Ok(value.to_vec());
         };
-        let sealed = seal_field(key, table, field, id, value)?;
-        let mut out = Vec::with_capacity(AT_REST_BLOB_MAGIC.len() + sealed.len());
-        out.extend_from_slice(AT_REST_BLOB_MAGIC);
-        out.extend_from_slice(&sealed);
-        Ok(out)
+        seal_blob_with_key(key, table, field, id, value)
     }
 
     /// Обратное к [`Store::seal_blob_field`]; значения без `tcenc:` — старый
@@ -345,12 +491,7 @@ impl Store {
             }
             return Ok(raw.to_vec());
         }
-        let Some(payload) = raw.strip_prefix(AT_REST_BLOB_MAGIC) else {
-            return Err(Error::crypto(format!(
-                "unsupported at-rest ciphertext version in {table}.{field} (id {id:?})"
-            )));
-        };
-        open_field(key, table, field, id, payload)
+        open_sealed_blob_with_key(key, table, field, id, raw)
     }
 
     fn seal_opt_blob(
@@ -379,30 +520,14 @@ impl Store {
     fn seal_blob(&self, id: &str, data: &[u8]) -> Result<Vec<u8>> {
         match &self.at_rest_key {
             None => Ok(data.to_vec()),
-            Some(key) => {
-                let mut nonce = [0u8; NONCE_SIZE];
-                OsRng.fill_bytes(&mut nonce);
-                let ciphertext = aes_gcm_encrypt(key, &nonce, data, Some(id.as_bytes()))?;
-                let mut out = Vec::with_capacity(1 + nonce.len() + ciphertext.len());
-                out.push(1);
-                out.extend_from_slice(&nonce);
-                out.extend_from_slice(&ciphertext);
-                Ok(out)
-            }
+            Some(key) => seal_attachment_with_key(key, id, data),
         }
     }
 
     fn open_blob(&self, id: &str, data: &[u8]) -> Result<Vec<u8>> {
         match &self.at_rest_key {
             None => Ok(data.to_vec()),
-            Some(key) => {
-                if !attachment_is_sealed(data) {
-                    return Err(Error::crypto("attachment is not encrypted"));
-                }
-                let mut nonce = [0u8; NONCE_SIZE];
-                nonce.copy_from_slice(&data[1..1 + NONCE_SIZE]);
-                aes_gcm_decrypt(key, &nonce, &data[1 + NONCE_SIZE..], Some(id.as_bytes()))
-            }
+            Some(key) => open_attachment_with_key(key, id, data),
         }
     }
 
@@ -435,14 +560,127 @@ impl Store {
     }
 
     fn migrate_at_rest_in_tx(&self) -> Result<usize> {
-        let mut migrated = 0usize;
+        self.reseal_at_rest_in_tx(AtRestReseal::Migrate)
+    }
 
-        // rooms: name (TEXT), psk (BLOB), host_address (TEXT).
-        let room_rows = {
-            let mut stmt = self
-                .conn
-                .prepare("SELECT id, name, psk, host_address FROM rooms")?;
-            stmt.query_map([], |row| {
+    fn rotate_at_rest_in_tx(
+        &self,
+        old_key: &[u8; KEY_SIZE],
+        new_key: &[u8; KEY_SIZE],
+    ) -> Result<usize> {
+        self.reseal_at_rest_in_tx(AtRestReseal::Rotate { old_key, new_key })
+    }
+
+    /// Текстовое поле для перешифровки: `None` — значение не трогаем (уже
+    /// конверт при миграции legacy), `Some` — новая строка для `UPDATE`.
+    /// Ротация идёт в обход публичных `open_*`: запечатанное открывается
+    /// напрямую старым ключом, иначе `at_rest_ready` заблокировал бы саму
+    /// ротацию как downgrade. Plaintext при ротации обрабатывается как в
+    /// публичном чтении: до установки ключа — legacy (мигрируем новым
+    /// ключом), после — downgrade-ошибка с откатом всей ротации.
+    fn reseal_text_field(
+        &self,
+        mode: AtRestReseal<'_>,
+        table: &str,
+        field: &str,
+        id: &str,
+        raw: &str,
+    ) -> Result<Option<String>> {
+        match mode {
+            AtRestReseal::Migrate => {
+                if is_legacy_text(raw) {
+                    Ok(Some(self.seal_text(table, field, id, raw)?))
+                } else {
+                    Ok(None)
+                }
+            }
+            AtRestReseal::Rotate { old_key, new_key } => {
+                if is_legacy_text(raw) {
+                    if self.at_rest_ready {
+                        return Err(Error::crypto(format!(
+                            "downgrade: {table}.{field} (id {id:?}) is plaintext after at-rest key was installed"
+                        )));
+                    }
+                    Ok(Some(seal_text_with_key(new_key, table, field, id, raw)?))
+                } else {
+                    let plain = open_sealed_text_with_key(old_key, table, field, id, raw)?;
+                    Ok(Some(seal_text_with_key(new_key, table, field, id, &plain)?))
+                }
+            }
+        }
+    }
+
+    /// BLOB-вариант [`Store::reseal_text_field`] (бинарный конверт `tcenc:v1:`).
+    fn reseal_blob_field(
+        &self,
+        mode: AtRestReseal<'_>,
+        table: &str,
+        field: &str,
+        id: &str,
+        raw: &[u8],
+    ) -> Result<Option<Vec<u8>>> {
+        match mode {
+            AtRestReseal::Migrate => {
+                if is_legacy_blob(raw) {
+                    Ok(Some(self.seal_blob_field(table, field, id, raw)?))
+                } else {
+                    Ok(None)
+                }
+            }
+            AtRestReseal::Rotate { old_key, new_key } => {
+                if is_legacy_blob(raw) {
+                    if self.at_rest_ready {
+                        return Err(Error::crypto(format!(
+                            "downgrade: {table}.{field} (id {id:?}) is plaintext after at-rest key was installed"
+                        )));
+                    }
+                    Ok(Some(seal_blob_with_key(new_key, table, field, id, raw)?))
+                } else {
+                    let plain = open_sealed_blob_with_key(old_key, table, field, id, raw)?;
+                    Ok(Some(seal_blob_with_key(new_key, table, field, id, &plain)?))
+                }
+            }
+        }
+    }
+
+    /// Вложение для перешифровки. Формат один и тот же (`[1][nonce][ct+tag]`,
+    /// AAD = id): при ротации перешифровывается старым ключом в новый,
+    /// незапечатанное — legacy до установки ключа и downgrade после.
+    fn reseal_attachment(
+        &self,
+        mode: AtRestReseal<'_>,
+        id: &str,
+        raw: &[u8],
+    ) -> Result<Option<Vec<u8>>> {
+        match mode {
+            AtRestReseal::Migrate => {
+                if attachment_is_sealed(raw) {
+                    Ok(None)
+                } else {
+                    Ok(Some(self.seal_blob(id, raw)?))
+                }
+            }
+            AtRestReseal::Rotate { old_key, new_key } => {
+                if attachment_is_sealed(raw) {
+                    let plain = open_attachment_with_key(old_key, id, raw)?;
+                    Ok(Some(seal_attachment_with_key(new_key, id, &plain)?))
+                } else if self.at_rest_ready {
+                    Err(Error::crypto(format!(
+                        "downgrade: attachments.data (id {id:?}) is plaintext after at-rest key was installed"
+                    )))
+                } else {
+                    Ok(Some(seal_attachment_with_key(new_key, id, raw)?))
+                }
+            }
+        }
+    }
+
+    fn fetch_rooms_for_reseal(&self) -> Result<Vec<RoomRowForReseal>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id, name, psk, host_address FROM rooms")?;
+        let rows = stmt
+            .query_map([], |row| {
                 Ok((
                     row.get::<_, String>(0)?,
                     row.get::<_, String>(1)?,
@@ -450,46 +688,16 @@ impl Store {
                     row.get::<_, Option<String>>(3)?,
                 ))
             })?
-            .collect::<std::result::Result<Vec<_>, _>>()?
-        };
-        for (id, mut name, mut psk, mut host_address) in room_rows {
-            let mut changed = false;
-            if is_legacy_text(&name) {
-                name = self.seal_text("rooms", "name", &id, &name)?;
-                migrated += 1;
-                changed = true;
-            }
-            if let Some(raw) = psk.as_deref()
-                && is_legacy_blob(raw)
-            {
-                psk = Some(self.seal_blob_field("rooms", "psk", &id, raw)?);
-                migrated += 1;
-                changed = true;
-            }
-            if let Some(raw) = host_address.as_deref()
-                && is_legacy_text(raw)
-            {
-                host_address = Some(self.seal_text("rooms", "host_address", &id, raw)?);
-                migrated += 1;
-                changed = true;
-            }
-            if changed {
-                self.conn.execute(
-                    "UPDATE rooms SET name = ?1, psk = ?2, host_address = ?3 WHERE id = ?4",
-                    params![name, psk, host_address, id],
-                )?;
-            }
-        }
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
 
-        // messages: text, sender_name, reply_to (вложения мигрируются ниже).
-        let message_rows = {
-            let mut stmt = self.conn.prepare(
-                "SELECT id, text, sender_name, reply_to FROM messages
-                 WHERE substr(text, 1, 6) <> 'tcenc:'
-                    OR (sender_name IS NOT NULL AND substr(sender_name, 1, 6) <> 'tcenc:')
-                    OR (reply_to IS NOT NULL AND substr(reply_to, 1, 6) <> 'tcenc:')",
-            )?;
-            stmt.query_map([], |row| {
+    fn fetch_messages_for_reseal(&self) -> Result<Vec<MessageRowForReseal>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id, text, sender_name, reply_to FROM messages")?;
+        let rows = stmt
+            .query_map([], |row| {
                 Ok((
                     row.get::<_, String>(0)?,
                     row.get::<_, String>(1)?,
@@ -497,67 +705,26 @@ impl Store {
                     row.get::<_, Option<String>>(3)?,
                 ))
             })?
-            .collect::<std::result::Result<Vec<_>, _>>()?
-        };
-        for (id, mut text, mut sender_name, mut reply_to) in message_rows {
-            let mut changed = false;
-            if is_legacy_text(&text) {
-                text = self.seal_text("messages", "text", &id, &text)?;
-                migrated += 1;
-                changed = true;
-            }
-            if let Some(raw) = sender_name.as_deref()
-                && is_legacy_text(raw)
-            {
-                sender_name = Some(self.seal_text("messages", "sender_name", &id, raw)?);
-                migrated += 1;
-                changed = true;
-            }
-            if let Some(raw) = reply_to.as_deref()
-                && is_legacy_text(raw)
-            {
-                reply_to = Some(self.seal_text("messages", "reply_to", &id, raw)?);
-                migrated += 1;
-                changed = true;
-            }
-            if changed {
-                self.conn.execute(
-                    "UPDATE messages SET text = ?1, sender_name = ?2, reply_to = ?3 WHERE id = ?4",
-                    params![text, sender_name, reply_to, id],
-                )?;
-            }
-        }
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
 
-        // settings: value (TEXT), id = ключ настройки.
-        let setting_rows = {
-            let mut stmt = self
-                .conn
-                .prepare("SELECT key, value FROM settings WHERE substr(value, 1, 6) <> 'tcenc:'")?;
-            stmt.query_map([], |row| {
+    fn fetch_settings_for_reseal(&self) -> Result<Vec<(String, String)>> {
+        let mut stmt = self.conn.prepare("SELECT key, value FROM settings")?;
+        let rows = stmt
+            .query_map([], |row| {
                 Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
             })?
-            .collect::<std::result::Result<Vec<_>, _>>()?
-        };
-        for (key, value) in setting_rows {
-            if is_legacy_text(&value) {
-                let sealed = self.seal_text("settings", "value", &key, &value)?;
-                self.conn.execute(
-                    "UPDATE settings SET value = ?1 WHERE key = ?2",
-                    params![sealed, key],
-                )?;
-                migrated += 1;
-            }
-        }
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
 
-        // movies: name, path, sha256 (TEXT).
-        let movie_rows = {
-            let mut stmt = self.conn.prepare(
-                "SELECT id, name, path, sha256 FROM movies
-                 WHERE substr(name, 1, 6) <> 'tcenc:'
-                    OR substr(path, 1, 6) <> 'tcenc:'
-                    OR (sha256 IS NOT NULL AND substr(sha256, 1, 6) <> 'tcenc:')",
-            )?;
-            stmt.query_map([], |row| {
+    fn fetch_movies_for_reseal(&self) -> Result<Vec<MovieRowForReseal>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id, name, path, sha256 FROM movies")?;
+        let rows = stmt
+            .query_map([], |row| {
                 Ok((
                     row.get::<_, String>(0)?,
                     row.get::<_, String>(1)?,
@@ -565,55 +732,123 @@ impl Store {
                     row.get::<_, Option<String>>(3)?,
                 ))
             })?
-            .collect::<std::result::Result<Vec<_>, _>>()?
-        };
-        for (id, mut name, mut path, mut sha256) in movie_rows {
-            let mut changed = false;
-            if is_legacy_text(&name) {
-                name = self.seal_text("movies", "name", &id, &name)?;
-                migrated += 1;
-                changed = true;
-            }
-            if is_legacy_text(&path) {
-                path = self.seal_text("movies", "path", &id, &path)?;
-                migrated += 1;
-                changed = true;
-            }
-            if let Some(raw) = sha256.as_deref()
-                && is_legacy_text(raw)
-            {
-                sha256 = Some(self.seal_text("movies", "sha256", &id, raw)?);
-                migrated += 1;
-                changed = true;
-            }
-            if changed {
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    fn fetch_attachments_for_reseal(&self) -> Result<Vec<(String, Vec<u8>)>> {
+        let mut stmt = self.conn.prepare("SELECT id, data FROM attachments")?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, Vec<u8>>(1)?))
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    /// Общий проход перешифровки для миграции legacy-plaintext текущим ключом
+    /// ([`AtRestReseal::Migrate`]) и ротации ключом в новый
+    /// ([`AtRestReseal::Rotate`]): одни и те же таблицы/поля, разница только в
+    /// `reseal_*_field`. Вызывающий обязан держать транзакцию.
+    fn reseal_at_rest_in_tx(&self, mode: AtRestReseal<'_>) -> Result<usize> {
+        let mut resealed = 0usize;
+
+        for (id, name, psk, host_address) in self.fetch_rooms_for_reseal()? {
+            let new_name = self.reseal_text_field(mode, "rooms", "name", &id, &name)?;
+            let new_psk = match psk.as_deref() {
+                Some(raw) => self.reseal_blob_field(mode, "rooms", "psk", &id, raw)?,
+                None => None,
+            };
+            let new_host_address = match host_address.as_deref() {
+                Some(raw) => self.reseal_text_field(mode, "rooms", "host_address", &id, raw)?,
+                None => None,
+            };
+            if new_name.is_some() || new_psk.is_some() || new_host_address.is_some() {
+                resealed += usize::from(new_name.is_some())
+                    + usize::from(new_psk.is_some())
+                    + usize::from(new_host_address.is_some());
                 self.conn.execute(
-                    "UPDATE movies SET name = ?1, path = ?2, sha256 = ?3 WHERE id = ?4",
-                    params![name, path, sha256, id],
+                    "UPDATE rooms SET name = ?1, psk = ?2, host_address = ?3 WHERE id = ?4",
+                    params![
+                        new_name.unwrap_or(name),
+                        new_psk.or(psk),
+                        new_host_address.or(host_address),
+                        id
+                    ],
                 )?;
             }
         }
 
-        // Старые открытые вложения до появления шифрования.
-        let attachment_rows = {
-            let mut stmt = self.conn.prepare("SELECT id, data FROM attachments")?;
-            stmt.query_map([], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, Vec<u8>>(1)?))
-            })?
-            .collect::<std::result::Result<Vec<_>, _>>()?
-        };
-        for (id, data) in attachment_rows {
-            if !attachment_is_sealed(&data) {
-                let sealed = self.seal_blob(&id, &data)?;
+        for (id, text, sender_name, reply_to) in self.fetch_messages_for_reseal()? {
+            let new_text = self.reseal_text_field(mode, "messages", "text", &id, &text)?;
+            let new_sender_name = match sender_name.as_deref() {
+                Some(raw) => self.reseal_text_field(mode, "messages", "sender_name", &id, raw)?,
+                None => None,
+            };
+            let new_reply_to = match reply_to.as_deref() {
+                Some(raw) => self.reseal_text_field(mode, "messages", "reply_to", &id, raw)?,
+                None => None,
+            };
+            if new_text.is_some() || new_sender_name.is_some() || new_reply_to.is_some() {
+                resealed += usize::from(new_text.is_some())
+                    + usize::from(new_sender_name.is_some())
+                    + usize::from(new_reply_to.is_some());
+                self.conn.execute(
+                    "UPDATE messages SET text = ?1, sender_name = ?2, reply_to = ?3 WHERE id = ?4",
+                    params![
+                        new_text.unwrap_or(text),
+                        new_sender_name.or(sender_name),
+                        new_reply_to.or(reply_to),
+                        id
+                    ],
+                )?;
+            }
+        }
+
+        for (key, value) in self.fetch_settings_for_reseal()? {
+            if let Some(sealed) = self.reseal_text_field(mode, "settings", "value", &key, &value)? {
+                self.conn.execute(
+                    "UPDATE settings SET value = ?1 WHERE key = ?2",
+                    params![sealed, key],
+                )?;
+                resealed += 1;
+            }
+        }
+
+        for (id, name, path, sha256) in self.fetch_movies_for_reseal()? {
+            let new_name = self.reseal_text_field(mode, "movies", "name", &id, &name)?;
+            let new_path = self.reseal_text_field(mode, "movies", "path", &id, &path)?;
+            let new_sha256 = match sha256.as_deref() {
+                Some(raw) => self.reseal_text_field(mode, "movies", "sha256", &id, raw)?,
+                None => None,
+            };
+            if new_name.is_some() || new_path.is_some() || new_sha256.is_some() {
+                resealed += usize::from(new_name.is_some())
+                    + usize::from(new_path.is_some())
+                    + usize::from(new_sha256.is_some());
+                self.conn.execute(
+                    "UPDATE movies SET name = ?1, path = ?2, sha256 = ?3 WHERE id = ?4",
+                    params![
+                        new_name.unwrap_or(name),
+                        new_path.unwrap_or(path),
+                        new_sha256.or(sha256),
+                        id
+                    ],
+                )?;
+            }
+        }
+
+        for (id, data) in self.fetch_attachments_for_reseal()? {
+            if let Some(sealed) = self.reseal_attachment(mode, &id, &data)? {
                 self.conn.execute(
                     "UPDATE attachments SET data = ?1 WHERE id = ?2",
                     params![sealed, id],
                 )?;
-                migrated += 1;
+                resealed += 1;
             }
         }
 
-        Ok(migrated)
+        Ok(resealed)
     }
 
     /// Сбрасывает WAL в основной файл и усекает его.
@@ -2280,6 +2515,327 @@ mod tests {
         let error = store.setting("trusted_guests_v1:abc").unwrap_err();
         assert!(matches!(error, Error::Crypto(_)), "{error:?}");
         assert!(error.to_string().contains("downgrade"), "{error}");
+    }
+
+    fn seed_all_protected_fields(store: &Store) {
+        store.upsert_room(&marker_room()).unwrap();
+        store.upsert_message(&marker_message()).unwrap();
+        store.set_setting("session", SETTING_MARKER).unwrap();
+        store.upsert_movie(&marker_movie()).unwrap();
+    }
+
+    fn assert_all_protected_fields(store: &Store) {
+        assert_eq!(store.rooms().unwrap(), vec![marker_room()]);
+        assert_eq!(
+            store.load_messages("room1").unwrap(),
+            vec![marker_message()]
+        );
+        assert_eq!(
+            store.setting("session").unwrap().as_deref(),
+            Some(SETTING_MARKER)
+        );
+        assert_eq!(store.movies().unwrap(), vec![marker_movie()]);
+        assert_eq!(
+            store.attachment("m1").unwrap().as_deref(),
+            Some(IMAGE_MARKER)
+        );
+    }
+
+    // rooms: name/psk/host_address (3) + messages: text/sender_name/reply_to
+    // (3) + вложение (1) + settings.value (1) + movies: name/path/sha256 (3).
+    const ALL_PROTECTED_COUNT: usize = 11;
+
+    #[test]
+    fn rotate_at_rest_key_roundtrip_all_fields_and_attachment() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rotate.sqlite");
+        let key_a = [0xA1; 32];
+        let key_b = [0xB2; 32];
+        let raw_room_name_a: String;
+        let raw_image_a: Vec<u8>;
+        {
+            let mut store = Store::open(&path).unwrap();
+            store.set_at_rest_key(key_a).unwrap();
+            seed_all_protected_fields(&store);
+            raw_room_name_a = store
+                .conn
+                .query_row("SELECT name FROM rooms WHERE id = 'room1'", [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            raw_image_a = store
+                .conn
+                .query_row("SELECT data FROM attachments WHERE id = 'm1'", [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+
+            let rotated = store.rotate_at_rest_key(key_b).unwrap();
+            assert_eq!(rotated, ALL_PROTECTED_COUNT);
+            assert_eq!(store.at_rest_key, Some(key_b));
+            assert!(store.at_rest_ready);
+
+            // Все поля и вложение читаются новым ключом как раньше.
+            assert_all_protected_fields(&store);
+
+            // Шифртексты реально переписаны (не только ключ в памяти).
+            let raw_room_name_b: String = store
+                .conn
+                .query_row("SELECT name FROM rooms WHERE id = 'room1'", [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            assert!(raw_room_name_b.starts_with(AT_REST_TEXT_PREFIX));
+            assert_ne!(raw_room_name_b, raw_room_name_a);
+            let raw_image_b: Vec<u8> = store
+                .conn
+                .query_row("SELECT data FROM attachments WHERE id = 'm1'", [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            assert!(attachment_is_sealed(&raw_image_b));
+            assert_ne!(raw_image_b, raw_image_a);
+        }
+        // Переоткрытие: новый ключ читает историю, старый — уже нет.
+        let mut reopened_b = Store::open(&path).unwrap();
+        reopened_b.set_at_rest_key(key_b).unwrap();
+        assert_all_protected_fields(&reopened_b);
+        drop(reopened_b);
+        let mut reopened_a = Store::open(&path).unwrap();
+        reopened_a.set_at_rest_key(key_a).unwrap();
+        assert!(reopened_a.load_messages("room1").is_err());
+    }
+
+    #[test]
+    fn rotate_at_rest_key_same_key_is_idempotent() {
+        let mut store = Store::open_in_memory().unwrap();
+        store.set_at_rest_key([0xA1; 32]).unwrap();
+        seed_all_protected_fields(&store);
+        let raw_text_before: String = store
+            .conn
+            .query_row("SELECT text FROM messages WHERE id = 'm1'", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+
+        assert_eq!(store.rotate_at_rest_key([0xA1; 32]).unwrap(), 0);
+        assert_eq!(
+            store.rotate_at_rest_key([0xB2; 32]).unwrap(),
+            ALL_PROTECTED_COUNT
+        );
+        // Повторная ротация тем же (уже новым) ключом — no-op.
+        assert_eq!(store.rotate_at_rest_key([0xB2; 32]).unwrap(), 0);
+
+        let raw_text_after: String = store
+            .conn
+            .query_row("SELECT text FROM messages WHERE id = 'm1'", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_ne!(raw_text_after, raw_text_before);
+        assert_all_protected_fields(&store);
+    }
+
+    #[test]
+    fn rotate_at_rest_key_with_wrong_current_key_fails_and_preserves_data() {
+        let mut store = Store::open_in_memory().unwrap();
+        let key_a = [0xA1; 32];
+        store.set_at_rest_key(key_a).unwrap();
+        seed_all_protected_fields(&store);
+        let raw_room_name: String = store
+            .conn
+            .query_row("SELECT name FROM rooms WHERE id = 'room1'", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+
+        // Неверный «текущий» ключ: ротация обязана упасть fail-closed.
+        store.at_rest_key = Some([0xEE; 32]);
+        let error = store.rotate_at_rest_key([0xB2; 32]).unwrap_err();
+        assert!(matches!(error, Error::Crypto(_)), "{error:?}");
+        // Ключ не заменён, БД не переписана.
+        assert_eq!(store.at_rest_key, Some([0xEE; 32]));
+        let raw_room_name_after: String = store
+            .conn
+            .query_row("SELECT name FROM rooms WHERE id = 'room1'", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(raw_room_name_after, raw_room_name);
+
+        // Старым (правильным) ключом данные по-прежнему читаются.
+        store.at_rest_key = Some(key_a);
+        assert_all_protected_fields(&store);
+    }
+
+    #[test]
+    fn rotate_at_rest_key_rolls_back_partial_work_on_corrupt_ciphertext() {
+        let mut store = Store::open_in_memory().unwrap();
+        let key_a = [0xA1; 32];
+        store.set_at_rest_key(key_a).unwrap();
+        seed_all_protected_fields(&store);
+        let raw_room_name: String = store
+            .conn
+            .query_row("SELECT name FROM rooms WHERE id = 'room1'", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        let raw_image: Vec<u8> = store
+            .conn
+            .query_row("SELECT data FROM attachments WHERE id = 'm1'", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        let mut corrupt_image = raw_image.clone();
+        let last = corrupt_image.len() - 1;
+        corrupt_image[last] ^= 0xFF;
+        store
+            .conn
+            .execute(
+                "UPDATE attachments SET data = ?1 WHERE id = 'm1'",
+                params![corrupt_image],
+            )
+            .unwrap();
+
+        // Вложения обрабатываются последними: rooms/messages/settings/movies
+        // уже перешифрованы внутри транзакции к моменту ошибки — откат обязан
+        // вернуть их байт-в-байт.
+        let error = store.rotate_at_rest_key([0xB2; 32]).unwrap_err();
+        assert!(matches!(error, Error::Crypto(_)), "{error:?}");
+        assert_eq!(store.at_rest_key, Some(key_a));
+        let raw_room_name_after: String = store
+            .conn
+            .query_row("SELECT name FROM rooms WHERE id = 'room1'", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(raw_room_name_after, raw_room_name);
+
+        store
+            .conn
+            .execute(
+                "UPDATE attachments SET data = ?1 WHERE id = 'm1'",
+                params![raw_image],
+            )
+            .unwrap();
+        assert_all_protected_fields(&store);
+    }
+
+    #[test]
+    fn rotate_at_rest_key_plaintext_after_key_install_is_downgrade_and_rolls_back() {
+        let mut store = Store::open_in_memory().unwrap();
+        let key_a = [0xA1; 32];
+        store.set_at_rest_key(key_a).unwrap();
+        seed_all_protected_fields(&store);
+        let raw_setting: String = store
+            .conn
+            .query_row(
+                "SELECT value FROM settings WHERE key = 'session'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let raw_room_name: String = store
+            .conn
+            .query_row("SELECT name FROM rooms WHERE id = 'room1'", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        // Выбранное поведение: plaintext при установленном ключе — downgrade,
+        // ротация не «отмывает» его новым ключом, а падает без порчи.
+        store
+            .conn
+            .execute(
+                "UPDATE settings SET value = 'attacker-plaintext' WHERE key = 'session'",
+                [],
+            )
+            .unwrap();
+
+        let error = store.rotate_at_rest_key([0xB2; 32]).unwrap_err();
+        assert!(error.to_string().contains("downgrade"), "{error}");
+        assert_eq!(store.at_rest_key, Some(key_a));
+        let raw_room_name_after: String = store
+            .conn
+            .query_row("SELECT name FROM rooms WHERE id = 'room1'", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(raw_room_name_after, raw_room_name);
+
+        store
+            .conn
+            .execute(
+                "UPDATE settings SET value = ?1 WHERE key = 'session'",
+                params![raw_setting],
+            )
+            .unwrap();
+        assert_all_protected_fields(&store);
+    }
+
+    #[test]
+    fn rotate_at_rest_key_migrates_legacy_plaintext_before_first_key() {
+        // (а) Ключ не установлен: ротация эквивалентна set_at_rest_key.
+        let mut store = Store::open_in_memory().unwrap();
+        seed_all_protected_fields(&store);
+        let rotated = store.rotate_at_rest_key([0xA1; 32]).unwrap();
+        assert_eq!(rotated, ALL_PROTECTED_COUNT);
+        assert!(store.at_rest_ready);
+        assert_all_protected_fields(&store);
+
+        // (б) Ключ записан вручную, но база ещё legacy (`at_rest_ready ==
+        // false`): plaintext мигрируется новым ключом ротации.
+        let mut legacy = Store::open_in_memory().unwrap();
+        seed_all_protected_fields(&legacy);
+        legacy.at_rest_key = Some([0xA1; 32]);
+        let rotated = legacy.rotate_at_rest_key([0xB2; 32]).unwrap();
+        assert_eq!(rotated, ALL_PROTECTED_COUNT);
+        assert_eq!(legacy.at_rest_key, Some([0xB2; 32]));
+        assert!(legacy.at_rest_ready);
+        assert_all_protected_fields(&legacy);
+    }
+
+    #[test]
+    fn plaintext_injection_after_rotation_is_still_rejected() {
+        let mut store = Store::open_in_memory().unwrap();
+        store.set_at_rest_key([0xA1; 32]).unwrap();
+        seed_all_protected_fields(&store);
+        store.rotate_at_rest_key([0xB2; 32]).unwrap();
+
+        store
+            .conn
+            .execute(
+                "UPDATE settings SET value = 'attacker-plaintext' WHERE key = 'session'",
+                [],
+            )
+            .unwrap();
+        let error = store.setting("session").unwrap_err();
+        assert!(error.to_string().contains("downgrade"), "{error}");
+
+        store
+            .conn
+            .execute(
+                "UPDATE messages SET text = 'attacker-plaintext' WHERE id = 'm1'",
+                [],
+            )
+            .unwrap();
+        let error = store.load_messages("room1").unwrap_err();
+        assert!(error.to_string().contains("downgrade"), "{error}");
+    }
+
+    #[test]
+    fn rotate_at_rest_key_on_empty_database() {
+        let mut store = Store::open_in_memory().unwrap();
+        // Без ключа и без данных, затем с ключом и повторной ротацией.
+        assert_eq!(store.rotate_at_rest_key([0xA1; 32]).unwrap(), 0);
+        assert!(store.at_rest_ready);
+        assert_eq!(store.rotate_at_rest_key([0xA1; 32]).unwrap(), 0);
+        assert_eq!(store.rotate_at_rest_key([0xB2; 32]).unwrap(), 0);
+        assert_eq!(store.at_rest_key, Some([0xB2; 32]));
+
+        assert!(store.rooms().unwrap().is_empty());
+        assert!(store.load_messages("room1").unwrap().is_empty());
+        assert_eq!(store.setting("session").unwrap(), None);
+        assert!(store.movies().unwrap().is_empty());
     }
 
     #[test]

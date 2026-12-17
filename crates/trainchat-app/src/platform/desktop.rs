@@ -254,6 +254,11 @@ impl Platform for DesktopPlatform {
 
     fn player_set_bounds(&self, _x: f32, _y: f32, _w: f32, _h: f32) {}
 
+    // MEDIA-03: на десктопе видео — симулятор позиции, кадр рисует Slint;
+    // fullscreen там только меняет разметку (границы/панели), системные
+    // бары прятать не нужно.
+    fn player_set_fullscreen(&self, _on: bool) {}
+
     fn player_release(&self) {
         let mut player = self.player.lock().unwrap();
         *player = SimPlayer {

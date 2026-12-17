@@ -8,6 +8,12 @@ msgstr ""
 msgid "Назад"
 msgstr "Back"
 
+msgid "Полноэкранный режим"
+msgstr "Fullscreen mode"
+
+msgid "Выйти из полноэкранного режима"
+msgstr "Exit fullscreen mode"
+
 msgid "Пока нет сообщений"
 msgstr "No messages yet"
 

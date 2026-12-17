@@ -135,13 +135,6 @@ fn default_room_port() -> u16 {
     8988
 }
 
-/// Метка времени последнего изменения истории комнаты для инкрементальной
-/// досылки в UI и бэкапа.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct HistoryCursor {
-    pub revision: u64,
-}
-
 /// Фильм в медиатеке.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Movie {

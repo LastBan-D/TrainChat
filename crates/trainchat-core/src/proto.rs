@@ -14,7 +14,7 @@ use std::fmt;
 
 use crate::error::{Error, Result};
 use crate::frame::MAX_PAYLOAD_SIZE;
-use crate::model::{MessageStatus, Role};
+use crate::model::Role;
 
 pub const PROTOCOL_VERSION: u32 = 1;
 
@@ -317,11 +317,6 @@ pub fn decode_message(bytes: &[u8]) -> Result<Message> {
         return Err(Error::FrameTooLarge(bytes.len(), MAX_PAYLOAD_SIZE));
     }
     ciborium::de::from_reader(bytes).map_err(|error| Error::codec(format!("CBOR decode: {error}")))
-}
-
-/// Статус доставки на wire (для истории/уведомлений), отдельно от доменной модели.
-pub fn status_wire(status: MessageStatus) -> &'static str {
-    status.as_str()
 }
 
 #[cfg(test)]

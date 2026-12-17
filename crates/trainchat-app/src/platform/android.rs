@@ -719,4 +719,25 @@ impl Platform for AndroidPlatform {
     fn player_is_ended(&self) -> bool {
         self.jni.call_bool(PLAYER, "isEnded", "()Z")
     }
+
+    fn player_set_fullscreen(&self, on: bool) {
+        self.jni.call_void_bool(PLAYER, "setFullscreen", "(Z)V", on);
+    }
+}
+
+/// JNI-колбэк медиа-команд из Java (`PlayerBridge.nativeMediaCommand`):
+/// шторка/экран блокировки (MEDIA-04) и жесты по `PlayerView` (MEDIA-06).
+/// Команда только кладётся в очередь событий — исполняет её `AppController`
+/// тем же путём синхронизации, что и кнопки UI.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_trainchat_app_PlayerBridge_nativeMediaCommand<'local>(
+    mut env: JNIEnv<'local>,
+    _class: jni::objects::JClass<'local>,
+    command: jni::sys::jint,
+    value: jni::sys::jlong,
+) {
+    if let Some(command) = super::media_command_from_jni(command, value) {
+        push_android_event(PlatformEvent::MediaCommand(command));
+    }
+    clear_pending_exception(&mut env);
 }

@@ -26,6 +26,8 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <!-- MEDIA-04: медиа-уведомление плеера (FGS mediaPlayback, targetSdk 36). -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
 
     <!-- WAKE_LOCK приходит из библиотек (media3/camera); приложению не нужен. -->
     <uses-permission
@@ -81,6 +83,16 @@
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="local_lan_chat_sync" />
+        </service>
+
+        <!-- MEDIA-04: MediaSessionService плеера (шторка/экран блокировки). -->
+        <service
+            android:name=".PlaybackService"
+            android:exported="true"
+            android:foregroundServiceType="mediaPlayback">
+            <intent-filter>
+                <action android:name="androidx.media3.session.MediaSessionService" />
+            </intent-filter>
         </service>
     </application>
 </manifest>

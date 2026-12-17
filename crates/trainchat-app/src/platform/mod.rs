@@ -58,6 +58,41 @@ impl std::fmt::Debug for WifiCredentials {
     }
 }
 
+/// Команда управления воспроизведением извне UI: шторка/экран блокировки
+/// (MEDIA-04), медиа-кнопки и жесты по видео (MEDIA-06). Обрабатывается в
+/// `AppController` тем же путём синхронизации, что и кнопки UI: для гостя
+/// это `PlaybackCommand` хосту, для хоста/соло — локальный плеер.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MediaCommand {
+    Play,
+    Pause,
+    /// Остановка из медиа-уведомления. В комнате трактуется как пауза через
+    /// путь синхронизации: плеер остаётся загружен, возобновить можно из UI
+    /// или из шторки.
+    Stop,
+    /// Тап по видео: показать/скрыть контролы плеера.
+    ToggleControls,
+    /// Перемотка с seek-полосы медиа-контролов (позиция, мс).
+    Seek(i64),
+    /// Двойной тап по видео (±10 с, относительный сдвиг в мс).
+    Skip(i64),
+}
+
+/// Разбирает коды медиа-команд Java-моста (`PlayerBridge.nativeMediaCommand`):
+/// 1 — play, 2 — pause, 3 — stop, 4 — тап по видео, 5 — seek (`value` — позиция
+/// в мс), 6 — двойной тап (`value` — сдвиг в мс). Неизвестный код — `None`.
+pub fn media_command_from_jni(command: i32, value: i64) -> Option<MediaCommand> {
+    match command {
+        1 => Some(MediaCommand::Play),
+        2 => Some(MediaCommand::Pause),
+        3 => Some(MediaCommand::Stop),
+        4 => Some(MediaCommand::ToggleControls),
+        5 => Some(MediaCommand::Seek(value)),
+        6 => Some(MediaCommand::Skip(value)),
+        _ => None,
+    }
+}
+
 /// События от платформы (Java-колбэки, диалоги выбора файлов).
 #[derive(Clone, Debug)]
 pub enum PlatformEvent {
@@ -68,6 +103,7 @@ pub enum PlatformEvent {
     OpenChat,
     Foreground(bool),
     BackPressed,
+    MediaCommand(MediaCommand),
 }
 
 pub trait Platform: Send + Sync {
@@ -130,6 +166,9 @@ pub trait Platform: Send + Sync {
     fn player_is_ended(&self) -> bool {
         false
     }
+    /// Полноэкранный режим плеера (MEDIA-03): на Android — immersive-скрытие
+    /// системных баров, на десктопе — no-op (видео рисует сам Slint).
+    fn player_set_fullscreen(&self, _on: bool) {}
 
     // Wi-Fi (NET-02, NET-04). На десктопе и в тестах по умолчанию это
     // заглушки: хост продолжает работать в общей сети, гость — без Wi-Fi.
@@ -361,7 +400,10 @@ pub fn default_device_name() -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{LocalIfaceAddress, jni_call_failed, parse_local_addresses, select_room_interface};
+    use super::{
+        LocalIfaceAddress, MediaCommand, jni_call_failed, media_command_from_jni,
+        parse_local_addresses, select_room_interface,
+    };
     use std::net::Ipv4Addr;
 
     fn entry(interface: &str, address: [u8; 4], prefix_length: u8) -> LocalIfaceAddress {
@@ -410,6 +452,27 @@ mod tests {
             Some("eth0")
         );
         assert!(select_room_interface(&[], true).is_none());
+    }
+
+    #[test]
+    fn media_command_codes_are_mapped_and_unknown_codes_skipped() {
+        assert_eq!(media_command_from_jni(1, 0), Some(MediaCommand::Play));
+        assert_eq!(media_command_from_jni(2, 0), Some(MediaCommand::Pause));
+        assert_eq!(media_command_from_jni(3, 0), Some(MediaCommand::Stop));
+        assert_eq!(
+            media_command_from_jni(4, 0),
+            Some(MediaCommand::ToggleControls)
+        );
+        assert_eq!(
+            media_command_from_jni(5, 123_000),
+            Some(MediaCommand::Seek(123_000))
+        );
+        assert_eq!(
+            media_command_from_jni(6, -10_000),
+            Some(MediaCommand::Skip(-10_000))
+        );
+        assert_eq!(media_command_from_jni(0, 0), None);
+        assert_eq!(media_command_from_jni(99, 0), None);
     }
 
     #[test]

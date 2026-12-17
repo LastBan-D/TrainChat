@@ -68,6 +68,8 @@ export global Paths {
     out property <string> send: "M2.01 21L23 12 2.01 3 2 10l15 2-15 2z";
     out property <string> close: "M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z";
     out property <string> check: "M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z";
+    out property <string> fullscreen: "M7 14H5v5h5v-2H7v-3zm-2-4h2V7h3V5H5v5zm12 7h-3v2h5v-5h-2v3zM14 5v2h3v3h2V5h-5z";
+    out property <string> fullscreen-exit: "M5 16h3v3h2v-5H5v2zm3-8H5v2h5V5H8v3zm6 11h2v-3h3v-2h-5v5zm2-11V8h-3V5h-2v5h5V8z";
     out property <string> mail: "M20 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2zm0 4l-8 5-8-5V6l8 5 8-5v2z";
     out property <string> camera: "M9 2L7.17 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2h-3.17L15 2H9zm3 15c-2.76 0-5-2.24-5-5s2.24-5 5-5 5 2.24 5 5-2.24 5-5 5z";
 }
@@ -564,6 +566,9 @@ export component AppWindow inherits Window {
     in-out property <bool> seek-guard: false;
     in-out property <bool> player-scrubbing: false;
     in-out property <bool> player-menu: false;
+    // MEDIA-03/06: полноэкранный режим и автоскрытие контролов (3,5 с).
+    in-out property <bool> player-fullscreen: false;
+    in-out property <bool> player-controls-visible: true;
 
     // ── Списки ────────────────────────────────────────────────────────
     // Состав комнаты: хост + до восьми гостей, с ready-статусами.
@@ -652,6 +657,8 @@ export component AppWindow inherits Window {
     callback player-skip(int);
 
     callback player-bounds(int, int, int, int);
+    callback player-toggle-fullscreen();
+    callback player-video-tap();
     callback set-audio-offset(int);
     callback set-show-notification-text(bool);
     callback set-keep-awake(bool);
@@ -1733,10 +1740,11 @@ export component AppWindow inherits Window {
             VerticalLayout {
                 spacing: 0px;
 
-                // Верхняя панель плеера
+                // Верхняя панель плеера (скрывается с контролами — MEDIA-06)
                 Rectangle {
-                    height: 52px;
+                    height: root.player-controls-visible ? 52px : 0px;
                     background: #000000;
+                    clip: true;
                     HorizontalLayout {
                         padding-left: 4px;
                         padding-right: 4px;
@@ -1797,12 +1805,12 @@ export component AppWindow inherits Window {
                     clip: true;
                     changed height => {
                         if (root.screen == 4) {
-                            root.player-bounds(0, 52, round(root.width / 1px), round(self.height / 1px));
+                            root.player-bounds(0, root.player-controls-visible ? 52 : 0, round(root.width / 1px), round(self.height / 1px));
                         }
                     }
                     changed width => {
                         if (root.screen == 4) {
-                            root.player-bounds(0, 52, round(root.width / 1px), round(self.height / 1px));
+                            root.player-bounds(0, root.player-controls-visible ? 52 : 0, round(root.width / 1px), round(self.height / 1px));
                         }
                     }
                     if !root.has-player-media : VerticalLayout {
@@ -1811,11 +1819,22 @@ export component AppWindow inherits Window {
                         Text { text: @tr("Выберите фильм"); color: #FFFFFF; font-size: 20px; font-weight: 600; horizontal-alignment: center; }
                         TcTextButton { text: @tr("Открыть библиотеку"); tint: #FFFFFF; clicked => { root.go-library(); } }
                     }
+                    // Жесты по видео (MEDIA-06): тап — контролы, двойной тап
+                    // по половинам — ∓10 с. На Android область перекрывает
+                    // PlayerView, жесты обрабатывает PlayerBridge; здесь —
+                    // рабочий путь для десктопа.
+                    if root.has-player-media : TouchArea {
+                        x: 0; y: 0; width: parent.width; height: parent.height;
+                        clicked => { root.player-video-tap(); }
+                        double-clicked => {
+                            root.player-skip(self.mouse-x < self.width / 2 ? -10000 : 10000);
+                        }
+                    }
                 }
 
-                // Панель управления
+                // Панель управления (скрывается с контролами — MEDIA-06)
                 Rectangle {
-                    height: root.has-player-media ? 86px : 0px;
+                    height: root.has-player-media && root.player-controls-visible ? 86px : 0px;
                     width: parent.width;
                     background: #000000;
                     clip: true;
@@ -1862,14 +1881,21 @@ export component AppWindow inherits Window {
                                 clicked => { if (root.playing) { root.player-pause(); } else { root.player-play(); } }
                             }
                             TcTextButton { text: "+10"; tint: #FFFFFF; clicked => { root.player-skip(10000); } }
+                            TcIconButton {
+                                icon: root.player-fullscreen ? Paths.fullscreen-exit : Paths.fullscreen;
+                                tint: #FFFFFF;
+                                width: 44px;
+                                height: 44px;
+                                clicked => { root.player-toggle-fullscreen(); }
+                            }
                             Rectangle { horizontal-stretch: 1; height: 1px; background: transparent; }
                             Text { text: root.duration-text; color: #FFFFFF; font-size: 12px; font-weight: 500; vertical-alignment: center; }
                         }
                     }
                 }
 
-                // Док чата (свёрнутый)
-                if root.has-room : Rectangle {
+                // Док чата (свёрнутый; в fullscreen видео — на весь экран)
+                if root.has-room && !root.player-fullscreen : Rectangle {
                     height: 160px;
                     width: parent.width;
                     background: Theme.surface-container;
@@ -1942,6 +1968,11 @@ export component AppWindow inherits Window {
                             height: 42px; background: transparent;
                             Text { x: 12px; y: 0; height: parent.height; text: @tr("Открыть библиотеку"); color: Theme.on-surface; font-size: 14px; vertical-alignment: center; }
                             TouchArea { clicked => { root.player-menu = false; root.go-library(); } }
+                        }
+                        Rectangle {
+                            height: 42px; background: transparent;
+                            Text { x: 12px; y: 0; height: parent.height; text: root.player-fullscreen ? @tr("Выйти из полноэкранного режима") : @tr("Полноэкранный режим"); color: Theme.on-surface; font-size: 14px; vertical-alignment: center; }
+                            TouchArea { clicked => { root.player-menu = false; root.player-toggle-fullscreen(); } }
                         }
                     }
                 }

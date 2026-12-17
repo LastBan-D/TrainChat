@@ -117,4 +117,6 @@ dependencies {
     implementation("com.google.zxing:core:3.5.4")
     implementation("androidx.media3:media3-exoplayer:1.11.1")
     implementation("androidx.media3:media3-ui:1.11.1")
+    // MEDIA-04: MediaSessionService/DefaultMediaNotification (в media3-ui не входит).
+    implementation("androidx.media3:media3-session:1.11.1")
 }

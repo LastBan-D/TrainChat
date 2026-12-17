@@ -44,7 +44,7 @@ use media_util::{
     bytes_to_slint_image, compress_image_for_chat, format_clock, format_duration, format_relative,
     make_qr_image, make_small_preview, media_info_of_movie,
 };
-use platform::{PickedVideo, Platform, PlatformEvent, WifiCredentials};
+use platform::{MediaCommand, PickedVideo, Platform, PlatformEvent, WifiCredentials};
 use session::SavedSession;
 use settings::AppSettings;
 
@@ -399,6 +399,43 @@ fn initial_of(name: &str) -> String {
         .unwrap_or_else(|| "?".into())
 }
 
+/// Ключ resume-позиции фильма в таблице settings (MEDIA-05): как в Kotlin —
+/// `resume_` + SHA-256 hex от сохранённого URI/пути. Если у фильма известен
+/// SHA-256 содержимого, ключ строится по нему: стабилен между копиями файла.
+fn resume_setting_key(movie: &Movie) -> String {
+    // SHA-256 содержимого используем только в нормальном виде (64 hex-символа,
+    // регистр/пробелы не должны менять ключ и «осиротевать» сохранённые позиции).
+    let normalized_sha = movie
+        .sha256
+        .as_deref()
+        .map(str::trim)
+        .filter(|sha| sha.len() == 64 && sha.bytes().all(|b| b.is_ascii_hexdigit()))
+        .map(|sha| sha.to_ascii_lowercase());
+    if let Some(sha256) = normalized_sha {
+        return format!("resume_{sha256}");
+    }
+    let digest = trainchat_core::crypto::sha256(movie.path.as_bytes());
+    let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+    format!("resume_{hex}")
+}
+
+/// Значение resume-позиции для сохранения: позиция вплотную к концу фильма
+/// превращается в 0 (возобновлять там нечего) — как `onDispose` в Kotlin.
+fn resume_value_to_store(position_ms: i64, duration_ms: i64) -> i64 {
+    let position = position_ms.max(0);
+    if duration_ms > 0 && position >= duration_ms - 5_000 {
+        0
+    } else {
+        position
+    }
+}
+
+/// Стоит ли восстанавливать сохранённую позицию (Kotlin `PlayerScreen`):
+/// заметно дальше начала и не у самого конца фильма.
+fn resume_position_restorable(saved_ms: i64, duration_ms: i64) -> bool {
+    saved_ms > 5_000 && (duration_ms <= 0 || saved_ms < duration_ms - 5_000)
+}
+
 struct UiState {
     screen: i32,
     nav_stack: Vec<i32>,
@@ -427,6 +464,22 @@ struct UiState {
     local_movie_id: Option<String>,
     current_movie: Option<Movie>,
     player_loaded: bool,
+    /// Полноэкранный режим плеера (MEDIA-03): системные бары скрыты, видео
+    /// занимает всё окно.
+    player_fullscreen: bool,
+    /// Момент последнего показа контролов плеера: автоскрытие через 3,5 с
+    /// при воспроизведении (MEDIA-06), как `LaunchedEffect` в Kotlin.
+    controls_shown_at: Option<Instant>,
+    /// Воспроизведение в предыдущем тике — переход play запускает отсчёт
+    /// автоскрытия заново (как `LaunchedEffect(isPlaying, ...)` в Kotlin).
+    controls_was_playing: bool,
+    /// Позиция resume (MEDIA-05), ожидающая известной длительности: на
+    /// Android `durationMs` становится известен только после READY.
+    pending_resume_ms: Option<i64>,
+    /// Автоповтор конца фильма уже выполнен для текущего `ended` (MEDIA-05).
+    ended_restart_handled: bool,
+    /// Последнее периодическое сохранение resume-позиции в тике.
+    last_resume_save_at: Option<Instant>,
     bounds_visible: bool,
     sync_offset_ms: Option<i64>,
     sync_playing: Option<bool>,
@@ -484,6 +537,12 @@ impl UiState {
             local_movie_id: None,
             current_movie: None,
             player_loaded: false,
+            player_fullscreen: false,
+            controls_shown_at: None,
+            controls_was_playing: false,
+            pending_resume_ms: None,
+            ended_restart_handled: false,
+            last_resume_save_at: None,
             bounds_visible: false,
             sync_offset_ms: None,
             sync_playing: None,
@@ -1009,6 +1068,9 @@ impl AppController {
     // ── Навигация ────────────────────────────────────────────────────────
 
     fn set_screen(&self, screen: i32) {
+        if screen != SCREEN_PLAYER {
+            self.exit_player_fullscreen();
+        }
         let secure = matches!(screen, SCREEN_CREATE | SCREEN_JOIN);
         let secure_changed = {
             let mut state = self.state.borrow_mut();
@@ -1484,6 +1546,21 @@ impl AppController {
     }
 
     fn stop_session(&self) {
+        // Позицию для resume сохраняем только вне комнаты (MEDIA-05).
+        let (solo_movie, had_session) = {
+            let state = self.state.borrow();
+            (state.current_movie.clone(), state.session.is_some())
+        };
+        if !had_session
+            && let Some(movie) = &solo_movie
+            && self.state.borrow().player_loaded
+        {
+            self.save_resume_position(
+                movie,
+                self.platform.player_position_ms(),
+                self.platform.player_duration_ms(),
+            );
+        }
         // Инвалидируем события сессии до её остановки: задача движка может
         // завершаться асинхронно (например, посреди рукопожатия).
         self.session_epoch.fetch_add(1, Ordering::SeqCst);
@@ -1515,6 +1592,8 @@ impl AppController {
             state.sync_samples = 0;
             state.connected = false;
             state.player_loaded = false;
+            state.player_fullscreen = false;
+            state.pending_resume_ms = None;
             state.bounds_visible = false;
             state.applied_bounds = (0.0, 0.0, 0.0, 0.0);
             state.current_psk = None;
@@ -1533,6 +1612,7 @@ impl AppController {
             ui.set_media_title("".into());
             ui.set_media_warning("".into());
             ui.set_has_player_media(false);
+            ui.set_player_fullscreen(false);
             ui.set_playing(false);
             ui.set_position_s(0.0);
             ui.set_duration_s(0.0);
@@ -3035,6 +3115,27 @@ impl AppController {
         };
         let is_host = role == Role::Host;
         self.state.borrow_mut().media_warning = None;
+        // Уходящий фильм вне комнаты сохраняем для resume (MEDIA-05).
+        let previous_movie = self.state.borrow().current_movie.clone();
+        if !has_session
+            && let Some(previous) = &previous_movie
+            && previous.id != movie.id
+            && self.state.borrow().player_loaded
+        {
+            self.save_resume_position(
+                previous,
+                self.platform.player_position_ms(),
+                self.platform.player_duration_ms(),
+            );
+        }
+        // Вне комнаты новый фильм стартует с сохранённой позиции: применяет
+        // tick, когда станет известна длительность (Android READY).
+        let pending_resume_ms = if !has_session {
+            let saved = self.saved_resume_position(movie);
+            resume_position_restorable(saved, movie.duration_ms.unwrap_or(0)).then_some(saved)
+        } else {
+            None
+        };
         self.platform.player_load(&movie.path);
         {
             let mut state = self.state.borrow_mut();
@@ -3044,6 +3145,10 @@ impl AppController {
             // фильма прямо на экране плеера остаётся чёрный экран.
             state.bounds_visible = false;
             state.applied_bounds = (0.0, 0.0, 0.0, 0.0);
+            state.pending_resume_ms = pending_resume_ms;
+            state.ended_restart_handled = false;
+            state.controls_shown_at = Some(Instant::now());
+            state.last_resume_save_at = None;
             state.current_movie = Some(movie.clone());
             state.local_movie_id = Some(movie.id.clone());
             if is_host && has_session {
@@ -3058,6 +3163,7 @@ impl AppController {
             ui.set_duration_s(0.0);
             ui.set_position_text("0:00".into());
             ui.set_duration_text("0:00".into());
+            ui.set_player_controls_visible(true);
         }
         let mut updated = movie.clone();
         updated.last_played_at_millis = Some(now_millis());
@@ -3166,11 +3272,78 @@ impl AppController {
         sent
     }
 
+    /// Показывает контролы плеера и перезапускает отсчёт автоскрытия (3,5 с).
+    fn show_player_controls(&self) {
+        self.state.borrow_mut().controls_shown_at = Some(Instant::now());
+        if let Some(ui) = self.ui() {
+            ui.set_player_controls_visible(true);
+        }
+    }
+
+    fn saved_resume_position(&self, movie: &Movie) -> i64 {
+        match self.store.lock() {
+            Ok(store) => store
+                .setting(&resume_setting_key(movie))
+                .ok()
+                .flatten()
+                .and_then(|value| value.trim().parse::<i64>().ok())
+                .unwrap_or(0),
+            Err(_) => 0,
+        }
+    }
+
+    /// Сохраняет позицию для resume вне комнаты (MEDIA-05). Вызывать только
+    /// без активной сессии: в комнате позицию диктует синхронизация.
+    fn save_resume_position(&self, movie: &Movie, position_ms: i64, duration_ms: i64) {
+        let value = resume_value_to_store(position_ms, duration_ms);
+        if let Ok(store) = self.store.lock() {
+            let _ = store.set_setting(&resume_setting_key(movie), &value.to_string());
+        }
+    }
+
+    fn set_player_fullscreen(&self, on: bool) {
+        {
+            let mut state = self.state.borrow_mut();
+            state.player_fullscreen = on;
+            // Размеры видео в fullscreen другие — заставим tick применить
+            // актуальные границы на следующем обновлении.
+            state.bounds_visible = false;
+        }
+        self.platform.player_set_fullscreen(on);
+        if let Some(ui) = self.ui() {
+            ui.set_player_fullscreen(on);
+        }
+        self.show_player_controls();
+    }
+
+    fn toggle_player_fullscreen(&self) {
+        let on = !self.state.borrow().player_fullscreen;
+        self.set_player_fullscreen(on);
+    }
+
+    /// Тап по видео (десктоп): тот же ToggleControls, что шлёт Android-жест.
+    fn player_video_tap(&self) {
+        if self.state.borrow().player_loaded {
+            self.platform_event(PlatformEvent::MediaCommand(MediaCommand::ToggleControls));
+        }
+    }
+
+    /// Выходит из fullscreen, если он активен; возвращает, выходили ли.
+    fn exit_player_fullscreen(&self) -> bool {
+        if self.state.borrow().player_fullscreen {
+            self.set_player_fullscreen(false);
+            true
+        } else {
+            false
+        }
+    }
+
     fn player_play(&self) {
         if !self.state.borrow().player_loaded {
             self.toast(tr!("Сначала выберите фильм", "Choose a movie first"));
             return;
         }
+        self.show_player_controls();
         let (role, has_session) = {
             let state = self.state.borrow();
             (state.role, state.session.is_some())
@@ -3190,6 +3363,7 @@ impl AppController {
         if !self.state.borrow().player_loaded {
             return;
         }
+        self.show_player_controls();
         let (role, has_session) = {
             let state = self.state.borrow();
             (state.role, state.session.is_some())
@@ -3209,6 +3383,7 @@ impl AppController {
         if !self.state.borrow().player_loaded {
             return;
         }
+        self.show_player_controls();
         let duration = self.platform.player_duration_ms();
         let max = if duration > 0 {
             duration
@@ -4108,7 +4283,37 @@ impl AppController {
                     self.mark_read();
                 }
             }
+            PlatformEvent::MediaCommand(command) => match command {
+                // Команды шторки/жестов идут тем же путём, что кнопки UI:
+                // гость шлёт PlaybackCommand хосту, хост/соло играют локально.
+                MediaCommand::Play => self.player_play(),
+                MediaCommand::Pause | MediaCommand::Stop => self.player_pause(),
+                MediaCommand::Seek(position_ms) => self.player_seek(position_ms),
+                MediaCommand::Skip(delta_ms) => self.player_skip(delta_ms),
+                MediaCommand::ToggleControls => {
+                    let (on_player_screen, loaded) = {
+                        let state = self.state.borrow();
+                        (state.screen == SCREEN_PLAYER, state.player_loaded)
+                    };
+                    if !on_player_screen || !loaded {
+                        return;
+                    }
+                    let visible = self.ui().is_some_and(|ui| ui.get_player_controls_visible());
+                    if visible {
+                        if let Some(ui) = self.ui() {
+                            ui.set_player_controls_visible(false);
+                        }
+                        self.state.borrow_mut().controls_shown_at = Some(Instant::now());
+                    } else {
+                        self.show_player_controls();
+                    }
+                }
+            },
             PlatformEvent::BackPressed => {
+                if self.exit_player_fullscreen() {
+                    // В fullscreen Back сначала выходит из него (MEDIA-03).
+                    return;
+                }
                 if self.ui().is_some_and(|ui| ui.get_join_request_visible()) {
                     self.resolve_join_request(false);
                     return;
@@ -4146,6 +4351,97 @@ impl AppController {
         ui.set_position_text(format_duration(position).into());
         ui.set_duration_text(format_duration(duration).into());
 
+        // MEDIA-05/06: resume-позиция, автоповтор конца фильма, автоскрытие
+        // контролов и периодическое сохранение позиции вне комнаты.
+        let ended = self.platform.player_is_ended();
+        let (pending_resume, ended_handled, has_session, is_host, connected, solo_movie) = {
+            let state = self.state.borrow();
+            (
+                state.pending_resume_ms,
+                state.ended_restart_handled,
+                state.session.is_some(),
+                state.role == Role::Host,
+                state.connected,
+                if state.session.is_none() {
+                    state.current_movie.clone()
+                } else {
+                    None
+                },
+            )
+        };
+        let player_is_loaded = self.state.borrow().player_loaded;
+        if let Some(saved) = pending_resume {
+            if has_session || position >= 2_000 {
+                self.state.borrow_mut().pending_resume_ms = None;
+            } else if duration > 0 {
+                if resume_position_restorable(saved, duration) {
+                    self.platform.player_seek(saved);
+                    ui.set_position_s((saved as f32) / 1000.0);
+                    ui.set_position_text(format_duration(saved).into());
+                    // Периодическое сохранение ниже в этом же тике ещё видит
+                    // до-seek позицию: откладываем его, чтобы не затереть
+                    // только что восстановленную позицию нулём.
+                    self.state.borrow_mut().last_resume_save_at = Some(Instant::now());
+                }
+                self.state.borrow_mut().pending_resume_ms = None;
+            }
+            // duration ещё неизвестна (Android до READY) — ждём след. тиков.
+        }
+        if ended && !ended_handled {
+            self.state.borrow_mut().ended_restart_handled = true;
+            // Политика Kotlin PlaybackSyncPolicy: локальный рестарт — хосту
+            // всегда, без комнаты — всегда; подключённый гость ждёт хоста.
+            let restart_local = !has_session || !connected || is_host;
+            if restart_local {
+                self.platform.player_seek(0);
+                self.platform.player_play();
+                if has_session && is_host && connected {
+                    self.host_send_anchor();
+                }
+                if let Some(movie) = &solo_movie {
+                    self.save_resume_position(movie, 0, duration);
+                }
+            }
+        } else if !ended && ended_handled {
+            self.state.borrow_mut().ended_restart_handled = false;
+        }
+        {
+            let mut state = self.state.borrow_mut();
+            if playing && !state.controls_was_playing {
+                state.controls_shown_at = Some(Instant::now());
+            }
+            state.controls_was_playing = playing;
+        }
+        // В fullscreen контролы дополнительно скрываются и на паузе: иначе
+        // видео никогда не занимает всё окно (панели — часть лэйаута, а не
+        // оверлей, как в Kotlin). В обычном режиме на паузе они остаются.
+        let controls_hide_due = {
+            let state = self.state.borrow();
+            (playing || ui.get_player_fullscreen())
+                && !ui.get_player_menu()
+                && !ui.get_player_scrubbing()
+                && state
+                    .controls_shown_at
+                    .is_some_and(|at| at.elapsed() >= Duration::from_millis(3_500))
+        };
+        if controls_hide_due {
+            ui.set_player_controls_visible(false);
+        }
+        if player_is_loaded && playing && solo_movie.is_some() {
+            let save_due = {
+                let state = self.state.borrow();
+                state
+                    .last_resume_save_at
+                    .is_none_or(|at| at.elapsed() >= Duration::from_secs(5))
+            };
+            if save_due {
+                if let Some(movie) = &solo_movie {
+                    self.save_resume_position(movie, position, duration);
+                }
+                self.state.borrow_mut().last_resume_save_at = Some(Instant::now());
+            }
+        }
+
         let (screen, player_loaded, mut bounds_visible, scroll_pending, bounds, applied) = {
             let state = self.state.borrow();
             (
@@ -4167,7 +4463,10 @@ impl AppController {
                 self.state.borrow_mut().applied_bounds = bounds;
                 bounds_visible = true;
             }
-        } else if bounds_visible {
+        } else if bounds_visible || applied != (0.0, 0.0, 0.0, 0.0) {
+            // `applied` проверяем дополнительно: выход из fullscreen при
+            // навигации сбрасывает bounds_visible, но PlayerView обязан
+            // спрятаться и в этом случае, а не висеть поверх следующего экрана.
             self.platform.player_set_bounds(0.0, 0.0, 0.0, 0.0);
             self.state.borrow_mut().applied_bounds = (0.0, 0.0, 0.0, 0.0);
             bounds_visible = false;
@@ -4436,6 +4735,12 @@ fn register_callbacks(ui: &AppWindow) {
     });
     ui.on_player_bounds(|x, y, width, height| {
         with_app(|app| app.set_player_bounds(x, y, width, height));
+    });
+    ui.on_player_toggle_fullscreen(|| {
+        with_app(|app| app.toggle_player_fullscreen());
+    });
+    ui.on_player_video_tap(|| {
+        with_app(|app| app.player_video_tap());
     });
     ui.on_set_audio_offset(|value| {
         with_app(|app| app.set_audio_offset(value));
@@ -4986,7 +5291,25 @@ pub fn run_desktop() -> std::result::Result<(), Box<dyn std::error::Error>> {
 
 #[cfg(test)]
 mod tests {
-    use super::is_legacy_pairing_code;
+    use super::{
+        is_legacy_pairing_code, resume_position_restorable, resume_setting_key,
+        resume_value_to_store,
+    };
+    use trainchat_core::model::Movie;
+
+    fn movie(path: &str, sha256: Option<&str>) -> Movie {
+        Movie {
+            id: "1".into(),
+            name: "m".into(),
+            path: path.into(),
+            size_bytes: None,
+            duration_ms: None,
+            sha256: sha256.map(str::to_string),
+            added_at_millis: 0,
+            last_played_at_millis: None,
+            played: false,
+        }
+    }
 
     #[test]
     fn legacy_qr_prefixes_are_detected_without_touching_new_format() {
@@ -4995,5 +5318,42 @@ mod tests {
         assert!(is_legacy_pairing_code("3|8988|psk"));
         assert!(!is_legacy_pairing_code("tc2|1|8988|psk|name"));
         assert!(!is_legacy_pairing_code("  tc2|1|8988|psk|name  "));
+    }
+
+    #[test]
+    fn resume_key_uses_file_sha256_then_path_hash() {
+        let sha = "ab".repeat(32);
+        assert_eq!(
+            resume_setting_key(&movie("/a/b.mkv", Some(&sha))),
+            format!("resume_{sha}")
+        );
+        // Верхний регистр и пробелы нормализуются; невалидный хэш — fallback на путь.
+        assert_eq!(
+            resume_setting_key(&movie(
+                "/a/b.mkv",
+                Some(&format!(" {} ", sha.to_uppercase()))
+            )),
+            format!("resume_{sha}")
+        );
+        assert_eq!(
+            resume_setting_key(&movie("/a/b.mkv", Some("ab12"))),
+            resume_setting_key(&movie("/a/b.mkv", None))
+        );
+        let by_path = resume_setting_key(&movie("/a/b.mkv", None));
+        assert_eq!(by_path, resume_setting_key(&movie("/a/b.mkv", None)));
+        assert_ne!(by_path, resume_setting_key(&movie("/a/c.mkv", None)));
+        assert!(by_path.starts_with("resume_") && by_path.len() == 7 + 64);
+    }
+
+    #[test]
+    fn resume_values_are_clamped_near_start_and_end() {
+        assert_eq!(resume_value_to_store(60_000, 3_600_000), 60_000);
+        assert_eq!(resume_value_to_store(3_599_000, 3_600_000), 0);
+        assert_eq!(resume_value_to_store(-5, 3_600_000), 0);
+        assert_eq!(resume_value_to_store(60_000, 0), 60_000);
+        assert!(!resume_position_restorable(5_000, 3_600_000));
+        assert!(resume_position_restorable(5_001, 3_600_000));
+        assert!(!resume_position_restorable(3_597_000, 3_600_000));
+        assert!(resume_position_restorable(60_000, 0));
     }
 }
