@@ -34,7 +34,16 @@ jobs:
         run: cargo fmt --all -- --check
 
       - name: cargo clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: |
+          set +e
+          cargo clippy --workspace --all-targets -- -D warnings > clippy.log 2>&1
+          status=$?
+          cat clippy.log
+          if [ "$status" -ne 0 ]; then
+            summary=$(grep -E '^(error|warning)' clippy.log | head -n 10 | tr '\n' '|' | sed 's/%/%25/g')
+            echo "::error title=clippy-diagnostics::$summary"
+          fi
+          exit "$status"
 
       - name: cargo test
         # --locked: расхождение Cargo.lock с манифестами — ошибка CI.
@@ -89,7 +98,16 @@ jobs:
       # Порог line coverage для Rust-крейтов (CI-07). Начинаем с 40 %:
       # ядро покрыто хорошо, app/UI — частично; порог поднимаем по мере роста тестов.
       - name: cargo llvm-cov
-        run: cargo llvm-cov --locked --workspace --fail-under-lines 40
+        run: |
+          set +e
+          cargo llvm-cov --locked --workspace --fail-under-lines 40 > llvm-cov.log 2>&1
+          status=$?
+          cat llvm-cov.log
+          if [ "$status" -ne 0 ]; then
+            summary=$(grep -E '(^error|FAILED|failures:|panicked|test result: FAILED)' llvm-cov.log | head -n 12 | tr '\n' '|' | sed 's/%/%25/g')
+            echo "::error title=cov-diagnostics::$summary"
+          fi
+          exit "$status"
 
   android-build:
     runs-on: ubuntu-latest

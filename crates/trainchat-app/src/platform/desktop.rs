@@ -1,8 +1,10 @@
 //! Десктопная платформа: окно/файлы/буфер обмена и симулятор плеера.
 //! Используется для разработки и автотестов движка на ПК.
 
+#[cfg(target_os = "windows")]
 use std::io::Write;
 use std::path::PathBuf;
+#[cfg(target_os = "windows")]
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
