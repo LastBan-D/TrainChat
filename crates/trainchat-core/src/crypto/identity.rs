@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use p256::SecretKey;
 use p256::ecdsa::signature::{Signer, Verifier};
 use p256::ecdsa::{DerSignature, SigningKey, VerifyingKey};
-use p256::elliptic_curve::rand_core::OsRng;
+use p256::elliptic_curve::Generate;
 
 use crate::error::{Error, Result};
 
@@ -96,11 +96,11 @@ pub struct SoftwareIdentity {
 
 impl SoftwareIdentity {
     pub fn generate() -> Self {
-        let secret = SecretKey::random(&mut OsRng);
+        let secret = SecretKey::generate();
         let signing = SigningKey::from(&secret);
         let public = signing
             .verifying_key()
-            .to_encoded_point(false)
+            .to_sec1_point(false)
             .as_bytes()
             .to_vec();
         Self { signing, public }
@@ -111,7 +111,7 @@ impl SoftwareIdentity {
             .map_err(|_| Error::crypto("invalid P-256 private key"))?;
         let public = signing
             .verifying_key()
-            .to_encoded_point(false)
+            .to_sec1_point(false)
             .as_bytes()
             .to_vec();
         Ok(Self { signing, public })

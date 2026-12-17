@@ -7,8 +7,8 @@
 use hmac::{Hmac, Mac};
 use p256::PublicKey;
 use p256::ecdh::EphemeralSecret;
-use p256::elliptic_curve::rand_core::OsRng;
-use p256::elliptic_curve::sec1::ToEncodedPoint;
+use p256::elliptic_curve::Generate;
+use p256::elliptic_curve::sec1::ToSec1Point;
 use sha2::{Digest, Sha256};
 
 use crate::crypto::{hkdf_expand, hkdf_extract};
@@ -82,12 +82,8 @@ pub struct InitiatorHandshake {
 }
 
 fn random_ephemeral() -> (EphemeralSecret, Vec<u8>) {
-    let secret = EphemeralSecret::random(&mut OsRng);
-    let public = secret
-        .public_key()
-        .to_encoded_point(false)
-        .as_bytes()
-        .to_vec();
+    let secret = EphemeralSecret::generate();
+    let public = secret.public_key().to_sec1_point(false).as_bytes().to_vec();
     (secret, public)
 }
 
