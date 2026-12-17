@@ -1,0 +1,24 @@
+[package]
+name = "trainchat-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+aes-gcm = "0.10"
+base64 = "0.22"
+ciborium = "0.2"
+hkdf = "0.12"
+hmac = "0.12"
+imagesize = "0.14"
+p256 = { version = "0.13", features = ["ecdh", "ecdsa", "std"] }
+rand_core = { version = "0.6", features = ["getrandom"] }
+rusqlite = { version = "0.37", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_bytes = "0.11"
+sha2 = "0.10"
+thiserror = "2"
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
+
+[dev-dependencies]
+tempfile = "3"

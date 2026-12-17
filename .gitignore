@@ -39,4 +39,8 @@ TrainChat-tests.zip
 
 # Байткод Python из tools/
 __pycache__/
+*.pyc
 
+# Rust
+/target/
+**/*.rs.bk
