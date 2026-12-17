@@ -4,7 +4,25 @@
 //! - сообщения, комнаты, настройки и медиатека — таблицы SQLite (WAL,
 //!   точечные `UPDATE`/`INSERT`, а не сериализация всей истории);
 //! - вложения — отдельная таблица `attachments`, бинарные данные без base64;
-//! - при заданном ключе вложения шифруются AES-256-GCM (AAD = id вложения).
+//! - при заданном ключе (`Store::set_at_rest_key`) чувствительные поля
+//!   шифруются AES-256-GCM с уникальным случайным nonce на каждую запись:
+//!   `messages.text/sender_name/reply_to`, `rooms.name/psk/host_address`,
+//!   `settings.value`, `movies.name/path/sha256`. AAD привязан к таблице,
+//!   полю и id строки (см. `at_rest_aad`);
+//! - вложения шифруются тем же ключом в прежнем формате `[1][nonce][ct+tag]`
+//!   с AAD = id вложения.
+//!
+//! Формат новых полей версионирован: текст — `tcenc:v1:<base64(nonce||ct+tag)>`,
+//! BLOB (PSK) — `b"tcenc:v1:" || nonce || ct+tag`. Значения без префикса
+//! `tcenc:` считаются унаследованным открытым текстом: при заданном ключе они
+//! читаются и перешифровываются (автоматически в `set_at_rest_key` и/или явно
+//! через `migrate_at_rest`), а при записи сразу сохраняются как шифртекст.
+//! Открытые значения, начинающиеся с `tcenc:`, зарезервированы под шифртекст.
+//!
+//! Очистка истории и миграция завершаются `VACUUM` и усечением WAL
+//! (`PRAGMA wal_checkpoint(TRUNCATE)`), чтобы старые открытые и зашифрованные
+//! записи не оставались в свободных страницах и WAL; для соединения включён
+//! `PRAGMA secure_delete = ON`.
 //!
 //! Ключ шифрования на Android оборачивается Android Keystore и передаётся
 //! ядру платформенным слоем; сам SQLite лежит в приватном каталоге приложения.
@@ -12,14 +30,17 @@
 use std::collections::HashMap;
 use std::path::Path;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use rand_core::{OsRng, RngCore};
 use rusqlite::{Connection, OptionalExtension, params};
 
-use crate::crypto::{aes_gcm_decrypt, aes_gcm_encrypt};
+use crate::crypto::{KEY_SIZE, NONCE_SIZE, TAG_SIZE, aes_gcm_decrypt, aes_gcm_encrypt};
 use crate::error::{Error, Result};
 use crate::model::{ChatMessage, MessageStatus, Movie, Role, RoomSummary};
 
 const SCHEMA: &str = "
+PRAGMA secure_delete = ON;
 PRAGMA foreign_keys = ON;
 CREATE TABLE IF NOT EXISTS rooms (
     id TEXT PRIMARY KEY,
@@ -76,6 +97,92 @@ CREATE TABLE IF NOT EXISTS movies (
 );
 ";
 
+/// Корень служебного префикса at-rest конвертов. Открытые значения,
+/// начинающиеся с `tcenc:`, зарезервированы под шифртекст и не возвращаются
+/// вызывающему как plaintext.
+const AT_REST_PREFIX_ROOT: &str = "tcenc:";
+/// Текущая версия текстового конверта: `tcenc:v1:<base64(nonce || ct+tag)>`.
+const AT_REST_TEXT_PREFIX: &str = "tcenc:v1:";
+/// Магия бинарного конверта (PSK): `tcenc:v1:` + nonce(12) + ct+tag.
+const AT_REST_BLOB_MAGIC: &[u8] = b"tcenc:v1:";
+/// Домен AAD, чтобы шифртекст хранилища нельзя было переиспользовать в
+/// протокольных/других контекстах с тем же ключом.
+const AT_REST_AAD_DOMAIN: &[u8] = b"trainchat:storage-at-rest:v1";
+
+/// AAD = домен || 0 || таблица || 0 || поле || 0 || id строки.
+/// Таблица и поле — константы без NUL, id идёт последним, поэтому склейка
+/// однозначна: подмена строки, поля или таблицы ломает проверку GCM.
+fn at_rest_aad(table: &str, field: &str, id: &str) -> Vec<u8> {
+    let mut aad =
+        Vec::with_capacity(AT_REST_AAD_DOMAIN.len() + table.len() + field.len() + id.len() + 3);
+    aad.extend_from_slice(AT_REST_AAD_DOMAIN);
+    aad.push(0);
+    aad.extend_from_slice(table.as_bytes());
+    aad.push(0);
+    aad.extend_from_slice(field.as_bytes());
+    aad.push(0);
+    aad.extend_from_slice(id.as_bytes());
+    aad
+}
+
+/// Шифрует значение поля: случайный 12-байтный nonce + AES-256-GCM.
+/// Возвращает `nonce || ciphertext || tag`.
+fn seal_field(
+    key: &[u8; KEY_SIZE],
+    table: &str,
+    field: &str,
+    id: &str,
+    plaintext: &[u8],
+) -> Result<Vec<u8>> {
+    let mut nonce = [0u8; NONCE_SIZE];
+    OsRng.fill_bytes(&mut nonce);
+    let aad = at_rest_aad(table, field, id);
+    let ciphertext = aes_gcm_encrypt(key, &nonce, plaintext, Some(&aad))?;
+    let mut out = Vec::with_capacity(NONCE_SIZE + ciphertext.len());
+    out.extend_from_slice(&nonce);
+    out.extend_from_slice(&ciphertext);
+    Ok(out)
+}
+
+/// Расшифровывает `nonce || ciphertext || tag`, проверяя AAD таблицы/поля/id.
+fn open_field(
+    key: &[u8; KEY_SIZE],
+    table: &str,
+    field: &str,
+    id: &str,
+    payload: &[u8],
+) -> Result<Vec<u8>> {
+    if payload.len() < NONCE_SIZE + TAG_SIZE {
+        return Err(Error::crypto(format!(
+            "ciphertext for {table}.{field} (id {id:?}) is truncated"
+        )));
+    }
+    let (nonce, ciphertext) = payload.split_at(NONCE_SIZE);
+    let mut nonce_bytes = [0u8; NONCE_SIZE];
+    nonce_bytes.copy_from_slice(nonce);
+    let aad = at_rest_aad(table, field, id);
+    aes_gcm_decrypt(key, &nonce_bytes, ciphertext, Some(&aad)).map_err(|_| {
+        Error::crypto(format!(
+            "cannot decrypt {table}.{field} (id {id:?}): ciphertext is corrupted or the at-rest key changed"
+        ))
+    })
+}
+
+/// Унаследованное открытое текстовое поле (не конверт `tcenc:`).
+fn is_legacy_text(raw: &str) -> bool {
+    !raw.starts_with(AT_REST_PREFIX_ROOT)
+}
+
+/// Унаследованное открытое BLOB-поле (не конверт `tcenc:`).
+fn is_legacy_blob(raw: &[u8]) -> bool {
+    !raw.starts_with(AT_REST_PREFIX_ROOT.as_bytes())
+}
+
+/// Прежний формат вложений: `[1][nonce 12][ciphertext+tag]`.
+fn attachment_is_sealed(raw: &[u8]) -> bool {
+    raw.len() >= 1 + NONCE_SIZE + TAG_SIZE && raw[0] == 1
+}
+
 pub struct Store {
     conn: Connection,
     at_rest_key: Option<[u8; 32]>,
@@ -113,16 +220,151 @@ impl Store {
         })
     }
 
-    /// Включает шифрование вложений. Ключ должен быть 32 байта.
+    /// Включает шифрование чувствительных полей и вложений. Ключ — 32 байта.
+    ///
+    /// Если в БД остались поля старого открытого формата, они перешифровываются
+    /// этим ключом (best effort: сигнатура метода не возвращает ошибку; для
+    /// явного контроля результата используйте [`Store::migrate_at_rest`]).
     pub fn set_at_rest_key(&mut self, key: [u8; 32]) {
         self.at_rest_key = Some(key);
+        let _ = self.migrate_at_rest();
+    }
+
+    fn at_rest_key(&self) -> Option<&[u8; KEY_SIZE]> {
+        self.at_rest_key.as_ref()
+    }
+
+    /// Шифрует текстовое поле в конверт `tcenc:v1:<base64(nonce||ct+tag)>`.
+    /// Без ключа возвращает значение как есть (режим unit-тестов/открытой БД).
+    fn seal_text(&self, table: &str, field: &str, id: &str, value: &str) -> Result<String> {
+        let Some(key) = self.at_rest_key() else {
+            return Ok(value.to_owned());
+        };
+        let sealed = seal_field(key, table, field, id, value.as_bytes())?;
+        let mut out =
+            String::with_capacity(AT_REST_TEXT_PREFIX.len() + sealed.len().div_ceil(3) * 4);
+        out.push_str(AT_REST_TEXT_PREFIX);
+        BASE64_STANDARD.encode_string(sealed, &mut out);
+        Ok(out)
+    }
+
+    /// Обратное к [`Store::seal_text`]: plaintext-совместимый разбор.
+    /// Без префикса `tcenc:` значение считается старым открытым текстом.
+    fn open_text(&self, table: &str, field: &str, id: &str, raw: &str) -> Result<String> {
+        let Some(key) = self.at_rest_key() else {
+            if raw.starts_with(AT_REST_PREFIX_ROOT) {
+                return Err(Error::crypto(format!(
+                    "{table}.{field} (id {id:?}) is encrypted at rest, but no at-rest key is set"
+                )));
+            }
+            return Ok(raw.to_owned());
+        };
+        if !raw.starts_with(AT_REST_PREFIX_ROOT) {
+            return Ok(raw.to_owned());
+        }
+        let Some(encoded) = raw.strip_prefix(AT_REST_TEXT_PREFIX) else {
+            return Err(Error::crypto(format!(
+                "unsupported at-rest ciphertext version in {table}.{field} (id {id:?})"
+            )));
+        };
+        let payload = BASE64_STANDARD.decode(encoded).map_err(|_| {
+            Error::crypto(format!(
+                "malformed at-rest ciphertext in {table}.{field} (id {id:?})"
+            ))
+        })?;
+        let plaintext = open_field(key, table, field, id, &payload)?;
+        String::from_utf8(plaintext).map_err(|_| {
+            Error::crypto(format!(
+                "at-rest plaintext for {table}.{field} (id {id:?}) is not valid UTF-8"
+            ))
+        })
+    }
+
+    fn seal_opt_text(
+        &self,
+        table: &str,
+        field: &str,
+        id: &str,
+        value: Option<&str>,
+    ) -> Result<Option<String>> {
+        value
+            .map(|value| self.seal_text(table, field, id, value))
+            .transpose()
+    }
+
+    fn open_opt_text(
+        &self,
+        table: &str,
+        field: &str,
+        id: &str,
+        raw: Option<&str>,
+    ) -> Result<Option<String>> {
+        raw.map(|raw| self.open_text(table, field, id, raw))
+            .transpose()
+    }
+
+    /// Шифрует BLOB-поле в бинарный конверт `b"tcenc:v1:" || nonce || ct+tag`.
+    fn seal_blob_field(&self, table: &str, field: &str, id: &str, value: &[u8]) -> Result<Vec<u8>> {
+        let Some(key) = self.at_rest_key() else {
+            return Ok(value.to_vec());
+        };
+        let sealed = seal_field(key, table, field, id, value)?;
+        let mut out = Vec::with_capacity(AT_REST_BLOB_MAGIC.len() + sealed.len());
+        out.extend_from_slice(AT_REST_BLOB_MAGIC);
+        out.extend_from_slice(&sealed);
+        Ok(out)
+    }
+
+    /// Обратное к [`Store::seal_blob_field`]; значения без `tcenc:` — старый
+    /// открытый BLOB.
+    fn open_blob_field(&self, table: &str, field: &str, id: &str, raw: &[u8]) -> Result<Vec<u8>> {
+        let Some(key) = self.at_rest_key() else {
+            if raw.starts_with(AT_REST_PREFIX_ROOT.as_bytes()) {
+                return Err(Error::crypto(format!(
+                    "{table}.{field} (id {id:?}) is encrypted at rest, but no at-rest key is set"
+                )));
+            }
+            return Ok(raw.to_vec());
+        };
+        if !raw.starts_with(AT_REST_PREFIX_ROOT.as_bytes()) {
+            return Ok(raw.to_vec());
+        }
+        let Some(payload) = raw.strip_prefix(AT_REST_BLOB_MAGIC) else {
+            return Err(Error::crypto(format!(
+                "unsupported at-rest ciphertext version in {table}.{field} (id {id:?})"
+            )));
+        };
+        open_field(key, table, field, id, payload)
+    }
+
+    fn seal_opt_blob(
+        &self,
+        table: &str,
+        field: &str,
+        id: &str,
+        value: Option<&[u8]>,
+    ) -> Result<Option<Vec<u8>>> {
+        value
+            .map(|value| self.seal_blob_field(table, field, id, value))
+            .transpose()
+    }
+
+    fn open_opt_blob(
+        &self,
+        table: &str,
+        field: &str,
+        id: &str,
+        raw: Option<&[u8]>,
+    ) -> Result<Option<Vec<u8>>> {
+        raw.map(|raw| self.open_blob_field(table, field, id, raw))
+            .transpose()
     }
 
     fn seal_blob(&self, id: &str, data: &[u8]) -> Result<Vec<u8>> {
         match &self.at_rest_key {
             None => Ok(data.to_vec()),
             Some(key) => {
-                let mut nonce = [0u8; 12];
+                let mut nonce = [0u8; NONCE_SIZE];
                 OsRng.fill_bytes(&mut nonce);
                 let ciphertext = aes_gcm_encrypt(key, &nonce, data, Some(id.as_bytes()))?;
                 let mut out = Vec::with_capacity(1 + nonce.len() + ciphertext.len());
@@ -138,17 +380,264 @@ impl Store {
         match &self.at_rest_key {
             None => Ok(data.to_vec()),
             Some(key) => {
-                if data.len() < 1 + 12 + 16 || data[0] != 1 {
+                if !attachment_is_sealed(data) {
                     return Err(Error::crypto("attachment is not encrypted"));
                 }
-                let mut nonce = [0u8; 12];
-                nonce.copy_from_slice(&data[1..13]);
-                aes_gcm_decrypt(key, &nonce, &data[13..], Some(id.as_bytes()))
+                let mut nonce = [0u8; NONCE_SIZE];
+                nonce.copy_from_slice(&data[1..1 + NONCE_SIZE]);
+                aes_gcm_decrypt(key, &nonce, &data[1 + NONCE_SIZE..], Some(id.as_bytes()))
             }
         }
     }
 
+    /// Перешифровывает унаследованные открытые значения (`tcenc:`-конверты не
+    /// трогает) текущим ключом и уплотняет файл, чтобы plaintext не остался в
+    /// свободных страницах/WAL. Возвращает число перешифрованных значений;
+    /// повторный вызов после успешной миграции возвращает `0`. Без ключа — `0`.
+    ///
+    /// Обычно вызывать не нужно: `set_at_rest_key` уже запускает миграцию.
+    /// Метод полезен, если нужен явный результат/ошибка или повтор после сбоя.
+    pub fn migrate_at_rest(&self) -> Result<usize> {
+        if self.at_rest_key.is_none() {
+            return Ok(0);
+        }
+        self.conn.execute_batch("BEGIN IMMEDIATE")?;
+        let result = self.migrate_at_rest_in_tx();
+        match result {
+            Ok(migrated) => {
+                self.conn.execute_batch("COMMIT")?;
+                if migrated > 0 {
+                    self.purge_removed_data()?;
+                }
+                Ok(migrated)
+            }
+            Err(error) => {
+                let _ = self.conn.execute_batch("ROLLBACK");
+                Err(error)
+            }
+        }
+    }
+
+    fn migrate_at_rest_in_tx(&self) -> Result<usize> {
+        let mut migrated = 0usize;
+
+        // rooms: name (TEXT), psk (BLOB), host_address (TEXT).
+        let room_rows = {
+            let mut stmt = self
+                .conn
+                .prepare("SELECT id, name, psk, host_address FROM rooms")?;
+            stmt.query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Option<Vec<u8>>>(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                ))
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?
+        };
+        for (id, mut name, mut psk, mut host_address) in room_rows {
+            let mut changed = false;
+            if is_legacy_text(&name) {
+                name = self.seal_text("rooms", "name", &id, &name)?;
+                migrated += 1;
+                changed = true;
+            }
+            if let Some(raw) = psk.as_deref()
+                && is_legacy_blob(raw)
+            {
+                psk = Some(self.seal_blob_field("rooms", "psk", &id, raw)?);
+                migrated += 1;
+                changed = true;
+            }
+            if let Some(raw) = host_address.as_deref()
+                && is_legacy_text(raw)
+            {
+                host_address = Some(self.seal_text("rooms", "host_address", &id, raw)?);
+                migrated += 1;
+                changed = true;
+            }
+            if changed {
+                self.conn.execute(
+                    "UPDATE rooms SET name = ?1, psk = ?2, host_address = ?3 WHERE id = ?4",
+                    params![name, psk, host_address, id],
+                )?;
+            }
+        }
+
+        // messages: text, sender_name, reply_to (вложения мигрируются ниже).
+        let message_rows = {
+            let mut stmt = self.conn.prepare(
+                "SELECT id, text, sender_name, reply_to FROM messages
+                 WHERE substr(text, 1, 6) <> 'tcenc:'
+                    OR (sender_name IS NOT NULL AND substr(sender_name, 1, 6) <> 'tcenc:')
+                    OR (reply_to IS NOT NULL AND substr(reply_to, 1, 6) <> 'tcenc:')",
+            )?;
+            stmt.query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                ))
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?
+        };
+        for (id, mut text, mut sender_name, mut reply_to) in message_rows {
+            let mut changed = false;
+            if is_legacy_text(&text) {
+                text = self.seal_text("messages", "text", &id, &text)?;
+                migrated += 1;
+                changed = true;
+            }
+            if let Some(raw) = sender_name.as_deref()
+                && is_legacy_text(raw)
+            {
+                sender_name = Some(self.seal_text("messages", "sender_name", &id, raw)?);
+                migrated += 1;
+                changed = true;
+            }
+            if let Some(raw) = reply_to.as_deref()
+                && is_legacy_text(raw)
+            {
+                reply_to = Some(self.seal_text("messages", "reply_to", &id, raw)?);
+                migrated += 1;
+                changed = true;
+            }
+            if changed {
+                self.conn.execute(
+                    "UPDATE messages SET text = ?1, sender_name = ?2, reply_to = ?3 WHERE id = ?4",
+                    params![text, sender_name, reply_to, id],
+                )?;
+            }
+        }
+
+        // settings: value (TEXT), id = ключ настройки.
+        let setting_rows = {
+            let mut stmt = self
+                .conn
+                .prepare("SELECT key, value FROM settings WHERE substr(value, 1, 6) <> 'tcenc:'")?;
+            stmt.query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?
+        };
+        for (key, value) in setting_rows {
+            if is_legacy_text(&value) {
+                let sealed = self.seal_text("settings", "value", &key, &value)?;
+                self.conn.execute(
+                    "UPDATE settings SET value = ?1 WHERE key = ?2",
+                    params![sealed, key],
+                )?;
+                migrated += 1;
+            }
+        }
+
+        // movies: name, path, sha256 (TEXT).
+        let movie_rows = {
+            let mut stmt = self.conn.prepare(
+                "SELECT id, name, path, sha256 FROM movies
+                 WHERE substr(name, 1, 6) <> 'tcenc:'
+                    OR substr(path, 1, 6) <> 'tcenc:'
+                    OR (sha256 IS NOT NULL AND substr(sha256, 1, 6) <> 'tcenc:')",
+            )?;
+            stmt.query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                ))
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?
+        };
+        for (id, mut name, mut path, mut sha256) in movie_rows {
+            let mut changed = false;
+            if is_legacy_text(&name) {
+                name = self.seal_text("movies", "name", &id, &name)?;
+                migrated += 1;
+                changed = true;
+            }
+            if is_legacy_text(&path) {
+                path = self.seal_text("movies", "path", &id, &path)?;
+                migrated += 1;
+                changed = true;
+            }
+            if let Some(raw) = sha256.as_deref()
+                && is_legacy_text(raw)
+            {
+                sha256 = Some(self.seal_text("movies", "sha256", &id, raw)?);
+                migrated += 1;
+                changed = true;
+            }
+            if changed {
+                self.conn.execute(
+                    "UPDATE movies SET name = ?1, path = ?2, sha256 = ?3 WHERE id = ?4",
+                    params![name, path, sha256, id],
+                )?;
+            }
+        }
+
+        // Старые открытые вложения до появления шифрования.
+        let attachment_rows = {
+            let mut stmt = self.conn.prepare("SELECT id, data FROM attachments")?;
+            stmt.query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, Vec<u8>>(1)?))
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?
+        };
+        for (id, data) in attachment_rows {
+            if !attachment_is_sealed(&data) {
+                let sealed = self.seal_blob(&id, &data)?;
+                self.conn.execute(
+                    "UPDATE attachments SET data = ?1 WHERE id = ?2",
+                    params![sealed, id],
+                )?;
+                migrated += 1;
+            }
+        }
+
+        Ok(migrated)
+    }
+
+    /// Сбрасывает WAL в основной файл и усекает его.
+    fn checkpoint_wal(&self) -> Result<()> {
+        // PRAGMA возвращает строку (busy, log, checkpointed). busy != 0 значит,
+        // что другой читатель не дал усечь WAL; не считаем это ошибкой здесь —
+        // следующий VACUUM сам потребует монопольного доступа и сообщит busy.
+        let _ = self
+            .conn
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, i64>(2)?,
+                ))
+            })?;
+        Ok(())
+    }
+
+    /// Удаляет старые версии строк из файла: WAL → VACUUM → WAL.
+    /// `secure_delete = ON` затирает освобождённые ячейки, VACUUM пересобирает
+    /// файл без свободных страниц, а чекпоинты не дают старым кадрам WAL
+    /// пережить очистку.
+    fn purge_removed_data(&self) -> Result<()> {
+        self.checkpoint_wal()?;
+        self.conn.execute_batch("VACUUM")?;
+        // VACUUM в режиме WAL сам пишет через WAL — усекаем его ещё раз.
+        self.checkpoint_wal()?;
+        Ok(())
+    }
+
     pub fn upsert_room(&self, room: &RoomSummary) -> Result<()> {
+        let name = self.seal_text("rooms", "name", &room.id, &room.name)?;
+        let psk = self.seal_opt_blob("rooms", "psk", &room.id, room.psk.as_deref())?;
+        let host_address = self.seal_opt_text(
+            "rooms",
+            "host_address",
+            &room.id,
+            room.host_address.as_deref(),
+        )?;
         self.conn.execute(
             "INSERT INTO rooms(id, name, role, psk, last_connected_at_millis, host_address, port, host_signing_key)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
@@ -162,11 +651,11 @@ impl Store {
                host_signing_key = excluded.host_signing_key",
             params![
                 room.id,
-                room.name,
+                name,
                 room.role.as_str(),
-                room.psk,
+                psk,
                 room.last_connected_at_millis,
-                room.host_address,
+                host_address,
                 room.port,
                 room.host_signing_key,
             ],
@@ -179,22 +668,39 @@ impl Store {
             "SELECT id, name, role, psk, last_connected_at_millis, host_address, port, host_signing_key
              FROM rooms ORDER BY last_connected_at_millis DESC, id",
         )?;
-        let rows = stmt.query_map([], |row| {
-            let role: String = row.get(2)?;
-            Ok(RoomSummary {
-                id: row.get(0)?,
-                name: row.get(1)?,
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, Option<Vec<u8>>>(3)?,
+                    row.get::<_, i64>(4)?,
+                    row.get::<_, Option<String>>(5)?,
+                    row.get::<_, i64>(6).unwrap_or(8988),
+                    row.get::<_, Option<Vec<u8>>>(7)?,
+                ))
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        drop(stmt);
+        let mut out = Vec::with_capacity(rows.len());
+        for (id, name, role, psk, last_connected_at_millis, host_address, port, host_signing_key) in
+            rows
+        {
+            let name = self.open_text("rooms", "name", &id, &name)?;
+            let psk = self.open_opt_blob("rooms", "psk", &id, psk.as_deref())?;
+            let host_address =
+                self.open_opt_text("rooms", "host_address", &id, host_address.as_deref())?;
+            out.push(RoomSummary {
+                id,
+                name,
                 role: Role::parse(&role).unwrap_or(Role::Guest),
-                psk: row.get(3)?,
-                last_connected_at_millis: row.get(4)?,
-                host_address: row.get(5)?,
-                port: row.get::<_, i64>(6).unwrap_or(8988) as u16,
-                host_signing_key: row.get(7)?,
-            })
-        })?;
-        let mut out = Vec::new();
-        for row in rows {
-            out.push(row?);
+                psk,
+                last_connected_at_millis,
+                host_address,
+                port: port as u16,
+                host_signing_key,
+            });
         }
         Ok(out)
     }
@@ -206,7 +712,7 @@ impl Store {
         )?;
         self.conn
             .execute("DELETE FROM rooms WHERE id = ?1", params![room_id])?;
-        Ok(())
+        self.purge_removed_data()
     }
 
     /// Очищает историю сообщений всех комнат (настройки и комнаты остаются).
@@ -214,7 +720,7 @@ impl Store {
         self.conn.execute("DELETE FROM attachments", [])?;
         self.conn.execute("DELETE FROM reactions", [])?;
         self.conn.execute("DELETE FROM messages", [])?;
-        Ok(())
+        self.purge_removed_data()
     }
 
     /// Очищает список недавних комнат и каскадно связанную с ними историю
@@ -224,11 +730,24 @@ impl Store {
         self.conn.execute("DELETE FROM reactions", [])?;
         self.conn.execute("DELETE FROM messages", [])?;
         self.conn.execute("DELETE FROM rooms", [])?;
-        Ok(())
+        self.purge_removed_data()
     }
 
     /// Точечная запись сообщения: обновляется одна строка, а не вся история.
     pub fn upsert_message(&self, message: &ChatMessage) -> Result<()> {
+        let text = self.seal_text("messages", "text", &message.id, &message.text)?;
+        let reply_to = self.seal_opt_text(
+            "messages",
+            "reply_to",
+            &message.id,
+            message.reply_to.as_deref(),
+        )?;
+        let sender_name = self.seal_opt_text(
+            "messages",
+            "sender_name",
+            &message.id,
+            message.sender_name.as_deref(),
+        )?;
         self.conn.execute(
             "INSERT INTO messages(
                 id, room_id, text, sent_at_millis, is_mine, status, reply_to,
@@ -250,13 +769,13 @@ impl Store {
             params![
                 message.id,
                 message.room_id,
-                message.text,
+                text,
                 message.sent_at_millis,
                 message.is_mine as i64,
                 message.status.as_str(),
-                message.reply_to,
+                reply_to,
                 message.sender_id,
-                message.sender_name,
+                sender_name,
                 message.sender_key,
                 message.is_system as i64,
                 message.edited_at_millis,
@@ -326,38 +845,72 @@ impl Store {
         )?;
         let mut index: HashMap<String, usize> = HashMap::new();
         let mut out: Vec<ChatMessage> = Vec::new();
-        let rows = stmt.query_map(params![room_id], |row| {
-            let status: String = row.get(5)?;
-            let raw_image: Option<Vec<u8>> = row.get(7)?;
-            let id: String = row.get(0)?;
-            Ok((
-                id.clone(),
-                ChatMessage {
-                    id,
-                    room_id: row.get(1)?,
-                    text: row.get(2)?,
-                    sent_at_millis: row.get(3)?,
-                    is_mine: row.get::<_, i64>(4)? != 0,
-                    status: MessageStatus::parse(&status).unwrap_or(MessageStatus::Sent),
-                    reply_to: row.get(6)?,
-                    image: raw_image,
-                    sender_id: row.get(8)?,
-                    sender_name: row.get(9)?,
-                    sender_key: row.get(10)?,
-                    is_system: row.get::<_, i64>(11)? != 0,
-                    reactions: Default::default(),
-                    edited_at_millis: row.get(12)?,
-                    deleted: row.get::<_, i64>(13)? != 0,
-                },
-            ))
-        })?;
-        for row in rows {
-            let (id, mut message) = row?;
-            if let Some(raw) = message.image.take() {
-                // Повреждённое или нерасшифрованное вложение не должно
-                // скрывать всю историю комнаты: показываем сообщение без фото.
-                message.image = self.open_blob(&id, &raw).ok();
-            }
+        let rows = stmt
+            .query_map(params![room_id], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, i64>(3)?,
+                    row.get::<_, i64>(4)?,
+                    row.get::<_, String>(5)?,
+                    row.get::<_, Option<String>>(6)?,
+                    row.get::<_, Option<Vec<u8>>>(7)?,
+                    row.get::<_, Option<String>>(8)?,
+                    row.get::<_, Option<String>>(9)?,
+                    row.get::<_, Option<Vec<u8>>>(10)?,
+                    row.get::<_, i64>(11)?,
+                    row.get::<_, Option<i64>>(12)?,
+                    row.get::<_, i64>(13)?,
+                ))
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        drop(stmt);
+        for (
+            id,
+            room_id,
+            text,
+            sent_at_millis,
+            is_mine,
+            status,
+            reply_to,
+            raw_image,
+            sender_id,
+            sender_name,
+            sender_key,
+            is_system,
+            edited_at_millis,
+            deleted,
+        ) in rows
+        {
+            // Ошибка расшифровки текста — явная ошибка загрузки (например,
+            // сменился ключ), а не тихий пропуск сообщения.
+            let text = self.open_text("messages", "text", &id, &text)?;
+            let reply_to = self.open_opt_text("messages", "reply_to", &id, reply_to.as_deref())?;
+            let sender_name =
+                self.open_opt_text("messages", "sender_name", &id, sender_name.as_deref())?;
+            // Повреждённое или нерасшифрованное вложение не должно скрывать
+            // всю историю комнаты: показываем сообщение без фото.
+            let image = raw_image
+                .as_deref()
+                .and_then(|raw| self.open_blob(&id, raw).ok());
+            let message = ChatMessage {
+                id: id.clone(),
+                room_id,
+                text,
+                sent_at_millis,
+                is_mine: is_mine != 0,
+                status: MessageStatus::parse(&status).unwrap_or(MessageStatus::Sent),
+                reply_to,
+                image,
+                sender_id,
+                sender_name,
+                sender_key,
+                is_system: is_system != 0,
+                reactions: Default::default(),
+                edited_at_millis,
+                deleted: deleted != 0,
+            };
             index.insert(id, out.len());
             out.push(message);
         }
@@ -424,6 +977,7 @@ impl Store {
     }
 
     pub fn edit_message(&self, id: &str, text: &str, edited_at_millis: i64) -> Result<()> {
+        let text = self.seal_text("messages", "text", id, text)?;
         self.conn.execute(
             "UPDATE messages SET text = ?1, edited_at_millis = ?2 WHERE id = ?3",
             params![text, edited_at_millis, id],
@@ -432,15 +986,19 @@ impl Store {
     }
 
     pub fn delete_message(&self, id: &str) -> Result<()> {
+        // При заданном ключе даже пустой текст храним конвертом, чтобы не
+        // смешивать открытые значения с шифртекстом в одной колонке.
+        let empty = self.seal_text("messages", "text", id, "")?;
         self.conn.execute(
-            "UPDATE messages SET deleted = 1, text = '' WHERE id = ?1",
-            params![id],
+            "UPDATE messages SET deleted = 1, text = ?1 WHERE id = ?2",
+            params![empty, id],
         )?;
         self.conn
             .execute("DELETE FROM attachments WHERE id = ?1", params![id])?;
         self.conn
             .execute("DELETE FROM reactions WHERE message_id = ?1", params![id])?;
-        Ok(())
+        // Затираем старый шифртекст (текст/вложение) в файле и WAL.
+        self.purge_removed_data()
     }
 
     pub fn set_message_image(&self, room_id: &str, id: &str, image: Option<&[u8]>) -> Result<()> {
@@ -491,7 +1049,7 @@ impl Store {
     }
 
     pub fn setting(&self, key: &str) -> Result<Option<String>> {
-        let value = self
+        let raw = self
             .conn
             .query_row(
                 "SELECT value FROM settings WHERE key = ?1",
@@ -499,10 +1057,14 @@ impl Store {
                 |row| row.get::<_, String>(0),
             )
             .optional()?;
-        Ok(value)
+        match raw {
+            None => Ok(None),
+            Some(raw) => Ok(Some(self.open_text("settings", "value", key, &raw)?)),
+        }
     }
 
     pub fn set_setting(&self, key: &str, value: &str) -> Result<()> {
+        let value = self.seal_text("settings", "value", key, value)?;
         self.conn.execute(
             "INSERT INTO settings(key, value) VALUES (?1, ?2)
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -512,6 +1074,9 @@ impl Store {
     }
 
     pub fn upsert_movie(&self, movie: &Movie) -> Result<()> {
+        let name = self.seal_text("movies", "name", &movie.id, &movie.name)?;
+        let path = self.seal_text("movies", "path", &movie.id, &movie.path)?;
+        let sha256 = self.seal_opt_text("movies", "sha256", &movie.id, movie.sha256.as_deref())?;
         self.conn.execute(
             "INSERT INTO movies(id, name, path, size_bytes, duration_ms, sha256,
                                 added_at_millis, last_played_at_millis, played)
@@ -527,11 +1092,11 @@ impl Store {
                played = excluded.played",
             params![
                 movie.id,
-                movie.name,
-                movie.path,
+                name,
+                path,
                 movie.size_bytes,
                 movie.duration_ms,
-                movie.sha256,
+                sha256,
                 movie.added_at_millis,
                 movie.last_played_at_millis,
                 movie.played as i64,
@@ -546,22 +1111,49 @@ impl Store {
                     added_at_millis, last_played_at_millis, played
              FROM movies ORDER BY added_at_millis DESC, name",
         )?;
-        let rows = stmt.query_map([], |row| {
-            Ok(Movie {
-                id: row.get(0)?,
-                name: row.get(1)?,
-                path: row.get(2)?,
-                size_bytes: row.get(3)?,
-                duration_ms: row.get(4)?,
-                sha256: row.get(5)?,
-                added_at_millis: row.get(6)?,
-                last_played_at_millis: row.get(7)?,
-                played: row.get::<_, i64>(8)? != 0,
-            })
-        })?;
-        let mut out = Vec::new();
-        for row in rows {
-            out.push(row?);
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, Option<i64>>(3)?,
+                    row.get::<_, Option<i64>>(4)?,
+                    row.get::<_, Option<String>>(5)?,
+                    row.get::<_, i64>(6)?,
+                    row.get::<_, Option<i64>>(7)?,
+                    row.get::<_, i64>(8)?,
+                ))
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        drop(stmt);
+        let mut out = Vec::with_capacity(rows.len());
+        for (
+            id,
+            name,
+            path,
+            size_bytes,
+            duration_ms,
+            sha256,
+            added_at_millis,
+            last_played_at_millis,
+            played,
+        ) in rows
+        {
+            let name = self.open_text("movies", "name", &id, &name)?;
+            let path = self.open_text("movies", "path", &id, &path)?;
+            let sha256 = self.open_opt_text("movies", "sha256", &id, sha256.as_deref())?;
+            out.push(Movie {
+                id,
+                name,
+                path,
+                size_bytes,
+                duration_ms,
+                sha256,
+                added_at_millis,
+                last_played_at_millis,
+                played: played != 0,
+            });
         }
         Ok(out)
     }
@@ -569,7 +1161,7 @@ impl Store {
     pub fn delete_movie(&self, id: &str) -> Result<()> {
         self.conn
             .execute("DELETE FROM movies WHERE id = ?1", params![id])?;
-        Ok(())
+        self.purge_removed_data()
     }
 
     pub fn attachment(&self, id: &str) -> Result<Option<Vec<u8>>> {
@@ -627,6 +1219,72 @@ mod tests {
         }
     }
 
+    const MSG_TEXT_MARKER: &str = "TC-MARKER-MESSAGE-TEXT-7f3a";
+    const MSG_SENDER_MARKER: &str = "TC-MARKER-SENDER-NAME-7f3a";
+    const MSG_REPLY_MARKER: &str = "TC-MARKER-REPLY-TO-7f3a";
+    const ROOM_NAME_MARKER: &str = "TC-MARKER-ROOM-NAME-7f3a";
+    const ROOM_PSK_MARKER: &[u8] = b"TC-MARKER-ROOM-PSK-7f3a";
+    const ROOM_HOST_MARKER: &str = "TC-MARKER-HOST-ADDRESS-7f3a";
+    const SETTING_MARKER: &str = "TC-MARKER-SETTING-VALUE-7f3a";
+    const MOVIE_NAME_MARKER: &str = "TC-MARKER-MOVIE-NAME-7f3a";
+    const MOVIE_PATH_MARKER: &str = "TC-MARKER-MOVIE-PATH-7f3a";
+    const MOVIE_SHA_MARKER: &str = "TC-MARKER-MOVIE-SHA-7f3a";
+    const IMAGE_MARKER: &[u8] = b"TC-MARKER-ATTACHMENT-IMAGE-7f3a";
+
+    fn sensitive_markers() -> Vec<&'static [u8]> {
+        vec![
+            MSG_TEXT_MARKER.as_bytes(),
+            MSG_SENDER_MARKER.as_bytes(),
+            MSG_REPLY_MARKER.as_bytes(),
+            ROOM_NAME_MARKER.as_bytes(),
+            ROOM_PSK_MARKER,
+            ROOM_HOST_MARKER.as_bytes(),
+            SETTING_MARKER.as_bytes(),
+            MOVIE_NAME_MARKER.as_bytes(),
+            MOVIE_PATH_MARKER.as_bytes(),
+            MOVIE_SHA_MARKER.as_bytes(),
+            IMAGE_MARKER,
+        ]
+    }
+
+    fn sqlite_files(path: &Path) -> Vec<std::path::PathBuf> {
+        let mut files = vec![path.to_path_buf()];
+        for suffix in ["-wal", "-journal"] {
+            let mut name = path.as_os_str().to_os_string();
+            name.push(suffix);
+            files.push(name.into());
+        }
+        files
+    }
+
+    fn file_contains(path: &Path, needle: &[u8]) -> bool {
+        assert!(!needle.is_empty(), "test marker must not be empty");
+        match std::fs::read(path) {
+            Ok(bytes) => bytes.windows(needle.len()).any(|window| window == needle),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+            Err(error) => panic!("cannot read {}: {error}", path.display()),
+        }
+    }
+
+    fn any_sqlite_file_contains(path: &Path, needle: &[u8]) -> bool {
+        sqlite_files(path)
+            .iter()
+            .any(|file| file_contains(file, needle))
+    }
+
+    fn assert_absent_from_sqlite_files(path: &Path, needles: &[&[u8]]) {
+        for file in sqlite_files(path) {
+            for needle in needles {
+                assert!(
+                    !file_contains(&file, needle),
+                    "{:?} leaked into {}",
+                    String::from_utf8_lossy(needle),
+                    file.display()
+                );
+            }
+        }
+    }
+
     #[test]
     fn old_rooms_schema_is_migrated() {
         let dir = tempfile::tempdir().unwrap();
@@ -665,7 +1323,22 @@ mod tests {
         let mut message = ChatMessage::new_text("m1", "room1", "photo", 1, true);
         message.image = Some(vec![1, 2, 3, 4]);
         store.upsert_message(&message).unwrap();
-        store.set_at_rest_key([8u8; 32]);
+        // Портим именно шифртекст вложения, не меняя ключ и текст сообщения.
+        let mut raw: Vec<u8> = store
+            .conn
+            .query_row("SELECT data FROM attachments WHERE id = 'm1'", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        let last = raw.len() - 1;
+        raw[last] ^= 0xFF;
+        store
+            .conn
+            .execute(
+                "UPDATE attachments SET data = ?1 WHERE id = 'm1'",
+                params![raw],
+            )
+            .unwrap();
         let loaded = store.load_messages("room1").unwrap();
         assert_eq!(loaded.len(), 1);
         assert_eq!(loaded[0].text, "photo");
@@ -820,5 +1493,689 @@ mod tests {
                 .unwrap();
             assert_eq!(store.load_messages("room1").unwrap().len(), 2);
         }
+    }
+
+    fn marker_room() -> RoomSummary {
+        let mut room = room();
+        room.name = ROOM_NAME_MARKER.into();
+        room.psk = Some(ROOM_PSK_MARKER.to_vec());
+        room.host_address = Some(ROOM_HOST_MARKER.into());
+        room
+    }
+
+    fn marker_message() -> ChatMessage {
+        let mut message = ChatMessage::new_text("m1", "room1", MSG_TEXT_MARKER, 10, true);
+        message.sender_name = Some(MSG_SENDER_MARKER.into());
+        message.reply_to = Some(MSG_REPLY_MARKER.into());
+        message.image = Some(IMAGE_MARKER.to_vec());
+        message
+    }
+
+    fn marker_movie() -> Movie {
+        Movie {
+            id: "f1".into(),
+            name: MOVIE_NAME_MARKER.into(),
+            path: MOVIE_PATH_MARKER.into(),
+            size_bytes: Some(2048),
+            duration_ms: Some(6000),
+            sha256: Some(MOVIE_SHA_MARKER.into()),
+            added_at_millis: 10,
+            last_played_at_millis: Some(20),
+            played: true,
+        }
+    }
+
+    #[test]
+    fn sensitive_fields_roundtrip_with_key_and_ciphertext_inside() {
+        let mut store = Store::open_in_memory().unwrap();
+        store.set_at_rest_key([0x5A; 32]);
+
+        let mut room = room();
+        room.name = "Секретное-имя-комнаты-101".into();
+        room.psk = Some(b"psk-secret-marker-0123456789".to_vec());
+        room.host_address = Some("10.20.30.40".into());
+        store.upsert_room(&room).unwrap();
+
+        let mut message = ChatMessage::new_text("m1", "room1", "Секретный-текст-101", 10, true);
+        message.sender_name = Some("Алиса-Секретная-101".into());
+        message.reply_to = Some("m0-reply-101".into());
+        message.image = Some(vec![9, 8, 7, 6, 5]);
+        store.upsert_message(&message).unwrap();
+
+        // Второе сообщение с тем же текстом/именем: nonce обязан отличаться.
+        let mut twin = ChatMessage::new_text("m2", "room1", "Секретный-текст-101", 20, true);
+        twin.sender_name = Some("Алиса-Секретная-101".into());
+        store.upsert_message(&twin).unwrap();
+
+        store
+            .set_setting("session_token", "secret-token-101")
+            .unwrap();
+        let movie = Movie {
+            id: "f1".into(),
+            name: "Секретный-фильм-101".into(),
+            path: "/secret/movies/101.mkv".into(),
+            size_bytes: Some(1024),
+            duration_ms: Some(5000),
+            sha256: Some("sha-secret-101".into()),
+            added_at_millis: 10,
+            last_played_at_millis: None,
+            played: false,
+        };
+        store.upsert_movie(&movie).unwrap();
+
+        // Публичный API возвращает обычные значения.
+        assert_eq!(store.rooms().unwrap(), vec![room]);
+        let loaded = store.load_messages("room1").unwrap();
+        assert_eq!(loaded, vec![message, twin]);
+        assert_eq!(
+            store.setting("session_token").unwrap().as_deref(),
+            Some("secret-token-101")
+        );
+        assert_eq!(store.movies().unwrap(), vec![movie]);
+
+        // В SQLite лежат только версионированные конверты.
+        let raw_room_name: String = store
+            .conn
+            .query_row("SELECT name FROM rooms WHERE id = 'room1'", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert!(raw_room_name.starts_with(AT_REST_TEXT_PREFIX));
+        assert!(!raw_room_name.contains("Секретное-имя-комнаты-101"));
+        let raw_psk: Vec<u8> = store
+            .conn
+            .query_row("SELECT psk FROM rooms WHERE id = 'room1'", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert!(raw_psk.starts_with(AT_REST_BLOB_MAGIC));
+        assert_ne!(raw_psk, b"psk-secret-marker-0123456789");
+        let raw_host: String = store
+            .conn
+            .query_row(
+                "SELECT host_address FROM rooms WHERE id = 'room1'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(raw_host.starts_with(AT_REST_TEXT_PREFIX));
+        assert!(!raw_host.contains("10.20.30.40"));
+
+        let raw_text_m1: String = store
+            .conn
+            .query_row("SELECT text FROM messages WHERE id = 'm1'", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        let raw_text_m2: String = store
+            .conn
+            .query_row("SELECT text FROM messages WHERE id = 'm2'", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert!(raw_text_m1.starts_with(AT_REST_TEXT_PREFIX));
+        assert!(raw_text_m2.starts_with(AT_REST_TEXT_PREFIX));
+        assert_ne!(raw_text_m1, raw_text_m2, "nonce must be unique per write");
+        assert!(!raw_text_m1.contains("Секретный-текст-101"));
+        let raw_reply: String = store
+            .conn
+            .query_row("SELECT reply_to FROM messages WHERE id = 'm1'", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert!(raw_reply.starts_with(AT_REST_TEXT_PREFIX));
+        assert!(!raw_reply.contains("m0-reply-101"));
+        let raw_sender_m1: String = store
+            .conn
+            .query_row(
+                "SELECT sender_name FROM messages WHERE id = 'm1'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let raw_sender_m2: String = store
+            .conn
+            .query_row(
+                "SELECT sender_name FROM messages WHERE id = 'm2'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(raw_sender_m1.starts_with(AT_REST_TEXT_PREFIX));
+        assert!(raw_sender_m2.starts_with(AT_REST_TEXT_PREFIX));
+        assert_ne!(
+            raw_sender_m1, raw_sender_m2,
+            "nonce must be unique per write"
+        );
+        assert!(!raw_sender_m1.contains("Алиса-Секретная-101"));
+
+        let raw_setting: String = store
+            .conn
+            .query_row(
+                "SELECT value FROM settings WHERE key = 'session_token'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(raw_setting.starts_with(AT_REST_TEXT_PREFIX));
+        assert!(!raw_setting.contains("secret-token-101"));
+
+        let raw_movie_name: String = store
+            .conn
+            .query_row("SELECT name FROM movies WHERE id = 'f1'", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        let raw_movie_path: String = store
+            .conn
+            .query_row("SELECT path FROM movies WHERE id = 'f1'", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        let raw_movie_sha: String = store
+            .conn
+            .query_row("SELECT sha256 FROM movies WHERE id = 'f1'", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        for raw in [&raw_movie_name, &raw_movie_path, &raw_movie_sha] {
+            assert!(raw.starts_with(AT_REST_TEXT_PREFIX), "{raw}");
+        }
+        assert!(!raw_movie_name.contains("Секретный-фильм-101"));
+        assert!(!raw_movie_path.contains("/secret/movies/101.mkv"));
+        assert!(!raw_movie_sha.contains("sha-secret-101"));
+    }
+
+    #[test]
+    fn wrong_key_reports_a_clear_decryption_error() {
+        let mut store = Store::open_in_memory().unwrap();
+        store.set_at_rest_key([9u8; 32]);
+        store.upsert_room(&room()).unwrap();
+        store
+            .upsert_message(&ChatMessage::new_text("m1", "room1", "секрет", 1, true))
+            .unwrap();
+
+        // Ключ сменился: текст не должен вернуться мусором или пустотой.
+        store.set_at_rest_key([8u8; 32]);
+        let error = store.load_messages("room1").unwrap_err();
+        assert!(matches!(error, Error::Crypto(_)), "{error:?}");
+        let text = error.to_string();
+        assert!(text.contains("messages.text"), "{text}");
+        assert!(text.contains("key"), "{text}");
+        assert!(store.rooms().is_err());
+    }
+
+    #[test]
+    fn ciphertext_is_bound_to_table_field_and_row() {
+        let mut store = Store::open_in_memory().unwrap();
+        store.set_at_rest_key([0x33; 32]);
+        store.upsert_room(&room()).unwrap();
+        let mut m1 = ChatMessage::new_text("m1", "room1", "alpha", 1, true);
+        m1.sender_name = Some("alice".into());
+        store.upsert_message(&m1).unwrap();
+        store
+            .upsert_message(&ChatMessage::new_text("m2", "room1", "beta", 2, true))
+            .unwrap();
+        store.set_setting("token_a", "secret-a").unwrap();
+        store.set_setting("token_b", "secret-b").unwrap();
+
+        let raw_text_m1: String = store
+            .conn
+            .query_row("SELECT text FROM messages WHERE id = 'm1'", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        let raw_text_m2: String = store
+            .conn
+            .query_row("SELECT text FROM messages WHERE id = 'm2'", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        let raw_sender_m1: String = store
+            .conn
+            .query_row(
+                "SELECT sender_name FROM messages WHERE id = 'm1'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let raw_token_a: String = store
+            .conn
+            .query_row(
+                "SELECT value FROM settings WHERE key = 'token_a'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+
+        // 1. Привязка к id строки: text от m1 не расшифровывается как text m2.
+        store
+            .conn
+            .execute(
+                "UPDATE messages SET text = ?1 WHERE id = 'm2'",
+                params![raw_text_m1],
+            )
+            .unwrap();
+        let error = store.load_messages("room1").unwrap_err();
+        assert!(error.to_string().contains("messages.text"), "{error}");
+        store
+            .conn
+            .execute(
+                "UPDATE messages SET text = ?1 WHERE id = 'm2'",
+                params![raw_text_m2],
+            )
+            .unwrap();
+        assert_eq!(store.load_messages("room1").unwrap().len(), 2);
+
+        // 2. Привязка к полю: sender_name той же строки не подходит для text.
+        store
+            .conn
+            .execute(
+                "UPDATE messages SET text = ?1 WHERE id = 'm1'",
+                params![raw_sender_m1],
+            )
+            .unwrap();
+        let error = store.load_messages("room1").unwrap_err();
+        assert!(error.to_string().contains("messages.text"), "{error}");
+        store
+            .conn
+            .execute(
+                "UPDATE messages SET text = ?1 WHERE id = 'm1'",
+                params![raw_text_m1],
+            )
+            .unwrap();
+        assert_eq!(store.load_messages("room1").unwrap().len(), 2);
+
+        // 3. Привязка к таблице: значение настройки не подходит для messages.
+        store
+            .conn
+            .execute(
+                "UPDATE messages SET text = ?1 WHERE id = 'm1'",
+                params![raw_token_a],
+            )
+            .unwrap();
+        let error = store.load_messages("room1").unwrap_err();
+        assert!(error.to_string().contains("messages.text"), "{error}");
+        store
+            .conn
+            .execute(
+                "UPDATE messages SET text = ?1 WHERE id = 'm1'",
+                params![raw_text_m1],
+            )
+            .unwrap();
+        assert_eq!(store.load_messages("room1").unwrap().len(), 2);
+
+        // 4. Привязка к id настройки: значение token_a не подходит для token_b.
+        store
+            .conn
+            .execute(
+                "UPDATE settings SET value = ?1 WHERE key = 'token_b'",
+                params![raw_token_a],
+            )
+            .unwrap();
+        assert!(store.setting("token_b").is_err());
+        assert_eq!(
+            store.setting("token_a").unwrap().as_deref(),
+            Some("secret-a")
+        );
+    }
+
+    #[test]
+    fn sqlite_files_contain_no_plaintext_markers() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("chat.sqlite");
+        let mut store = Store::open(&path).unwrap();
+        // Не даём WAL автоматически сбрасываться: проверяем и основной файл,
+        // и журнал WAL, пока записи ещё находятся в нём.
+        store
+            .conn
+            .pragma_update(None, "wal_autocheckpoint", 0)
+            .unwrap();
+        store.set_at_rest_key([0x42; 32]);
+        let room = marker_room();
+        store.upsert_room(&room).unwrap();
+        let message = marker_message();
+        store.upsert_message(&message).unwrap();
+        store.set_setting("session", SETTING_MARKER).unwrap();
+        let movie = marker_movie();
+        store.upsert_movie(&movie).unwrap();
+
+        // Шифртекст действительно попал на диск (в основной файл или WAL).
+        assert!(any_sqlite_file_contains(
+            &path,
+            AT_REST_TEXT_PREFIX.as_bytes()
+        ));
+        assert!(any_sqlite_file_contains(&path, AT_REST_BLOB_MAGIC));
+        assert_absent_from_sqlite_files(&path, &sensitive_markers());
+
+        // Перезапись поверх конверта тоже не оставляет открытого текста.
+        let edited_text = "TC-MARKER-EDITED-TEXT-7f3a";
+        let mut edited = message;
+        edited.text = edited_text.into();
+        store.upsert_message(&edited).unwrap();
+        let mut markers = sensitive_markers();
+        markers.push(edited_text.as_bytes());
+        assert_absent_from_sqlite_files(&path, &markers);
+        assert_eq!(store.load_messages("room1").unwrap()[0].text, edited_text);
+    }
+
+    #[test]
+    fn clearing_messages_and_rooms_purges_markers_and_old_ciphertext() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("clear.sqlite");
+        let mut store = Store::open(&path).unwrap();
+        store.set_at_rest_key([0x55; 32]);
+
+        let room = marker_room();
+        store.upsert_room(&room).unwrap();
+        let message = marker_message();
+        store.upsert_message(&message).unwrap();
+        store
+            .upsert_message(&ChatMessage::new_text(
+                "m2",
+                "room1",
+                MSG_TEXT_MARKER,
+                20,
+                false,
+            ))
+            .unwrap();
+        store.set_setting("session", SETTING_MARKER).unwrap();
+        let movie = marker_movie();
+        store.upsert_movie(&movie).unwrap();
+
+        // Запоминаем шифртексты строк до очистки.
+        let raw_message_text: String = store
+            .conn
+            .query_row("SELECT text FROM messages WHERE id = 'm1'", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        let raw_sender_name: String = store
+            .conn
+            .query_row(
+                "SELECT sender_name FROM messages WHERE id = 'm1'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let raw_reply_to: String = store
+            .conn
+            .query_row("SELECT reply_to FROM messages WHERE id = 'm1'", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        let raw_image: Vec<u8> = store
+            .conn
+            .query_row("SELECT data FROM attachments WHERE id = 'm1'", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        let raw_room_name: String = store
+            .conn
+            .query_row("SELECT name FROM rooms WHERE id = 'room1'", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        let raw_psk: Vec<u8> = store
+            .conn
+            .query_row("SELECT psk FROM rooms WHERE id = 'room1'", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        let raw_host: String = store
+            .conn
+            .query_row(
+                "SELECT host_address FROM rooms WHERE id = 'room1'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+
+        // Ещё до очистки в файлах нет открытого текста.
+        let markers = sensitive_markers();
+        assert_absent_from_sqlite_files(&path, &markers);
+
+        store.clear_messages().unwrap();
+        assert!(store.load_messages("room1").unwrap().is_empty());
+        assert_eq!(store.attachment("m1").unwrap(), None);
+        // Старый шифртекст сообщений и вложения тоже не остаётся в файле/WAL.
+        let old_message_ciphertext: &[&[u8]] = &[
+            raw_message_text.as_bytes(),
+            raw_sender_name.as_bytes(),
+            raw_reply_to.as_bytes(),
+            raw_image.as_slice(),
+        ];
+        assert_absent_from_sqlite_files(&path, old_message_ciphertext);
+        assert_absent_from_sqlite_files(&path, &markers);
+        assert_eq!(store.rooms().unwrap(), vec![room.clone()]);
+        assert_eq!(
+            store.setting("session").unwrap().as_deref(),
+            Some(SETTING_MARKER)
+        );
+        assert_eq!(store.movies().unwrap(), vec![movie.clone()]);
+
+        // Возвращаем сообщение, чтобы clear_rooms проверил и каскад истории.
+        store.upsert_message(&message).unwrap();
+        store.clear_rooms().unwrap();
+        assert!(store.rooms().unwrap().is_empty());
+        assert!(store.load_messages("room1").unwrap().is_empty());
+        assert_eq!(store.attachment("m1").unwrap(), None);
+        let old_room_ciphertext: &[&[u8]] = &[
+            raw_room_name.as_bytes(),
+            raw_psk.as_slice(),
+            raw_host.as_bytes(),
+        ];
+        assert_absent_from_sqlite_files(&path, old_room_ciphertext);
+        assert_absent_from_sqlite_files(&path, old_message_ciphertext);
+        assert_absent_from_sqlite_files(&path, &markers);
+        // Настройки и медиатека переживают clear_rooms и читаются.
+        assert_eq!(
+            store.setting("session").unwrap().as_deref(),
+            Some(SETTING_MARKER)
+        );
+        assert_eq!(store.movies().unwrap(), vec![movie]);
+    }
+
+    #[test]
+    fn legacy_plaintext_database_is_migrated_on_set_at_rest_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("legacy.sqlite");
+        let markers = sensitive_markers();
+        let room = marker_room();
+        let message = marker_message();
+        let movie = marker_movie();
+        {
+            // Старая сборка: ключ не задан, все поля лежат открытым текстом.
+            let store = Store::open(&path).unwrap();
+            store.upsert_room(&room).unwrap();
+            store.upsert_message(&message).unwrap();
+            store.set_setting("session", SETTING_MARKER).unwrap();
+            store.upsert_movie(&movie).unwrap();
+            store
+                .conn
+                .execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
+                .unwrap();
+        }
+        // До миграции открытый текст реально присутствует в файле.
+        for marker in &markers {
+            assert!(
+                any_sqlite_file_contains(&path, marker),
+                "legacy database should contain {:?} in plaintext",
+                String::from_utf8_lossy(marker)
+            );
+        }
+
+        let mut store = Store::open(&path).unwrap();
+        // set_at_rest_key автоматически перешифровывает унаследованные поля.
+        store.set_at_rest_key([0x66; 32]);
+
+        // Публичный API читает старые значения без изменений.
+        assert_eq!(store.rooms().unwrap(), vec![room.clone()]);
+        assert_eq!(store.load_messages("room1").unwrap(), vec![message.clone()]);
+        assert_eq!(
+            store.setting("session").unwrap().as_deref(),
+            Some(SETTING_MARKER)
+        );
+        assert_eq!(store.movies().unwrap(), vec![movie.clone()]);
+
+        // В основном файле и WAL открытого текста больше нет.
+        assert_absent_from_sqlite_files(&path, &markers);
+        let raw_text: String = store
+            .conn
+            .query_row("SELECT text FROM messages WHERE id = 'm1'", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert!(raw_text.starts_with(AT_REST_TEXT_PREFIX));
+        let raw_room_name: String = store
+            .conn
+            .query_row("SELECT name FROM rooms WHERE id = 'room1'", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert!(raw_room_name.starts_with(AT_REST_TEXT_PREFIX));
+        let raw_psk: Vec<u8> = store
+            .conn
+            .query_row("SELECT psk FROM rooms WHERE id = 'room1'", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert!(raw_psk.starts_with(AT_REST_BLOB_MAGIC));
+        let raw_image: Vec<u8> = store
+            .conn
+            .query_row("SELECT data FROM attachments WHERE id = 'm1'", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert!(attachment_is_sealed(&raw_image));
+        assert_ne!(raw_image.as_slice(), IMAGE_MARKER);
+
+        // Повторная миграция ничего не находит.
+        assert_eq!(store.migrate_at_rest().unwrap(), 0);
+        drop(store);
+
+        // Переоткрытие с тем же ключом читает уже зашифрованную БД.
+        let mut reopened = Store::open(&path).unwrap();
+        reopened.set_at_rest_key([0x66; 32]);
+        assert_eq!(reopened.rooms().unwrap(), vec![room]);
+        assert_eq!(reopened.load_messages("room1").unwrap(), vec![message]);
+        assert_eq!(
+            reopened.setting("session").unwrap().as_deref(),
+            Some(SETTING_MARKER)
+        );
+        assert_eq!(reopened.movies().unwrap(), vec![movie]);
+        assert_absent_from_sqlite_files(&path, &markers);
+    }
+
+    #[test]
+    fn explicit_migrate_at_rest_reports_rewritten_fields_and_is_idempotent() {
+        // Старая in-memory БД без ключа.
+        let mut store = Store::open_in_memory().unwrap();
+        let room = marker_room();
+        store.upsert_room(&room).unwrap();
+        let message = marker_message();
+        store.upsert_message(&message).unwrap();
+        store.set_setting("session", SETTING_MARKER).unwrap();
+        let movie = marker_movie();
+        store.upsert_movie(&movie).unwrap();
+
+        // Ключ выставлен в обход автоматической миграции.
+        store.at_rest_key = Some([0x11; 32]);
+        let migrated = store.migrate_at_rest().unwrap();
+        // rooms: name, psk, host_address (3); messages: text, sender_name,
+        // reply_to (3); вложение (1); settings.value (1); movies: name, path,
+        // sha256 (3).
+        assert_eq!(migrated, 11);
+        assert_eq!(store.migrate_at_rest().unwrap(), 0);
+
+        assert_eq!(store.rooms().unwrap(), vec![room]);
+        assert_eq!(store.load_messages("room1").unwrap(), vec![message]);
+        assert_eq!(
+            store.setting("session").unwrap().as_deref(),
+            Some(SETTING_MARKER)
+        );
+        assert_eq!(store.movies().unwrap(), vec![movie]);
+
+        let raw_text: String = store
+            .conn
+            .query_row("SELECT text FROM messages WHERE id = 'm1'", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        let raw_room_name: String = store
+            .conn
+            .query_row("SELECT name FROM rooms WHERE id = 'room1'", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        let raw_setting: String = store
+            .conn
+            .query_row(
+                "SELECT value FROM settings WHERE key = 'session'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(raw_text.starts_with(AT_REST_TEXT_PREFIX));
+        assert!(raw_room_name.starts_with(AT_REST_TEXT_PREFIX));
+        assert!(raw_setting.starts_with(AT_REST_TEXT_PREFIX));
+        let raw_image: Vec<u8> = store
+            .conn
+            .query_row("SELECT data FROM attachments WHERE id = 'm1'", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert!(attachment_is_sealed(&raw_image));
+        assert_ne!(raw_image, IMAGE_MARKER);
+    }
+
+    #[test]
+    fn delete_message_purges_old_ciphertext_from_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("delete.sqlite");
+        let mut store = Store::open(&path).unwrap();
+        store.set_at_rest_key([0x77; 32]);
+        store.upsert_room(&room()).unwrap();
+        let doomed = marker_message();
+        store.upsert_message(&doomed).unwrap();
+        let kept = ChatMessage::new_text("m2", "room1", "kept-message", 20, false);
+        store.upsert_message(&kept).unwrap();
+
+        let raw_text: String = store
+            .conn
+            .query_row("SELECT text FROM messages WHERE id = 'm1'", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        let raw_image: Vec<u8> = store
+            .conn
+            .query_row("SELECT data FROM attachments WHERE id = 'm1'", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        let markers = sensitive_markers();
+        assert_absent_from_sqlite_files(&path, &markers);
+
+        store.delete_message("m1").unwrap();
+        // Старый шифртекст удалённого текста и вложения вычищен из файла/WAL.
+        assert_absent_from_sqlite_files(&path, &[raw_text.as_bytes(), raw_image.as_slice()]);
+        assert_absent_from_sqlite_files(&path, &markers);
+        assert_eq!(store.attachment("m1").unwrap(), None);
+        let loaded = store.load_messages("room1").unwrap();
+        assert_eq!(loaded.len(), 2);
+        assert!(loaded[0].deleted);
+        assert!(loaded[0].text.is_empty());
+        assert!(loaded[0].image.is_none());
+        assert_eq!(loaded[1], kept);
+    }
+
+    #[test]
+    fn connection_enables_secure_delete() {
+        let store = Store::open_in_memory().unwrap();
+        let enabled: i64 = store
+            .conn
+            .query_row("PRAGMA secure_delete", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(enabled, 1);
     }
 }

@@ -7,6 +7,7 @@ import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.RemoteInput;
 import android.content.ClipData;
+import android.content.ClipDescription;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
@@ -21,6 +22,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.PersistableBundle;
 import android.provider.OpenableColumns;
 import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyProperties;
@@ -463,13 +465,67 @@ public final class NativeBridge {
     }
 
     public static void copyText(String text) {
+        copyToClipboard(text, false);
+    }
+
+    /** Приватный текст: помечаем клип sensitive и пытаемся очистить через минуту. */
+    public static void copySensitiveText(String text) {
+        copyToClipboard(text, true);
+    }
+
+    private static void copyToClipboard(final String text, final boolean sensitive) {
         Activity activity = activity();
         if (activity == null) return;
         activity.runOnUiThread(() -> {
             ClipboardManager manager = (ClipboardManager)
                     activity.getSystemService(Context.CLIPBOARD_SERVICE);
-            if (manager != null) {
-                manager.setPrimaryClip(ClipData.newPlainText("TrainChat", text));
+            if (manager == null) return;
+            ClipData clip = ClipData.newPlainText("TrainChat", text);
+            if (sensitive) {
+                if (Build.VERSION.SDK_INT >= 33) {
+                    PersistableBundle extras = new PersistableBundle();
+                    extras.putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true);
+                    clip.getDescription().setExtras(extras);
+                }
+                final ClipboardManager target = manager;
+                MAIN.postDelayed(
+                        () -> clearSensitiveClipboard(target, text), 60_000L);
+            }
+            manager.setPrimaryClip(clip);
+        });
+    }
+
+    /** Очищает буфер, только если пользователь не скопировал что-то другое. */
+    private static void clearSensitiveClipboard(final ClipboardManager manager, final String expected) {
+        Activity activity = activity();
+        if (activity == null) return;
+        activity.runOnUiThread(() -> {
+            try {
+                ClipData current = manager.getPrimaryClip();
+                if (current == null || current.getItemCount() == 0) return;
+                CharSequence text = current.getItemAt(0).getText();
+                if (text == null || !expected.contentEquals(text)) return;
+                if (Build.VERSION.SDK_INT >= 28) {
+                    manager.clearPrimaryClip();
+                } else {
+                    manager.setPrimaryClip(ClipData.newPlainText("", ""));
+                }
+            } catch (Exception ignored) {
+                // Android 10+ ограничивает чтение буфера в фоне; очистка
+                // остаётся best-effort, но флаг sensitive уже скрывает превью.
+            }
+        });
+    }
+
+    /** FLAG_SECURE для экранов QR/кода комнаты: без скриншотов и превью в задачах. */
+    public static void setSecureScreen(final boolean secure) {
+        Activity activity = activity();
+        if (activity == null) return;
+        activity.runOnUiThread(() -> {
+            if (secure) {
+                activity.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+            } else {
+                activity.getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
             }
         });
     }
@@ -543,6 +599,7 @@ public final class NativeBridge {
                 .setStyle(new Notification.BigTextStyle().bigText(text))
                 .setContentIntent(contentIntent)
                 .setAutoCancel(true)
+                .setVisibility(Notification.VISIBILITY_PRIVATE)
                 .addAction(replyAction);
         manager.notify(NOTIFICATION_CHAT_ID, builder.build());
     }
@@ -559,6 +616,7 @@ public final class NativeBridge {
                 .setContentText(text)
                 .setContentIntent(contentIntent)
                 .setOngoing(true)
+                .setVisibility(Notification.VISIBILITY_PRIVATE)
                 .build();
     }
 
@@ -569,9 +627,11 @@ public final class NativeBridge {
         NotificationChannel chat = new NotificationChannel(
                 CHAT_CHANNEL_ID, "Сообщения чата", NotificationManager.IMPORTANCE_HIGH);
         chat.setDescription("Новые сообщения TrainChat");
+        chat.setLockscreenVisibility(Notification.VISIBILITY_PRIVATE);
         NotificationChannel service = new NotificationChannel(
                 SERVICE_CHANNEL_ID, "Активная комната", NotificationManager.IMPORTANCE_LOW);
         service.setDescription("Поддержка соединения, пока открыта комната");
+        service.setLockscreenVisibility(Notification.VISIBILITY_PRIVATE);
         manager.createNotificationChannel(chat);
         manager.createNotificationChannel(service);
     }

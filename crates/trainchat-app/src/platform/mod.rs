@@ -70,6 +70,13 @@ pub trait Platform: Send + Sync {
         false
     }
     fn copy_text(&self, text: &str);
+    /// Копирует приватный текст (код комнаты, сообщение): на Android такой
+    /// клип помечается sensitive и по возможности очищается автоматически.
+    fn copy_sensitive_text(&self, text: &str) {
+        self.copy_text(text);
+    }
+    /// Запрещает скриншоты/превью в списке задач на экранах с кодом комнаты.
+    fn set_secure_screen(&self, _secure: bool) {}
     fn set_keep_screen_on(&self, _on: bool) {}
     fn exit_app(&self) {}
 

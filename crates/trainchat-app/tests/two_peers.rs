@@ -1027,3 +1027,428 @@ fn stop_cancels_guest_handshake_in_progress() {
         "остановка должна немедленно закрыть незавершённое рукопожатие"
     );
 }
+
+/// Небольшой стенд для тестов pre-auth: хост на loopback и запуск гостей
+/// с общими настройками комнаты.
+struct HostHarness {
+    dir: tempfile::TempDir,
+    engine: NetworkEngine,
+    handle: SessionHandle,
+    events: mpsc::UnboundedReceiver<AppEvent>,
+    port: u16,
+    psk: [u8; 32],
+    room_id: String,
+    identity: Arc<dyn DeviceSigner>,
+    settings: Arc<Mutex<AppSettings>>,
+}
+
+impl HostHarness {
+    fn start(psk: [u8; 32]) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let identity: Arc<dyn DeviceSigner> = Arc::new(SoftwareIdentity::generate());
+        let platform = TestPlatform::new(identity.clone(), dir.path().join("host"));
+        let store = Arc::new(Mutex::new(Store::open_in_memory().unwrap()));
+        let room_id = room_id_of_psk(&psk);
+        let settings = guest_settings();
+        let engine = NetworkEngine::new().unwrap();
+        let (tx, events) = mpsc::unbounded_channel();
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handle = engine
+            .start_host(
+                HostConfig {
+                    room_id: room_id.clone(),
+                    psk,
+                    device_name: "Хост".into(),
+                    identity: identity.clone(),
+                    platform,
+                    store,
+                    settings: settings.clone(),
+                    events: tx,
+                },
+                listener,
+            )
+            .unwrap();
+        Self {
+            dir,
+            engine,
+            handle,
+            events,
+            port,
+            psk,
+            room_id,
+            identity,
+            settings,
+        }
+    }
+
+    fn start_guest(&self, device_id: &str) -> (SessionHandle, mpsc::UnboundedReceiver<AppEvent>) {
+        let identity: Arc<dyn DeviceSigner> = Arc::new(SoftwareIdentity::generate());
+        let platform = TestPlatform::new(
+            identity.clone(),
+            self.dir.path().join(format!("guest-{device_id}")),
+        );
+        let (tx, events) = mpsc::unbounded_channel();
+        let handle = self.engine.start_guest(GuestConfig {
+            room_id: self.room_id.clone(),
+            psk: self.psk,
+            host_address: "127.0.0.1".into(),
+            port: self.port,
+            device_name: "Гость".into(),
+            device_id: device_id.into(),
+            identity,
+            pinned_host_key: Some(self.identity.public_key()),
+            platform,
+            store: Arc::new(Mutex::new(Store::open_in_memory().unwrap())),
+            settings: self.settings.clone(),
+            events: tx,
+            app_backgrounded: Arc::new(AtomicBool::new(false)),
+        });
+        (handle, events)
+    }
+}
+
+/// «Молчащий» TCP-клиент: подключился и ничего не отправляет.
+fn connect_silent(port: u16) -> std::net::TcpStream {
+    let stream = std::net::TcpStream::connect(("127.0.0.1", port))
+        .expect("не удалось подключиться к тестовому хосту");
+    stream
+        .set_read_timeout(Some(Duration::from_millis(100)))
+        .unwrap();
+    stream
+}
+
+/// Ждёт, пока хост примет очередное соединение в pre-auth (статус Connecting).
+fn wait_until_preauth_accepted(host_rx: &mut mpsc::UnboundedReceiver<AppEvent>) {
+    let accepted = wait_for(host_rx, Duration::from_secs(3), |event| {
+        matches!(event, AppEvent::Status(ConnectionStatus::Connecting)).then_some(())
+    });
+    assert!(
+        accepted.is_some(),
+        "хост не принял TCP-соединение в pre-auth"
+    );
+}
+
+fn wait_for_log(
+    host_rx: &mut mpsc::UnboundedReceiver<AppEvent>,
+    needle: &str,
+    deadline: Duration,
+) -> String {
+    wait_for(host_rx, deadline, |event| match event {
+        AppEvent::Log { message, .. } if message.contains(needle) => Some(message.clone()),
+        _ => None,
+    })
+    .unwrap_or_else(|| panic!("не дождались лога с «{needle}»"))
+}
+
+/// Проверяет, что сервер закрыл TCP-соединение (EOF или reset) в пределах
+/// `deadline`. Данные от хоста, если пришли, дочитываются до EOF.
+fn assert_closed_within(stream: &mut std::net::TcpStream, deadline: Duration, what: &str) {
+    let started = Instant::now();
+    let mut buffer = [0u8; 128];
+    loop {
+        match stream.read(&mut buffer) {
+            Ok(0) => return,
+            Ok(_) => {}
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) => {}
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::ConnectionReset
+                        | std::io::ErrorKind::ConnectionAborted
+                        | std::io::ErrorKind::BrokenPipe
+                ) =>
+            {
+                return;
+            }
+            Err(error) => panic!("неожиданная ошибка чтения ({what}): {error}"),
+        }
+        if started.elapsed() >= deadline {
+            panic!("{what}: соединение не закрыто за {deadline:?}");
+        }
+    }
+}
+
+#[test]
+fn silent_tcp_client_does_not_block_legitimate_guest() {
+    let mut host = HostHarness::start([81u8; 32]);
+
+    // Молчащий клиент занимает pre-auth слот и ничего не шлёт.
+    let mut silent = connect_silent(host.port);
+    wait_until_preauth_accepted(&mut host.events);
+
+    let (guest_handle, mut guest_events) = host.start_guest("guest-despite-silent");
+    let request_started = Instant::now();
+    let requested = wait_for(
+        &mut host.events,
+        Duration::from_secs(2),
+        |event| match event {
+            AppEvent::JoinRequest { name, .. } => Some(name.clone()),
+            _ => None,
+        },
+    );
+    let requested = requested.expect(
+        "легальный гость должен дойти до JoinRequest, пока молчащий клиент ещё в пределах таймаута",
+    );
+    assert_eq!(requested, "Гость");
+    assert!(
+        request_started.elapsed() < Duration::from_secs(2),
+        "accept не должен блокироваться на молчащем клиенте: {:?}",
+        request_started.elapsed()
+    );
+
+    // Успешное рукопожатие легального гостя отменяет оставшуюся pre-auth
+    // попытку: сокет молчащего клиента закрывается ещё до approval.
+    assert_closed_within(
+        &mut silent,
+        Duration::from_secs(2),
+        "молчащий клиент после успешного рукопожатия гостя",
+    );
+    assert!(!host.handle.connected());
+
+    assert!(host.handle.resolve_join(true), "запрос должен быть активен");
+    assert!(
+        wait_for(&mut host.events, Duration::from_secs(5), |event| {
+            matches!(event, AppEvent::PeerJoined { name, .. } if name == "Гость").then_some(())
+        })
+        .is_some(),
+        "хост не увидел гостя после подтверждения"
+    );
+    assert!(
+        wait_for(&mut guest_events, Duration::from_secs(5), |event| {
+            matches!(event, AppEvent::PeerJoined { name, .. } if name == "Хост").then_some(())
+        })
+        .is_some(),
+        "гость не увидел хоста после подтверждения"
+    );
+    assert!(host.handle.connected());
+    assert!(guest_handle.connected());
+
+    host.handle.stop();
+    guest_handle.stop();
+    std::thread::sleep(Duration::from_millis(200));
+}
+
+#[test]
+fn preauth_per_ip_limit_rejects_excess_connections_and_releases_slot() {
+    let mut host = HostHarness::start([82u8; 32]);
+
+    let mut first = connect_silent(host.port);
+    wait_until_preauth_accepted(&mut host.events);
+    let second = connect_silent(host.port);
+    wait_until_preauth_accepted(&mut host.events);
+
+    // Третье соединение с того же 127.0.0.1 не должно занять слот и должно
+    // быть сразу закрыто с записью в лог.
+    let mut third = connect_silent(host.port);
+    let rejected = wait_for_log(&mut host.events, "pre-auth", Duration::from_secs(2));
+    assert!(
+        rejected.contains("2/4") && rejected.contains("2/2"),
+        "в логе отказа должны быть видны занятые слоты: {rejected}"
+    );
+    assert_closed_within(&mut third, Duration::from_secs(2), "лишнее соединение");
+
+    // Один silent-клиент уходит: его слот освобождается, и легальный гость с
+    // того же IP проходит, хотя второй молчащий клиент ещё висит.
+    drop(second);
+    let failed = wait_for_log(&mut host.events, "гость отклонён", Duration::from_secs(2));
+    assert!(failed.contains("гость отклонён"), "{failed}");
+
+    let (guest_handle, mut guest_events) = host.start_guest("guest-after-slot-release");
+    let requested = wait_for(
+        &mut host.events,
+        Duration::from_secs(3),
+        |event| match event {
+            AppEvent::JoinRequest { name, .. } => Some(name.clone()),
+            _ => None,
+        },
+    );
+    assert_eq!(
+        requested.as_deref(),
+        Some("Гость"),
+        "после освобождения слота гость должен дойти до JoinRequest"
+    );
+    assert!(host.handle.resolve_join(true));
+    assert!(
+        wait_for(&mut guest_events, Duration::from_secs(5), |event| {
+            matches!(event, AppEvent::PeerJoined { name, .. } if name == "Хост").then_some(())
+        })
+        .is_some(),
+        "гость не подключился после освобождения слота"
+    );
+    assert!(
+        wait_for(&mut host.events, Duration::from_secs(5), |event| {
+            matches!(event, AppEvent::PeerJoined { name, .. } if name == "Гость").then_some(())
+        })
+        .is_some(),
+        "хост не увидел гостя после освобождения слота"
+    );
+
+    // Оставшийся silent-клиент тоже отменён успешным рукопожатием гостя.
+    assert_closed_within(
+        &mut first,
+        Duration::from_secs(2),
+        "оставшийся silent-клиент",
+    );
+
+    host.handle.stop();
+    guest_handle.stop();
+    std::thread::sleep(Duration::from_millis(200));
+}
+
+#[test]
+fn silent_preauth_attempts_time_out_quickly_and_free_slots() {
+    let mut host = HostHarness::start([85u8; 32]);
+    let mut first = connect_silent(host.port);
+    wait_until_preauth_accepted(&mut host.events);
+    let mut second = connect_silent(host.port);
+    wait_until_preauth_accepted(&mut host.events);
+
+    let started = Instant::now();
+    for _ in 0..2 {
+        let message = wait_for_log(
+            &mut host.events,
+            "таймаут рукопожатия",
+            Duration::from_secs(6),
+        );
+        assert!(message.contains("таймаут рукопожатия"), "{message}");
+    }
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < Duration::from_secs(6),
+        "молчащие клиенты должны отвалиться по короткому таймауту, а не висеть 10 с: {elapsed:?}"
+    );
+
+    assert_closed_within(
+        &mut first,
+        Duration::from_secs(2),
+        "silent #1 после таймаута",
+    );
+    assert_closed_within(
+        &mut second,
+        Duration::from_secs(2),
+        "silent #2 после таймаута",
+    );
+
+    // Слоты вернулись: легальный гость снова проходит.
+    let (guest_handle, mut guest_events) = host.start_guest("guest-after-preauth-timeout");
+    let requested = wait_for(
+        &mut host.events,
+        Duration::from_secs(3),
+        |event| match event {
+            AppEvent::JoinRequest { name, .. } => Some(name.clone()),
+            _ => None,
+        },
+    );
+    assert_eq!(requested.as_deref(), Some("Гость"));
+    assert!(host.handle.resolve_join(true));
+    assert!(
+        wait_for(&mut guest_events, Duration::from_secs(5), |event| {
+            matches!(event, AppEvent::PeerJoined { name, .. } if name == "Хост").then_some(())
+        })
+        .is_some(),
+        "гость не подключился после освобождения слотов по таймауту"
+    );
+
+    host.handle.stop();
+    guest_handle.stop();
+    std::thread::sleep(Duration::from_millis(200));
+}
+
+#[test]
+fn stopping_host_cancels_preauth_attempts_without_events_or_leaked_slots() {
+    let mut host = HostHarness::start([83u8; 32]);
+    let mut first = connect_silent(host.port);
+    wait_until_preauth_accepted(&mut host.events);
+    let mut second = connect_silent(host.port);
+    wait_until_preauth_accepted(&mut host.events);
+    assert!(
+        !host.handle.resolve_join(true),
+        "до Hello запроса на подтверждение быть не должно"
+    );
+
+    host.handle.stop();
+    let stopped = wait_for_log(
+        &mut host.events,
+        "сервер остановлен",
+        Duration::from_secs(3),
+    );
+    assert!(
+        stopped.contains("pre-auth 0/4"),
+        "при остановке все pre-auth слоты должны быть возвращены: {stopped}"
+    );
+
+    assert_closed_within(&mut first, Duration::from_secs(2), "silent #1 после stop");
+    assert_closed_within(&mut second, Duration::from_secs(2), "silent #2 после stop");
+
+    // Отменённые pre-auth задачи не должны присылать события после остановки.
+    let mut stray = Vec::new();
+    let deadline = Instant::now() + Duration::from_millis(500);
+    while Instant::now() < deadline {
+        while let Ok(event) = host.events.try_recv() {
+            stray.push(event);
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(
+        stray.is_empty(),
+        "фоновые pre-auth задачи оставили события после остановки: {stray:?}"
+    );
+    assert!(
+        !host.handle.resolve_join(true),
+        "после остановки подтверждать нечего"
+    );
+}
+
+#[test]
+fn stopping_host_while_awaiting_approval_closes_join_request() {
+    let mut host = HostHarness::start([84u8; 32]);
+    let (guest_handle, mut guest_events) = host.start_guest("guest-waiting-for-approval");
+
+    let requested = wait_for(
+        &mut host.events,
+        Duration::from_secs(3),
+        |event| match event {
+            AppEvent::JoinRequest { name, .. } => Some(name.clone()),
+            _ => None,
+        },
+    );
+    assert_eq!(requested.as_deref(), Some("Гость"));
+    assert!(!host.handle.connected());
+
+    host.handle.stop();
+
+    let closed = wait_for(&mut host.events, Duration::from_secs(2), |event| {
+        matches!(event, AppEvent::JoinRequestClosed { .. }).then_some(())
+    });
+    assert!(
+        closed.is_some(),
+        "остановка хоста должна закрыть открытый JoinRequest"
+    );
+    let stopped = wait_for_log(
+        &mut host.events,
+        "сервер остановлен",
+        Duration::from_secs(3),
+    );
+    assert!(stopped.contains("pre-auth 0/4"), "{stopped}");
+    assert!(
+        !host.handle.resolve_join(true),
+        "после остановки подтверждать нечего"
+    );
+
+    let reconnecting = wait_for(&mut guest_events, Duration::from_secs(3), |event| {
+        matches!(event, AppEvent::Status(ConnectionStatus::Reconnecting)).then_some(())
+    });
+    assert!(
+        reconnecting.is_some(),
+        "гость должен заметить закрытие соединения хостом"
+    );
+    assert!(!guest_handle.connected());
+
+    guest_handle.stop();
+    std::thread::sleep(Duration::from_millis(200));
+}

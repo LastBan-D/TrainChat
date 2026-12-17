@@ -9,6 +9,7 @@ pub mod engine;
 pub mod events;
 pub mod media_util;
 pub mod platform;
+pub mod session;
 pub mod settings;
 
 slint::include_modules!();
@@ -42,6 +43,7 @@ use media_util::{
     format_size, make_qr_image, make_small_preview, media_info_of_movie,
 };
 use platform::{PickedVideo, Platform, PlatformEvent};
+use session::SavedSession;
 use settings::AppSettings;
 
 thread_local! {
@@ -137,6 +139,13 @@ struct UiState {
     current_psk: Option<Vec<u8>>,
     current_host_key: Option<Vec<u8>>,
     image_request_seq: u64,
+    secure_screen_active: bool,
+    /// Ответ из уведомления, ожидающий подключения (room_id, текст).
+    pending_reply: Option<(String, String)>,
+    /// Открыть чат после восстановления соединения (переход из уведомления).
+    pending_open_chat: bool,
+    /// Ключ подписи гостя из текущего JoinRequest (для запоминания после approve).
+    pending_join_key: Option<Vec<u8>>,
 }
 
 impl UiState {
@@ -179,6 +188,10 @@ impl UiState {
             current_psk: None,
             current_host_key: None,
             image_request_seq: 0,
+            secure_screen_active: false,
+            pending_reply: None,
+            pending_open_chat: false,
+            pending_join_key: None,
         }
     }
 }
@@ -504,7 +517,20 @@ impl AppController {
     // ── Навигация ────────────────────────────────────────────────────────
 
     fn set_screen(&self, screen: i32) {
-        self.state.borrow_mut().screen = screen;
+        let secure = matches!(screen, SCREEN_CREATE | SCREEN_JOIN);
+        let secure_changed = {
+            let mut state = self.state.borrow_mut();
+            state.screen = screen;
+            if state.secure_screen_active != secure {
+                state.secure_screen_active = secure;
+                true
+            } else {
+                false
+            }
+        };
+        if secure_changed {
+            self.platform.set_secure_screen(secure);
+        }
         if let Some(ui) = self.ui() {
             ui.set_screen(screen);
             ui.set_start_sheet(false);
@@ -714,6 +740,226 @@ impl AppController {
         tx
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn save_last_session(
+        &self,
+        role: Role,
+        room_id: &str,
+        name: &str,
+        psk: &[u8; PSK_SIZE],
+        port: u16,
+        host_address: Option<String>,
+        host_signing_key: Option<Vec<u8>>,
+    ) {
+        if let Ok(store) = self.store.lock() {
+            SavedSession::new(
+                role,
+                room_id.to_string(),
+                name.to_string(),
+                psk.to_vec(),
+                port,
+                host_address,
+                host_signing_key,
+                now_millis(),
+            )
+            .save(&store);
+        }
+    }
+
+    fn clear_saved_session(&self) {
+        if let Ok(store) = self.store.lock() {
+            SavedSession::clear(&store);
+        }
+    }
+
+    fn trusted_guests_key(room_id: &str) -> String {
+        format!("trusted_guests_v1:{room_id}")
+    }
+
+    fn trusted_guest_keys(&self, room_id: &str) -> Vec<Vec<u8>> {
+        let Ok(store) = self.store.lock() else {
+            return Vec::new();
+        };
+        let raw = store
+            .setting(&Self::trusted_guests_key(room_id))
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        let Ok(encoded) = serde_json::from_str::<Vec<String>>(&raw) else {
+            return Vec::new();
+        };
+        encoded
+            .into_iter()
+            .filter_map(|value| URL_SAFE_NO_PAD.decode(value.as_bytes()).ok())
+            .filter(|key| validate_public_key(key))
+            .collect()
+    }
+
+    fn is_trusted_guest(&self, room_id: &str, key: &[u8]) -> bool {
+        self.trusted_guest_keys(room_id)
+            .iter()
+            .any(|trusted| trusted.as_slice() == key)
+    }
+
+    fn trust_guest(&self, room_id: &str, key: &[u8]) {
+        if !validate_public_key(key) {
+            return;
+        }
+        let mut keys = self.trusted_guest_keys(room_id);
+        if keys.iter().any(|trusted| trusted.as_slice() == key) {
+            return;
+        }
+        if keys.len() >= 32 {
+            keys.remove(0);
+        }
+        keys.push(key.to_vec());
+        let encoded: Vec<String> = keys.iter().map(|key| URL_SAFE_NO_PAD.encode(key)).collect();
+        if let (Ok(raw), Ok(store)) = (serde_json::to_string(&encoded), self.store.lock()) {
+            let _ = store.set_setting(&Self::trusted_guests_key(room_id), &raw);
+        }
+    }
+
+    fn forget_trusted_guests(&self) {
+        let room_ids: Vec<String> = self
+            .state
+            .borrow()
+            .rooms
+            .iter()
+            .map(|room| room.id.clone())
+            .collect();
+        if let Ok(store) = self.store.lock() {
+            for room_id in room_ids {
+                let _ = store.set_setting(&Self::trusted_guests_key(&room_id), "[]");
+            }
+        }
+    }
+
+    /// Восстанавливает последнюю активную комнату (в пределах TTL). Для
+    /// гостя заново подключается к сохранённому адресу, для хоста — открывает
+    /// тот же порт и ждёт гостя. Возвращает true, если сессия запущена.
+    fn restore_last_session(&self) -> bool {
+        if self.state.borrow().session.is_some() {
+            return true;
+        }
+        let saved = match self.store.lock() {
+            Ok(store) => SavedSession::load(&store, now_millis()),
+            Err(_) => None,
+        };
+        let Some(saved) = saved else {
+            return false;
+        };
+        self.log(
+            LogLevel::Info,
+            &format!("восстановление комнаты «{}»", saved.name),
+        );
+        match saved.role {
+            Role::Host => self.restore_host_session(saved),
+            Role::Guest => self.restore_guest_session(saved),
+        }
+    }
+
+    fn restore_host_session(&self, saved: SavedSession) -> bool {
+        let psk = saved.to_psk();
+        let listener = match std::net::TcpListener::bind(("0.0.0.0", saved.port)) {
+            Ok(listener) => listener,
+            Err(error) => {
+                self.log(
+                    LogLevel::Warn,
+                    &format!(
+                        "не удалось восстановить комнату на порту {}: {error}",
+                        saved.port
+                    ),
+                );
+                self.clear_saved_session();
+                return false;
+            }
+        };
+        let actual_port = listener
+            .local_addr()
+            .map(|address| address.port())
+            .unwrap_or(saved.port);
+        let host_address = self
+            .platform
+            .local_address()
+            .or_else(|| saved.host_address.clone());
+        self.start_host_room(
+            saved.room_id,
+            saved.name,
+            psk,
+            actual_port,
+            None,
+            host_address,
+            listener,
+        );
+        let started = self.state.borrow().session.is_some();
+        if started {
+            self.log(
+                LogLevel::Info,
+                "хост: комната восстановлена после перезапуска",
+            );
+            self.set_screen(SCREEN_CREATE);
+        }
+        started
+    }
+
+    fn restore_guest_session(&self, saved: SavedSession) -> bool {
+        let Some(host) = saved.host_address.clone() else {
+            self.clear_saved_session();
+            return false;
+        };
+        let psk = saved.to_psk();
+        let Ok(mut payload) = PairingPayload::new(saved.port, psk, "Хост") else {
+            self.clear_saved_session();
+            return false;
+        };
+        payload.host_address = Some(host);
+        payload.host_signing_key = saved.host_signing_key.clone();
+        let Ok(code) = payload.encode() else {
+            self.clear_saved_session();
+            return false;
+        };
+        if let Some(ui) = self.ui() {
+            ui.set_join_code(code.into());
+            ui.set_join_host("".into());
+            ui.set_join_port(saved.port.to_string().into());
+        }
+        self.join_room();
+        let started = self.state.borrow().session.is_some();
+        if started {
+            self.log(
+                LogLevel::Info,
+                "гость: подключение восстановлено после перезапуска",
+            );
+        }
+        started
+    }
+
+    /// Отправляет ответ из уведомления, дождавшийся подключения.
+    fn try_send_pending_reply(&self) {
+        let pending = self.state.borrow_mut().pending_reply.take();
+        let Some((room_id, text)) = pending else {
+            return;
+        };
+        let ready = {
+            let state = self.state.borrow();
+            state.connected && state.room_id == room_id
+        };
+        if !ready {
+            self.state.borrow_mut().pending_reply = Some((room_id, text));
+            return;
+        }
+        if self.send_new_message(text, None, None) {
+            self.platform.cancel_chat_notification();
+            self.log(LogLevel::Info, "ответ из уведомления отправлен");
+            self.toast("Ответ отправлен");
+        } else {
+            self.log(
+                LogLevel::Warn,
+                "ответ из уведомления не удалось поставить в очередь",
+            );
+        }
+    }
+
     fn stop_session(&self) {
         // Инвалидируем события сессии до её остановки: задача движка может
         // завершаться асинхронно (например, посреди рукопожатия).
@@ -751,6 +997,7 @@ impl AppController {
             state.current_host_key = None;
             state.pending_image = None;
             state.image_request_seq = state.image_request_seq.wrapping_add(1);
+            state.pending_join_key = None;
         }
         if let Some(ui) = self.ui() {
             ui.set_connected(false);
@@ -776,14 +1023,23 @@ impl AppController {
     fn disconnect(&self) {
         self.log(LogLevel::Info, "сессия остановлена пользователем");
         self.stop_session();
+        self.clear_saved_session();
         self.clear_chat_state();
         self.reset_room_ui();
-        {
+        let was_secure = {
             let mut state = self.state.borrow_mut();
             state.role = Role::Guest;
             state.room_id.clear();
             state.nav_stack.clear();
             state.screen = SCREEN_HOME;
+            state.pending_reply = None;
+            state.pending_open_chat = false;
+            let was_secure = state.secure_screen_active;
+            state.secure_screen_active = false;
+            was_secure
+        };
+        if was_secure {
+            self.platform.set_secure_screen(false);
         }
         if let Some(ui) = self.ui() {
             ui.set_status_text("Не подключено".into());
@@ -810,6 +1066,11 @@ impl AppController {
         };
         self.stop_session();
         self.clear_chat_state();
+        {
+            let mut state = self.state.borrow_mut();
+            state.pending_reply = None;
+            state.pending_open_chat = false;
+        }
         let psk_vec = platform::random_bytes(PSK_SIZE);
         let mut psk = [0u8; PSK_SIZE];
         psk.copy_from_slice(&psk_vec);
@@ -1003,6 +1264,15 @@ impl AppController {
                     handle.set_media(Some(media));
                 }
                 self.state.borrow_mut().session = Some(handle);
+                self.save_last_session(
+                    Role::Host,
+                    &room_id,
+                    &name,
+                    &psk,
+                    port,
+                    host_address.clone(),
+                    None,
+                );
                 self.platform.set_foreground_service(
                     true,
                     "TrainChat: комната открыта",
@@ -1103,6 +1373,17 @@ impl AppController {
         self.clear_chat_state();
         self.reset_room_ui();
         let room_id = room_id_of_psk(&psk);
+        {
+            let mut state = self.state.borrow_mut();
+            if state
+                .pending_reply
+                .as_ref()
+                .is_some_and(|(pending_room, _)| pending_room != &room_id)
+            {
+                state.pending_reply = None;
+                state.pending_open_chat = false;
+            }
+        }
         // При повторном входе из недавних сохраняем прежнее название и
         // закреплённый ключ хоста, если новый код/ручной ввод его не содержит.
         let existing = self
@@ -1140,6 +1421,9 @@ impl AppController {
         let settings = self.settings_snapshot();
         let device_id = self.platform.device_id();
         let local_initial = initial_of(&settings.device_name);
+        let saved_name = room_name.clone();
+        let saved_host = host.clone();
+        let saved_host_key = pinned_host_key.clone();
         {
             let mut state = self.state.borrow_mut();
             state.room_id = room_id.clone();
@@ -1198,6 +1482,15 @@ impl AppController {
         };
         let handle = self.engine.start_guest(cfg);
         self.state.borrow_mut().session = Some(handle);
+        self.save_last_session(
+            Role::Guest,
+            &room_id,
+            &saved_name,
+            &psk,
+            port,
+            Some(saved_host),
+            saved_host_key,
+        );
         self.platform.set_foreground_service(
             true,
             "TrainChat: подключение",
@@ -1826,7 +2119,7 @@ impl AppController {
         if text.is_empty() {
             return;
         }
-        self.platform.copy_text(&text);
+        self.platform.copy_sensitive_text(&text);
         self.toast("Текст скопирован");
     }
 
@@ -2250,7 +2543,7 @@ impl AppController {
         if code.is_empty() {
             return;
         }
-        self.platform.copy_text(&code);
+        self.platform.copy_sensitive_text(&code);
         self.toast("Код приглашения скопирован");
     }
 
@@ -2423,6 +2716,7 @@ impl AppController {
                     state.connected = true;
                     state.sync_offset_ms = None;
                     state.sync_samples = 0;
+                    state.pending_join_key = None;
                     // TOFU: при первом ручном подключении запоминаем ключ
                     // хоста из проверенного Welcome, чтобы следующие
                     // подключения уже проверяли pinning.
@@ -2447,6 +2741,15 @@ impl AppController {
                 self.refresh_sync_label();
                 self.update_current_room_timestamp();
                 self.log(LogLevel::Info, &format!("участник подключён: {name}"));
+                let had_pending_reply = self.state.borrow().pending_reply.is_some();
+                let should_open_chat =
+                    std::mem::take(&mut self.state.borrow_mut().pending_open_chat);
+                if had_pending_reply {
+                    self.try_send_pending_reply();
+                }
+                if should_open_chat || had_pending_reply {
+                    self.set_screen(SCREEN_CHAT);
+                }
             }
             AppEvent::PeerLeft { name, room_id } => {
                 if room_id != self.state.borrow().room_id {
@@ -2472,13 +2775,34 @@ impl AppController {
                 self.refresh_sync_label();
                 self.log(LogLevel::Info, &format!("участник отключился: {name}"));
             }
-            AppEvent::JoinRequest { name, room_id, .. } => {
+            AppEvent::JoinRequest {
+                name, room_id, key, ..
+            } => {
                 {
                     let state = self.state.borrow();
                     if state.role != Role::Host || state.room_id != room_id {
                         return;
                     }
                 }
+                // Ранее подтверждённый гость с тем же ключом подписи
+                // подключается без повторного вопроса. Ключ пришёл только
+                // после проверки подписи Hello.
+                if validate_public_key(&key) && self.is_trusted_guest(&room_id, &key) {
+                    let approved = self
+                        .state
+                        .borrow()
+                        .session
+                        .as_ref()
+                        .is_some_and(|session| session.resolve_join(true));
+                    if approved {
+                        self.log(
+                            LogLevel::Info,
+                            &format!("хост: доверенный гость «{name}» подключён автоматически"),
+                        );
+                    }
+                    return;
+                }
+                self.state.borrow_mut().pending_join_key = Some(key);
                 if let Some(ui) = self.ui() {
                     ui.set_join_request_name(name.clone().into());
                     ui.set_join_request_initial(initial_of(&name).into());
@@ -2498,6 +2822,7 @@ impl AppController {
                     ui.set_join_request_name("".into());
                     ui.set_join_request_initial("?".into());
                 }
+                self.state.borrow_mut().pending_join_key = None;
             }
             AppEvent::Participants(_participants) => {
                 // Состав участников отображается через peer-name/connected;
@@ -2817,24 +3142,45 @@ impl AppController {
                 if text.is_empty() {
                     return;
                 }
-                // Уведомление приходит, пока комната активна. После остановки
-                // сессии (в том числе при холодном старте процесса) комнаты уже
-                // нет — ответ отправлять некуда, а уведомление нужно оставить.
-                let can_send = {
+                let (has_session, connected, room_id) = {
                     let state = self.state.borrow();
-                    state.session.is_some() && state.connected && !state.room_id.is_empty()
+                    (
+                        state.session.is_some(),
+                        state.connected,
+                        state.room_id.clone(),
+                    )
                 };
-                if can_send {
-                    if self.send_new_message(text, None, None) {
-                        self.platform.cancel_chat_notification();
+                if has_session {
+                    if connected && !room_id.is_empty() {
+                        if self.send_new_message(text, None, None) {
+                            self.platform.cancel_chat_notification();
+                        }
+                    } else {
+                        // Комната есть, но соединение ещё восстанавливается:
+                        // отправим ответ сразу после PeerJoined.
+                        self.state.borrow_mut().pending_reply = Some((room_id, text));
+                        self.log(
+                            LogLevel::Info,
+                            "ответ из уведомления ждёт восстановления соединения",
+                        );
+                        self.toast("Ответ отправится после подключения");
                     }
+                } else if self.restore_last_session() {
+                    let pending_room = self.state.borrow().room_id.clone();
+                    self.state.borrow_mut().pending_reply = Some((pending_room, text));
+                    self.toast("Восстанавливаем комнату — ответ отправится после подключения");
                 } else {
                     self.toast("Нет активной комнаты — ответ не отправлен");
                 }
             }
             PlatformEvent::OpenChat => {
                 if self.state.borrow().session.is_some() {
+                    if !self.state.borrow().connected {
+                        self.state.borrow_mut().pending_open_chat = true;
+                    }
                     self.set_screen(SCREEN_CHAT);
+                } else if self.restore_last_session() {
+                    self.state.borrow_mut().pending_open_chat = true;
                 } else {
                     self.toast("Нет активной комнаты");
                 }
@@ -2865,6 +3211,9 @@ impl AppController {
                     // Перед выходом останавливаем сессию и освобождаем плеер,
                     // чтобы звук не продолжал играть в фоне.
                     self.stop_session();
+                    self.clear_saved_session();
+                    self.state.borrow_mut().pending_reply = None;
+                    self.state.borrow_mut().pending_open_chat = false;
                     self.platform.exit_app();
                 } else {
                     self.go_back();
@@ -2981,6 +3330,13 @@ impl AppController {
                 if let Ok(store) = self.store.lock() {
                     let _ = store.clear_rooms();
                 }
+                self.forget_trusted_guests();
+                self.clear_saved_session();
+                {
+                    let mut state = self.state.borrow_mut();
+                    state.pending_reply = None;
+                    state.pending_open_chat = false;
+                }
                 self.refresh_rooms();
                 self.log(LogLevel::Info, "история комнат очищена");
                 self.toast("История комнат очищена");
@@ -2991,13 +3347,15 @@ impl AppController {
 
     /// Хост подтверждает или отклоняет ожидающего гостя.
     fn resolve_join_request(&self, approved: bool) {
-        let resolved = {
-            let state = self.state.borrow();
-            state.role == Role::Host
+        let (resolved, room_id, pending_key) = {
+            let mut state = self.state.borrow_mut();
+            let pending_key = state.pending_join_key.take();
+            let resolved = state.role == Role::Host
                 && state
                     .session
                     .as_ref()
-                    .is_some_and(|session| session.resolve_join(approved))
+                    .is_some_and(|session| session.resolve_join(approved));
+            (resolved, state.room_id.clone(), pending_key)
         };
         if let Some(ui) = self.ui() {
             ui.set_join_request_visible(false);
@@ -3005,6 +3363,9 @@ impl AppController {
             ui.set_join_request_initial("?".into());
         }
         if resolved {
+            if approved && let Some(key) = pending_key {
+                self.trust_guest(&room_id, &key);
+            }
             self.log(
                 LogLevel::Info,
                 if approved {
@@ -3570,6 +3931,13 @@ fn run_with_platform(
             settings_value.device_name, PROTOCOL_VERSION
         ),
     );
+    #[cfg(all(debug_assertions, not(target_os = "android")))]
+    let skip_restore = std::env::var("TRAINCHAT_UI_PREVIEW").is_ok();
+    #[cfg(not(all(debug_assertions, not(target_os = "android"))))]
+    let skip_restore = false;
+    if !skip_restore {
+        controller.restore_last_session();
+    }
 
     let result = ui.run();
     controller.shutdown();

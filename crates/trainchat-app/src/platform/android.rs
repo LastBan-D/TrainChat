@@ -397,6 +397,16 @@ impl Platform for AndroidPlatform {
             .call_void_str(BRIDGE, "copyText", "(Ljava/lang/String;)V", text);
     }
 
+    fn copy_sensitive_text(&self, text: &str) {
+        self.jni
+            .call_void_str(BRIDGE, "copySensitiveText", "(Ljava/lang/String;)V", text);
+    }
+
+    fn set_secure_screen(&self, secure: bool) {
+        self.jni
+            .call_void_bool(BRIDGE, "setSecureScreen", "(Z)V", secure);
+    }
+
     fn set_keep_screen_on(&self, on: bool) {
         self.jni
             .call_void_bool(BRIDGE, "setKeepScreenOn", "(Z)V", on);

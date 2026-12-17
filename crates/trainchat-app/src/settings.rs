@@ -24,7 +24,7 @@ impl Default for AppSettings {
             dark_theme: false,
             pause_in_background: true,
             audio_offset_ms: 0,
-            show_text_in_notifications: true,
+            show_text_in_notifications: false,
             keep_screen_on_in_player: true,
             power_saving: false,
         }
@@ -90,5 +90,10 @@ mod tests {
         };
         custom.save(&store);
         assert_eq!(AppSettings::load(&store, "Pixel 9").device_name, "Гостиная");
+    }
+
+    #[test]
+    fn notifications_hide_text_by_default() {
+        assert!(!AppSettings::default().show_text_in_notifications);
     }
 }

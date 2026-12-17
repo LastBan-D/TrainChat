@@ -5,12 +5,14 @@
 //! хранилище — из `trainchat-core`.
 
 use std::collections::HashMap;
+use std::net::IpAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, oneshot, watch};
+use tokio::task::JoinSet;
 use tokio::time::{MissedTickBehavior, interval, timeout};
 
 use trainchat_core::chat::{
@@ -44,6 +46,14 @@ pub const HOST_APPROVAL_TIMEOUT: Duration = Duration::from_secs(45);
 /// Гость ждёт чуть дольше хоста, чтобы успеть получить `Error` об отказе
 /// или таймауте, а не оборвать ожидание первым.
 pub const GUEST_APPROVAL_TIMEOUT: Duration = Duration::from_secs(60);
+/// Сколько хост ждёт завершения TCP-рукопожатия нового клиента.
+const HOST_PREAUTH_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(3);
+/// Сколько хост ждёт Hello после завершения рукопожатия.
+const HOST_PREAUTH_HELLO_TIMEOUT: Duration = Duration::from_secs(4);
+/// Максимум одновременных TCP-попыток до подтверждения (pre-auth).
+const PREAUTH_MAX_TOTAL: usize = 4;
+/// Не больше двух одновременных pre-auth попыток с одного IP.
+const PREAUTH_MAX_PER_IP: usize = 2;
 
 #[derive(Clone)]
 pub struct HostConfig {
@@ -188,19 +198,109 @@ impl NetworkEngine {
             send_status(&events, ConnectionStatus::Waiting);
             send_log(&events, LogLevel::Info, "хост: сервер запущен, ожидание гостя");
 
+            let limiter = Arc::new(PreAuthLimiter::new(
+                PREAUTH_MAX_TOTAL,
+                PREAUTH_MAX_PER_IP,
+            ));
+            // Рукопожатие и Hello выполняются в отдельных задачах: молчащий
+            // TCP-клиент не должен блокировать accept и мешать легальному гостю.
+            let mut preauth: JoinSet<PreAuthResult> = JoinSet::new();
+
             loop {
                 if *shutdown_rx.borrow() {
                     break;
                 }
                 tokio::select! {
                     biased;
-                    _ = shutdown_rx.changed() => {
-                        if *shutdown_rx.borrow() {
+                    changed = shutdown_rx.changed() => {
+                        if changed.is_err() || *shutdown_rx.borrow() {
                             break;
                         }
                     }
+                    joined = preauth.join_next(), if !preauth.is_empty() => {
+                        let Some(joined) = joined else {
+                            continue;
+                        };
+                        match joined {
+                            Ok(Ok(candidate)) => {
+                                // Успешное рукопожатие: остальные pre-auth
+                                // попытки больше не нужны. Гасим их до approval,
+                                // чтобы не было параллельных запросов и висящих
+                                // гостей, и только потом спрашиваем пользователя.
+                                cancel_preauth_attempts(&mut preauth).await;
+                                let current_media = media
+                                    .lock()
+                                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                                    .clone();
+                                match await_host_approval(
+                                    &cfg,
+                                    candidate,
+                                    current_media,
+                                    &approval,
+                                    &mut shutdown_rx,
+                                )
+                                .await
+                                {
+                                    HostApproval::Approved(candidate) => {
+                                        let PreAuthCandidate { stream, guest } = *candidate;
+                                        if *shutdown_rx.borrow() {
+                                            break;
+                                        }
+                                        *peer_id.write().unwrap_or_else(|p| p.into_inner()) =
+                                            Some(guest.id.clone());
+                                        run_host_connection(
+                                            cfg.clone(),
+                                            stream,
+                                            guest,
+                                            &outgoing,
+                                            &media,
+                                            shutdown_rx.clone(),
+                                        )
+                                        .await;
+                                        *outgoing.write().unwrap_or_else(|p| p.into_inner()) = None;
+                                        *peer_id.write().unwrap_or_else(|p| p.into_inner()) = None;
+                                        if *shutdown_rx.borrow() {
+                                            break;
+                                        }
+                                        send_status(&events, ConnectionStatus::Waiting);
+                                    }
+                                    HostApproval::Rejected(reason) => {
+                                        send_log(
+                                            &events,
+                                            LogLevel::Warn,
+                                            &format!("хост: гость отклонён: {reason}"),
+                                        );
+                                        send_status(&events, ConnectionStatus::Waiting);
+                                    }
+                                    HostApproval::Shutdown => break,
+                                }
+                            }
+                            Ok(Err(error)) => {
+                                send_log(
+                                    &events,
+                                    LogLevel::Warn,
+                                    &format!("хост: гость отклонён: {error}"),
+                                );
+                                if preauth.is_empty() {
+                                    send_status(&events, ConnectionStatus::Waiting);
+                                }
+                            }
+                            Err(error) => {
+                                if !error.is_cancelled() {
+                                    send_log(
+                                        &events,
+                                        LogLevel::Warn,
+                                        &format!("хост: ошибка фоновой попытки подключения: {error}"),
+                                    );
+                                    if preauth.is_empty() {
+                                        send_status(&events, ConnectionStatus::Waiting);
+                                    }
+                                }
+                            }
+                        }
+                    }
                     accepted = listener.accept() => {
-                        let (stream, _addr) = match accepted {
+                        let (stream, addr) = match accepted {
                             Ok(value) => value,
                             Err(error) => {
                                 send_log(&events, LogLevel::Warn, &format!("хост: ошибка accept: {error}"));
@@ -208,53 +308,46 @@ impl NetworkEngine {
                                 continue;
                             }
                         };
+                        let ip = addr.ip();
+                        let Some(slot) = limiter.try_acquire(ip) else {
+                            let (total, per_ip) = limiter.snapshot(ip);
+                            send_log(
+                                &events,
+                                LogLevel::Warn,
+                                &format!(
+                                    "хост: отклонено лишнее подключение до аутентификации: лимит pre-auth исчерпан (всего {total}/{PREAUTH_MAX_TOTAL}, {ip}: {per_ip}/{PREAUTH_MAX_PER_IP})"
+                                ),
+                            );
+                            drop(stream);
+                            continue;
+                        };
                         let _ = stream.set_nodelay(true);
                         send_status(&events, ConnectionStatus::Connecting);
-
-                        let current_media = media
-                            .lock()
-                            .unwrap_or_else(|poisoned| poisoned.into_inner())
-                            .clone();
-                        // Остановка комнаты должна прерывать и незавершённое
-                        // рукопожатие, иначе старая сессия может подключиться
-                        // уже после запуска новой.
-                        let handshake = tokio::select! {
-                            biased;
-                            _ = shutdown_rx.changed() => None,
-                            result = accept_host_peer(stream, &cfg, current_media, &approval) => Some(result),
-                        };
-                        let Some(handshake) = handshake else {
-                            break;
-                        };
-                        match handshake {
-                            Err(error) => {
-                                send_log(&events, LogLevel::Warn, &format!("хост: гость отклонён: {error}"));
-                                send_status(&events, ConnectionStatus::Waiting);
-                            }
-                            Ok((stream, guest)) => {
-                                *peer_id.write().unwrap_or_else(|p| p.into_inner()) = Some(guest.id.clone());
-                                run_host_connection(
-                                    cfg.clone(),
-                                    stream,
-                                    guest,
-                                    &outgoing,
-                                    &media,
-                                    shutdown_rx.clone(),
-                                )
-                                .await;
-                                *outgoing.write().unwrap_or_else(|p| p.into_inner()) = None;
-                                *peer_id.write().unwrap_or_else(|p| p.into_inner()) = None;
-                                if *shutdown_rx.borrow() {
-                                    break;
-                                }
-                                send_status(&events, ConnectionStatus::Waiting);
-                            }
-                        }
+                        let psk = cfg.psk;
+                        preauth.spawn(async move {
+                            // Слот живёт ровно столько, сколько задача
+                            // рукопожатия: при отмене или завершении он
+                            // вернётся в лимитер через Drop.
+                            let _slot = slot;
+                            preauth_host_peer(psk, stream).await
+                        });
                     }
                 }
             }
+
+            // Остановка хоста должна прерывать незавершённые рукопожатия.
+            // Дожидаемся реального завершения задач: после этого сокеты
+            // закрыты, слоты возвращены, а события от старых попыток не придут.
+            cancel_preauth_attempts(&mut preauth).await;
             *outgoing.write().unwrap_or_else(|p| p.into_inner()) = None;
-            send_log(&events, LogLevel::Info, "хост: сервер остановлен");
+            let active_preauth = limiter.active_total();
+            send_log(
+                &events,
+                LogLevel::Info,
+                &format!(
+                    "хост: сервер остановлен (pre-auth {active_preauth}/{PREAUTH_MAX_TOTAL})"
+                ),
+            );
         });
 
         Ok(handle)
@@ -499,6 +592,97 @@ fn local_system_message(
     Some(message)
 }
 
+#[derive(Default)]
+struct PreAuthState {
+    total: usize,
+    by_ip: HashMap<IpAddr, usize>,
+}
+
+/// Лимит TCP-соединений до аутентификации (аналог старого `PreAuthLimiter`).
+///
+/// Слот занимается при `accept` и возвращается, как только рукопожатие
+/// завершилось — успехом, ошибкой или таймаутом. Установленные гости
+/// учитываются отдельно. Без ограничения один узел в LAN мог бы занять все
+/// слоты молчащими сокетами и закрыть комнату для легальных гостей.
+struct PreAuthLimiter {
+    max_total: usize,
+    max_per_ip: usize,
+    state: Mutex<PreAuthState>,
+}
+
+impl PreAuthLimiter {
+    fn new(max_total: usize, max_per_ip: usize) -> Self {
+        Self {
+            max_total,
+            max_per_ip,
+            state: Mutex::new(PreAuthState::default()),
+        }
+    }
+
+    /// Занимает слот для `ip`; `None`, если исчерпан общий или IP-лимит.
+    fn try_acquire(self: &Arc<Self>, ip: IpAddr) -> Option<PreAuthSlot> {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let active_for_ip = state.by_ip.get(&ip).copied().unwrap_or(0);
+        if state.total >= self.max_total || active_for_ip >= self.max_per_ip {
+            return None;
+        }
+        state.total += 1;
+        *state.by_ip.entry(ip).or_insert(0) += 1;
+        Some(PreAuthSlot {
+            limiter: Arc::clone(self),
+            ip,
+        })
+    }
+
+    /// Возвращает слот. Повторный вызов для того же IP безопасен.
+    fn release(&self, ip: IpAddr) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let Some(active) = state.by_ip.get(&ip).copied() else {
+            return;
+        };
+        if active <= 1 {
+            state.by_ip.remove(&ip);
+        } else {
+            state.by_ip.insert(ip, active - 1);
+        }
+        state.total = state.total.saturating_sub(1);
+    }
+
+    fn snapshot(&self, ip: IpAddr) -> (usize, usize) {
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        (state.total, state.by_ip.get(&ip).copied().unwrap_or(0))
+    }
+
+    fn active_total(&self) -> usize {
+        self.state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .total
+    }
+}
+
+/// Занятый pre-auth слот. Освобождается при `Drop`, в том числе при
+/// принудительной отмене фоновой задачи (`JoinSet::abort_all`).
+struct PreAuthSlot {
+    limiter: Arc<PreAuthLimiter>,
+    ip: IpAddr,
+}
+
+impl Drop for PreAuthSlot {
+    fn drop(&mut self) {
+        self.limiter.release(self.ip);
+    }
+}
+
 struct GuestInfo {
     id: String,
     name: String,
@@ -511,86 +695,40 @@ struct HostInfo {
     media: Option<MediaInfo>,
 }
 
-/// Хост: рукопожатие, приём Hello, проверка ключа и доказательства, ожидание
-/// явного подтверждения пользователя и только затем отправка Welcome.
-async fn accept_host_peer(
-    stream: TcpStream,
-    cfg: &HostConfig,
-    media: Option<MediaInfo>,
-    approval: &Arc<Mutex<Option<oneshot::Sender<bool>>>>,
-) -> std::result::Result<(SecureStream<TcpStream>, GuestInfo), String> {
+/// Успешно прошедший первую фазу (рукопожатие + Hello) кандидат.
+struct PreAuthCandidate {
+    stream: SecureStream<TcpStream>,
+    guest: GuestInfo,
+}
+
+type PreAuthResult = std::result::Result<PreAuthCandidate, String>;
+
+/// Первая фаза подключения: только TCP-рукопожатие и приём/проверка Hello.
+///
+/// Никакого approval и Welcome здесь нет: задача должна завершиться за
+/// секунды, а главный цикл сам отменит остальные попытки и покажет запрос
+/// пользователю. Слот лимитера живёт в задаче и возвращается при её
+/// завершении или отмене.
+async fn preauth_host_peer(psk: [u8; 32], stream: TcpStream) -> PreAuthResult {
     let mut secure = timeout(
-        Duration::from_secs(10),
-        SecureStream::accept_host(stream, &cfg.psk),
+        HOST_PREAUTH_HANDSHAKE_TIMEOUT,
+        SecureStream::accept_host(stream, &psk),
     )
     .await
     .map_err(|_| "таймаут рукопожатия".to_string())?
     .map_err(|error| error.to_string())?;
-    let hello = timeout(Duration::from_secs(10), secure.recv_message())
+
+    let hello = timeout(HOST_PREAUTH_HELLO_TIMEOUT, secure.recv_message())
         .await
         .map_err(|_| "таймаут Hello".to_string())?
         .map_err(|error| error.to_string())?
         .ok_or_else(|| "гость закрыл соединение до Hello".to_string())?;
 
     match validate_guest_hello(hello) {
-        Ok(guest) => {
-            let (approval_tx, approval_rx) = oneshot::channel();
-            *approval
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(approval_tx);
-            send_event(
-                &cfg.events,
-                AppEvent::JoinRequest {
-                    id: guest.id.clone(),
-                    name: guest.name.clone(),
-                    room_id: cfg.room_id.clone(),
-                },
-            );
-            // Ждём решение пользователя. Одновременно следим за гостем:
-            // если он закрыл соединение или что-то прислал до Welcome, ждать
-            // подтверждения больше не нужно.
-            let approved = tokio::select! {
-                biased;
-                decision = approval_rx => decision.unwrap_or(false),
-                _ = secure.recv_message() => false,
-                _ = tokio::time::sleep(HOST_APPROVAL_TIMEOUT) => false,
-            };
-            *approval
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
-            send_event(
-                &cfg.events,
-                AppEvent::JoinRequestClosed {
-                    room_id: cfg.room_id.clone(),
-                },
-            );
-            if !approved {
-                let _ = timeout(
-                    Duration::from_secs(2),
-                    secure.send_message(&Message::Error {
-                        code: "join_denied".into(),
-                        detail: Some(
-                            "Хост отклонил подключение или не подтвердил его вовремя".into(),
-                        ),
-                    }),
-                )
-                .await;
-                return Err("хост не подтвердил подключение гостя".into());
-            }
-            timeout(
-                Duration::from_secs(5),
-                secure.send_message(&Message::Welcome {
-                    protocol_version: PROTOCOL_VERSION,
-                    device_name: cfg.device_name.clone(),
-                    media,
-                    signing_key: Some(Bytes(cfg.identity.public_key())),
-                }),
-            )
-            .await
-            .map_err(|_| "таймаут отправки Welcome".to_string())?
-            .map_err(|error| error.to_string())?;
-            Ok((secure, guest))
-        }
+        Ok(guest) => Ok(PreAuthCandidate {
+            stream: secure,
+            guest,
+        }),
         Err(reason) => {
             let _ = timeout(
                 Duration::from_secs(2),
@@ -601,6 +739,122 @@ async fn accept_host_peer(
             )
             .await;
             Err(reason)
+        }
+    }
+}
+
+/// Отменяет все незавершённые pre-auth попытки и ждёт их фактического
+/// завершения. После возврата сокеты закрыты, а слоты лимитера возвращены.
+async fn cancel_preauth_attempts(preauth: &mut JoinSet<PreAuthResult>) {
+    preauth.abort_all();
+    while preauth.join_next().await.is_some() {}
+}
+
+enum HostApproval {
+    Approved(Box<PreAuthCandidate>),
+    Rejected(String),
+    Shutdown,
+}
+
+/// Вторая фаза подключения: запрос подтверждения у пользователя и только
+/// затем отправка Welcome. Выполняется в главном цикле хоста, поэтому
+/// параллельных approval не бывает.
+async fn await_host_approval(
+    cfg: &HostConfig,
+    candidate: PreAuthCandidate,
+    media: Option<MediaInfo>,
+    approval: &Arc<Mutex<Option<oneshot::Sender<bool>>>>,
+    shutdown_rx: &mut watch::Receiver<bool>,
+) -> HostApproval {
+    let PreAuthCandidate { mut stream, guest } = candidate;
+    if *shutdown_rx.borrow() {
+        return HostApproval::Shutdown;
+    }
+
+    let (approval_tx, approval_rx) = oneshot::channel();
+    *approval
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(approval_tx);
+    send_event(
+        &cfg.events,
+        AppEvent::JoinRequest {
+            id: guest.id.clone(),
+            name: guest.name.clone(),
+            room_id: cfg.room_id.clone(),
+            key: guest.key.clone(),
+        },
+    );
+
+    enum Decision {
+        Approved,
+        Denied,
+        Shutdown,
+    }
+
+    // Ждём решение пользователя. Одновременно следим за гостем и остановкой
+    // хоста: если гость закрыл соединение, что-то прислал до Welcome или
+    // комнату закрыли, ждать подтверждения больше не нужно.
+    let decision = tokio::select! {
+        biased;
+        changed = shutdown_rx.changed() => {
+            if changed.is_err() || *shutdown_rx.borrow() {
+                Decision::Shutdown
+            } else {
+                Decision::Denied
+            }
+        }
+        decision = approval_rx => {
+            if decision.unwrap_or(false) {
+                Decision::Approved
+            } else {
+                Decision::Denied
+            }
+        }
+        _ = stream.recv_message() => Decision::Denied,
+        _ = tokio::time::sleep(HOST_APPROVAL_TIMEOUT) => Decision::Denied,
+    };
+    *approval
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+    send_event(
+        &cfg.events,
+        AppEvent::JoinRequestClosed {
+            room_id: cfg.room_id.clone(),
+        },
+    );
+
+    match decision {
+        Decision::Shutdown => HostApproval::Shutdown,
+        Decision::Denied => {
+            let _ = timeout(
+                Duration::from_secs(2),
+                stream.send_message(&Message::Error {
+                    code: "join_denied".into(),
+                    detail: Some("Хост отклонил подключение или не подтвердил его вовремя".into()),
+                }),
+            )
+            .await;
+            HostApproval::Rejected("хост не подтвердил подключение гостя".into())
+        }
+        Decision::Approved => {
+            if *shutdown_rx.borrow() {
+                return HostApproval::Shutdown;
+            }
+            match timeout(
+                Duration::from_secs(5),
+                stream.send_message(&Message::Welcome {
+                    protocol_version: PROTOCOL_VERSION,
+                    device_name: cfg.device_name.clone(),
+                    media,
+                    signing_key: Some(Bytes(cfg.identity.public_key())),
+                }),
+            )
+            .await
+            {
+                Ok(Ok(())) => HostApproval::Approved(Box::new(PreAuthCandidate { stream, guest })),
+                Ok(Err(error)) => HostApproval::Rejected(error.to_string()),
+                Err(_) => HostApproval::Rejected("таймаут отправки Welcome".into()),
+            }
         }
     }
 }
@@ -2227,4 +2481,58 @@ pub fn build_image_messages(
         signature: Some(signature),
     };
     Ok((chat, chunks_out))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::{Ipv4Addr, Ipv6Addr};
+
+    fn v4(last: u8) -> IpAddr {
+        IpAddr::V4(Ipv4Addr::new(192, 0, 2, last))
+    }
+
+    #[test]
+    fn preauth_limiter_allows_two_per_ip_and_rejects_third() {
+        let limiter = Arc::new(PreAuthLimiter::new(4, 2));
+        let first = limiter.try_acquire(v4(1)).expect("первый слот");
+        let second = limiter.try_acquire(v4(1)).expect("второй слот");
+        assert!(limiter.try_acquire(v4(1)).is_none());
+        assert_eq!(limiter.snapshot(v4(1)), (2, 2));
+        drop(first);
+        assert_eq!(limiter.snapshot(v4(1)), (1, 1));
+        let third = limiter.try_acquire(v4(1)).expect("слот освободился");
+        assert_eq!(limiter.snapshot(v4(1)), (2, 2));
+        drop(second);
+        drop(third);
+        assert_eq!(limiter.snapshot(v4(1)), (0, 0));
+    }
+
+    #[test]
+    fn preauth_limiter_caps_total_across_addresses() {
+        let limiter = Arc::new(PreAuthLimiter::new(4, 2));
+        let _first = limiter.try_acquire(v4(1)).unwrap();
+        let _second = limiter.try_acquire(v4(1)).unwrap();
+        let third = limiter.try_acquire(v4(2)).unwrap();
+        let _fourth = limiter.try_acquire(v4(3)).unwrap();
+        assert!(limiter.try_acquire(v4(4)).is_none());
+        assert_eq!(limiter.snapshot(v4(4)), (4, 0));
+        // Слот с другого IP освобождён — новый адрес снова проходит.
+        drop(third);
+        assert!(limiter.try_acquire(v4(4)).is_some());
+    }
+
+    #[test]
+    fn preauth_slot_release_is_idempotent_and_counts_ipv6() {
+        let limiter = Arc::new(PreAuthLimiter::new(4, 2));
+        let slot = limiter.try_acquire(v4(7)).unwrap();
+        drop(slot);
+        // Повторный release не должен уводить счётчик в минус.
+        limiter.release(v4(7));
+        assert_eq!(limiter.snapshot(v4(7)), (0, 0));
+        let ipv6 = IpAddr::V6(Ipv6Addr::LOCALHOST);
+        let _slot = limiter.try_acquire(ipv6).expect("IPv6 тоже учитывается");
+        assert_eq!(limiter.snapshot(ipv6), (1, 1));
+        assert_eq!(limiter.snapshot(v4(7)), (1, 0));
+    }
 }
