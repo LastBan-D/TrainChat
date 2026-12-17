@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::{MissedTickBehavior, interval, timeout};
 
 use trainchat_core::chat::{
@@ -39,6 +39,11 @@ use crate::settings::AppSettings;
 
 /// Стабильный идентификатор хоста в протоколе (у гостя — его device_id).
 pub const HOST_ID: &str = "host";
+/// Сколько хост ждёт решения пользователя по запросу нового гостя.
+pub const HOST_APPROVAL_TIMEOUT: Duration = Duration::from_secs(45);
+/// Гость ждёт чуть дольше хоста, чтобы успеть получить `Error` об отказе
+/// или таймауте, а не оборвать ожидание первым.
+pub const GUEST_APPROVAL_TIMEOUT: Duration = Duration::from_secs(60);
 
 #[derive(Clone)]
 pub struct HostConfig {
@@ -77,6 +82,8 @@ pub struct SessionHandle {
     pub outgoing: Arc<RwLock<Option<mpsc::UnboundedSender<Message>>>>,
     pub media: Arc<Mutex<Option<MediaInfo>>>,
     pub peer_id: Arc<RwLock<Option<String>>>,
+    /// Канал решения хоста по текущему запросу на подключение.
+    approval: Arc<Mutex<Option<oneshot::Sender<bool>>>>,
     shutdown: watch::Sender<bool>,
 }
 
@@ -112,6 +119,17 @@ impl SessionHandle {
             .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone()
+    }
+
+    /// Хост разрешает или отклоняет ожидающего гостя. Возвращает `false`,
+    /// если активного запроса уже нет (успел истечь таймаут или гость ушёл).
+    pub fn resolve_join(&self, approved: bool) -> bool {
+        let sender = self
+            .approval
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
+        sender.is_some_and(|sender| sender.send(approved).is_ok())
     }
 
     pub fn stop(&self) {
@@ -151,6 +169,7 @@ impl NetworkEngine {
             Arc::new(RwLock::new(None));
         let media: Arc<Mutex<Option<MediaInfo>>> = Arc::new(Mutex::new(None));
         let peer_id: Arc<RwLock<Option<String>>> = Arc::new(RwLock::new(None));
+        let approval = Arc::new(Mutex::new(None));
 
         let handle = SessionHandle {
             room_id: cfg.room_id.clone(),
@@ -159,6 +178,7 @@ impl NetworkEngine {
             outgoing: outgoing.clone(),
             media: media.clone(),
             peer_id: peer_id.clone(),
+            approval: approval.clone(),
             shutdown: shutdown_tx,
         };
 
@@ -201,7 +221,7 @@ impl NetworkEngine {
                         let handshake = tokio::select! {
                             biased;
                             _ = shutdown_rx.changed() => None,
-                            result = accept_host_peer(stream, &cfg, current_media) => Some(result),
+                            result = accept_host_peer(stream, &cfg, current_media, &approval) => Some(result),
                         };
                         let Some(handshake) = handshake else {
                             break;
@@ -247,6 +267,7 @@ impl NetworkEngine {
             Arc::new(RwLock::new(None));
         let media: Arc<Mutex<Option<MediaInfo>>> = Arc::new(Mutex::new(None));
         let peer_id: Arc<RwLock<Option<String>>> = Arc::new(RwLock::new(None));
+        let approval = Arc::new(Mutex::new(None));
 
         let handle = SessionHandle {
             room_id: cfg.room_id.clone(),
@@ -255,6 +276,7 @@ impl NetworkEngine {
             outgoing: outgoing.clone(),
             media,
             peer_id: peer_id.clone(),
+            approval,
             shutdown: shutdown_tx,
         };
 
@@ -489,11 +511,13 @@ struct HostInfo {
     media: Option<MediaInfo>,
 }
 
-/// Хост: рукопожатие, приём Hello, проверка ключа и доказательства, отправка Welcome.
+/// Хост: рукопожатие, приём Hello, проверка ключа и доказательства, ожидание
+/// явного подтверждения пользователя и только затем отправка Welcome.
 async fn accept_host_peer(
     stream: TcpStream,
     cfg: &HostConfig,
     media: Option<MediaInfo>,
+    approval: &Arc<Mutex<Option<oneshot::Sender<bool>>>>,
 ) -> std::result::Result<(SecureStream<TcpStream>, GuestInfo), String> {
     let mut secure = timeout(
         Duration::from_secs(10),
@@ -510,6 +534,49 @@ async fn accept_host_peer(
 
     match validate_guest_hello(hello) {
         Ok(guest) => {
+            let (approval_tx, approval_rx) = oneshot::channel();
+            *approval
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(approval_tx);
+            send_event(
+                &cfg.events,
+                AppEvent::JoinRequest {
+                    id: guest.id.clone(),
+                    name: guest.name.clone(),
+                    room_id: cfg.room_id.clone(),
+                },
+            );
+            // Ждём решение пользователя. Одновременно следим за гостем:
+            // если он закрыл соединение или что-то прислал до Welcome, ждать
+            // подтверждения больше не нужно.
+            let approved = tokio::select! {
+                biased;
+                decision = approval_rx => decision.unwrap_or(false),
+                _ = secure.recv_message() => false,
+                _ = tokio::time::sleep(HOST_APPROVAL_TIMEOUT) => false,
+            };
+            *approval
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+            send_event(
+                &cfg.events,
+                AppEvent::JoinRequestClosed {
+                    room_id: cfg.room_id.clone(),
+                },
+            );
+            if !approved {
+                let _ = timeout(
+                    Duration::from_secs(2),
+                    secure.send_message(&Message::Error {
+                        code: "join_denied".into(),
+                        detail: Some(
+                            "Хост отклонил подключение или не подтвердил его вовремя".into(),
+                        ),
+                    }),
+                )
+                .await;
+                return Err("хост не подтвердил подключение гостя".into());
+            }
             timeout(
                 Duration::from_secs(5),
                 secure.send_message(&Message::Welcome {
@@ -699,9 +766,10 @@ async fn guest_connect_once(
         .map_err(|_| ConnectFailure::transient("таймаут отправки Hello"))?
         .map_err(|error| ConnectFailure::transient(error.to_string()))?;
 
-    let response = timeout(Duration::from_secs(10), secure.recv_message())
+    send_status(&cfg.events, ConnectionStatus::AwaitingApproval);
+    let response = timeout(GUEST_APPROVAL_TIMEOUT, secure.recv_message())
         .await
-        .map_err(|_| ConnectFailure::transient("таймаут ответа хоста"))?
+        .map_err(|_| ConnectFailure::transient("таймаут ожидания подтверждения хоста"))?
         .map_err(|error| ConnectFailure::transient(error.to_string()))?
         .ok_or_else(|| ConnectFailure::transient("хост закрыл соединение до приветствия"))?;
 

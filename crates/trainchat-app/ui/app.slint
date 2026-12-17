@@ -585,6 +585,11 @@ export component AppWindow inherits Window {
     in-out property <string> dialog-action: "";
     in-out property <bool> dialog-danger: false;
 
+    // ── Запрос на подключение гостя (только хост) ──────────────────────
+    in-out property <bool> join-request-visible: false;
+    in-out property <string> join-request-name: "";
+    in-out property <string> join-request-initial: "?";
+
     // ── Колбэки в Rust ────────────────────────────────────────────────
     callback tick();
     callback toast-dismissed();
@@ -641,6 +646,8 @@ export component AppWindow inherits Window {
     callback library-query-edited(string);
 
     callback dialog-confirm();
+    callback approve-join();
+    callback reject-join();
 
     property <bool> show-nav: root.screen == 0 || root.screen == 5 || root.screen == 8 || root.screen == 6;
     property <length> nav-height: 80px;
@@ -2473,6 +2480,70 @@ export component AppWindow inherits Window {
                     spacing: 4px;
                     TcTextButton { text: "Отмена"; clicked => { root.dialog-visible = false; } }
                     TcTextButton { text: root.dialog-confirm-text; tint: root.dialog-danger ? Theme.error : Theme.primary; clicked => { root.dialog-confirm(); } }
+                }
+            }
+        }
+    }
+
+    if root.join-request-visible : Rectangle {
+        x: 0; y: 0; width: root.width; height: root.height;
+        background: transparent;
+        Rectangle { x: 0; y: 0; width: parent.width; height: parent.height; background: #000000; opacity: 0.4; }
+        // Не закрываем запрос случайным тапом: гость ждёт явного решения.
+        TouchArea { x: 0; y: 0; width: parent.width; height: parent.height; clicked => {} }
+        Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: min(parent.width - 48px, 340px);
+            height: join-request-layout.preferred-height + 48px;
+            border-radius: 28px;
+            background: Theme.surface-container-high;
+            join-request-layout := VerticalLayout {
+                x: 24px;
+                y: 24px;
+                width: parent.width - 48px;
+                alignment: start;
+                spacing: 14px;
+                HorizontalLayout {
+                    spacing: 12px;
+                    Rectangle {
+                        width: 44px; height: 44px; border-radius: 22px;
+                        background: Theme.primary-container;
+                        Text {
+                            text: root.join-request-initial;
+                            color: Theme.on-primary-container;
+                            font-size: 18px;
+                            font-weight: 600;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+                    VerticalLayout {
+                        vertical-stretch: 1;
+                        alignment: center;
+                        spacing: 2px;
+                        Text { text: "Запрос на подключение"; color: Theme.on-surface; font-size: 18px; font-weight: 600; }
+                        Text { text: "Новый гость хочет войти в комнату"; color: Theme.on-surface-variant; font-size: 12px; }
+                    }
+                }
+                Text {
+                    text: "«" + root.join-request-name + "» прошёл проверку кода комнаты.";
+                    color: Theme.on-surface;
+                    font-size: 14px;
+                    wrap: word-wrap;
+                }
+                Text {
+                    text: "Подключите его, только если ждёте этого собеседника.";
+                    color: Theme.on-surface-variant;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                }
+                HorizontalLayout {
+                    height: 40px;
+                    alignment: end;
+                    spacing: 8px;
+                    TcTextButton { text: "Отклонить"; tint: Theme.error; clicked => { root.reject-join(); } }
+                    TcButton { text: "Подключить"; compact: true; width: 132px; clicked => { root.approve-join(); } }
                 }
             }
         }

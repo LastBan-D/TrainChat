@@ -638,6 +638,9 @@ impl AppController {
             ui.set_diag_messages_text("0".into());
             ui.set_diag_unread_text("0".into());
             ui.set_diag_addresses_text("Сетевых интерфейсов: 0".into());
+            ui.set_join_request_visible(false);
+            ui.set_join_request_name("".into());
+            ui.set_join_request_initial("?".into());
         }
     }
 
@@ -763,6 +766,9 @@ impl AppController {
             ui.set_duration_s(0.0);
             ui.set_position_text("0:00".into());
             ui.set_duration_text("0:00".into());
+            ui.set_join_request_visible(false);
+            ui.set_join_request_name("".into());
+            ui.set_join_request_initial("?".into());
         }
         self.refresh_sync_label();
     }
@@ -2389,6 +2395,7 @@ impl AppController {
                     status,
                     ConnectionStatus::Waiting
                         | ConnectionStatus::Connecting
+                        | ConnectionStatus::AwaitingApproval
                         | ConnectionStatus::Reconnecting
                         | ConnectionStatus::Error(_)
                 ) {
@@ -2433,6 +2440,9 @@ impl AppController {
                     ui.set_status_text("Подключено".into());
                     ui.set_status_detail(format!("Собеседник: {name}").into());
                     ui.set_status_kind(3);
+                    ui.set_join_request_visible(false);
+                    ui.set_join_request_name("".into());
+                    ui.set_join_request_initial("?".into());
                 }
                 self.refresh_sync_label();
                 self.update_current_room_timestamp();
@@ -2461,6 +2471,33 @@ impl AppController {
                 }
                 self.refresh_sync_label();
                 self.log(LogLevel::Info, &format!("участник отключился: {name}"));
+            }
+            AppEvent::JoinRequest { name, room_id, .. } => {
+                {
+                    let state = self.state.borrow();
+                    if state.role != Role::Host || state.room_id != room_id {
+                        return;
+                    }
+                }
+                if let Some(ui) = self.ui() {
+                    ui.set_join_request_name(name.clone().into());
+                    ui.set_join_request_initial(initial_of(&name).into());
+                    ui.set_join_request_visible(true);
+                }
+                self.log(
+                    LogLevel::Info,
+                    &format!("хост: запрос на подключение от «{name}»"),
+                );
+            }
+            AppEvent::JoinRequestClosed { room_id } => {
+                if room_id != self.state.borrow().room_id {
+                    return;
+                }
+                if let Some(ui) = self.ui() {
+                    ui.set_join_request_visible(false);
+                    ui.set_join_request_name("".into());
+                    ui.set_join_request_initial("?".into());
+                }
             }
             AppEvent::Participants(_participants) => {
                 // Состав участников отображается через peer-name/connected;
@@ -2819,6 +2856,10 @@ impl AppController {
                 }
             }
             PlatformEvent::BackPressed => {
+                if self.ui().is_some_and(|ui| ui.get_join_request_visible()) {
+                    self.resolve_join_request(false);
+                    return;
+                }
                 let screen = self.state.borrow().screen;
                 if is_root_tab(screen) {
                     // Перед выходом останавливаем сессию и освобождаем плеер,
@@ -2945,6 +2986,38 @@ impl AppController {
                 self.toast("История комнат очищена");
             }
             _ => {}
+        }
+    }
+
+    /// Хост подтверждает или отклоняет ожидающего гостя.
+    fn resolve_join_request(&self, approved: bool) {
+        let resolved = {
+            let state = self.state.borrow();
+            state.role == Role::Host
+                && state
+                    .session
+                    .as_ref()
+                    .is_some_and(|session| session.resolve_join(approved))
+        };
+        if let Some(ui) = self.ui() {
+            ui.set_join_request_visible(false);
+            ui.set_join_request_name("".into());
+            ui.set_join_request_initial("?".into());
+        }
+        if resolved {
+            self.log(
+                LogLevel::Info,
+                if approved {
+                    "хост: подключение гостя подтверждено"
+                } else {
+                    "хост: подключение гостя отклонено"
+                },
+            );
+            if !approved {
+                self.toast("Гость не подключён");
+            }
+        } else {
+            self.toast("Запрос на подключение уже неактуален");
         }
     }
 
@@ -3106,6 +3179,12 @@ fn register_callbacks(ui: &AppWindow) {
     });
     ui.on_dialog_confirm(|| {
         with_app(|app| app.dialog_confirm());
+    });
+    ui.on_approve_join(|| {
+        with_app(|app| app.resolve_join_request(true));
+    });
+    ui.on_reject_join(|| {
+        with_app(|app| app.resolve_join_request(false));
     });
 }
 

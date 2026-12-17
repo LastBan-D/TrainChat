@@ -12,6 +12,7 @@ pub enum ConnectionStatus {
     Starting,
     Waiting,
     Connecting,
+    AwaitingApproval,
     Connected,
     Reconnecting,
     Error(String),
@@ -39,6 +40,11 @@ impl ConnectionStatus {
             ConnectionStatus::Connecting => (
                 "Подключаемся".into(),
                 "Открываем локальное соединение".into(),
+                1,
+            ),
+            ConnectionStatus::AwaitingApproval => (
+                "Ожидаем подтверждение".into(),
+                "Хост должен разрешить вход в комнату".into(),
                 1,
             ),
             ConnectionStatus::Connected => ("Подключено".into(), "Можно смотреть фильм".into(), 3),
@@ -83,6 +89,16 @@ pub enum AppEvent {
     },
     PeerLeft {
         name: String,
+        room_id: String,
+    },
+    /// Хост получил валидный Hello и спрашивает пользователя, пускать ли гостя.
+    JoinRequest {
+        id: String,
+        name: String,
+        room_id: String,
+    },
+    /// Запрос на подключение закрыт (решение принято, таймаут или гость ушёл).
+    JoinRequestClosed {
         room_id: String,
     },
     Participants(Vec<Participant>),

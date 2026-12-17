@@ -137,6 +137,38 @@ fn wait_for<T>(
     }
 }
 
+fn next_join_request(host_rx: &mut mpsc::UnboundedReceiver<AppEvent>) -> String {
+    wait_for(host_rx, Duration::from_secs(8), |event| match event {
+        AppEvent::JoinRequest { name, .. } => Some(name.clone()),
+        _ => None,
+    })
+    .expect("хост не получил запрос на подтверждение гостя")
+}
+
+fn approve_next_guest(
+    host_handle: &SessionHandle,
+    host_rx: &mut mpsc::UnboundedReceiver<AppEvent>,
+) {
+    let name = next_join_request(host_rx);
+    assert!(!name.is_empty());
+    assert!(
+        host_handle.resolve_join(true),
+        "запрос на подключение должен быть активен"
+    );
+}
+
+fn reject_next_guest(
+    host_handle: &SessionHandle,
+    host_rx: &mut mpsc::UnboundedReceiver<AppEvent>,
+) -> String {
+    let name = next_join_request(host_rx);
+    assert!(
+        host_handle.resolve_join(false),
+        "запрос на подключение должен быть активен"
+    );
+    name
+}
+
 #[test]
 fn host_and_guest_exchange_signed_messages_ack_edit_and_playback() {
     let dir = tempfile::tempdir().unwrap();
@@ -216,6 +248,7 @@ fn host_and_guest_exchange_signed_messages_ack_edit_and_playback() {
         app_backgrounded: Arc::new(AtomicBool::new(false)),
     };
     let guest_handle = engine.start_guest(guest_cfg);
+    approve_next_guest(&host_handle, &mut host_rx);
 
     assert!(
         wait_for(&mut host_rx, Duration::from_secs(8), |event| match event {
@@ -426,7 +459,7 @@ fn guest_reports_pinned_host_key_mismatch_as_fatal_error() {
     }));
 
     let engine = NetworkEngine::new().unwrap();
-    let (host_tx, _host_rx) = mpsc::unbounded_channel();
+    let (host_tx, mut host_rx) = mpsc::unbounded_channel();
     let (guest_tx, mut guest_rx) = mpsc::unbounded_channel();
     let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -462,6 +495,7 @@ fn guest_reports_pinned_host_key_mismatch_as_fatal_error() {
         events: guest_tx,
         app_backgrounded: Arc::new(AtomicBool::new(false)),
     });
+    approve_next_guest(&host_handle, &mut host_rx);
 
     let error = wait_for(&mut guest_rx, Duration::from_secs(8), |event| match event {
         AppEvent::Status(ConnectionStatus::Error(message)) => Some(message.clone()),
@@ -502,6 +536,183 @@ fn guest_settings() -> Arc<Mutex<AppSettings>> {
         device_name: "Гость".into(),
         ..Default::default()
     }))
+}
+
+#[test]
+fn host_rejects_join_request() {
+    let dir = tempfile::tempdir().unwrap();
+    let host_identity: Arc<dyn DeviceSigner> = Arc::new(SoftwareIdentity::generate());
+    let guest_identity: Arc<dyn DeviceSigner> = Arc::new(SoftwareIdentity::generate());
+    let host_platform = TestPlatform::new(host_identity.clone(), dir.path().join("host"));
+    let guest_platform = TestPlatform::new(guest_identity.clone(), dir.path().join("guest"));
+    let host_store = Arc::new(Mutex::new(Store::open_in_memory().unwrap()));
+    let guest_store = Arc::new(Mutex::new(Store::open_in_memory().unwrap()));
+    let psk = [41u8; 32];
+    let room_id = room_id_of_psk(&psk);
+    let settings = guest_settings();
+
+    let engine = NetworkEngine::new().unwrap();
+    let (host_tx, mut host_rx) = mpsc::unbounded_channel();
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let host_handle = engine
+        .start_host(
+            HostConfig {
+                room_id: room_id.clone(),
+                psk,
+                device_name: "Хост".into(),
+                identity: host_identity.clone(),
+                platform: host_platform,
+                store: host_store,
+                settings: settings.clone(),
+                events: host_tx,
+            },
+            listener,
+        )
+        .unwrap();
+
+    let (guest_tx, mut guest_rx) = mpsc::unbounded_channel();
+    let guest_handle = engine.start_guest(GuestConfig {
+        room_id,
+        psk,
+        host_address: "127.0.0.1".into(),
+        port,
+        device_name: "Гость".into(),
+        device_id: "guest-rejected".into(),
+        identity: guest_identity.clone(),
+        pinned_host_key: Some(host_identity.public_key()),
+        platform: guest_platform,
+        store: guest_store,
+        settings,
+        events: guest_tx,
+        app_backgrounded: Arc::new(AtomicBool::new(false)),
+    });
+
+    let rejected = reject_next_guest(&host_handle, &mut host_rx);
+    assert_eq!(rejected, "Гость");
+    let error = wait_for(&mut guest_rx, Duration::from_secs(8), |event| match event {
+        AppEvent::Status(ConnectionStatus::Error(message)) => Some(message.clone()),
+        _ => None,
+    })
+    .expect("отклонённый гость должен получить понятную ошибку");
+    assert!(
+        error.contains("отклонил"),
+        "неожиданный текст отказа: {error}"
+    );
+    assert!(!guest_handle.connected());
+    let waiting = wait_for(&mut host_rx, Duration::from_secs(5), |event| {
+        matches!(event, AppEvent::Status(ConnectionStatus::Waiting)).then_some(())
+    });
+    assert!(
+        waiting.is_some(),
+        "после отказа хост должен снова ждать гостя"
+    );
+
+    // Отказ не ломает сервер: следующий гость снова получает запрос,
+    // который можно подтвердить.
+    let (second_tx, mut second_rx) = mpsc::unbounded_channel();
+    let second_identity: Arc<dyn DeviceSigner> = Arc::new(SoftwareIdentity::generate());
+    let second_platform =
+        TestPlatform::new(second_identity.clone(), dir.path().join("second-guest"));
+    let second_handle = engine.start_guest(GuestConfig {
+        room_id: room_id_of_psk(&psk),
+        psk,
+        host_address: "127.0.0.1".into(),
+        port,
+        device_name: "Второй гость".into(),
+        device_id: "guest-second".into(),
+        identity: second_identity,
+        pinned_host_key: Some(host_identity.public_key()),
+        platform: second_platform,
+        store: Arc::new(Mutex::new(Store::open_in_memory().unwrap())),
+        settings: Arc::new(Mutex::new(AppSettings {
+            device_name: "Второй гость".into(),
+            ..Default::default()
+        })),
+        events: second_tx,
+        app_backgrounded: Arc::new(AtomicBool::new(false)),
+    });
+    approve_next_guest(&host_handle, &mut host_rx);
+    let joined = wait_for(&mut second_rx, Duration::from_secs(8), |event| {
+        matches!(event, AppEvent::PeerJoined { .. }).then_some(())
+    });
+    assert!(
+        joined.is_some(),
+        "после отказа следующий гость должен подключаться после подтверждения"
+    );
+
+    host_handle.stop();
+    guest_handle.stop();
+    second_handle.stop();
+    std::thread::sleep(Duration::from_millis(200));
+}
+
+#[test]
+fn guest_leaving_while_waiting_for_approval_closes_request() {
+    let dir = tempfile::tempdir().unwrap();
+    let host_identity: Arc<dyn DeviceSigner> = Arc::new(SoftwareIdentity::generate());
+    let guest_identity: Arc<dyn DeviceSigner> = Arc::new(SoftwareIdentity::generate());
+    let host_platform = TestPlatform::new(host_identity.clone(), dir.path().join("host"));
+    let guest_platform = TestPlatform::new(guest_identity.clone(), dir.path().join("guest"));
+    let host_store = Arc::new(Mutex::new(Store::open_in_memory().unwrap()));
+    let guest_store = Arc::new(Mutex::new(Store::open_in_memory().unwrap()));
+    let psk = [42u8; 32];
+    let room_id = room_id_of_psk(&psk);
+    let settings = guest_settings();
+
+    let engine = NetworkEngine::new().unwrap();
+    let (host_tx, mut host_rx) = mpsc::unbounded_channel();
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let host_handle = engine
+        .start_host(
+            HostConfig {
+                room_id: room_id.clone(),
+                psk,
+                device_name: "Хост".into(),
+                identity: host_identity.clone(),
+                platform: host_platform,
+                store: host_store,
+                settings: settings.clone(),
+                events: host_tx,
+            },
+            listener,
+        )
+        .unwrap();
+
+    let (guest_tx, _guest_rx) = mpsc::unbounded_channel();
+    let guest_handle = engine.start_guest(GuestConfig {
+        room_id,
+        psk,
+        host_address: "127.0.0.1".into(),
+        port,
+        device_name: "Гость".into(),
+        device_id: "guest-cancels-approval".into(),
+        identity: guest_identity,
+        pinned_host_key: Some(host_identity.public_key()),
+        platform: guest_platform,
+        store: guest_store,
+        settings,
+        events: guest_tx,
+        app_backgrounded: Arc::new(AtomicBool::new(false)),
+    });
+
+    let _ = next_join_request(&mut host_rx);
+    guest_handle.stop();
+    let waiting = wait_for(&mut host_rx, Duration::from_secs(3), |event| {
+        matches!(event, AppEvent::Status(ConnectionStatus::Waiting)).then_some(())
+    });
+    assert!(
+        waiting.is_some(),
+        "уход гостя должен сразу закрыть запрос и вернуть хост в ожидание"
+    );
+    assert!(
+        !host_handle.resolve_join(true),
+        "после ухода гостя подтверждать уже нечего"
+    );
+
+    host_handle.stop();
+    std::thread::sleep(Duration::from_millis(200));
 }
 
 #[test]
@@ -637,7 +848,7 @@ fn host_closing_during_handshake_is_transient_and_retries() {
 
     // Настоящий хост появляется на том же порту — повтор должен увенчаться успехом.
     let listener = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
-    let (host_tx, _host_rx) = mpsc::unbounded_channel();
+    let (host_tx, mut host_rx) = mpsc::unbounded_channel();
     let host_handle = engine
         .start_host(
             HostConfig {
@@ -653,6 +864,7 @@ fn host_closing_during_handshake_is_transient_and_retries() {
             listener,
         )
         .unwrap();
+    approve_next_guest(&host_handle, &mut host_rx);
 
     let joined = wait_for(&mut guest_rx, Duration::from_secs(6), |event| {
         matches!(event, AppEvent::PeerJoined { .. }).then_some(())
@@ -714,7 +926,7 @@ fn guest_retries_transient_connection_failure_until_host_appears() {
     // Хост появляется уже после первой неудачной попытки.
     std::thread::sleep(Duration::from_millis(250));
     let listener = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
-    let (host_tx, _host_rx) = mpsc::unbounded_channel();
+    let (host_tx, mut host_rx) = mpsc::unbounded_channel();
     let host_handle = engine
         .start_host(
             HostConfig {
@@ -730,6 +942,7 @@ fn guest_retries_transient_connection_failure_until_host_appears() {
             listener,
         )
         .unwrap();
+    approve_next_guest(&host_handle, &mut host_rx);
 
     let joined = wait_for(&mut guest_rx, Duration::from_secs(6), |event| {
         matches!(event, AppEvent::PeerJoined { .. }).then_some(())
