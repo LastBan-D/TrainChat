@@ -151,6 +151,30 @@ pub fn hello_proof_payload(
     out
 }
 
+/// Доказательство владения ключом, привязанное к конкретной сессии ECDH.
+///
+/// Старый формат ([`hello_proof_payload`]) сохраняется для совместимости
+/// кадров, но сам по себе позволяет воспроизвести перехваченный Hello в
+/// другой сессии с тем же PSK. Новый proof дополнительно подписывает
+/// `SessionMaterial::binding()`, поэтому сессия «обнуляет» старый кадр.
+pub fn hello_proof_payload_with_binding(
+    protocol_version: u32,
+    role: &str,
+    device_name: &str,
+    device_id: Option<&str>,
+    signing_key: &[u8],
+    binding: &[u8; 32],
+) -> Vec<u8> {
+    let mut out = prefix("hello-binding");
+    out.extend_from_slice(&protocol_version.to_be_bytes());
+    put_text(&mut out, role);
+    put_text(&mut out, device_name);
+    optional_text(&mut out, device_id);
+    field(&mut out, signing_key);
+    field(&mut out, binding);
+    out
+}
+
 /// Подписывает payload и возвращает [`Bytes`] для wire-сообщения.
 pub fn sign(identity: &dyn DeviceSigner, payload: &[u8]) -> Result<Bytes> {
     Ok(Bytes(identity.sign(payload)?))
@@ -214,6 +238,46 @@ mod tests {
             Some(&key),
             Some(&signature),
             &different
+        ));
+    }
+
+    #[test]
+    fn hello_binding_is_session_specific() {
+        let identity = SoftwareIdentity::generate();
+        let key = Bytes(identity.public_key());
+        let binding_a = [7u8; 32];
+        let binding_b = [9u8; 32];
+        let payload_a = hello_proof_payload_with_binding(
+            1,
+            "guest",
+            "Гость",
+            Some("device-1"),
+            &key.0,
+            &binding_a,
+        );
+        let signature = sign(&identity, &payload_a).unwrap();
+        let mut cache = VerifyingKeyCache::default();
+        assert!(verify(&mut cache, Some(&key), Some(&signature), &payload_a));
+
+        // Тот же Hello в другой сессии: binding не совпал, подпись не проходит.
+        let replayed = hello_proof_payload_with_binding(
+            1,
+            "guest",
+            "Гость",
+            Some("device-1"),
+            &key.0,
+            &binding_b,
+        );
+        assert!(!verify(&mut cache, Some(&key), Some(&signature), &replayed));
+
+        // Легаси-payload остаётся прежним (обратная совместимость формата).
+        let legacy = hello_proof_payload(1, "guest", "Гость", Some("device-1"), &key.0);
+        let legacy_signature = sign(&identity, &legacy).unwrap();
+        assert!(verify(
+            &mut cache,
+            Some(&key),
+            Some(&legacy_signature),
+            &legacy
         ));
     }
 

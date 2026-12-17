@@ -4,21 +4,18 @@
 //! foreground service, выбор файлов, камера для QR и ExoPlayer. Всё остальное
 //! (сеть, криптография, SQLite, чат, синхронизация, UI) — в Rust.
 
-use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
+use jni::JNIEnv;
 use jni::JavaVM;
-use jni::objects::{JByteArray, JObject, JString, JValue, JValueOwned};
+use jni::objects::{JByteArray, JString, JValue, JValueOwned};
 use rand_core::{OsRng, RngCore};
 use trainchat_core::crypto::identity::{DeviceSigner, PUBLIC_KEY_SIZE, validate_public_key};
 use trainchat_core::error::{Error, Result};
 
-use super::{
-    EventQueue, Platform, PlatformEvent, detect_local_ipv4, load_or_create_file_key,
-    load_or_create_identity, random_hex,
-};
+use super::{EventQueue, Platform, PlatformEvent, detect_local_ipv4, jni_call_failed, random_hex};
 
 const BRIDGE: &str = "dev/trainchat/app/NativeBridge";
 const PLAYER: &str = "dev/trainchat/app/PlayerBridge";
@@ -56,7 +53,7 @@ impl AndroidJni {
 
     fn with_env<T>(
         &self,
-        f: impl FnOnce(&mut jni::JNIEnv) -> std::result::Result<T, jni::errors::Error>,
+        f: impl FnOnce(&mut JNIEnv) -> std::result::Result<T, jni::errors::Error>,
     ) -> Option<T> {
         // attach_current_thread_permanently — no-op для уже подключённого
         // потока; при первом вызове подключает поток и автоматически
@@ -66,7 +63,23 @@ impl AndroidJni {
         // ссылки автоматически. Каждый вызов получает собственный local frame,
         // иначе высокочастотный опрос плеера (несколько вызовов в секунду) переполнит
         // local reference table.
-        env.with_local_frame(32, |env| f(env)).ok()
+        //
+        // Единая точка обработки исключений для всех call_*: после f(env)
+        // проверяем pending-исключение, логируем его, очищаем и возвращаем
+        // пустое значение. Иначе исключение останется на потоке и сломает
+        // последующие вызовы, в том числе криптографические.
+        env.with_local_frame(
+            32,
+            |env| -> std::result::Result<Option<T>, jni::errors::Error> {
+                let result = f(env);
+                if clear_pending_exception(env) {
+                    return Ok(None);
+                }
+                Ok(result.ok())
+            },
+        )
+        .ok()
+        .flatten()
     }
 
     fn call_void(&self, class: &str, name: &str, sig: &str) {
@@ -181,6 +194,51 @@ impl AndroidJni {
             env.convert_byte_array(array)
         })
     }
+
+    /// Сообщает пользователю и логкату о фатальной ошибке Keystore.
+    ///
+    /// Не добавляет новых Slint-callback'ов: использует существующий Java-мост
+    /// (`NativeBridge.reportFatalKeyError`) и stderr/logcat. Возвращает текст,
+    /// который затем попадает в `eprintln!` в `android_main`.
+    fn report_fatal_key_error(&self, reason: &str) -> String {
+        let detail = self
+            .call_string(BRIDGE, "lastKeyError", "()Ljava/lang/String;")
+            .filter(|text| !text.trim().is_empty())
+            .unwrap_or_default();
+        let message = if detail.is_empty() {
+            reason.to_string()
+        } else {
+            format!("{reason}: {detail}")
+        };
+        self.call_void_str(
+            BRIDGE,
+            "reportFatalKeyError",
+            "(Ljava/lang/String;)V",
+            &message,
+        );
+        message
+    }
+}
+
+/// Проверяет, очищает и логирует pending-исключение Java на текущем потоке.
+///
+/// Вызывается в `with_env` после каждого JNI-вызова и в JNI-колбэках из Java.
+/// `exception_describe` печатает стек в stderr (на Android — в logcat).
+/// Возвращает `true`, если исключение было найдено: результат вызова следует
+/// считать недостоверным.
+pub(crate) fn clear_pending_exception(env: &mut JNIEnv<'_>) -> bool {
+    if jni_call_failed(env.exception_check()) {
+        eprintln!("[TrainChat][JNI] Java-исключение после вызова; очищаем");
+        if let Err(error) = env.exception_describe() {
+            eprintln!("[TrainChat][JNI] exception_describe не удался: {error}");
+        }
+        if let Err(error) = env.exception_clear() {
+            eprintln!("[TrainChat][JNI] exception_clear не удался: {error}");
+        }
+        true
+    } else {
+        false
+    }
 }
 
 /// Подписант, приватный ключ которого живёт в Android Keystore (не покидает TEE/StrongBox).
@@ -224,12 +282,22 @@ pub struct AndroidPlatform {
 impl AndroidPlatform {
     /// # Safety
     /// `vm_ptr` — указатель на JavaVM из `AndroidApp::vm_as_ptr()`.
-    pub unsafe fn new(vm_ptr: *mut c_void, data_dir: PathBuf) -> Option<Arc<Self>> {
-        let jni = unsafe { AndroidJni::new(vm_ptr) }?;
+    ///
+    /// Возвращает `Err` с причиной, если Keystore недоступен/инвалидирован:
+    /// приложение обязано отказаться запускаться (fail closed), а не писать
+    /// приватный ключ или at-rest ключ открытым файлом.
+    pub unsafe fn new(
+        vm_ptr: *mut c_void,
+        data_dir: PathBuf,
+    ) -> std::result::Result<Arc<Self>, String> {
+        let jni = unsafe { AndroidJni::new(vm_ptr) }
+            .ok_or_else(|| "не удалось подключиться к JavaVM".to_string())?;
         // Используем ту же очередь, что и JNI-колбэки: события, пришедшие до
         // создания платформы, остаются в ней и будут обработаны в UI-тике.
         let events = android_events().clone();
-        let _ = std::fs::create_dir_all(&data_dir);
+        std::fs::create_dir_all(&data_dir).map_err(|error| {
+            jni.report_fatal_key_error(&format!("не удалось создать data_dir: {error}"))
+        })?;
 
         let device_id = std::fs::read_to_string(data_dir.join("device_id.txt"))
             .ok()
@@ -241,20 +309,31 @@ impl AndroidPlatform {
                 id
             });
 
-        let identity: Arc<dyn DeviceSigner> = match KeystoreSigner::new(jni.clone()) {
-            Some(signer) => Arc::new(signer),
-            None => load_or_create_identity(&data_dir.join("identity.key")).ok()?,
-        };
+        // FAIL CLOSED: раньше здесь был fallback на `identity.key` — открытый
+        // файл с приватным ключом ECDSA. На Android его нет: если Keystore не
+        // отдаёт публичный ключ, приложение не запускается.
+        let identity: Arc<dyn DeviceSigner> =
+            Arc::new(KeystoreSigner::new(jni.clone()).ok_or_else(|| {
+                jni.report_fatal_key_error(
+                    "Android Keystore недоступен: ключ подписи не может быть создан или прочитан",
+                )
+            })?);
 
-        let attachment_key = load_wrapped_key(&jni, &data_dir)
-            .unwrap_or_else(|| load_or_create_file_key(&data_dir.join("attachments.key")));
+        // FAIL CLOSED: at-rest ключ никогда не пишется в открытый `attachments.key`.
+        // `load_wrapped_key` либо возвращает ключ из Keystore-обёртки, либо
+        // мигрирует унаследованный открытый ключ в Keystore, либо отказывает.
+        let attachment_key = load_wrapped_key(&jni, &data_dir).ok_or_else(|| {
+            jni.report_fatal_key_error(
+                "Android Keystore недоступен: ключ шифрования вложений не может быть развёрнут",
+            )
+        })?;
 
         let device_name = jni
             .call_string(BRIDGE, "deviceName", "()Ljava/lang/String;")
             .filter(|name| !name.trim().is_empty())
             .unwrap_or_else(|| "Android".into());
 
-        Some(Arc::new(Self {
+        Ok(Arc::new(Self {
             jni,
             data_dir,
             device_name,
@@ -266,50 +345,102 @@ impl AndroidPlatform {
     }
 }
 
+/// Возвращает at-rest ключ вложений **только** из Keystore-обёртки.
+///
+/// Fail closed: если `unwrapSecret` не смог развернуть ключ (Keystore
+/// недоступен или ключ инвалидирован), возвращается `None` — открытый файл
+/// `attachments.key` при этом не читается и не создаётся. Единственное
+/// исключение — одноразовая миграция унаследованного открытого ключа в
+/// Keystore, и только если `wrapSecret` действительно удался: после этого
+/// открытая копия удаляется.
 fn load_wrapped_key(jni: &AndroidJni, data_dir: &std::path::Path) -> Option<[u8; 32]> {
     let wrapped_path = data_dir.join("attachments.key.wrapped");
     let plain_path = data_dir.join("attachments.key");
-    match std::fs::read(&wrapped_path) {
-        Ok(wrapped) => {
-            if let Some(raw) = jni.call_bytes_bytes(BRIDGE, "unwrapSecret", "([B)[B", &wrapped) {
-                if raw.len() == 32 {
-                    let mut key = [0u8; 32];
-                    key.copy_from_slice(&raw);
-                    return Some(key);
-                }
-            }
-            // Ключ не расшифрован (например, ключ Keystore инвалидирован):
-            // не перезаписываем wrapped-файл, чтобы не потерять старые данные
-            // безвозвратно; caller использует/создаст файловый ключ.
-            return None;
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(_) => return None,
+
+    if let Ok(wrapped) = std::fs::read(&wrapped_path) {
+        let key = unwrap_key(jni, &wrapped)?;
+        // Миграция могла прерваться между записью wrapped-файла и удалением
+        // открытой копии. Убираем её и здесь, при успешном разворачивании,
+        // чтобы открытый ключ не остался на диске навсегда.
+        remove_plaintext_key(&plain_path);
+        return Some(key);
     }
-    // Если обёртка в Keystore когда-то не удалась, ключ уже лежит в
-    // attachments.key. Его нельзя заменять новым случайным ключом: иначе
-    // вложения, зашифрованные в прошлом запуске, станут нечитаемыми.
-    if let Ok(existing) = std::fs::read(&plain_path) {
-        if existing.len() == 32 {
-            let mut key = [0u8; 32];
-            key.copy_from_slice(&existing);
-            return Some(key);
-        }
+    // Ошибка чтения, отличная от «файла нет» (например, EACCES), не должна
+    // приводить к генерации нового ключа: иначе старые вложения станут
+    // нечитаемыми и данные будут потеряны.
+    if !matches!(
+        std::fs::metadata(&wrapped_path),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound
+    ) {
+        return None;
+    }
+
+    // wrapped-файла нет. Если унаследованного ключа нет, генерируем новый и
+    // сразу оборачиваем в Keystore. Если есть — переносим его в Keystore и
+    // удаляем открытую копию.
+    //
+    // Сначала убеждаемся, что Keystore-ключ хранения реально доступен: только
+    // после этого допустимо даже читать открытый файл с ключом. При отказе
+    // Keystore не читаем и не пишем открытые ключи (fail closed).
+    if !jni.call_bool(BRIDGE, "storageKeyAvailable", "()Z") {
+        return None;
+    }
+
+    let inherited = match std::fs::read(&plain_path) {
+        Ok(bytes) if bytes.len() == 32 => Some(bytes),
+        Ok(_) => return None, // повреждённый файл: молча генерировать новый нельзя
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(_) => return None,
+    };
+
+    let mut key = [0u8; 32];
+    match &inherited {
+        Some(bytes) => key.copy_from_slice(bytes),
+        None => OsRng.fill_bytes(&mut key),
+    }
+
+    let wrapped = jni.call_bytes_bytes(BRIDGE, "wrapSecret", "([B)[B", &key)?;
+    if wrapped.is_empty() {
+        return None;
+    }
+    write_key_file_atomic(&wrapped_path, &wrapped)?;
+
+    if inherited.is_some() {
+        // Открытая копия больше не нужна и является утечкой ключа.
+        remove_plaintext_key(&plain_path);
+    }
+    Some(key)
+}
+
+/// Best-effort удаление унаследованного открытого ключа. Отсутствие файла —
+/// норма (ключ уже переносили), остальные ошибки только логируем: блокировать
+/// запуск из-за неудачи chmod/remove было бы избыточно, но ключ при этом
+/// остаётся на диске — это зафиксировано как остаточный риск.
+fn remove_plaintext_key(path: &std::path::Path) {
+    if let Err(error) = std::fs::remove_file(path)
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        eprintln!("[TrainChat][Keystore] не удалось удалить открытую копию ключа: {error}");
+    }
+}
+
+fn unwrap_key(jni: &AndroidJni, wrapped: &[u8]) -> Option<[u8; 32]> {
+    let raw = jni.call_bytes_bytes(BRIDGE, "unwrapSecret", "([B)[B", wrapped)?;
+    if raw.len() != 32 {
+        return None;
     }
     let mut key = [0u8; 32];
-    OsRng.fill_bytes(&mut key);
-    match jni.call_bytes_bytes(BRIDGE, "wrapSecret", "([B)[B", &key) {
-        Some(wrapped) if !wrapped.is_empty() => {
-            if std::fs::write(&wrapped_path, wrapped).is_ok() {
-                return Some(key);
-            }
-        }
-        _ => {}
-    }
-    // Не удалось обернуть ключ в Keystore — сохраняем его в файл, чтобы при
-    // следующем запуске использовать тот же ключ, а не генерировать новый.
-    std::fs::write(&plain_path, key).ok()?;
+    key.copy_from_slice(&raw);
     Some(key)
+}
+
+/// Атомарная запись обёртки: temp-файл + rename. Обрыв записи не оставит
+/// усечённый `attachments.key.wrapped`, который было бы невозможно развернуть.
+fn write_key_file_atomic(path: &std::path::Path, bytes: &[u8]) -> Option<()> {
+    let temp = path.with_extension("wrapped.tmp");
+    std::fs::write(&temp, bytes).ok()?;
+    std::fs::rename(&temp, path).ok()?;
+    Some(())
 }
 
 impl Platform for AndroidPlatform {
@@ -464,7 +595,3 @@ impl Platform for AndroidPlatform {
         self.jni.call_bool(PLAYER, "isEnded", "()Z")
     }
 }
-
-// Заглушки неиспользуемых импортов, чтобы не было предупреждений на Android.
-#[allow(dead_code)]
-fn _unused(_: VecDeque<PlatformEvent>, _: JObject) {}

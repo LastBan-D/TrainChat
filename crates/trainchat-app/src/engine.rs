@@ -54,6 +54,9 @@ const HOST_PREAUTH_HELLO_TIMEOUT: Duration = Duration::from_secs(4);
 const PREAUTH_MAX_TOTAL: usize = 4;
 /// Не больше двух одновременных pre-auth попыток с одного IP.
 const PREAUTH_MAX_PER_IP: usize = 2;
+/// Хост ведёт до восьми одновременно подключённых гостей (как старый Kotlin-
+/// сервер). Pre-auth лимит выше считается отдельно и до аутентификации.
+pub const MAX_CONCURRENT_SESSIONS: usize = 8;
 
 #[derive(Clone)]
 pub struct HostConfig {
@@ -95,6 +98,8 @@ pub struct SessionHandle {
     /// Канал решения хоста по текущему запросу на подключение.
     approval: Arc<Mutex<Option<oneshot::Sender<bool>>>>,
     shutdown: watch::Sender<bool>,
+    /// Выставляется в `stop()`: гонка register не должна снова включить канал.
+    stopped: Arc<AtomicBool>,
 }
 
 impl SessionHandle {
@@ -144,6 +149,13 @@ impl SessionHandle {
 
     pub fn stop(&self) {
         let _ = self.shutdown.send(true);
+        // Флаг connected() должен сбрасываться сразу: после stop() у хоста
+        // больше нет активных каналов рассылки, даже если задачи ещё выходят.
+        self.stopped.store(true, Ordering::SeqCst);
+        *self
+            .outgoing
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
     }
 }
 
@@ -165,7 +177,9 @@ impl NetworkEngine {
         &self.runtime
     }
 
-    /// Запускает хост-сервер на уже привязанном слушателе.
+    /// Запускает хост-сервер на уже привязанном слушателе. Каждый гость живёт
+    /// в отдельной задаче, поэтому accept продолжается, пока подключены
+    /// другие гости; всего одновременно до [`MAX_CONCURRENT_SESSIONS`].
     pub fn start_host(
         &self,
         cfg: HostConfig,
@@ -180,6 +194,9 @@ impl NetworkEngine {
         let media: Arc<Mutex<Option<MediaInfo>>> = Arc::new(Mutex::new(None));
         let peer_id: Arc<RwLock<Option<String>>> = Arc::new(RwLock::new(None));
         let approval = Arc::new(Mutex::new(None));
+        // Сообщения от UI (чат, медиа, Anchor, Ready) идут в общую очередь
+        // хоста, откуда рассылаются всем подключённым гостям.
+        let (broadcast_tx, mut broadcast_rx) = mpsc::unbounded_channel::<Message>();
 
         let handle = SessionHandle {
             room_id: cfg.room_id.clone(),
@@ -190,13 +207,27 @@ impl NetworkEngine {
             peer_id: peer_id.clone(),
             approval: approval.clone(),
             shutdown: shutdown_tx,
+            stopped: Arc::new(AtomicBool::new(false)),
         };
 
+        let stopped = handle.stopped.clone();
         self.runtime.spawn(async move {
             let events = cfg.events.clone();
             let mut shutdown_rx = shutdown_rx;
+            let peers = HostPeers::new(
+                cfg.device_name.clone(),
+                outgoing.clone(),
+                broadcast_tx,
+                stopped,
+            );
             send_status(&events, ConnectionStatus::Waiting);
-            send_log(&events, LogLevel::Info, "хост: сервер запущен, ожидание гостя");
+            send_log(
+                &events,
+                LogLevel::Info,
+                &format!(
+                    "хост: сервер запущен, ожидание гостей (до {MAX_CONCURRENT_SESSIONS})"
+                ),
+            );
 
             let limiter = Arc::new(PreAuthLimiter::new(
                 PREAUTH_MAX_TOTAL,
@@ -205,6 +236,12 @@ impl NetworkEngine {
             // Рукопожатие и Hello выполняются в отдельных задачах: молчащий
             // TCP-клиент не должен блокировать accept и мешать легальному гостю.
             let mut preauth: JoinSet<PreAuthResult> = JoinSet::new();
+            // Дескрипторы задач, которые ещё не закончили рукопожатие. После
+            // первого валидного Hello их отменяем (как и раньше), чтобы
+            // молчащие TCP-клиенты не висели, но уже готовые кандидаты
+            // остаются в очереди и могут стать следующими гостями.
+            let mut preauth_pending: Vec<tokio::task::AbortHandle> = Vec::new();
+            let mut connections: JoinSet<()> = JoinSet::new();
 
             loop {
                 if *shutdown_rx.borrow() {
@@ -218,16 +255,24 @@ impl NetworkEngine {
                         }
                     }
                     joined = preauth.join_next(), if !preauth.is_empty() => {
+                        preauth_pending.retain(|handle| !handle.is_finished());
                         let Some(joined) = joined else {
                             continue;
                         };
                         match joined {
                             Ok(Ok(candidate)) => {
-                                // Успешное рукопожатие: остальные pre-auth
-                                // попытки больше не нужны. Гасим их до approval,
-                                // чтобы не было параллельных запросов и висящих
-                                // гостей, и только потом спрашиваем пользователя.
-                                cancel_preauth_attempts(&mut preauth).await;
+                                // Отменяем только ещё не завершённые попытки:
+                                // молчащие сокеты закрываются, а кандидаты,
+                                // уже прошедшие рукопожатие, ждут своей очереди.
+                                for handle in &preauth_pending {
+                                    if !handle.is_finished() {
+                                        handle.abort();
+                                    }
+                                }
+                                if peers.len() >= MAX_CONCURRENT_SESSIONS {
+                                    reject_full_candidate(&cfg, candidate).await;
+                                    continue;
+                                }
                                 let current_media = media
                                     .lock()
                                     .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -248,21 +293,21 @@ impl NetworkEngine {
                                         }
                                         *peer_id.write().unwrap_or_else(|p| p.into_inner()) =
                                             Some(guest.id.clone());
-                                        run_host_connection(
-                                            cfg.clone(),
-                                            stream,
-                                            guest,
-                                            &outgoing,
-                                            &media,
-                                            shutdown_rx.clone(),
-                                        )
-                                        .await;
-                                        *outgoing.write().unwrap_or_else(|p| p.into_inner()) = None;
-                                        *peer_id.write().unwrap_or_else(|p| p.into_inner()) = None;
-                                        if *shutdown_rx.borrow() {
-                                            break;
-                                        }
-                                        send_status(&events, ConnectionStatus::Waiting);
+                                        let peers_for_guest = peers.clone();
+                                        let cfg_for_guest = cfg.clone();
+                                        let media_for_guest = media.clone();
+                                        let shutdown_for_guest = shutdown_rx.clone();
+                                        connections.spawn(async move {
+                                            run_host_peer(
+                                                cfg_for_guest,
+                                                stream,
+                                                guest,
+                                                peers_for_guest,
+                                                media_for_guest,
+                                                shutdown_for_guest,
+                                            )
+                                            .await;
+                                        });
                                     }
                                     HostApproval::Rejected(reason) => {
                                         send_log(
@@ -270,7 +315,9 @@ impl NetworkEngine {
                                             LogLevel::Warn,
                                             &format!("хост: гость отклонён: {reason}"),
                                         );
-                                        send_status(&events, ConnectionStatus::Waiting);
+                                        if peers.is_empty() && preauth.is_empty() {
+                                            send_status(&events, ConnectionStatus::Waiting);
+                                        }
                                     }
                                     HostApproval::Shutdown => break,
                                 }
@@ -281,7 +328,7 @@ impl NetworkEngine {
                                     LogLevel::Warn,
                                     &format!("хост: гость отклонён: {error}"),
                                 );
-                                if preauth.is_empty() {
+                                if peers.is_empty() && preauth.is_empty() {
                                     send_status(&events, ConnectionStatus::Waiting);
                                 }
                             }
@@ -292,11 +339,27 @@ impl NetworkEngine {
                                         LogLevel::Warn,
                                         &format!("хост: ошибка фоновой попытки подключения: {error}"),
                                     );
-                                    if preauth.is_empty() {
+                                    if peers.is_empty() && preauth.is_empty() {
                                         send_status(&events, ConnectionStatus::Waiting);
                                     }
                                 }
                             }
+                        }
+                    }
+                    finished = connections.join_next(), if !connections.is_empty() => {
+                        if let Some(Err(error)) = finished
+                            && !error.is_cancelled()
+                        {
+                            send_log(
+                                &events,
+                                LogLevel::Warn,
+                                &format!("хост: соединение гостя завершилось ошибкой: {error}"),
+                            );
+                        }
+                    }
+                    outgoing_message = broadcast_rx.recv() => {
+                        if let Some(message) = outgoing_message {
+                            peers.broadcast(message, None);
                         }
                     }
                     accepted = listener.accept() => {
@@ -324,13 +387,14 @@ impl NetworkEngine {
                         let _ = stream.set_nodelay(true);
                         send_status(&events, ConnectionStatus::Connecting);
                         let psk = cfg.psk;
-                        preauth.spawn(async move {
+                        let handle = preauth.spawn(async move {
                             // Слот живёт ровно столько, сколько задача
                             // рукопожатия: при отмене или завершении он
                             // вернётся в лимитер через Drop.
                             let _slot = slot;
                             preauth_host_peer(psk, stream).await
                         });
+                        preauth_pending.push(handle);
                     }
                 }
             }
@@ -339,6 +403,12 @@ impl NetworkEngine {
             // Дожидаемся реального завершения задач: после этого сокеты
             // закрыты, слоты возвращены, а события от старых попыток не придут.
             cancel_preauth_attempts(&mut preauth).await;
+            // Гости сами реагируют на watch и успевают отправить Bye.
+            let drain = async {
+                while connections.join_next().await.is_some() {}
+            };
+            let _ = tokio::time::timeout(Duration::from_secs(2), drain).await;
+            connections.abort_all();
             *outgoing.write().unwrap_or_else(|p| p.into_inner()) = None;
             let active_preauth = limiter.active_total();
             send_log(
@@ -371,6 +441,7 @@ impl NetworkEngine {
             peer_id: peer_id.clone(),
             approval,
             shutdown: shutdown_tx,
+            stopped: Arc::new(AtomicBool::new(false)),
         };
 
         self.runtime.spawn(async move {
@@ -683,10 +754,255 @@ impl Drop for PreAuthSlot {
     }
 }
 
+/// Один подключённый гость в реестре хоста.
+struct HostPeer {
+    id: String,
+    name: String,
+    ready: bool,
+    /// Hello с проверенным ключом подписи — используется для объявления
+    /// этого гостя остальным и для обучения ключам новичка.
+    hello: Message,
+    tx: mpsc::UnboundedSender<Message>,
+}
+
+struct HostPeersState {
+    peers: HashMap<String, HostPeer>,
+    /// id уже разосланных кадров: не допускаем дублирования при ретрансляции.
+    relay_seen: BoundedDedupSet,
+}
+
+/// Реестр одновременно подключённых гостей. Не привязан к одному TCP-каналу:
+/// уход любого гостя не завершает комнату и не рвёт соединения остальных.
+#[derive(Clone)]
+struct HostPeers {
+    host_name: String,
+    state: Arc<Mutex<HostPeersState>>,
+    /// Канал сообщений от UI. Активен, пока в комнате есть хотя бы один гость.
+    outgoing: Arc<RwLock<Option<mpsc::UnboundedSender<Message>>>>,
+    broadcast_tx: mpsc::UnboundedSender<Message>,
+    stopped: Arc<AtomicBool>,
+}
+
+impl HostPeers {
+    fn new(
+        host_name: String,
+        outgoing: Arc<RwLock<Option<mpsc::UnboundedSender<Message>>>>,
+        broadcast_tx: mpsc::UnboundedSender<Message>,
+        stopped: Arc<AtomicBool>,
+    ) -> Self {
+        Self {
+            host_name,
+            state: Arc::new(Mutex::new(HostPeersState {
+                peers: HashMap::new(),
+                relay_seen: BoundedDedupSet::new(4096),
+            })),
+            outgoing,
+            broadcast_tx,
+            stopped,
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, HostPeersState> {
+        self.state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Регистрирует гостя. `false` — комната заполнена или такой id уже есть.
+    fn register(&self, guest: &GuestInfo, tx: mpsc::UnboundedSender<Message>, ready: bool) -> bool {
+        let mut state = self.lock();
+        if state.peers.len() >= MAX_CONCURRENT_SESSIONS || state.peers.contains_key(&guest.id) {
+            return false;
+        }
+        state.peers.insert(
+            guest.id.clone(),
+            HostPeer {
+                id: guest.id.clone(),
+                name: guest.name.clone(),
+                ready,
+                hello: guest.hello.clone(),
+                tx,
+            },
+        );
+        if state.peers.len() == 1 && !self.stopped.load(Ordering::SeqCst) {
+            *self
+                .outgoing
+                .write()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(self.broadcast_tx.clone());
+        }
+        true
+    }
+
+    fn unregister(&self, id: &str) -> Option<HostPeer> {
+        let removed = self.lock().peers.remove(id);
+        if removed.is_some() && self.is_empty() {
+            *self
+                .outgoing
+                .write()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+        }
+        removed
+    }
+
+    fn set_ready(&self, id: &str, ready: bool) -> bool {
+        let mut state = self.lock();
+        let Some(peer) = state.peers.get_mut(id) else {
+            return false;
+        };
+        peer.ready = ready;
+        true
+    }
+
+    fn len(&self) -> usize {
+        self.lock().peers.len()
+    }
+
+    fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    fn participants(&self) -> Vec<Participant> {
+        let state = self.lock();
+        let mut participants = Vec::with_capacity(state.peers.len() + 1);
+        participants.push(Participant {
+            id: HOST_ID.to_string(),
+            name: self.host_name.clone(),
+            is_host: true,
+            ready: true,
+        });
+        for peer in state.peers.values() {
+            participants.push(Participant {
+                id: peer.id.clone(),
+                name: peer.name.clone(),
+                is_host: false,
+                ready: peer.ready,
+            });
+        }
+        participants
+    }
+
+    /// Сообщает новичку ключи подписи всех уже подключённых гостей.
+    fn announce_existing_to(&self, tx: &mpsc::UnboundedSender<Message>, newcomer: &str) {
+        let state = self.lock();
+        for (id, peer) in &state.peers {
+            if id != newcomer {
+                let _ = tx.send(peer.hello.clone());
+            }
+        }
+    }
+
+    /// Рассылает актуальный состав всем подключённым и локальному UI.
+    fn publish_participants(&self, events: &mpsc::UnboundedSender<AppEvent>) {
+        let participants = self.participants();
+        self.broadcast(
+            Message::Participants {
+                participants: participants.clone(),
+            },
+            None,
+        );
+        send_event(events, AppEvent::Participants(participants));
+    }
+
+    /// Рассылка всем, кроме `except` (обычно — отправителю кадра).
+    fn broadcast(&self, message: Message, except: Option<&str>) {
+        let mut state = self.lock();
+        state.peers.retain(|id, peer| {
+            if except == Some(id.as_str()) {
+                return true;
+            }
+            peer.tx.send(message.clone()).is_ok()
+        });
+    }
+
+    /// Ретранслирует кадр от одного гостя остальным. Отправитель его не
+    /// получает — поэтому петля ретрансляции невозможна. Повторные кадры с
+    /// тем же id отсекаются общим для комнаты дедупом.
+    fn relay(&self, message: &Message, from: &str) {
+        if !is_relayable(message) {
+            return;
+        }
+        let key = relay_key(message);
+        let mut state = self.lock();
+        if let Some(key) = key
+            && !state.relay_seen.insert(&key)
+        {
+            return;
+        }
+        for (id, peer) in &state.peers {
+            if id == from {
+                continue;
+            }
+            let _ = peer.tx.send(message.clone());
+        }
+    }
+}
+
+/// Кадры, которые хост пересылает от одного гостя остальным. `Ping`/`Pong`,
+/// `Welcome`, `Anchor` и `Participants` остаются под контролем хоста.
+/// `MediaUpdate` не ретранслируется принципиально: источник фильма — только
+/// хост, иначе любой гость мог бы подменить «фильм хоста» у остальных.
+fn is_relayable(message: &Message) -> bool {
+    matches!(
+        message,
+        Message::Chat { .. }
+            | Message::ChatImageChunk { .. }
+            | Message::ChatAck { .. }
+            | Message::ChatEdit { .. }
+            | Message::ChatDelete { .. }
+            | Message::Reaction { .. }
+            | Message::Typing { .. }
+            | Message::PlaybackCommand { .. }
+    )
+}
+
+/// Ключ дедупа ретрансляции. У кадров без id (Typing, MediaUpdate, команды)
+/// они передаются каждый раз: это события, а не сообщения с историей.
+fn relay_key(message: &Message) -> Option<String> {
+    // В ключ входит подпись: повторная правка того же сообщения с новым
+    // текстом — легитимное событие, а точный повтор кадра отсекается.
+    match message {
+        Message::Chat { id, signature, .. } => Some(format!("chat:{id}:{signature:?}")),
+        Message::ChatImageChunk {
+            message_id,
+            index,
+            signature,
+            ..
+        } => Some(format!("chunk:{message_id}:{index}:{signature:?}")),
+        Message::ChatAck {
+            ids,
+            sender_id,
+            read,
+            signature,
+            ..
+        } => Some(format!(
+            "ack:{}:{}:{}:{signature:?}",
+            sender_id.as_deref().unwrap_or(""),
+            read,
+            ids.join(",")
+        )),
+        Message::ChatEdit { id, signature, .. } => Some(format!("edit:{id}:{signature:?}")),
+        Message::ChatDelete { id, signature, .. } => Some(format!("delete:{id}:{signature:?}")),
+        Message::Reaction {
+            message_id,
+            emoji,
+            sender_id,
+            signature,
+            ..
+        } => Some(format!(
+            "reaction:{message_id}:{emoji}:{}:{signature:?}",
+            sender_id.as_deref().unwrap_or("")
+        )),
+        _ => None,
+    }
+}
+
 struct GuestInfo {
     id: String,
     name: String,
     key: Vec<u8>,
+    /// Исходный Hello: хост пересылает его остальным гостям, чтобы они
+    /// узнали ключ подписи нового участника (протокол v1 менять не нужно).
+    hello: Message,
 }
 
 struct HostInfo {
@@ -724,7 +1040,10 @@ async fn preauth_host_peer(psk: [u8; 32], stream: TcpStream) -> PreAuthResult {
         .map_err(|error| error.to_string())?
         .ok_or_else(|| "гость закрыл соединение до Hello".to_string())?;
 
-    match validate_guest_hello(hello) {
+    // Привязка к текущему ECDH-сеансу: перехваченный Hello из другой сессии
+    // с тем же PSK больше не проходит (SEC-01-1).
+    let binding = secure.binding();
+    match validate_guest_hello(hello, Some(&binding)) {
         Ok(guest) => Ok(PreAuthCandidate {
             stream: secure,
             guest,
@@ -748,6 +1067,30 @@ async fn preauth_host_peer(psk: [u8; 32], stream: TcpStream) -> PreAuthResult {
 async fn cancel_preauth_attempts(preauth: &mut JoinSet<PreAuthResult>) {
     preauth.abort_all();
     while preauth.join_next().await.is_some() {}
+}
+
+/// Комната заполнена: вежливо сообщаем кандидату и закрываем его сокет, не
+/// не показывая пользователю лишний запрос на подтверждение.
+async fn reject_full_candidate(cfg: &HostConfig, candidate: PreAuthCandidate) {
+    let PreAuthCandidate { mut stream, guest } = candidate;
+    send_log(
+        &cfg.events,
+        LogLevel::Warn,
+        &format!(
+            "хост: отклонено лишнее подключение ({MAX_CONCURRENT_SESSIONS} гостей уже в комнате): {}",
+            guest.name
+        ),
+    );
+    let _ = timeout(
+        Duration::from_secs(2),
+        stream.send_message(&Message::Error {
+            code: "room_full".into(),
+            detail: Some(format!(
+                "комната заполнена ({MAX_CONCURRENT_SESSIONS} гостей)"
+            )),
+        }),
+    )
+    .await;
 }
 
 enum HostApproval {
@@ -859,7 +1202,14 @@ async fn await_host_approval(
     }
 }
 
-fn validate_guest_hello(hello: Message) -> std::result::Result<GuestInfo, String> {
+/// `binding = Some(...)` — проверка для нового подключения (обязательный proof
+/// текущей сессии); `None` — проверка объявления уже подключённого гостя,
+/// пересланного хостом (его сессионный binding нам неизвестен).
+fn validate_guest_hello(
+    hello: Message,
+    binding: Option<&[u8; 32]>,
+) -> std::result::Result<GuestInfo, String> {
+    let hello_wire = hello.clone();
     let Message::Hello {
         protocol_version,
         role,
@@ -869,6 +1219,7 @@ fn validate_guest_hello(hello: Message) -> std::result::Result<GuestInfo, String
         media: _,
         signing_key,
         key_proof,
+        binding_proof,
     } = hello
     else {
         return Err(format!("ожидался Hello, получено {}", hello.kind()));
@@ -908,10 +1259,27 @@ fn validate_guest_hello(hello: Message) -> std::result::Result<GuestInfo, String
     if !verify_signature(&key, &payload, &proof) {
         return Err("доказательство ключа гостя не сошлось".into());
     }
+    if let Some(binding) = binding {
+        let Some(bound_proof) = binding_proof.map(|bytes| bytes.0) else {
+            return Err("Hello без привязки к сессии отклонён".into());
+        };
+        let bound_payload = signing::hello_proof_payload_with_binding(
+            PROTOCOL_VERSION,
+            Role::Guest.as_str(),
+            &device_name,
+            Some(&id),
+            &key,
+            binding,
+        );
+        if !verify_signature(&key, &bound_payload, &bound_proof) {
+            return Err("Hello привязан к другой сессии (возможен replay)".into());
+        }
+    }
     Ok(GuestInfo {
         id,
         name: display_name,
         key,
+        hello: hello_wire,
     })
 }
 
@@ -1005,6 +1373,16 @@ async fn guest_connect_once(
     );
     let proof = signing::sign(&*cfg.identity, &payload)
         .map_err(|error| ConnectFailure::fatal(error.to_string()))?;
+    let bound_payload = signing::hello_proof_payload_with_binding(
+        PROTOCOL_VERSION,
+        Role::Guest.as_str(),
+        &device_name,
+        Some(&cfg.device_id),
+        &public_key,
+        &secure.binding(),
+    );
+    let bound_proof = signing::sign(&*cfg.identity, &bound_payload)
+        .map_err(|error| ConnectFailure::fatal(error.to_string()))?;
     let hello = Message::Hello {
         protocol_version: PROTOCOL_VERSION,
         role: Role::Guest,
@@ -1014,6 +1392,7 @@ async fn guest_connect_once(
         media: None,
         signing_key: Some(Bytes(public_key)),
         key_proof: Some(proof),
+        binding_proof: Some(bound_proof),
     };
     timeout(Duration::from_secs(5), secure.send_message(&hello))
         .await
@@ -1088,15 +1467,19 @@ fn apply_playback_command(platform: &Arc<dyn Platform>, action: PlaybackAction, 
     }
 }
 
-async fn run_host_connection(
+/// Одно гостевое соединение хоста. Реестр `peers` общий для всех гостей:
+/// ретрансляция идёт мимо отправителя, а уход этого гостя не затрагивает
+/// остальные соединения и сам listener.
+async fn run_host_peer(
     cfg: HostConfig,
     stream: SecureStream<TcpStream>,
     guest: GuestInfo,
-    outgoing: &Arc<RwLock<Option<mpsc::UnboundedSender<Message>>>>,
-    media: &Arc<Mutex<Option<MediaInfo>>>,
+    peers: HostPeers,
+    media: Arc<Mutex<Option<MediaInfo>>>,
     mut shutdown_rx: watch::Receiver<bool>,
 ) {
-    let host_id = HOST_ID.to_string();
+    let guest_id = guest.id.clone();
+    let guest_name = guest.name.clone();
     let (mut writer, mut reader) = stream.split();
     let (out_tx, mut out_rx) = mpsc::unbounded_channel::<Message>();
 
@@ -1127,13 +1510,25 @@ async fn run_host_connection(
         }
     });
 
-    *outgoing.write().unwrap_or_else(|p| p.into_inner()) = Some(out_tx.clone());
+    if !peers.register(&guest, out_tx.clone(), true) {
+        let _ = out_tx.send(Message::Error {
+            code: "room_full".into(),
+            detail: Some(format!(
+                "комната заполнена ({MAX_CONCURRENT_SESSIONS} гостей)"
+            )),
+        });
+        drop(out_tx);
+        writer_task.abort();
+        reader_task.abort();
+        return;
+    }
+
     send_status(&cfg.events, ConnectionStatus::Connected);
     send_event(
         &cfg.events,
         AppEvent::PeerJoined {
-            id: guest.id.clone(),
-            name: guest.name.clone(),
+            id: guest_id.clone(),
+            name: guest_name.clone(),
             room_id: cfg.room_id.clone(),
             host_key: None,
         },
@@ -1141,35 +1536,32 @@ async fn run_host_connection(
     send_log(
         &cfg.events,
         LogLevel::Info,
-        &format!("хост: гость подключён: {}", guest.name),
+        &format!("хост: гость подключён: {guest_name}"),
     );
 
-    let participants = vec![
-        Participant {
-            id: host_id.clone(),
-            name: cfg.device_name.clone(),
-            is_host: true,
-            ready: true,
-        },
-        Participant {
-            id: guest.id.clone(),
-            name: guest.name.clone(),
-            is_host: false,
-            ready: true,
-        },
-    ];
-    let _ = out_tx.send(Message::Participants {
-        participants: participants.clone(),
-    });
-    send_event(&cfg.events, AppEvent::Participants(participants));
+    // Ключи подписи участников распространяются через уже проверенные
+    // Hello: новичок узнаёт о старых гостях, старые — о новичке. Так подписи
+    // ретранслируемых сообщений проверяются без изменений семантики v1.
+    peers.announce_existing_to(&out_tx, &guest_id);
+    peers.broadcast(guest.hello.clone(), Some(&guest_id));
+    peers.publish_participants(&cfg.events);
 
     let join_at = crate::events::now_millis();
+    // Присоединившийся уже создаёт у себя системное сообщение о входе.
+    peers.broadcast(
+        Message::System {
+            kind: "join".into(),
+            actor_name: Some(guest_name.clone()),
+            at_millis: join_at,
+        },
+        Some(&guest_id),
+    );
     let _ = local_system_message(
         &cfg.events,
         &cfg.store,
         &cfg.room_id,
         "join",
-        &guest.name,
+        &guest_name,
         join_at,
     );
 
@@ -1180,11 +1572,11 @@ async fn run_host_connection(
 
     let mut recv = ChatReceiver::new(
         cfg.room_id.clone(),
-        host_id.clone(),
+        HOST_ID.to_string(),
         cfg.device_name.clone(),
         cfg.identity.clone(),
-        guest.id.clone(),
-        guest.name.clone(),
+        guest_id.clone(),
+        guest_name.clone(),
         guest.key.clone(),
         cfg.store.clone(),
         cfg.events.clone(),
@@ -1216,12 +1608,21 @@ async fn run_host_connection(
                 match incoming {
                     Some(Ok(Some(message))) => {
                         last_inbound = Instant::now();
-                        let keep = handle_host_message(
+                        // Ретранслируем исходный кадр только после того, как
+                        // хост проверил его подпись: иначе поддельный кадр
+                        // отравил бы общий дедуп и заглушил легальный.
+                        let wire = message.clone();
+                        let (keep, relay) = handle_host_message(
                             message,
                             &mut recv,
                             &out_tx,
                             &cfg,
+                            &peers,
+                            &guest_id,
                         );
+                        if relay {
+                            peers.relay(&wire, &guest_id);
+                        }
                         if !keep {
                             break;
                         }
@@ -1274,37 +1675,58 @@ async fn run_host_connection(
         });
         tokio::time::sleep(Duration::from_millis(40)).await;
     }
-    *outgoing.write().unwrap_or_else(|p| p.into_inner()) = None;
     drop(out_tx);
     writer_task.abort();
     reader_task.abort();
 
-    local_system_message(
-        &cfg.events,
-        &cfg.store,
-        &cfg.room_id,
-        "leave",
-        &guest.name,
-        crate::events::now_millis(),
-    );
+    // Уход одного гостя: обновляем состав у всех оставшихся, но не трогаем
+    // ни listener, ни чужие TCP-соединения.
+    peers.unregister(&guest_id);
+    peers.publish_participants(&cfg.events);
     if !shutting_down {
+        let left_at = crate::events::now_millis();
+        peers.broadcast(
+            Message::System {
+                kind: "leave".into(),
+                actor_name: Some(guest_name.clone()),
+                at_millis: left_at,
+            },
+            None,
+        );
+        local_system_message(
+            &cfg.events,
+            &cfg.store,
+            &cfg.room_id,
+            "leave",
+            &guest_name,
+            left_at,
+        );
         send_event(
             &cfg.events,
             AppEvent::PeerLeft {
-                name: guest.name.clone(),
+                name: guest_name.clone(),
                 room_id: cfg.room_id.clone(),
             },
         );
+        if peers.is_empty() {
+            send_status(&cfg.events, ConnectionStatus::Waiting);
+        }
     }
     send_log(&cfg.events, LogLevel::Info, "хост: соединение завершено");
 }
 
+/// Обработка кадра от гостя. Возвращает (`keep_connection`, `relay`):
+/// ретранслировать можно только кадр, прошедший проверку подписи.
+#[allow(clippy::too_many_arguments)]
 fn handle_host_message(
     message: Message,
     recv: &mut ChatReceiver,
     out_tx: &mpsc::UnboundedSender<Message>,
     cfg: &HostConfig,
-) -> bool {
+    peers: &HostPeers,
+    peer_id: &str,
+) -> (bool, bool) {
+    let mut relay = false;
     match message {
         Message::Ping { nonce, .. } => {
             let received = now_nanos();
@@ -1322,8 +1744,9 @@ fn handle_host_message(
             signature,
         } => {
             if recv.verify_playback_command(action, position_ms, sender_id, sender_key, signature) {
+                relay = true;
                 apply_playback_command(&cfg.platform, action, position_ms);
-                let _ = out_tx.send(anchor_message(&cfg.platform));
+                peers.broadcast(anchor_message(&cfg.platform), None);
                 send_log(
                     &cfg.events,
                     LogLevel::Info,
@@ -1348,18 +1771,20 @@ fn handle_host_message(
             sender_name,
             sender_key,
             signature,
-        } => recv.handle_chat(
-            id,
-            text,
-            sent_at_millis,
-            reply_to,
-            image,
-            image_chunks,
-            sender_id,
-            sender_name,
-            sender_key,
-            signature,
-        ),
+        } => {
+            relay = recv.handle_chat(
+                id,
+                text,
+                sent_at_millis,
+                reply_to,
+                image,
+                image_chunks,
+                sender_id,
+                sender_name,
+                sender_key,
+                signature,
+            )
+        }
         Message::ChatImageChunk {
             message_id,
             index,
@@ -1368,9 +1793,11 @@ fn handle_host_message(
             sender_id,
             sender_key,
             signature,
-        } => recv.handle_chunk(
-            message_id, index, total, data, sender_id, sender_key, signature,
-        ),
+        } => {
+            relay = recv.handle_chunk(
+                message_id, index, total, data, sender_id, sender_key, signature,
+            )
+        }
         Message::ChatAck {
             ids,
             read,
@@ -1378,20 +1805,20 @@ fn handle_host_message(
             sender_key,
             to,
             signature,
-        } => recv.handle_ack(ids, read, sender_id, sender_key, to, signature),
+        } => relay = recv.handle_ack(ids, read, sender_id, sender_key, to, signature),
         Message::ChatEdit {
             id,
             text,
             sender_id,
             sender_key,
             signature,
-        } => recv.handle_edit(id, text, sender_id, sender_key, signature),
+        } => relay = recv.handle_edit(id, text, sender_id, sender_key, signature),
         Message::ChatDelete {
             id,
             sender_id,
             sender_key,
             signature,
-        } => recv.handle_delete(id, sender_id, sender_key, signature),
+        } => relay = recv.handle_delete(id, sender_id, sender_key, signature),
         Message::Reaction {
             message_id,
             emoji,
@@ -1399,12 +1826,12 @@ fn handle_host_message(
             sender_name: _,
             sender_key,
             signature,
-        } => recv.handle_reaction(message_id, emoji, sender_id, sender_key, signature),
+        } => relay = recv.handle_reaction(message_id, emoji, sender_id, sender_key, signature),
         Message::Typing {
             active,
             sender_id,
             sender_name,
-        } => recv.handle_typing(active, sender_id, sender_name),
+        } => relay = recv.handle_typing(active, sender_id, sender_name),
         Message::System { .. } => {
             send_log(
                 &cfg.events,
@@ -1418,7 +1845,7 @@ fn handle_host_message(
                 LogLevel::Info,
                 &format!("хост: гость попрощался ({})", reason.unwrap_or_default()),
             );
-            return false;
+            return (false, false);
         }
         Message::Error { code, detail } => {
             send_log(
@@ -1430,11 +1857,32 @@ fn handle_host_message(
                 ),
             );
         }
-        Message::Pong { .. }
-        | Message::Anchor { .. }
-        | Message::MediaUpdate { .. }
-        | Message::Ready { .. }
-        | Message::Participants { .. } => {}
+        Message::Ready { ready } => {
+            if peers.set_ready(peer_id, ready) {
+                peers.publish_participants(&cfg.events);
+                send_log(
+                    &cfg.events,
+                    LogLevel::Info,
+                    &format!(
+                        "хост: {} {}",
+                        peer_id,
+                        if ready {
+                            "готов"
+                        } else {
+                            "не готов"
+                        }
+                    ),
+                );
+            }
+        }
+        Message::MediaUpdate { .. } => {
+            send_log(
+                &cfg.events,
+                LogLevel::Warn,
+                "хост: медиа от гостя отклонено — источник фильма только хост",
+            );
+        }
+        Message::Pong { .. } | Message::Anchor { .. } | Message::Participants { .. } => {}
         Message::Hello { .. } | Message::Welcome { .. } => {
             send_log(
                 &cfg.events,
@@ -1443,7 +1891,7 @@ fn handle_host_message(
             );
         }
     }
-    true
+    (true, relay)
 }
 
 fn guest_tick(
@@ -1782,12 +2230,23 @@ fn handle_guest_message(
                 sent_at_nanos: now_nanos(),
             });
         }
-        Message::System { .. } => {
-            send_log(
-                &cfg.events,
-                LogLevel::Warn,
-                "гость: сетевое системное сообщение отклонено",
-            );
+        Message::System {
+            kind,
+            actor_name,
+            at_millis,
+        } => {
+            // Системные кадры шлёт только хост по защищённому каналу; гости
+            // их не ретранслируют, поэтому подмена здесь невозможна.
+            if let Some(actor) = actor_name {
+                local_system_message(
+                    &cfg.events,
+                    &cfg.store,
+                    &cfg.room_id,
+                    &kind,
+                    &actor,
+                    at_millis,
+                );
+            }
         }
         Message::Chat {
             id,
@@ -1800,18 +2259,20 @@ fn handle_guest_message(
             sender_name,
             sender_key,
             signature,
-        } => recv.handle_chat(
-            id,
-            text,
-            sent_at_millis,
-            reply_to,
-            image,
-            image_chunks,
-            sender_id,
-            sender_name,
-            sender_key,
-            signature,
-        ),
+        } => {
+            let _ = recv.handle_chat(
+                id,
+                text,
+                sent_at_millis,
+                reply_to,
+                image,
+                image_chunks,
+                sender_id,
+                sender_name,
+                sender_key,
+                signature,
+            );
+        }
         Message::ChatImageChunk {
             message_id,
             index,
@@ -1820,9 +2281,11 @@ fn handle_guest_message(
             sender_id,
             sender_key,
             signature,
-        } => recv.handle_chunk(
-            message_id, index, total, data, sender_id, sender_key, signature,
-        ),
+        } => {
+            let _ = recv.handle_chunk(
+                message_id, index, total, data, sender_id, sender_key, signature,
+            );
+        }
         Message::ChatAck {
             ids,
             read,
@@ -1830,20 +2293,26 @@ fn handle_guest_message(
             sender_key,
             to,
             signature,
-        } => recv.handle_ack(ids, read, sender_id, sender_key, to, signature),
+        } => {
+            let _ = recv.handle_ack(ids, read, sender_id, sender_key, to, signature);
+        }
         Message::ChatEdit {
             id,
             text,
             sender_id,
             sender_key,
             signature,
-        } => recv.handle_edit(id, text, sender_id, sender_key, signature),
+        } => {
+            let _ = recv.handle_edit(id, text, sender_id, sender_key, signature);
+        }
         Message::ChatDelete {
             id,
             sender_id,
             sender_key,
             signature,
-        } => recv.handle_delete(id, sender_id, sender_key, signature),
+        } => {
+            let _ = recv.handle_delete(id, sender_id, sender_key, signature);
+        }
         Message::Reaction {
             message_id,
             emoji,
@@ -1851,13 +2320,19 @@ fn handle_guest_message(
             sender_name: _,
             sender_key,
             signature,
-        } => recv.handle_reaction(message_id, emoji, sender_id, sender_key, signature),
+        } => {
+            let _ = recv.handle_reaction(message_id, emoji, sender_id, sender_key, signature);
+        }
         Message::Typing {
             active,
             sender_id,
             sender_name,
-        } => recv.handle_typing(active, sender_id, sender_name),
+        } => {
+            let _ = recv.handle_typing(active, sender_id, sender_name);
+        }
         Message::Participants { participants } => {
+            // Состав — authoritative список хоста: забываем ключи ушедших.
+            recv.retain_peers(&participants);
             send_event(&cfg.events, AppEvent::Participants(participants));
         }
         Message::Bye { reason } => {
@@ -1878,8 +2353,47 @@ fn handle_guest_message(
                 ),
             );
         }
-        Message::PlaybackCommand { .. } | Message::Ready { .. } => {}
-        Message::Hello { .. } | Message::Welcome { .. } => {}
+        Message::PlaybackCommand {
+            action,
+            position_ms,
+            sender_id,
+            sender_key,
+            signature,
+        } => {
+            // Хост ретранслирует команды гостей: применяем только после
+            // проверки подписи авторизованного отправителя.
+            if recv.verify_playback_command(action, position_ms, sender_id, sender_key, signature) {
+                apply_playback_command(&cfg.platform, action, position_ms);
+            } else {
+                send_log(
+                    &cfg.events,
+                    LogLevel::Warn,
+                    "гость: отклонена команда плеера с неверной подписью",
+                );
+            }
+        }
+        Message::Ready { .. } => {}
+        Message::Hello { .. } => {
+            // Хост пересылает Hello нового гостя, чтобы остальные могли
+            // проверять его подписи; ключ уже проверен хостом, но
+            // проверяем его ещё раз и на месте.
+            match validate_guest_hello(message.clone(), None) {
+                Ok(peer) => {
+                    recv.add_peer(peer.id.clone(), peer.name.clone(), peer.key);
+                    send_log(
+                        &cfg.events,
+                        LogLevel::Info,
+                        &format!("гость: в комнате новый участник: {}", peer.name),
+                    );
+                }
+                Err(reason) => send_log(
+                    &cfg.events,
+                    LogLevel::Warn,
+                    &format!("гость: объявление участника отклонено: {reason}"),
+                ),
+            }
+        }
+        Message::Welcome { .. } => {}
     }
     true
 }
@@ -1901,9 +2415,13 @@ struct ChatReceiver {
     #[allow(dead_code)]
     local_name: String,
     local_key: Vec<u8>,
+    /// Основной собеседник (хост у гостя, гость у хоста).
     peer_id: String,
     peer_name: String,
     peer_key: Vec<u8>,
+    /// Все доверенные отправители комнаты: id → (имя, ключ подписи).
+    /// Помимо основного собеседника содержит других подключённых гостей.
+    peers: HashMap<String, (String, Vec<u8>)>,
     identity: Arc<dyn DeviceSigner>,
     store: Arc<Mutex<Store>>,
     events: mpsc::UnboundedSender<AppEvent>,
@@ -1911,7 +2429,8 @@ struct ChatReceiver {
     assembler: ImageAssembler,
     dedup: BoundedDedupSet,
     pending: HashMap<String, PendingChat>,
-    ack_queue: Vec<String>,
+    /// (id сообщения, кому адресован ack — автору сообщения).
+    ack_queue: Vec<(String, String)>,
 }
 
 impl ChatReceiver {
@@ -1928,6 +2447,8 @@ impl ChatReceiver {
         events: mpsc::UnboundedSender<AppEvent>,
     ) -> Self {
         let local_key = identity.public_key();
+        let mut peers = HashMap::new();
+        peers.insert(peer_id.clone(), (peer_name.clone(), peer_key.clone()));
         Self {
             room_id,
             local_id,
@@ -1936,6 +2457,7 @@ impl ChatReceiver {
             peer_id,
             peer_name,
             peer_key,
+            peers,
             identity,
             store,
             events,
@@ -1945,6 +2467,18 @@ impl ChatReceiver {
             pending: HashMap::new(),
             ack_queue: Vec::new(),
         }
+    }
+
+    /// Регистрирует ключ подписи ещё одного участника комнаты.
+    fn add_peer(&mut self, id: String, name: String, key: Vec<u8>) {
+        self.peers.insert(id, (name, key));
+    }
+
+    /// Состав изменился: забываем ключи гостей, которых больше нет.
+    fn retain_peers(&mut self, participants: &[Participant]) {
+        let ids: Vec<String> = participants.iter().map(|p| p.id.clone()).collect();
+        self.peers
+            .retain(|id, _| id == &self.peer_id || ids.contains(id));
     }
 
     fn log(&self, level: LogLevel, message: &str) {
@@ -1958,23 +2492,30 @@ impl ChatReceiver {
         signature: Option<&Bytes>,
         payload: &[u8],
     ) -> bool {
-        if sender_id != Some(self.peer_id.as_str()) {
+        let Some(id) = sender_id else {
             return false;
-        }
+        };
+        let Some((_, expected_key)) = self.peers.get(id) else {
+            return false;
+        };
         let Some(key) = sender_key else {
             return false;
         };
-        if key.0 != self.peer_key {
+        if key.0.as_slice() != expected_key.as_slice() {
             return false;
         }
         signing::verify(&mut self.key_cache, Some(key), signature, payload)
     }
 
     fn sender_fields_match(&self, sender_id: Option<&str>, sender_key: Option<&Bytes>) -> bool {
-        sender_id == Some(self.peer_id.as_str())
-            && sender_key
-                .map(|key| key.0.as_slice() == self.peer_key.as_slice())
+        let Some(id) = sender_id else {
+            return false;
+        };
+        self.peers.get(id).is_some_and(|(_, expected)| {
+            sender_key
+                .map(|key| key.0.as_slice() == expected.as_slice())
                 .unwrap_or(false)
+        })
     }
 
     fn finish_message(&mut self, message: ChatMessage) {
@@ -1996,7 +2537,11 @@ impl ChatReceiver {
                 name: None,
             },
         );
-        self.ack_queue.push(message.id.clone());
+        let recipient = message
+            .sender_id
+            .clone()
+            .unwrap_or_else(|| self.peer_id.clone());
+        self.ack_queue.push((message.id.clone(), recipient));
         send_event(&self.events, AppEvent::MessageUpsert { message });
     }
 
@@ -2007,14 +2552,20 @@ impl ChatReceiver {
         sent_at_millis: i64,
         reply_to: Option<String>,
         image: Option<Vec<u8>>,
+        sender_id: &str,
     ) -> ChatMessage {
         let mut message = ChatMessage::new_text(id, &self.room_id, text, sent_at_millis, false);
         message.status = MessageStatus::Delivered;
         message.reply_to = reply_to;
         message.image = image;
-        message.sender_id = Some(self.peer_id.clone());
-        message.sender_name = Some(self.peer_name.clone());
-        message.sender_key = Some(self.peer_key.clone());
+        let (name, key) = self
+            .peers
+            .get(sender_id)
+            .cloned()
+            .unwrap_or_else(|| (self.peer_name.clone(), self.peer_key.clone()));
+        message.sender_id = Some(sender_id.to_string());
+        message.sender_name = Some(name);
+        message.sender_key = Some(key);
         message
     }
 
@@ -2031,26 +2582,26 @@ impl ChatReceiver {
         sender_name: Option<String>,
         sender_key: Option<Bytes>,
         signature: Option<Bytes>,
-    ) {
+    ) -> bool {
         let _ = sender_name;
         if id.is_empty() || id.len() > 80 || text.chars().count() > 4000 {
             self.log(
                 LogLevel::Warn,
                 "чат: отклонено сообщение с некорректными полями",
             );
-            return;
+            return false;
         }
         if self.dedup.contains(&id) || self.pending.contains_key(&id) {
-            return;
+            return false;
         }
         if let Some(chunks) = image_chunks {
             if image.is_some() || chunks == 0 || chunks as usize > MAX_IMAGE_CHUNKS {
                 self.log(LogLevel::Warn, "чат: некорректное число частей фото");
-                return;
+                return false;
             }
             if !self.sender_fields_match(sender_id.as_deref(), sender_key.as_ref()) {
                 self.log(LogLevel::Warn, "чат: чужой отправитель фото");
-                return;
+                return false;
             }
             if signature
                 .as_ref()
@@ -2058,11 +2609,11 @@ impl ChatReceiver {
                 .unwrap_or(true)
             {
                 self.log(LogLevel::Warn, "чат: фото без подписи отклонено");
-                return;
+                return false;
             }
             if self.pending.len() >= 16 {
                 self.log(LogLevel::Warn, "чат: слишком много незавершённых фото");
-                return;
+                return false;
             }
             self.pending.insert(
                 id.clone(),
@@ -2077,14 +2628,16 @@ impl ChatReceiver {
                     signature,
                 },
             );
-            return;
+            // Заголовок фото прошёл проверку полей и ключа отправителя;
+            // полная подпись проверяется после сборки всех частей.
+            return true;
         }
 
         let image_bytes = match &image {
             Some(bytes) => {
                 if validate_image(&bytes.0).is_err() {
                     self.log(LogLevel::Warn, "чат: фото не прошло проверку");
-                    return;
+                    return false;
                 }
                 Some(bytes.0.clone())
             }
@@ -2105,10 +2658,12 @@ impl ChatReceiver {
             &payload,
         ) {
             self.log(LogLevel::Warn, "чат: подпись сообщения не сошлась");
-            return;
+            return false;
         }
-        let message = self.build_message(id, text, sent_at_millis, reply_to, image_bytes);
+        let sender = sender_id.as_deref().unwrap_or(&self.peer_id);
+        let message = self.build_message(id, text, sent_at_millis, reply_to, image_bytes, sender);
         self.finish_message(message);
+        true
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2121,16 +2676,16 @@ impl ChatReceiver {
         sender_id: Option<String>,
         sender_key: Option<Bytes>,
         signature: Option<Bytes>,
-    ) {
+    ) -> bool {
         let Some(expected_total) = self.pending.get(&message_id).map(|p| p.image_chunks) else {
             self.log(LogLevel::Warn, "чат: часть фото без заголовка сообщения");
-            return;
+            return false;
         };
         if total != expected_total {
             self.pending.remove(&message_id);
             self.assembler.cancel(&message_id);
             self.log(LogLevel::Warn, "чат: число частей фото не совпало");
-            return;
+            return false;
         }
         let payload =
             signing::chunk_payload(&message_id, index, total, &data.0, sender_id.as_deref());
@@ -2143,7 +2698,7 @@ impl ChatReceiver {
             self.pending.remove(&message_id);
             self.assembler.cancel(&message_id);
             self.log(LogLevel::Warn, "чат: подпись части фото не сошлась");
-            return;
+            return false;
         }
         match self
             .assembler
@@ -2151,7 +2706,7 @@ impl ChatReceiver {
         {
             Ok(Some(image)) => {
                 let Some(meta) = self.pending.remove(&message_id) else {
-                    return;
+                    return false;
                 };
                 let payload = signing::chat_payload(
                     &meta.id,
@@ -2168,22 +2723,26 @@ impl ChatReceiver {
                     &payload,
                 ) {
                     self.log(LogLevel::Warn, "чат: подпись фото не сошлась");
-                    return;
+                    return false;
                 }
+                let sender = meta.sender_id.as_deref().unwrap_or(&self.peer_id);
                 let message = self.build_message(
                     meta.id,
                     meta.text,
                     meta.sent_at_millis,
                     meta.reply_to,
                     Some(image),
+                    sender,
                 );
                 self.finish_message(message);
+                true
             }
-            Ok(None) => {}
+            Ok(None) => true,
             Err(error) => {
                 self.pending.remove(&message_id);
                 self.assembler.cancel(&message_id);
                 self.log(LogLevel::Warn, &format!("чат: ошибка сборки фото: {error}"));
+                false
             }
         }
     }
@@ -2196,13 +2755,9 @@ impl ChatReceiver {
         sender_key: Option<Bytes>,
         to: Option<String>,
         signature: Option<Bytes>,
-    ) {
+    ) -> bool {
         if ids.is_empty() || ids.len() > 512 {
-            return;
-        }
-        if to.as_deref() != Some(self.local_id.as_str()) {
-            self.log(LogLevel::Warn, "чат: ack адресован не нам");
-            return;
+            return false;
         }
         let payload = signing::ack_payload(&ids, read, sender_id.as_deref(), to.as_deref());
         if !self.verify_peer(
@@ -2212,9 +2767,15 @@ impl ChatReceiver {
             &payload,
         ) {
             self.log(LogLevel::Warn, "чат: подпись ack не сошлась");
-            return;
+            return false;
+        }
+        // В комнате с несколькими гостями ack может быть адресован другому
+        // участнику: такой кадр ретранслируется, но локально не применяется.
+        if to.as_deref() != Some(self.local_id.as_str()) {
+            return true;
         }
         send_event(&self.events, AppEvent::Ack { ids, read });
+        true
     }
 
     fn handle_edit(
@@ -2224,9 +2785,9 @@ impl ChatReceiver {
         sender_id: Option<String>,
         sender_key: Option<Bytes>,
         signature: Option<Bytes>,
-    ) {
+    ) -> bool {
         if text.chars().count() > 4000 {
-            return;
+            return false;
         }
         let payload = signing::edit_payload(&id, &text, sender_id.as_deref());
         if !self.verify_peer(
@@ -2236,26 +2797,29 @@ impl ChatReceiver {
             &payload,
         ) {
             self.log(LogLevel::Warn, "чат: подпись правки не сошлась");
-            return;
+            return false;
         }
         let target = {
             let Ok(store) = self.store.lock() else {
-                return;
+                return false;
             };
             store.message(&self.room_id, &id).ok().flatten()
         };
         let Some(target) = target else {
             self.log(LogLevel::Warn, "чат: правка несуществующего сообщения");
-            return;
+            return false;
         };
+        let author = sender_id.as_deref();
+        let key_matches =
+            sender_key.is_some_and(|key| target.sender_key.as_deref() == Some(key.0.as_slice()));
         if target.is_mine
             || target.is_system
             || target.deleted
-            || target.sender_id.as_deref() != Some(self.peer_id.as_str())
-            || target.sender_key.as_deref() != Some(self.peer_key.as_slice())
+            || (author.is_some() && target.sender_id.as_deref() != author)
+            || !key_matches
         {
             self.log(LogLevel::Warn, "чат: попытка править чужое сообщение");
-            return;
+            return false;
         }
         let at = crate::events::now_millis();
         if let Ok(store) = self.store.lock() {
@@ -2269,6 +2833,7 @@ impl ChatReceiver {
                 edited_at_millis: at,
             },
         );
+        true
     }
 
     fn handle_delete(
@@ -2277,7 +2842,7 @@ impl ChatReceiver {
         sender_id: Option<String>,
         sender_key: Option<Bytes>,
         signature: Option<Bytes>,
-    ) {
+    ) -> bool {
         let payload = signing::delete_payload(&id, sender_id.as_deref());
         if !self.verify_peer(
             sender_id.as_deref(),
@@ -2286,29 +2851,33 @@ impl ChatReceiver {
             &payload,
         ) {
             self.log(LogLevel::Warn, "чат: подпись удаления не сошлась");
-            return;
+            return false;
         }
         let target = {
             let Ok(store) = self.store.lock() else {
-                return;
+                return false;
             };
             store.message(&self.room_id, &id).ok().flatten()
         };
         let Some(target) = target else {
-            return;
+            return false;
         };
+        let author = sender_id.as_deref();
+        let key_matches =
+            sender_key.is_some_and(|key| target.sender_key.as_deref() == Some(key.0.as_slice()));
         if target.is_mine
             || target.is_system
-            || target.sender_id.as_deref() != Some(self.peer_id.as_str())
-            || target.sender_key.as_deref() != Some(self.peer_key.as_slice())
+            || (author.is_some() && target.sender_id.as_deref() != author)
+            || !key_matches
         {
             self.log(LogLevel::Warn, "чат: попытка удалить чужое сообщение");
-            return;
+            return false;
         }
         if let Ok(store) = self.store.lock() {
             let _ = store.delete_message(&id);
         }
         send_event(&self.events, AppEvent::MessageDeleted { id });
+        true
     }
 
     fn handle_reaction(
@@ -2318,9 +2887,9 @@ impl ChatReceiver {
         sender_id: Option<String>,
         sender_key: Option<Bytes>,
         signature: Option<Bytes>,
-    ) {
+    ) -> bool {
         if emoji.is_empty() || emoji.chars().count() > 16 {
-            return;
+            return false;
         }
         let payload = signing::reaction_payload(&message_id, &emoji, sender_id.as_deref());
         if !self.verify_peer(
@@ -2330,11 +2899,11 @@ impl ChatReceiver {
             &payload,
         ) {
             self.log(LogLevel::Warn, "чат: подпись реакции не сошлась");
-            return;
+            return false;
         }
         let exists = {
             let Ok(store) = self.store.lock() else {
-                return;
+                return false;
             };
             store
                 .message(&self.room_id, &message_id)
@@ -2344,10 +2913,11 @@ impl ChatReceiver {
                 .unwrap_or(false)
         };
         if !exists {
-            return;
+            return false;
         }
+        let reactor = sender_id.as_deref().unwrap_or(&self.peer_id);
         if let Ok(store) = self.store.lock() {
-            let _ = store.set_reaction(&message_id, &emoji, &self.peer_id, true);
+            let _ = store.set_reaction(&message_id, &emoji, reactor, true);
         }
         send_event(
             &self.events,
@@ -2356,6 +2926,7 @@ impl ChatReceiver {
                 emoji,
             },
         );
+        true
     }
 
     fn handle_typing(
@@ -2363,18 +2934,22 @@ impl ChatReceiver {
         active: bool,
         sender_id: Option<String>,
         sender_name: Option<String>,
-    ) {
+    ) -> bool {
+        let Some(id) = sender_id.as_deref() else {
+            return false;
+        };
+        let Some((name, _)) = self.peers.get(id).cloned() else {
+            return false;
+        };
         let _ = sender_name;
-        if sender_id.as_deref() != Some(self.peer_id.as_str()) {
-            return;
-        }
         send_event(
             &self.events,
             AppEvent::Typing {
                 active,
-                name: Some(self.peer_name.clone()),
+                name: Some(name),
             },
         );
+        true
     }
 
     fn verify_playback_command(
@@ -2397,23 +2972,31 @@ impl ChatReceiver {
         )
     }
 
+    /// Один ack на каждого автора сообщений: адресат входит в подпись, поэтому
+    /// нельзя просто разослать общий ack всем участникам комнаты.
     fn flush_ack(&mut self, out_tx: &mpsc::UnboundedSender<Message>) {
         if self.ack_queue.is_empty() {
             return;
         }
-        let ids = std::mem::take(&mut self.ack_queue);
-        let payload = signing::ack_payload(&ids, false, Some(&self.local_id), Some(&self.peer_id));
-        let Ok(signature) = signing::sign(&*self.identity, &payload) else {
-            return;
-        };
-        let _ = out_tx.send(Message::ChatAck {
-            ids,
-            read: false,
-            sender_id: Some(self.local_id.clone()),
-            sender_key: Some(Bytes(self.local_key.clone())),
-            to: Some(self.peer_id.clone()),
-            signature: Some(signature),
-        });
+        let queue = std::mem::take(&mut self.ack_queue);
+        let mut groups: HashMap<String, Vec<String>> = HashMap::new();
+        for (id, recipient) in queue {
+            groups.entry(recipient).or_default().push(id);
+        }
+        for (to, ids) in groups {
+            let payload = signing::ack_payload(&ids, false, Some(&self.local_id), Some(&to));
+            let Ok(signature) = signing::sign(&*self.identity, &payload) else {
+                continue;
+            };
+            let _ = out_tx.send(Message::ChatAck {
+                ids,
+                read: false,
+                sender_id: Some(self.local_id.clone()),
+                sender_key: Some(Bytes(self.local_key.clone())),
+                to: Some(to),
+                signature: Some(signature),
+            });
+        }
     }
 }
 
@@ -2520,6 +3103,70 @@ mod tests {
         // Слот с другого IP освобождён — новый адрес снова проходит.
         drop(third);
         assert!(limiter.try_acquire(v4(4)).is_some());
+    }
+
+    #[test]
+    fn replayed_hello_from_another_session_is_rejected() {
+        use trainchat_core::crypto::identity::SoftwareIdentity;
+
+        let identity = SoftwareIdentity::generate();
+        let key = identity.public_key();
+        let (name, id) = ("Гость", "guest-replay");
+        let session_a = [11u8; 32];
+        let session_b = [22u8; 32];
+        let legacy = signing::hello_proof_payload(
+            PROTOCOL_VERSION,
+            Role::Guest.as_str(),
+            name,
+            Some(id),
+            &key,
+        );
+        let bound = signing::hello_proof_payload_with_binding(
+            PROTOCOL_VERSION,
+            Role::Guest.as_str(),
+            name,
+            Some(id),
+            &key,
+            &session_a,
+        );
+        let hello = Message::Hello {
+            protocol_version: PROTOCOL_VERSION,
+            role: Role::Guest,
+            device_name: name.into(),
+            device_id: Some(id.into()),
+            auth_token: None,
+            media: None,
+            signing_key: Some(Bytes(key.clone())),
+            key_proof: Some(signing::sign(&identity, &legacy).unwrap()),
+            binding_proof: Some(signing::sign(&identity, &bound).unwrap()),
+        };
+
+        // В своей сессии кадр проходит.
+        assert!(validate_guest_hello(hello.clone(), Some(&session_a)).is_ok());
+        // Перехваченный кадр в другой сессии с тем же PSK — replay, отклоняем.
+        let error = match validate_guest_hello(hello, Some(&session_b)) {
+            Ok(_) => panic!("replay Hello должен быть отклонён"),
+            Err(error) => error,
+        };
+        assert!(error.contains("другой сессии"), "{error}");
+
+        // И кадр вообще без привязки к сессии не проходит новый хост.
+        let without_binding = Message::Hello {
+            protocol_version: PROTOCOL_VERSION,
+            role: Role::Guest,
+            device_name: name.into(),
+            device_id: Some(id.into()),
+            auth_token: None,
+            media: None,
+            signing_key: Some(Bytes(key.clone())),
+            key_proof: Some(signing::sign(&identity, &legacy).unwrap()),
+            binding_proof: None,
+        };
+        let error = match validate_guest_hello(without_binding, Some(&session_a)) {
+            Ok(_) => panic!("Hello без привязки к сессии должен быть отклонён"),
+            Err(error) => error,
+        };
+        assert!(error.contains("привязки"), "{error}");
     }
 
     #[test]

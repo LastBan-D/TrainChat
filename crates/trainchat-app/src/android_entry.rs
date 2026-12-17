@@ -4,7 +4,7 @@ use jni::JNIEnv;
 use jni::objects::{JByteArray, JClass, JString};
 use jni::sys::{JNI_FALSE, JNI_TRUE, jlong};
 
-use crate::platform::android::{AndroidPlatform, push_android_event};
+use crate::platform::android::{AndroidPlatform, clear_pending_exception, push_android_event};
 use crate::platform::{PickedVideo, PlatformEvent};
 
 #[unsafe(no_mangle)]
@@ -18,9 +18,15 @@ pub fn android_main(app: slint::android::AndroidApp) {
         eprintln!("TrainChat: ошибка инициализации Slint: {error}");
         return;
     }
-    let Some(platform) = (unsafe { AndroidPlatform::new(vm_ptr, data_dir) }) else {
-        eprintln!("TrainChat: не удалось инициализировать Android-платформу");
-        return;
+    let platform = match unsafe { AndroidPlatform::new(vm_ptr, data_dir) } {
+        Ok(platform) => platform,
+        Err(reason) => {
+            // Fail closed: без Keystore мы сознательно не запускаем UI и не
+            // создаём файлы с ключами. Причина уже показана пользователю через
+            // Java-мост (Toast + Log.e) и продублирована в logcat здесь.
+            eprintln!("TrainChat: Android-платформа не инициализирована: {reason}");
+            return;
+        }
     };
     if let Err(error) = crate::run_with_platform(platform) {
         eprintln!("TrainChat: ошибка запуска: {error}");
@@ -40,17 +46,19 @@ pub extern "system" fn Java_dev_trainchat_app_NativeBridge_nativeOnQrScanned<'lo
     if let Some(code) = java_string(&mut env, &code) {
         push_android_event(PlatformEvent::QrScanned(code));
     }
+    clear_pending_exception(&mut env);
 }
 
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_trainchat_app_NativeBridge_nativeOnImagePicked<'local>(
-    env: JNIEnv<'local>,
+    mut env: JNIEnv<'local>,
     _class: JClass<'local>,
     data: JByteArray<'local>,
 ) {
     if let Ok(bytes) = env.convert_byte_array(data) {
         push_android_event(PlatformEvent::ImagePicked(bytes));
     }
+    clear_pending_exception(&mut env);
 }
 
 #[unsafe(no_mangle)]
@@ -64,6 +72,9 @@ pub extern "system" fn Java_dev_trainchat_app_NativeBridge_nativeOnVideoPicked<'
 ) {
     let (Some(name), Some(uri)) = (java_string(&mut env, &name), java_string(&mut env, &uri))
     else {
+        // Не возвращаемся с pending-исключением: оно улетело бы в Java и
+        // вызвало бы uncaught exception на главном потоке (вызов через MAIN.post).
+        clear_pending_exception(&mut env);
         return;
     };
     push_android_event(PlatformEvent::VideoPicked(PickedVideo {
@@ -72,6 +83,7 @@ pub extern "system" fn Java_dev_trainchat_app_NativeBridge_nativeOnVideoPicked<'
         size_bytes: (size >= 0).then_some(size),
         duration_ms: (duration_ms > 0).then_some(duration_ms),
     }));
+    clear_pending_exception(&mut env);
 }
 
 #[unsafe(no_mangle)]
@@ -83,6 +95,7 @@ pub extern "system" fn Java_dev_trainchat_app_NativeBridge_nativeOnNotificationR
     if let Some(text) = java_string(&mut env, &text) {
         push_android_event(PlatformEvent::NotificationReply(text));
     }
+    clear_pending_exception(&mut env);
 }
 
 #[unsafe(no_mangle)]

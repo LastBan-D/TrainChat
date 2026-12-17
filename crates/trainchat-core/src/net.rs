@@ -211,6 +211,7 @@ mod tests {
             media: None,
             signing_key: Some(Bytes(vec![4u8; 65])),
             key_proof: Some(Bytes(vec![1, 2, 3])),
+            binding_proof: None,
         };
         guest.send_message(&hello).await.unwrap();
         assert_eq!(host.recv_message().await.unwrap(), Some(hello));

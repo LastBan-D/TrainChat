@@ -20,7 +20,7 @@ use trainchat_core::crypto::room_id::room_id_of_psk;
 use trainchat_core::crypto::signing;
 use trainchat_core::diagnostics::LogLevel;
 use trainchat_core::model::{MessageStatus, Role};
-use trainchat_core::proto::{Bytes, MediaInfo, Message, PlaybackAction};
+use trainchat_core::proto::{Bytes, MediaInfo, Message, Participant, PlaybackAction};
 use trainchat_core::storage::Store;
 
 #[derive(Default)]
@@ -1083,6 +1083,19 @@ impl HostHarness {
     }
 
     fn start_guest(&self, device_id: &str) -> (SessionHandle, mpsc::UnboundedReceiver<AppEvent>) {
+        let (handle, events, _) = self.start_named_guest(device_id, "Гость");
+        (handle, events)
+    }
+
+    fn start_named_guest(
+        &self,
+        device_id: &str,
+        name: &str,
+    ) -> (
+        SessionHandle,
+        mpsc::UnboundedReceiver<AppEvent>,
+        Arc<dyn DeviceSigner>,
+    ) {
         let identity: Arc<dyn DeviceSigner> = Arc::new(SoftwareIdentity::generate());
         let platform = TestPlatform::new(
             identity.clone(),
@@ -1094,9 +1107,9 @@ impl HostHarness {
             psk: self.psk,
             host_address: "127.0.0.1".into(),
             port: self.port,
-            device_name: "Гость".into(),
+            device_name: name.into(),
             device_id: device_id.into(),
-            identity,
+            identity: identity.clone(),
             pinned_host_key: Some(self.identity.public_key()),
             platform,
             store: Arc::new(Mutex::new(Store::open_in_memory().unwrap())),
@@ -1104,7 +1117,7 @@ impl HostHarness {
             events: tx,
             app_backgrounded: Arc::new(AtomicBool::new(false)),
         });
-        (handle, events)
+        (handle, events, identity)
     }
 }
 
@@ -1450,5 +1463,199 @@ fn stopping_host_while_awaiting_approval_closes_join_request() {
     assert!(!guest_handle.connected());
 
     guest_handle.stop();
+    std::thread::sleep(Duration::from_millis(200));
+}
+
+/// Хост + два гостя: состав из трёх участников, сообщения ретранслируются
+/// между гостями с исходными подписями, а уход одного не рвёт соединение
+/// второго и не останавливает комнату.
+#[test]
+fn host_relays_chat_and_roster_between_two_guests() {
+    let mut host = HostHarness::start([91u8; 32]);
+    let (guest1, mut g1_rx, g1_identity) = host.start_named_guest("guest-one", "Гость Один");
+    approve_next_guest(&host.handle, &mut host.events);
+    assert!(
+        wait_for(&mut g1_rx, Duration::from_secs(5), |event| {
+            matches!(event, AppEvent::PeerJoined { name, .. } if name == "Хост").then_some(())
+        })
+        .is_some(),
+        "первый гость не подключился"
+    );
+
+    let (guest2, mut g2_rx, g2_identity) = host.start_named_guest("guest-two", "Гость Два");
+    approve_next_guest(&host.handle, &mut host.events);
+
+    let roster_of_three = |participants: &Vec<Participant>| {
+        participants.len() == 3
+            && participants.iter().any(|p| p.id == HOST_ID && p.is_host)
+            && participants
+                .iter()
+                .any(|p| p.id == "guest-one" && p.name == "Гость Один")
+            && participants
+                .iter()
+                .any(|p| p.id == "guest-two" && p.name == "Гость Два")
+    };
+    let roster1 = wait_for(&mut g1_rx, Duration::from_secs(5), |event| match event {
+        AppEvent::Participants(participants) if roster_of_three(participants) => {
+            Some(participants.clone())
+        }
+        _ => None,
+    })
+    .expect("первый гость не увидел состав из трёх участников");
+    let roster2 = wait_for(&mut g2_rx, Duration::from_secs(5), |event| match event {
+        AppEvent::Participants(participants) if roster_of_three(participants) => {
+            Some(participants.clone())
+        }
+        _ => None,
+    })
+    .expect("второй гость не увидел состав из трёх участников");
+    assert_eq!(roster1, roster2);
+    assert!(
+        wait_for(
+            &mut host.events,
+            Duration::from_secs(5),
+            |event| match event {
+                AppEvent::Participants(participants) if roster_of_three(participants) => {
+                    Some(participants.clone())
+                }
+                _ => None,
+            }
+        )
+        .is_some(),
+        "хост не увидел состав из трёх участников"
+    );
+    assert!(guest1.connected() && guest2.connected());
+
+    // SEC-01-5: источник фильма — только хост. Подмена MediaUpdate от гостя
+    // не ретранслируется и не помечает чужое медиа как host-медиа.
+    assert!(guest2.send(Message::MediaUpdate {
+        media: Some(MediaInfo {
+            name: Some("подмена.mkv".into()),
+            size_bytes: Some(1),
+            duration_ms: Some(1),
+            sha256: None,
+        }),
+    }));
+    let spoof_at_host = wait_for(&mut host.events, Duration::from_millis(700), |event| {
+        matches!(event, AppEvent::MediaChanged { .. }).then_some(())
+    });
+    assert!(spoof_at_host.is_none(), "хост принял медиа от гостя");
+    let spoof_at_guest = wait_for(&mut g1_rx, Duration::from_millis(700), |event| {
+        matches!(event, AppEvent::MediaChanged { .. }).then_some(())
+    });
+    assert!(
+        spoof_at_guest.is_none(),
+        "медиа от гостя было ретранслировано другому гостю"
+    );
+
+    // 1. Сообщение первого гостя получают и хост, и второй гость.
+    let (chat1, _) = trainchat_app::engine::build_image_messages(
+        &*g1_identity,
+        "guest-one",
+        &g1_identity.public_key(),
+        "multi-1",
+        "привет от первого гостя",
+        1_700_000_100_000,
+        None,
+        None,
+    )
+    .unwrap();
+    assert!(guest1.send(chat1));
+    let at_host = wait_for(
+        &mut host.events,
+        Duration::from_secs(5),
+        |event| match event {
+            AppEvent::MessageUpsert { message } if message.id == "multi-1" => Some(message.clone()),
+            _ => None,
+        },
+    )
+    .expect("хост не получил сообщение первого гостя");
+    let at_guest2 = wait_for(&mut g2_rx, Duration::from_secs(5), |event| match event {
+        AppEvent::MessageUpsert { message } if message.id == "multi-1" => Some(message.clone()),
+        _ => None,
+    })
+    .expect("второй гость не получил сообщение первого гостя");
+    assert_eq!(at_guest2.text, at_host.text);
+    assert_eq!(at_guest2.sender_id.as_deref(), Some("guest-one"));
+    assert_eq!(at_guest2.sender_key, at_host.sender_key);
+
+    // 2. Сообщение второго гостя получает первый.
+    let (chat2, _) = trainchat_app::engine::build_image_messages(
+        &*g2_identity,
+        "guest-two",
+        &g2_identity.public_key(),
+        "multi-2",
+        "ответ второго гостя",
+        1_700_000_200_000,
+        None,
+        None,
+    )
+    .unwrap();
+    assert!(guest2.send(chat2));
+    let at_guest1 = wait_for(&mut g1_rx, Duration::from_secs(5), |event| match event {
+        AppEvent::MessageUpsert { message } if message.id == "multi-2" => Some(message.clone()),
+        _ => None,
+    })
+    .expect("первый гость не получил сообщение второго");
+    assert_eq!(at_guest1.sender_id.as_deref(), Some("guest-two"));
+    assert_eq!(at_guest1.text, "ответ второго гостя");
+
+    // 3. Ready меняет состав у всех, не завершая сессию.
+    assert!(guest2.send(Message::Ready { ready: false }));
+    assert!(
+        wait_for(&mut g1_rx, Duration::from_secs(5), |event| match event {
+            AppEvent::Participants(participants)
+                if participants.iter().any(|p| p.id == "guest-two" && !p.ready) =>
+            {
+                Some(())
+            }
+            _ => None,
+        })
+        .is_some(),
+        "готовность второго гостя не дошла до первого"
+    );
+
+    // 4. Уход первого гостя не рвёт соединение второго с хостом.
+    guest1.stop();
+    let after_leave = wait_for(&mut g2_rx, Duration::from_secs(5), |event| match event {
+        AppEvent::Participants(participants)
+            if participants.len() == 2 && !participants.iter().any(|p| p.id == "guest-one") =>
+        {
+            Some(participants.clone())
+        }
+        _ => None,
+    })
+    .expect("второй гость не увидел уход первого из состава");
+    assert!(after_leave.iter().any(|p| p.id == HOST_ID));
+    assert!(host.handle.connected(), "хост должен остаться в комнате");
+    assert!(guest2.connected(), "второй гость не должен отключиться");
+
+    let (chat3, _) = trainchat_app::engine::build_image_messages(
+        &*g2_identity,
+        "guest-two",
+        &g2_identity.public_key(),
+        "multi-3",
+        "второй гость всё ещё здесь",
+        1_700_000_300_000,
+        None,
+        None,
+    )
+    .unwrap();
+    assert!(guest2.send(chat3));
+    assert!(
+        wait_for(
+            &mut host.events,
+            Duration::from_secs(5),
+            |event| match event {
+                AppEvent::MessageUpsert { message } if message.id == "multi-3" => Some(()),
+                _ => None,
+            }
+        )
+        .is_some(),
+        "сообщение оставшегося гостя должно доходить до хоста"
+    );
+
+    guest2.stop();
+    host.handle.stop();
     std::thread::sleep(Duration::from_millis(200));
 }

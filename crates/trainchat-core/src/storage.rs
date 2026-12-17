@@ -186,6 +186,9 @@ fn attachment_is_sealed(raw: &[u8]) -> bool {
 pub struct Store {
     conn: Connection,
     at_rest_key: Option<[u8; 32]>,
+    /// true только после успешного `set_at_rest_key`: после этого открытый
+    /// текст в защищённых полях — признак downgrade-атаки, а не легаси.
+    at_rest_ready: bool,
 }
 
 impl Store {
@@ -217,17 +220,20 @@ impl Store {
         Ok(Self {
             conn,
             at_rest_key: None,
+            at_rest_ready: false,
         })
     }
 
     /// Включает шифрование чувствительных полей и вложений. Ключ — 32 байта.
     ///
     /// Если в БД остались поля старого открытого формата, они перешифровываются
-    /// этим ключом (best effort: сигнатура метода не возвращает ошибку; для
-    /// явного контроля результата используйте [`Store::migrate_at_rest`]).
-    pub fn set_at_rest_key(&mut self, key: [u8; 32]) {
+    /// этим ключом. Ошибка миграции возвращается вызывающему и означает, что
+    /// открывать сессию с этой БД нельзя (fail-closed).
+    pub fn set_at_rest_key(&mut self, key: [u8; 32]) -> Result<()> {
         self.at_rest_key = Some(key);
-        let _ = self.migrate_at_rest();
+        self.migrate_at_rest()?;
+        self.at_rest_ready = true;
+        Ok(())
     }
 
     fn at_rest_key(&self) -> Option<&[u8; KEY_SIZE]> {
@@ -260,6 +266,11 @@ impl Store {
             return Ok(raw.to_owned());
         };
         if !raw.starts_with(AT_REST_PREFIX_ROOT) {
+            if self.at_rest_ready {
+                return Err(Error::crypto(format!(
+                    "downgrade: {table}.{field} (id {id:?}) is plaintext after at-rest key was installed"
+                )));
+            }
             return Ok(raw.to_owned());
         }
         let Some(encoded) = raw.strip_prefix(AT_REST_TEXT_PREFIX) else {
@@ -327,6 +338,11 @@ impl Store {
             return Ok(raw.to_vec());
         };
         if !raw.starts_with(AT_REST_PREFIX_ROOT.as_bytes()) {
+            if self.at_rest_ready {
+                return Err(Error::crypto(format!(
+                    "downgrade: {table}.{field} (id {id:?}) is plaintext after at-rest key was installed"
+                )));
+            }
             return Ok(raw.to_vec());
         }
         let Some(payload) = raw.strip_prefix(AT_REST_BLOB_MAGIC) else {
@@ -1318,7 +1334,7 @@ mod tests {
     #[test]
     fn undecryptable_attachment_is_skipped_not_fatal() {
         let mut store = Store::open_in_memory().unwrap();
-        store.set_at_rest_key([9u8; 32]);
+        store.set_at_rest_key([9u8; 32]).unwrap();
         store.upsert_room(&room()).unwrap();
         let mut message = ChatMessage::new_text("m1", "room1", "photo", 1, true);
         message.image = Some(vec![1, 2, 3, 4]);
@@ -1400,7 +1416,7 @@ mod tests {
     #[test]
     fn attachment_encryption_roundtrip() {
         let mut store = Store::open_in_memory().unwrap();
-        store.set_at_rest_key([9u8; 32]);
+        store.set_at_rest_key([9u8; 32]).unwrap();
         store.upsert_room(&room()).unwrap();
         let mut message = ChatMessage::new_text("m1", "room1", "photo", 1, true);
         message.image = Some(vec![1, 2, 3, 4, 5, 6, 7, 8]);
@@ -1424,7 +1440,7 @@ mod tests {
 
         // Без ключа расшифровать нельзя.
         let mut wrong = Store::open_in_memory().unwrap();
-        wrong.set_at_rest_key([8u8; 32]);
+        wrong.set_at_rest_key([8u8; 32]).unwrap();
         assert!(wrong.open_blob("m1", &raw).is_err());
     }
 
@@ -1528,7 +1544,7 @@ mod tests {
     #[test]
     fn sensitive_fields_roundtrip_with_key_and_ciphertext_inside() {
         let mut store = Store::open_in_memory().unwrap();
-        store.set_at_rest_key([0x5A; 32]);
+        store.set_at_rest_key([0x5A; 32]).unwrap();
 
         let mut room = room();
         room.name = "Секретное-имя-комнаты-101".into();
@@ -1689,14 +1705,14 @@ mod tests {
     #[test]
     fn wrong_key_reports_a_clear_decryption_error() {
         let mut store = Store::open_in_memory().unwrap();
-        store.set_at_rest_key([9u8; 32]);
+        store.set_at_rest_key([9u8; 32]).unwrap();
         store.upsert_room(&room()).unwrap();
         store
             .upsert_message(&ChatMessage::new_text("m1", "room1", "секрет", 1, true))
             .unwrap();
 
         // Ключ сменился: текст не должен вернуться мусором или пустотой.
-        store.set_at_rest_key([8u8; 32]);
+        store.set_at_rest_key([8u8; 32]).unwrap();
         let error = store.load_messages("room1").unwrap_err();
         assert!(matches!(error, Error::Crypto(_)), "{error:?}");
         let text = error.to_string();
@@ -1708,7 +1724,7 @@ mod tests {
     #[test]
     fn ciphertext_is_bound_to_table_field_and_row() {
         let mut store = Store::open_in_memory().unwrap();
-        store.set_at_rest_key([0x33; 32]);
+        store.set_at_rest_key([0x33; 32]).unwrap();
         store.upsert_room(&room()).unwrap();
         let mut m1 = ChatMessage::new_text("m1", "room1", "alpha", 1, true);
         m1.sender_name = Some("alice".into());
@@ -1831,7 +1847,7 @@ mod tests {
             .conn
             .pragma_update(None, "wal_autocheckpoint", 0)
             .unwrap();
-        store.set_at_rest_key([0x42; 32]);
+        store.set_at_rest_key([0x42; 32]).unwrap();
         let room = marker_room();
         store.upsert_room(&room).unwrap();
         let message = marker_message();
@@ -1864,7 +1880,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("clear.sqlite");
         let mut store = Store::open(&path).unwrap();
-        store.set_at_rest_key([0x55; 32]);
+        store.set_at_rest_key([0x55; 32]).unwrap();
 
         let room = marker_room();
         store.upsert_room(&room).unwrap();
@@ -2007,7 +2023,7 @@ mod tests {
 
         let mut store = Store::open(&path).unwrap();
         // set_at_rest_key автоматически перешифровывает унаследованные поля.
-        store.set_at_rest_key([0x66; 32]);
+        store.set_at_rest_key([0x66; 32]).unwrap();
 
         // Публичный API читает старые значения без изменений.
         assert_eq!(store.rooms().unwrap(), vec![room.clone()]);
@@ -2056,7 +2072,7 @@ mod tests {
 
         // Переоткрытие с тем же ключом читает уже зашифрованную БД.
         let mut reopened = Store::open(&path).unwrap();
-        reopened.set_at_rest_key([0x66; 32]);
+        reopened.set_at_rest_key([0x66; 32]).unwrap();
         assert_eq!(reopened.rooms().unwrap(), vec![room]);
         assert_eq!(reopened.load_messages("room1").unwrap(), vec![message]);
         assert_eq!(
@@ -2134,7 +2150,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("delete.sqlite");
         let mut store = Store::open(&path).unwrap();
-        store.set_at_rest_key([0x77; 32]);
+        store.set_at_rest_key([0x77; 32]).unwrap();
         store.upsert_room(&room()).unwrap();
         let doomed = marker_message();
         store.upsert_message(&doomed).unwrap();
@@ -2167,6 +2183,26 @@ mod tests {
         assert!(loaded[0].text.is_empty());
         assert!(loaded[0].image.is_none());
         assert_eq!(loaded[1], kept);
+    }
+
+    #[test]
+    fn plaintext_injection_after_key_install_is_rejected() {
+        let mut store = Store::open_in_memory().unwrap();
+        store.set_at_rest_key([0x11; 32]).unwrap();
+        store
+            .set_setting("trusted_guests_v1:abc", "attacker-key")
+            .unwrap();
+        // Имитация записи в файл БД вне приложения: подменяем шифртекст plaintext-ом.
+        store
+            .conn
+            .execute(
+                "UPDATE settings SET value = 'attacker-key' WHERE key = 'trusted_guests_v1:abc'",
+                [],
+            )
+            .unwrap();
+        let error = store.setting("trusted_guests_v1:abc").unwrap_err();
+        assert!(matches!(error, Error::Crypto(_)), "{error:?}");
+        assert!(error.to_string().contains("downgrade"), "{error}");
     }
 
     #[test]

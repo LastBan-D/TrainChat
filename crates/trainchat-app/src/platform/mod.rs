@@ -10,7 +10,10 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use rand_core::{OsRng, RngCore};
-use trainchat_core::crypto::identity::{DeviceSigner, SoftwareIdentity};
+use trainchat_core::crypto::identity::DeviceSigner;
+#[cfg(not(target_os = "android"))]
+use trainchat_core::crypto::identity::SoftwareIdentity;
+#[cfg(not(target_os = "android"))]
 use trainchat_core::error::{Error, Result};
 
 #[cfg(not(target_os = "android"))]
@@ -167,6 +170,12 @@ pub fn random_hex(bytes: usize) -> String {
         .collect()
 }
 
+/// Файловый (программный) ключ подписи — **только для десктопа/разработки**.
+///
+/// На Android этот путь запрещён: приватный ключ обязан жить в Keystore и не
+/// покидать его. Функция вынесена под `cfg(not(target_os = "android"))`, чтобы
+/// случайный вызов из Android-кода не собрался.
+#[cfg(not(target_os = "android"))]
 pub fn load_or_create_identity(path: &std::path::Path) -> Result<Arc<dyn DeviceSigner>> {
     if let Ok(bytes) = std::fs::read(path)
         && bytes.len() == 32
@@ -185,6 +194,11 @@ pub fn load_or_create_identity(path: &std::path::Path) -> Result<Arc<dyn DeviceS
     Ok(Arc::new(identity))
 }
 
+/// Файловый at-rest ключ — **только для десктопа/разработки**.
+///
+/// На Android ключ вложений оборачивается Keystore-ключом; открытый файл
+/// создаваться не должен (fail closed). См. `platform::android::load_wrapped_key`.
+#[cfg(not(target_os = "android"))]
 pub fn load_or_create_file_key(path: &std::path::Path) -> [u8; 32] {
     if let Ok(bytes) = std::fs::read(path)
         && bytes.len() == 32
@@ -202,6 +216,17 @@ pub fn load_or_create_file_key(path: &std::path::Path) -> [u8; 32] {
     key
 }
 
+/// Решение по результату `JNIEnv::exception_check()` после JNI-вызова.
+///
+/// `Ok(false)` — исключения нет, вызов можно использовать. `Ok(true)` — Java
+/// бросила исключение, результат вызова недостоверен. `Err(_)` — состояние
+/// проверить не удалось; считаем вызов проваленным (fail closed), чтобы
+/// pending-исключение не сломало последующие вызовы, включая крипто.
+#[cfg(any(target_os = "android", test))]
+pub(crate) fn jni_call_failed<E>(exception_check: std::result::Result<bool, E>) -> bool {
+    !matches!(exception_check, Ok(false))
+}
+
 pub fn default_device_name() -> String {
     std::env::var("COMPUTERNAME")
         .or_else(|_| std::env::var("HOSTNAME"))
@@ -209,4 +234,23 @@ pub fn default_device_name() -> String {
         .filter(|name| !name.trim().is_empty())
         .map(|name| name.chars().take(24).collect())
         .unwrap_or_else(|| "Компьютер".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::jni_call_failed;
+
+    #[test]
+    fn pending_or_uncheckable_java_exception_fails_the_jni_call() {
+        assert!(!jni_call_failed(Ok::<bool, &str>(false)));
+        assert!(jni_call_failed(Ok::<bool, &str>(true)));
+        assert!(jni_call_failed(Err::<bool, _>(
+            "exception_check unavailable"
+        )));
+    }
+
+    // Полный round-trip (Java бросает исключение → Rust его видит и чистит →
+    // следующий JNI-вызов работает) требует живой JVM: требует dynamic test
+    // на Android-эмуляторе/устройстве (TEST-06). Здесь проверяется только
+    // логика решения, доступная без JVM.
 }

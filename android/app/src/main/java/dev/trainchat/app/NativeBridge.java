@@ -26,6 +26,7 @@ import android.os.PersistableBundle;
 import android.provider.OpenableColumns;
 import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyProperties;
+import android.util.Log;
 import android.view.WindowManager;
 import android.widget.Toast;
 
@@ -72,7 +73,32 @@ public final class NativeBridge {
 
     private static final String IDENTITY_ALIAS = "trainchat_identity_v1";
     private static final String STORAGE_ALIAS = "trainchat_storage_v1";
+    private static final String KEY_TAG = "TrainChatKeystore";
     private static final Object KEY_LOCK = new Object();
+
+    /** Последняя ошибка Keystore: передаётся в Rust для диагностики (fail closed). */
+    private static volatile String lastKeyError;
+
+    private static void rememberKeyError(String operation, Throwable error) {
+        String message = operation + ": " + error;
+        lastKeyError = message;
+        Log.e(KEY_TAG, message, error);
+    }
+
+    /** Вызывается из Rust: возвращает пустую строку, если ошибок не было. */
+    public static String lastKeyError() {
+        String error = lastKeyError;
+        return error == null ? "" : error;
+    }
+
+    /** Вызывается из Rust при фатальной ошибке ключей: лог + видимый пользователю Toast. */
+    public static void reportFatalKeyError(String message) {
+        Log.e(KEY_TAG, message);
+        Context context = appContext();
+        if (context != null) {
+            toast(context, "TrainChat: недоступно хранилище ключей. " + message);
+        }
+    }
 
     private static WeakReference<Activity> activityRef = new WeakReference<>(null);
     private static volatile Context appContext;
@@ -344,6 +370,7 @@ public final class NativeBridge {
     }
 
     public static synchronized byte[] publicKey() {
+        lastKeyError = null;
         try {
             KeyStore keyStore = KeyStore.getInstance("AndroidKeyStore");
             keyStore.load(null);
@@ -359,9 +386,15 @@ public final class NativeBridge {
                 generator.generateKeyPair();
             }
             java.security.cert.Certificate certificate = keyStore.getCertificate(IDENTITY_ALIAS);
-            if (certificate == null) return null;
+            if (certificate == null) {
+                rememberKeyError("publicKey", new IllegalStateException("нет сертификата ключа подписи"));
+                return null;
+            }
             PublicKey publicKey = certificate.getPublicKey();
-            if (!(publicKey instanceof ECPublicKey)) return null;
+            if (!(publicKey instanceof ECPublicKey)) {
+                rememberKeyError("publicKey", new IllegalStateException("ключ подписи не EC"));
+                return null;
+            }
             ECPoint point = ((ECPublicKey) publicKey).getW();
             byte[] encoded = new byte[65];
             encoded[0] = 0x04;
@@ -369,26 +402,33 @@ public final class NativeBridge {
             writeFixed(point.getAffineY(), encoded, 33, 32);
             return encoded;
         } catch (Exception error) {
+            rememberKeyError("publicKey", error);
             return null;
         }
     }
 
     public static synchronized byte[] sign(byte[] data) {
+        lastKeyError = null;
         try {
             KeyStore keyStore = KeyStore.getInstance("AndroidKeyStore");
             keyStore.load(null);
             PrivateKey key = (PrivateKey) keyStore.getKey(IDENTITY_ALIAS, null);
-            if (key == null) return null;
+            if (key == null) {
+                rememberKeyError("sign", new IllegalStateException("приватный ключ подписи недоступен"));
+                return null;
+            }
             Signature signature = Signature.getInstance("SHA256withECDSA");
             signature.initSign(key);
             signature.update(data);
             return signature.sign();
         } catch (Exception error) {
+            rememberKeyError("sign", error);
             return null;
         }
     }
 
     public static synchronized byte[] wrapSecret(byte[] raw) {
+        lastKeyError = null;
         try {
             SecretKey key = getOrCreateStorageKey();
             Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
@@ -400,15 +440,23 @@ public final class NativeBridge {
             System.arraycopy(ciphertext, 0, out, iv.length, ciphertext.length);
             return out;
         } catch (Exception error) {
+            rememberKeyError("wrapSecret", error);
             return null;
         }
     }
 
     public static synchronized byte[] unwrapSecret(byte[] wrapped) {
+        lastKeyError = null;
         try {
-            if (wrapped == null || wrapped.length < 12 + 16) return null;
+            if (wrapped == null || wrapped.length < 12 + 16) {
+                rememberKeyError("unwrapSecret", new IllegalArgumentException("некорректная обёртка ключа"));
+                return null;
+            }
             SecretKey key = getOrCreateStorageKeyIfExists();
-            if (key == null) return null;
+            if (key == null) {
+                rememberKeyError("unwrapSecret", new IllegalStateException("Keystore-ключ хранения не найден"));
+                return null;
+            }
             byte[] iv = new byte[12];
             System.arraycopy(wrapped, 0, iv, 0, 12);
             byte[] ciphertext = new byte[wrapped.length - 12];
@@ -417,7 +465,23 @@ public final class NativeBridge {
             cipher.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(128, iv));
             return cipher.doFinal(ciphertext);
         } catch (Exception error) {
+            rememberKeyError("unwrapSecret", error);
             return null;
+        }
+    }
+
+    /**
+     * Проверка доступности Keystore-ключа хранения перед миграцией унаследованного
+     * открытого ключа: Rust не должен даже читать открытый файл, если Keystore
+     * не работает (fail closed).
+     */
+    public static synchronized boolean storageKeyAvailable() {
+        lastKeyError = null;
+        try {
+            return getOrCreateStorageKey() != null;
+        } catch (Exception error) {
+            rememberKeyError("storageKeyAvailable", error);
+            return false;
         }
     }
 

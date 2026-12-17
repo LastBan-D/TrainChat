@@ -142,7 +142,13 @@ pub enum Message {
         auth_token: Option<String>,
         media: Option<MediaInfo>,
         signing_key: Option<Bytes>,
+        /// Доказательство владения ключом (без привязки к сессии).
         key_proof: Option<Bytes>,
+        /// Доказательство владения ключом с привязкой к текущей сессии ECDH.
+        /// Старые кадры без этого поля декодируются нормально; хост такие
+        /// Hello отклоняет как уязвимые к replay.
+        #[serde(default)]
+        binding_proof: Option<Bytes>,
     },
     Welcome {
         protocol_version: u32,
@@ -363,6 +369,7 @@ mod tests {
                 media: Some(rich.clone()),
                 signing_key: Some(Bytes(vec![4; 65])),
                 key_proof: Some(Bytes(vec![1, 2, 3])),
+                binding_proof: Some(Bytes(vec![4, 5, 6])),
             },
             Message::Welcome {
                 protocol_version: PROTOCOL_VERSION,
@@ -459,6 +466,48 @@ mod tests {
         ];
         for message in messages {
             roundtrip(message);
+        }
+    }
+
+    /// Старый Hello без `binding_proof` должен декодироваться (обратная
+    /// совместимость кадра), даже если такой гость и не проходит проверку.
+    #[test]
+    fn hello_without_binding_proof_still_decodes() {
+        #[derive(Serialize)]
+        #[serde(tag = "t", rename_all = "snake_case")]
+        enum LegacyHello {
+            Hello {
+                protocol_version: u32,
+                role: Role,
+                device_name: String,
+                device_id: Option<String>,
+                auth_token: Option<String>,
+                media: Option<MediaInfo>,
+                signing_key: Option<Bytes>,
+                key_proof: Option<Bytes>,
+            },
+        }
+        let mut bytes = Vec::new();
+        ciborium::ser::into_writer(
+            &LegacyHello::Hello {
+                protocol_version: PROTOCOL_VERSION,
+                role: Role::Guest,
+                device_name: "old".into(),
+                device_id: Some("old-id".into()),
+                auth_token: None,
+                media: None,
+                signing_key: Some(Bytes(vec![4; 65])),
+                key_proof: Some(Bytes(vec![1, 2])),
+            },
+            &mut bytes,
+        )
+        .unwrap();
+        match decode_message(&bytes).unwrap() {
+            Message::Hello {
+                binding_proof: None,
+                ..
+            } => {}
+            other => panic!("unexpected: {other:?}"),
         }
     }
 

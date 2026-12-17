@@ -43,6 +43,17 @@ export struct LogItem {
     text: string,
 }
 
+// participant list (including the local user), like the old RoomParticipants.
+export struct ParticipantItem {
+    id: string,
+    name: string,
+    initial: string,
+    host: bool,
+    ready: bool,
+    ready-text: string,
+    is-me: bool,
+}
+
 export global Paths {
     out property <string> home: "M10 20v-6h4v6h5v-8h3L12 3 2 12h3v8z";
     out property <string> list: "M3 13h2v-2H3v2zm0 4h2v-2H3v2zm0-8h2V7H3v2zm4 4h14v-2H7v2zm0 4h14v-2H7v2zM7 7v2h14V7H7z";
@@ -555,6 +566,9 @@ export component AppWindow inherits Window {
     in-out property <bool> player-menu: false;
 
     // ── Списки ────────────────────────────────────────────────────────
+    // Состав комнаты: хост + до восьми гостей, с ready-статусами.
+    in-out property <[ParticipantItem]> participants;
+    in-out property <bool> i-ready: false;
     in-out property <[RoomItem]> rooms;
     in-out property <[MovieItem]> movies;
     in-out property <[LogItem]> logs;
@@ -648,6 +662,7 @@ export component AppWindow inherits Window {
     callback dialog-confirm();
     callback approve-join();
     callback reject-join();
+    callback toggle-ready();
 
     property <bool> show-nav: root.screen == 0 || root.screen == 5 || root.screen == 8 || root.screen == 6;
     property <length> nav-height: 80px;
@@ -868,6 +883,38 @@ export component AppWindow inherits Window {
                                 }
                             }
                             Text { text: root.status-detail; color: Theme.on-surface-variant; font-size: 14px; wrap: word-wrap; }
+                            if root.participants.length > 0 : VerticalLayout {
+                                spacing: 5px;
+                                for participant in root.participants : HorizontalLayout {
+                                    height: 30px;
+                                    spacing: 9px;
+                                    cross-axis-alignment: center;
+                                    TcAvatar {
+                                        initial: participant.initial;
+                                        host: participant.host;
+                                        avatar-size: 26px;
+                                    }
+                                    Text {
+                                        text: participant.name + (participant.is-me ? " (вы)" : "");
+                                        color: Theme.on-surface;
+                                        font-size: 14px;
+                                        horizontal-stretch: 1;
+                                        overflow: elide;
+                                        vertical-alignment: center;
+                                    }
+                                    Text {
+                                        text: participant.ready-text;
+                                        color: participant.ready ? Theme.primary : Theme.on-surface-variant;
+                                        font-size: 12px;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                                if root.connected && !root.is-host : TcTextButton {
+                                    text: root.i-ready ? "Я не готов" : "Я готов";
+                                    tint: Theme.primary;
+                                    clicked => { root.toggle-ready(); }
+                                }
+                            }
                             HorizontalLayout {
                                 height: 40px;
                                 alignment: start;
@@ -1722,6 +1769,20 @@ export component AppWindow inherits Window {
                             TouchArea { clicked => { root.go-chat(); } }
                         }
                         TcIconButton { icon: Paths.more; tint: #FFFFFF; clicked => { root.player-menu = !root.player-menu; } }
+                    }
+                    // Участники и их готовность видны и во время просмотра.
+                    if root.has-room && root.participants.length > 0 : HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: 12px;
+                        spacing: 10px;
+                        height: 28px;
+                        for participant in root.participants : Text {
+                            text: participant.name + (participant.is-me ? " (вы)" : "") + (participant.ready ? " ✓" : " …");
+                            color: #FFFFFF;
+                            font-size: 11px;
+                            overflow: elide;
+                            vertical-alignment: center;
+                        }
                     }
                 }
 

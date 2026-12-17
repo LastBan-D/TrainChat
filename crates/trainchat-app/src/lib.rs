@@ -33,7 +33,9 @@ use trainchat_core::crypto::room_id::room_id_of_psk;
 use trainchat_core::crypto::signing;
 use trainchat_core::diagnostics::{DiagnosticsLog, LogEntry, LogLevel, redact_addresses};
 use trainchat_core::model::{ChatMessage, MessageStatus, Movie, Role, RoomSummary};
-use trainchat_core::proto::{Bytes, MediaInfo, Message, PROTOCOL_VERSION, PlaybackAction};
+use trainchat_core::proto::{
+    Bytes, MediaInfo, Message, PROTOCOL_VERSION, Participant, PlaybackAction,
+};
 use trainchat_core::storage::Store;
 
 use engine::{GuestConfig, HOST_ID, HostConfig, SessionHandle, build_anchor_message};
@@ -118,6 +120,8 @@ struct UiState {
     device_name: String,
     peer_id: Option<String>,
     peer_name: Option<String>,
+    /// Актуальный состав комнаты: хост и все подключённые гости.
+    participants: Vec<Participant>,
     messages: HashMap<String, ChatMessage>,
     message_rows: HashMap<String, usize>,
     images: HashMap<String, Image>,
@@ -167,6 +171,7 @@ impl UiState {
             device_name: String::new(),
             peer_id: None,
             peer_name: None,
+            participants: Vec::new(),
             messages: HashMap::new(),
             message_rows: HashMap::new(),
             images: HashMap::new(),
@@ -219,6 +224,7 @@ struct AppController {
     diagnostics: Arc<DiagnosticsLog>,
     app_backgrounded: Arc<AtomicBool>,
     messages_model: Rc<VecModel<MessageItem>>,
+    participants_model: Rc<VecModel<ParticipantItem>>,
     rooms_model: Rc<VecModel<RoomItem>>,
     movies_model: Rc<VecModel<MovieItem>>,
     logs_model: Rc<VecModel<LogItem>>,
@@ -305,6 +311,25 @@ fn room_item(room: &RoomSummary) -> RoomItem {
     }
 }
 
+fn participant_item(participant: &Participant, local_id: &str) -> ParticipantItem {
+    let ready_text = if participant.is_host {
+        "ведущий"
+    } else if participant.ready {
+        "готов"
+    } else {
+        "не готов"
+    };
+    ParticipantItem {
+        id: participant.id.clone().into(),
+        name: participant.name.clone().into(),
+        initial: initial_of(&participant.name).into(),
+        host: participant.is_host,
+        ready: participant.ready,
+        ready_text: ready_text.into(),
+        is_me: participant.id == local_id,
+    }
+}
+
 fn movie_item(movie: &Movie, selected: bool, recent: bool) -> MovieItem {
     let mut parts = Vec::new();
     if let Some(duration) = movie.duration_ms
@@ -378,6 +403,57 @@ impl AppController {
         let items: Vec<RoomItem> = rooms.iter().map(room_item).collect();
         self.rooms_model.set_vec(items);
         self.state.borrow_mut().rooms = rooms;
+    }
+
+    /// Синхронизирует Slint-модель списка участников с составом из движка.
+    fn refresh_participants(&self) {
+        let state = self.state.borrow();
+        let items: Vec<ParticipantItem> = state
+            .participants
+            .iter()
+            .map(|participant| participant_item(participant, &state.local_id))
+            .collect();
+        let my_ready = state
+            .participants
+            .iter()
+            .find(|participant| participant.id == state.local_id)
+            .is_some_and(|participant| participant.ready);
+        drop(state);
+        self.participants_model.set_vec(items);
+        if let Some(ui) = self.ui() {
+            ui.set_i_ready(my_ready);
+        }
+    }
+
+    /// Переключает готовность локального участника и сообщает о ней хосту
+    /// (или, если это хост, рассылает обновлённый состав всем гостям).
+    fn toggle_ready(&self) {
+        let ready = {
+            let mut state = self.state.borrow_mut();
+            if !state.connected {
+                return;
+            }
+            let local_id = state.local_id.clone();
+            let Some(me) = state
+                .participants
+                .iter_mut()
+                .find(|participant| participant.id == local_id)
+            else {
+                return;
+            };
+            me.ready = !me.ready;
+            me.ready
+        };
+        self.refresh_participants();
+        let session = self.state.borrow().session.clone();
+        if let Some(session) = session
+            && !session.send(Message::Ready { ready })
+        {
+            self.log(
+                LogLevel::Warn,
+                "не удалось отправить статус готовности участникам",
+            );
+        }
     }
 
     fn refresh_movies(&self) {
@@ -630,7 +706,10 @@ impl AppController {
     // ── Сессия: создание и подключение ──────────────────────────────────
 
     fn reset_room_ui(&self) {
+        self.state.borrow_mut().participants.clear();
+        self.participants_model.clear();
         if let Some(ui) = self.ui() {
+            ui.set_i_ready(false);
             ui.set_room_code("".into());
             ui.set_qr_image(Image::default());
             ui.set_room_fingerprint("".into());
@@ -993,6 +1072,7 @@ impl AppController {
             state.host_media = None;
             state.peer_id = None;
             state.peer_name = None;
+            state.participants.clear();
             state.sync_offset_ms = None;
             state.sync_playing = None;
             state.sync_samples = 0;
@@ -1011,6 +1091,7 @@ impl AppController {
             ui.set_has_room(false);
             ui.set_peer_initial("?".into());
             ui.set_peer_name("".into());
+            ui.set_i_ready(false);
             ui.set_has_media(false);
             ui.set_media_title("".into());
             ui.set_media_warning("".into());
@@ -1024,6 +1105,7 @@ impl AppController {
             ui.set_join_request_name("".into());
             ui.set_join_request_initial("?".into());
         }
+        self.participants_model.clear();
         self.refresh_sync_label();
     }
 
@@ -2839,9 +2921,11 @@ impl AppController {
                 }
                 self.state.borrow_mut().pending_join_key = None;
             }
-            AppEvent::Participants(_participants) => {
-                // Состав участников отображается через peer-name/connected;
-                // отдельный список в новом дизайне не нужен.
+            AppEvent::Participants(participants) => {
+                // Источник состава — хост: список обновляется при входе,
+                // выходе и смене готовности любого гостя (до 8 участников).
+                self.state.borrow_mut().participants = participants;
+                self.refresh_participants();
             }
             AppEvent::MessageUpsert { message } => self.handle_incoming_message(message),
             AppEvent::MessageEdited {
@@ -3562,6 +3646,9 @@ fn register_callbacks(ui: &AppWindow) {
     ui.on_reject_join(|| {
         with_app(|app| app.resolve_join_request(false));
     });
+    ui.on_toggle_ready(|| {
+        with_app(|app| app.toggle_ready());
+    });
 }
 
 /// Демо-состояния для визуальной проверки экранов (только debug на десктопе).
@@ -3586,6 +3673,27 @@ impl AppController {
             ui.set_status_text("Подключено".into());
             ui.set_status_kind(3);
             ui.set_status_detail("Соединение защищено".into());
+            ui.set_participants(ModelRc::from(Rc::new(VecModel::from(vec![
+                ParticipantItem {
+                    id: HOST_ID.into(),
+                    name: "Роман".into(),
+                    initial: "Р".into(),
+                    host: true,
+                    ready: true,
+                    ready_text: "ведущий".into(),
+                    is_me: true,
+                },
+                ParticipantItem {
+                    id: "demo-guest".into(),
+                    name: "Аня".into(),
+                    initial: "А".into(),
+                    host: false,
+                    ready: true,
+                    ready_text: "готов".into(),
+                    is_me: false,
+                },
+            ]))));
+            ui.set_i_ready(true);
         };
         match name.as_str() {
             "home-movie" => {
@@ -3864,7 +3972,9 @@ fn run_with_platform(
     std::fs::create_dir_all(&data_dir)?;
     let mut store = Store::open(data_dir.join("trainchat.sqlite"))?;
     let attachment_key = platform.attachment_key();
-    store.set_at_rest_key(attachment_key);
+    // Миграция at-rest ключа обязательна: при ошибке не запускаем сессию,
+    // иначе история окажется нечитаемой или частично зашифрованной.
+    store.set_at_rest_key(attachment_key)?;
     let store = Arc::new(Mutex::new(store));
     let default_name = platform.device_name();
     let settings_value = {
@@ -3889,11 +3999,15 @@ fn run_with_platform(
     #[cfg(not(target_os = "android"))]
     ui.window().set_size(slint::LogicalSize::new(412.0, 892.0));
     let messages_model = Rc::new(VecModel::<MessageItem>::from(Vec::<MessageItem>::new()));
+    let participants_model = Rc::new(VecModel::<ParticipantItem>::from(
+        Vec::<ParticipantItem>::new(),
+    ));
     let rooms_model = Rc::new(VecModel::<RoomItem>::from(Vec::<RoomItem>::new()));
     let movies_model = Rc::new(VecModel::<MovieItem>::from(Vec::<MovieItem>::new()));
     let logs_model = Rc::new(VecModel::<LogItem>::from(Vec::<LogItem>::new()));
 
     ui.set_messages(ModelRc::from(messages_model.clone()));
+    ui.set_participants(ModelRc::from(participants_model.clone()));
     ui.set_rooms(ModelRc::from(rooms_model.clone()));
     ui.set_movies(ModelRc::from(movies_model.clone()));
     ui.set_logs(ModelRc::from(logs_model.clone()));
@@ -3924,6 +4038,7 @@ fn run_with_platform(
         diagnostics: diagnostics.clone(),
         app_backgrounded: app_backgrounded.clone(),
         messages_model,
+        participants_model,
         rooms_model,
         movies_model,
         logs_model,
