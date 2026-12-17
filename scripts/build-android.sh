@@ -71,11 +71,11 @@ mkdir -p "$JNI_DIR"
 if [ "$MODE" = "release" ]; then
     cargo ndk -t arm64-v8a -t x86_64 --platform "$ANDROID_MIN_SDK" -o "$JNI_DIR" \
         build --release --lib -p trainchat-app
-    (cd "$ROOT/android" && ./gradlew assembleRelease)
+    (cd "$ROOT/android" && bash ./gradlew assembleRelease)
 else
     cargo ndk -t arm64-v8a -t x86_64 --platform "$ANDROID_MIN_SDK" -o "$JNI_DIR" \
         build --lib -p trainchat-app
-    (cd "$ROOT/android" && ./gradlew assembleDebug)
+    (cd "$ROOT/android" && bash ./gradlew assembleDebug)
 fi
 
 echo "Готово. APK:"

@@ -5,6 +5,7 @@ import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
+import android.app.Person;
 import android.app.RemoteInput;
 import android.content.ClipData;
 import android.content.ClipDescription;
@@ -813,13 +814,13 @@ public final class NativeBridge {
 
         rememberChatMessage(sender, text);
         Notification.MessagingStyle style = new Notification.MessagingStyle(
-                new Notification.Person.Builder().setName("TrainChat").build())
+                new Person.Builder().setName("TrainChat").build())
                 .setConversationTitle(sender);
         synchronized (CHAT_HISTORY) {
             long now = System.currentTimeMillis();
             for (String[] entry : CHAT_HISTORY) {
                 style.addMessage(entry[1], now,
-                        new Notification.Person.Builder().setName(entry[0]).build());
+                        new Person.Builder().setName(entry[0]).build());
             }
         }
 

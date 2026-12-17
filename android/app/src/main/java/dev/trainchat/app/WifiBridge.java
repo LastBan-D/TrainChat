@@ -354,7 +354,7 @@ public final class WifiBridge {
             networkCallback = callback;
         }
         try {
-            manager.requestNetwork(request, callback, CONNECT_TIMEOUT_MS, MAIN);
+            manager.requestNetwork(request, callback, MAIN, CONNECT_TIMEOUT_MS);
         } catch (SecurityException exception) {
             Log.e(TAG, "requestNetwork SecurityException", exception);
             clearNetworkCallback(manager);
