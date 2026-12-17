@@ -22,6 +22,14 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
+      # Slint (backend-winit) на Linux ищет fontconfig через pkg-config при
+      # сборке yeslogic-fontconfig-sys; на голом ubuntu-latest заголовков нет.
+      - name: Install Linux desktop dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libfontconfig1-dev libxkbcommon-dev libx11-dev libxcb1-dev libwayland-dev
+
       # На ubuntu-latest rustup уже установлен; ставим зафиксированную
       # версию тулчейна (MSRV = 1.96: slint 1.19.1 требует rustc >= 1.95,
       # parlance — >= 1.96) с rustfmt/clippy, чтобы проверки были воспроизводимы.
@@ -85,6 +93,14 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      # Те же системные зависимости, что и в rust-checks: тесты собирают
+      # десктопную цель с backend-winit/fontconfig.
+      - name: Install Linux desktop dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libfontconfig1-dev libxkbcommon-dev libx11-dev libxcb1-dev libwayland-dev
 
       - name: Install Rust 1.96 with llvm-tools
         run: |
