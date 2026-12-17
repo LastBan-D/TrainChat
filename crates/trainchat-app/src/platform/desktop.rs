@@ -10,8 +10,8 @@ use std::time::Instant;
 use trainchat_core::crypto::identity::DeviceSigner;
 
 use super::{
-    default_device_name, load_or_create_file_key, load_or_create_identity, random_hex, EventQueue,
-    PickedVideo, Platform, PlatformEvent,
+    EventQueue, PickedVideo, Platform, PlatformEvent, default_device_name, load_or_create_file_key,
+    load_or_create_identity, random_hex,
 };
 
 pub struct DesktopPlatform {
@@ -57,8 +57,10 @@ impl DesktopPlatform {
     pub fn new() -> Arc<Self> {
         let data_dir = desktop_data_dir();
         let _ = std::fs::create_dir_all(&data_dir);
-        let identity = load_or_create_identity(&data_dir.join("identity.key"))
-            .unwrap_or_else(|_| Arc::new(trainchat_core::crypto::identity::SoftwareIdentity::generate()));
+        let identity =
+            load_or_create_identity(&data_dir.join("identity.key")).unwrap_or_else(|_| {
+                Arc::new(trainchat_core::crypto::identity::SoftwareIdentity::generate())
+            });
         let attachment_key = load_or_create_file_key(&data_dir.join("attachments.key"));
         let device_id = std::fs::read_to_string(data_dir.join("device_id.txt"))
             .ok()
@@ -86,15 +88,15 @@ impl DesktopPlatform {
 }
 
 fn desktop_data_dir() -> PathBuf {
-    if let Ok(dir) = std::env::var("TRAINCHAT_DATA_DIR") {
-        if !dir.trim().is_empty() {
-            return PathBuf::from(dir);
-        }
+    if let Ok(dir) = std::env::var("TRAINCHAT_DATA_DIR")
+        && !dir.trim().is_empty()
+    {
+        return PathBuf::from(dir);
     }
-    if let Ok(appdata) = std::env::var("APPDATA") {
-        if !appdata.trim().is_empty() {
-            return PathBuf::from(appdata).join("TrainChat");
-        }
+    if let Ok(appdata) = std::env::var("APPDATA")
+        && !appdata.trim().is_empty()
+    {
+        return PathBuf::from(appdata).join("TrainChat");
     }
     if let Ok(home) = std::env::var("HOME") {
         return PathBuf::from(home).join(".local/share/trainchat");

@@ -16,7 +16,9 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import androidx.activity.ComponentActivity;
+import androidx.annotation.OptIn;
 import androidx.camera.core.CameraSelector;
+import androidx.camera.core.ExperimentalGetImage;
 import androidx.camera.core.ImageAnalysis;
 import androidx.camera.core.ImageProxy;
 import androidx.camera.core.Preview;
@@ -120,6 +122,7 @@ public class QrScanActivity extends ComponentActivity {
         }, command -> handler.post(command));
     }
 
+    @OptIn(markerClass = ExperimentalGetImage.class)
     private void analyze(ImageProxy imageProxy) {
         if (finished) {
             imageProxy.close();

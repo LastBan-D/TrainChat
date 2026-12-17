@@ -95,7 +95,8 @@ impl DriftController {
         } else if abs > self.seek_threshold_ms {
             DriftDecision::Seek
         } else {
-            let delta = (error_ms as f64 / 4000.0).clamp(-self.max_speed_delta, self.max_speed_delta);
+            let delta =
+                (error_ms as f64 / 4000.0).clamp(-self.max_speed_delta, self.max_speed_delta);
             DriftDecision::AdjustSpeed(1.0 + delta)
         }
     }
@@ -178,7 +179,8 @@ impl SyncCore {
         let offset = ((host_received_at_nanos as i128 - sent_at as i128)
             + (host_sent_at_nanos as i128 - now_nanos as i128))
             / 2;
-        self.offsets.add(offset.clamp(i64::MIN as i128, i64::MAX as i128) as i64);
+        self.offsets
+            .add(offset.clamp(i64::MIN as i128, i64::MAX as i128) as i64);
         self.pong_count += 1;
         true
     }
@@ -201,7 +203,11 @@ impl SyncCore {
     }
 
     pub fn anchor_is_fresh(&self) -> bool {
-        match (self.anchor, self.anchor_received_at_nanos, self.local_change_at_nanos) {
+        match (
+            self.anchor,
+            self.anchor_received_at_nanos,
+            self.local_change_at_nanos,
+        ) {
             (Some(_), Some(received), Some(local)) => received > local,
             (Some(_), Some(_), None) => true,
             _ => false,
@@ -232,7 +238,9 @@ impl SyncCore {
             return None;
         }
         let anchor = self.anchor?;
-        let audio = self.audio_offset_ms.clamp(-MAX_POSITION_MS, MAX_POSITION_MS);
+        let audio = self
+            .audio_offset_ms
+            .clamp(-MAX_POSITION_MS, MAX_POSITION_MS);
         let base = anchor.position_ms.clamp(0, MAX_POSITION_MS);
         if anchor.playing {
             if self.background_paused {
@@ -240,10 +248,8 @@ impl SyncCore {
             }
             let offset = self.offsets.offset_nanos()?;
             let delta = (now_nanos as i128 + offset as i128) - anchor.host_time_nanos as i128;
-            let elapsed_ms = (delta / 1_000_000).clamp(
-                -MAX_POSITION_MS as i128,
-                MAX_POSITION_MS as i128,
-            ) as i64;
+            let elapsed_ms =
+                (delta / 1_000_000).clamp(-MAX_POSITION_MS as i128, MAX_POSITION_MS as i128) as i64;
             Some((base + elapsed_ms + audio).clamp(0, MAX_POSITION_MS))
         } else {
             Some((base + audio).clamp(0, MAX_POSITION_MS))
@@ -369,7 +375,10 @@ mod tests {
         // Спустя 2 секунды по локальным часам цель — 7 секунд.
         let target = sync.target_for(local_now + 2_000_000_000).unwrap();
         assert_eq!(target, 7_000);
-        assert_eq!(sync.error_ms_for(local_now + 2_000_000_000, 6_900), Some(100));
+        assert_eq!(
+            sync.error_ms_for(local_now + 2_000_000_000, 6_900),
+            Some(100)
+        );
     }
 
     #[test]
@@ -390,7 +399,9 @@ mod tests {
             "10 мс — мёртвая зона"
         );
         assert_eq!(
-            sync.correction_for(1_000_000_000, 40_000).unwrap().seek_to_ms,
+            sync.correction_for(1_000_000_000, 40_000)
+                .unwrap()
+                .seek_to_ms,
             Some(42_000)
         );
     }
@@ -427,7 +438,14 @@ mod tests {
     #[test]
     fn host_ignores_guest_state() {
         let mut sync = SyncCore::new(true);
-        assert!(!sync.on_anchor(0, Anchor { position_ms: 0, host_time_nanos: 0, playing: true }));
+        assert!(!sync.on_anchor(
+            0,
+            Anchor {
+                position_ms: 0,
+                host_time_nanos: 0,
+                playing: true
+            }
+        ));
         assert!(sync.target_for(0).is_none());
         assert!(sync.correction_for(0, 0).is_none());
     }

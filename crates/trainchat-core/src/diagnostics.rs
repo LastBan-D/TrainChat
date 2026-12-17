@@ -55,20 +55,17 @@ pub fn redact_addresses(input: &str) -> String {
                 out.push_str(trailing);
                 continue;
             }
-            if let Some((host, port)) = trimmed.rsplit_once(':') {
-                if !host.is_empty()
-                    && !port.is_empty()
-                    && port.chars().all(|c| c.is_ascii_digit())
-                    && host.parse::<IpAddr>().is_ok()
-                {
-                    out.push_str(leading);
-                    out.push_str("[redacted]:");
-                    out.push_str(port);
-                    let rest = &trimmed[leading.len().min(0)..];
-                    let _ = rest;
-                    out.push_str(trailing);
-                    continue;
-                }
+            if let Some((host, port)) = trimmed.rsplit_once(':')
+                && !host.is_empty()
+                && !port.is_empty()
+                && port.chars().all(|c| c.is_ascii_digit())
+                && host.parse::<IpAddr>().is_ok()
+            {
+                out.push_str(leading);
+                out.push_str("[redacted]:");
+                out.push_str(port);
+                out.push_str(trailing);
+                continue;
             }
         }
         out.push_str(leading);
@@ -123,7 +120,10 @@ impl DiagnosticsLog {
             level,
             message: redact_addresses(message),
         };
-        let mut guard = self.entries.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut guard = self
+            .entries
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         guard.push_back(entry);
         while guard.len() > self.capacity {
             guard.pop_front();
@@ -131,12 +131,18 @@ impl DiagnosticsLog {
     }
 
     pub fn entries(&self) -> Vec<LogEntry> {
-        let guard = self.entries.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let guard = self
+            .entries
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         guard.iter().cloned().collect()
     }
 
     pub fn len(&self) -> usize {
-        let guard = self.entries.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let guard = self
+            .entries
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         guard.len()
     }
 
@@ -145,7 +151,10 @@ impl DiagnosticsLog {
     }
 
     pub fn clear(&self) {
-        let mut guard = self.entries.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut guard = self
+            .entries
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         guard.clear();
     }
 }

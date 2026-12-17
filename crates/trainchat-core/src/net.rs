@@ -7,12 +7,12 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadHalf, WriteHalf};
 
 use crate::crypto::channel::{ChannelReceiver, ChannelSender, SecureChannel};
 use crate::crypto::handshake::{
-    initiator_finish, initiator_start, responder_accept, SessionMaterial,
+    SessionMaterial, initiator_finish, initiator_start, responder_accept,
 };
 use crate::error::{Error, Result};
 use crate::frame::{read_frame, write_frame};
 use crate::model::Role;
-use crate::proto::{decode_message, encode_message, Message};
+use crate::proto::{Message, decode_message, encode_message};
 
 pub struct SecureStream<S> {
     stream: S,
@@ -168,7 +168,11 @@ impl<S: AsyncRead + Unpin> SecureReader<S> {
 
 /// Полный обмен «рукопожатие + сообщения» поверх пары потоков (для тестов
 /// и для будущего loopback-режима).
-pub async fn run_loopback_handshake<A, B>(guest: A, host: B, psk: &[u8]) -> Result<(SecureStream<A>, SecureStream<B>)>
+pub async fn run_loopback_handshake<A, B>(
+    guest: A,
+    host: B,
+    psk: &[u8],
+) -> Result<(SecureStream<A>, SecureStream<B>)>
 where
     A: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     B: AsyncRead + AsyncWrite + Unpin + Send + 'static,
@@ -238,7 +242,9 @@ mod tests {
     async fn wrong_psk_fails_guest_handshake() {
         let (guest_io, host_io) = tokio::io::duplex(4096);
         let host_task = tokio::spawn(async move {
-            SecureStream::accept_host(host_io, &[1u8; 32]).await.map(|_| ())
+            SecureStream::accept_host(host_io, &[1u8; 32])
+                .await
+                .map(|_| ())
         });
         let guest = SecureStream::connect_guest(guest_io, &PSK).await;
         assert!(guest.is_err());
@@ -311,7 +317,10 @@ mod tests {
 
         guest_writer.send(b"ping").await.unwrap();
         assert_eq!(host_reader.recv().await.unwrap(), Some(b"ping".to_vec()));
-        host_writer.send_message(&Message::Bye { reason: None }).await.unwrap();
+        host_writer
+            .send_message(&Message::Bye { reason: None })
+            .await
+            .unwrap();
         assert!(matches!(
             guest_reader.recv_message().await.unwrap(),
             Some(Message::Bye { .. })

@@ -10,6 +10,6 @@ pub mod signing;
 mod util;
 
 pub use util::{
-    aes_gcm_encrypt, aes_gcm_decrypt, counter_nonce, hkdf_expand, hkdf_extract, hmac_sha256,
-    sha256, KEY_SIZE, NONCE_SIZE, TAG_SIZE,
+    KEY_SIZE, NONCE_SIZE, TAG_SIZE, aes_gcm_decrypt, aes_gcm_encrypt, counter_nonce, hkdf_expand,
+    hkdf_extract, hmac_sha256, sha256,
 };

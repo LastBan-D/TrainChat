@@ -42,9 +42,12 @@
             android:screenOrientation="portrait"
             android:theme="@android:style/Theme.Material.NoActionBar" />
 
-        <receiver
-            android:name=".ReplyReceiver"
-            android:exported="false" />
+        <activity
+            android:name=".ReplyActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:noHistory="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
 
         <service
             android:name=".TrainChatService"

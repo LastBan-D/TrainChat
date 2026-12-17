@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use rand_core::{OsRng, RngCore};
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::crypto::{aes_gcm_decrypt, aes_gcm_encrypt};
 use crate::error::{Error, Result};
@@ -28,7 +28,8 @@ CREATE TABLE IF NOT EXISTS rooms (
     psk BLOB,
     last_connected_at_millis INTEGER NOT NULL DEFAULT 0,
     host_address TEXT,
-    port INTEGER NOT NULL DEFAULT 8988
+    port INTEGER NOT NULL DEFAULT 8988,
+    host_signing_key BLOB
 );
 CREATE TABLE IF NOT EXISTS messages (
     id TEXT PRIMARY KEY,
@@ -83,10 +84,10 @@ pub struct Store {
 impl Store {
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         let path = path.as_ref();
-        if let Some(parent) = path.parent() {
-            if !parent.as_os_str().is_empty() {
-                std::fs::create_dir_all(parent)?;
-            }
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent)?;
         }
         let conn = Connection::open(path)?;
         let store = Self::from_connection(conn)?;
@@ -103,11 +104,9 @@ impl Store {
         conn.execute_batch(SCHEMA)?;
         // Мягкая миграция ранних сборок Rust-версии: добавляем новые колонки,
         // если таблица rooms уже существовала без них.
-        let _ = conn.execute("ALTER TABLE rooms ADD COLUMN host_address TEXT", []);
-        let _ = conn.execute(
-            "ALTER TABLE rooms ADD COLUMN port INTEGER NOT NULL DEFAULT 8988",
-            [],
-        );
+        add_room_column_if_missing(&conn, "host_address", "TEXT")?;
+        add_room_column_if_missing(&conn, "port", "INTEGER NOT NULL DEFAULT 8988")?;
+        add_room_column_if_missing(&conn, "host_signing_key", "BLOB")?;
         Ok(Self {
             conn,
             at_rest_key: None,
@@ -151,15 +150,16 @@ impl Store {
 
     pub fn upsert_room(&self, room: &RoomSummary) -> Result<()> {
         self.conn.execute(
-            "INSERT INTO rooms(id, name, role, psk, last_connected_at_millis, host_address, port)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+            "INSERT INTO rooms(id, name, role, psk, last_connected_at_millis, host_address, port, host_signing_key)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
              ON CONFLICT(id) DO UPDATE SET
                name = excluded.name,
                role = excluded.role,
                psk = excluded.psk,
                last_connected_at_millis = excluded.last_connected_at_millis,
                host_address = excluded.host_address,
-               port = excluded.port",
+               port = excluded.port,
+               host_signing_key = excluded.host_signing_key",
             params![
                 room.id,
                 room.name,
@@ -168,6 +168,7 @@ impl Store {
                 room.last_connected_at_millis,
                 room.host_address,
                 room.port,
+                room.host_signing_key,
             ],
         )?;
         Ok(())
@@ -175,7 +176,7 @@ impl Store {
 
     pub fn rooms(&self) -> Result<Vec<RoomSummary>> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, name, role, psk, last_connected_at_millis, host_address, port
+            "SELECT id, name, role, psk, last_connected_at_millis, host_address, port, host_signing_key
              FROM rooms ORDER BY last_connected_at_millis DESC, id",
         )?;
         let rows = stmt.query_map([], |row| {
@@ -188,6 +189,7 @@ impl Store {
                 last_connected_at_millis: row.get(4)?,
                 host_address: row.get(5)?,
                 port: row.get::<_, i64>(6).unwrap_or(8988) as u16,
+                host_signing_key: row.get(7)?,
             })
         })?;
         let mut out = Vec::new();
@@ -215,7 +217,8 @@ impl Store {
         Ok(())
     }
 
-    /// Очищает список недавних комнат (и связанные с ними сообщения).
+    /// Очищает список недавних комнат и каскадно связанную с ними историю
+    /// сообщений, реакций и вложений.
     pub fn clear_rooms(&self) -> Result<()> {
         self.conn.execute("DELETE FROM attachments", [])?;
         self.conn.execute("DELETE FROM reactions", [])?;
@@ -271,10 +274,8 @@ impl Store {
                 )?;
             }
             None => {
-                self.conn.execute(
-                    "DELETE FROM attachments WHERE id = ?1",
-                    params![message.id],
-                )?;
+                self.conn
+                    .execute("DELETE FROM attachments WHERE id = ?1", params![message.id])?;
             }
         }
 
@@ -282,9 +283,9 @@ impl Store {
             "DELETE FROM reactions WHERE message_id = ?1",
             params![message.id],
         )?;
-        let mut stmt = self.conn.prepare(
-            "INSERT INTO reactions(message_id, emoji, count) VALUES (?1, ?2, ?3)",
-        )?;
+        let mut stmt = self
+            .conn
+            .prepare("INSERT INTO reactions(message_id, emoji, count) VALUES (?1, ?2, ?3)")?;
         for (emoji, count) in &message.reactions {
             if *count > 0 {
                 stmt.execute(params![message.id, emoji, *count as i64])?;
@@ -353,7 +354,9 @@ impl Store {
         for row in rows {
             let (id, mut message) = row?;
             if let Some(raw) = message.image.take() {
-                message.image = Some(self.open_blob(&id, &raw)?);
+                // Повреждённое или нерасшифрованное вложение не должно
+                // скрывать всю историю комнаты: показываем сообщение без фото.
+                message.image = self.open_blob(&id, &raw).ok();
             }
             index.insert(id, out.len());
             out.push(message);
@@ -585,6 +588,28 @@ impl Store {
     }
 }
 
+/// Добавляет колонку только если её действительно нет. Ошибки `ALTER TABLE`
+/// (блокировка, диск, права) нельзя проглатывать: иначе `Store::open` вернёт
+/// успех, а последующие запросы комнат упадут из-за отсутствующей колонки.
+fn add_room_column_if_missing(conn: &Connection, column: &str, definition: &str) -> Result<()> {
+    debug_assert!(matches!(
+        column,
+        "host_address" | "port" | "host_signing_key"
+    ));
+    let mut stmt = conn.prepare("PRAGMA table_info(rooms)")?;
+    let columns = stmt
+        .query_map([], |row| row.get::<_, String>(1))?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    drop(stmt);
+    if !columns.iter().any(|name| name == column) {
+        conn.execute(
+            &format!("ALTER TABLE rooms ADD COLUMN {column} {definition}"),
+            [],
+        )?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -598,7 +623,53 @@ mod tests {
             last_connected_at_millis: 100,
             host_address: Some("192.168.1.10".into()),
             port: 8988,
+            host_signing_key: Some(vec![4u8; 65]),
         }
+    }
+
+    #[test]
+    fn old_rooms_schema_is_migrated() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("old.sqlite");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE rooms (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    role TEXT NOT NULL,
+                    psk BLOB,
+                    last_connected_at_millis INTEGER NOT NULL DEFAULT 0
+                );
+                INSERT INTO rooms(id, name, role, psk, last_connected_at_millis)
+                    VALUES ('old', 'Старая', 'guest', X'0707', 5);",
+            )
+            .unwrap();
+        }
+        let store = Store::open(&path).unwrap();
+        let rooms = store.rooms().unwrap();
+        assert_eq!(rooms.len(), 1);
+        assert_eq!(rooms[0].id, "old");
+        assert_eq!(rooms[0].port, 8988);
+        assert!(rooms[0].host_address.is_none());
+        assert!(rooms[0].host_signing_key.is_none());
+        store.upsert_room(&room()).unwrap();
+        assert_eq!(store.rooms().unwrap()[0], room());
+    }
+
+    #[test]
+    fn undecryptable_attachment_is_skipped_not_fatal() {
+        let mut store = Store::open_in_memory().unwrap();
+        store.set_at_rest_key([9u8; 32]);
+        store.upsert_room(&room()).unwrap();
+        let mut message = ChatMessage::new_text("m1", "room1", "photo", 1, true);
+        message.image = Some(vec![1, 2, 3, 4]);
+        store.upsert_message(&message).unwrap();
+        store.set_at_rest_key([8u8; 32]);
+        let loaded = store.load_messages("room1").unwrap();
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].text, "photo");
+        assert!(loaded[0].image.is_none());
     }
 
     #[test]
@@ -619,7 +690,10 @@ mod tests {
         assert_eq!(loaded.len(), 2);
         assert_eq!(loaded[0], message);
         assert_eq!(loaded[1], other);
-        assert_eq!(loaded[0].image.as_deref(), Some(&[0xFF, 0xD8, 0xFF, 1, 2, 3][..]));
+        assert_eq!(
+            loaded[0].image.as_deref(),
+            Some(&[0xFF, 0xD8, 0xFF, 1, 2, 3][..])
+        );
     }
 
     #[test]
@@ -637,11 +711,15 @@ mod tests {
             store.upsert_message(&message).unwrap();
         }
         let ids: Vec<String> = (0..10).map(|i| format!("m{i}")).collect();
-        store.set_messages_status(&ids, MessageStatus::Read).unwrap();
+        store
+            .set_messages_status(&ids, MessageStatus::Read)
+            .unwrap();
         for message in store.load_messages("room1").unwrap() {
             assert_eq!(message.status, MessageStatus::Read);
         }
-        store.set_message_status("m0", MessageStatus::Delivered).unwrap();
+        store
+            .set_message_status("m0", MessageStatus::Delivered)
+            .unwrap();
         let first = store.message("room1", "m0").unwrap().unwrap();
         assert_eq!(first.status, MessageStatus::Delivered);
     }
@@ -666,7 +744,10 @@ mod tests {
         assert_eq!(raw[0], 1);
 
         let loaded = store.load_messages("room1").unwrap();
-        assert_eq!(loaded[0].image.as_deref(), Some(&[1, 2, 3, 4, 5, 6, 7, 8][..]));
+        assert_eq!(
+            loaded[0].image.as_deref(),
+            Some(&[1, 2, 3, 4, 5, 6, 7, 8][..])
+        );
 
         // Без ключа расшифровать нельзя.
         let mut wrong = Store::open_in_memory().unwrap();

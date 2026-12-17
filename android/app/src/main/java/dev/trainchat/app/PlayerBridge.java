@@ -26,8 +26,12 @@ import androidx.media3.ui.PlayerView;
 public final class PlayerBridge {
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
 
-    private static ExoPlayer player;
+    private static volatile ExoPlayer player;
     private static PlayerView playerView;
+    private static int lastLeft = -1;
+    private static int lastTop = -1;
+    private static int lastWidth = -1;
+    private static int lastHeight = -1;
 
     private static volatile long durationMs = 0;
     private static volatile boolean playing = false;
@@ -128,26 +132,34 @@ public final class PlayerBridge {
 
     // ── Вызывается из Rust через JNI ────────────────────────────────────
 
+    // Состояние (playing/basePosition/baseTime/durationMs/speed) обновляется
+    // синхронно в вызывающем потоке: Rust сразу после команды читает его для
+    // Anchor, а posted-лямбда лишь применяет команду к ExoPlayer в main-потоке.
+
     public static void load(final String uri) {
+        durationMs = 0;
+        basePosition = 0;
+        baseTime = SystemClock.elapsedRealtime();
+        playing = false;
+        ended = false;
+        speed = 1.0f;
         MAIN.post(() -> {
             Activity activity = NativeBridge.activity();
             if (activity == null) return;
             releaseInternal();
-            durationMs = 0;
-            basePosition = 0;
-            baseTime = SystemClock.elapsedRealtime();
-            playing = false;
-            ended = false;
-            speed = 1.0f;
+            // load() прячет PlayerView; следующий setBounds обязан применить
+            // границы заново, даже если они совпадают с прежними.
+            lastLeft = lastTop = lastWidth = lastHeight = -1;
             try {
-                player = new ExoPlayer.Builder(activity.getApplicationContext()).build();
-                player.addListener(LISTENER);
-                player.setMediaItem(MediaItem.fromUri(uri));
-                player.prepare();
-                player.seekTo(0);
+                ExoPlayer created = new ExoPlayer.Builder(activity.getApplicationContext()).build();
+                created.addListener(LISTENER);
+                created.setMediaItem(MediaItem.fromUri(uri));
+                created.prepare();
+                created.seekTo(0);
                 ensureView(activity);
-                playerView.setPlayer(player);
+                playerView.setPlayer(created);
                 playerView.setVisibility(View.GONE);
+                player = created;
                 MAIN.removeCallbacks(TICKER);
                 MAIN.post(TICKER);
             } catch (Exception error) {
@@ -157,53 +169,73 @@ public final class PlayerBridge {
     }
 
     public static void play() {
+        final boolean restart = ended;
+        if (restart) {
+            basePosition = 0;
+            ended = false;
+        } else {
+            basePosition = positionMs();
+        }
+        baseTime = SystemClock.elapsedRealtime();
+        playing = true;
         MAIN.post(() -> {
-            if (player == null) return;
-            if (ended) {
-                player.seekTo(0);
-                ended = false;
-                basePosition = 0;
+            ExoPlayer current = player;
+            if (current == null) {
+                playing = false;
+                return;
             }
-            if (player.getPlaybackState() == Player.STATE_IDLE) {
-                player.prepare();
+            if (restart) {
+                current.seekTo(0);
             }
-            basePosition = Math.max(0, player.getCurrentPosition());
-            baseTime = SystemClock.elapsedRealtime();
-            player.setPlayWhenReady(true);
-            playing = true;
+            if (current.getPlaybackState() == Player.STATE_IDLE) {
+                current.prepare();
+            }
+            current.setPlayWhenReady(true);
             MAIN.removeCallbacks(TICKER);
             MAIN.post(TICKER);
         });
     }
 
     public static void pause() {
+        if (playing) {
+            basePosition = positionMs();
+        }
+        baseTime = SystemClock.elapsedRealtime();
+        playing = false;
         MAIN.post(() -> {
-            if (player == null) return;
-            updateBase();
-            player.setPlayWhenReady(false);
-            playing = false;
+            ExoPlayer current = player;
+            if (current == null) return;
+            current.setPlayWhenReady(false);
         });
     }
 
     public static void seekTo(final long positionMs) {
+        final long target = Math.max(0, positionMs);
+        basePosition = target;
+        baseTime = SystemClock.elapsedRealtime();
+        ended = false;
         MAIN.post(() -> {
-            if (player == null) return;
-            long target = Math.max(0, positionMs);
-            player.seekTo(target);
-            basePosition = target;
-            baseTime = SystemClock.elapsedRealtime();
-            ended = false;
+            ExoPlayer current = player;
+            if (current == null) return;
+            current.seekTo(target);
         });
     }
 
     public static void setSpeed(final float newSpeed) {
+        float clamped = Math.max(0.25f, Math.min(2.0f, newSpeed));
+        if (Math.abs(clamped - speed) < 0.0001f) {
+            return;
+        }
+        if (playing) {
+            basePosition = positionMs();
+        }
+        baseTime = SystemClock.elapsedRealtime();
+        speed = clamped;
         MAIN.post(() -> {
-            float clamped = Math.max(0.25f, Math.min(2.0f, newSpeed));
-            speed = clamped;
-            if (player == null) return;
-            updateBase();
+            ExoPlayer current = player;
+            if (current == null) return;
             try {
-                player.setPlaybackParameters(new PlaybackParameters(clamped));
+                current.setPlaybackParameters(new PlaybackParameters(clamped));
             } catch (Exception ignored) {
             }
         });
@@ -213,6 +245,7 @@ public final class PlayerBridge {
         MAIN.post(() -> {
             if (playerView == null) return;
             if (height <= 0.0f) {
+                lastLeft = lastTop = lastWidth = lastHeight = -1;
                 playerView.setVisibility(View.GONE);
                 return;
             }
@@ -226,8 +259,17 @@ public final class PlayerBridge {
             if (pxWidth <= 0) {
                 pxWidth = activity.getResources().getDisplayMetrics().widthPixels - left * 2;
             }
-            FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(
-                    Math.max(1, pxWidth), Math.max(1, pxHeight));
+            pxWidth = Math.max(1, pxWidth);
+            pxHeight = Math.max(1, pxHeight);
+            if (left == lastLeft && top == lastTop && pxWidth == lastWidth
+                    && pxHeight == lastHeight && playerView.getVisibility() == View.VISIBLE) {
+                return;
+            }
+            lastLeft = left;
+            lastTop = top;
+            lastWidth = pxWidth;
+            lastHeight = pxHeight;
+            FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(pxWidth, pxHeight);
             params.gravity = Gravity.TOP | Gravity.START;
             params.leftMargin = left;
             params.topMargin = top;
@@ -237,6 +279,12 @@ public final class PlayerBridge {
     }
 
     public static void release() {
+        playing = false;
+        ended = false;
+        durationMs = 0;
+        basePosition = 0;
+        baseTime = SystemClock.elapsedRealtime();
+        speed = 1.0f;
         MAIN.post(() -> {
             releaseInternal();
             if (playerView != null) {
@@ -247,11 +295,7 @@ public final class PlayerBridge {
                 }
                 playerView = null;
             }
-            playing = false;
-            ended = false;
-            durationMs = 0;
-            basePosition = 0;
-            speed = 1.0f;
+            lastLeft = lastTop = lastWidth = lastHeight = -1;
         });
     }
 

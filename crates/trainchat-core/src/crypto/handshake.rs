@@ -5,10 +5,10 @@
 //! `tag2 = HMAC-SHA256(PSK, "tc2-resp" || pubGuest || pubHost)[..16]`
 
 use hmac::{Hmac, Mac};
+use p256::PublicKey;
 use p256::ecdh::EphemeralSecret;
 use p256::elliptic_curve::rand_core::OsRng;
 use p256::elliptic_curve::sec1::ToEncodedPoint;
-use p256::PublicKey;
 use sha2::{Digest, Sha256};
 
 use crate::crypto::{hkdf_expand, hkdf_extract};
@@ -83,7 +83,11 @@ pub struct InitiatorHandshake {
 
 fn random_ephemeral() -> (EphemeralSecret, Vec<u8>) {
     let secret = EphemeralSecret::random(&mut OsRng);
-    let public = secret.public_key().to_encoded_point(false).as_bytes().to_vec();
+    let public = secret
+        .public_key()
+        .to_encoded_point(false)
+        .as_bytes()
+        .to_vec();
     (secret, public)
 }
 
@@ -117,7 +121,11 @@ fn build(kind: Kind, public_key: &[u8], tag: &[u8]) -> Vec<u8> {
 }
 
 pub fn init_frame(psk: &[u8], public_key: &[u8]) -> Vec<u8> {
-    build(Kind::Init, public_key, &make_tag(psk, INIT_LABEL, public_key))
+    build(
+        Kind::Init,
+        public_key,
+        &make_tag(psk, INIT_LABEL, public_key),
+    )
 }
 
 pub fn response_frame(psk: &[u8], peer_public: &[u8], public_key: &[u8]) -> Vec<u8> {

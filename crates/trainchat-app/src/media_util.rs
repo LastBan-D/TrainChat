@@ -63,9 +63,32 @@ pub fn media_info_of_movie(movie: &Movie) -> MediaInfo {
     }
 }
 
+/// Ограничения на декодирование картинок: защита от «бомб» и OOM.
+const MAX_DECODE_SIDE: u32 = 12_000;
+const MAX_DECODE_PIXELS: u64 = 40_000_000;
+
+/// Проверяет размеры изображения до полного декодирования и декодирует его.
+fn decode_limited(raw: &[u8]) -> std::result::Result<DynamicImage, String> {
+    let reader = image::ImageReader::new(std::io::Cursor::new(raw))
+        .with_guessed_format()
+        .map_err(|error| format!("не удалось открыть фото: {error}"))?;
+    let (width, height) = reader
+        .into_dimensions()
+        .map_err(|error| format!("не удалось открыть фото: {error}"))?;
+    if width == 0
+        || height == 0
+        || width > MAX_DECODE_SIDE
+        || height > MAX_DECODE_SIDE
+        || u64::from(width) * u64::from(height) > MAX_DECODE_PIXELS
+    {
+        return Err("фото слишком большое по размерам".into());
+    }
+    image::load_from_memory(raw).map_err(|error| format!("не удалось открыть фото: {error}"))
+}
+
 /// Сжимает выбранное фото до JPEG <= 180 КБ (как в старом приложении).
 pub fn compress_image_for_chat(raw: &[u8]) -> std::result::Result<Vec<u8>, String> {
-    let decoded = image::load_from_memory(raw).map_err(|error| format!("не удалось открыть фото: {error}"))?;
+    let decoded = decode_limited(raw)?;
     for max_side in [1600u32, 1280, 1024, 800, 640] {
         let resized = if decoded.width() > max_side || decoded.height() > max_side {
             decoded.thumbnail(max_side, max_side)
@@ -87,7 +110,9 @@ pub fn compress_image_for_chat(raw: &[u8]) -> std::result::Result<Vec<u8>, Strin
             {
                 continue;
             }
-            if out.len() <= MAX_CHAT_IMAGE_BYTES && trainchat_core::chat::validate_image(&out).is_ok() {
+            if out.len() <= MAX_CHAT_IMAGE_BYTES
+                && trainchat_core::chat::validate_image(&out).is_ok()
+            {
                 return Ok(out);
             }
         }
@@ -130,20 +155,28 @@ pub fn make_qr_image(text: &str) -> Option<Image> {
 
 /// Декодирует картинку для показа в чате (уменьшая до разумного размера).
 pub fn bytes_to_slint_image(bytes: &[u8]) -> Option<Image> {
-    let decoded = image::load_from_memory(bytes).ok()?;
+    let decoded = decode_limited(bytes).ok()?;
     let limited: DynamicImage = if decoded.width() > 900 || decoded.height() > 900 {
         decoded.thumbnail(900, 900)
     } else {
         decoded
     };
     let rgba = limited.to_rgba8();
-    let buffer = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(rgba.as_raw(), rgba.width(), rgba.height());
+    let buffer = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(
+        rgba.as_raw(),
+        rgba.width(),
+        rgba.height(),
+    );
     Some(Image::from_rgba8(buffer))
 }
 
 pub fn make_small_preview(bytes: &[u8]) -> Option<Image> {
-    let decoded = image::load_from_memory(bytes).ok()?;
+    let decoded = decode_limited(bytes).ok()?;
     let rgba = decoded.thumbnail(160, 160).to_rgba8();
-    let buffer = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(rgba.as_raw(), rgba.width(), rgba.height());
+    let buffer = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(
+        rgba.as_raw(),
+        rgba.width(),
+        rgba.height(),
+    );
     Some(Image::from_rgba8(buffer))
 }

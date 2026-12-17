@@ -9,15 +9,15 @@ use std::ffi::c_void;
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
-use jni::objects::{JByteArray, JObject, JString, JValue, JValueOwned};
 use jni::JavaVM;
+use jni::objects::{JByteArray, JObject, JString, JValue, JValueOwned};
 use rand_core::{OsRng, RngCore};
-use trainchat_core::crypto::identity::{validate_public_key, DeviceSigner, PUBLIC_KEY_SIZE};
+use trainchat_core::crypto::identity::{DeviceSigner, PUBLIC_KEY_SIZE, validate_public_key};
 use trainchat_core::error::{Error, Result};
 
 use super::{
-    load_or_create_file_key, load_or_create_identity, random_hex, EventQueue, Platform,
-    PlatformEvent,
+    EventQueue, Platform, PlatformEvent, detect_local_ipv4, load_or_create_file_key,
+    load_or_create_identity, random_hex,
 };
 
 const BRIDGE: &str = "dev/trainchat/app/NativeBridge";
@@ -25,11 +25,16 @@ const PLAYER: &str = "dev/trainchat/app/PlayerBridge";
 
 static ANDROID_EVENTS: OnceLock<EventQueue> = OnceLock::new();
 
+/// Общая очередь событий Java → Rust. Создаётся при первом обращении, чтобы
+/// события, пришедшие до инициализации `AndroidPlatform` (например, открытие
+/// чата по уведомлению при холодном старте), не терялись.
+fn android_events() -> &'static EventQueue {
+    ANDROID_EVENTS.get_or_init(EventQueue::default)
+}
+
 /// Вызывается из JNI-экспортов (Java → Rust): складывает событие в очередь.
 pub fn push_android_event(event: PlatformEvent) {
-    if let Some(queue) = ANDROID_EVENTS.get() {
-        queue.push(event);
-    }
+    android_events().push(event);
 }
 
 pub struct AndroidJni {
@@ -53,8 +58,15 @@ impl AndroidJni {
         &self,
         f: impl FnOnce(&mut jni::JNIEnv) -> std::result::Result<T, jni::errors::Error>,
     ) -> Option<T> {
-        let mut guard = self.vm.attach_current_thread().ok()?;
-        f(&mut guard).ok()
+        // attach_current_thread_permanently — no-op для уже подключённого
+        // потока; при первом вызове подключает поток и автоматически
+        // отцепляет его при завершении (без attach/detach на каждый вызов).
+        let mut env = self.vm.attach_current_thread_permanently().ok()?;
+        // На постоянно подключённом потоке JNI не освобождает локальные
+        // ссылки автоматически. Каждый вызов получает собственный local frame,
+        // иначе высокочастотный опрос плеера (несколько вызовов в секунду) переполнит
+        // local reference table.
+        env.with_local_frame(32, |env| f(env)).ok()
     }
 
     fn call_void(&self, class: &str, name: &str, sig: &str) {
@@ -123,7 +135,12 @@ impl AndroidJni {
 
     fn call_void_float(&self, class: &str, name: &str, sig: &str, value: f32) {
         let _ = self.with_env(|env| {
-            env.call_static_method(class, name, sig, &[JValue::Float(value as jni::sys::jfloat)])?;
+            env.call_static_method(
+                class,
+                name,
+                sig,
+                &[JValue::Float(value as jni::sys::jfloat)],
+            )?;
             Ok(())
         });
     }
@@ -209,8 +226,9 @@ impl AndroidPlatform {
     /// `vm_ptr` — указатель на JavaVM из `AndroidApp::vm_as_ptr()`.
     pub unsafe fn new(vm_ptr: *mut c_void, data_dir: PathBuf) -> Option<Arc<Self>> {
         let jni = unsafe { AndroidJni::new(vm_ptr) }?;
-        let events = EventQueue::default();
-        let _ = ANDROID_EVENTS.set(events.clone());
+        // Используем ту же очередь, что и JNI-колбэки: события, пришедшие до
+        // создания платформы, остаются в ней и будут обработаны в UI-тике.
+        let events = android_events().clone();
         let _ = std::fs::create_dir_all(&data_dir);
 
         let device_id = std::fs::read_to_string(data_dir.join("device_id.txt"))
@@ -249,20 +267,48 @@ impl AndroidPlatform {
 }
 
 fn load_wrapped_key(jni: &AndroidJni, data_dir: &std::path::Path) -> Option<[u8; 32]> {
-    let path = data_dir.join("attachments.key.wrapped");
-    if let Ok(wrapped) = std::fs::read(&path) {
-        if let Some(raw) = jni.call_bytes_bytes(BRIDGE, "unwrapSecret", "([B)[B", &wrapped) {
-            if raw.len() == 32 {
-                let mut key = [0u8; 32];
-                key.copy_from_slice(&raw);
-                return Some(key);
+    let wrapped_path = data_dir.join("attachments.key.wrapped");
+    let plain_path = data_dir.join("attachments.key");
+    match std::fs::read(&wrapped_path) {
+        Ok(wrapped) => {
+            if let Some(raw) = jni.call_bytes_bytes(BRIDGE, "unwrapSecret", "([B)[B", &wrapped) {
+                if raw.len() == 32 {
+                    let mut key = [0u8; 32];
+                    key.copy_from_slice(&raw);
+                    return Some(key);
+                }
             }
+            // Ключ не расшифрован (например, ключ Keystore инвалидирован):
+            // не перезаписываем wrapped-файл, чтобы не потерять старые данные
+            // безвозвратно; caller использует/создаст файловый ключ.
+            return None;
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return None,
+    }
+    // Если обёртка в Keystore когда-то не удалась, ключ уже лежит в
+    // attachments.key. Его нельзя заменять новым случайным ключом: иначе
+    // вложения, зашифрованные в прошлом запуске, станут нечитаемыми.
+    if let Ok(existing) = std::fs::read(&plain_path) {
+        if existing.len() == 32 {
+            let mut key = [0u8; 32];
+            key.copy_from_slice(&existing);
+            return Some(key);
         }
     }
     let mut key = [0u8; 32];
     OsRng.fill_bytes(&mut key);
-    let wrapped = jni.call_bytes_bytes(BRIDGE, "wrapSecret", "([B)[B", &key)?;
-    std::fs::write(&path, wrapped).ok()?;
+    match jni.call_bytes_bytes(BRIDGE, "wrapSecret", "([B)[B", &key) {
+        Some(wrapped) if !wrapped.is_empty() => {
+            if std::fs::write(&wrapped_path, wrapped).is_ok() {
+                return Some(key);
+            }
+        }
+        _ => {}
+    }
+    // Не удалось обернуть ключ в Keystore — сохраняем его в файл, чтобы при
+    // следующем запуске использовать тот же ключ, а не генерировать новый.
+    std::fs::write(&plain_path, key).ok()?;
     Some(key)
 }
 
@@ -291,6 +337,18 @@ impl Platform for AndroidPlatform {
         self.events.drain()
     }
 
+    fn local_address(&self) -> Option<String> {
+        // На Android берём адрес Wi-Fi/Ethernet-сети через ConnectivityManager:
+        // маршрут по умолчанию может идти через мобильный интернет, и адрес
+        // сотового интерфейса для локальной комнаты не подходит.
+        let address = self
+            .jni
+            .call_string(BRIDGE, "localIpAddress", "()Ljava/lang/String;")
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty());
+        address.or_else(detect_local_ipv4)
+    }
+
     fn set_foreground_service(&self, active: bool, title: &str, text: &str) {
         if active {
             self.jni.call_void_str2(
@@ -301,8 +359,7 @@ impl Platform for AndroidPlatform {
                 text,
             );
         } else {
-            self.jni
-                .call_void(BRIDGE, "stopForegroundService", "()V");
+            self.jni.call_void(BRIDGE, "stopForegroundService", "()V");
         }
     }
 
@@ -314,6 +371,10 @@ impl Platform for AndroidPlatform {
             sender,
             text,
         );
+    }
+
+    fn cancel_chat_notification(&self) {
+        self.jni.call_void(BRIDGE, "cancelChatNotification", "()V");
     }
 
     fn start_qr_scan(&self) -> bool {
@@ -346,12 +407,8 @@ impl Platform for AndroidPlatform {
     }
 
     fn player_load(&self, path: &str) {
-        self.jni.call_void_str(
-            PLAYER,
-            "load",
-            "(Ljava/lang/String;)V",
-            path,
-        );
+        self.jni
+            .call_void_str(PLAYER, "load", "(Ljava/lang/String;)V", path);
     }
 
     fn player_play(&self) {
@@ -363,7 +420,8 @@ impl Platform for AndroidPlatform {
     }
 
     fn player_seek(&self, position_ms: i64) {
-        self.jni.call_void_long(PLAYER, "seekTo", "(J)V", position_ms);
+        self.jni
+            .call_void_long(PLAYER, "seekTo", "(J)V", position_ms);
     }
 
     fn player_set_speed(&self, speed: f64) {

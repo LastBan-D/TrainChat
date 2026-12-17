@@ -7,31 +7,33 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, watch};
-use tokio::time::{interval, timeout, MissedTickBehavior};
+use tokio::time::{MissedTickBehavior, interval, timeout};
 
 use trainchat_core::chat::{
-    needs_chunks, split_image_chunks, validate_image, BoundedDedupSet, ImageAssembler,
-    IMAGE_CHUNK_BYTES, MAX_IMAGE_CHUNKS,
+    BoundedDedupSet, IMAGE_CHUNK_BYTES, ImageAssembler, MAX_IMAGE_CHUNKS, needs_chunks,
+    split_image_chunks, validate_image,
 };
 use trainchat_core::crypto::identity::{
-    validate_public_key, verify_signature, DeviceSigner, VerifyingKeyCache,
+    DeviceSigner, VerifyingKeyCache, validate_public_key, verify_signature,
 };
 use trainchat_core::crypto::signing;
 use trainchat_core::diagnostics::LogLevel;
-use trainchat_core::error::Result as CoreResult;
+use trainchat_core::error::{Error as CoreError, Result as CoreResult};
 use trainchat_core::model::{ChatMessage, MessageStatus, Role};
 use trainchat_core::net::SecureStream;
 use trainchat_core::proto::{
-    Bytes, MediaInfo, Message, Participant, PlaybackAction, PROTOCOL_VERSION,
+    Bytes, MediaInfo, Message, PROTOCOL_VERSION, Participant, PlaybackAction,
 };
 use trainchat_core::storage::Store;
-use trainchat_core::sync::{command_action, Anchor, SyncCore, MAX_POSITION_MS};
+use trainchat_core::sync::{
+    Anchor, MAX_POSITION_MS, PING_INTERVAL_MS, POWER_SAVE_PING_MS, SyncCore, command_action,
+};
 
-use crate::events::{now_nanos, AppEvent, ConnectionStatus};
+use crate::events::{AppEvent, ConnectionStatus, now_nanos};
 use crate::platform::Platform;
 use crate::settings::AppSettings;
 
@@ -193,7 +195,18 @@ impl NetworkEngine {
                             .lock()
                             .unwrap_or_else(|poisoned| poisoned.into_inner())
                             .clone();
-                        match accept_host_peer(stream, &cfg, current_media).await {
+                        // Остановка комнаты должна прерывать и незавершённое
+                        // рукопожатие, иначе старая сессия может подключиться
+                        // уже после запуска новой.
+                        let handshake = tokio::select! {
+                            biased;
+                            _ = shutdown_rx.changed() => None,
+                            result = accept_host_peer(stream, &cfg, current_media) => Some(result),
+                        };
+                        let Some(handshake) = handshake else {
+                            break;
+                        };
+                        match handshake {
                             Err(error) => {
                                 send_log(&events, LogLevel::Warn, &format!("хост: гость отклонён: {error}"));
                                 send_status(&events, ConnectionStatus::Waiting);
@@ -261,10 +274,21 @@ impl NetworkEngine {
                         ConnectionStatus::Reconnecting
                     },
                 );
-                match guest_connect_once(&cfg).await {
+                // Не оставляем в фоне попытку подключения после stop():
+                // иначе она могла бы завершиться уже в следующей сессии.
+                let connected = tokio::select! {
+                    biased;
+                    _ = shutdown_rx.changed() => None,
+                    result = guest_connect_once(&cfg) => Some(result),
+                };
+                let Some(connected) = connected else {
+                    break;
+                };
+                match connected {
                     Ok((stream, host)) => {
                         let host_name = host.name.clone();
-                        *peer_id.write().unwrap_or_else(|p| p.into_inner()) = Some(HOST_ID.to_string());
+                        *peer_id.write().unwrap_or_else(|p| p.into_inner()) =
+                            Some(HOST_ID.to_string());
                         send_log(
                             &events,
                             LogLevel::Info,
@@ -275,6 +299,8 @@ impl NetworkEngine {
                             AppEvent::PeerJoined {
                                 id: HOST_ID.to_string(),
                                 name: host.name.clone(),
+                                room_id: cfg.room_id.clone(),
+                                host_key: Some(host.key.clone()),
                             },
                         );
                         send_event(
@@ -294,14 +320,29 @@ impl NetworkEngine {
                         .await;
                         *outgoing.write().unwrap_or_else(|p| p.into_inner()) = None;
                         *peer_id.write().unwrap_or_else(|p| p.into_inner()) = None;
-                        send_event(&events, AppEvent::PeerLeft { name: host_name });
                         if *shutdown_rx.borrow() {
                             break;
                         }
+                        send_event(
+                            &events,
+                            AppEvent::PeerLeft {
+                                name: host_name,
+                                room_id: cfg.room_id.clone(),
+                            },
+                        );
                         attempt = 1;
                     }
                     Err(error) => {
-                        send_log(&events, LogLevel::Warn, &format!("гость: {error}"));
+                        let message = error.message();
+                        send_log(&events, LogLevel::Warn, &format!("гость: {message}"));
+                        if error.is_fatal() {
+                            // Принципиальная ошибка (чужой ключ хоста, неверный PSK,
+                            // несовместимый протокол): автоповторы бессмысленны,
+                            // показываем ошибку и ждём действий пользователя.
+                            send_status(&events, ConnectionStatus::Error(message.to_string()));
+                            let _ = shutdown_rx.changed().await;
+                            break;
+                        }
                         attempt = attempt.saturating_add(1);
                         if attempt == 1 {
                             send_status(&events, ConnectionStatus::Reconnecting);
@@ -337,6 +378,33 @@ fn backoff_delay(attempt: u32) -> Duration {
     }
 }
 
+const HOST_ANCHOR_INTERVAL_MS: u64 = 250;
+const POWER_SAVE_ANCHOR_INTERVAL_MS: u64 = 2000;
+/// Гость шлёт Ping каждые 2 с, поэтому при обычном режиме трёх пропущенных
+/// Pong достаточно, чтобы признать TCP-соединение полуоткрытым.
+const NORMAL_LIVENESS_TIMEOUT: Duration = Duration::from_secs(15);
+/// В экономии Ping идёт раз в 30 с; таймаут должен пережить хотя бы один
+/// пропущенный цикл, иначе соединение будет рваться на ровном месте.
+const POWER_SAVE_LIVENESS_TIMEOUT: Duration = Duration::from_secs(75);
+
+fn anchor_period(power_saving: bool) -> Duration {
+    Duration::from_millis(if power_saving {
+        POWER_SAVE_ANCHOR_INTERVAL_MS
+    } else {
+        HOST_ANCHOR_INTERVAL_MS
+    })
+}
+
+/// Следующий срок по сетке, а не «сейчас + период»: иначе тик интервала,
+/// пришедший на доли миллисекунды раньше срока, систематически переносит
+/// отправку ещё на один период.
+fn advance_deadline(previous: Option<Instant>, now: Instant, period: Duration) -> Instant {
+    match previous {
+        Some(deadline) if now <= deadline + period => deadline + period,
+        _ => now + period,
+    }
+}
+
 fn send_event(events: &mpsc::UnboundedSender<AppEvent>, event: AppEvent) {
     let _ = events.send(event);
 }
@@ -361,9 +429,7 @@ pub fn build_anchor_message(platform: &Arc<dyn Platform>) -> Message {
 
 fn anchor_message(platform: &Arc<dyn Platform>) -> Message {
     Message::Anchor {
-        position_ms: platform
-            .player_position_ms()
-            .clamp(0, MAX_POSITION_MS),
+        position_ms: platform.player_position_ms().clamp(0, MAX_POSITION_MS),
         host_time_nanos: now_nanos(),
         playing: platform.player_is_playing(),
     }
@@ -528,17 +594,70 @@ fn validate_guest_hello(hello: Message) -> std::result::Result<GuestInfo, String
     })
 }
 
+/// Ошибка попытки подключения гостя.
+enum ConnectFailure {
+    /// Временная (сеть недоступна, таймаут, хост перезапускается) — пробуем снова.
+    Transient(String),
+    /// Принципиальная (чужой ключ хоста, неверный PSK, несовместимый протокол) —
+    /// автоповторы не помогут, нужно показать ошибку пользователю.
+    Fatal(String),
+}
+
+impl ConnectFailure {
+    fn transient(message: impl Into<String>) -> Self {
+        Self::Transient(message.into())
+    }
+
+    fn fatal(message: impl Into<String>) -> Self {
+        Self::Fatal(message.into())
+    }
+
+    fn message(&self) -> &str {
+        match self {
+            Self::Transient(message) | Self::Fatal(message) => message,
+        }
+    }
+
+    fn is_fatal(&self) -> bool {
+        matches!(self, Self::Fatal(_))
+    }
+}
+
+/// Ошибка рукопожатия считается принципиальной только при подтверждённой
+/// криптографической проблеме (неверный PSK/подмена/несовместимый формат).
+/// Обрыв сокета, неполный кадр или таймаут — временный сбой, его нужно
+/// повторять: хост мог просто перезапускаться.
+fn handshake_failure(error: CoreError) -> ConnectFailure {
+    if matches!(error, CoreError::Crypto(_) | CoreError::Protocol(_)) {
+        ConnectFailure::fatal(format!(
+            "рукопожатие не удалось (проверьте код комнаты): {error}"
+        ))
+    } else {
+        ConnectFailure::transient(format!("рукопожатие прервано: {error}"))
+    }
+}
+
 /// Гость: TCP, рукопожатие, Hello/Welcome и проверка ключа хоста.
 async fn guest_connect_once(
     cfg: &GuestConfig,
-) -> std::result::Result<(SecureStream<TcpStream>, HostInfo), String> {
+) -> std::result::Result<(SecureStream<TcpStream>, HostInfo), ConnectFailure> {
     let stream = timeout(
         Duration::from_secs(6),
         TcpStream::connect((cfg.host_address.as_str(), cfg.port)),
     )
     .await
-    .map_err(|_| format!("таймаут подключения к {}:{}", cfg.host_address, cfg.port))?
-    .map_err(|error| format!("не удалось подключиться к {}:{}: {error}", cfg.host_address, cfg.port))?;
+    .map_err(|_| {
+        ConnectFailure::transient(format!(
+            "таймаут подключения к {}:{}",
+            cfg.host_address, cfg.port
+        ))
+    })?
+    .map_err(|error| {
+        ConnectFailure::transient(format!(
+            "не удалось подключиться к {}:{}: {error}",
+            cfg.host_address, cfg.port
+        ))
+    })?;
     let _ = stream.set_nodelay(true);
 
     let mut secure = timeout(
@@ -546,8 +665,8 @@ async fn guest_connect_once(
         SecureStream::connect_guest(stream, &cfg.psk),
     )
     .await
-    .map_err(|_| "таймаут рукопожатия".to_string())?
-    .map_err(|error| format!("рукопожатие не удалось: {error}"))?;
+    .map_err(|_| ConnectFailure::transient("таймаут рукопожатия"))?
+    .map_err(handshake_failure)?;
 
     let device_name: String = cfg.device_name.trim().chars().take(32).collect();
     let device_name = if device_name.is_empty() {
@@ -563,7 +682,8 @@ async fn guest_connect_once(
         Some(&cfg.device_id),
         &public_key,
     );
-    let proof = signing::sign(&*cfg.identity, &payload).map_err(|error| error.to_string())?;
+    let proof = signing::sign(&*cfg.identity, &payload)
+        .map_err(|error| ConnectFailure::fatal(error.to_string()))?;
     let hello = Message::Hello {
         protocol_version: PROTOCOL_VERSION,
         role: Role::Guest,
@@ -576,14 +696,14 @@ async fn guest_connect_once(
     };
     timeout(Duration::from_secs(5), secure.send_message(&hello))
         .await
-        .map_err(|_| "таймаут отправки Hello".to_string())?
-        .map_err(|error| error.to_string())?;
+        .map_err(|_| ConnectFailure::transient("таймаут отправки Hello"))?
+        .map_err(|error| ConnectFailure::transient(error.to_string()))?;
 
     let response = timeout(Duration::from_secs(10), secure.recv_message())
         .await
-        .map_err(|_| "таймаут ответа хоста".to_string())?
-        .map_err(|error| error.to_string())?
-        .ok_or_else(|| "хост закрыл соединение до приветствия".to_string())?;
+        .map_err(|_| ConnectFailure::transient("таймаут ответа хоста"))?
+        .map_err(|error| ConnectFailure::transient(error.to_string()))?
+        .ok_or_else(|| ConnectFailure::transient("хост закрыл соединение до приветствия"))?;
 
     match response {
         Message::Welcome {
@@ -593,20 +713,22 @@ async fn guest_connect_once(
             signing_key,
         } => {
             if protocol_version != PROTOCOL_VERSION {
-                return Err(format!(
+                return Err(ConnectFailure::fatal(format!(
                     "неподдерживаемая версия протокола хоста: {protocol_version}"
-                ));
+                )));
             }
             let key = signing_key
                 .map(|bytes| bytes.0)
-                .ok_or_else(|| "хост не прислал ключ подписи".to_string())?;
+                .ok_or_else(|| ConnectFailure::fatal("хост не прислал ключ подписи"))?;
             if !validate_public_key(&key) {
-                return Err("некорректный ключ подписи хоста".into());
+                return Err(ConnectFailure::fatal("некорректный ключ подписи хоста"));
             }
-            if let Some(pinned) = &cfg.pinned_host_key {
-                if pinned.as_slice() != key.as_slice() {
-                    return Err("ключ хоста не совпадает с ключом из QR-кода".into());
-                }
+            if let Some(pinned) = &cfg.pinned_host_key
+                && pinned.as_slice() != key.as_slice()
+            {
+                return Err(ConnectFailure::fatal(
+                    "ключ хоста не совпадает с ключом из QR-кода",
+                ));
             }
             Ok((
                 secure,
@@ -617,13 +739,16 @@ async fn guest_connect_once(
                 },
             ))
         }
-        Message::Error { code, detail } => Err(format!(
+        Message::Error { code, detail } => Err(ConnectFailure::fatal(format!(
             "хост отклонил подключение: {code}{}",
             detail
                 .map(|value| format!(" ({value})"))
                 .unwrap_or_default()
-        )),
-        other => Err(format!("неожиданное сообщение от хоста: {}", other.kind())),
+        ))),
+        other => Err(ConnectFailure::fatal(format!(
+            "неожиданное сообщение от хоста: {}",
+            other.kind()
+        ))),
     }
 }
 
@@ -687,6 +812,8 @@ async fn run_host_connection(
         AppEvent::PeerJoined {
             id: guest.id.clone(),
             name: guest.name.clone(),
+            room_id: cfg.room_id.clone(),
+            host_key: None,
         },
     );
     send_log(
@@ -715,26 +842,17 @@ async fn run_host_connection(
     send_event(&cfg.events, AppEvent::Participants(participants));
 
     let join_at = crate::events::now_millis();
-    if let Some(join_message) = local_system_message(
+    let _ = local_system_message(
         &cfg.events,
         &cfg.store,
         &cfg.room_id,
         "join",
         &guest.name,
         join_at,
-    ) {
-        let _ = out_tx.send(Message::System {
-            kind: "join".into(),
-            actor_name: Some(guest.name.clone()),
-            at_millis: join_message.sent_at_millis,
-        });
-    }
+    );
 
-    if media
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .is_some()
-    {
+    let initial_media = media.lock().unwrap_or_else(|p| p.into_inner()).is_some();
+    if initial_media {
         let _ = out_tx.send(anchor_message(&cfg.platform));
     }
 
@@ -752,6 +870,14 @@ async fn run_host_connection(
 
     let mut tick = interval(Duration::from_millis(250));
     tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    let initial_power_saving = cfg
+        .settings
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .power_saving;
+    let mut next_anchor =
+        initial_media.then(|| Instant::now() + anchor_period(initial_power_saving));
+    let mut last_inbound = Instant::now();
 
     loop {
         if *shutdown_rx.borrow() {
@@ -767,6 +893,7 @@ async fn run_host_connection(
             incoming = in_rx.recv() => {
                 match incoming {
                     Some(Ok(Some(message))) => {
+                        last_inbound = Instant::now();
                         let keep = handle_host_message(
                             message,
                             &mut recv,
@@ -789,17 +916,37 @@ async fn run_host_connection(
                 }
             }
             _ = tick.tick() => {
-                if media.lock().unwrap_or_else(|p| p.into_inner()).is_some() {
+                if last_inbound.elapsed() > POWER_SAVE_LIVENESS_TIMEOUT {
+                    send_log(
+                        &cfg.events,
+                        LogLevel::Warn,
+                        "хост: гость не отвечает — закрываем соединение",
+                    );
+                    break;
+                }
+                let power_saving = cfg
+                    .settings
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .power_saving;
+                let period = anchor_period(power_saving);
+                let now = Instant::now();
+                let anchor_due = next_anchor.is_none_or(|at| now >= at);
+                if anchor_due
+                    && media.lock().unwrap_or_else(|p| p.into_inner()).is_some()
+                {
                     if out_tx.send(anchor_message(&cfg.platform)).is_err() {
                         break;
                     }
+                    next_anchor = Some(advance_deadline(next_anchor, now, period));
                 }
                 recv.flush_ack(&out_tx);
             }
         }
     }
 
-    if *shutdown_rx.borrow() {
+    let shutting_down = *shutdown_rx.borrow();
+    if shutting_down {
         let _ = out_tx.send(Message::Bye {
             reason: Some("closed".into()),
         });
@@ -818,12 +965,15 @@ async fn run_host_connection(
         &guest.name,
         crate::events::now_millis(),
     );
-    send_event(
-        &cfg.events,
-        AppEvent::PeerLeft {
-            name: guest.name.clone(),
-        },
-    );
+    if !shutting_down {
+        send_event(
+            &cfg.events,
+            AppEvent::PeerLeft {
+                name: guest.name.clone(),
+                room_id: cfg.room_id.clone(),
+            },
+        );
+    }
     send_log(&cfg.events, LogLevel::Info, "хост: соединение завершено");
 }
 
@@ -896,7 +1046,9 @@ fn handle_host_message(
             sender_id,
             sender_key,
             signature,
-        } => recv.handle_chunk(message_id, index, total, data, sender_id, sender_key, signature),
+        } => recv.handle_chunk(
+            message_id, index, total, data, sender_id, sender_key, signature,
+        ),
         Message::ChatAck {
             ids,
             read,
@@ -931,11 +1083,13 @@ fn handle_host_message(
             sender_id,
             sender_name,
         } => recv.handle_typing(active, sender_id, sender_name),
-        Message::System {
-            kind,
-            actor_name,
-            at_millis,
-        } => recv.handle_system(kind, actor_name, at_millis),
+        Message::System { .. } => {
+            send_log(
+                &cfg.events,
+                LogLevel::Warn,
+                "хост: сетевое системное сообщение отклонено",
+            );
+        }
         Message::Bye { reason } => {
             send_log(
                 &cfg.events,
@@ -948,7 +1102,10 @@ fn handle_host_message(
             send_log(
                 &cfg.events,
                 LogLevel::Warn,
-                &format!("хост: гость сообщил об ошибке {code}: {}", detail.unwrap_or_default()),
+                &format!(
+                    "хост: гость сообщил об ошибке {code}: {}",
+                    detail.unwrap_or_default()
+                ),
             );
         }
         Message::Pong { .. }
@@ -973,14 +1130,11 @@ fn guest_tick(
     other: &Arc<dyn Platform>,
     settings: &Arc<Mutex<AppSettings>>,
 ) {
-    let snapshot = settings
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .clone();
+    let snapshot = settings.lock().unwrap_or_else(|p| p.into_inner()).clone();
     sync.audio_offset_ms = snapshot.audio_offset_ms;
     sync.power_saving = snapshot.power_saving;
-    let background_paused = cfg.app_backgrounded.load(Ordering::Relaxed)
-        && snapshot.pause_in_background;
+    let background_paused =
+        cfg.app_backgrounded.load(Ordering::Relaxed) && snapshot.pause_in_background;
     sync.background_paused = background_paused;
 
     if background_paused {
@@ -1013,18 +1167,14 @@ fn guest_tick(
         } else if let Some(speed) = correction.speed {
             other.player_set_speed(speed);
         }
-    } else if let Some(error) = sync.error_ms_for(now, current) {
-        if error.abs() < 40 {
-            other.player_set_speed(1.0);
-        }
+    } else if sync.error_ms_for(now, current).is_some() {
+        // Расхождение в пределах мёртвой зоны (40 мс, либо 120 мс в режиме
+        // экономии): возвращаем обычную скорость, если она корректировалась.
+        other.player_set_speed(1.0);
     }
 }
 
-fn apply_guest_anchor(
-    cfg: &GuestConfig,
-    sync: &mut SyncCore,
-    anchor: Anchor,
-) {
+fn apply_guest_anchor(cfg: &GuestConfig, sync: &mut SyncCore, anchor: Anchor) {
     let now = now_nanos();
     if !sync.on_anchor(now, anchor) {
         return;
@@ -1036,8 +1186,8 @@ fn apply_guest_anchor(
         .clone();
     sync.audio_offset_ms = snapshot.audio_offset_ms;
     sync.power_saving = snapshot.power_saving;
-    let background_paused = cfg.app_backgrounded.load(Ordering::Relaxed)
-        && snapshot.pause_in_background;
+    let background_paused =
+        cfg.app_backgrounded.load(Ordering::Relaxed) && snapshot.pause_in_background;
     sync.background_paused = background_paused;
 
     if !background_paused && cfg.platform.player_duration_ms() > 0 {
@@ -1122,6 +1272,16 @@ async fn run_guest_connection(
             },
         ]),
     );
+    // Системные события не принимаются по сети (их легко подделать без
+    // подписи), поэтому каждая сторона создаёт их локально.
+    let _ = local_system_message(
+        &cfg.events,
+        &cfg.store,
+        &cfg.room_id,
+        "join",
+        &cfg.device_name,
+        crate::events::now_millis(),
+    );
 
     let mut recv = ChatReceiver::new(
         cfg.room_id.clone(),
@@ -1138,8 +1298,12 @@ async fn run_guest_connection(
 
     let mut tick = interval(Duration::from_millis(250));
     tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
-    let mut ping_tick = interval(Duration::from_secs(2));
+    // Проверяем необходимость пинга каждые 500 мс: период зависит от режима
+    // экономии энергии (2 с обычно, 30 с при экономии).
+    let mut ping_tick = interval(Duration::from_millis(500));
     ping_tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    let mut next_ping: Option<Instant> = None;
+    let mut last_inbound = Instant::now();
 
     loop {
         if *shutdown_rx.borrow() {
@@ -1155,6 +1319,7 @@ async fn run_guest_connection(
             incoming = in_rx.recv() => {
                 match incoming {
                     Some(Ok(Some(message))) => {
+                        last_inbound = Instant::now();
                         let keep = handle_guest_message(
                             message,
                             &mut recv,
@@ -1178,20 +1343,54 @@ async fn run_guest_connection(
                 }
             }
             _ = tick.tick() => {
+                let power_saving = cfg
+                    .settings
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .power_saving;
+                let liveness_timeout = if power_saving {
+                    POWER_SAVE_LIVENESS_TIMEOUT
+                } else {
+                    NORMAL_LIVENESS_TIMEOUT
+                };
+                if last_inbound.elapsed() > liveness_timeout {
+                    send_log(
+                        &cfg.events,
+                        LogLevel::Warn,
+                        "гость: хост не отвечает — переподключаемся",
+                    );
+                    break;
+                }
                 guest_tick(&cfg, &mut sync, &cfg.platform, &cfg.settings);
                 recv.flush_ack(&out_tx);
             }
             _ = ping_tick.tick() => {
-                let now = now_nanos();
-                let (nonce, sent_at) = sync.next_ping(now);
-                if out_tx.send(Message::Ping { nonce, sent_at_nanos: sent_at }).is_err() {
-                    break;
+                let power_saving = cfg
+                    .settings
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .power_saving;
+                let period = Duration::from_millis(if power_saving {
+                    POWER_SAVE_PING_MS
+                } else {
+                    PING_INTERVAL_MS
+                });
+                let now_instant = Instant::now();
+                let due = next_ping.is_none_or(|at| now_instant >= at);
+                if due {
+                    let now = now_nanos();
+                    let (nonce, sent_at) = sync.next_ping(now);
+                    if out_tx.send(Message::Ping { nonce, sent_at_nanos: sent_at }).is_err() {
+                        break;
+                    }
+                    next_ping = Some(advance_deadline(next_ping, now_instant, period));
                 }
             }
         }
     }
 
-    if *shutdown_rx.borrow() {
+    let shutting_down = *shutdown_rx.borrow();
+    if shutting_down {
         let _ = out_tx.send(Message::Bye {
             reason: Some("closed".into()),
         });
@@ -1261,11 +1460,13 @@ fn handle_guest_message(
                 sent_at_nanos: now_nanos(),
             });
         }
-        Message::System {
-            kind,
-            actor_name,
-            at_millis,
-        } => recv.handle_system(kind, actor_name, at_millis),
+        Message::System { .. } => {
+            send_log(
+                &cfg.events,
+                LogLevel::Warn,
+                "гость: сетевое системное сообщение отклонено",
+            );
+        }
         Message::Chat {
             id,
             text,
@@ -1297,7 +1498,9 @@ fn handle_guest_message(
             sender_id,
             sender_key,
             signature,
-        } => recv.handle_chunk(message_id, index, total, data, sender_id, sender_key, signature),
+        } => recv.handle_chunk(
+            message_id, index, total, data, sender_id, sender_key, signature,
+        ),
         Message::ChatAck {
             ids,
             read,
@@ -1347,7 +1550,10 @@ fn handle_guest_message(
             send_log(
                 &cfg.events,
                 LogLevel::Warn,
-                &format!("гость: ошибка от хоста {code}: {}", detail.unwrap_or_default()),
+                &format!(
+                    "гость: ошибка от хоста {code}: {}",
+                    detail.unwrap_or_default()
+                ),
             );
         }
         Message::PlaybackCommand { .. } | Message::Ready { .. } => {}
@@ -1453,22 +1659,23 @@ impl ChatReceiver {
         if !self.dedup.insert(&message.id) {
             return;
         }
-        if let Ok(store) = self.store.lock() {
-            if let Err(error) = store.upsert_message(&message) {
-                self.log(
-                    LogLevel::Warn,
-                    &format!("не удалось сохранить сообщение: {error}"),
-                );
-            }
+        if let Ok(store) = self.store.lock()
+            && let Err(error) = store.upsert_message(&message)
+        {
+            self.log(
+                LogLevel::Warn,
+                &format!("не удалось сохранить сообщение: {error}"),
+            );
         }
-        send_event(&self.events, AppEvent::Typing { active: false, name: None });
-        self.ack_queue.push(message.id.clone());
         send_event(
             &self.events,
-            AppEvent::MessageUpsert {
-                message,
+            AppEvent::Typing {
+                active: false,
+                name: None,
             },
         );
+        self.ack_queue.push(message.id.clone());
+        send_event(&self.events, AppEvent::MessageUpsert { message });
     }
 
     fn build_message(
@@ -1505,7 +1712,10 @@ impl ChatReceiver {
     ) {
         let _ = sender_name;
         if id.is_empty() || id.len() > 80 || text.chars().count() > 4000 {
-            self.log(LogLevel::Warn, "чат: отклонено сообщение с некорректными полями");
+            self.log(
+                LogLevel::Warn,
+                "чат: отклонено сообщение с некорректными полями",
+            );
             return;
         }
         if self.dedup.contains(&id) || self.pending.contains_key(&id) {
@@ -1579,6 +1789,7 @@ impl ChatReceiver {
         self.finish_message(message);
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn handle_chunk(
         &mut self,
         message_id: String,
@@ -1595,16 +1806,12 @@ impl ChatReceiver {
         };
         if total != expected_total {
             self.pending.remove(&message_id);
+            self.assembler.cancel(&message_id);
             self.log(LogLevel::Warn, "чат: число частей фото не совпало");
             return;
         }
-        let payload = signing::chunk_payload(
-            &message_id,
-            index,
-            total,
-            &data.0,
-            sender_id.as_deref(),
-        );
+        let payload =
+            signing::chunk_payload(&message_id, index, total, &data.0, sender_id.as_deref());
         if !self.verify_peer(
             sender_id.as_deref(),
             sender_key.as_ref(),
@@ -1612,10 +1819,14 @@ impl ChatReceiver {
             &payload,
         ) {
             self.pending.remove(&message_id);
+            self.assembler.cancel(&message_id);
             self.log(LogLevel::Warn, "чат: подпись части фото не сошлась");
             return;
         }
-        match self.assembler.receive_chunk(&message_id, index, total, &data.0) {
+        match self
+            .assembler
+            .receive_chunk(&message_id, index, total, &data.0)
+        {
             Ok(Some(image)) => {
                 let Some(meta) = self.pending.remove(&message_id) else {
                     return;
@@ -1649,10 +1860,8 @@ impl ChatReceiver {
             Ok(None) => {}
             Err(error) => {
                 self.pending.remove(&message_id);
-                self.log(
-                    LogLevel::Warn,
-                    &format!("чат: ошибка сборки фото: {error}"),
-                );
+                self.assembler.cancel(&message_id);
+                self.log(LogLevel::Warn, &format!("чат: ошибка сборки фото: {error}"));
             }
         }
     }
@@ -1721,6 +1930,7 @@ impl ChatReceiver {
             || target.is_system
             || target.deleted
             || target.sender_id.as_deref() != Some(self.peer_id.as_str())
+            || target.sender_key.as_deref() != Some(self.peer_key.as_slice())
         {
             self.log(LogLevel::Warn, "чат: попытка править чужое сообщение");
             return;
@@ -1768,6 +1978,7 @@ impl ChatReceiver {
         if target.is_mine
             || target.is_system
             || target.sender_id.as_deref() != Some(self.peer_id.as_str())
+            || target.sender_key.as_deref() != Some(self.peer_key.as_slice())
         {
             self.log(LogLevel::Warn, "чат: попытка удалить чужое сообщение");
             return;
@@ -1825,7 +2036,12 @@ impl ChatReceiver {
         );
     }
 
-    fn handle_typing(&mut self, active: bool, sender_id: Option<String>, sender_name: Option<String>) {
+    fn handle_typing(
+        &mut self,
+        active: bool,
+        sender_id: Option<String>,
+        sender_name: Option<String>,
+    ) {
         let _ = sender_name;
         if sender_id.as_deref() != Some(self.peer_id.as_str()) {
             return;
@@ -1837,28 +2053,6 @@ impl ChatReceiver {
                 name: Some(self.peer_name.clone()),
             },
         );
-    }
-
-    fn handle_system(&mut self, kind: String, actor_name: Option<String>, at_millis: i64) {
-        let actor = actor_name.unwrap_or_else(|| self.peer_name.clone());
-        let Some(text) = system_text(&kind, &actor) else {
-            return;
-        };
-        let mut message = ChatMessage::new_text(
-            system_message_id(&kind, &actor, at_millis),
-            &self.room_id,
-            text,
-            at_millis,
-            false,
-        );
-        message.is_system = true;
-        message.status = MessageStatus::Sent;
-        if self.dedup.insert(&message.id) {
-            if let Ok(store) = self.store.lock() {
-                let _ = store.upsert_message(&message);
-            }
-            send_event(&self.events, AppEvent::MessageUpsert { message });
-        }
     }
 
     fn verify_playback_command(
@@ -1902,6 +2096,7 @@ impl ChatReceiver {
 }
 
 /// Отправка изображения из чата: возвращает (wire-сообщение Chat, части).
+#[allow(clippy::too_many_arguments)]
 pub fn build_image_messages(
     identity: &dyn DeviceSigner,
     sender_id: &str,

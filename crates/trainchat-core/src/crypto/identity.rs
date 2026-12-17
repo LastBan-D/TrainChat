@@ -6,10 +6,10 @@
 
 use std::collections::HashMap;
 
+use p256::SecretKey;
 use p256::ecdsa::signature::{Signer, Verifier};
 use p256::ecdsa::{DerSignature, SigningKey, VerifyingKey};
 use p256::elliptic_curve::rand_core::OsRng;
-use p256::SecretKey;
 
 use crate::error::{Error, Result};
 

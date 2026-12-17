@@ -106,15 +106,15 @@ impl MediaInfo {
         if let (Some(a), Some(b)) = (&self.sha256, &other.sha256) {
             return a == b;
         }
-        if let (Some(a), Some(b)) = (self.size_bytes, other.size_bytes) {
-            if a != b {
-                return false;
-            }
+        if let (Some(a), Some(b)) = (self.size_bytes, other.size_bytes)
+            && a != b
+        {
+            return false;
         }
-        if let (Some(a), Some(b)) = (self.duration_ms, other.duration_ms) {
-            if a != b {
-                return false;
-            }
+        if let (Some(a), Some(b)) = (self.duration_ms, other.duration_ms)
+            && a != b
+        {
+            return false;
         }
         if self.size_bytes.is_some() && other.size_bytes.is_some() {
             return true;
@@ -338,7 +338,9 @@ mod tests {
         // CBOR byte string major type 2: первый байт сообщения с тегом t.
         let decoded = decode_message(&encoded).unwrap();
         match decoded {
-            Message::Chat { image: Some(bytes), .. } => assert_eq!(bytes.0, image),
+            Message::Chat {
+                image: Some(bytes), ..
+            } => assert_eq!(bytes.0, image),
             other => panic!("unexpected: {other:?}"),
         }
     }

@@ -78,7 +78,12 @@ pub fn chunk_payload(
 }
 
 /// Батчевый ack: подписывается сразу список id, а не каждое сообщение.
-pub fn ack_payload(ids: &[String], read: bool, sender_id: Option<&str>, to: Option<&str>) -> Vec<u8> {
+pub fn ack_payload(
+    ids: &[String],
+    read: bool,
+    sender_id: Option<&str>,
+    to: Option<&str>,
+) -> Vec<u8> {
     let mut out = prefix("ack");
     out.extend_from_slice(&(ids.len() as u32).to_be_bytes());
     for id in ids {
@@ -204,7 +209,12 @@ mod tests {
         assert!(verify(&mut cache, Some(&key), Some(&signature), &payload));
 
         let different = ack_payload(&["a".to_string()], true, Some("guest"), Some("host"));
-        assert!(!verify(&mut cache, Some(&key), Some(&signature), &different));
+        assert!(!verify(
+            &mut cache,
+            Some(&key),
+            Some(&signature),
+            &different
+        ));
     }
 
     #[test]

@@ -2,6 +2,7 @@
 //! подписанными сообщениями, ack, правками и командами плеера.
 
 use std::collections::VecDeque;
+use std::io::Read;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
@@ -9,8 +10,8 @@ use std::time::{Duration, Instant};
 
 use tokio::sync::mpsc;
 
-use trainchat_app::engine::{NetworkEngine, GuestConfig, HostConfig, SessionHandle, HOST_ID};
-use trainchat_app::events::AppEvent;
+use trainchat_app::engine::{GuestConfig, HOST_ID, HostConfig, NetworkEngine, SessionHandle};
+use trainchat_app::events::{AppEvent, ConnectionStatus};
 use trainchat_app::platform::{EventQueue, Platform, PlatformEvent};
 use trainchat_app::settings::AppSettings;
 use trainchat_core::crypto::identity::{DeviceSigner, SoftwareIdentity};
@@ -164,6 +165,7 @@ fn host_and_guest_exchange_signed_messages_ack_edit_and_playback() {
                 last_connected_at_millis: 0,
                 host_address: Some("127.0.0.1".into()),
                 port: 0,
+                host_signing_key: None,
             })
             .unwrap();
     }
@@ -318,7 +320,12 @@ fn host_and_guest_exchange_signed_messages_ack_edit_and_playback() {
         signature: Some(forged_signature),
     }));
     std::thread::sleep(Duration::from_millis(200));
-    let saved_m1 = guest_store.lock().unwrap().message(&room_id, "m1").unwrap().unwrap();
+    let saved_m1 = guest_store
+        .lock()
+        .unwrap()
+        .message(&room_id, "m1")
+        .unwrap()
+        .unwrap();
     assert_eq!(saved_m1.text, "привет из теста");
 
     // 5. Хост выбрал фильм, гость получил MediaUpdate, команда Seek гостя
@@ -335,13 +342,16 @@ fn host_and_guest_exchange_signed_messages_ack_edit_and_playback() {
         media: Some(media.clone()),
     }));
     let guest_media = wait_for(&mut guest_rx, Duration::from_secs(5), |event| match event {
-        AppEvent::MediaChanged { media: Some(media), .. } if media.name.as_deref() == Some("film.mkv") => Some(media.clone()),
+        AppEvent::MediaChanged {
+            media: Some(media), ..
+        } if media.name.as_deref() == Some("film.mkv") => Some(media.clone()),
         _ => None,
     })
     .expect("гость не получил MediaUpdate");
     assert_eq!(guest_media.size_bytes, Some(123));
 
-    let seek_payload = signing::playback_command_payload(PlaybackAction::Seek, 4_200, Some("guest-1"));
+    let seek_payload =
+        signing::playback_command_payload(PlaybackAction::Seek, 4_200, Some("guest-1"));
     let seek_signature = signing::sign(&*guest_identity, &seek_payload).unwrap();
     assert!(guest_handle.send(Message::PlaybackCommand {
         action: PlaybackAction::Seek,
@@ -358,15 +368,23 @@ fn host_and_guest_exchange_signed_messages_ack_edit_and_playback() {
     assert_eq!(host_platform.player_position_ms(), 4_200);
 
     // 6. Хост шлёт Anchor — гость обновляет SyncInfo.
-    assert!(host_handle.send(trainchat_app::engine::build_anchor_message(&host_platform_dyn)));
+    assert!(
+        host_handle.send(trainchat_app::engine::build_anchor_message(
+            &host_platform_dyn
+        ))
+    );
     let sync = wait_for(&mut guest_rx, Duration::from_secs(5), |event| match event {
-        AppEvent::SyncInfo { playing: Some(playing), .. } => Some(*playing),
+        AppEvent::SyncInfo {
+            playing: Some(playing),
+            ..
+        } => Some(*playing),
         _ => None,
     });
     assert_eq!(sync, Some(false));
 
     // 7. Статусы ack: гость шлёт read-ack на m1, хост обновляет статус.
-    let read_payload = signing::ack_payload(&["m1".to_string()], true, Some("guest-1"), Some(HOST_ID));
+    let read_payload =
+        signing::ack_payload(&["m1".to_string()], true, Some("guest-1"), Some(HOST_ID));
     let read_signature = signing::sign(&*guest_identity, &read_payload).unwrap();
     assert!(guest_handle.send(Message::ChatAck {
         ids: vec!["m1".into()],
@@ -388,4 +406,411 @@ fn host_and_guest_exchange_signed_messages_ack_edit_and_playback() {
     host_handle.stop();
     guest_handle.stop();
     std::thread::sleep(Duration::from_millis(200));
+}
+
+#[test]
+fn guest_reports_pinned_host_key_mismatch_as_fatal_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let host_identity: Arc<dyn DeviceSigner> = Arc::new(SoftwareIdentity::generate());
+    let guest_identity: Arc<dyn DeviceSigner> = Arc::new(SoftwareIdentity::generate());
+    let other_identity = SoftwareIdentity::generate();
+    let host_platform = TestPlatform::new(host_identity.clone(), dir.path().join("host"));
+    let guest_platform = TestPlatform::new(guest_identity.clone(), dir.path().join("guest"));
+    let host_store = Arc::new(Mutex::new(Store::open_in_memory().unwrap()));
+    let guest_store = Arc::new(Mutex::new(Store::open_in_memory().unwrap()));
+    let psk = [33u8; 32];
+    let room_id = room_id_of_psk(&psk);
+    let settings = Arc::new(Mutex::new(AppSettings {
+        device_name: "Хост".into(),
+        ..Default::default()
+    }));
+
+    let engine = NetworkEngine::new().unwrap();
+    let (host_tx, _host_rx) = mpsc::unbounded_channel();
+    let (guest_tx, mut guest_rx) = mpsc::unbounded_channel();
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let host_handle = engine
+        .start_host(
+            HostConfig {
+                room_id: room_id.clone(),
+                psk,
+                device_name: "Хост".into(),
+                identity: host_identity.clone(),
+                platform: host_platform.clone(),
+                store: host_store.clone(),
+                settings: settings.clone(),
+                events: host_tx,
+            },
+            listener,
+        )
+        .unwrap();
+
+    // Гость закрепил чужой ключ (как будто подменили QR-код).
+    let guest_handle = engine.start_guest(GuestConfig {
+        room_id: room_id.clone(),
+        psk,
+        host_address: "127.0.0.1".into(),
+        port,
+        device_name: "Гость".into(),
+        device_id: "guest-1".into(),
+        identity: guest_identity.clone(),
+        pinned_host_key: Some(other_identity.public_key()),
+        platform: guest_platform.clone(),
+        store: guest_store.clone(),
+        settings: settings.clone(),
+        events: guest_tx,
+        app_backgrounded: Arc::new(AtomicBool::new(false)),
+    });
+
+    let error = wait_for(&mut guest_rx, Duration::from_secs(8), |event| match event {
+        AppEvent::Status(ConnectionStatus::Error(message)) => Some(message.clone()),
+        _ => None,
+    })
+    .expect("гость должен показать принципиальную ошибку подключения");
+    assert!(
+        error.contains("ключ хоста"),
+        "неожиданный текст ошибки: {error}"
+    );
+    // Автоповторов быть не должно: статус ошибки не сменяется на «Восстанавливаем».
+    let mut statuses = Vec::new();
+    let deadline = Instant::now() + Duration::from_millis(700);
+    while Instant::now() < deadline {
+        while let Ok(event) = guest_rx.try_recv() {
+            if let AppEvent::Status(status) = event {
+                statuses.push(status);
+            }
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(
+        !statuses.iter().any(|status| matches!(
+            status,
+            ConnectionStatus::Reconnecting | ConnectionStatus::Connecting
+        )),
+        "после принципиальной ошибки не должно быть переподключений: {statuses:?}"
+    );
+    assert!(!guest_handle.connected());
+
+    host_handle.stop();
+    guest_handle.stop();
+    std::thread::sleep(Duration::from_millis(200));
+}
+
+fn guest_settings() -> Arc<Mutex<AppSettings>> {
+    Arc::new(Mutex::new(AppSettings {
+        device_name: "Гость".into(),
+        ..Default::default()
+    }))
+}
+
+#[test]
+fn wrong_psk_is_fatal_and_is_not_retried() {
+    let dir = tempfile::tempdir().unwrap();
+    let host_identity: Arc<dyn DeviceSigner> = Arc::new(SoftwareIdentity::generate());
+    let guest_identity: Arc<dyn DeviceSigner> = Arc::new(SoftwareIdentity::generate());
+    let host_platform = TestPlatform::new(host_identity.clone(), dir.path().join("host"));
+    let guest_platform = TestPlatform::new(guest_identity.clone(), dir.path().join("guest"));
+    let host_store = Arc::new(Mutex::new(Store::open_in_memory().unwrap()));
+    let guest_store = Arc::new(Mutex::new(Store::open_in_memory().unwrap()));
+    let host_psk = [51u8; 32];
+    let guest_psk = [52u8; 32];
+    let room_id = room_id_of_psk(&host_psk);
+    let settings = guest_settings();
+
+    let engine = NetworkEngine::new().unwrap();
+    let (host_tx, _host_rx) = mpsc::unbounded_channel();
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let host_handle = engine
+        .start_host(
+            HostConfig {
+                room_id: room_id.clone(),
+                psk: host_psk,
+                device_name: "Хост".into(),
+                identity: host_identity.clone(),
+                platform: host_platform.clone(),
+                store: host_store,
+                settings: settings.clone(),
+                events: host_tx,
+            },
+            listener,
+        )
+        .unwrap();
+
+    let (guest_tx, mut guest_rx) = mpsc::unbounded_channel();
+    let guest_handle = engine.start_guest(GuestConfig {
+        room_id,
+        psk: guest_psk,
+        host_address: "127.0.0.1".into(),
+        port,
+        device_name: "Гость".into(),
+        device_id: "guest-wrong-psk".into(),
+        identity: guest_identity.clone(),
+        pinned_host_key: None,
+        platform: guest_platform.clone(),
+        store: guest_store,
+        settings,
+        events: guest_tx,
+        app_backgrounded: Arc::new(AtomicBool::new(false)),
+    });
+
+    let error = wait_for(&mut guest_rx, Duration::from_secs(8), |event| match event {
+        AppEvent::Status(ConnectionStatus::Error(message)) => Some(message.clone()),
+        _ => None,
+    })
+    .expect("неверный PSK должен давать принципиальную ошибку");
+    assert!(
+        error.contains("рукопожатие"),
+        "неожиданный текст ошибки: {error}"
+    );
+
+    let mut statuses = Vec::new();
+    let deadline = Instant::now() + Duration::from_millis(700);
+    while Instant::now() < deadline {
+        while let Ok(event) = guest_rx.try_recv() {
+            if let AppEvent::Status(status) = event {
+                statuses.push(status);
+            }
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(
+        !statuses.iter().any(|status| matches!(
+            status,
+            ConnectionStatus::Reconnecting | ConnectionStatus::Connecting
+        )),
+        "неверный PSK не должен запускать автоповторы: {statuses:?}"
+    );
+    assert!(!guest_handle.connected());
+
+    host_handle.stop();
+    guest_handle.stop();
+    std::thread::sleep(Duration::from_millis(200));
+}
+
+#[test]
+fn host_closing_during_handshake_is_transient_and_retries() {
+    let dir = tempfile::tempdir().unwrap();
+    let host_identity: Arc<dyn DeviceSigner> = Arc::new(SoftwareIdentity::generate());
+    let guest_identity: Arc<dyn DeviceSigner> = Arc::new(SoftwareIdentity::generate());
+    let host_platform = TestPlatform::new(host_identity.clone(), dir.path().join("host"));
+    let guest_platform = TestPlatform::new(guest_identity.clone(), dir.path().join("guest"));
+    let host_store = Arc::new(Mutex::new(Store::open_in_memory().unwrap()));
+    let guest_store = Arc::new(Mutex::new(Store::open_in_memory().unwrap()));
+    let psk = [56u8; 32];
+    let room_id = room_id_of_psk(&psk);
+    let settings = guest_settings();
+
+    // Сначала «хост» принимает TCP и сразу закрывает соединение, не завершив
+    // рукопожатие. Это не должно считаться неверным кодом комнаты.
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let engine = NetworkEngine::new().unwrap();
+    let (guest_tx, mut guest_rx) = mpsc::unbounded_channel();
+    let guest_handle = engine.start_guest(GuestConfig {
+        room_id: room_id.clone(),
+        psk,
+        host_address: "127.0.0.1".into(),
+        port,
+        device_name: "Гость".into(),
+        device_id: "guest-handshake-drop".into(),
+        identity: guest_identity.clone(),
+        pinned_host_key: Some(host_identity.public_key()),
+        platform: guest_platform.clone(),
+        store: guest_store,
+        settings: settings.clone(),
+        events: guest_tx,
+        app_backgrounded: Arc::new(AtomicBool::new(false)),
+    });
+    let (accepted, _) = listener.accept().unwrap();
+    drop(accepted);
+    drop(listener);
+
+    let reconnecting = wait_for(&mut guest_rx, Duration::from_secs(5), |event| {
+        matches!(event, AppEvent::Status(ConnectionStatus::Reconnecting)).then_some(())
+    });
+    assert!(
+        reconnecting.is_some(),
+        "обрыв рукопожатия должен считаться временной ошибкой"
+    );
+
+    // Настоящий хост появляется на том же порту — повтор должен увенчаться успехом.
+    let listener = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
+    let (host_tx, _host_rx) = mpsc::unbounded_channel();
+    let host_handle = engine
+        .start_host(
+            HostConfig {
+                room_id,
+                psk,
+                device_name: "Хост".into(),
+                identity: host_identity.clone(),
+                platform: host_platform,
+                store: host_store,
+                settings,
+                events: host_tx,
+            },
+            listener,
+        )
+        .unwrap();
+
+    let joined = wait_for(&mut guest_rx, Duration::from_secs(6), |event| {
+        matches!(event, AppEvent::PeerJoined { .. }).then_some(())
+    });
+    assert!(
+        joined.is_some(),
+        "гость должен переподключиться после обрыва рукопожатия"
+    );
+
+    host_handle.stop();
+    guest_handle.stop();
+    std::thread::sleep(Duration::from_millis(200));
+}
+
+#[test]
+fn guest_retries_transient_connection_failure_until_host_appears() {
+    let dir = tempfile::tempdir().unwrap();
+    let host_identity: Arc<dyn DeviceSigner> = Arc::new(SoftwareIdentity::generate());
+    let guest_identity: Arc<dyn DeviceSigner> = Arc::new(SoftwareIdentity::generate());
+    let host_platform = TestPlatform::new(host_identity.clone(), dir.path().join("host"));
+    let guest_platform = TestPlatform::new(guest_identity.clone(), dir.path().join("guest"));
+    let host_store = Arc::new(Mutex::new(Store::open_in_memory().unwrap()));
+    let guest_store = Arc::new(Mutex::new(Store::open_in_memory().unwrap()));
+    let psk = [61u8; 32];
+    let room_id = room_id_of_psk(&psk);
+    let settings = guest_settings();
+
+    // Занимаем порт и сразу освобождаем: первый шаг гостя получит отказ.
+    let reservation = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = reservation.local_addr().unwrap().port();
+    drop(reservation);
+
+    let engine = NetworkEngine::new().unwrap();
+    let (guest_tx, mut guest_rx) = mpsc::unbounded_channel();
+    let guest_handle = engine.start_guest(GuestConfig {
+        room_id: room_id.clone(),
+        psk,
+        host_address: "127.0.0.1".into(),
+        port,
+        device_name: "Гость".into(),
+        device_id: "guest-retry".into(),
+        identity: guest_identity.clone(),
+        pinned_host_key: Some(host_identity.public_key()),
+        platform: guest_platform.clone(),
+        store: guest_store,
+        settings: settings.clone(),
+        events: guest_tx,
+        app_backgrounded: Arc::new(AtomicBool::new(false)),
+    });
+    let first_error = wait_for(&mut guest_rx, Duration::from_secs(5), |event| match event {
+        AppEvent::Status(ConnectionStatus::Reconnecting) => Some(()),
+        _ => None,
+    });
+    assert!(
+        first_error.is_some(),
+        "гость должен сообщить о временной ошибке и перейти к переподключению"
+    );
+
+    // Хост появляется уже после первой неудачной попытки.
+    std::thread::sleep(Duration::from_millis(250));
+    let listener = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
+    let (host_tx, _host_rx) = mpsc::unbounded_channel();
+    let host_handle = engine
+        .start_host(
+            HostConfig {
+                room_id,
+                psk,
+                device_name: "Хост".into(),
+                identity: host_identity.clone(),
+                platform: host_platform.clone(),
+                store: host_store,
+                settings,
+                events: host_tx,
+            },
+            listener,
+        )
+        .unwrap();
+
+    let joined = wait_for(&mut guest_rx, Duration::from_secs(6), |event| {
+        matches!(event, AppEvent::PeerJoined { .. }).then_some(())
+    });
+    assert!(
+        joined.is_some(),
+        "гость должен переподключиться, когда хост появился"
+    );
+    assert!(guest_handle.connected());
+
+    host_handle.stop();
+    guest_handle.stop();
+    std::thread::sleep(Duration::from_millis(200));
+}
+
+#[test]
+fn stop_cancels_guest_handshake_in_progress() {
+    let dir = tempfile::tempdir().unwrap();
+    let guest_identity: Arc<dyn DeviceSigner> = Arc::new(SoftwareIdentity::generate());
+    let guest_platform = TestPlatform::new(guest_identity.clone(), dir.path().join("guest"));
+    let guest_store = Arc::new(Mutex::new(Store::open_in_memory().unwrap()));
+    let psk = [71u8; 32];
+    let room_id = room_id_of_psk(&psk);
+
+    // Сервер принимает соединение, но не отвечает на рукопожатие: гость
+    // остаётся в ожидании ответа, пока его не остановят.
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let engine = NetworkEngine::new().unwrap();
+    let (guest_tx, _guest_rx) = mpsc::unbounded_channel();
+    let guest_handle = engine.start_guest(GuestConfig {
+        room_id,
+        psk,
+        host_address: "127.0.0.1".into(),
+        port,
+        device_name: "Гость".into(),
+        device_id: "guest-cancel".into(),
+        identity: guest_identity.clone(),
+        pinned_host_key: None,
+        platform: guest_platform,
+        store: guest_store,
+        settings: guest_settings(),
+        events: guest_tx,
+        app_backgrounded: Arc::new(AtomicBool::new(false)),
+    });
+
+    let (mut stream, _) = listener.accept().unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    let mut buffer = [0u8; 4096];
+    let first = stream
+        .read(&mut buffer)
+        .expect("гость должен начать рукопожатие");
+    assert!(first > 0);
+
+    guest_handle.stop();
+    // После остановки будущее рукопожатия отменяется и сокет закрывается,
+    // а не продолжает ждать ответ хоста до 10-секундного таймаута.
+    let mut closed = false;
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < deadline {
+        match stream.read(&mut buffer) {
+            Ok(0) => {
+                closed = true;
+                break;
+            }
+            Ok(_) => continue,
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) =>
+            {
+                break;
+            }
+            Err(error) => panic!("неожиданная ошибка чтения: {error}"),
+        }
+    }
+    assert!(
+        closed,
+        "остановка должна немедленно закрыть незавершённое рукопожатие"
+    );
 }

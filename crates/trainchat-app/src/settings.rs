@@ -20,7 +20,7 @@ pub struct AppSettings {
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
-            device_name: "Устройство".into(),
+            device_name: String::new(),
             dark_theme: false,
             pause_in_background: true,
             audio_offset_ms: 0,
@@ -39,11 +39,16 @@ impl AppSettings {
             .flatten()
             .and_then(|raw| serde_json::from_str::<AppSettings>(&raw).ok())
             .unwrap_or_default();
-        if settings.device_name.trim().is_empty() {
-            settings.device_name = default_name.chars().take(32).collect();
-        }
-        if settings.device_name.trim().is_empty() {
-            settings.device_name = "Устройство".into();
+        // Подставляем имя устройства с платформы для новых установок и для
+        // старых сохранений с заглушкой «Устройство».
+        let saved_name = settings.device_name.trim();
+        if saved_name.is_empty() || saved_name == "Устройство" {
+            let fallback: String = default_name.trim().chars().take(32).collect();
+            settings.device_name = if fallback.is_empty() {
+                "Устройство".into()
+            } else {
+                fallback
+            };
         }
         settings.pause_in_background = true_or(settings.pause_in_background);
         settings.audio_offset_ms = settings.audio_offset_ms.clamp(-1000, 1000);
@@ -59,4 +64,31 @@ impl AppSettings {
 
 fn true_or(value: bool) -> bool {
     value
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn device_name_defaults_to_platform_name() {
+        let store = Store::open_in_memory().unwrap();
+        let settings = AppSettings::load(&store, "Pixel 9");
+        assert_eq!(settings.device_name, "Pixel 9");
+
+        // Старые сохранения с заглушкой «Устройство» тоже заменяются.
+        let stale = AppSettings {
+            device_name: "Устройство".into(),
+            ..Default::default()
+        };
+        stale.save(&store);
+        assert_eq!(AppSettings::load(&store, "Pixel 9").device_name, "Pixel 9");
+
+        let custom = AppSettings {
+            device_name: "Гостиная".into(),
+            ..Default::default()
+        };
+        custom.save(&store);
+        assert_eq!(AppSettings::load(&store, "Pixel 9").device_name, "Гостиная");
+    }
 }

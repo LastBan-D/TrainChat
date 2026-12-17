@@ -924,7 +924,7 @@ export component AppWindow inherits Window {
                         action: root.rooms.length > 0 ? "Очистить" : "";
                         action-clicked => {
                             root.dialog-title = "Очистить историю комнат?";
-                            root.dialog-body = "Список недавних комнат будет удалён с этого телефона.";
+                            root.dialog-body = "Недавние комнаты и вся история переписки будут удалены с этого телефона безвозвратно.";
                             root.dialog-confirm-text = "Очистить";
                             root.dialog-action = "clear_rooms";
                             root.dialog-danger = false;
@@ -1198,7 +1198,7 @@ export component AppWindow inherits Window {
                                 horizontal-alignment: center;
                             }
                             Text {
-                                text: "Если система спросит подключение к Wi-Fi, подтвердите его.";
+                                text: "Проверьте, что оба устройства подключены к одной Wi-Fi-сети.";
                                 color: Theme.on-surface-variant;
                                 font-size: 14px;
                                 horizontal-alignment: center;
@@ -1892,7 +1892,10 @@ export component AppWindow inherits Window {
                     spacing: 0px;
                     cross-axis-alignment: center;
                     Text { text: "Библиотека"; color: Theme.on-surface; font-size: 20px; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; }
-                    TcIconButton { icon: Paths.list; tint: Theme.on-surface; clicked => {} }
+                    Rectangle {
+                        width: 40px; height: 40px; background: transparent;
+                        TcIcon { icon: Paths.list; tint: Theme.on-surface-variant; x: 8px; y: 8px; width: 24px; height: 24px; }
+                    }
                     TcIconButton { icon: Paths.plus; tint: Theme.on-surface; clicked => { root.pick-movie(); } }
                 }
                 HorizontalLayout {
@@ -2179,7 +2182,7 @@ export component AppWindow inherits Window {
                                     danger: true;
                                     clicked => {
                                         root.dialog-title = "Очистить историю комнат?";
-                                        root.dialog-body = "Список недавних комнат будет удалён с этого телефона.";
+                                        root.dialog-body = "Недавние комнаты и вся история переписки будут удалены с этого телефона безвозвратно.";
                                         root.dialog-confirm-text = "Очистить";
                                         root.dialog-action = "clear_rooms";
                                         root.dialog-danger = true;

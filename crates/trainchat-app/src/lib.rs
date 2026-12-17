@@ -16,31 +16,27 @@ slint::include_modules!();
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use slint::{Image, Model, ModelRc, SharedString, VecModel};
 use tokio::sync::mpsc;
 
 use trainchat_core::chat::needs_chunks;
-use trainchat_core::crypto::identity::DeviceSigner;
-use trainchat_core::crypto::pairing::{
-    validate_manual_host, PairingPayload, PSK_SIZE,
-};
+use trainchat_core::crypto::identity::{DeviceSigner, validate_public_key};
+use trainchat_core::crypto::pairing::{PSK_SIZE, PairingPayload, validate_manual_host};
 use trainchat_core::crypto::room_id::room_id_of_psk;
 use trainchat_core::crypto::signing;
-use trainchat_core::diagnostics::{redact_addresses, DiagnosticsLog, LogEntry, LogLevel};
+use trainchat_core::diagnostics::{DiagnosticsLog, LogEntry, LogLevel, redact_addresses};
 use trainchat_core::model::{ChatMessage, MessageStatus, Movie, Role, RoomSummary};
-use trainchat_core::proto::{
-    Bytes, MediaInfo, Message, PlaybackAction, PROTOCOL_VERSION,
-};
+use trainchat_core::proto::{Bytes, MediaInfo, Message, PROTOCOL_VERSION, PlaybackAction};
 use trainchat_core::storage::Store;
 
-use engine::{build_anchor_message, GuestConfig, HostConfig, SessionHandle, HOST_ID};
-use events::{now_millis, AppEvent, ConnectionStatus};
+use engine::{GuestConfig, HOST_ID, HostConfig, SessionHandle, build_anchor_message};
+use events::{AppEvent, ConnectionStatus, now_millis};
 use media_util::{
     bytes_to_slint_image, compress_image_for_chat, format_clock, format_duration, format_relative,
     format_size, make_qr_image, make_small_preview, media_info_of_movie,
@@ -63,6 +59,19 @@ fn apply_dark(ui: &AppWindow, dark: bool) {
     use slint::Global;
     ui.set_dark(dark);
     Theme::get(ui).set_dark(dark);
+}
+
+/// Максимальная длина текста сообщения/правки (как в приёмнике движка).
+const MAX_MESSAGE_CHARS: usize = 4000;
+
+/// Ограничивает фоновые задачи сжатия фото: одновременно декодируется не
+/// более одного выбранного изображения, чтобы серия выборов не привела к OOM.
+struct ImageJobGuard(Arc<AtomicUsize>);
+
+impl Drop for ImageJobGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 const SCREEN_HOME: i32 = 0;
@@ -124,6 +133,10 @@ struct UiState {
     sync_samples: usize,
     keep_screen_on_active: bool,
     player_bounds: (f32, f32, f32, f32),
+    applied_bounds: (f32, f32, f32, f32),
+    current_psk: Option<Vec<u8>>,
+    current_host_key: Option<Vec<u8>>,
+    image_request_seq: u64,
 }
 
 impl UiState {
@@ -162,6 +175,10 @@ impl UiState {
             sync_samples: 0,
             keep_screen_on_active: false,
             player_bounds: (0.0, 0.0, 0.0, 0.0),
+            applied_bounds: (0.0, 0.0, 0.0, 0.0),
+            current_psk: None,
+            current_host_key: None,
+            image_request_seq: 0,
         }
     }
 }
@@ -173,6 +190,11 @@ struct AppController {
     store: Arc<Mutex<Store>>,
     engine: engine::NetworkEngine,
     events_tx: mpsc::UnboundedSender<AppEvent>,
+    /// Поколение активной сессии. События движка проходят через отдельный
+    /// канал и пересылаются в UI, только пока их поколение актуально: так
+    /// запоздавшие события остановленной сессии не ломают новую комнату.
+    session_epoch: Arc<AtomicU64>,
+    image_jobs: Arc<AtomicUsize>,
     settings: Arc<Mutex<AppSettings>>,
     diagnostics: Arc<DiagnosticsLog>,
     app_backgrounded: Arc<AtomicBool>,
@@ -265,10 +287,10 @@ fn room_item(room: &RoomSummary) -> RoomItem {
 
 fn movie_item(movie: &Movie, selected: bool, recent: bool) -> MovieItem {
     let mut parts = Vec::new();
-    if let Some(duration) = movie.duration_ms {
-        if duration > 0 {
-            parts.push(format_duration(duration));
-        }
+    if let Some(duration) = movie.duration_ms
+        && duration > 0
+    {
+        parts.push(format_duration(duration));
     }
     if let Some(size) = movie.size_bytes {
         parts.push(format_size(size));
@@ -436,10 +458,10 @@ impl AppController {
             match movie {
                 Some(movie) => {
                     let mut parts = Vec::new();
-                    if let Some(duration) = movie.duration_ms {
-                        if duration > 0 {
-                            parts.push(format_duration(duration));
-                        }
+                    if let Some(duration) = movie.duration_ms
+                        && duration > 0
+                    {
+                        parts.push(format_duration(duration));
                     }
                     if let Some(size) = movie.size_bytes {
                         parts.push(format_size(size));
@@ -518,15 +540,15 @@ impl AppController {
 
     fn go_create(&self) {
         let has_room = self.state.borrow().session.is_some();
-        if let Some(ui) = self.ui() {
-            if !has_room {
-                let settings = self.settings_snapshot();
-                let name: String = settings.device_name.chars().take(24).collect();
-                ui.set_new_room_name(format!("Комната · {name}").into());
-                ui.set_new_room_port("8988".into());
-                ui.set_room_code("".into());
-                ui.set_show_code(false);
-            }
+        if let Some(ui) = self.ui()
+            && !has_room
+        {
+            let settings = self.settings_snapshot();
+            let name: String = settings.device_name.chars().take(24).collect();
+            ui.set_new_room_name(format!("Комната · {name}").into());
+            ui.set_new_room_port("8988".into());
+            ui.set_room_code("".into());
+            ui.set_show_code(false);
         }
         self.navigate(SCREEN_CREATE);
     }
@@ -605,6 +627,9 @@ impl AppController {
             ui.set_player_menu(false);
             ui.set_start_sheet(false);
             ui.set_join_advanced(false);
+            ui.set_join_code("".into());
+            ui.set_join_host("".into());
+            ui.set_join_port("8988".into());
             ui.set_last_chat_preview("Пока нет сообщений".into());
             ui.set_unread(0);
             ui.set_unread_text("".into());
@@ -625,33 +650,80 @@ impl AppController {
         state.reply_to = None;
         state.editing_id = None;
         state.pending_image = None;
+        // Инвалидируем фоновое сжатие фото, начатое до смены комнаты/чата.
+        state.image_request_seq = state.image_request_seq.wrapping_add(1);
         state.last_typing_sent = None;
         state.typing_clear_at = None;
         state.scroll_pending = false;
         drop(state);
         self.messages_model.clear();
+        if let Some(ui) = self.ui() {
+            ui.set_has_pending_image(false);
+            ui.set_pending_image(Image::default());
+        }
         self.update_chat_counters();
     }
 
     fn load_room_messages(&self, room_id: &str) {
         self.clear_chat_state();
-        let loaded = self
-            .store
-            .lock()
-            .map(|store| store.load_messages(room_id).unwrap_or_default())
-            .unwrap_or_default();
+        let loaded = match self.store.lock() {
+            Ok(store) => match store.load_messages(room_id) {
+                Ok(messages) => messages,
+                Err(error) => {
+                    drop(store);
+                    self.log(
+                        LogLevel::Warn,
+                        &format!("не удалось загрузить историю сообщений: {error}"),
+                    );
+                    Vec::new()
+                }
+            },
+            Err(_) => Vec::new(),
+        };
         for message in loaded {
             self.upsert_ui_message(message);
         }
     }
 
+    /// Создаёт канал событий для новой сессии. Все события старого поколения
+    /// после этого отбрасываются, даже если его задача ещё не успела завершиться.
+    fn new_session_events(&self) -> mpsc::UnboundedSender<AppEvent> {
+        let epoch = self.session_epoch.fetch_add(1, Ordering::SeqCst) + 1;
+        let (tx, mut rx) = mpsc::unbounded_channel::<AppEvent>();
+        let forward = self.events_tx.clone();
+        let gate = self.session_epoch.clone();
+        self.engine.runtime().spawn(async move {
+            while let Some(event) = rx.recv().await {
+                if gate.load(Ordering::SeqCst) != epoch {
+                    break;
+                }
+                if forward
+                    .send(AppEvent::Session {
+                        epoch,
+                        event: Box::new(event),
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+        tx
+    }
+
     fn stop_session(&self) {
+        // Инвалидируем события сессии до её остановки: задача движка может
+        // завершаться асинхронно (например, посреди рукопожатия).
+        self.session_epoch.fetch_add(1, Ordering::SeqCst);
         let session = self.state.borrow_mut().session.take();
         if let Some(session) = session {
             session.stop();
         }
         self.platform.set_foreground_service(false, "", "");
+        // Плеер не должен продолжать играть после закрытия комнаты/выхода.
+        self.platform.player_pause();
         self.platform.player_set_speed(1.0);
+        self.platform.player_release();
         if self.state.borrow().keep_screen_on_active {
             self.platform.set_keep_screen_on(false);
             self.state.borrow_mut().keep_screen_on_active = false;
@@ -669,14 +741,28 @@ impl AppController {
             state.sync_playing = None;
             state.sync_samples = 0;
             state.connected = false;
+            state.player_loaded = false;
+            state.bounds_visible = false;
+            state.applied_bounds = (0.0, 0.0, 0.0, 0.0);
+            state.current_psk = None;
+            state.current_host_key = None;
+            state.pending_image = None;
+            state.image_request_seq = state.image_request_seq.wrapping_add(1);
         }
         if let Some(ui) = self.ui() {
             ui.set_connected(false);
             ui.set_has_room(false);
             ui.set_peer_initial("?".into());
+            ui.set_peer_name("".into());
             ui.set_has_media(false);
             ui.set_media_title("".into());
             ui.set_media_warning("".into());
+            ui.set_has_player_media(false);
+            ui.set_playing(false);
+            ui.set_position_s(0.0);
+            ui.set_duration_s(0.0);
+            ui.set_position_text("0:00".into());
+            ui.set_duration_text("0:00".into());
         }
         self.refresh_sync_label();
     }
@@ -704,12 +790,7 @@ impl AppController {
     fn create_room(&self) {
         let settings = self.settings_snapshot();
         let Some(ui) = self.ui() else { return };
-        let name: String = ui
-            .get_new_room_name()
-            .trim()
-            .chars()
-            .take(32)
-            .collect();
+        let name: String = ui.get_new_room_name().trim().chars().take(32).collect();
         if name.is_empty() {
             self.toast("Введите название комнаты");
             return;
@@ -739,12 +820,7 @@ impl AppController {
             .unwrap_or(port);
         let room_id = room_id_of_psk(&psk);
         let host_address = self.platform.local_address();
-        let display_name: String = settings
-            .device_name
-            .trim()
-            .chars()
-            .take(32)
-            .collect();
+        let display_name: String = settings.device_name.trim().chars().take(32).collect();
         let display_name = if display_name.is_empty() {
             "Хост".to_string()
         } else {
@@ -766,9 +842,18 @@ impl AppController {
                 return;
             }
         };
-        self.start_host_room(room_id, name, psk, actual_port, Some(code), host_address, listener);
+        self.start_host_room(
+            room_id,
+            name,
+            psk,
+            actual_port,
+            Some(code),
+            host_address,
+            listener,
+        );
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn start_host_room(
         &self,
         room_id: String,
@@ -815,6 +900,7 @@ impl AppController {
             last_connected_at_millis: now_millis(),
             host_address: host_address.clone(),
             port,
+            host_signing_key: None,
         };
         if let Ok(store) = self.store.lock() {
             let _ = store.upsert_room(&room);
@@ -839,6 +925,8 @@ impl AppController {
             state.sync_playing = None;
             state.sync_samples = 0;
             state.connected = false;
+            state.current_psk = Some(psk.to_vec());
+            state.current_host_key = None;
         }
         let qr = make_qr_image(&code).unwrap_or_default();
         if let Some(ui) = self.ui() {
@@ -878,6 +966,19 @@ impl AppController {
             ui.set_diag_offset_text("нет замеров".into());
             ui.set_diag_samples_text("0".into());
         }
+        // stop_session освободил плеер; если фильм уже выбран, загружаем его
+        // заново, чтобы хост мог сразу запускать синхронизацию.
+        if let Some(movie) = &adopted_movie {
+            self.platform.player_load(&movie.path);
+            self.state.borrow_mut().player_loaded = true;
+            if let Some(ui) = self.ui() {
+                ui.set_has_player_media(true);
+                ui.set_local_media_title(movie.name.clone().into());
+                ui.set_playing(false);
+                ui.set_position_text("0:00".into());
+                ui.set_duration_text("0:00".into());
+            }
+        }
         self.update_current_movie_ui();
         self.refresh_sync_label();
         let cfg = HostConfig {
@@ -888,7 +989,7 @@ impl AppController {
             platform: self.platform.clone(),
             store: self.store.clone(),
             settings: self.settings.clone(),
-            events: self.events_tx.clone(),
+            events: self.new_session_events(),
         };
         match self.engine.start_host(cfg, listener) {
             Ok(handle) => {
@@ -903,9 +1004,7 @@ impl AppController {
                 );
                 self.log(
                     LogLevel::Info,
-                    &format!(
-                        "хост: комната «{name}» создана на порту {port} (ID {room_id})"
-                    ),
+                    &format!("хост: комната «{name}» создана на порту {port} (ID {room_id})"),
                 );
             }
             Err(error) => {
@@ -918,16 +1017,14 @@ impl AppController {
         let Some(ui) = self.ui() else { return };
         let raw_code = ui.get_join_code().trim().to_string();
         let host_override = ui.get_join_host().trim().to_string();
-        let join_port: u16 = ui.get_join_port().trim().parse::<u16>().unwrap_or(8988);
+        let join_port_text = ui.get_join_port().trim().to_string();
         if raw_code.is_empty() {
             self.toast("Вставьте код приглашения или отсканируйте QR-код");
             return;
         }
-        if !(1024..=65535).contains(&join_port) {
-            self.toast("Порт должен быть числом от 1024 до 65535");
-            return;
-        }
         let payload = if raw_code.starts_with("tc2|") {
+            // Код приглашения уже содержит адрес и порт хоста: поля ручного
+            // ввода (оставшиеся от прошлых попыток) на него не влияют.
             match PairingPayload::decode(&raw_code) {
                 Ok(payload) => payload,
                 Err(error) => {
@@ -936,21 +1033,30 @@ impl AppController {
                 }
             }
         } else {
-            // Ручной ввод: PSK в base64url (или hex) + адрес/порт из полей.
-            let psk_bytes = if let Ok(bytes) = URL_SAFE_NO_PAD.decode(raw_code.as_bytes()) {
-                bytes
-            } else if raw_code.len() == 64 && raw_code.chars().all(|c| c.is_ascii_hexdigit()) {
+            // Ручной ввод: PSK в hex (64 символа) или base64url + адрес/порт из полей.
+            let psk_bytes = if raw_code.len() == 64
+                && raw_code.chars().all(|c| c.is_ascii_hexdigit())
+            {
                 (0..64)
                     .step_by(2)
                     .filter_map(|index| u8::from_str_radix(&raw_code[index..index + 2], 16).ok())
-                    .collect()
+                    .collect::<Vec<u8>>()
+            } else if let Ok(bytes) = URL_SAFE_NO_PAD.decode(raw_code.as_bytes()) {
+                bytes
             } else {
-                self.toast("Код не распознан: ожидается tc2|… или PSK (base64url)");
+                self.toast("Код не распознан: ожидается tc2|…, PSK (hex) или base64url");
                 return;
             };
             let Ok(psk) = <[u8; PSK_SIZE]>::try_from(psk_bytes) else {
                 self.toast("PSK должен быть длиной 32 байта");
                 return;
+            };
+            let join_port: u16 = match join_port_text.parse::<u16>() {
+                Ok(port) if (1024..=65535).contains(&port) => port,
+                _ => {
+                    self.toast("Порт должен быть числом от 1024 до 65535");
+                    return;
+                }
             };
             if !validate_manual_host(&host_override) {
                 self.toast("Укажите корректный адрес хоста (IP или имя)");
@@ -966,6 +1072,10 @@ impl AppController {
             payload.host_address = Some(host_override.clone());
             payload
         };
+        // Явно введённый адрес имеет приоритет: он позволяет подключиться,
+        // если в QR-коде адреса нет или он устарел (например, хост сменил
+        // сеть). При сканировании/сбросе поле адреса очищается, поэтому
+        // старое значение не перебивает адрес из нового QR-кода.
         let host = if !host_override.is_empty() {
             if !validate_manual_host(&host_override) {
                 self.toast("Некорректный адрес хоста");
@@ -987,8 +1097,25 @@ impl AppController {
         self.clear_chat_state();
         self.reset_room_ui();
         let room_id = room_id_of_psk(&psk);
+        // При повторном входе из недавних сохраняем прежнее название и
+        // закреплённый ключ хоста, если новый код/ручной ввод его не содержит.
+        let existing = self
+            .state
+            .borrow()
+            .rooms
+            .iter()
+            .find(|room| room.id == room_id)
+            .cloned();
+        let existing_name = existing.as_ref().map(|room| room.name.clone());
+        let pinned_host_key = payload.host_signing_key.clone().or_else(|| {
+            existing
+                .as_ref()
+                .and_then(|room| room.host_signing_key.clone())
+                .filter(|key| validate_public_key(key))
+        });
         let now = now_millis();
-        let room_name = format!("Комната {}", payload.display_name);
+        let room_name =
+            existing_name.unwrap_or_else(|| format!("Комната {}", payload.display_name));
         let room = RoomSummary {
             id: room_id.clone(),
             name: room_name.clone(),
@@ -997,6 +1124,7 @@ impl AppController {
             last_connected_at_millis: now,
             host_address: Some(host.clone()),
             port,
+            host_signing_key: pinned_host_key.clone(),
         };
         if let Ok(store) = self.store.lock() {
             let _ = store.upsert_room(&room);
@@ -1019,6 +1147,8 @@ impl AppController {
             state.sync_playing = None;
             state.sync_samples = 0;
             state.connected = false;
+            state.current_psk = Some(psk.to_vec());
+            state.current_host_key = pinned_host_key.clone();
         }
         if let Some(ui) = self.ui() {
             ui.set_room_name(room_name.into());
@@ -1053,11 +1183,11 @@ impl AppController {
             device_name: settings.device_name.clone(),
             device_id,
             identity: self.identity.clone(),
-            pinned_host_key: payload.host_signing_key.clone(),
+            pinned_host_key,
             platform: self.platform.clone(),
             store: self.store.clone(),
             settings: self.settings.clone(),
-            events: self.events_tx.clone(),
+            events: self.new_session_events(),
             app_backgrounded: self.app_backgrounded.clone(),
         };
         let handle = self.engine.start_guest(cfg);
@@ -1069,7 +1199,10 @@ impl AppController {
         );
         self.log(
             LogLevel::Info,
-            &format!("гость: подключение к {}:{port} (ID {room_id})", payload.display_name),
+            &format!(
+                "гость: подключение к {}:{port} (ID {room_id})",
+                payload.display_name
+            ),
         );
         if self.state.borrow().screen != SCREEN_JOIN {
             self.navigate(SCREEN_JOIN);
@@ -1131,6 +1264,7 @@ impl AppController {
                 let mut code = String::new();
                 if let Ok(mut payload) = PairingPayload::new(room.port, psk, "Хост") {
                     payload.host_address = Some(host_address.clone());
+                    payload.host_signing_key = room.host_signing_key.clone();
                     if let Ok(encoded) = payload.encode() {
                         code = encoded;
                     }
@@ -1151,12 +1285,12 @@ impl AppController {
     fn upsert_ui_message(&self, message: ChatMessage) {
         let needs_image = message.image.is_some() && !message.deleted;
         let mut state = self.state.borrow_mut();
-        if needs_image && !state.images.contains_key(&message.id) {
-            if let Some(bytes) = &message.image {
-                if let Some(image) = bytes_to_slint_image(bytes) {
-                    state.images.insert(message.id.clone(), image);
-                }
-            }
+        if needs_image
+            && !state.images.contains_key(&message.id)
+            && let Some(bytes) = &message.image
+            && let Some(image) = bytes_to_slint_image(bytes)
+        {
+            state.images.insert(message.id.clone(), image);
         }
         state.messages.insert(message.id.clone(), message.clone());
         let item = build_item(&state, &message);
@@ -1167,9 +1301,7 @@ impl AppController {
             None => {
                 let new_row = self.messages_model.row_count();
                 self.messages_model.push(item);
-                state
-                    .message_rows
-                    .insert(message.id.clone(), new_row);
+                state.message_rows.insert(message.id.clone(), new_row);
             }
         }
         if is_new {
@@ -1177,10 +1309,11 @@ impl AppController {
         }
         let in_chat = state.screen == SCREEN_CHAT;
         drop(state);
-        if is_new && in_chat {
-            if let Some(ui) = self.ui() {
-                ui.set_chat_scroll_y(1_000_000.0);
-            }
+        if is_new
+            && in_chat
+            && let Some(ui) = self.ui()
+        {
+            ui.set_chat_scroll_y(1_000_000.0);
         }
         self.update_chat_counters();
     }
@@ -1223,6 +1356,9 @@ impl AppController {
         state.pending_image = None;
         state.last_typing_sent = None;
         state.selected_id = None;
+        // Отправка/очистка композера отменяет ещё не завершившееся сжатие:
+        // поздний результат не должен прикрепиться к следующему сообщению.
+        state.image_request_seq = state.image_request_seq.wrapping_add(1);
         drop(state);
         if let Some(ui) = self.ui() {
             ui.set_composer_text("".into());
@@ -1240,6 +1376,10 @@ impl AppController {
     fn send_message_callback(&self) {
         let Some(ui) = self.ui() else { return };
         let text = ui.get_composer_text().trim().to_string();
+        if text.chars().count() > MAX_MESSAGE_CHARS {
+            self.toast("Сообщение слишком длинное (максимум 4000 символов)");
+            return;
+        }
         let editing = self.state.borrow().editing_id.clone();
         if let Some(id) = editing {
             if text.is_empty() {
@@ -1259,7 +1399,17 @@ impl AppController {
         self.clear_composer();
     }
 
-    fn send_new_message(&self, text: String, image: Option<Vec<u8>>, reply_to: Option<String>) {
+    /// Возвращает true, если сообщение удалось поставить в очередь отправки.
+    fn send_new_message(
+        &self,
+        text: String,
+        image: Option<Vec<u8>>,
+        reply_to: Option<String>,
+    ) -> bool {
+        if text.chars().count() > MAX_MESSAGE_CHARS {
+            self.toast("Сообщение слишком длинное (максимум 4000 символов)");
+            return false;
+        }
         let (room_id, local_id, device_name, role) = {
             let state = self.state.borrow();
             (
@@ -1271,7 +1421,7 @@ impl AppController {
         };
         if room_id.is_empty() || local_id.is_empty() {
             self.toast("Сначала создайте комнату или подключитесь");
-            return;
+            return false;
         }
         let id = format!("m-{}", platform::random_hex(10));
         let now = now_millis();
@@ -1303,7 +1453,7 @@ impl AppController {
             Err(error) => {
                 self.set_local_message_status(&id, MessageStatus::Failed);
                 self.toast(format!("Не удалось подписать сообщение: {error}"));
-                return;
+                return false;
             }
         };
         let mut ok = false;
@@ -1335,14 +1485,23 @@ impl AppController {
             if ok { LogLevel::Info } else { LogLevel::Warn },
             &format!(
                 "чат: сообщение {} ({} символов{})",
-                if ok { "отправлено" } else { "не отправлено" },
+                if ok {
+                    "отправлено"
+                } else {
+                    "не отправлено"
+                },
                 text.chars().count(),
                 if image.is_some() { ", с фото" } else { "" }
             ),
         );
+        ok
     }
 
     fn edit_message(&self, id: &str, text: &str) {
+        if text.chars().count() > MAX_MESSAGE_CHARS {
+            self.toast("Сообщение слишком длинное (максимум 4000 символов)");
+            return;
+        }
         let (local_id, room_id) = {
             let state = self.state.borrow();
             (state.local_id.clone(), state.room_id.clone())
@@ -1538,11 +1697,11 @@ impl AppController {
         {
             let mut state = self.state.borrow_mut();
             for id in &ids {
-                if let Some(message) = state.messages.get_mut(id) {
-                    if message.status != MessageStatus::Read {
-                        message.status = MessageStatus::Read;
-                        changed.push(id.clone());
-                    }
+                if let Some(message) = state.messages.get_mut(id)
+                    && message.status != MessageStatus::Read
+                {
+                    message.status = MessageStatus::Read;
+                    changed.push(id.clone());
                 }
             }
         }
@@ -1772,11 +1931,11 @@ impl AppController {
             last_played_at_millis: None,
             played: false,
         };
-        if let Ok(store) = self.store.lock() {
-            if let Err(error) = store.upsert_movie(&movie) {
-                self.toast(format!("Не удалось сохранить фильм: {error}"));
-                return;
-            }
+        if let Ok(store) = self.store.lock()
+            && let Err(error) = store.upsert_movie(&movie)
+        {
+            self.toast(format!("Не удалось сохранить фильм: {error}"));
+            return;
         }
         self.log(
             LogLevel::Info,
@@ -1814,6 +1973,11 @@ impl AppController {
         {
             let mut state = self.state.borrow_mut();
             state.player_loaded = true;
+            // Новый ExoPlayer создаётся асинхронно и скрывает PlayerView.
+            // Заставляем tick заново применить границы, иначе при смене
+            // фильма прямо на экране плеера остаётся чёрный экран.
+            state.bounds_visible = false;
+            state.applied_bounds = (0.0, 0.0, 0.0, 0.0);
             state.current_movie = Some(movie.clone());
             state.local_movie_id = Some(movie.id.clone());
             if is_host && has_session {
@@ -1863,7 +2027,10 @@ impl AppController {
                         if host_media.same_as(&info) {
                             None
                         } else {
-                            Some("Файл отличается от файла хоста — синхронизация может не совпасть".to_string())
+                            Some(
+                                "Файл отличается от файла хоста — синхронизация может не совпасть"
+                                    .to_string(),
+                            )
                         }
                     }
                     None => None,
@@ -1890,12 +2057,11 @@ impl AppController {
 
     fn host_send_anchor(&self) {
         let state = self.state.borrow();
-        if state.role == Role::Host {
-            if let Some(session) = &state.session {
-                if session.connected() {
-                    session.send(build_anchor_message(&self.platform));
-                }
-            }
+        if state.role == Role::Host
+            && let Some(session) = &state.session
+            && session.connected()
+        {
+            session.send(build_anchor_message(&self.platform));
         }
     }
 
@@ -2048,7 +2214,10 @@ impl AppController {
             ui.set_audio_offset_ms(value);
             ui.set_audio_offset_label(format!("{value} мс").into());
         }
-        self.log(LogLevel::Info, &format!("настройки: сдвиг звука {value} мс"));
+        self.log(
+            LogLevel::Info,
+            &format!("настройки: сдвиг звука {value} мс"),
+        );
     }
 
     fn copy_logs(&self) {
@@ -2092,7 +2261,12 @@ impl AppController {
     }
 
     fn cancel_image(&self) {
-        self.state.borrow_mut().pending_image = None;
+        {
+            let mut state = self.state.borrow_mut();
+            state.pending_image = None;
+            // Отменяем также ещё не завершившееся фоновое сжатие.
+            state.image_request_seq = state.image_request_seq.wrapping_add(1);
+        }
         if let Some(ui) = self.ui() {
             ui.set_has_pending_image(false);
             ui.set_pending_image(Image::default());
@@ -2100,7 +2274,59 @@ impl AppController {
     }
 
     fn handle_image_picked(&self, bytes: Vec<u8>) {
-        match compress_image_for_chat(&bytes) {
+        // Декодирование и сжатие фото — тяжёлая операция: выполняем её в фоне,
+        // чтобы не подвешивать UI-поток (риск ANR на Android).
+        if self
+            .image_jobs
+            .compare_exchange(0, 1, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            self.toast("Предыдущее фото ещё обрабатывается — подождите");
+            return;
+        }
+        let (request_id, room_id) = {
+            let mut state = self.state.borrow_mut();
+            if state.room_id.is_empty() {
+                self.image_jobs.store(0, Ordering::SeqCst);
+                drop(state);
+                self.toast("Сначала создайте комнату или подключитесь");
+                return;
+            }
+            state.image_request_seq = state.image_request_seq.wrapping_add(1);
+            // Пока новое фото готовится, нельзя отправить предыдущее.
+            state.pending_image = None;
+            (state.image_request_seq, state.room_id.clone())
+        };
+        if let Some(ui) = self.ui() {
+            ui.set_has_pending_image(false);
+            ui.set_pending_image(Image::default());
+        }
+        let events = self.events_tx.clone();
+        let jobs = self.image_jobs.clone();
+        std::thread::spawn(move || {
+            let _guard = ImageJobGuard(jobs);
+            let result = compress_image_for_chat(&bytes);
+            let _ = events.send(AppEvent::ImagePrepared {
+                request_id,
+                room_id,
+                result,
+            });
+        });
+    }
+
+    fn handle_image_prepared(
+        &self,
+        request_id: u64,
+        room_id: &str,
+        result: std::result::Result<Vec<u8>, String>,
+    ) {
+        {
+            let state = self.state.borrow();
+            if state.image_request_seq != request_id || state.room_id != room_id {
+                return;
+            }
+        }
+        match result {
             Ok(compressed) => {
                 let preview = make_small_preview(&compressed).unwrap_or_default();
                 let size = compressed.len();
@@ -2139,9 +2365,20 @@ impl AppController {
 
     fn handle_event(&self, event: AppEvent) {
         match event {
+            AppEvent::Session { epoch, event } => {
+                if epoch == self.session_epoch.load(Ordering::SeqCst) {
+                    self.handle_event(*event);
+                }
+            }
             AppEvent::Log { level, message } => self.handle_log(level, &message),
             AppEvent::Toast(text) => self.toast(text),
             AppEvent::Status(status) => {
+                // Статусы завершённой сессии (после stop_session) игнорируем.
+                if self.state.borrow().session.is_none()
+                    && !matches!(status, ConnectionStatus::Idle)
+                {
+                    return;
+                }
                 let (text, detail, kind) = status.view();
                 if let Some(ui) = self.ui() {
                     ui.set_status_text(text.into());
@@ -2163,12 +2400,30 @@ impl AppController {
                 }
                 self.refresh_sync_label();
             }
-            AppEvent::PeerJoined { id, name } => {
+            AppEvent::PeerJoined {
+                id,
+                name,
+                room_id,
+                host_key,
+            } => {
+                if room_id != self.state.borrow().room_id {
+                    return;
+                }
                 {
                     let mut state = self.state.borrow_mut();
                     state.peer_id = Some(id.clone());
                     state.peer_name = Some(name.clone());
                     state.connected = true;
+                    state.sync_offset_ms = None;
+                    state.sync_samples = 0;
+                    // TOFU: при первом ручном подключении запоминаем ключ
+                    // хоста из проверенного Welcome, чтобы следующие
+                    // подключения уже проверяли pinning.
+                    if state.role == Role::Guest
+                        && let Some(key) = host_key
+                    {
+                        state.current_host_key = Some(key);
+                    }
                 }
                 if let Some(ui) = self.ui() {
                     ui.set_connected(true);
@@ -2181,18 +2436,28 @@ impl AppController {
                 }
                 self.refresh_sync_label();
                 self.update_current_room_timestamp();
-                self.log(
-                    LogLevel::Info,
-                    &format!("участник подключён: {name}"),
-                );
+                self.log(LogLevel::Info, &format!("участник подключён: {name}"));
             }
-            AppEvent::PeerLeft { name } => {
-                self.state.borrow_mut().peer_id = None;
-                self.state.borrow_mut().connected = false;
+            AppEvent::PeerLeft { name, room_id } => {
+                if room_id != self.state.borrow().room_id {
+                    return;
+                }
+                {
+                    let mut state = self.state.borrow_mut();
+                    state.peer_id = None;
+                    state.peer_name = None;
+                    state.connected = false;
+                    state.sync_offset_ms = None;
+                    state.sync_playing = None;
+                    state.sync_samples = 0;
+                }
                 if let Some(ui) = self.ui() {
                     ui.set_connected(false);
+                    ui.set_peer_name("".into());
                     ui.set_peer_initial("?".into());
                     ui.set_typing_text("".into());
+                    ui.set_diag_offset_text("нет замеров".into());
+                    ui.set_diag_samples_text("0".into());
                 }
                 self.refresh_sync_label();
                 self.log(LogLevel::Info, &format!("участник отключился: {name}"));
@@ -2234,14 +2499,12 @@ impl AppController {
                     }
                 };
                 self.refresh_ui_message(&id);
-                if was_selected {
-                    if let Some(ui) = self.ui() {
-                        ui.set_selected_id("".into());
-                        ui.set_selected_mine(false);
-                        ui.set_selected_deleted(false);
-                        ui.set_selected_has_image(false);
-                        ui.set_selected_preview("".into());
-                    }
+                if was_selected && let Some(ui) = self.ui() {
+                    ui.set_selected_id("".into());
+                    ui.set_selected_mine(false);
+                    ui.set_selected_deleted(false);
+                    ui.set_selected_has_image(false);
+                    ui.set_selected_preview("".into());
                 }
             }
             AppEvent::ReactionAdded { id, emoji } => {
@@ -2255,6 +2518,9 @@ impl AppController {
             }
             AppEvent::Ack { ids, read } => self.handle_ack(ids, read),
             AppEvent::Typing { active, name } => {
+                if active && !self.state.borrow().connected {
+                    return;
+                }
                 if let Some(ui) = self.ui() {
                     if active {
                         let who = name.unwrap_or_else(|| "Собеседник".into());
@@ -2268,13 +2534,18 @@ impl AppController {
                 }
             }
             AppEvent::MediaChanged { media, from_host } => {
-                self.handle_media_changed(media, from_host);
+                if self.state.borrow().connected {
+                    self.handle_media_changed(media, from_host);
+                }
             }
             AppEvent::SyncInfo {
                 offset_ms,
                 playing,
                 samples,
             } => {
+                if !self.state.borrow().connected {
+                    return;
+                }
                 let mut state = self.state.borrow_mut();
                 if offset_ms.is_some() {
                     state.sync_offset_ms = offset_ms;
@@ -2296,6 +2567,11 @@ impl AppController {
                 }
                 self.refresh_sync_label();
             }
+            AppEvent::ImagePrepared {
+                request_id,
+                room_id,
+                result,
+            } => self.handle_image_prepared(request_id, &room_id, result),
         }
     }
 
@@ -2319,13 +2595,20 @@ impl AppController {
             .ui()
             .map(|ui| ui.get_room_name().to_string())
             .unwrap_or_default();
-        let psk = self
-            .state
-            .borrow()
-            .rooms
-            .iter()
-            .find(|room| room.id == room_id)
-            .and_then(|room| room.psk.clone());
+        let (psk, host_signing_key) = {
+            let state = self.state.borrow();
+            let existing = state.rooms.iter().find(|room| room.id == room_id);
+            (
+                state
+                    .current_psk
+                    .clone()
+                    .or_else(|| existing.and_then(|room| room.psk.clone())),
+                state
+                    .current_host_key
+                    .clone()
+                    .or_else(|| existing.and_then(|room| room.host_signing_key.clone())),
+            )
+        };
         let room = RoomSummary {
             id: room_id,
             name,
@@ -2338,6 +2621,7 @@ impl AppController {
                 Some(host_address)
             },
             port,
+            host_signing_key,
         };
         if let Ok(store) = self.store.lock() {
             let _ = store.upsert_room(&room);
@@ -2346,6 +2630,10 @@ impl AppController {
     }
 
     fn handle_incoming_message(&self, message: ChatMessage) {
+        // Запоздавшие события старой сессии не должны попадать в новую комнату.
+        if message.room_id != self.state.borrow().room_id {
+            return;
+        }
         let is_new = {
             let state = self.state.borrow();
             !state.messages.contains_key(&message.id)
@@ -2392,9 +2680,7 @@ impl AppController {
                 if !message.is_mine {
                     continue;
                 }
-                let target = if read {
-                    MessageStatus::Read
-                } else if message.status == MessageStatus::Read {
+                let target = if read || message.status == MessageStatus::Read {
                     MessageStatus::Read
                 } else {
                     MessageStatus::Delivered
@@ -2409,7 +2695,14 @@ impl AppController {
             return;
         }
         if let Ok(store) = self.store.lock() {
-            let _ = store.set_messages_status(&changed, if read { MessageStatus::Read } else { MessageStatus::Delivered });
+            let _ = store.set_messages_status(
+                &changed,
+                if read {
+                    MessageStatus::Read
+                } else {
+                    MessageStatus::Delivered
+                },
+            );
         }
         for id in &changed {
             self.refresh_ui_message(id);
@@ -2467,7 +2760,11 @@ impl AppController {
         match event {
             PlatformEvent::QrScanned(code) => {
                 if let Some(ui) = self.ui() {
+                    // Адрес и порт берутся из самого QR-кода, а не из полей
+                    // ручного ввода, оставшихся от прошлых попыток.
                     ui.set_join_code(code.clone().into());
+                    ui.set_join_host("".into());
+                    ui.set_join_port("8988".into());
                 }
                 self.log(LogLevel::Info, "QR-код считан");
                 if self.state.borrow().screen == SCREEN_JOIN {
@@ -2483,14 +2780,26 @@ impl AppController {
                 if text.is_empty() {
                     return;
                 }
-                let has_room = !self.state.borrow().room_id.is_empty();
-                if has_room {
-                    self.send_new_message(text, None, None);
+                // Уведомление приходит, пока комната активна. После остановки
+                // сессии (в том числе при холодном старте процесса) комнаты уже
+                // нет — ответ отправлять некуда, а уведомление нужно оставить.
+                let can_send = {
+                    let state = self.state.borrow();
+                    state.session.is_some() && state.connected && !state.room_id.is_empty()
+                };
+                if can_send {
+                    if self.send_new_message(text, None, None) {
+                        self.platform.cancel_chat_notification();
+                    }
+                } else {
+                    self.toast("Нет активной комнаты — ответ не отправлен");
                 }
             }
             PlatformEvent::OpenChat => {
                 if self.state.borrow().session.is_some() {
                     self.set_screen(SCREEN_CHAT);
+                } else {
+                    self.toast("Нет активной комнаты");
                 }
             }
             PlatformEvent::Foreground(foreground) => {
@@ -2512,6 +2821,9 @@ impl AppController {
             PlatformEvent::BackPressed => {
                 let screen = self.state.borrow().screen;
                 if is_root_tab(screen) {
+                    // Перед выходом останавливаем сессию и освобождаем плеер,
+                    // чтобы звук не продолжал играть в фоне.
+                    self.stop_session();
                     self.platform.exit_app();
                 } else {
                     self.go_back();
@@ -2537,7 +2849,7 @@ impl AppController {
         ui.set_position_text(format_duration(position).into());
         ui.set_duration_text(format_duration(duration).into());
 
-        let (screen, player_loaded, mut bounds_visible, scroll_pending, bounds) = {
+        let (screen, player_loaded, mut bounds_visible, scroll_pending, bounds, applied) = {
             let state = self.state.borrow();
             (
                 state.screen,
@@ -2545,21 +2857,22 @@ impl AppController {
                 state.bounds_visible,
                 state.scroll_pending,
                 state.player_bounds,
+                state.applied_bounds,
             )
         };
         let want_bounds = screen == SCREEN_PLAYER && player_loaded;
         if want_bounds {
-            if bounds_visible {
+            // Применяем границы только когда они появились или изменились
+            // (поворот экрана, появление дока чата, новый размер окна).
+            if !bounds_visible || applied != bounds {
                 self.platform
                     .player_set_bounds(bounds.0, bounds.1, bounds.2, bounds.3);
+                self.state.borrow_mut().applied_bounds = bounds;
+                bounds_visible = true;
             }
-            // Повторно применяем границы в тике: размеры могли измениться
-            // после поворота экрана или появления дока чата.
-            self.platform
-                .player_set_bounds(bounds.0, bounds.1, bounds.2, bounds.3);
-            bounds_visible = true;
         } else if bounds_visible {
             self.platform.player_set_bounds(0.0, 0.0, 0.0, 0.0);
+            self.state.borrow_mut().applied_bounds = (0.0, 0.0, 0.0, 0.0);
             bounds_visible = false;
         }
         self.state.borrow_mut().bounds_visible = bounds_visible;
@@ -2804,7 +3117,9 @@ impl AppController {
         let Ok(name) = std::env::var("TRAINCHAT_UI_PREVIEW") else {
             return;
         };
-        let dark = std::env::var("TRAINCHAT_UI_DARK").map(|v| v == "1").unwrap_or(false);
+        let dark = std::env::var("TRAINCHAT_UI_DARK")
+            .map(|v| v == "1")
+            .unwrap_or(false);
         let Some(ui) = self.ui() else { return };
         let connected_demo = |ui: &AppWindow| {
             ui.set_has_room(true);
@@ -2854,7 +3169,9 @@ impl AppController {
             "rooms-failed" => {
                 ui.set_status_text("Ошибка".into());
                 ui.set_status_kind(4);
-                ui.set_status_detail("Не удалось подключиться к 192.168.43.1:8988: соединение отклонено".into());
+                ui.set_status_detail(
+                    "Не удалось подключиться к 192.168.43.1:8988: соединение отклонено".into(),
+                );
                 self.navigate_root(SCREEN_ROOMS);
             }
             "create" => {
@@ -2898,7 +3215,9 @@ impl AppController {
                 self.go_join();
                 ui.set_status_kind(4);
                 ui.set_status_text("Ошибка".into());
-                ui.set_status_detail("Не удалось подключиться к комнате: устройство не отвечает".into());
+                ui.set_status_detail(
+                    "Не удалось подключиться к комнате: устройство не отвечает".into(),
+                );
             }
             "join-connected" => {
                 connected_demo(&ui);
@@ -3083,7 +3402,9 @@ impl AppController {
     }
 }
 
-fn run_with_platform(platform: Arc<dyn Platform>) -> std::result::Result<(), Box<dyn std::error::Error>> {
+fn run_with_platform(
+    platform: Arc<dyn Platform>,
+) -> std::result::Result<(), Box<dyn std::error::Error>> {
     let data_dir = platform.data_dir();
     std::fs::create_dir_all(&data_dir)?;
     let mut store = Store::open(data_dir.join("trainchat.sqlite"))?;
@@ -3111,8 +3432,7 @@ fn run_with_platform(platform: Arc<dyn Platform>) -> std::result::Result<(), Box
 
     let ui = AppWindow::new()?;
     #[cfg(not(target_os = "android"))]
-    ui.window()
-        .set_size(slint::LogicalSize::new(412.0, 892.0));
+    ui.window().set_size(slint::LogicalSize::new(412.0, 892.0));
     let messages_model = Rc::new(VecModel::<MessageItem>::from(Vec::<MessageItem>::new()));
     let rooms_model = Rc::new(VecModel::<RoomItem>::from(Vec::<RoomItem>::new()));
     let movies_model = Rc::new(VecModel::<MovieItem>::from(Vec::<MovieItem>::new()));
@@ -3143,6 +3463,8 @@ fn run_with_platform(platform: Arc<dyn Platform>) -> std::result::Result<(), Box
         store: store.clone(),
         engine,
         events_tx: events_tx.clone(),
+        session_epoch: Arc::new(AtomicU64::new(0)),
+        image_jobs: Arc::new(AtomicUsize::new(0)),
         settings: settings.clone(),
         diagnostics: diagnostics.clone(),
         app_backgrounded: app_backgrounded.clone(),
@@ -3166,8 +3488,7 @@ fn run_with_platform(platform: Arc<dyn Platform>) -> std::result::Result<(), Box
         LogLevel::Info,
         &format!(
             "TrainChat запущен: устройство «{}», протокол v{}",
-            settings_value.device_name,
-            PROTOCOL_VERSION
+            settings_value.device_name, PROTOCOL_VERSION
         ),
     );
 

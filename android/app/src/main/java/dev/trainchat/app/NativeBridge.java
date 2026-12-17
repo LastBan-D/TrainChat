@@ -12,8 +12,13 @@ import android.content.Context;
 import android.content.Intent;
 import android.database.Cursor;
 import android.media.MediaMetadataRetriever;
+import android.net.ConnectivityManager;
+import android.net.LinkProperties;
+import android.net.Network;
+import android.net.NetworkCapabilities;
 import android.net.Uri;
 import android.os.Build;
+import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.OpenableColumns;
@@ -25,6 +30,12 @@ import android.widget.Toast;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.lang.ref.WeakReference;
+import java.net.Inet4Address;
+import java.net.InetAddress;
+import java.net.NetworkInterface;
+import java.util.Collections;
+import java.util.Enumeration;
+import java.util.List;
 import java.security.KeyPairGenerator;
 import java.security.KeyStore;
 import java.security.PrivateKey;
@@ -62,12 +73,20 @@ public final class NativeBridge {
     private static final Object KEY_LOCK = new Object();
 
     private static WeakReference<Activity> activityRef = new WeakReference<>(null);
+    private static volatile Context appContext;
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
+
+    static {
+        // JNI-методы могут понадобиться до того, как NativeActivity загрузит
+        // библиотеку (например, при холодном старте из уведомления).
+        System.loadLibrary("trainchat_app");
+    }
 
     private NativeBridge() {}
 
     public static void init(Activity activity) {
         activityRef = new WeakReference<>(activity);
+        appContext = activity.getApplicationContext();
         createNotificationChannels(activity);
         if (Build.VERSION.SDK_INT >= 33
                 && activity.checkSelfPermission("android.permission.POST_NOTIFICATIONS")
@@ -81,14 +100,54 @@ public final class NativeBridge {
         return activityRef.get();
     }
 
+    static Context appContext() {
+        Activity activity = activityRef.get();
+        if (activity != null) {
+            Context context = activity.getApplicationContext();
+            if (context != null) {
+                appContext = context;
+                return context;
+            }
+        }
+        return appContext;
+    }
+
     static void onForegroundChanged(boolean foreground) {
         nativeOnForeground(foreground);
     }
 
     static void handleIntent(Intent intent) {
-        if (intent != null && ACTION_OPEN_CHAT.equals(intent.getAction())) {
+        if (intent == null) return;
+        if (ACTION_OPEN_CHAT.equals(intent.getAction())) {
             intent.setAction(null);
             nativeOnOpenChat();
+        }
+    }
+
+    /**
+     * Принимает RemoteInput только из неэкспортированной ReplyActivity:
+     * launcher-Activity экспортирована, поэтому не должна принимать
+     * быстрый ответ (иначе любое приложение могло бы отправить сообщение).
+     */
+    static void handleReplyIntent(Intent intent) {
+        if (intent == null) return;
+        Bundle results = RemoteInput.getResultsFromIntent(intent);
+        if (results != null) {
+            CharSequence reply = results.getCharSequence(REPLY_KEY);
+            if (reply != null && reply.length() > 0) {
+                nativeOnNotificationReply(reply.toString());
+            }
+        }
+    }
+
+    /** Вызывается из Rust после того, как ответ поставлен в очередь отправки. */
+    public static void cancelChatNotification() {
+        Context context = appContext();
+        if (context == null) return;
+        NotificationManager manager = (NotificationManager)
+                context.getSystemService(Context.NOTIFICATION_SERVICE);
+        if (manager != null) {
+            manager.cancel(NOTIFICATION_CHAT_ID);
         }
     }
 
@@ -97,79 +156,96 @@ public final class NativeBridge {
         if (activity == null || resultCode != Activity.RESULT_OK || data == null) {
             return;
         }
+        final Context context = activity.getApplicationContext();
         if (requestCode == REQ_QR) {
             String code = data.getStringExtra(QrScanActivity.EXTRA_CODE);
             if (code != null && !code.isEmpty()) {
                 nativeOnQrScanned(code);
             }
         } else if (requestCode == REQ_IMAGE) {
-            Uri uri = data.getData();
+            final Uri uri = data.getData();
             if (uri == null) return;
-            try (InputStream input = activity.getContentResolver().openInputStream(uri)) {
-                if (input == null) return;
-                ByteArrayOutputStream out = new ByteArrayOutputStream();
-                byte[] buffer = new byte[16 * 1024];
-                int read;
-                int total = 0;
-                while ((read = input.read(buffer)) > 0) {
-                    total += read;
-                    if (total > 25 * 1024 * 1024) {
-                        toast(activity, "Файл изображения слишком большой");
-                        return;
+            // Чтение файла — в фоновом потоке, чтобы не подвешивать UI.
+            new Thread(() -> {
+                try (InputStream input = context.getContentResolver().openInputStream(uri)) {
+                    if (input == null) return;
+                    ByteArrayOutputStream out = new ByteArrayOutputStream();
+                    byte[] buffer = new byte[16 * 1024];
+                    int read;
+                    int total = 0;
+                    while ((read = input.read(buffer)) > 0) {
+                        total += read;
+                        if (total > 25 * 1024 * 1024) {
+                            toast(context, "Файл изображения слишком большой");
+                            return;
+                        }
+                        out.write(buffer, 0, read);
                     }
-                    out.write(buffer, 0, read);
+                    final byte[] bytes = out.toByteArray();
+                    MAIN.post(() -> nativeOnImagePicked(bytes));
+                } catch (Exception error) {
+                    toast(context, "Не удалось открыть изображение: " + error.getMessage());
                 }
-                nativeOnImagePicked(out.toByteArray());
-            } catch (Exception error) {
-                toast(activity, "Не удалось открыть изображение: " + error.getMessage());
-            }
+            }, "trainchat-image-read").start();
         } else if (requestCode == REQ_VIDEO) {
-            Uri uri = data.getData();
+            final Uri uri = data.getData();
             if (uri == null) return;
             try {
-                activity.getContentResolver().takePersistableUriPermission(
+                context.getContentResolver().takePersistableUriPermission(
                         uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
             } catch (Exception ignored) {
             }
-            String name = "video";
-            long size = -1;
-            try (Cursor cursor = activity.getContentResolver()
-                    .query(uri, new String[] {OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE},
-                            null, null, null)) {
-                if (cursor != null && cursor.moveToFirst()) {
-                    int nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME);
-                    int sizeIndex = cursor.getColumnIndex(OpenableColumns.SIZE);
-                    if (nameIndex >= 0 && !cursor.isNull(nameIndex)) {
-                        name = cursor.getString(nameIndex);
+            // Метаданные видео (размер, длительность) читаем в фоне.
+            new Thread(() -> {
+                String name = "video";
+                long size = -1;
+                try (Cursor cursor = context.getContentResolver()
+                        .query(uri, new String[] {OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE},
+                                null, null, null)) {
+                    if (cursor != null && cursor.moveToFirst()) {
+                        int nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                        int sizeIndex = cursor.getColumnIndex(OpenableColumns.SIZE);
+                        if (nameIndex >= 0 && !cursor.isNull(nameIndex)) {
+                            name = cursor.getString(nameIndex);
+                        }
+                        if (sizeIndex >= 0 && !cursor.isNull(sizeIndex)) {
+                            size = cursor.getLong(sizeIndex);
+                        }
                     }
-                    if (sizeIndex >= 0 && !cursor.isNull(sizeIndex)) {
-                        size = cursor.getLong(sizeIndex);
-                    }
-                }
-            } catch (Exception ignored) {
-            }
-            long durationMs = -1;
-            MediaMetadataRetriever retriever = new MediaMetadataRetriever();
-            try {
-                retriever.setDataSource(activity, uri);
-                String duration = retriever.extractMetadata(
-                        MediaMetadataRetriever.METADATA_KEY_DURATION);
-                if (duration != null) {
-                    durationMs = Long.parseLong(duration);
-                }
-            } catch (Exception ignored) {
-            } finally {
-                try {
-                    retriever.release();
                 } catch (Exception ignored) {
                 }
-            }
-            nativeOnVideoPicked(name, uri.toString(), size, durationMs);
+                long durationMs = -1;
+                MediaMetadataRetriever retriever = new MediaMetadataRetriever();
+                try {
+                    retriever.setDataSource(context, uri);
+                    String duration = retriever.extractMetadata(
+                            MediaMetadataRetriever.METADATA_KEY_DURATION);
+                    if (duration != null) {
+                        durationMs = Long.parseLong(duration);
+                    }
+                } catch (Exception ignored) {
+                } finally {
+                    try {
+                        retriever.release();
+                    } catch (Exception ignored) {
+                    }
+                }
+                final String finalName = name;
+                final long finalSize = size;
+                final long finalDuration = durationMs;
+                MAIN.post(() -> nativeOnVideoPicked(
+                        finalName, uri.toString(), finalSize, finalDuration));
+            }, "trainchat-video-meta").start();
         }
     }
 
+    static void toast(Context context, String text) {
+        MAIN.post(() -> Toast.makeText(
+                context.getApplicationContext(), text, Toast.LENGTH_SHORT).show());
+    }
+
     static void toast(Activity activity, String text) {
-        MAIN.post(() -> Toast.makeText(activity, text, Toast.LENGTH_SHORT).show());
+        toast((Context) activity, text);
     }
 
     // ── Вызывается из Rust через JNI ────────────────────────────────────
@@ -180,6 +256,89 @@ public final class NativeBridge {
             return "Android";
         }
         return model.trim();
+    }
+
+    /**
+     * Локальный IPv4-адрес Wi-Fi/Ethernet-сети (не сотового интерфейса).
+     * Нужен хосту для QR-кода: маршрут по умолчанию на телефоне может идти
+     * через мобильный интернет, поэтому обычный UDP-connect не подходит.
+     */
+    public static String localIpAddress() {
+        Context context = appContext();
+        if (context != null) {
+            try {
+                ConnectivityManager manager = (ConnectivityManager)
+                        context.getSystemService(Context.CONNECTIVITY_SERVICE);
+                if (manager != null) {
+                    Network[] networks = manager.getAllNetworks();
+                    if (networks != null) {
+                        // Сначала Wi-Fi, затем Ethernet/USB — локальные транспорты.
+                        int[] transports = new int[] {
+                                NetworkCapabilities.TRANSPORT_WIFI,
+                                NetworkCapabilities.TRANSPORT_ETHERNET,
+                                NetworkCapabilities.TRANSPORT_USB
+                        };
+                        for (int transport : transports) {
+                            for (Network network : networks) {
+                                NetworkCapabilities caps =
+                                        manager.getNetworkCapabilities(network);
+                                if (caps == null || !caps.hasTransport(transport)) {
+                                    continue;
+                                }
+                                String ip = pickIpv4(manager.getLinkProperties(network));
+                                if (ip != null) {
+                                    return ip;
+                                }
+                            }
+                        }
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        // Запасной вариант: перебор интерфейсов, исключая сотовые и loopback.
+        try {
+            Enumeration<NetworkInterface> interfaces = NetworkInterface.getNetworkInterfaces();
+            if (interfaces != null) {
+                for (NetworkInterface iface : Collections.list(interfaces)) {
+                    if (!iface.isUp() || iface.isLoopback()) continue;
+                    String name = iface.getName();
+                    if (name == null || name.startsWith("rmnet") || name.startsWith("ccmni")
+                            || name.startsWith("pdp") || name.startsWith("tun")
+                            || name.startsWith("dummy")) {
+                        continue;
+                    }
+                    for (InetAddress address : Collections.list(iface.getInetAddresses())) {
+                        if (address instanceof Inet4Address
+                                && address.isSiteLocalAddress()
+                                && !address.isLoopbackAddress()) {
+                            return address.getHostAddress();
+                        }
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return "";
+    }
+
+    private static String pickIpv4(LinkProperties properties) {
+        if (properties == null) return null;
+        // Сначала приватные адреса (site-local), затем любой не-loopback IPv4.
+        List<InetAddress> addresses = properties.getLinkAddresses().stream()
+                .map(link -> link.getAddress())
+                .collect(java.util.stream.Collectors.toList());
+        for (InetAddress address : addresses) {
+            if (address instanceof Inet4Address && address.isSiteLocalAddress()) {
+                return address.getHostAddress();
+            }
+        }
+        for (InetAddress address : addresses) {
+            if (address instanceof Inet4Address && !address.isLoopbackAddress()) {
+                return address.getHostAddress();
+            }
+        }
+        return null;
     }
 
     public static synchronized byte[] publicKey() {
@@ -322,9 +481,8 @@ public final class NativeBridge {
     }
 
     public static void startForegroundService(String title, String text) {
-        Activity activity = activity();
-        if (activity == null) return;
-        Context context = activity.getApplicationContext();
+        Context context = appContext();
+        if (context == null) return;
         Intent intent = new Intent(context, TrainChatService.class);
         intent.setAction(TrainChatService.ACTION_START);
         intent.putExtra(TrainChatService.EXTRA_TITLE, title);
@@ -333,9 +491,8 @@ public final class NativeBridge {
     }
 
     public static void stopForegroundService() {
-        Activity activity = activity();
-        if (activity == null) return;
-        Context context = activity.getApplicationContext();
+        Context context = appContext();
+        if (context == null) return;
         context.stopService(new Intent(context, TrainChatService.class));
         NotificationManager manager = (NotificationManager)
                 context.getSystemService(Context.NOTIFICATION_SERVICE);
@@ -345,11 +502,10 @@ public final class NativeBridge {
     }
 
     public static void notifyMessage(String sender, String text) {
-        Activity activity = activity();
-        if (activity == null) return;
-        final Context context = activity.getApplicationContext();
+        final Context context = appContext();
+        if (context == null) return;
         if (Build.VERSION.SDK_INT >= 33
-                && activity.checkSelfPermission("android.permission.POST_NOTIFICATIONS")
+                && context.checkSelfPermission("android.permission.POST_NOTIFICATIONS")
                         != android.content.pm.PackageManager.PERMISSION_GRANTED) {
             return;
         }
@@ -364,9 +520,11 @@ public final class NativeBridge {
                 context, 10, openIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
 
-        Intent replyIntent = new Intent(context, ReplyReceiver.class);
-        replyIntent.setAction("dev.trainchat.app.REPLY");
-        PendingIntent replyPending = PendingIntent.getBroadcast(
+        // Быстрый ответ принимает отдельная неэкспортированная Activity:
+        // экспортированная launcher-Activity не должна доверять RemoteInput.
+        Intent replyIntent = new Intent(context, ReplyActivity.class);
+        replyIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        PendingIntent replyPending = PendingIntent.getActivity(
                 context, 11, replyIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_MUTABLE);
         RemoteInput remoteInput = new RemoteInput.Builder(REPLY_KEY)

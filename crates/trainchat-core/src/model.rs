@@ -126,6 +126,9 @@ pub struct RoomSummary {
     /// Порт комнаты (по умолчанию 8988).
     #[serde(default = "default_room_port")]
     pub port: u16,
+    /// Закреплённый ключ подписи хоста (из QR-кода) для повторных подключений.
+    #[serde(default)]
+    pub host_signing_key: Option<Vec<u8>>,
 }
 
 fn default_room_port() -> u16 {

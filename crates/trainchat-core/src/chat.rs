@@ -67,7 +67,8 @@ pub fn validate_image(bytes: &[u8]) -> Result<ImageInfo> {
             bytes.len()
         )));
     }
-    let kind = detect_image_kind(bytes).ok_or_else(|| Error::invalid("unsupported image format"))?;
+    let kind =
+        detect_image_kind(bytes).ok_or_else(|| Error::invalid("unsupported image format"))?;
     let size = imagesize::blob_size(bytes)
         .map_err(|_| Error::invalid("image dimensions could not be parsed"))?;
     let (width, height) = (
@@ -142,6 +143,10 @@ impl ImageAssembler {
             return Err(Error::invalid("invalid image chunk size"));
         }
 
+        const MAX_PENDING_IMAGES: usize = 16;
+        if !self.pending.contains_key(message_id) && self.pending.len() >= MAX_PENDING_IMAGES {
+            return Err(Error::invalid("too many pending images"));
+        }
         let pending = self
             .pending
             .entry(message_id.to_string())
@@ -184,6 +189,11 @@ impl ImageAssembler {
 
     pub fn pending_count(&self) -> usize {
         self.pending.len()
+    }
+
+    /// Отменяет сборку одного фото (например, при ошибке подписи чанка).
+    pub fn cancel(&mut self, message_id: &str) {
+        self.pending.remove(message_id);
     }
 
     pub fn clear(&mut self) {
@@ -279,7 +289,9 @@ impl ChatState {
     }
 
     pub fn message(&self, id: &str) -> Option<&ChatMessage> {
-        self.index.get(id).and_then(|&index| self.messages.get(index))
+        self.index
+            .get(id)
+            .and_then(|&index| self.messages.get(index))
     }
 
     pub fn index_of(&self, id: &str) -> Option<usize> {
@@ -358,7 +370,7 @@ impl ChatState {
                 let message = &mut self.messages[position];
                 if message.is_mine
                     && message.status != target
-                    && !(read == false && message.status == MessageStatus::Read)
+                    && (read || message.status != MessageStatus::Read)
                 {
                     message.status = target;
                     changed += 1;
@@ -463,10 +475,12 @@ mod tests {
 
         let mut assembler = ImageAssembler::new();
         for (index, chunk) in chunks.iter().enumerate().take(chunks.len() - 1) {
-            assert!(assembler
-                .receive_chunk("m1", index as u32, chunks.len() as u32, chunk)
-                .unwrap()
-                .is_none());
+            assert!(
+                assembler
+                    .receive_chunk("m1", index as u32, chunks.len() as u32, chunk)
+                    .unwrap()
+                    .is_none()
+            );
         }
         let assembled = assembler
             .receive_chunk(
@@ -488,6 +502,24 @@ mod tests {
         assert!(assembler.receive_chunk("m3", 0, 2, &[1, 2]).is_ok());
         assert!(assembler.receive_chunk("m3", 1, 3, &[3]).is_err());
         assert!(!assembler.is_pending("m3"));
+    }
+
+    #[test]
+    fn assembler_cancel_and_pending_cap() {
+        let mut assembler = ImageAssembler::new();
+        assembler.receive_chunk("m1", 0, 2, &[1, 2, 3]).unwrap();
+        assert!(assembler.is_pending("m1"));
+        assembler.cancel("m1");
+        assert!(!assembler.is_pending("m1"));
+        assert_eq!(assembler.pending_count(), 0);
+
+        for index in 0..16 {
+            let id = format!("p{index}");
+            assembler.receive_chunk(&id, 0, 2, &[1, 2, 3]).unwrap();
+        }
+        assert_eq!(assembler.pending_count(), 16);
+        assert!(assembler.receive_chunk("overflow", 0, 2, &[1]).is_err());
+        assert_eq!(assembler.pending_count(), 16);
     }
 
     #[test]
@@ -568,7 +600,10 @@ mod tests {
         assert_eq!(state.update_statuses(&unread, MessageStatus::Read), 25);
         assert!(state.unread_ids_from_others().is_empty());
 
-        let mine: Vec<String> = (0..50).filter(|i| i % 2 == 0).map(|i| format!("m{i}")).collect();
+        let mine: Vec<String> = (0..50)
+            .filter(|i| i % 2 == 0)
+            .map(|i| format!("m{i}"))
+            .collect();
         let revision = state.revision();
         assert_eq!(state.apply_ack(&mine, true), 25);
         assert!(state.revision() > revision);
@@ -581,9 +616,8 @@ mod tests {
 
     #[test]
     fn edit_delete_reaction_image() {
-        let mut state = ChatState::from_messages(vec![ChatMessage::new_text(
-            "m1", "r", "old", 1, true,
-        )]);
+        let mut state =
+            ChatState::from_messages(vec![ChatMessage::new_text("m1", "r", "old", 1, true)]);
         assert!(state.edit("m1", "new", 5));
         assert_eq!(state.message("m1").unwrap().edited_at_millis, Some(5));
         assert!(state.add_reaction("m1", "👍"));

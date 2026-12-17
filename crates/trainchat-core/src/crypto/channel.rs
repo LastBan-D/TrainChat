@@ -4,7 +4,7 @@
 //! расшифруются, а любая ошибка аутентификации закрывает канал (fail-closed).
 
 use crate::crypto::handshake::SessionMaterial;
-use crate::crypto::{aes_gcm_decrypt, aes_gcm_encrypt, counter_nonce, KEY_SIZE};
+use crate::crypto::{KEY_SIZE, aes_gcm_decrypt, aes_gcm_encrypt, counter_nonce};
 use crate::error::{Error, Result};
 use crate::frame::MAX_PAYLOAD_SIZE;
 use crate::model::Role;

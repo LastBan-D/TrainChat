@@ -8,10 +8,10 @@
 
 use std::net::IpAddr;
 
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 
-use crate::crypto::identity::{validate_public_key, PUBLIC_KEY_SIZE};
+use crate::crypto::identity::{PUBLIC_KEY_SIZE, validate_public_key};
 use crate::error::{Error, Result};
 
 pub const PAIRING_PREFIX: &str = "tc2";
@@ -87,7 +87,11 @@ impl PairingPayload {
                 }
             }
             (None, None) => {}
-            _ => return Err(Error::invalid("SSID and password must be both set or both empty")),
+            _ => {
+                return Err(Error::invalid(
+                    "SSID and password must be both set or both empty",
+                ));
+            }
         }
         if let Some(address) = &self.host_address {
             if address.len() > MAX_ADDRESS {
@@ -95,10 +99,10 @@ impl PairingPayload {
             }
             validate_host_address(address)?;
         }
-        if let Some(key) = &self.host_signing_key {
-            if key.len() != PUBLIC_KEY_SIZE || !validate_public_key(key) {
-                return Err(Error::invalid("invalid host signing key"));
-            }
+        if let Some(key) = &self.host_signing_key
+            && (key.len() != PUBLIC_KEY_SIZE || !validate_public_key(key))
+        {
+            return Err(Error::invalid("invalid host signing key"));
         }
         Ok(())
     }
@@ -220,9 +224,7 @@ pub fn validate_manual_host(address: &str) -> bool {
             && label.len() <= 63
             && !label.starts_with('-')
             && !label.ends_with('-')
-            && label
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '-')
+            && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
     })
 }
 

@@ -1,10 +1,10 @@
 //! Точка входа Android: `android_main` и JNI-колбэки из Java-оболочки.
 
-use jni::objects::{JByteArray, JClass, JString};
-use jni::sys::{jlong, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
+use jni::objects::{JByteArray, JClass, JString};
+use jni::sys::{JNI_FALSE, JNI_TRUE, jlong};
 
-use crate::platform::android::{push_android_event, AndroidPlatform};
+use crate::platform::android::{AndroidPlatform, push_android_event};
 use crate::platform::{PickedVideo, PlatformEvent};
 
 #[unsafe(no_mangle)]
@@ -62,10 +62,8 @@ pub extern "system" fn Java_dev_trainchat_app_NativeBridge_nativeOnVideoPicked<'
     size: jlong,
     duration_ms: jlong,
 ) {
-    let (Some(name), Some(uri)) = (
-        java_string(&mut env, &name),
-        java_string(&mut env, &uri),
-    ) else {
+    let (Some(name), Some(uri)) = (java_string(&mut env, &name), java_string(&mut env, &uri))
+    else {
         return;
     };
     push_android_event(PlatformEvent::VideoPicked(PickedVideo {

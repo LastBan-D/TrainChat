@@ -8,7 +8,8 @@
 #   - JDK 21.
 #
 # Переменные окружения можно переопределить:
-#   ANDROID_HOME, ANDROID_NDK_ROOT, JAVA_HOME.
+#   ANDROID_HOME, ANDROID_NDK_ROOT, JAVA_HOME (если не задан — Gradle ищет
+#   java в PATH), ANDROID_PLATFORM, ANDROID_BUILD_TOOLS_VERSION.
 #
 # Использование:
 #   scripts/build-android.sh [debug|release]
@@ -43,9 +44,11 @@ export ANDROID_PLATFORM="${ANDROID_PLATFORM:-android-36}"
 export ANDROID_BUILD_TOOLS_VERSION="${ANDROID_BUILD_TOOLS_VERSION:-37.0.0}"
 export ANDROID_JAR="${ANDROID_JAR:-$ANDROID_HOME/platforms/$ANDROID_PLATFORM/android.jar}"
 export ANDROID_D8_JAR="${ANDROID_D8_JAR:-$ANDROID_HOME/build-tools/$ANDROID_BUILD_TOOLS_VERSION/lib/d8.jar}"
-JAVA_HOME_MIXED="$(to_mixed "${JAVA_HOME:-C:/Users/Roman/.jdks/temurin-21}")"
-export JAVA_HOME="$JAVA_HOME_MIXED"
-export PATH="$(to_unix "$JAVA_HOME")/bin:/c/Users/Roman/.cargo/bin:$PATH"
+if [ -n "${JAVA_HOME:-}" ]; then
+    export JAVA_HOME="$(to_mixed "$JAVA_HOME")"
+    export PATH="$(to_unix "$JAVA_HOME")/bin:$PATH"
+fi
+export PATH="$HOME/.cargo/bin:$PATH"
 
 JNI_DIR="$ROOT/android/app/src/main/jniLibs"
 mkdir -p "$JNI_DIR"

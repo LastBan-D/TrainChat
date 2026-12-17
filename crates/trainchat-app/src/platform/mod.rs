@@ -56,6 +56,8 @@ pub trait Platform: Send + Sync {
     // Уведомления и сервис
     fn set_foreground_service(&self, active: bool, title: &str, text: &str);
     fn notify_message(&self, sender: &str, text: &str);
+    /// Убирает уведомление о новом сообщении после успешной отправки ответа.
+    fn cancel_chat_notification(&self) {}
 
     // Диалоги/жесты
     fn start_qr_scan(&self) -> bool {
@@ -118,26 +120,27 @@ impl EventQueue {
 }
 
 /// Локальный IPv4-адрес, по которому до устройства можно достучаться в LAN.
+///
+/// Сначала пробуем адреса приватных подсетей: маршрут к напрямую
+/// подключённой LAN-подсети выбирается через локальный интерфейс даже при
+/// наличии другого маршрута по умолчанию (например, мобильного интернета).
+/// Пакеты при этом не отправляются: `connect` у UDP лишь выбирает маршрут.
 pub fn detect_local_ipv4() -> Option<String> {
     let socket = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
-    // Пакет не отправляется: connect только выбирает исходящий интерфейс.
-    if socket.connect("8.8.8.8:80").is_ok() {
-        if let Ok(address) = socket.local_addr() {
+    for probe in [
+        "192.168.1.1:80",
+        "192.168.43.1:80",
+        "10.0.0.1:80",
+        "192.168.0.1:80",
+        "172.16.0.1:80",
+        "8.8.8.8:80",
+    ] {
+        if socket.connect(probe).is_ok()
+            && let Ok(address) = socket.local_addr()
+        {
             let ip = address.ip();
             if !ip.is_loopback() && !ip.is_unspecified() {
                 return Some(ip.to_string());
-            }
-        }
-    }
-    // Запасной вариант без маршрута по умолчанию: перебор адресов интерфейсов
-    // через временный UDP-сокет к приватной сети.
-    for probe in ["192.168.1.1:80", "192.168.43.1:80", "10.0.0.1:80"] {
-        if socket.connect(probe).is_ok() {
-            if let Ok(address) = socket.local_addr() {
-                let ip = address.ip();
-                if !ip.is_loopback() && !ip.is_unspecified() {
-                    return Some(ip.to_string());
-                }
             }
         }
     }
@@ -158,12 +161,12 @@ pub fn random_hex(bytes: usize) -> String {
 }
 
 pub fn load_or_create_identity(path: &std::path::Path) -> Result<Arc<dyn DeviceSigner>> {
-    if let Ok(bytes) = std::fs::read(path) {
-        if bytes.len() == 32 {
-            let identity = SoftwareIdentity::from_secret_bytes(&bytes)
-                .map_err(|error| Error::crypto(error.to_string()))?;
-            return Ok(Arc::new(identity));
-        }
+    if let Ok(bytes) = std::fs::read(path)
+        && bytes.len() == 32
+    {
+        let identity = SoftwareIdentity::from_secret_bytes(&bytes)
+            .map_err(|error| Error::crypto(error.to_string()))?;
+        return Ok(Arc::new(identity));
     }
     let secret = random_bytes(32);
     let identity = SoftwareIdentity::from_secret_bytes(&secret)
@@ -176,12 +179,12 @@ pub fn load_or_create_identity(path: &std::path::Path) -> Result<Arc<dyn DeviceS
 }
 
 pub fn load_or_create_file_key(path: &std::path::Path) -> [u8; 32] {
-    if let Ok(bytes) = std::fs::read(path) {
-        if bytes.len() == 32 {
-            let mut key = [0u8; 32];
-            key.copy_from_slice(&bytes);
-            return key;
-        }
+    if let Ok(bytes) = std::fs::read(path)
+        && bytes.len() == 32
+    {
+        let mut key = [0u8; 32];
+        key.copy_from_slice(&bytes);
+        return key;
     }
     let mut key = [0u8; 32];
     OsRng.fill_bytes(&mut key);

@@ -62,6 +62,12 @@ impl ConnectionStatus {
 
 #[derive(Clone, Debug)]
 pub enum AppEvent {
+    /// Служебная обёртка: событие движка с поколением сессии. Контроллер
+    /// отбрасывает такие события, если сессия уже остановлена или заменена.
+    Session {
+        epoch: u64,
+        event: Box<AppEvent>,
+    },
     Log {
         level: LogLevel,
         message: String,
@@ -70,9 +76,14 @@ pub enum AppEvent {
     PeerJoined {
         id: String,
         name: String,
+        room_id: String,
+        /// Ключ подписи хоста, полученный в `Welcome` (только для гостя).
+        /// Нужен для TOFU-закрепления при первом ручном подключении.
+        host_key: Option<Vec<u8>>,
     },
     PeerLeft {
         name: String,
+        room_id: String,
     },
     Participants(Vec<Participant>),
     MessageUpsert {
@@ -106,6 +117,14 @@ pub enum AppEvent {
         offset_ms: Option<i64>,
         playing: Option<bool>,
         samples: usize,
+    },
+    /// Результат фонового сжатия выбранного фото. `request_id` и `room_id`
+    /// позволяют отбросить устаревший результат, если пользователь успел
+    /// отменить выбор, уйти из комнаты или выбрать другое фото.
+    ImagePrepared {
+        request_id: u64,
+        room_id: String,
+        result: std::result::Result<Vec<u8>, String>,
     },
     Toast(String),
 }
