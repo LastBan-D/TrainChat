@@ -198,8 +198,8 @@ SEC-01-1…5 закрыты; SEC-01-6 (zeroization долгоживущих се
 | REL-02 ✓ | Паритет release-атрибутов: R8/minify, `isProfileable=false`, `allowBackup=false`, dataExtractionRules, 16 разрешений, без WAKE_LOCK | `aapt2 dump` new APK совпадает с контрольным списком | M |
 | REL-03 ✓ | Новый `verify-release-apk-rust.sh`: проверить `dev.trainchat.app`, версию, minSdk, подпись, SHA-256 | Скрипт в CI и локально проходит | M |
 | REL-04 ✓ | Адаптировать `verify-tag.yml`: теги `v3.*`, чтение версии из `android/app/build.gradle.kts`, проверка сертификата | Push тега `v3.0.0` проходит проверку | M |
-| REL-05 | Release-документы: CHANGELOG 3.0.0, `docs/releases/3.0.0.md`, `dist/` артефакты, README-статус | Пакет документов готов до тега | M |
-| REL-06 | Воспроизводимая сборка: зафиксировать NDK/SDK/JDK/Cargo.lock, публиковать SHA-256 | Две сборки дают одинаковый SHA (или задокументировано, почему нет) | L |
+| REL-05 ✓ | Release-документы: CHANGELOG 3.0.0, `docs/releases/3.0.0.md`, `dist/` артефакты, README-статус | Пакет документов готов до тега | M |
+| REL-06 ✓ | Воспроизводимая сборка: зафиксировать NDK/SDK/JDK/Cargo.lock, публиковать SHA-256 | Две сборки дают одинаковый SHA (или задокументировано, почему нет) | L |
 
 ### WP3 — Совместимость и данные (P0/P1, ~1 неделя)
 
@@ -271,7 +271,7 @@ SEC-01-1…5 закрыты; SEC-01-6 (zeroization долгоживущих се
 |---|---|---|---|
 | PLAT-01 ✓ | Вынести UI/platform в отдельные крейты или задокументировать причину монолита | `Cargo.toml:7` комментарий удалён/обновлён | M |
 | PLAT-02 ✓ | DesktopPlatform: реальные уведомления, clipboard на non-Windows, QR-сканер или явное «dev-only» | Понятная граница десктопной сборки | M |
-| PLAT-03 | Аудит JNI: local/global refs, исключения, lifecycle (уже есть with_local_frame) | Чеклист и тесты на утечки/исключения | M |
+| PLAT-03 ✓ | Аудит JNI: local/global refs, исключения, lifecycle (уже есть with_local_frame) | Чеклист и тесты на утечки/исключения | M |
 | PLAT-04 ✓ | «Поделиться журналом» через Android `ACTION_SEND` | Кнопка в диагностике работает | S |
 | PLAT-05 ✓ | Ручная проверка GitHub Releases (опционально, P3) | Кнопка в настройках | S |
 | NOTIF-01 ✓ | Паритет `MessagingStyle`: история последних 5 сообщений, быстрый ответ, переход в чат | Уведомление Rust-APK не уступает Kotlin | M |
@@ -288,18 +288,18 @@ SEC-01-1…5 закрыты; SEC-01-6 (zeroization долгоживущих се
 | TEST-05 | Тесты `AppController` (2665–2939 обработка событий, epoch-фильтрация) | Ключевые сценарии покрыты без UI | L |
 | TEST-06 | Тесты Java/JNI-моста (Keystore, notifications, SAF, ExoPlayer bridge) | Robolectric/instrumentation | M |
 | TEST-07 ✓ | Fuzz-тесты паритета: CBOR, QR `tc2`, image chunks (были в Kotlin) | 3+ fuzz-теста в CI | M |
-| TEST-08 | Миграционные golden-фикстуры (если COMP-01) | Тесты на реальных старых файлах | M |
+| TEST-08 ✓(N/A: COMP-01 отклонён D-04) | Миграционные golden-фикстуры (не требуются) | Тесты на реальных старых файлах | M |
 
 ### WP11 — Документация и гигиена репозитория (P2, ~3–5 дней)
 
 | ID | Задача | Критерий готовности | Оценка |
 |---|---|---|---|
 | DOC-01 ✓ | Единый статусный документ: связать `rust-rewrite.md`, этот план, `PLAN.md`, `RELEASE.md` | Из одного места понятно, что где актуально | S |
-| DOC-02 | Обновить README/SETUP/CONTRIBUTING: Rust-команды (`cargo test`, `scripts/build-android.sh`), NDK/JDK, пути APK `android/app/build/outputs/apk/` | Инструкции работают на чистой машине | M |
+| DOC-02 ✓ | Обновить README/SETUP/CONTRIBUTING: Rust-команды (`cargo test`, `scripts/build-android.sh`), NDK/JDK, пути APK `android/app/build/outputs/apk/` | Инструкции работают на чистой машине | M |
 | DOC-03 ✓ | Пометить исторические документы как архив (`PLAN.md`, `RELEASE.md`, `docs/releases/`, `docs/reviews/` for Kotlin) | Нет противоречия «не переписывать архитектуру» | S |
-| DOC-04 | `docs/github-about.md`: topics `rust`, `slint`, `offline` | Карточка репозитория отражает миграцию | S |
-| DOC-05 | Удалить/`#[deprecated]` неиспользуемое API (`HistoryCursor`, `status_wire`, `run_loopback_handshake`) | Публичный API чистый | S |
-| DOC-06 | Решить судьбу 50-МБ APK в истории (оставить/урезать) | Решение зафиксировано в README | S |
+| DOC-04 ✓ | `docs/github-about.md`: topics `rust`, `slint`, `offline` | Карточка репозитория отражает миграцию | S |
+| DOC-05 ✓ | Удалить/`#[deprecated]` неиспользуемое API (`HistoryCursor`, `status_wire`, `run_loopback_handshake`) | Публичный API чистый | S |
+| DOC-06 ✓ | Решить судьбу 50-МБ APK в истории (оставить/урезать) | Решение зафиксировано в README | S |
 | DOC-07 ✓ | В `docs/rust-rewrite.md` добавить ссылку на этот план в разделе ограничений | Ограничения связаны ссылками на работы | S |
 
 ### WP12 — Cutover и релиз 3.0.0 (P0, ~1 неделя)
