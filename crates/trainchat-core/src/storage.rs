@@ -1414,6 +1414,83 @@ mod tests {
     }
 
     #[test]
+    fn statuses_survive_repeated_load() {
+        let store = Store::open_in_memory().unwrap();
+        store.upsert_room(&room()).unwrap();
+        for index in 0..6 {
+            store
+                .upsert_message(&ChatMessage::new_text(
+                    format!("m{index}"),
+                    "room1",
+                    format!("text {index}"),
+                    index,
+                    true,
+                ))
+                .unwrap();
+        }
+        let delivered: Vec<String> = (0..3).map(|i| format!("m{i}")).collect();
+        let read: Vec<String> = (3..6).map(|i| format!("m{i}")).collect();
+        store
+            .set_messages_status(&delivered, MessageStatus::Delivered)
+            .unwrap();
+        store
+            .set_messages_status(&read, MessageStatus::Read)
+            .unwrap();
+
+        // Повторные загрузки не откатывают Delivered/Read обратно в Sent.
+        for _ in 0..3 {
+            let loaded = store.load_messages("room1").unwrap();
+            for id in &delivered {
+                assert_eq!(
+                    loaded.iter().find(|m| &m.id == id).unwrap().status,
+                    MessageStatus::Delivered
+                );
+            }
+            for id in &read {
+                assert_eq!(
+                    loaded.iter().find(|m| &m.id == id).unwrap().status,
+                    MessageStatus::Read
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn reaction_removal_persists_and_is_scoped_to_message() {
+        let store = Store::open_in_memory().unwrap();
+        store.upsert_room(&room()).unwrap();
+
+        let mut first = ChatMessage::new_text("m1", "room1", "one", 1, true);
+        first.reactions.insert("👍".into(), 2);
+        first.reactions.insert("❤".into(), 1);
+        let mut second = ChatMessage::new_text("m2", "room1", "two", 2, false);
+        second.reactions.insert("👍".into(), 1);
+        store.upsert_messages(&[first, second]).unwrap();
+
+        // Снятие реакции у m1 не трогает ни другой эмодзи, ни другую запись.
+        store.set_reaction("m1", "👍", "g", false).unwrap();
+        {
+            let loaded = store.load_messages("room1").unwrap();
+            assert_eq!(loaded[0].reactions.get("👍"), Some(&1));
+            assert_eq!(loaded[0].reactions.get("❤"), Some(&1));
+            assert_eq!(loaded[1].reactions.get("👍"), Some(&1));
+        }
+
+        // Обнуление удаляет строку реакции, счётчик не уходит в минус.
+        store.set_reaction("m1", "👍", "g", false).unwrap();
+        {
+            let loaded = store.load_messages("room1").unwrap();
+            assert!(!loaded[0].reactions.contains_key("👍"));
+            assert_eq!(loaded[0].reactions.get("❤"), Some(&1));
+            assert_eq!(loaded[1].reactions.get("👍"), Some(&1));
+        }
+        store.set_reaction("m1", "👍", "g", false).unwrap();
+        let loaded = store.load_messages("room1").unwrap();
+        assert!(!loaded[0].reactions.contains_key("👍"));
+        assert_eq!(loaded[1].reactions.get("👍"), Some(&1));
+    }
+
+    #[test]
     fn attachment_encryption_roundtrip() {
         let mut store = Store::open_in_memory().unwrap();
         store.set_at_rest_key([9u8; 32]).unwrap();

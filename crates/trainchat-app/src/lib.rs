@@ -123,6 +123,8 @@ struct UiState {
     /// Актуальный состав комнаты: хост и все подключённые гости.
     participants: Vec<Participant>,
     messages: HashMap<String, ChatMessage>,
+    /// Эмодзи, которые поставил локальный пользователь (для снятия реакции).
+    my_reactions: HashMap<String, Vec<String>>,
     message_rows: HashMap<String, usize>,
     images: HashMap<String, Image>,
     rooms: Vec<RoomSummary>,
@@ -173,6 +175,7 @@ impl UiState {
             peer_name: None,
             participants: Vec::new(),
             messages: HashMap::new(),
+            my_reactions: HashMap::new(),
             message_rows: HashMap::new(),
             images: HashMap::new(),
             rooms: Vec::new(),
@@ -759,6 +762,7 @@ impl AppController {
     fn clear_chat_state(&self) {
         let mut state = self.state.borrow_mut();
         state.messages.clear();
+        state.my_reactions.clear();
         state.message_rows.clear();
         state.images.clear();
         state.selected_id = None;
@@ -2013,6 +2017,16 @@ impl AppController {
 
     fn react(&self, id: &str, emoji: &str) {
         let local_id = self.state.borrow().local_id.clone();
+        let already_reacted = self
+            .state
+            .borrow()
+            .my_reactions
+            .get(id)
+            .is_some_and(|emojis| emojis.iter().any(|value| value == emoji));
+        if already_reacted {
+            self.unreact(id, emoji);
+            return;
+        }
         let target = self.state.borrow().messages.get(id).cloned();
         let Some(target) = target else { return };
         if target.deleted || target.is_system {
@@ -2053,6 +2067,63 @@ impl AppController {
             let mut state = self.state.borrow_mut();
             if let Some(target) = state.messages.get_mut(id) {
                 *target.reactions.entry(emoji.to_string()).or_insert(0) += 1;
+            }
+            state
+                .my_reactions
+                .entry(id.to_string())
+                .or_default()
+                .push(emoji.to_string());
+        }
+        self.refresh_ui_message(id);
+    }
+
+    /// Снимает только свою реакцию (повторный тап по тому же эмодзи в UI).
+    fn unreact(&self, id: &str, emoji: &str) {
+        let local_id = self.state.borrow().local_id.clone();
+        let payload = signing::reaction_remove_payload(id, emoji);
+        let signature = match signing::sign(&*self.identity, &payload) {
+            Ok(signature) => signature,
+            Err(error) => {
+                self.toast(format!("Ошибка подписи: {error}"));
+                return;
+            }
+        };
+        let message = Message::ReactionRemove {
+            message_id: id.to_string(),
+            emoji: emoji.to_string(),
+            sender_id: Some(local_id.clone()),
+            sender_name: None,
+            sender_key: Some(Bytes(self.identity.public_key())),
+            signature: Some(signature),
+        };
+        let sent = self
+            .state
+            .borrow()
+            .session
+            .as_ref()
+            .map(|session| session.send(message))
+            .unwrap_or(false);
+        if !sent {
+            self.toast("Нет соединения — реакция не снята");
+            return;
+        }
+        if let Ok(store) = self.store.lock() {
+            let _ = store.set_reaction(id, emoji, &local_id, false);
+        }
+        {
+            let mut state = self.state.borrow_mut();
+            let mut clear = false;
+            if let Some(target) = state.messages.get_mut(id)
+                && let Some(count) = target.reactions.get_mut(emoji)
+            {
+                *count = count.saturating_sub(1);
+                clear = *count == 0;
+            }
+            if clear && let Some(target) = state.messages.get_mut(id) {
+                target.reactions.remove(emoji);
+            }
+            if let Some(emojis) = state.my_reactions.get_mut(id) {
+                emojis.retain(|value| value != emoji);
             }
         }
         self.refresh_ui_message(id);
@@ -2316,27 +2387,51 @@ impl AppController {
     }
 
     fn handle_video_picked(&self, picked: PickedVideo) {
-        let movie = Movie {
-            id: format!("mv-{}", platform::random_hex(6)),
-            name: picked.name,
-            path: picked.path,
-            size_bytes: picked.size_bytes,
-            duration_ms: picked.duration_ms,
-            sha256: None,
-            added_at_millis: now_millis(),
-            last_played_at_millis: None,
-            played: false,
+        let movie = {
+            let Ok(store) = self.store.lock() else {
+                return;
+            };
+            // Повторный SAF-выбор того же файла не должен создавать дубликат
+            // (MEDIA-02): сначала ищем запись по пути, затем по имени+размеру+длительности.
+            let existing = store.movies().ok().and_then(|movies| {
+                movies.into_iter().find(|movie| {
+                    movie.path == picked.path
+                        || (picked.size_bytes.is_some()
+                            && movie.name == picked.name
+                            && movie.size_bytes == picked.size_bytes
+                            && movie.duration_ms == picked.duration_ms)
+                })
+            });
+            if let Some(movie) = existing {
+                self.log(
+                    LogLevel::Info,
+                    &format!("медиатека: фильм «{}» уже добавлен", movie.name),
+                );
+                movie
+            } else {
+                let movie = Movie {
+                    id: format!("mv-{}", platform::random_hex(6)),
+                    name: picked.name,
+                    path: picked.path,
+                    size_bytes: picked.size_bytes,
+                    duration_ms: picked.duration_ms,
+                    sha256: None,
+                    added_at_millis: now_millis(),
+                    last_played_at_millis: None,
+                    played: false,
+                };
+                if let Err(error) = store.upsert_movie(&movie) {
+                    self.toast(format!("Не удалось сохранить фильм: {error}"));
+                    return;
+                }
+                self.log(
+                    LogLevel::Info,
+                    &format!("медиатека: добавлен фильм «{}»", movie.name),
+                );
+                movie
+            }
+            // Mutex должен быть освобождён: select_movie_internal тоже блокирует store.
         };
-        if let Ok(store) = self.store.lock()
-            && let Err(error) = store.upsert_movie(&movie)
-        {
-            self.toast(format!("Не удалось сохранить фильм: {error}"));
-            return;
-        }
-        self.log(
-            LogLevel::Info,
-            &format!("медиатека: добавлен фильм «{}»", movie.name),
-        );
         self.select_movie_internal(&movie);
     }
 
@@ -2976,6 +3071,22 @@ impl AppController {
                     }
                 }
                 self.refresh_ui_message(&id);
+            }
+            AppEvent::ReactionRemoved(message_id, emoji, _sender_id) => {
+                {
+                    let mut state = self.state.borrow_mut();
+                    let mut clear = false;
+                    if let Some(message) = state.messages.get_mut(&message_id) {
+                        if let Some(count) = message.reactions.get_mut(&emoji) {
+                            *count = count.saturating_sub(1);
+                            clear = *count == 0;
+                        }
+                        if clear {
+                            message.reactions.remove(&emoji);
+                        }
+                    }
+                }
+                self.refresh_ui_message(&message_id);
             }
             AppEvent::Ack { ids, read } => self.handle_ack(ids, read),
             AppEvent::Typing { active, name } => {

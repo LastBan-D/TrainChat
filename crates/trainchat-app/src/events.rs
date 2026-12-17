@@ -120,6 +120,8 @@ pub enum AppEvent {
         id: String,
         emoji: String,
     },
+    /// Гость/хост снял свою реакцию: message_id, emoji, sender_id.
+    ReactionRemoved(String, String, String),
     Ack {
         ids: Vec<String>,
         read: bool,

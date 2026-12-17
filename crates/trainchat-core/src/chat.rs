@@ -422,6 +422,29 @@ impl ChatState {
         true
     }
 
+    /// Декремент счётчика реакции. При обнулении запись удаляется, чтобы в
+    /// состоянии и в хранилище не оставалось «нулевых» реакций. Счётчик
+    /// никогда не уходит в минус: снятие несуществующей реакции — no-op.
+    pub fn remove_reaction(&mut self, id: &str, emoji: &str) -> bool {
+        let Some(&position) = self.index.get(id) else {
+            return false;
+        };
+        let message = &mut self.messages[position];
+        let Some(&count) = message.reactions.get(emoji) else {
+            return false;
+        };
+        if count == 0 {
+            return false;
+        }
+        if count == 1 {
+            message.reactions.remove(emoji);
+        } else {
+            message.reactions.insert(emoji.to_string(), count - 1);
+        }
+        self.bump();
+        true
+    }
+
     pub fn set_image(&mut self, id: &str, image: Vec<u8>) -> bool {
         let Some(&position) = self.index.get(id) else {
             return false;
@@ -634,5 +657,67 @@ mod tests {
         assert!(message.reactions.is_empty());
         assert!(!state.edit("m1", "again", 10));
         assert!(!state.delete("missing"));
+    }
+
+    #[test]
+    fn remove_reaction_decrements_without_negative_counts() {
+        let mut state =
+            ChatState::from_messages(vec![ChatMessage::new_text("m1", "r", "x", 1, true)]);
+        // Снятия нет ни в одной записи — no-op, ревизия не меняется.
+        let revision = state.revision();
+        assert!(!state.remove_reaction("m1", "👍"));
+        assert!(!state.remove_reaction("missing", "👍"));
+        assert_eq!(state.revision(), revision);
+
+        assert!(state.add_reaction("m1", "👍"));
+        assert!(state.add_reaction("m1", "👍"));
+        assert_eq!(state.message("m1").unwrap().reactions.get("👍"), Some(&2));
+        assert!(state.remove_reaction("m1", "👍"));
+        assert_eq!(state.message("m1").unwrap().reactions.get("👍"), Some(&1));
+        assert!(state.revision() > revision);
+
+        // Обнуление удаляет запись; повторное снятие не уходит в минус.
+        assert!(state.remove_reaction("m1", "👍"));
+        assert!(!state.message("m1").unwrap().reactions.contains_key("👍"));
+        let after = state.revision();
+        assert!(!state.remove_reaction("m1", "👍"));
+        assert_eq!(state.revision(), after);
+        assert!(state.message("m1").unwrap().reactions.is_empty());
+    }
+
+    /// Статусы, однажды пришедшие ack'ом и сохранённые в SQLite, остаются
+    /// Read и после повторной загрузки/повторного ack из прошлой сессии.
+    #[test]
+    fn ack_from_previous_session_is_not_lost() {
+        let mut loaded = ChatMessage::new_text("m1", "r", "x", 1, true);
+        loaded.status = MessageStatus::Read;
+        let mut delivered = ChatMessage::new_text("m2", "r", "y", 2, true);
+        delivered.status = MessageStatus::Delivered;
+        let mut state = ChatState::from_messages(vec![loaded, delivered]);
+        assert_eq!(state.message("m1").unwrap().status, MessageStatus::Read);
+        assert_eq!(
+            state.message("m2").unwrap().status,
+            MessageStatus::Delivered
+        );
+
+        // Батчевый ack (read=false) из старой сессии не откатывает Read
+        // и не меняет уже сохранённый Delivered.
+        let ids = vec!["m1".to_string(), "m2".to_string()];
+        let revision = state.revision();
+        assert_eq!(state.apply_ack(&ids, false), 0);
+        assert_eq!(state.revision(), revision);
+        assert_eq!(state.message("m1").unwrap().status, MessageStatus::Read);
+        assert_eq!(
+            state.message("m2").unwrap().status,
+            MessageStatus::Delivered
+        );
+
+        // Повторный read-ack идемпотентен: статус уже Read, ревизия не растёт.
+        assert_eq!(state.apply_ack(&ids, true), 1);
+        assert_eq!(state.message("m1").unwrap().status, MessageStatus::Read);
+        assert_eq!(state.message("m2").unwrap().status, MessageStatus::Read);
+        let after = state.revision();
+        assert_eq!(state.apply_ack(&ids, true), 0);
+        assert_eq!(state.revision(), after);
     }
 }

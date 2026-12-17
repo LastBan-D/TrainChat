@@ -188,6 +188,16 @@ pub enum Message {
         sender_key: Option<Bytes>,
         signature: Option<Bytes>,
     },
+    /// Снятие ранее поставленной реакции. Аддитивный вариант: старые кадры
+    /// без него декодируются нормально (обратная совместимость CBOR).
+    ReactionRemove {
+        message_id: String,
+        emoji: String,
+        sender_id: Option<String>,
+        sender_name: Option<String>,
+        sender_key: Option<Bytes>,
+        signature: Option<Bytes>,
+    },
     System {
         kind: String,
         actor_name: Option<String>,
@@ -274,6 +284,7 @@ impl Message {
             Message::Participants { .. } => "participants",
             Message::Ready { .. } => "ready",
             Message::Reaction { .. } => "reaction",
+            Message::ReactionRemove { .. } => "reaction_remove",
             Message::System { .. } => "system",
             Message::Chat { .. } => "chat",
             Message::ChatImageChunk { .. } => "chat_image_chunk",
@@ -407,6 +418,14 @@ mod tests {
                 sender_key: None,
                 signature: None,
             },
+            Message::ReactionRemove {
+                message_id: "m".into(),
+                emoji: "👍".into(),
+                sender_id: Some("g".into()),
+                sender_name: None,
+                sender_key: Some(Bytes(vec![5u8; 65])),
+                signature: Some(Bytes(vec![0x30, 0x45])),
+            },
             Message::System {
                 kind: "join".into(),
                 actor_name: Some("Guest".into()),
@@ -507,6 +526,78 @@ mod tests {
                 binding_proof: None,
                 ..
             } => {}
+            other => panic!("unexpected: {other:?}"),
+        }
+    }
+
+    /// Кадр, закодированный до появления `ReactionRemove`, должен читаться
+    /// новым декодером: новый вариант аддитивен и не меняет старые теги.
+    #[test]
+    fn legacy_payload_without_reaction_remove_still_decodes() {
+        #[derive(Serialize)]
+        #[serde(tag = "t", rename_all = "snake_case")]
+        enum LegacyMessage {
+            Reaction {
+                message_id: String,
+                emoji: String,
+                sender_id: Option<String>,
+                sender_name: Option<String>,
+                sender_key: Option<Bytes>,
+                signature: Option<Bytes>,
+            },
+            ChatAck {
+                ids: Vec<String>,
+                #[serde(default)]
+                read: bool,
+                sender_id: Option<String>,
+                sender_key: Option<Bytes>,
+                to: Option<String>,
+                signature: Option<Bytes>,
+            },
+        }
+
+        let mut bytes = Vec::new();
+        ciborium::ser::into_writer(
+            &LegacyMessage::Reaction {
+                message_id: "m1".into(),
+                emoji: "👍".into(),
+                sender_id: Some("g".into()),
+                sender_name: None,
+                sender_key: None,
+                signature: None,
+            },
+            &mut bytes,
+        )
+        .unwrap();
+        assert_eq!(
+            decode_message(&bytes).unwrap(),
+            Message::Reaction {
+                message_id: "m1".into(),
+                emoji: "👍".into(),
+                sender_id: Some("g".into()),
+                sender_name: None,
+                sender_key: None,
+                signature: None,
+            }
+        );
+        assert_eq!(decode_message(&bytes).unwrap().kind(), "reaction");
+
+        // Адресованный ack из старой сессии тоже читается как раньше.
+        let mut bytes = Vec::new();
+        ciborium::ser::into_writer(
+            &LegacyMessage::ChatAck {
+                ids: vec!["m1".into()],
+                read: true,
+                sender_id: Some("g".into()),
+                sender_key: None,
+                to: Some("host".into()),
+                signature: None,
+            },
+            &mut bytes,
+        )
+        .unwrap();
+        match decode_message(&bytes).unwrap() {
+            Message::ChatAck { to, .. } => assert_eq!(to.as_deref(), Some("host")),
             other => panic!("unexpected: {other:?}"),
         }
     }

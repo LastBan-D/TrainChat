@@ -24,8 +24,8 @@ WP0 и всех зависимых задач (REL/COMP/DOC).
 |---|---|---|
 | 17.12.2026 | `ec4f575` | Аудит проекта и этот план; ссылка из `docs/rust-rewrite.md` |
 | 17.12.2026 | `0d44a27` | **Фаза 0**: D-01…D-05, MIT, Rust CI (`rust-ci.yml`), dependabot/cargo, подпись release и `verify-release-apk-rust.sh`, v3.*-job'ы в `verify-tag.yml`, minSdk 31/версия 3.0.0, комп-сообщение для старого QR (COMP-02), синхронизация README/SETUP/SECURITY/CONTRIBUTING/PR-шаблона. `cargo test --locked --workspace` — 90 тестов зелёных, `cargo clippy -D warnings` и `cargo fmt --check` — чистые |
-
-| 17.12.2026 | (следующий коммит) | **Фаза 1, часть 1**: NET-01 (до 8 гостей, ретранслятор, roster/ready, UI), SEC-01-1/3/5 (binding в Hello, fail-closed at-rest, запрет ретрансляции `MediaUpdate`), SEC-01-2/4 (fail-closed Keystore без файлового fallback на Android, очистка JNI-исключений). 96 тестов зелёных |
+| 17.12.2026 | `fd16914` | **Фаза 1, часть 1**: NET-01 (до 8 гостей, ретранслятор, roster/ready, UI), SEC-01-1/3/5 (binding в Hello, fail-closed at-rest, запрет ретрансляции `MediaUpdate`), SEC-01-2/4 (fail-closed Keystore без файлового fallback на Android, очистка JNI-исключений). 96 тестов зелёных |
+| 17.12.2026 | (следующий коммит) | **Фаза 1, часть 2**: NET-05/06 (долговременный IP-бан, бесконечный backoff 1/2/4/8, классификация ошибок), CHAT-01/02 (ack между сессиями, `ReactionRemove` + снятие своей реакции), MEDIA-02 (дедуп фильма при повторном выборе). 114 тестов зелёных |
 
 **SEC-01 (независимый аудит, 17.12.2026):** 2 High + 3 Medium + 2 Low —
 SEC-01-1…5 закрыты; SEC-01-6 (zeroization долгоживущих секретов) и SEC-01-7
@@ -112,7 +112,7 @@ SEC-01-1…5 закрыты; SEC-01-6 (zeroization долгоживущих се
 | | Несколько гостей (до 8), ретранслятор, ready | ✅ | ✅ (до 8; интеграционно 2 гостя + хост) | NET-01 ✓ |
 | | Подтверждение входа хостом | ✅ | ✅ | — |
 | | Долговременный trusted-guest / TOFU pinning | ✅ install-токен | ✅ trusted_guests_v1 | ⚠️ SEC-03 |
-| | Reconnect backoff / wifi-retry policy | ✅ | ⚠️ | NET-06 |
+| | Reconnect backoff / wifi-retry policy | ✅ | ⚠️ | NET-06 ✓ |
 | | Liveness ping/pong | ✅ 5/18 с | ✅ 15/75 с | ⚠️ NET-07 |
 | | Pre-auth лимиты | ✅ 4/2/8 | ✅ 4/2 | ⚠️ SEC-06 |
 | | Восстановление сессии 24 ч | ✅ | ⚠️ хрупкое | **A-10 / SEC-05** |
@@ -176,23 +176,23 @@ SEC-01-1…5 закрыты; SEC-01-6 (zeroization долгоживущих се
 
 | ID | Задача | Критерий готовности | Оценка |
 |---|---|---|---|
-| CI-01 | Workflow `rust-ci.yml`: push в `rust-rewrite`, `master`, все PR | `cargo fmt --check`, `cargo clippy --all-targets -D warnings`, `cargo test --locked -p trainchat-core -p trainchat-app` зелёные | M |
-| CI-02 | Job сборки Android: NDK 28.2.13676358, platform 36, build-tools 37, JDK 21, cargo-ndk | `scripts/build-android.sh debug` собирает APK, артефакт загружается с SHA | M |
-| CI-03 | Сделать `build-android.sh` портативным (убрать хардкод `C:/Android/Sdk`, условия `cygpath`) | Скрипт работает в ubuntu-latest без правок | S |
+| CI-01 ✓ | Workflow `rust-ci.yml`: push в `rust-rewrite`, `master`, все PR | `cargo fmt --check`, `cargo clippy --all-targets -D warnings`, `cargo test --locked -p trainchat-core -p trainchat-app` зелёные | M |
+| CI-02 ✓ | Job сборки Android: NDK 28.2.13676358, platform 36, build-tools 37, JDK 21, cargo-ndk | `scripts/build-android.sh debug` собирает APK, артефакт загружается с SHA | M |
+| CI-03 ✓ | Сделать `build-android.sh` портативным (убрать хардкод `C:/Android/Sdk`, условия `cygpath`) | Скрипт работает в ubuntu-latest без правок | S |
 | CI-04 | Проверка `Cargo.lock` (`--locked`) и `--frozen` в CI | Изменения в зависимостях требуют явного обновления lockfile | S |
-| CI-05 | Dependabot: добавить ecosystem `cargo` | Еженедельные PR на Rust-зависимости | S |
+| CI-05 ✓ | Dependabot: добавить ecosystem `cargo` | Еженедельные PR на Rust-зависимости | S |
 | CI-06 | SAST/аудит зависимостей: `cargo-audit` или `cargo-deny` в CI | Известные уязвимости блокируют PR | M |
 | CI-07 | Coverage gate для Rust (`cargo-llvm-cov`), порог покрытия | Порог зафиксирован и проверяется в CI | M |
-| CI-08 | Обновить PR-шаблон и `CONTRIBUTING.md`: Rust-команды в чеклисте | Чеклист содержит cargo fmt/clippy/test | S |
+| CI-08 ✓ | Обновить PR-шаблон и `CONTRIBUTING.md`: Rust-команды в чеклисте | Чеклист содержит cargo fmt/clippy/test | S |
 
 ### WP2 — Подпись, сборка, выпуск (P0, ~1 неделя)
 
 | ID | Задача | Критерий готовности | Оценка |
 |---|---|---|---|
-| REL-01 | Подключить `keystore.properties.example` / `TRAINCHAT_KEYSTORE_PROPERTIES` к `android/app/build.gradle.kts` (signingConfig для release, fail-closed) | Release-сборка подписывается production-ключом; в CI — временным | M |
-| REL-02 | Паритет release-атрибутов: R8/minify, `isProfileable=false`, `allowBackup=false`, dataExtractionRules, 16 разрешений, без WAKE_LOCK | `aapt2 dump` new APK совпадает с контрольным списком | M |
-| REL-03 | Новый `verify-release-apk-rust.sh`: проверить `dev.trainchat.app`, версию, minSdk, подпись, SHA-256 | Скрипт в CI и локально проходит | M |
-| REL-04 | Адаптировать `verify-tag.yml`: теги `v3.*`, чтение версии из `android/app/build.gradle.kts`, проверка сертификата | Push тега `v3.0.0` проходит проверку | M |
+| REL-01 ✓ | Подключить `keystore.properties.example` / `TRAINCHAT_KEYSTORE_PROPERTIES` к `android/app/build.gradle.kts` (signingConfig для release, fail-closed) | Release-сборка подписывается production-ключом; в CI — временным | M |
+| REL-02 ✓ | Паритет release-атрибутов: R8/minify, `isProfileable=false`, `allowBackup=false`, dataExtractionRules, 16 разрешений, без WAKE_LOCK | `aapt2 dump` new APK совпадает с контрольным списком | M |
+| REL-03 ✓ | Новый `verify-release-apk-rust.sh`: проверить `dev.trainchat.app`, версию, minSdk, подпись, SHA-256 | Скрипт в CI и локально проходит | M |
+| REL-04 ✓ | Адаптировать `verify-tag.yml`: теги `v3.*`, чтение версии из `android/app/build.gradle.kts`, проверка сертификата | Push тега `v3.0.0` проходит проверку | M |
 | REL-05 | Release-документы: CHANGELOG 3.0.0, `docs/releases/3.0.0.md`, `dist/` артефакты, README-статус | Пакет документов готов до тега | M |
 | REL-06 | Воспроизводимая сборка: зафиксировать NDK/SDK/JDK/Cargo.lock, публиковать SHA-256 | Две сборки дают одинаковый SHA (или задокументировано, почему нет) | L |
 
@@ -201,29 +201,29 @@ SEC-01-1…5 закрыты; SEC-01-6 (zeroization долгоживущих се
 | ID | Задача | Критерий готовности | Оценка |
 |---|---|---|---|
 | COMP-01 | Реализовать или явно исключить импорт истории Kotlin (TCF v2 → SQLite) | Есть работающий импорт или понятное UI-сообщение «старая история не переносится» | L |
-| COMP-02 | При сканировании старого QR v4/v5 показывать внятную ошибку несовместимости | Не «тихий отказ», а локализованное сообщение | S |
-| COMP-03 | Исправить `README.md:43-47` («ставьте поверх — история сохранится») | Инструкция соответствует выбранной D-03/D-04 | S |
-| COMP-04 | Обновить `SECURITY.md`: протокол v1, QR `tc2`, вместо v4/v5 | Модель доверия описана для нового стека | S |
+| COMP-02 ✓ | При сканировании старого QR v4/v5 показывать внятную ошибку несовместимости | Не «тихий отказ», а локализованное сообщение | S |
+| COMP-03 ✓ | Исправить `README.md:43-47` («ставьте поверх — история сохранится») | Инструкция соответствует выбранной D-03/D-04 | S |
+| COMP-04 ✓ | Обновить `SECURITY.md`: протокол v1, QR `tc2`, вместо v4/v5 | Модель доверия описана для нового стека | S |
 | COMP-05 | Проверить миграцию схемы SQLite (`add_room_column_if_missing`) на реальных БД 0.1.0 | Golden-фикстуры и тест миграции | M |
 
 ### WP4 — Сеть и подключение (P1, ~2–3 недели)
 
 | ID | Задача | Критерий готовности | Оценка |
 |---|---|---|---|
-| NET-01 | Multi-guest: движок Accept-цикл, до 8 сессий, ретранслятор чата, `RoomParticipants`/ready, UI списка участников | Два гостя одновременно видят сообщения и медиа-события друг друга; тест `two_peers` расширен до 3 узлов | L |
+| NET-01 ✓ | Multi-guest: движок Accept-цикл, до 8 сессий, ретранслятор чата, `RoomParticipants`/ready, UI списка участников | Два гостя одновременно видят сообщения и медиа-события друг друга; тест `two_peers` расширен до 3 узлов | L |
 | NET-02 | Автосоздание точки доступа + подключение через Android bridge (аналог `LocalOnlyHotspot`/`WifiNetworkSpecifier`) | Хост поднимает AP, гость подключается по QR без ручного Wi-Fi | L |
 | NET-03 | UDP-discovery `TC2Q/TC2A` с HMAC(PSK), nonce, привязка MAC к адресу ответа | Гость находит хоста в подсети за ≤15 с, без ввода адреса | L |
 | NET-04 | Привязка listener/сокетов к `Network`/подсети вместо `0.0.0.0` | Сервер не отвечает на запросы из другой сети | M |
-| NET-05 | Долговременный IP-rate-limit/бан + защита от распределённого захвата слотов | Юнит и интеграционные тесты на 4/2 лимит и долговременный бан | M |
-| NET-06 | Паритет reconnect: бесконечный backoff 1/2/4/8, повтор UDP раз в 3 ошибки, wifi-retry policy | Тесты transient/fatal как в Kotlin `ConnectionFailurePolicy` | M |
+| NET-05 ✓ | Долговременный IP-rate-limit/бан + защита от распределённого захвата слотов | Юнит и интеграционные тесты на 4/2 лимит и долговременный бан | M |
+| NET-06 ✓ | Паритет reconnect: бесконечный backoff 1/2/4/8, повтор UDP раз в 3 ошибки, wifi-retry policy | Тесты transient/fatal как в Kotlin `ConnectionFailurePolicy` | M |
 | NET-07 | Выровнять таймауты liveness (5/18 с) и approve (60/90 с) или задокументировать причину различий | Значения согласованы с docs и тестами | S |
 
 ### WP5 — Чат (P1/P2, ~1 неделя)
 
 | ID | Задача | Критерий готовности | Оценка |
 |---|---|---|---|
-| CHAT-01 | Перенос ack/read статусов между сессиями истории | Статусы своих сообщений не сбрасываются после reconnect | M |
-| CHAT-02 | Снятие реакций: расширение протокола v1 (новый `ReactionRemove`) с обратной совместимостью | Старая версия игнорирует неизвестный тип, новая — убирает голос | M |
+| CHAT-01 ✓ | Перенос ack/read статусов между сессиями истории | Статусы своих сообщений не сбрасываются после reconnect | M |
+| CHAT-02 ✓ | Снятие реакций: расширение протокола v1 (новый `ReactionRemove`) с обратной совместимостью | Старая версия игнорирует неизвестный тип, новая — убирает голос | M |
 | CHAT-03 | Фото: лимиты 64×40 КБ, декодирование в фоне, LRU-кэш, защита от image-bomb | Открытие комнаты с 50 фото не блокирует UI | M |
 | CHAT-04 | Граница сессии чата: failed-сообщения из прошлой сессии не досылаются | Интеграционный тест | S |
 | CHAT-05 | Автоскролл/даты/бейджи: сверить с Kotlin-поведением и дописать | UI-тесты/превью-снимки | M |
@@ -233,7 +233,7 @@ SEC-01-1…5 закрыты; SEC-01-6 (zeroization долгоживущих се
 | ID | Задача | Критерий готовности | Оценка |
 |---|---|---|---|
 | MEDIA-01 | Сканер MediaStore + SHA-дедуп + миниатюры + поиск + сетка/список + partial access Android 14 | Библиотека Rust показывает те же файлы, что Kotlin | L |
-| MEDIA-02 | Убрать дубликаты при повторном SAF-выборе (дедуп по SHA/имя+размер) | Повторный выбор не создаёт новую запись | S |
+| MEDIA-02 ✓ | Убрать дубликаты при повторном SAF-выборе (дедуп по SHA/имя+размер) | Повторный выбор не создаёт новую запись | S |
 | MEDIA-03 | Полноэкранный режим плеера (скрытие системных баров) | Кнопка полноэкранного режима работает, back возвращает | M |
 | MEDIA-04 | MediaSession + уведомление плеера + audio focus + `handleAudioBecomingNoisy` | Управление play/pause со шторки/экрана блокировки | L |
 | MEDIA-05 | Автоповтор/конец фильма + сохранение позиции вне комнаты | Позиция восстанавливается после перезапуска | M |

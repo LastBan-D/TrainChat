@@ -4,7 +4,8 @@
 //! и принимает сообщения через [`SessionHandle`]. Вся криптография, кадры и
 //! хранилище — из `trainchat-core`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::io::ErrorKind;
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
@@ -54,6 +55,22 @@ const HOST_PREAUTH_HELLO_TIMEOUT: Duration = Duration::from_secs(4);
 const PREAUTH_MAX_TOTAL: usize = 4;
 /// Не больше двух одновременных pre-auth попыток с одного IP.
 const PREAUTH_MAX_PER_IP: usize = 2;
+/// Сколько нарушений pre-auth с одного IP терпим до временного бана.
+const IP_BAN_VIOLATION_THRESHOLD: u32 = 2;
+/// Базовый TTL бана: каждое следующее нарушение удваивает срок.
+const IP_BAN_BASE_TTL: Duration = Duration::from_secs(10);
+/// Верхняя граница экспоненциального бана, чтобы ban не стал вечным.
+const IP_BAN_MAX_TTL: Duration = Duration::from_secs(15 * 60);
+/// Старые нарушения забываются, легальный гость не блокируется навсегда.
+const IP_VIOLATION_WINDOW: Duration = Duration::from_secs(60);
+/// Reconnect: 1/2/4/8 с и дальше по 8 — как Kotlin `BackoffPolicy`.
+const RECONNECT_BASE_DELAY: Duration = Duration::from_secs(1);
+const RECONNECT_MAX_DELAY: Duration = Duration::from_secs(8);
+/// Раз в три ошибки гость должен повторить UDP-поиск (DHCP мог выдать новый адрес).
+const UDP_REDISCOVERY_EVERY: u32 = 3;
+/// Kotlin `WifiRetryPolicy`: после двух подряд «сеть недоступна» автоповтор
+/// прекращается и пользователю показывается ошибка с кнопкой повтора.
+const MAX_CONSECUTIVE_UNAVAILABLE: u32 = 2;
 /// Хост ведёт до восьми одновременно подключённых гостей (как старый Kotlin-
 /// сервер). Pre-auth лимит выше считается отдельно и до аутентификации.
 pub const MAX_CONCURRENT_SESSIONS: usize = 8;
@@ -214,6 +231,9 @@ impl NetworkEngine {
         self.runtime.spawn(async move {
             let events = cfg.events.clone();
             let mut shutdown_rx = shutdown_rx;
+            // Авторство реакций переживает переподключения гостей в рамках
+            // одной сессии хоста: счётчик в БД, голоса — здесь.
+            let reaction_authors: ReactionAuthors = Arc::new(Mutex::new(HashMap::new()));
             let peers = HostPeers::new(
                 cfg.device_name.clone(),
                 outgoing.clone(),
@@ -297,6 +317,7 @@ impl NetworkEngine {
                                         let cfg_for_guest = cfg.clone();
                                         let media_for_guest = media.clone();
                                         let shutdown_for_guest = shutdown_rx.clone();
+                                        let authors_for_guest = reaction_authors.clone();
                                         connections.spawn(async move {
                                             run_host_peer(
                                                 cfg_for_guest,
@@ -305,6 +326,7 @@ impl NetworkEngine {
                                                 peers_for_guest,
                                                 media_for_guest,
                                                 shutdown_for_guest,
+                                                authors_for_guest,
                                             )
                                             .await;
                                         });
@@ -372,17 +394,31 @@ impl NetworkEngine {
                             }
                         };
                         let ip = addr.ip();
-                        let Some(slot) = limiter.try_acquire(ip) else {
-                            let (total, per_ip) = limiter.snapshot(ip);
-                            send_log(
-                                &events,
-                                LogLevel::Warn,
-                                &format!(
-                                    "хост: отклонено лишнее подключение до аутентификации: лимит pre-auth исчерпан (всего {total}/{PREAUTH_MAX_TOTAL}, {ip}: {per_ip}/{PREAUTH_MAX_PER_IP})"
-                                ),
-                            );
-                            drop(stream);
-                            continue;
+                        let slot = match limiter.admit(ip) {
+                            Admission::Admitted(slot) => slot,
+                            Admission::Banned { remaining } => {
+                                send_log(
+                                    &events,
+                                    LogLevel::Warn,
+                                    &format!(
+                                        "хост: IP {ip} временно забанен за повторяющиеся нарушения pre-auth (осталось {:.1} с)",
+                                        remaining.as_secs_f64()
+                                    ),
+                                );
+                                drop(stream);
+                                continue;
+                            }
+                            Admission::Limited { total, per_ip } => {
+                                send_log(
+                                    &events,
+                                    LogLevel::Warn,
+                                    &format!(
+                                        "хост: отклонено лишнее подключение до аутентификации: лимит pre-auth исчерпан (всего {total}/{PREAUTH_MAX_TOTAL}, {ip}: {per_ip}/{PREAUTH_MAX_PER_IP})"
+                                    ),
+                                );
+                                drop(stream);
+                                continue;
+                            }
                         };
                         let _ = stream.set_nodelay(true);
                         send_status(&events, ConnectionStatus::Connecting);
@@ -447,7 +483,13 @@ impl NetworkEngine {
         self.runtime.spawn(async move {
             let events = cfg.events.clone();
             let mut shutdown_rx = shutdown_rx;
+            // Голоса по реакциям живут дольше одного TCP-соединения гостя.
+            let reaction_authors: ReactionAuthors = Arc::new(Mutex::new(HashMap::new()));
+            // Счётчик только для статуса UI: 0 — первое подключение.
             let mut attempt: u32 = 0;
+            // Счётчик ошибок для backoff 1/2/4/8 и повтора поиска раз в 3.
+            let mut failures: u32 = 0;
+            let mut consecutive_unavailable: u32 = 0;
             loop {
                 if *shutdown_rx.borrow() {
                     break;
@@ -502,6 +544,7 @@ impl NetworkEngine {
                             host,
                             &outgoing,
                             shutdown_rx.clone(),
+                            reaction_authors.clone(),
                         )
                         .await;
                         *outgoing.write().unwrap_or_else(|p| p.into_inner()) = None;
@@ -517,11 +560,13 @@ impl NetworkEngine {
                             },
                         );
                         attempt = 1;
+                        failures = 0;
+                        consecutive_unavailable = 0;
                     }
                     Err(error) => {
                         let message = error.message();
                         send_log(&events, LogLevel::Warn, &format!("гость: {message}"));
-                        if error.is_fatal() {
+                        if !error.is_transient() {
                             // Принципиальная ошибка (чужой ключ хоста, неверный PSK,
                             // несовместимый протокол): автоповторы бессмысленны,
                             // показываем ошибку и ждём действий пользователя.
@@ -529,13 +574,30 @@ impl NetworkEngine {
                             let _ = shutdown_rx.changed().await;
                             break;
                         }
-                        attempt = attempt.saturating_add(1);
-                        if attempt == 1 {
-                            send_status(&events, ConnectionStatus::Reconnecting);
+                        if matches!(error, ConnectFailure::NetworkUnavailable(_)) {
+                            consecutive_unavailable = consecutive_unavailable.saturating_add(1);
+                        } else {
+                            consecutive_unavailable = 0;
                         }
+                        if error.should_give_up(consecutive_unavailable) {
+                            // Как Kotlin `WifiRetryPolicy`: несколько подряд
+                            // «сеть недоступна» — хватит будить радио, показываем
+                            // ошибку и ждём явного повтора от пользователя.
+                            let detail = format!(
+                                "сеть недоступна {consecutive_unavailable} раз(а), автоповтор остановлен: {message}"
+                            );
+                            send_status(&events, ConnectionStatus::Error(detail.clone()));
+                            send_event(&events, AppEvent::Toast(detail));
+                            let _ = shutdown_rx.changed().await;
+                            break;
+                        }
+                        failures = failures.saturating_add(1);
+                        attempt = attempt.saturating_add(1);
+                        send_status(&events, ConnectionStatus::Reconnecting);
                     }
                 }
-                let delay = backoff_delay(attempt);
+                let delay = backoff_delay(failures);
+                note_discovery_retry(&events, failures);
                 tokio::select! {
                     biased;
                     _ = shutdown_rx.changed() => {
@@ -554,14 +616,44 @@ impl NetworkEngine {
     }
 }
 
-fn backoff_delay(attempt: u32) -> Duration {
-    match attempt {
-        0 => Duration::from_millis(200),
-        1 => Duration::from_secs(1),
-        2 => Duration::from_secs(2),
-        3 => Duration::from_secs(3),
-        _ => Duration::from_secs(5),
+/// Паритет Kotlin `BackoffPolicy`: 1/2/4/8 с и дальше по 8, без «сдался
+/// после трёх попыток». Попыток может быть бесконечно много.
+fn backoff_delay(failures: u32) -> Duration {
+    if failures == 0 {
+        return RECONNECT_BASE_DELAY;
     }
+    let shift = (failures - 1).min(16);
+    RECONNECT_BASE_DELAY
+        .saturating_mul(1u32 << shift)
+        .min(RECONNECT_MAX_DELAY)
+}
+
+/// Возврат к UDP-поиску раз в три ошибки (как в Kotlin `GuestConnector`).
+/// NET-03 ещё не реализован: точка расширения только логирует намерение и
+/// оставляет адрес из конфигурации, не создавая сокет и не меняя поведение.
+fn should_retry_discovery(failures: u32) -> bool {
+    failures > 0 && (failures / UDP_REDISCOVERY_EVERY) * UDP_REDISCOVERY_EVERY == failures
+}
+
+fn note_discovery_retry(events: &mpsc::UnboundedSender<AppEvent>, failures: u32) {
+    if should_retry_discovery(failures) {
+        send_log(
+            events,
+            LogLevel::Info,
+            "гость: повтор поиска хоста после 3 ошибок (NET-03: UDP-поиск ещё не реализован)",
+        );
+    }
+}
+
+/// Ошибки, которые означают отсутствие сети, а не отсутствие хоста: именно
+/// они после нескольких подряд идут в `should_give_up` (как Kotlin
+/// `ConnectionFailurePolicy` + `WifiRetryPolicy`). `ConnectionRefused` и
+/// таймауты остаются обычными transient — хост может просто включиться позже.
+fn is_network_unavailable(error: &ErrorKind) -> bool {
+    matches!(
+        error,
+        ErrorKind::NetworkUnreachable | ErrorKind::NetworkDown | ErrorKind::NotConnected
+    )
 }
 
 const HOST_ANCHOR_INTERVAL_MS: u64 = 250;
@@ -663,18 +755,43 @@ fn local_system_message(
     Some(message)
 }
 
+/// История нарушений одного IP. Хранится вместе со слотами, чтобы решение
+/// «пустить / banned» принималось под одной блокировкой.
+#[derive(Clone, Copy, Debug)]
+struct IpReputation {
+    violations: u32,
+    first_violation: Instant,
+    banned_until: Option<Instant>,
+}
+
 #[derive(Default)]
 struct PreAuthState {
     total: usize,
     by_ip: HashMap<IpAddr, usize>,
+    reputation: HashMap<IpAddr, IpReputation>,
+}
+
+/// Результат проверки нового TCP-подключения до аутентификации.
+enum Admission {
+    Admitted(PreAuthSlot),
+    /// IP временно забанен за повторяющиеся нарушения.
+    Banned {
+        remaining: Duration,
+    },
+    /// Обычный pre-auth лимит: слишком много одновременных попыток.
+    Limited {
+        total: usize,
+        per_ip: usize,
+    },
 }
 
 /// Лимит TCP-соединений до аутентификации (аналог старого `PreAuthLimiter`).
 ///
 /// Слот занимается при `accept` и возвращается, как только рукопожатие
 /// завершилось — успехом, ошибкой или таймаутом. Установленные гости
-/// учитываются отдельно. Без ограничения один узел в LAN мог бы занять все
-/// слоты молчащими сокетами и закрыть комнату для легальных гостей.
+/// учитываются отдельно. Повторяющиеся отклонения с одного IP ведут к
+/// временному бану с экспоненциальным TTL; записи с истёкшим TTL удаляются,
+/// поэтому легальный гость с другого адреса никогда не страдает.
 struct PreAuthLimiter {
     max_total: usize,
     max_per_ip: usize,
@@ -690,22 +807,84 @@ impl PreAuthLimiter {
         }
     }
 
-    /// Занимает слот для `ip`; `None`, если исчерпан общий или IP-лимит.
+    /// Занимает слот для `ip`; `None`, если исчерпан общий или IP-лимит,
+    /// либо IP забанен. Используется юнит-тестами старого API.
+    #[cfg(test)]
     fn try_acquire(self: &Arc<Self>, ip: IpAddr) -> Option<PreAuthSlot> {
+        match self.admit_at(ip, Instant::now()) {
+            Admission::Admitted(slot) => Some(slot),
+            Admission::Banned { .. } | Admission::Limited { .. } => None,
+        }
+    }
+
+    /// Полная проверка: бан, пре(auth)-лимит и учёт нарушений.
+    fn admit(self: &Arc<Self>, ip: IpAddr) -> Admission {
+        self.admit_at(ip, Instant::now())
+    }
+
+    /// Вариант с явным временем — детерминированные тесты TTL/бана.
+    fn admit_at(self: &Arc<Self>, ip: IpAddr, now: Instant) -> Admission {
         let mut state = self
             .state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
+        Self::purge_expired(&mut state, now);
+        if let Some(until) = state
+            .reputation
+            .get(&ip)
+            .and_then(|entry| entry.banned_until)
+            && until > now
+        {
+            return Admission::Banned {
+                remaining: until.duration_since(now),
+            };
+        }
         let active_for_ip = state.by_ip.get(&ip).copied().unwrap_or(0);
         if state.total >= self.max_total || active_for_ip >= self.max_per_ip {
-            return None;
+            // Нарушением считаем только превышение лимита этим IP. Общая
+            // загруженность комнаты — не вина гостя: банить его нельзя.
+            if active_for_ip >= self.max_per_ip
+                && let Some(remaining) = Self::note_violation(&mut state, ip, now)
+            {
+                return Admission::Banned { remaining };
+            }
+            return Admission::Limited {
+                total: state.total,
+                per_ip: active_for_ip,
+            };
         }
         state.total += 1;
         *state.by_ip.entry(ip).or_insert(0) += 1;
-        Some(PreAuthSlot {
+        Admission::Admitted(PreAuthSlot {
             limiter: Arc::clone(self),
             ip,
         })
+    }
+
+    /// Записывает нарушение и возвращает TTL нового бана, если порог достигнут.
+    fn note_violation(state: &mut PreAuthState, ip: IpAddr, now: Instant) -> Option<Duration> {
+        let entry = state.reputation.entry(ip).or_insert(IpReputation {
+            violations: 0,
+            first_violation: now,
+            banned_until: None,
+        });
+        entry.violations = entry.violations.saturating_add(1);
+        if entry.violations < IP_BAN_VIOLATION_THRESHOLD {
+            return None;
+        }
+        let ttl = ban_ttl(entry.violations);
+        entry.banned_until = Some(now + ttl);
+        Some(ttl)
+    }
+
+    /// Удаляет записи, у которых истёк и бан, и окно учёта нарушений.
+    fn purge_expired(state: &mut PreAuthState, now: Instant) -> usize {
+        let before = state.reputation.len();
+        state.reputation.retain(|_, entry| {
+            entry.banned_until.is_some_and(|until| until > now)
+                || now.saturating_duration_since(entry.first_violation) < IP_VIOLATION_WINDOW
+        });
+        before - state.reputation.len()
     }
 
     /// Возвращает слот. Повторный вызов для того же IP безопасен.
@@ -725,6 +904,7 @@ impl PreAuthLimiter {
         state.total = state.total.saturating_sub(1);
     }
 
+    #[cfg(test)]
     fn snapshot(&self, ip: IpAddr) -> (usize, usize) {
         let state = self
             .state
@@ -739,6 +919,52 @@ impl PreAuthLimiter {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .total
     }
+
+    /// Сколько нарушений зафиксировано за IP (для тестов и диагностики).
+    #[cfg(test)]
+    fn violations_at(&self, ip: IpAddr, now: Instant) -> u32 {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        Self::purge_expired(&mut state, now);
+        state
+            .reputation
+            .get(&ip)
+            .map(|entry| entry.violations)
+            .unwrap_or(0)
+    }
+
+    #[cfg(test)]
+    fn is_banned_at(&self, ip: IpAddr, now: Instant) -> bool {
+        self.state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .reputation
+            .get(&ip)
+            .and_then(|entry| entry.banned_until)
+            .is_some_and(|until| until > now)
+    }
+
+    /// Принудительная очистка истёкших записей (для тестов).
+    #[cfg(test)]
+    fn purge_expired_at(&self, now: Instant) -> usize {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        Self::purge_expired(&mut state, now)
+    }
+}
+
+/// Экспоненциальный TTL: 10 с, 20 с, 40 с … с потолком 15 мин.
+fn ban_ttl(violations: u32) -> Duration {
+    let exponent = violations
+        .saturating_sub(IP_BAN_VIOLATION_THRESHOLD)
+        .min(16);
+    IP_BAN_BASE_TTL
+        .saturating_mul(1u32 << exponent)
+        .min(IP_BAN_MAX_TTL)
 }
 
 /// Занятый pre-auth слот. Освобождается при `Drop`, в том числе при
@@ -769,6 +995,10 @@ struct HostPeersState {
     peers: HashMap<String, HostPeer>,
     /// id уже разосланных кадров: не допускаем дублирования при ретрансляции.
     relay_seen: BoundedDedupSet,
+    /// Версия голоса (message_id, emoji, sender_id). Подписи реакций
+    /// детерминированы, поэтому после «снял → добавил» тот же кадр иначе
+    /// считался бы дублем и не доходил бы до остальных гостей.
+    reaction_versions: HashMap<(String, String, String), u64>,
 }
 
 /// Реестр одновременно подключённых гостей. Не привязан к одному TCP-каналу:
@@ -795,6 +1025,7 @@ impl HostPeers {
             state: Arc::new(Mutex::new(HostPeersState {
                 peers: HashMap::new(),
                 relay_seen: BoundedDedupSet::new(4096),
+                reaction_versions: HashMap::new(),
             })),
             outgoing,
             broadcast_tx,
@@ -921,8 +1152,40 @@ impl HostPeers {
         if !is_relayable(message) {
             return;
         }
-        let key = relay_key(message);
         let mut state = self.lock();
+        let reaction = match message {
+            Message::Reaction {
+                message_id,
+                emoji,
+                sender_id,
+                ..
+            }
+            | Message::ReactionRemove {
+                message_id,
+                emoji,
+                sender_id,
+                ..
+            } => Some((
+                message_id.clone(),
+                emoji.clone(),
+                sender_id.clone().unwrap_or_default(),
+                matches!(message, Message::ReactionRemove { .. }),
+            )),
+            _ => None,
+        };
+        let key = if let Some((id, emoji, sender, removing)) = &reaction {
+            let version = state
+                .reaction_versions
+                .get(&(id.clone(), emoji.clone(), sender.clone()))
+                .copied()
+                .unwrap_or(0);
+            Some(format!(
+                "reaction:{}:{id}:{emoji}:{sender}:{version}",
+                if *removing { "remove" } else { "add" }
+            ))
+        } else {
+            relay_key(message)
+        };
         if let Some(key) = key
             && !state.relay_seen.insert(&key)
         {
@@ -933,6 +1196,15 @@ impl HostPeers {
                 continue;
             }
             let _ = peer.tx.send(message.clone());
+        }
+        // Снятие голоса открывает новую версию: последующее добавление
+        // того же эмодзи должно быть разослано заново.
+        if let Some((id, emoji, sender, true)) = reaction {
+            let entry = state
+                .reaction_versions
+                .entry((id, emoji, sender))
+                .or_insert(0);
+            *entry = entry.saturating_add(1);
         }
     }
 }
@@ -950,6 +1222,7 @@ fn is_relayable(message: &Message) -> bool {
             | Message::ChatEdit { .. }
             | Message::ChatDelete { .. }
             | Message::Reaction { .. }
+            | Message::ReactionRemove { .. }
             | Message::Typing { .. }
             | Message::PlaybackCommand { .. }
     )
@@ -982,16 +1255,9 @@ fn relay_key(message: &Message) -> Option<String> {
         )),
         Message::ChatEdit { id, signature, .. } => Some(format!("edit:{id}:{signature:?}")),
         Message::ChatDelete { id, signature, .. } => Some(format!("delete:{id}:{signature:?}")),
-        Message::Reaction {
-            message_id,
-            emoji,
-            sender_id,
-            signature,
-            ..
-        } => Some(format!(
-            "reaction:{message_id}:{emoji}:{}:{signature:?}",
-            sender_id.as_deref().unwrap_or("")
-        )),
+        // Реакции дедуплицируются в `HostPeers::relay` с учётом версии голоса:
+        // подпись детерминирована, а «снял → добавил» — новое событие.
+        Message::Reaction { .. } | Message::ReactionRemove { .. } => None,
         _ => None,
     }
 }
@@ -1283,10 +1549,14 @@ fn validate_guest_hello(
     })
 }
 
-/// Ошибка попытки подключения гостя.
+/// Ошибка попытки подключения гостя. Классификация повторяет Kotlin
+/// `ConnectionFailurePolicy`: transient повторяем всегда, fatal — никогда,
+/// а устойчивая недоступность сети прекращает автоповтор с ошибкой в UI.
 enum ConnectFailure {
-    /// Временная (сеть недоступна, таймаут, хост перезапускается) — пробуем снова.
+    /// Временная (хост не найден, таймаут, хост перезапускается) — пробуем снова.
     Transient(String),
+    /// Сеть недоступна — пока transient, но несколько подряд = отказ.
+    NetworkUnavailable(String),
     /// Принципиальная (чужой ключ хоста, неверный PSK, несовместимый протокол) —
     /// автоповторы не помогут, нужно показать ошибку пользователю.
     Fatal(String),
@@ -1297,18 +1567,33 @@ impl ConnectFailure {
         Self::Transient(message.into())
     }
 
+    fn network_unavailable(message: impl Into<String>) -> Self {
+        Self::NetworkUnavailable(message.into())
+    }
+
     fn fatal(message: impl Into<String>) -> Self {
         Self::Fatal(message.into())
     }
 
     fn message(&self) -> &str {
         match self {
-            Self::Transient(message) | Self::Fatal(message) => message,
+            Self::Transient(message) | Self::NetworkUnavailable(message) | Self::Fatal(message) => {
+                message
+            }
         }
     }
 
     fn is_fatal(&self) -> bool {
         matches!(self, Self::Fatal(_))
+    }
+
+    fn is_transient(&self) -> bool {
+        !self.is_fatal()
+    }
+
+    /// Порог из `WifiRetryPolicy.shouldGiveUp`: только для сетевых ошибок.
+    fn should_give_up(&self, consecutive: u32) -> bool {
+        matches!(self, Self::NetworkUnavailable(_)) && consecutive >= MAX_CONSECUTIVE_UNAVAILABLE
     }
 }
 
@@ -1342,10 +1627,15 @@ async fn guest_connect_once(
         ))
     })?
     .map_err(|error| {
-        ConnectFailure::transient(format!(
+        let message = format!(
             "не удалось подключиться к {}:{}: {error}",
             cfg.host_address, cfg.port
-        ))
+        );
+        if is_network_unavailable(&error.kind()) {
+            ConnectFailure::network_unavailable(message)
+        } else {
+            ConnectFailure::transient(message)
+        }
     })?;
     let _ = stream.set_nodelay(true);
 
@@ -1477,6 +1767,7 @@ async fn run_host_peer(
     peers: HostPeers,
     media: Arc<Mutex<Option<MediaInfo>>>,
     mut shutdown_rx: watch::Receiver<bool>,
+    reaction_authors: ReactionAuthors,
 ) {
     let guest_id = guest.id.clone();
     let guest_name = guest.name.clone();
@@ -1580,6 +1871,7 @@ async fn run_host_peer(
         guest.key.clone(),
         cfg.store.clone(),
         cfg.events.clone(),
+        reaction_authors,
     );
 
     let mut tick = interval(Duration::from_millis(250));
@@ -1827,6 +2119,16 @@ fn handle_host_message(
             sender_key,
             signature,
         } => relay = recv.handle_reaction(message_id, emoji, sender_id, sender_key, signature),
+        Message::ReactionRemove {
+            message_id,
+            emoji,
+            sender_id,
+            sender_name: _,
+            sender_key,
+            signature,
+        } => {
+            relay = recv.handle_reaction_remove(message_id, emoji, sender_id, sender_key, signature)
+        }
         Message::Typing {
             active,
             sender_id,
@@ -1992,6 +2294,7 @@ async fn run_guest_connection(
     host: HostInfo,
     outgoing: &Arc<RwLock<Option<mpsc::UnboundedSender<Message>>>>,
     mut shutdown_rx: watch::Receiver<bool>,
+    reaction_authors: ReactionAuthors,
 ) {
     let (mut writer, mut reader) = stream.split();
     let (out_tx, mut out_rx) = mpsc::unbounded_channel::<Message>();
@@ -2063,6 +2366,7 @@ async fn run_guest_connection(
         host.key.clone(),
         cfg.store.clone(),
         cfg.events.clone(),
+        reaction_authors,
     );
     let mut sync = SyncCore::new(false);
 
@@ -2323,6 +2627,17 @@ fn handle_guest_message(
         } => {
             let _ = recv.handle_reaction(message_id, emoji, sender_id, sender_key, signature);
         }
+        Message::ReactionRemove {
+            message_id,
+            emoji,
+            sender_id,
+            sender_name: _,
+            sender_key,
+            signature,
+        } => {
+            let _ =
+                recv.handle_reaction_remove(message_id, emoji, sender_id, sender_key, signature);
+        }
         Message::Typing {
             active,
             sender_id,
@@ -2398,6 +2713,10 @@ fn handle_guest_message(
     true
 }
 
+/// Авторство голоса по реакции живёт дольше одного TCP-соединения: после
+/// reconnect счётчик остаётся в БД, а снимать реакцию может только автор.
+type ReactionAuthors = Arc<Mutex<HashMap<(String, String), HashSet<(String, Vec<u8>)>>>>;
+
 struct PendingChat {
     id: String,
     text: String,
@@ -2428,6 +2747,10 @@ struct ChatReceiver {
     key_cache: VerifyingKeyCache,
     assembler: ImageAssembler,
     dedup: BoundedDedupSet,
+    /// Кто именно поставил каждую реакцию: (message_id, emoji) → sender_id.
+    /// В хранилище реакции учитываются только суммарно, поэтому авторство
+    /// живёт здесь и разделяется между переподключениями одной сессии.
+    reaction_authors: ReactionAuthors,
     pending: HashMap<String, PendingChat>,
     /// (id сообщения, кому адресован ack — автору сообщения).
     ack_queue: Vec<(String, String)>,
@@ -2445,6 +2768,7 @@ impl ChatReceiver {
         peer_key: Vec<u8>,
         store: Arc<Mutex<Store>>,
         events: mpsc::UnboundedSender<AppEvent>,
+        reaction_authors: ReactionAuthors,
     ) -> Self {
         let local_key = identity.public_key();
         let mut peers = HashMap::new();
@@ -2464,6 +2788,7 @@ impl ChatReceiver {
             key_cache: VerifyingKeyCache::default(),
             assembler: ImageAssembler::new(),
             dedup: BoundedDedupSet::new(4096),
+            reaction_authors,
             pending: HashMap::new(),
             ack_queue: Vec::new(),
         }
@@ -2771,10 +3096,46 @@ impl ChatReceiver {
         }
         // В комнате с несколькими гостями ack может быть адресован другому
         // участнику: такой кадр ретранслируется, но локально не применяется.
+        // Поле `to` входит в подпись, поэтому подменить адресата нельзя.
         if to.as_deref() != Some(self.local_id.as_str()) {
             return true;
         }
-        send_event(&self.events, AppEvent::Ack { ids, read });
+        // Статусы живут в SQLite и переживают reconnect. Не откатываем уже
+        // прочитанные сообщения повторным delivered-ack из старой сессии и
+        // не применяем ack к чужим/удалённым сообщениям.
+        let mut applicable = Vec::with_capacity(ids.len());
+        {
+            let store = self
+                .store
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            for id in ids {
+                // Сообщение может быть ещё не сохранено движком (например,
+                // отправлено через SessionHandle). Тогда применяем ack как есть:
+                // адресат уже проверен подписью поля `to`.
+                if let Some(message) = store.message(&self.room_id, &id).ok().flatten() {
+                    if !message.is_mine || message.is_system || message.deleted {
+                        continue;
+                    }
+                    // Повторный delivered-ack из старой сессии не должен
+                    // откатывать уже прочитанное сообщение.
+                    if !read && message.status == MessageStatus::Read {
+                        continue;
+                    }
+                }
+                applicable.push(id);
+            }
+        }
+        if applicable.is_empty() {
+            return true;
+        }
+        send_event(
+            &self.events,
+            AppEvent::Ack {
+                ids: applicable,
+                read,
+            },
+        );
         true
     }
 
@@ -2915,9 +3276,27 @@ impl ChatReceiver {
         if !exists {
             return false;
         }
-        let reactor = sender_id.as_deref().unwrap_or(&self.peer_id);
+        let reactor = sender_id.clone().unwrap_or_else(|| self.peer_id.clone());
+        let Some(reactor_key) = sender_key.map(|bytes| bytes.0) else {
+            return false;
+        };
+        // Помним авторство голоса вместе с ключом подписи: в хранилище реакция
+        // одна на всех, и снять её должен только тот, кто её поставил. Ключ
+        // нужен, чтобы переподключение под тем же device_id с другим ключом не
+        // позволяло снять чужой голос. Повтор уже учтённого голоса (например,
+        // реплей кадра) не увеличивает счётчик второй раз.
+        let inserted = self
+            .reaction_authors
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .entry((message_id.clone(), emoji.clone()))
+            .or_default()
+            .insert((reactor.clone(), reactor_key));
+        if !inserted {
+            return true;
+        }
         if let Ok(store) = self.store.lock() {
-            let _ = store.set_reaction(&message_id, &emoji, reactor, true);
+            let _ = store.set_reaction(&message_id, &emoji, &reactor, true);
         }
         send_event(
             &self.events,
@@ -2925,6 +3304,87 @@ impl ChatReceiver {
                 id: message_id,
                 emoji,
             },
+        );
+        true
+    }
+
+    /// Снятие реакции: подпись домена `reaction_remove`, авторство голоса,
+    /// дедуп и ретрансляция в `handle_host_message`/`handle_guest_message`.
+    fn handle_reaction_remove(
+        &mut self,
+        message_id: String,
+        emoji: String,
+        sender_id: Option<String>,
+        sender_key: Option<Bytes>,
+        signature: Option<Bytes>,
+    ) -> bool {
+        if emoji.is_empty() || emoji.chars().count() > 16 {
+            return false;
+        }
+        let payload = signing::reaction_remove_payload(&message_id, &emoji);
+        if !self.verify_peer(
+            sender_id.as_deref(),
+            sender_key.as_ref(),
+            signature.as_ref(),
+            &payload,
+        ) {
+            self.log(LogLevel::Warn, "чат: подпись снятия реакции не сошлась");
+            return false;
+        }
+        let Some(reactor) = sender_id else {
+            return false;
+        };
+        let Some(reactor_key) = sender_key.map(|bytes| bytes.0) else {
+            return false;
+        };
+        let author = (reactor.clone(), reactor_key);
+        let key = (message_id.clone(), emoji.clone());
+        let exists = {
+            let Ok(store) = self.store.lock() else {
+                return false;
+            };
+            store
+                .message(&self.room_id, &message_id)
+                .ok()
+                .flatten()
+                .map(|message| !message.is_system && !message.deleted)
+                .unwrap_or(false)
+        };
+        if !exists {
+            return false;
+        }
+        // Подпись `reaction_remove_payload` детерминирована, поэтому дедуп по
+        // кадру сломал бы повторное «поставил → снял → поставил → снял».
+        // Повтор кадра безопасен сам по себе: после первого снятия author
+        // удаляется и `owns` больше не проходит.
+        let owns = self
+            .reaction_authors
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(&key)
+            .is_some_and(|authors| authors.contains(&author));
+        if !owns {
+            self.log(LogLevel::Warn, "чат: попытка снять чужую реакцию");
+            return false;
+        }
+        if let Ok(store) = self.store.lock() {
+            let _ = store.set_reaction(&message_id, &emoji, &reactor, false);
+        }
+        {
+            let mut authors = self
+                .reaction_authors
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some(set) = authors.get_mut(&key) {
+                set.remove(&author);
+                if set.is_empty() {
+                    authors.remove(&key);
+                }
+            }
+        }
+        send_event(
+            &self.events,
+            AppEvent::ReactionRemoved(message_id, emoji, reactor),
         );
         true
     }
@@ -3181,5 +3641,142 @@ mod tests {
         let _slot = limiter.try_acquire(ipv6).expect("IPv6 тоже учитывается");
         assert_eq!(limiter.snapshot(ipv6), (1, 1));
         assert_eq!(limiter.snapshot(v4(7)), (1, 0));
+    }
+
+    #[test]
+    fn repeated_preauth_violations_ban_ip_with_exponential_ttl_then_lift() {
+        let limiter = Arc::new(PreAuthLimiter::new(4, 2));
+        let t0 = Instant::now();
+        let _first = limiter.admit_at(v4(1), t0);
+        let _second = limiter.admit_at(v4(1), t0);
+        assert!(matches!(
+            limiter.admit_at(v4(1), t0),
+            Admission::Limited { .. }
+        ));
+        assert_eq!(limiter.violations_at(v4(1), t0), 1);
+        assert!(!limiter.is_banned_at(v4(1), t0));
+
+        // Второе нарушение подряд — бан с базовым TTL, экспоненциально растёт.
+        match limiter.admit_at(v4(1), t0) {
+            Admission::Banned { remaining } => {
+                assert!(
+                    remaining >= IP_BAN_BASE_TTL
+                        && remaining <= IP_BAN_BASE_TTL + Duration::from_millis(50)
+                );
+            }
+            _ => panic!("повторное нарушение должно банить IP"),
+        }
+        assert!(limiter.is_banned_at(v4(1), t0));
+        let t1 = t0 + IP_BAN_BASE_TTL + Duration::from_millis(1);
+        assert!(!limiter.is_banned_at(v4(1), t1));
+        // После истечения бана слот снова доступен — легальный гость не заблокирован.
+        drop(_first);
+        drop(_second);
+        assert!(matches!(
+            limiter.admit_at(v4(1), t1),
+            Admission::Admitted(_)
+        ));
+
+        // Третье нарушение в том же окне — следующий уровень backoff (20 с).
+        let _live = limiter.admit_at(v4(1), t1);
+        let _live2 = limiter.admit_at(v4(1), t1);
+        match limiter.admit_at(v4(1), t1) {
+            Admission::Banned { remaining } => {
+                assert!(remaining >= 2 * IP_BAN_BASE_TTL);
+            }
+            _ => panic!("третье нарушение должно продлевать бан"),
+        }
+        // Истекло окно учёта — запись удаляется, счётчик начинается заново.
+        let t2 = t0 + IP_VIOLATION_WINDOW + Duration::from_secs(1);
+        assert_eq!(limiter.purge_expired_at(t2), 1);
+        assert_eq!(limiter.violations_at(v4(1), t2), 0);
+        drop(_live);
+        drop(_live2);
+        assert!(matches!(
+            limiter.admit_at(v4(1), t2),
+            Admission::Admitted(_)
+        ));
+    }
+
+    #[test]
+    fn ip_ban_does_not_touch_other_ipv4_or_ipv6_addresses() {
+        let limiter = Arc::new(PreAuthLimiter::new(8, 2));
+        let now = Instant::now();
+        let _a = limiter.admit_at(v4(1), now);
+        let _b = limiter.admit_at(v4(1), now);
+        let _c = limiter.admit_at(v4(1), now);
+        assert!(matches!(
+            limiter.admit_at(v4(1), now),
+            Admission::Banned { .. }
+        ));
+        assert!(matches!(
+            limiter.admit_at(v4(2), now),
+            Admission::Admitted(_)
+        ));
+        let ipv6 = IpAddr::V6(Ipv6Addr::LOCALHOST);
+        assert!(matches!(
+            limiter.admit_at(ipv6, now),
+            Admission::Admitted(_)
+        ));
+        assert_eq!(limiter.violations_at(ipv6, now), 0);
+        assert!(!limiter.is_banned_at(ipv6, now));
+    }
+
+    #[test]
+    fn global_preauth_saturation_does_not_ban_innocent_ip() {
+        let limiter = Arc::new(PreAuthLimiter::new(2, 2));
+        let now = Instant::now();
+        let _a = limiter.admit_at(v4(1), now);
+        let _b = limiter.admit_at(v4(2), now);
+        // Чужой IP попал под общий лимит, но сам по себе ничего не нарушил.
+        assert!(matches!(
+            limiter.admit_at(v4(3), now),
+            Admission::Limited { .. }
+        ));
+        assert!(matches!(
+            limiter.admit_at(v4(3), now),
+            Admission::Limited { .. }
+        ));
+        assert_eq!(limiter.violations_at(v4(3), now), 0);
+        assert!(!limiter.is_banned_at(v4(3), now));
+    }
+
+    #[test]
+    fn backoff_delay_follows_kotlin_backoff_policy() {
+        assert_eq!(backoff_delay(1), Duration::from_secs(1));
+        assert_eq!(backoff_delay(2), Duration::from_secs(2));
+        assert_eq!(backoff_delay(3), Duration::from_secs(4));
+        assert_eq!(backoff_delay(4), Duration::from_secs(8));
+        // Бесконечные повторы, но задержка больше не растёт.
+        assert_eq!(backoff_delay(5), Duration::from_secs(8));
+        assert_eq!(backoff_delay(u32::MAX), Duration::from_secs(8));
+    }
+
+    #[test]
+    fn connection_failure_policy_classifies_transient_fatal_and_unavailable() {
+        let transient = ConnectFailure::transient("хост не найден");
+        let fatal = ConnectFailure::fatal("чужой ключ");
+        let unavailable = ConnectFailure::network_unavailable("нет сети");
+        assert!(transient.is_transient() && !transient.is_fatal());
+        assert!(!fatal.is_transient() && fatal.is_fatal());
+        assert!(unavailable.is_transient());
+        // Обычная transient-ошибка не приводит к отказу, сколько бы ни было попыток.
+        assert!(!transient.should_give_up(100));
+        assert!(!unavailable.should_give_up(1));
+        assert!(unavailable.should_give_up(MAX_CONSECUTIVE_UNAVAILABLE));
+        assert!(is_network_unavailable(&ErrorKind::NetworkUnreachable));
+        assert!(is_network_unavailable(&ErrorKind::NetworkDown));
+        assert!(!is_network_unavailable(&ErrorKind::ConnectionRefused));
+        assert!(!is_network_unavailable(&ErrorKind::TimedOut));
+    }
+
+    #[test]
+    fn discovery_retry_is_scheduled_every_third_failure() {
+        assert!(!should_retry_discovery(0));
+        assert!(!should_retry_discovery(1));
+        assert!(!should_retry_discovery(2));
+        assert!(should_retry_discovery(3));
+        assert!(!should_retry_discovery(4));
+        assert!(should_retry_discovery(6));
     }
 }

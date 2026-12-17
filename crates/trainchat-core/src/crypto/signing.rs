@@ -118,6 +118,15 @@ pub fn reaction_payload(message_id: &str, emoji: &str, sender_id: Option<&str>) 
     out
 }
 
+/// Payload снятия реакции: отдельный домен, чтобы подпись снятия нельзя было
+/// переиспользовать как подпись постановки (`reaction`) и наоборот.
+pub fn reaction_remove_payload(message_id: &str, emoji: &str) -> Vec<u8> {
+    let mut out = prefix("reaction-remove");
+    put_text(&mut out, message_id);
+    put_text(&mut out, emoji);
+    out
+}
+
 pub fn playback_command_payload(
     action: PlaybackAction,
     position_ms: i64,
@@ -242,6 +251,63 @@ mod tests {
     }
 
     #[test]
+    fn ack_signature_covers_recipient() {
+        let identity = SoftwareIdentity::generate();
+        let key = Bytes(identity.public_key());
+        let mut cache = VerifyingKeyCache::default();
+        let ids = vec!["m1".to_string(), "m2".to_string()];
+        let payload = ack_payload(&ids, true, Some("guest"), Some("host"));
+        let signature = sign(&identity, &payload).unwrap();
+        assert!(verify(&mut cache, Some(&key), Some(&signature), &payload));
+
+        // Ack, адресованный другому участнику (или никому), подпись не проходит.
+        let other = ack_payload(&ids, true, Some("guest"), Some("guest"));
+        assert!(!verify(&mut cache, Some(&key), Some(&signature), &other));
+        let nowhere = ack_payload(&ids, true, Some("guest"), None);
+        assert!(!verify(&mut cache, Some(&key), Some(&signature), &nowhere));
+    }
+
+    #[test]
+    fn reaction_remove_payload_fields_are_unambiguous() {
+        assert_ne!(
+            reaction_remove_payload("ab", "c"),
+            reaction_remove_payload("a", "bc")
+        );
+        // Снятие и постановка реакции лежат в разных доменах подписи.
+        assert_ne!(
+            reaction_remove_payload("m", "👍"),
+            reaction_payload("m", "👍", None)
+        );
+    }
+
+    #[test]
+    fn reaction_remove_signature_roundtrip() {
+        let identity = SoftwareIdentity::generate();
+        let key = Bytes(identity.public_key());
+        let mut cache = VerifyingKeyCache::default();
+        let payload = reaction_remove_payload("m1", "👍");
+        let signature = sign(&identity, &payload).unwrap();
+        assert!(verify(&mut cache, Some(&key), Some(&signature), &payload));
+
+        // Подпись снятия нельзя переиспользовать как подпись постановки.
+        let put = reaction_payload("m1", "👍", None);
+        assert!(!verify(&mut cache, Some(&key), Some(&signature), &put));
+        // Изменение id или эмодзи ломает подпись.
+        assert!(!verify(
+            &mut cache,
+            Some(&key),
+            Some(&signature),
+            &reaction_remove_payload("m2", "👍")
+        ));
+        assert!(!verify(
+            &mut cache,
+            Some(&key),
+            Some(&signature),
+            &reaction_remove_payload("m1", "❤")
+        ));
+    }
+
+    #[test]
     fn hello_binding_is_session_specific() {
         let identity = SoftwareIdentity::generate();
         let key = Bytes(identity.public_key());
@@ -291,6 +357,7 @@ mod tests {
             edit_payload("m", "new", Some("u")),
             delete_payload("m", Some("u")),
             reaction_payload("m", "ok", Some("u")),
+            reaction_remove_payload("m", "ok"),
             playback_command_payload(PlaybackAction::Seek, 1234, Some("u")),
             hello_proof_payload(1, "host", "PC", Some("id"), &key.0),
         ];

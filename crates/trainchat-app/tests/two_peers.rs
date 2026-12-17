@@ -19,7 +19,7 @@ use trainchat_core::crypto::pairing::PairingPayload;
 use trainchat_core::crypto::room_id::room_id_of_psk;
 use trainchat_core::crypto::signing;
 use trainchat_core::diagnostics::LogLevel;
-use trainchat_core::model::{MessageStatus, Role};
+use trainchat_core::model::{ChatMessage, MessageStatus, Role};
 use trainchat_core::proto::{Bytes, MediaInfo, Message, Participant, PlaybackAction};
 use trainchat_core::storage::Store;
 
@@ -1658,4 +1658,775 @@ fn host_relays_chat_and_roster_between_two_guests() {
     guest2.stop();
     host.handle.stop();
     std::thread::sleep(Duration::from_millis(200));
+}
+
+/// Пара «хост + гость» с доступными из теста хранилищами и ключами: нужно
+/// для проверки status/reaction после reconnect.
+struct ChatPair {
+    _dir: tempfile::TempDir,
+    host: SessionHandle,
+    guest: SessionHandle,
+    host_rx: mpsc::UnboundedReceiver<AppEvent>,
+    guest_rx: mpsc::UnboundedReceiver<AppEvent>,
+    host_store: Arc<Mutex<Store>>,
+    host_identity: Arc<dyn DeviceSigner>,
+    guest_identity: Arc<dyn DeviceSigner>,
+    room_id: String,
+    psk: [u8; 32],
+    engine: NetworkEngine,
+    settings: Arc<Mutex<AppSettings>>,
+    port: u16,
+}
+
+impl ChatPair {
+    fn start() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let host_identity: Arc<dyn DeviceSigner> = Arc::new(SoftwareIdentity::generate());
+        let guest_identity: Arc<dyn DeviceSigner> = Arc::new(SoftwareIdentity::generate());
+        let host_platform = TestPlatform::new(host_identity.clone(), dir.path().join("host"));
+        let guest_platform = TestPlatform::new(guest_identity.clone(), dir.path().join("guest"));
+        let host_store = Arc::new(Mutex::new(Store::open_in_memory().unwrap()));
+        let guest_store = Arc::new(Mutex::new(Store::open_in_memory().unwrap()));
+        let psk = [44u8; 32];
+        let room_id = room_id_of_psk(&psk);
+        for (store, role, name) in [
+            (&host_store, Role::Host, "Хост"),
+            (&guest_store, Role::Guest, "Гость"),
+        ] {
+            store
+                .lock()
+                .unwrap()
+                .upsert_room(&trainchat_core::model::RoomSummary {
+                    id: room_id.clone(),
+                    name: name.into(),
+                    role,
+                    psk: Some(psk.to_vec()),
+                    last_connected_at_millis: 0,
+                    host_address: Some("127.0.0.1".into()),
+                    port: 0,
+                    host_signing_key: None,
+                })
+                .unwrap();
+        }
+        let settings = Arc::new(Mutex::new(AppSettings {
+            device_name: "Хост".into(),
+            ..Default::default()
+        }));
+        let engine = NetworkEngine::new().unwrap();
+        let (host_tx, mut host_rx) = mpsc::unbounded_channel();
+        let (guest_tx, mut guest_rx) = mpsc::unbounded_channel();
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let host = engine
+            .start_host(
+                HostConfig {
+                    room_id: room_id.clone(),
+                    psk,
+                    device_name: "Хост".into(),
+                    identity: host_identity.clone(),
+                    platform: host_platform,
+                    store: host_store.clone(),
+                    settings: settings.clone(),
+                    events: host_tx,
+                },
+                listener,
+            )
+            .unwrap();
+        let guest = engine.start_guest(GuestConfig {
+            room_id: room_id.clone(),
+            psk,
+            host_address: "127.0.0.1".into(),
+            port,
+            device_name: "Гость".into(),
+            device_id: "guest-1".into(),
+            identity: guest_identity.clone(),
+            pinned_host_key: Some(host_identity.public_key()),
+            platform: guest_platform,
+            store: guest_store.clone(),
+            settings: settings.clone(),
+            events: guest_tx,
+            app_backgrounded: Arc::new(AtomicBool::new(false)),
+        });
+        approve_next_guest(&host, &mut host_rx);
+        assert!(
+            wait_for(&mut host_rx, Duration::from_secs(8), |event| matches!(
+                event,
+                AppEvent::PeerJoined { name, .. } if name == "Гость"
+            )
+            .then_some(()))
+            .is_some(),
+            "хост не увидел гостя"
+        );
+        assert!(
+            wait_for(&mut guest_rx, Duration::from_secs(8), |event| matches!(
+                event,
+                AppEvent::PeerJoined { name, .. } if name == "Хост"
+            )
+            .then_some(()))
+            .is_some(),
+            "гость не увидел хоста"
+        );
+        Self {
+            _dir: dir,
+            host,
+            guest,
+            host_rx,
+            guest_rx,
+            host_store,
+            host_identity,
+            guest_identity,
+            room_id,
+            psk,
+            engine,
+            settings,
+            port,
+        }
+    }
+
+    /// Второй гость с отдельным ключом — для проверки авторства реакции.
+    fn add_guest(
+        &self,
+        device_id: &str,
+        name: &str,
+    ) -> (
+        SessionHandle,
+        mpsc::UnboundedReceiver<AppEvent>,
+        Arc<dyn DeviceSigner>,
+        Arc<Mutex<Store>>,
+    ) {
+        let identity: Arc<dyn DeviceSigner> = Arc::new(SoftwareIdentity::generate());
+        let platform = TestPlatform::new(identity.clone(), self._dir.path().join(device_id));
+        let store = Arc::new(Mutex::new(Store::open_in_memory().unwrap()));
+        store
+            .lock()
+            .unwrap()
+            .upsert_room(&trainchat_core::model::RoomSummary {
+                id: self.room_id.clone(),
+                name: name.into(),
+                role: Role::Guest,
+                psk: Some(self.psk.to_vec()),
+                last_connected_at_millis: 0,
+                host_address: Some("127.0.0.1".into()),
+                port: self.port,
+                host_signing_key: None,
+            })
+            .unwrap();
+        let (tx, events) = mpsc::unbounded_channel();
+        let handle = self.engine.start_guest(GuestConfig {
+            room_id: self.room_id.clone(),
+            psk: self.psk,
+            host_address: "127.0.0.1".into(),
+            port: self.port,
+            device_name: name.into(),
+            device_id: device_id.into(),
+            identity: identity.clone(),
+            pinned_host_key: Some(self.host_identity.public_key()),
+            platform,
+            store: store.clone(),
+            settings: self.settings.clone(),
+            events: tx,
+            app_backgrounded: Arc::new(AtomicBool::new(false)),
+        });
+        (handle, events, identity, store)
+    }
+
+    /// Гость с тем же device_id/ключом после обрыва: проверяет, что авторство
+    /// реакций и ack переживают переподключение в рамках сессии.
+    fn reconnect_guest(
+        &self,
+        identity: Arc<dyn DeviceSigner>,
+    ) -> (SessionHandle, mpsc::UnboundedReceiver<AppEvent>) {
+        let platform =
+            TestPlatform::new(identity.clone(), self._dir.path().join("guest-reconnected"));
+        let store = Arc::new(Mutex::new(Store::open_in_memory().unwrap()));
+        store
+            .lock()
+            .unwrap()
+            .upsert_room(&trainchat_core::model::RoomSummary {
+                id: self.room_id.clone(),
+                name: "Гость".into(),
+                role: Role::Guest,
+                psk: Some(self.psk.to_vec()),
+                last_connected_at_millis: 0,
+                host_address: Some("127.0.0.1".into()),
+                port: self.port,
+                host_signing_key: None,
+            })
+            .unwrap();
+        let (tx, events) = mpsc::unbounded_channel();
+        let handle = self.engine.start_guest(GuestConfig {
+            room_id: self.room_id.clone(),
+            psk: self.psk,
+            host_address: "127.0.0.1".into(),
+            port: self.port,
+            device_name: "Гость".into(),
+            device_id: "guest-1".into(),
+            identity,
+            pinned_host_key: Some(self.host_identity.public_key()),
+            platform,
+            store,
+            settings: self.settings.clone(),
+            events: tx,
+            app_backgrounded: Arc::new(AtomicBool::new(false)),
+        });
+        (handle, events)
+    }
+
+    fn stop(&self) {
+        self.host.stop();
+        self.guest.stop();
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+fn signed_add(identity: &dyn DeviceSigner, id: &str, emoji: &str, sender_id: &str) -> Message {
+    let payload = signing::reaction_payload(id, emoji, Some(sender_id));
+    Message::Reaction {
+        message_id: id.into(),
+        emoji: emoji.into(),
+        sender_id: Some(sender_id.into()),
+        sender_name: None,
+        sender_key: Some(Bytes(identity.public_key())),
+        signature: Some(signing::sign(identity, &payload).unwrap()),
+    }
+}
+
+fn signed_remove(identity: &dyn DeviceSigner, id: &str, emoji: &str, sender_id: &str) -> Message {
+    let payload = signing::reaction_remove_payload(id, emoji);
+    Message::ReactionRemove {
+        message_id: id.into(),
+        emoji: emoji.into(),
+        sender_id: Some(sender_id.into()),
+        sender_name: None,
+        sender_key: Some(Bytes(identity.public_key())),
+        signature: Some(signing::sign(identity, &payload).unwrap()),
+    }
+}
+
+fn reaction_count(store: &Store, room_id: &str, id: &str, emoji: &str) -> u32 {
+    store
+        .message(room_id, id)
+        .ok()
+        .flatten()
+        .and_then(|message| message.reactions.get(emoji).copied())
+        .unwrap_or(0)
+}
+
+#[test]
+fn signed_reaction_remove_is_applied_and_relayed_only_for_its_author() {
+    let mut pair = ChatPair::start();
+    let (guest2, mut guest2_rx, guest2_identity, guest2_store) =
+        pair.add_guest("guest-2", "Второй");
+    approve_next_guest(&pair.host, &mut pair.host_rx);
+    assert!(
+        wait_for(&mut guest2_rx, Duration::from_secs(8), |event| matches!(
+            event,
+            AppEvent::PeerJoined { name, .. } if name == "Хост"
+        )
+        .then_some(()))
+        .is_some(),
+        "второй гость не подключился"
+    );
+    assert!(
+        wait_for(&mut guest2_rx, Duration::from_secs(5), |event| matches!(
+            event,
+            AppEvent::Participants(_)
+        )
+        .then_some(()))
+        .is_some(),
+        "второй гость не узнал состав комнаты"
+    );
+
+    let host_pub = pair.host_identity.public_key();
+    let (chat, _) = trainchat_app::engine::build_image_messages(
+        &*pair.host_identity,
+        HOST_ID,
+        &host_pub,
+        "reaction-message",
+        "реакции",
+        1_700_000_400_000,
+        None,
+        None,
+    )
+    .unwrap();
+    // В реальном приложении своё сообщение сохраняет UI-слой; в тесте
+    // делаем это явно, иначе хост не сможет проверить существование цели.
+    let mut own = ChatMessage::new_text(
+        "reaction-message",
+        &pair.room_id,
+        "реакции",
+        1_700_000_400_000,
+        true,
+    );
+    own.sender_id = Some(HOST_ID.into());
+    pair.host_store
+        .lock()
+        .unwrap()
+        .upsert_message(&own)
+        .unwrap();
+    assert!(pair.host.send(chat));
+    assert!(
+        wait_for(&mut pair.guest_rx, Duration::from_secs(5), |event| {
+            matches!(
+                event,
+                AppEvent::MessageUpsert { message } if message.id == "reaction-message"
+            )
+            .then_some(())
+        })
+        .is_some()
+    );
+
+    let emoji = "👍";
+    // Гость 1 ставит реакцию — хост и гость 2 должны её увидеть.
+    let add_payload = signing::reaction_payload("reaction-message", emoji, Some("guest-1"));
+    let add_signature = signing::sign(&*pair.guest_identity, &add_payload).unwrap();
+    assert!(pair.guest.send(Message::Reaction {
+        message_id: "reaction-message".into(),
+        emoji: emoji.into(),
+        sender_id: Some("guest-1".into()),
+        sender_name: Some("Гость".into()),
+        sender_key: Some(Bytes(pair.guest_identity.public_key())),
+        signature: Some(add_signature),
+    }));
+    assert!(
+        wait_for(&mut pair.host_rx, Duration::from_secs(5), |event| matches!(
+            event,
+            AppEvent::ReactionAdded { id, emoji: e } if id == "reaction-message" && e == emoji
+        )
+        .then_some(()))
+        .is_some(),
+        "хост не применил реакцию"
+    );
+    assert!(
+        wait_for(&mut guest2_rx, Duration::from_secs(5), |event| matches!(
+            event,
+            AppEvent::ReactionAdded { id, emoji: e } if id == "reaction-message" && e == emoji
+        )
+        .then_some(()))
+        .is_some(),
+        "реакция не была ретранслирована второму гостю"
+    );
+    // Хост хранит сообщение, отправленное через SessionHandle, только у гостей;
+    // проверяем счётчик в хранилище второго гостя.
+    assert_eq!(
+        reaction_count(
+            &guest2_store.lock().unwrap(),
+            &pair.room_id,
+            "reaction-message",
+            emoji
+        ),
+        1
+    );
+
+    // Гость 2 пытается снять чужую реакцию: подпись корректная, автор — нет.
+    let remove_payload = signing::reaction_remove_payload("reaction-message", emoji);
+    let foreign_signature = signing::sign(&*guest2_identity, &remove_payload).unwrap();
+    assert!(guest2.send(Message::ReactionRemove {
+        message_id: "reaction-message".into(),
+        emoji: emoji.into(),
+        sender_id: Some("guest-2".into()),
+        sender_name: Some("Второй".into()),
+        sender_key: Some(Bytes(guest2_identity.public_key())),
+        signature: Some(foreign_signature),
+    }));
+    assert!(
+        wait_for(&mut pair.host_rx, Duration::from_secs(2), |event| matches!(
+            event,
+            AppEvent::ReactionRemoved(..)
+        )
+        .then_some(()))
+        .is_none(),
+        "чужую реакцию снимать нельзя"
+    );
+    assert_eq!(
+        reaction_count(
+            &guest2_store.lock().unwrap(),
+            &pair.room_id,
+            "reaction-message",
+            emoji
+        ),
+        1
+    );
+
+    // Автор реакции снимает её: событие у хоста и у второго гостя, счётчик 0.
+    let own_signature = signing::sign(&*pair.guest_identity, &remove_payload).unwrap();
+    assert!(pair.guest.send(Message::ReactionRemove {
+        message_id: "reaction-message".into(),
+        emoji: emoji.into(),
+        sender_id: Some("guest-1".into()),
+        sender_name: Some("Гость".into()),
+        sender_key: Some(Bytes(pair.guest_identity.public_key())),
+        signature: Some(own_signature),
+    }));
+    let removed = wait_for(
+        &mut pair.host_rx,
+        Duration::from_secs(5),
+        |event| match event {
+            AppEvent::ReactionRemoved(id, e, sender) => {
+                Some((id.clone(), e.clone(), sender.clone()))
+            }
+            _ => None,
+        },
+    )
+    .expect("хост не получил снятие реакции");
+    assert_eq!(
+        removed,
+        ("reaction-message".into(), emoji.into(), "guest-1".into())
+    );
+    assert!(
+        wait_for(&mut guest2_rx, Duration::from_secs(5), |event| matches!(
+            event,
+            AppEvent::ReactionRemoved(..)
+        )
+        .then_some(()))
+        .is_some(),
+        "снятие реакции не ретранслировано"
+    );
+    assert_eq!(
+        reaction_count(
+            &guest2_store.lock().unwrap(),
+            &pair.room_id,
+            "reaction-message",
+            emoji
+        ),
+        0
+    );
+
+    guest2.stop();
+    pair.stop();
+}
+
+#[test]
+fn ack_statuses_survive_reconnect_and_ignore_foreign_addressee() {
+    let mut pair = ChatPair::start();
+
+    // История восстановлена из SQLite: своё сообщение уже прочитано.
+    let mut own = ChatMessage::new_text("acked", &pair.room_id, "своё", 1_700_000_500_000, true);
+    own.sender_id = Some(HOST_ID.into());
+    own.status = MessageStatus::Read;
+    pair.host_store
+        .lock()
+        .unwrap()
+        .upsert_message(&own)
+        .unwrap();
+
+    // Устаревший delivered-ack из прошлой сессии не должен откатить Read.
+    let delivered_payload =
+        signing::ack_payload(&["acked".into()], false, Some("guest-1"), Some(HOST_ID));
+    let delivered_signature = signing::sign(&*pair.guest_identity, &delivered_payload).unwrap();
+    assert!(pair.guest.send(Message::ChatAck {
+        ids: vec!["acked".into()],
+        read: false,
+        sender_id: Some("guest-1".into()),
+        sender_key: Some(Bytes(pair.guest_identity.public_key())),
+        to: Some(HOST_ID.into()),
+        signature: Some(delivered_signature),
+    }));
+    assert!(
+        wait_for(&mut pair.host_rx, Duration::from_millis(500), |event| {
+            matches!(
+                event,
+                AppEvent::Ack { ids, .. } if ids.iter().any(|id| id == "acked")
+            )
+            .then_some(())
+        })
+        .is_none(),
+        "delivered-ack не должен откатывать уже прочитанное сообщение"
+    );
+    assert_eq!(
+        pair.host_store
+            .lock()
+            .unwrap()
+            .message(&pair.room_id, "acked")
+            .unwrap()
+            .unwrap()
+            .status,
+        MessageStatus::Read
+    );
+
+    // Ack, адресованный другому участнику, ретранслируется, но не применяется.
+    let guest_pub = pair.guest_identity.public_key();
+    let foreign_payload =
+        signing::ack_payload(&["acked".into()], true, Some("guest-1"), Some("guest-2"));
+    let foreign_signature = signing::sign(&*pair.guest_identity, &foreign_payload).unwrap();
+    assert!(pair.guest.send(Message::ChatAck {
+        ids: vec!["acked".into()],
+        read: true,
+        sender_id: Some("guest-1".into()),
+        sender_key: Some(Bytes(guest_pub)),
+        to: Some("guest-2".into()),
+        signature: Some(foreign_signature),
+    }));
+    assert!(
+        wait_for(&mut pair.host_rx, Duration::from_millis(500), |event| {
+            matches!(
+                event,
+                AppEvent::Ack { ids, .. } if ids.iter().any(|id| id == "acked")
+            )
+            .then_some(())
+        })
+        .is_none(),
+        "ack для другого участника не должен применяться локально"
+    );
+
+    // Новый read-ack, адресованный автору, применяется после reconnect.
+    let delivered = pair
+        .host_store
+        .lock()
+        .unwrap()
+        .message(&pair.room_id, "acked")
+        .unwrap()
+        .unwrap();
+    let mut redelivered = delivered;
+    redelivered.status = MessageStatus::Delivered;
+    pair.host_store
+        .lock()
+        .unwrap()
+        .upsert_message(&redelivered)
+        .unwrap();
+    let read_payload =
+        signing::ack_payload(&["acked".into()], true, Some("guest-1"), Some(HOST_ID));
+    let read_signature = signing::sign(&*pair.guest_identity, &read_payload).unwrap();
+    assert!(pair.guest.send(Message::ChatAck {
+        ids: vec!["acked".into()],
+        read: true,
+        sender_id: Some("guest-1".into()),
+        sender_key: Some(Bytes(pair.guest_identity.public_key())),
+        to: Some(HOST_ID.into()),
+        signature: Some(read_signature),
+    }));
+    assert!(
+        wait_for(&mut pair.host_rx, Duration::from_secs(5), |event| {
+            matches!(
+                event,
+                AppEvent::Ack { ids, read: true } if ids.iter().any(|id| id == "acked")
+            )
+            .then_some(())
+        })
+        .is_some(),
+        "read-ack, адресованный автору, должен примениться"
+    );
+    // Само сохранение статуса делает UI-слой (lib.rs); здесь проверяем, что
+    // движок выпустил событие для своего сообщения.
+
+    pair.stop();
+}
+
+#[test]
+fn reaction_toggle_is_relayed_after_remove_and_readd() {
+    let mut pair = ChatPair::start();
+    let (guest2, mut guest2_rx, _, guest2_store) = pair.add_guest("guest-2", "Второй");
+    approve_next_guest(&pair.host, &mut pair.host_rx);
+    assert!(
+        wait_for(&mut guest2_rx, Duration::from_secs(8), |event| {
+            matches!(
+                event,
+                AppEvent::PeerJoined { name, .. } if name == "Хост"
+            )
+            .then_some(())
+        })
+        .is_some()
+    );
+
+    let mut own =
+        ChatMessage::new_text("toggle", &pair.room_id, "реакции", 1_700_000_600_000, true);
+    own.sender_id = Some(HOST_ID.into());
+    pair.host_store
+        .lock()
+        .unwrap()
+        .upsert_message(&own)
+        .unwrap();
+    let (chat, _) = trainchat_app::engine::build_image_messages(
+        &*pair.host_identity,
+        HOST_ID,
+        &pair.host_identity.public_key(),
+        "toggle",
+        "реакции",
+        1_700_000_600_000,
+        None,
+        None,
+    )
+    .unwrap();
+    assert!(pair.host.send(chat));
+    assert!(
+        wait_for(&mut guest2_rx, Duration::from_secs(5), |event| {
+            matches!(
+                event,
+                AppEvent::MessageUpsert { message } if message.id == "toggle"
+            )
+            .then_some(())
+        })
+        .is_some()
+    );
+
+    let emoji = "🔥";
+    // Два полных цикла: подпись детерминирована, но каждое новое голосование
+    // должно дойти и до хоста, и до второго гостя.
+    for _ in 0..2 {
+        assert!(pair.guest.send(signed_add(
+            &*pair.guest_identity,
+            "toggle",
+            emoji,
+            "guest-1"
+        )));
+        assert!(
+            wait_for(&mut pair.host_rx, Duration::from_secs(5), |event| {
+                matches!(
+                    event,
+                    AppEvent::ReactionAdded { id, .. } if id == "toggle"
+                )
+                .then_some(())
+            })
+            .is_some(),
+            "хост не увидел повторное добавление реакции"
+        );
+        assert!(
+            wait_for(&mut guest2_rx, Duration::from_secs(5), |event| {
+                matches!(
+                    event,
+                    AppEvent::ReactionAdded { id, .. } if id == "toggle"
+                )
+                .then_some(())
+            })
+            .is_some(),
+            "повторное добавление не было ретранслировано"
+        );
+        assert_eq!(
+            reaction_count(
+                &guest2_store.lock().unwrap(),
+                &pair.room_id,
+                "toggle",
+                emoji
+            ),
+            1
+        );
+
+        assert!(pair.guest.send(signed_remove(
+            &*pair.guest_identity,
+            "toggle",
+            emoji,
+            "guest-1"
+        )));
+        assert!(
+            wait_for(&mut pair.host_rx, Duration::from_secs(5), |event| {
+                matches!(event, AppEvent::ReactionRemoved(..)).then_some(())
+            })
+            .is_some(),
+            "хост не увидел повторное снятие реакции"
+        );
+        assert!(
+            wait_for(&mut guest2_rx, Duration::from_secs(5), |event| {
+                matches!(event, AppEvent::ReactionRemoved(..)).then_some(())
+            })
+            .is_some(),
+            "повторное снятие не было ретранслировано"
+        );
+        assert_eq!(
+            reaction_count(
+                &guest2_store.lock().unwrap(),
+                &pair.room_id,
+                "toggle",
+                emoji
+            ),
+            0
+        );
+    }
+
+    guest2.stop();
+    pair.stop();
+}
+
+#[test]
+fn reaction_author_survives_guest_reconnect() {
+    let mut pair = ChatPair::start();
+    let mut own = ChatMessage::new_text(
+        "after-reconnect",
+        &pair.room_id,
+        "реакции",
+        1_700_000_700_000,
+        true,
+    );
+    own.sender_id = Some(HOST_ID.into());
+    pair.host_store
+        .lock()
+        .unwrap()
+        .upsert_message(&own)
+        .unwrap();
+    let emoji = "❤";
+    assert!(pair.guest.send(signed_add(
+        &*pair.guest_identity,
+        "after-reconnect",
+        emoji,
+        "guest-1"
+    )));
+    assert!(
+        wait_for(&mut pair.host_rx, Duration::from_secs(5), |event| {
+            matches!(
+                event,
+                AppEvent::ReactionAdded { id, .. } if id == "after-reconnect"
+            )
+            .then_some(())
+        })
+        .is_some()
+    );
+
+    // Гость оборвал соединение и вернулся с тем же device_id/ключом.
+    pair.guest.stop();
+    std::thread::sleep(Duration::from_millis(200));
+    let (guest1, mut guest1_rx) = pair.reconnect_guest(pair.guest_identity.clone());
+    approve_next_guest(&pair.host, &mut pair.host_rx);
+    assert!(
+        wait_for(&mut pair.host_rx, Duration::from_secs(8), |event| {
+            matches!(
+                event,
+                AppEvent::PeerJoined { name, .. } if name == "Гость"
+            )
+            .then_some(())
+        })
+        .is_some()
+    );
+    assert!(
+        wait_for(&mut guest1_rx, Duration::from_secs(8), |event| {
+            matches!(
+                event,
+                AppEvent::PeerJoined { name, .. } if name == "Хост"
+            )
+            .then_some(())
+        })
+        .is_some()
+    );
+
+    assert!(guest1.send(signed_remove(
+        &*pair.guest_identity,
+        "after-reconnect",
+        emoji,
+        "guest-1"
+    )));
+    let removed = wait_for(
+        &mut pair.host_rx,
+        Duration::from_secs(5),
+        |event| match event {
+            AppEvent::ReactionRemoved(id, e, sender) => {
+                Some((id.clone(), e.clone(), sender.clone()))
+            }
+            _ => None,
+        },
+    )
+    .expect("автор реакции должен снять её и после reconnect");
+    assert_eq!(
+        removed,
+        ("after-reconnect".into(), emoji.into(), "guest-1".into())
+    );
+    assert_eq!(
+        reaction_count(
+            &pair.host_store.lock().unwrap(),
+            &pair.room_id,
+            "after-reconnect",
+            emoji
+        ),
+        0
+    );
+
+    guest1.stop();
+    pair.stop();
 }
