@@ -37,17 +37,22 @@ use trainchat_core::sync::{
     Anchor, MAX_POSITION_MS, PING_INTERVAL_MS, POWER_SAVE_PING_MS, SyncCore, command_action,
 };
 
-use crate::events::{AppEvent, ConnectionStatus, now_nanos};
+use crate::events::{AppEvent, ConnectionStatus, now_millis, now_nanos};
 use crate::platform::{Platform, WifiCredentials, random_hex};
+use crate::session::PendingReply;
 use crate::settings::AppSettings;
 
 /// Стабильный идентификатор хоста в протоколе (у гостя — его device_id).
 pub const HOST_ID: &str = "host";
 /// Сколько хост ждёт решения пользователя по запросу нового гостя.
-pub const HOST_APPROVAL_TIMEOUT: Duration = Duration::from_secs(45);
-/// Гость ждёт чуть дольше хоста, чтобы успеть получить `Error` об отказе
-/// или таймауте, а не оборвать ожидание первым.
-pub const GUEST_APPROVAL_TIMEOUT: Duration = Duration::from_secs(60);
+/// NET-07: выровнено с Kotlin `APPROVAL_TIMEOUT_MS` (60 с,
+/// `ConnectionEstablishment.kt`) — 45 с в ранней Rust-версии не давал
+/// человеку у второго устройства спокойно дойти до кнопки подтверждения.
+pub const HOST_APPROVAL_TIMEOUT: Duration = Duration::from_secs(60);
+/// Гость ждёт заметно дольше хоста (NET-07: Kotlin `GUEST_WELCOME_TIMEOUT_MS`
+/// = 90 с), чтобы успеть получить `Error` об отказе или таймауте хоста,
+/// а не оборвать ожидание первым и уйти в лишний reconnect-цикл.
+pub const GUEST_APPROVAL_TIMEOUT: Duration = Duration::from_secs(90);
 /// Сколько хост ждёт завершения TCP-рукопожатия нового клиента.
 const HOST_PREAUTH_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(3);
 /// Сколько хост ждёт Hello после завершения рукопожатия.
@@ -77,6 +82,62 @@ const MAX_CONSECUTIVE_UNAVAILABLE: u32 = 2;
 /// Хост ведёт до восьми одновременно подключённых гостей (как старый Kotlin-
 /// сервер). Pre-auth лимит выше считается отдельно и до аутентификации.
 pub const MAX_CONCURRENT_SESSIONS: usize = 8;
+
+/// Результат привязки слушателя хоста (SEC-05a).
+#[derive(Debug)]
+pub struct HostListenerBind {
+    pub listener: std::net::TcpListener,
+    /// Фактический порт слушателя (при fallback — эфемерный, не `preferred_port`).
+    pub port: u16,
+    pub preferred_port: u16,
+    /// `true`, если предпочитаемый порт был занят (`AddrInUse`) и слушатель
+    /// ушёл на эфемерный `:0`. Вызывающий код обязан в этом случае обновить
+    /// QR-код и сохранённую сессию новым портом и оставить запись в журнале;
+    /// гость найдёт хоста заново через UDP-discovery (NET-03) на новом порту.
+    pub used_fallback: bool,
+}
+
+/// Привязывает слушатель хоста на `preferred_port` (SEC-05a): если порт занят
+/// (`AddrInUse`), пробует эфемерный `:0` вместо ошибки восстановления сессии.
+/// Прочие ошибки (нет прав, сеть недоступна) пробрасываются без fallback —
+/// эфемерный порт при недоступной сети всё равно не поможет. Привязка к
+/// адресу интерфейса комнаты (NET-04) делегирована существующему
+/// [`bind_host_listener`]: он уже пробует адрес интерфейса и откатывается
+/// на `0.0.0.0`, а здесь поверх — только fallback на эфемерный порт.
+pub fn bind_host_listener_with_fallback(
+    platform: &dyn Platform,
+    preferred_port: u16,
+) -> std::io::Result<HostListenerBind> {
+    bind_host_listener_with(preferred_port, |port| bind_host_listener(platform, port))
+}
+
+fn bind_host_listener_with<F>(preferred_port: u16, mut bind: F) -> std::io::Result<HostListenerBind>
+where
+    F: FnMut(u16) -> std::io::Result<std::net::TcpListener>,
+{
+    match bind(preferred_port) {
+        Ok(listener) => {
+            let port = listener.local_addr()?.port();
+            Ok(HostListenerBind {
+                listener,
+                port,
+                preferred_port,
+                used_fallback: false,
+            })
+        }
+        Err(error) if error.kind() == ErrorKind::AddrInUse && preferred_port != 0 => {
+            let listener = bind(0)?;
+            let port = listener.local_addr()?.port();
+            Ok(HostListenerBind {
+                listener,
+                port,
+                preferred_port,
+                used_fallback: true,
+            })
+        }
+        Err(error) => Err(error),
+    }
+}
 
 #[derive(Clone)]
 pub struct HostConfig {
@@ -115,6 +176,11 @@ pub struct SessionHandle {
     pub outgoing: Arc<RwLock<Option<mpsc::UnboundedSender<Message>>>>,
     pub media: Arc<Mutex<Option<MediaInfo>>>,
     pub peer_id: Arc<RwLock<Option<String>>>,
+    /// Фактический порт слушателя хоста (SEC-05a): при fallback на эфемерный
+    /// порт именно он нужен вызывающему коду для обновления QR и сохранённой
+    /// сессии. У гостя — `None` (слушателя нет, порт — адрес хоста в конфиге).
+    pub bound_port: Arc<RwLock<Option<u16>>>,
+    store: Arc<Mutex<Store>>,
     /// Канал решения хоста по текущему запросу на подключение.
     approval: Arc<Mutex<Option<oneshot::Sender<bool>>>>,
     shutdown: watch::Sender<bool>,
@@ -154,6 +220,31 @@ impl SessionHandle {
             .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone()
+    }
+
+    /// Фактический порт слушателя хоста (SEC-05a); `None` у гостя.
+    pub fn bound_port(&self) -> Option<u16> {
+        *self
+            .bound_port
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Сохранённый быстрый ответ для этой комнаты (SEC-05b), если он ещё
+    /// не просрочен. Контроллер подхватывает его после восстановления и
+    /// отправляет при подключении.
+    pub fn pending_reply(&self) -> Option<PendingReply> {
+        let store = self.store.lock().ok()?;
+        PendingReply::load(&store, now_millis()).filter(|reply| reply.room_id == self.room_id)
+    }
+
+    /// Точка очистки быстрого ответа после успешной отправки (SEC-05b):
+    /// контроллер вызывает после того, как `send_new_message` вернул `true`.
+    /// Чистит только запись именно этой комнаты (см. `PendingReply::clear_if_room`).
+    pub fn clear_pending_reply(&self) {
+        if let Ok(store) = self.store.lock() {
+            PendingReply::clear_if_room(&store, &self.room_id, now_millis());
+        }
     }
 
     /// Хост разрешает или отклоняет ожидающего гостя. Возвращает `false`,
@@ -200,6 +291,8 @@ impl NetworkEngine {
     /// Запускает хост-сервер на уже привязанном слушателе. Каждый гость живёт
     /// в отдельной задаче, поэтому accept продолжается, пока подключены
     /// другие гости; всего одновременно до [`MAX_CONCURRENT_SESSIONS`].
+    /// Фактический порт слушателя доступен через [`SessionHandle::bound_port`]
+    /// (важно после SEC-05a-fallback на эфемерный порт).
     pub fn start_host(
         &self,
         cfg: HostConfig,
@@ -226,6 +319,8 @@ impl NetworkEngine {
             outgoing: outgoing.clone(),
             media: media.clone(),
             peer_id: peer_id.clone(),
+            bound_port: Arc::new(RwLock::new(Some(listener_addr.port()))),
+            store: cfg.store.clone(),
             approval: approval.clone(),
             shutdown: shutdown_tx,
             stopped: Arc::new(AtomicBool::new(false)),
@@ -302,7 +397,8 @@ impl NetworkEngine {
                 &events,
                 LogLevel::Info,
                 &format!(
-                    "хост: сервер запущен, ожидание гостей (до {MAX_CONCURRENT_SESSIONS})"
+                    "хост: сервер запущен, ожидание гостей (до {MAX_CONCURRENT_SESSIONS}), порт {}",
+                    listener_addr.port()
                 ),
             );
 
@@ -558,6 +654,8 @@ impl NetworkEngine {
             outgoing: outgoing.clone(),
             media,
             peer_id: peer_id.clone(),
+            bound_port: Arc::new(RwLock::new(None)),
+            store: cfg.store.clone(),
             approval,
             shutdown: shutdown_tx,
             stopped: Arc::new(AtomicBool::new(false)),
@@ -1196,12 +1294,43 @@ fn is_network_unavailable(error: &ErrorKind) -> bool {
 
 const HOST_ANCHOR_INTERVAL_MS: u64 = 250;
 const POWER_SAVE_ANCHOR_INTERVAL_MS: u64 = 2000;
-/// Гость шлёт Ping каждые 2 с, поэтому при обычном режиме трёх пропущенных
-/// Pong достаточно, чтобы признать TCP-соединение полуоткрытым.
-const NORMAL_LIVENESS_TIMEOUT: Duration = Duration::from_secs(15);
-/// В экономии Ping идёт раз в 30 с; таймаут должен пережить хотя бы один
-/// пропущенный цикл, иначе соединение будет рваться на ровном месте.
-const POWER_SAVE_LIVENESS_TIMEOUT: Duration = Duration::from_secs(75);
+/// NET-07 (liveness). Сверено со старым Kotlin: там отдельный
+/// `LivenessLoop` шлёт Ping каждые 5 с и рвёт соединение без Pong дольше
+/// 18 с (`LivenessLoop.kt`), а синковый Ping для часов — 2 с / 30 с в экономии
+/// (`SyncEngine.kt`, паритет сохранён в `PING_INTERVAL_MS`/`POWER_SAVE_PING_MS`
+/// ядра). В Rust Ping/Pong совмещает обе роли, поэтому «5 с» сюда не переносится:
+/// гость уже шлёт Ping каждые 2 с (30 с в экономии), а liveness считается по
+/// любому входящему кадру (Pong, Anchor, чат), а не только по Pong. Отсюда
+/// расхождение с Kotlin 18 с осознанное и задокументировано здесь:
+/// обычный таймаут 15 с — полуоткрытое TCP замечается чуть быстрее 18 с
+/// (~7 пропущенных циклов Ping по 2 с), а в экономии 75 с обязан пережить
+/// хотя бы один 30-секундный цикл Ping/Pong с запасом, иначе здоровое
+/// соединение рвалось бы на ровном месте. Уменьшать таймауты ниже этих
+/// значений без отдельного liveness-Ping нельзя: начнутся ложные reconnect.
+pub const NORMAL_LIVENESS_TIMEOUT: Duration = Duration::from_secs(15);
+/// См. комментарий NET-07 у [`NORMAL_LIVENESS_TIMEOUT`].
+pub const POWER_SAVE_LIVENESS_TIMEOUT: Duration = Duration::from_secs(75);
+
+/// Таймаут гостя по его собственному режиму экономии: им же определяется
+/// период его Ping (2 с / 30 с), поэтому пары «ping-период/таймаут» согласованы.
+fn guest_liveness_timeout(power_saving: bool) -> Duration {
+    if power_saving {
+        POWER_SAVE_LIVENESS_TIMEOUT
+    } else {
+        NORMAL_LIVENESS_TIMEOUT
+    }
+}
+
+/// Таймаут хоста (NET-07): всегда [`POWER_SAVE_LIVENESS_TIMEOUT`], а не по
+/// собственной настройке экономии хоста. Период Ping гостя определяется
+/// локальной настройкой гостя (2 с или 30 с), хост её не знает: применив
+/// 15 с к power-save гостю, хост убивал бы здоровое соединение через 15 с
+/// без единого Ping. Цена — полуоткрытый гость в обычном режиме замечается
+/// хостом за 75 с вместо kotlin-овских 18 с; гость при этом свой таймаут
+/// (15 с по своему режиму) отрабатывает сам и переподключается.
+fn host_liveness_timeout() -> Duration {
+    POWER_SAVE_LIVENESS_TIMEOUT
+}
 
 fn anchor_period(power_saving: bool) -> Duration {
     Duration::from_millis(if power_saving {
@@ -2506,7 +2635,9 @@ async fn run_host_peer(
                 }
             }
             _ = tick.tick() => {
-                if last_inbound.elapsed() > POWER_SAVE_LIVENESS_TIMEOUT {
+                // NET-07: таймаут хоста не зависит от его собственной экономии
+                // (см. host_liveness_timeout).
+                if last_inbound.elapsed() > host_liveness_timeout() {
                     send_log(
                         &cfg.events,
                         LogLevel::Warn,
@@ -2997,11 +3128,7 @@ async fn run_guest_connection(
                     .lock()
                     .unwrap_or_else(|p| p.into_inner())
                     .power_saving;
-                let liveness_timeout = if power_saving {
-                    POWER_SAVE_LIVENESS_TIMEOUT
-                } else {
-                    NORMAL_LIVENESS_TIMEOUT
-                };
+                let liveness_timeout = guest_liveness_timeout(power_saving);
                 if last_inbound.elapsed() > liveness_timeout {
                     send_log(
                         &cfg.events,
@@ -4314,6 +4441,74 @@ mod tests {
         ));
         assert_eq!(limiter.violations_at(v4(3), now), 0);
         assert!(!limiter.is_banned_at(v4(3), now));
+    }
+
+    #[test]
+    fn bind_host_listener_falls_back_to_ephemeral_port_when_preferred_is_busy() {
+        // SEC-05a: занятый сохранённый порт не должен ронять восстановление.
+        let occupied = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let preferred = occupied.local_addr().unwrap().port();
+        let bind = bind_host_listener_with(preferred, |port| {
+            std::net::TcpListener::bind(("127.0.0.1", port))
+        })
+        .unwrap();
+        assert!(bind.used_fallback, "занятый порт обязан уйти в fallback");
+        assert_eq!(bind.preferred_port, preferred);
+        assert_ne!(bind.port, preferred);
+        assert_ne!(bind.port, 0);
+        assert_eq!(bind.listener.local_addr().unwrap().port(), bind.port);
+    }
+
+    #[test]
+    fn bind_host_listener_keeps_preferred_port_when_it_is_free() {
+        let reservation = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let preferred = reservation.local_addr().unwrap().port();
+        drop(reservation);
+        let bind = bind_host_listener_with(preferred, |port| {
+            std::net::TcpListener::bind(("127.0.0.1", port))
+        })
+        .unwrap();
+        assert!(!bind.used_fallback);
+        assert_eq!(bind.port, preferred);
+    }
+
+    #[test]
+    fn bind_host_listener_does_not_fallback_on_non_busy_port_errors() {
+        // SEC-05a: fallback только при AddrInUse; прочие ошибки пробрасываем,
+        // чтобы контроллер показал настоящую причину, а не молча ушёл на :0.
+        let bind = bind_host_listener_with(8988, |_| {
+            Err(std::io::Error::new(
+                ErrorKind::PermissionDenied,
+                "нет прав на порт",
+            ))
+        });
+        assert_eq!(bind.unwrap_err().kind(), ErrorKind::PermissionDenied,);
+    }
+
+    #[test]
+    fn timeouts_follow_net07_kotlin_values_and_liveness_invariants() {
+        // NET-07: approve — паритет Kotlin (host 60 с / guest 90 с).
+        assert_eq!(HOST_APPROVAL_TIMEOUT, Duration::from_secs(60));
+        assert_eq!(GUEST_APPROVAL_TIMEOUT, Duration::from_secs(90));
+        assert!(GUEST_APPROVAL_TIMEOUT > HOST_APPROVAL_TIMEOUT);
+        // Pre-auth без изменений: рукопожатие 3 с, Hello 4 с.
+        assert_eq!(HOST_PREAUTH_HANDSHAKE_TIMEOUT, Duration::from_secs(3));
+        assert_eq!(HOST_PREAUTH_HELLO_TIMEOUT, Duration::from_secs(4));
+        // Liveness: синковый Ping ядра — паритет Kotlin SyncEngine (2 с/30 с).
+        assert_eq!(PING_INTERVAL_MS, 2_000);
+        assert_eq!(POWER_SAVE_PING_MS, 30_000);
+        // Обычный таймаут замечает half-open не медленнее Kotlin (18 с),
+        // но обязан пережить несколько циклов Ping по 2 с.
+        assert_eq!(NORMAL_LIVENESS_TIMEOUT, Duration::from_secs(15));
+        assert!(NORMAL_LIVENESS_TIMEOUT < Duration::from_secs(18));
+        assert!(NORMAL_LIVENESS_TIMEOUT > Duration::from_millis(PING_INTERVAL_MS) * 3);
+        // Экономия: таймаут обязан пережить 30-секундный цикл Ping с запасом.
+        assert_eq!(POWER_SAVE_LIVENESS_TIMEOUT, Duration::from_secs(75));
+        assert!(POWER_SAVE_LIVENESS_TIMEOUT > Duration::from_millis(POWER_SAVE_PING_MS) * 2);
+        assert_eq!(guest_liveness_timeout(false), NORMAL_LIVENESS_TIMEOUT);
+        assert_eq!(guest_liveness_timeout(true), POWER_SAVE_LIVENESS_TIMEOUT);
+        // Хост не знает период Ping гостя — всегда терпит 75 с (см. NET-07).
+        assert_eq!(host_liveness_timeout(), POWER_SAVE_LIVENESS_TIMEOUT);
     }
 
     #[test]

@@ -332,6 +332,9 @@ msgstr "Search library"
 msgid "Сканировать"
 msgstr "Scan"
 
+msgid "Сканирование…"
+msgstr "Scanning…"
+
 msgid "Ничего не найдено"
 msgstr "Nothing found"
 

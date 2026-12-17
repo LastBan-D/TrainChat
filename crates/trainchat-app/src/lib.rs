@@ -44,8 +44,11 @@ use media_util::{
     bytes_to_slint_image, compress_image_for_chat, format_clock, format_duration, format_relative,
     make_qr_image, make_small_preview, media_info_of_movie,
 };
-use platform::{MediaCommand, PickedVideo, Platform, PlatformEvent, WifiCredentials};
-use session::SavedSession;
+use platform::{
+    MediaAccess, MediaCommand, MediaScanFailure, PickedVideo, Platform, PlatformEvent,
+    WifiCredentials,
+};
+use session::{PendingReply, SavedSession};
 use settings::AppSettings;
 
 thread_local! {
@@ -580,6 +583,9 @@ struct AppController {
     /// запоздавшие события остановленной сессии не ломают новую комнату.
     session_epoch: Arc<AtomicU64>,
     image_jobs: Arc<AtomicUsize>,
+    /// Идёт ли фоновое сканирование MediaStore (MEDIA-01): повторный запуск
+    /// (открытие библиотеки + кнопка) не должен плодить параллельные сканы.
+    media_scan_in_flight: Arc<AtomicBool>,
     settings: Arc<Mutex<AppSettings>>,
     diagnostics: Arc<DiagnosticsLog>,
     app_backgrounded: Arc<AtomicBool>,
@@ -717,6 +723,74 @@ fn movie_item(movie: &Movie, selected: bool, recent: bool) -> MovieItem {
         details: parts.join(" · ").into(),
         selected,
     }
+}
+
+/// Что применить к медиатеке по результату одного сканирования (MEDIA-01).
+struct MediaScanPlan {
+    /// Фильмы, которых в медиатеке ещё нет (дедуп — см. `plan_media_scan`).
+    add: Vec<PickedVideo>,
+    /// Записи исчезнувших файлов (только при полном и полном списке доступе).
+    remove_ids: Vec<String>,
+}
+
+/// Планирует применение скана MediaStore к существующей медиатеке.
+///
+/// Дедуп повторяет SAF-выбор (`handle_video_picked`, MEDIA-02): сначала по
+/// пути, затем при `size = Some` — по имени+размеру+длительности. Дубли
+/// внутри самой выдачи скана также отсекаются.
+///
+/// Удаление исчезнувших записей — только при полном доступе (`Full`) и
+/// полном (не обрезанном лимитом 200) списке: при частичном доступе Android
+/// скрывает не выбранные пользователем файлы, и их записи нельзя считать
+/// удалёнными. Записи с URI (`content://…`, SAF-выбор) скан по пути не
+/// представляет, поэтому не удаляются никогда — их отсутствие в выдаче
+/// не доказывает исчезновение файла.
+fn plan_media_scan(
+    existing: &[Movie],
+    found: &[PickedVideo],
+    access: MediaAccess,
+    complete: bool,
+) -> MediaScanPlan {
+    let mut paths: Vec<String> = existing.iter().map(|movie| movie.path.clone()).collect();
+    let mut keys: Vec<(String, i64, Option<i64>)> = existing
+        .iter()
+        .filter_map(|movie| {
+            movie
+                .size_bytes
+                .map(|size| (movie.name.clone(), size, movie.duration_ms))
+        })
+        .collect();
+    let mut add = Vec::new();
+    for candidate in found {
+        if candidate.path.trim().is_empty() || paths.contains(&candidate.path) {
+            continue;
+        }
+        let fuzzy = candidate.size_bytes.is_some_and(|size| {
+            keys.iter().any(|(name, known_size, duration)| {
+                *name == candidate.name && *known_size == size && *duration == candidate.duration_ms
+            })
+        });
+        if fuzzy {
+            continue;
+        }
+        if let Some(size) = candidate.size_bytes {
+            keys.push((candidate.name.clone(), size, candidate.duration_ms));
+        }
+        paths.push(candidate.path.clone());
+        add.push(candidate.clone());
+    }
+    let remove_ids = if access == MediaAccess::Full && complete {
+        existing
+            .iter()
+            .filter(|movie| {
+                !movie.path.contains("://") && !found.iter().any(|video| video.path == movie.path)
+            })
+            .map(|movie| movie.id.clone())
+            .collect()
+    } else {
+        Vec::new()
+    };
+    MediaScanPlan { add, remove_ids }
 }
 
 fn log_item(entry: &LogEntry) -> LogItem {
@@ -1147,6 +1221,9 @@ impl AppController {
 
     fn go_library(&self) {
         self.refresh_movies();
+        // MEDIA-01: открытие медиатеки запускает фоновое сканирование
+        // MediaStore; результат применится в handle_media_scan_completed.
+        self.start_media_scan(false);
         self.navigate_root(SCREEN_LIBRARY);
     }
 
@@ -1426,10 +1503,29 @@ impl AppController {
         }
     }
 
+    /// Привязка слушателя комнаты с fallback на эфемерный порт (SEC-05a):
+    /// занятый сохранённый порт не роняет восстановление — QR и сохранённая
+    /// сессия обновятся фактическим портом, гость найдёт хоста по UDP.
+    fn bind_room_listener(&self, preferred_port: u16) -> std::io::Result<engine::HostListenerBind> {
+        let bind = engine::bind_host_listener_with_fallback(&*self.platform, preferred_port)?;
+        if bind.used_fallback {
+            self.log(
+                LogLevel::Warn,
+                &tr!(
+                    "порт {} занят — комната открыта на порту {}",
+                    "port {} is busy — room opened on port {}",
+                    bind.preferred_port,
+                    bind.port
+                ),
+            );
+        }
+        Ok(bind)
+    }
+
     fn restore_host_session(&self, saved: SavedSession) -> bool {
         let psk = saved.to_psk();
-        let listener = match std::net::TcpListener::bind(("0.0.0.0", saved.port)) {
-            Ok(listener) => listener,
+        let bind = match self.bind_room_listener(saved.port) {
+            Ok(bind) => bind,
             Err(error) => {
                 self.log(
                     LogLevel::Warn,
@@ -1444,10 +1540,8 @@ impl AppController {
                 return false;
             }
         };
-        let actual_port = listener
-            .local_addr()
-            .map(|address| address.port())
-            .unwrap_or(saved.port);
+        let listener = bind.listener;
+        let actual_port = bind.port;
         let host_address = self
             .platform
             .local_address()
@@ -1510,9 +1604,30 @@ impl AppController {
         started
     }
 
+    /// Сохраняет быстрый ответ в хранилище (SEC-05b): переживёт kill процесса.
+    fn persist_pending_reply(&self, room_id: &str, text: &str) {
+        if let Some(reply) = PendingReply::new(room_id.to_string(), text.to_string(), now_millis())
+            && let Ok(store) = self.store.lock()
+        {
+            reply.save(&store);
+        }
+    }
+
+    fn clear_persisted_pending_reply(&self) {
+        if let Ok(store) = self.store.lock() {
+            PendingReply::clear(&store);
+        }
+    }
+
     /// Отправляет ответ из уведомления, дождавшийся подключения.
     fn try_send_pending_reply(&self) {
-        let pending = self.state.borrow_mut().pending_reply.take();
+        let mut pending = self.state.borrow_mut().pending_reply.take();
+        if pending.is_none()
+            && let Ok(store) = self.store.lock()
+            && let Some(reply) = PendingReply::load(&store, now_millis())
+        {
+            pending = Some((reply.room_id, reply.text));
+        }
         let Some((room_id, text)) = pending else {
             return;
         };
@@ -1525,6 +1640,7 @@ impl AppController {
             return;
         }
         if self.send_new_message(text, None, None) {
+            self.clear_persisted_pending_reply();
             self.platform.cancel_chat_notification();
             self.log(
                 LogLevel::Info,
@@ -1688,8 +1804,8 @@ impl AppController {
         let psk_vec = platform::random_bytes(PSK_SIZE);
         let mut psk = [0u8; PSK_SIZE];
         psk.copy_from_slice(&psk_vec);
-        let listener = match std::net::TcpListener::bind(("0.0.0.0", port)) {
-            Ok(listener) => listener,
+        let bind = match self.bind_room_listener(port) {
+            Ok(bind) => bind,
             Err(error) => {
                 self.toast(tr!(
                     "Не удалось занять порт {}: {}",
@@ -1700,10 +1816,8 @@ impl AppController {
                 return;
             }
         };
-        let actual_port = listener
-            .local_addr()
-            .map(|address| address.port())
-            .unwrap_or(port);
+        let listener = bind.listener;
+        let actual_port = bind.port;
         let room_id = room_id_of_psk(&psk);
         let host_address = self.platform.local_address();
         let display_name: String = settings.device_name.trim().chars().take(32).collect();
@@ -2211,8 +2325,8 @@ impl AppController {
         if room.role == Role::Host {
             self.stop_session();
             self.clear_chat_state();
-            let listener = match std::net::TcpListener::bind(("0.0.0.0", room.port)) {
-                Ok(listener) => listener,
+            let bind = match self.bind_room_listener(room.port) {
+                Ok(bind) => bind,
                 Err(error) => {
                     self.toast(tr!(
                         "Не удалось занять порт {}: {}",
@@ -2223,10 +2337,8 @@ impl AppController {
                     return;
                 }
             };
-            let actual_port = listener
-                .local_addr()
-                .map(|address| address.port())
-                .unwrap_or(room.port);
+            let listener = bind.listener;
+            let actual_port = bind.port;
             let host_address = self.platform.local_address();
             self.start_host_room(
                 room.id.clone(),
@@ -3087,6 +3199,190 @@ impl AppController {
             // Mutex должен быть освобождён: select_movie_internal тоже блокирует store.
         };
         self.select_movie_internal(&movie);
+    }
+
+    /// Запускает фоновое сканирование медиатеки (MEDIA-01). Блокирующий
+    /// JNI-запрос выполняется в отдельном потоке (как hotspot в движке),
+    /// результат возвращается в UI через очередь платформенных событий —
+    /// Slint-цикл не блокируется. Повторный запуск во время скана игнорируется.
+    fn start_media_scan(&self, manual: bool) {
+        if self.media_scan_in_flight.swap(true, Ordering::SeqCst) {
+            if manual {
+                self.toast(tr!(
+                    "Сканирование уже выполняется",
+                    "A scan is already running"
+                ));
+            }
+            return;
+        }
+        if let Some(ui) = self.ui() {
+            ui.set_library_scanning(true);
+        }
+        let platform = self.platform.clone();
+        let in_flight = self.media_scan_in_flight.clone();
+        let spawned = std::thread::Builder::new()
+            .name("media-scan".into())
+            .spawn(move || {
+                let result = platform.scan_media_store();
+                platform.push_event(PlatformEvent::MediaScanCompleted { manual, result });
+                in_flight.store(false, Ordering::SeqCst);
+            });
+        if let Err(error) = spawned {
+            self.media_scan_in_flight.store(false, Ordering::SeqCst);
+            if let Some(ui) = self.ui() {
+                ui.set_library_scanning(false);
+            }
+            self.log(
+                LogLevel::Warn,
+                &tr!(
+                    "медиатека: не удалось запустить сканирование: {}",
+                    "library: could not start the media scan: {}",
+                    error
+                ),
+            );
+            if manual {
+                self.toast(tr!(
+                    "Не удалось запустить сканирование медиатеки",
+                    "Could not start the media library scan"
+                ));
+            }
+        }
+    }
+
+    fn handle_media_scan_completed(
+        &self,
+        manual: bool,
+        result: std::result::Result<platform::MediaScanResult, MediaScanFailure>,
+    ) {
+        self.media_scan_in_flight.store(false, Ordering::SeqCst);
+        if let Some(ui) = self.ui() {
+            ui.set_library_scanning(false);
+        }
+        let scan = match result {
+            Ok(scan) => scan,
+            Err(MediaScanFailure::AccessDenied) => {
+                // Java-мост уже показал системный запрос разрешения: этот
+                // скан пуст, следующий (открытие библиотеки/кнопка) подхватит.
+                self.log(
+                    LogLevel::Warn,
+                    tr!(
+                        "медиатека: нет доступа к видео (разрешение запрошено)",
+                        "library: no access to videos (permission requested)"
+                    ),
+                );
+                self.toast(tr!(
+                    "Нет доступа к видео на устройстве. Разрешите доступ к фото и видео — сканирование повторится при следующем открытии библиотеки.",
+                    "No access to videos on this device. Allow access to photos and videos — the scan will run again when you reopen the library."
+                ));
+                return;
+            }
+            Err(MediaScanFailure::Unsupported) => {
+                self.log(
+                    LogLevel::Info,
+                    tr!(
+                        "медиатека: автосканирование недоступно на этой платформе",
+                        "library: automatic scanning is not available on this platform"
+                    ),
+                );
+                if manual {
+                    self.toast(tr!(
+                        "Автопоиск видео недоступен на этой платформе — добавляйте фильмы вручную кнопкой «плюс».",
+                        "Automatic video search is not available on this platform — add movies manually with the plus button."
+                    ));
+                }
+                return;
+            }
+            Err(MediaScanFailure::Failed(error)) => {
+                self.log(
+                    LogLevel::Warn,
+                    &tr!(
+                        "медиатека: сканирование не удалось: {}",
+                        "library: scan failed: {}",
+                        error
+                    ),
+                );
+                self.toast(tr!(
+                    "Не удалось просканировать медиатеку: {}",
+                    "Could not scan the media library: {}",
+                    error
+                ));
+                return;
+            }
+        };
+        let (added, removed) = {
+            let Ok(store) = self.store.lock() else {
+                return;
+            };
+            let existing = store.movies().unwrap_or_default();
+            let plan = plan_media_scan(&existing, &scan.videos, scan.access, scan.complete);
+            let mut added = 0usize;
+            let mut removed = 0usize;
+            for picked in &plan.add {
+                let movie = Movie {
+                    id: format!("mv-{}", platform::random_hex(6)),
+                    name: picked.name.clone(),
+                    path: picked.path.clone(),
+                    size_bytes: picked.size_bytes,
+                    duration_ms: picked.duration_ms,
+                    sha256: None,
+                    added_at_millis: now_millis(),
+                    last_played_at_millis: None,
+                    played: false,
+                };
+                match store.upsert_movie(&movie) {
+                    Ok(()) => added += 1,
+                    Err(error) => self.log(
+                        LogLevel::Warn,
+                        &tr!(
+                            "медиатека: не удалось сохранить «{}»: {}",
+                            "library: could not save \"{}\": {}",
+                            movie.name,
+                            error
+                        ),
+                    ),
+                }
+            }
+            for id in &plan.remove_ids {
+                match store.delete_movie(id) {
+                    Ok(()) => removed += 1,
+                    Err(error) => self.log(
+                        LogLevel::Warn,
+                        &tr!(
+                            "медиатека: не удалось удалить исчезнувший фильм {}: {}",
+                            "library: could not remove the missing movie {}: {}",
+                            id,
+                            error
+                        ),
+                    ),
+                }
+            }
+            (added, removed)
+        };
+        self.refresh_movies();
+        self.log(
+            LogLevel::Info,
+            &tr!(
+                "медиатека: скан готов — найдено {}, добавлено {}, удалено {}",
+                "library: scan complete — found {}, added {}, removed {}",
+                scan.videos.len(),
+                added,
+                removed
+            ),
+        );
+        match scan.access {
+            // Частичный доступ (Android 14) — предупреждаем всегда, иначе
+            // пользователь не поймёт, почему видны не все видео.
+            MediaAccess::Partial => self.toast(tr!(
+                "Доступ к медиа частичный: в библиотеку попали только выбранные видео. Чтобы видеть все файлы, разрешите доступ ко всем фото и видео в настройках Android.",
+                "Media access is partial: only the selected videos were added to the library. To see all files, allow access to all photos and videos in the Android settings."
+            )),
+            _ if manual => self.toast(tr!(
+                "Сканирование завершено: найдено {} видео",
+                "Scan complete: {} videos found",
+                scan.videos.len()
+            )),
+            _ => {}
+        }
     }
 
     fn select_movie_by_id(&self, id: &str) {
@@ -4201,6 +4497,9 @@ impl AppController {
             }
             PlatformEvent::ImagePicked(bytes) => self.handle_image_picked(bytes),
             PlatformEvent::VideoPicked(picked) => self.handle_video_picked(picked),
+            PlatformEvent::MediaScanCompleted { manual, result } => {
+                self.handle_media_scan_completed(manual, result);
+            }
             PlatformEvent::NotificationReply(text) => {
                 let text = text.trim().to_string();
                 if text.is_empty() {
@@ -4222,6 +4521,7 @@ impl AppController {
                     } else {
                         // Комната есть, но соединение ещё восстанавливается:
                         // отправим ответ сразу после PeerJoined.
+                        self.persist_pending_reply(&room_id, &text);
                         self.state.borrow_mut().pending_reply = Some((room_id, text));
                         self.log(
                             LogLevel::Info,
@@ -4237,6 +4537,7 @@ impl AppController {
                     }
                 } else if self.restore_last_session() {
                     let pending_room = self.state.borrow().room_id.clone();
+                    self.persist_pending_reply(&pending_room, &text);
                     self.state.borrow_mut().pending_reply = Some((pending_room, text));
                     self.toast(tr!(
                         "Восстанавливаем комнату — ответ отправится после подключения",
@@ -4717,6 +5018,9 @@ fn register_callbacks(ui: &AppWindow) {
     });
     ui.on_pick_movie(|| {
         with_app(|app| app.pick_movie());
+    });
+    ui.on_scan_library(|| {
+        with_app(|app| app.start_media_scan(true));
     });
     ui.on_select_movie(|id| {
         with_app(|app| app.select_movie_by_id(id.as_str()));
@@ -5236,6 +5540,7 @@ fn run_with_platform(
         events_tx: events_tx.clone(),
         session_epoch: Arc::new(AtomicU64::new(0)),
         image_jobs: Arc::new(AtomicUsize::new(0)),
+        media_scan_in_flight: Arc::new(AtomicBool::new(false)),
         settings: settings.clone(),
         diagnostics: diagnostics.clone(),
         app_backgrounded: app_backgrounded.clone(),
@@ -5291,11 +5596,72 @@ pub fn run_desktop() -> std::result::Result<(), Box<dyn std::error::Error>> {
 
 #[cfg(test)]
 mod tests {
+    use super::platform::{MediaAccess, PickedVideo};
     use super::{
-        is_legacy_pairing_code, resume_position_restorable, resume_setting_key,
+        is_legacy_pairing_code, plan_media_scan, resume_position_restorable, resume_setting_key,
         resume_value_to_store,
     };
     use trainchat_core::model::Movie;
+
+    fn picked(name: &str, path: &str, size: Option<i64>, duration: Option<i64>) -> PickedVideo {
+        PickedVideo {
+            name: name.into(),
+            path: path.into(),
+            size_bytes: size,
+            duration_ms: duration,
+        }
+    }
+
+    #[test]
+    fn media_scan_plan_dedups_by_path_then_name_size_duration() {
+        let mut existing = movie("/storage/Movies/a.mp4", None);
+        existing.name = "a.mp4".into();
+        existing.size_bytes = Some(100);
+        existing.duration_ms = Some(10);
+        let found = vec![
+            // тот же путь — дубль
+            picked("renamed.mp4", "/storage/Movies/a.mp4", Some(100), Some(10)),
+            // другое имя файла на диске, но SAF-запись совпала по метаданным
+            picked("a.mp4", "/storage/DCIM/a.mp4", Some(100), Some(10)),
+            // новый фильм
+            picked("b.mp4", "/storage/Movies/b.mp4", Some(200), Some(20)),
+            // дубль внутри самой выдачи скана
+            picked("b.mp4", "/storage/Movies/b.mp4", Some(200), Some(20)),
+        ];
+        let plan = plan_media_scan(&[existing], &found, MediaAccess::Full, true);
+        assert_eq!(plan.add.len(), 1);
+        assert_eq!(plan.add[0].path, "/storage/Movies/b.mp4");
+        assert!(plan.remove_ids.is_empty());
+    }
+
+    #[test]
+    fn media_scan_plan_requires_size_for_fuzzy_dedup() {
+        let mut existing = movie("/storage/Movies/a.mp4", None);
+        existing.name = "a.mp4".into();
+        let found = vec![picked("a.mp4", "/storage/other/a.mp4", None, None)];
+        let plan = plan_media_scan(&[existing], &found, MediaAccess::Full, true);
+        // Без размера совпадение имени недостаточно: это другой файл.
+        assert_eq!(plan.add.len(), 1);
+    }
+
+    #[test]
+    fn media_scan_plan_removes_missing_only_on_complete_full_access() {
+        let mut gone = movie("/storage/Movies/gone.mp4", None);
+        gone.id = "gone".into();
+        let mut saf = movie("content://media/external/video/media/7", None);
+        saf.id = "saf".into();
+        let existing = vec![gone, saf];
+        // Partial: система скрывает не выбранные файлы — ничего не удаляем.
+        let plan = plan_media_scan(&existing, &[], MediaAccess::Partial, true);
+        assert!(plan.remove_ids.is_empty());
+        // Full, но список обрезан лимитом: отсутствующие могут быть за обрезкой.
+        let plan = plan_media_scan(&existing, &[], MediaAccess::Full, false);
+        assert!(plan.remove_ids.is_empty());
+        // Полный доступ и полный список: файловую запись удаляем, SAF (URI)
+        // скан по пути не представляет — её не трогаем.
+        let plan = plan_media_scan(&existing, &[], MediaAccess::Full, true);
+        assert_eq!(plan.remove_ids, vec!["gone"]);
+    }
 
     fn movie(path: &str, sha256: Option<&str>) -> Movie {
         Movie {

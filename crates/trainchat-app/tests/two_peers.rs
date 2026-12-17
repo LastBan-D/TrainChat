@@ -10,9 +10,13 @@ use std::time::{Duration, Instant};
 
 use tokio::sync::mpsc;
 
-use trainchat_app::engine::{GuestConfig, HOST_ID, HostConfig, NetworkEngine, SessionHandle};
-use trainchat_app::events::{AppEvent, ConnectionStatus};
+use trainchat_app::engine::{
+    GUEST_APPROVAL_TIMEOUT, GuestConfig, HOST_APPROVAL_TIMEOUT, HOST_ID, HostConfig, NetworkEngine,
+    SessionHandle, bind_host_listener_with_fallback,
+};
+use trainchat_app::events::{AppEvent, ConnectionStatus, now_millis};
 use trainchat_app::platform::{EventQueue, Platform, PlatformEvent, WifiCredentials};
+use trainchat_app::session::PendingReply;
 use trainchat_app::settings::AppSettings;
 use trainchat_core::crypto::identity::{DeviceSigner, SoftwareIdentity};
 use trainchat_core::crypto::pairing::PairingPayload;
@@ -2531,5 +2535,147 @@ fn guest_falls_back_to_plain_tcp_when_wifi_connect_and_bind_fail() {
 
     guest_handle.stop();
     host_handle.stop();
+    std::thread::sleep(Duration::from_millis(200));
+}
+
+#[test]
+fn host_restore_on_busy_port_falls_back_and_guest_connects_to_new_port() {
+    // SEC-05a/NET-07: занятый при restore порт — эфемерный fallback, новый
+    // порт виден через SessionHandle::bound_port, гость подключается на него.
+    assert_eq!(HOST_APPROVAL_TIMEOUT, Duration::from_secs(60));
+    assert_eq!(GUEST_APPROVAL_TIMEOUT, Duration::from_secs(90));
+
+    let dir = tempfile::tempdir().unwrap();
+    let host_identity: Arc<dyn DeviceSigner> = Arc::new(SoftwareIdentity::generate());
+    let guest_identity: Arc<dyn DeviceSigner> = Arc::new(SoftwareIdentity::generate());
+    let host_platform = TestPlatform::new(host_identity.clone(), dir.path().join("host"));
+    let guest_platform = TestPlatform::new(guest_identity.clone(), dir.path().join("guest"));
+    let host_store = Arc::new(Mutex::new(Store::open_in_memory().unwrap()));
+    let psk = [91u8; 32];
+    let room_id = room_id_of_psk(&psk);
+    let settings = guest_settings();
+
+    // Занимаем порт и на 0.0.0.0, и (если платформа сообщает адрес интерфейса,
+    // как десктопная по умолчанию) на нём же: bind_host_listener пробует сначала
+    // адрес интерфейса, и на Windows перекрывающиеся привязки ведут себя иначе,
+    // чем на Unix, — занимаем обе ветки, чтобы fallback был неизбежен.
+    let occupied = std::net::TcpListener::bind(("0.0.0.0", 0)).unwrap();
+    let preferred = occupied.local_addr().unwrap().port();
+    let host_lan = host_platform.local_address();
+    let _occupied_specific = host_lan
+        .as_deref()
+        .and_then(|address| std::net::TcpListener::bind((address, preferred)).ok());
+    let bind = bind_host_listener_with_fallback(host_platform.as_ref(), preferred)
+        .expect("fallback на эфемерный порт");
+    assert!(
+        bind.used_fallback,
+        "порт {preferred} занят — нужен fallback"
+    );
+    assert_ne!(bind.port, preferred);
+
+    let engine = NetworkEngine::new().unwrap();
+    let (host_tx, mut host_rx) = mpsc::unbounded_channel();
+    let host_handle = engine
+        .start_host(
+            HostConfig {
+                room_id: room_id.clone(),
+                psk,
+                device_name: "Хост".into(),
+                identity: host_identity.clone(),
+                platform: host_platform,
+                store: host_store,
+                settings: settings.clone(),
+                events: host_tx,
+            },
+            bind.listener,
+        )
+        .unwrap();
+    assert_eq!(host_handle.bound_port(), Some(bind.port));
+
+    let (guest_tx, mut guest_rx) = mpsc::unbounded_channel();
+    // Слушатель после fallback привязан к адресу интерфейса (если задан) или
+    // к 0.0.0.0; в обоих случаях гость идёт на этот адрес.
+    let guest_host = host_lan.unwrap_or_else(|| "127.0.0.1".into());
+    let guest_handle = engine.start_guest(GuestConfig {
+        room_id,
+        psk,
+        host_address: guest_host,
+        port: bind.port,
+        device_name: "Гость".into(),
+        device_id: "guest-fallback-port".into(),
+        identity: guest_identity.clone(),
+        pinned_host_key: Some(host_identity.public_key()),
+        platform: guest_platform,
+        store: Arc::new(Mutex::new(Store::open_in_memory().unwrap())),
+        settings,
+        events: guest_tx,
+        app_backgrounded: Arc::new(AtomicBool::new(false)),
+    });
+    assert_eq!(guest_handle.bound_port(), None, "у гостя слушателя нет");
+
+    approve_next_guest(&host_handle, &mut host_rx);
+    assert!(
+        wait_for(&mut guest_rx, Duration::from_secs(8), |event| {
+            matches!(event, AppEvent::PeerJoined { name, .. } if name == "Хост").then_some(())
+        })
+        .is_some(),
+        "гость должен подключиться к хосту на fallback-порту"
+    );
+
+    guest_handle.stop();
+    host_handle.stop();
+    std::thread::sleep(Duration::from_millis(200));
+}
+
+#[test]
+fn pending_reply_survives_store_reopen_and_handle_clears_it_after_send() {
+    // SEC-05b: быстрый ответ холодного старта лежит в Store settings на диске:
+    // «убийство процесса» выше эмулируется закрытием и повторным открытием БД.
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("chat.db");
+    let psk = [92u8; 32];
+    let room_id = room_id_of_psk(&psk);
+    let now = now_millis();
+    {
+        let store = Store::open(&path).unwrap();
+        PendingReply::new(room_id.clone(), "ответ с холодного старта".into(), now)
+            .unwrap()
+            .save(&store);
+    }
+    let store = Arc::new(Mutex::new(Store::open(&path).unwrap()));
+    let loaded = PendingReply::load(&store.lock().unwrap(), now + 1_000).unwrap();
+    assert_eq!(loaded.room_id, room_id);
+    assert_eq!(loaded.text, "ответ с холодного старта");
+
+    // Точка движка: SessionHandle видит pending reply своей комнаты и чистит
+    // его после успешной отправки (вызывает контроллер, см. сниппет в отчёте).
+    let guest_identity: Arc<dyn DeviceSigner> = Arc::new(SoftwareIdentity::generate());
+    let guest_platform = TestPlatform::new(guest_identity.clone(), dir.path().join("guest"));
+    let engine = NetworkEngine::new().unwrap();
+    let (guest_tx, _guest_rx) = mpsc::unbounded_channel();
+    let guest_handle = engine.start_guest(GuestConfig {
+        room_id: room_id.clone(),
+        psk,
+        host_address: "127.0.0.1".into(),
+        port: 1,
+        device_name: "Гость".into(),
+        device_id: "guest-pending-reply".into(),
+        identity: guest_identity,
+        pinned_host_key: None,
+        platform: guest_platform,
+        store: store.clone(),
+        settings: guest_settings(),
+        events: guest_tx,
+        app_backgrounded: Arc::new(AtomicBool::new(false)),
+    });
+    assert_eq!(
+        guest_handle.pending_reply().map(|reply| reply.text),
+        Some("ответ с холодного старта".into())
+    );
+    guest_handle.clear_pending_reply();
+    assert!(guest_handle.pending_reply().is_none());
+    assert!(PendingReply::load(&store.lock().unwrap(), now + 1_000).is_none());
+
+    guest_handle.stop();
     std::thread::sleep(Duration::from_millis(200));
 }

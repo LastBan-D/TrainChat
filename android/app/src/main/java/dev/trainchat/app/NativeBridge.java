@@ -48,6 +48,8 @@ import java.security.interfaces.ECPublicKey;
 import java.security.spec.ECGenParameterSpec;
 import java.security.spec.ECPoint;
 import java.math.BigInteger;
+import java.util.ArrayDeque;
+import java.util.Deque;
 
 import javax.crypto.Cipher;
 import javax.crypto.KeyGenerator;
@@ -116,11 +118,38 @@ public final class NativeBridge {
         activityRef = new WeakReference<>(activity);
         appContext = activity.getApplicationContext();
         createNotificationChannels(activity);
-        if (Build.VERSION.SDK_INT >= 33
-                && activity.checkSelfPermission("android.permission.POST_NOTIFICATIONS")
-                        != android.content.pm.PackageManager.PERMISSION_GRANTED) {
-            activity.requestPermissions(
-                    new String[] {"android.permission.POST_NOTIFICATIONS"}, 2001);
+        // NOTIF-02: POST_NOTIFICATIONS запрашиваем только после подключения
+        // (см. ensureNotificationPermission в startForegroundService), а не при старте.
+    }
+
+    /** Запрашивает разрешение на уведомления, если ещё не выдано (вызывается при активной комнате). */
+    private static void ensureNotificationPermission() {
+        if (Build.VERSION.SDK_INT < 33) return;
+        Activity activity = activity();
+        if (activity == null) return;
+        if (activity.checkSelfPermission("android.permission.POST_NOTIFICATIONS")
+                == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            return;
+        }
+        activity.requestPermissions(
+                new String[] {"android.permission.POST_NOTIFICATIONS"}, 2001);
+    }
+
+    // NOTIF-01: последние входящие сообщения для MessagingStyle (как в Kotlin 2.4.x).
+    private static final Deque<String[]> CHAT_HISTORY = new ArrayDeque<>();
+
+    private static void rememberChatMessage(String sender, String text) {
+        synchronized (CHAT_HISTORY) {
+            CHAT_HISTORY.addLast(new String[] {sender, text});
+            while (CHAT_HISTORY.size() > 5) {
+                CHAT_HISTORY.removeFirst();
+            }
+        }
+    }
+
+    private static void clearChatHistory() {
+        synchronized (CHAT_HISTORY) {
+            CHAT_HISTORY.clear();
         }
     }
 
@@ -177,6 +206,7 @@ public final class NativeBridge {
         if (manager != null) {
             manager.cancel(NOTIFICATION_CHAT_ID);
         }
+        clearChatHistory();
     }
 
     static void onActivityResult(int requestCode, int resultCode, Intent data) {
@@ -601,6 +631,7 @@ public final class NativeBridge {
     }
 
     public static void startForegroundService(String title, String text) {
+        ensureNotificationPermission();
         Context context = appContext();
         if (context == null) return;
         Intent intent = new Intent(context, TrainChatService.class);
@@ -656,11 +687,23 @@ public final class NativeBridge {
                 .setAllowGeneratedReplies(true)
                 .build();
 
+        rememberChatMessage(sender, text);
+        Notification.MessagingStyle style = new Notification.MessagingStyle(
+                new Notification.Person.Builder().setName("TrainChat").build())
+                .setConversationTitle(sender);
+        synchronized (CHAT_HISTORY) {
+            long now = System.currentTimeMillis();
+            for (String[] entry : CHAT_HISTORY) {
+                style.addMessage(entry[1], now,
+                        new Notification.Person.Builder().setName(entry[0]).build());
+            }
+        }
+
         Notification.Builder builder = new Notification.Builder(context, CHAT_CHANNEL_ID)
                 .setSmallIcon(android.R.drawable.ic_dialog_email)
                 .setContentTitle(sender)
                 .setContentText(text)
-                .setStyle(new Notification.BigTextStyle().bigText(text))
+                .setStyle(style)
                 .setContentIntent(contentIntent)
                 .setAutoCancel(true)
                 .setVisibility(Notification.VISIBILITY_PRIVATE)

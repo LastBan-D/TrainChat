@@ -579,6 +579,8 @@ export component AppWindow inherits Window {
     in-out property <[LogItem]> logs;
     in-out property <string> library-query: "";
     in-out property <string> library-count-text: @tr("Нет видео");
+    // Идёт фоновое сканирование MediaStore (MEDIA-01, см. кнопку «Сканировать»).
+    in-out property <bool> library-scanning: false;
 
     // ── Настройки ─────────────────────────────────────────────────────
     in-out property <bool> pause-in-background: true;
@@ -650,6 +652,7 @@ export component AppWindow inherits Window {
     callback copy-selected();
 
     callback pick-movie();
+    callback scan-library();
     callback select-movie(string);
     callback player-play();
     callback player-pause();
@@ -2036,7 +2039,11 @@ export component AppWindow inherits Window {
                     padding-bottom: 2px;
                     spacing: 8px;
                     Text { text: root.library-count-text; color: Theme.on-surface-variant; font-size: 12px; font-weight: 500; vertical-alignment: center; horizontal-stretch: 1; }
-                    TcTextButton { text: @tr("Сканировать"); clicked => { root.pick-movie(); } }
+                    TcTextButton {
+                        text: root.library-scanning ? @tr("Сканирование…") : @tr("Сканировать");
+                        enabled: !root.library-scanning;
+                        clicked => { root.scan-library(); }
+                    }
                 }
 
                 if root.movies.length == 0 : Rectangle {

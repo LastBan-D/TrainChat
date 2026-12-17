@@ -24,12 +24,132 @@ pub mod desktop;
 pub mod android;
 
 /// Выбранный пользователем видеофайл (URI на Android, путь на десктопе).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PickedVideo {
     pub name: String,
     pub path: String,
     pub size_bytes: Option<i64>,
     pub duration_ms: Option<i64>,
+}
+
+/// Уровень доступа к медиатеке устройства при сканировании (MEDIA-01).
+/// `Partial` — Android 14+: пользователь выбрал лишь часть видео
+/// (`READ_MEDIA_VISUAL_USER_SELECTED`), остальные скрыты системой.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MediaAccess {
+    Full,
+    Partial,
+    None,
+}
+
+/// Результат автосканирования медиатеки (Android MediaStore, MEDIA-01).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MediaScanResult {
+    pub videos: Vec<PickedVideo>,
+    pub access: MediaAccess,
+    /// `false` — список обрезан лимитом скана (200): отсутствующие записи
+    /// удалять нельзя, их может скрывать только обрезка.
+    pub complete: bool,
+}
+
+/// Причина отказа автосканирования медиатеки (MEDIA-01): UI превращает её
+/// в понятный тост на текущем языке, а не показывает сырой текст платформы.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MediaScanFailure {
+    /// Нет разрешения на доступ к медиа: Java-мост уже запросил его у
+    /// пользователя, следующий скан (после выдачи) увидит файлы.
+    AccessDenied,
+    /// Платформа не умеет сканировать (десктоп и тесты).
+    Unsupported,
+    /// Прочие ошибки платформы (нет контекста, сбой запроса и т.п.).
+    Failed(String),
+}
+
+/// Разбирает ответ `MediaStoreBridge.scanVideos` (MEDIA-01).
+///
+/// Формат: первая строка — заголовок `v1\t<full|partial|none|error>\t<complete>`,
+/// далее строки видео `path\tname\tsize\tduration` (`-1` — неизвестно).
+/// Поля экранируются в Java (`\` → `\\`, переводы строки/табы — `\\n`/`\\t`).
+pub fn parse_media_scan(text: &str) -> std::result::Result<MediaScanResult, MediaScanFailure> {
+    let mut lines = text.lines();
+    let header = lines
+        .next()
+        .ok_or_else(|| MediaScanFailure::Failed("пустой ответ MediaStore".into()))?;
+    let mut fields = header.split('\t');
+    let (access, complete) = match (fields.next(), fields.next(), fields.next()) {
+        (Some("v1"), Some(level), complete) => {
+            let complete = complete == Some("1");
+            let access = match level {
+                "none" => return Err(MediaScanFailure::AccessDenied),
+                "error" => {
+                    let detail = lines.next().map(unescape_media_field).unwrap_or_default();
+                    return Err(MediaScanFailure::Failed(if detail.trim().is_empty() {
+                        "ошибка сканирования MediaStore".into()
+                    } else {
+                        detail
+                    }));
+                }
+                "full" => MediaAccess::Full,
+                "partial" => MediaAccess::Partial,
+                other => {
+                    return Err(MediaScanFailure::Failed(format!(
+                        "неожиданный уровень доступа MediaStore: {other}"
+                    )));
+                }
+            };
+            (access, complete)
+        }
+        _ => {
+            return Err(MediaScanFailure::Failed(
+                "неожиданный формат ответа MediaStore".into(),
+            ));
+        }
+    };
+    let mut videos = Vec::new();
+    for line in lines {
+        if line.is_empty() {
+            continue;
+        }
+        let fields: Vec<&str> = line.split('\t').collect();
+        if fields.len() != 4 {
+            continue;
+        }
+        let path = unescape_media_field(fields[0]);
+        if path.trim().is_empty() {
+            continue;
+        }
+        let positive = |raw: &str| raw.trim().parse::<i64>().ok().filter(|value| *value > 0);
+        videos.push(PickedVideo {
+            path,
+            name: unescape_media_field(fields[1]),
+            size_bytes: positive(fields[2]),
+            duration_ms: positive(fields[3]),
+        });
+    }
+    Ok(MediaScanResult {
+        videos,
+        access,
+        complete,
+    })
+}
+
+fn unescape_media_field(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars();
+    while let Some(char) = chars.next() {
+        if char != '\\' {
+            out.push(char);
+            continue;
+        }
+        match chars.next() {
+            Some('n') => out.push('\n'),
+            Some('t') => out.push('\t'),
+            Some('r') => out.push('\r'),
+            Some(other) => out.push(other),
+            None => out.push('\\'),
+        }
+    }
+    out
 }
 
 /// IPv4-адрес не-loopback интерфейса с длиной сетевого префикса
@@ -99,6 +219,12 @@ pub enum PlatformEvent {
     QrScanned(String),
     ImagePicked(Vec<u8>),
     VideoPicked(PickedVideo),
+    /// Завершение фонового автосканирования медиатеки (MEDIA-01):
+    /// `manual` — скан запущен кнопкой «Сканировать», а не открытием экрана.
+    MediaScanCompleted {
+        manual: bool,
+        result: std::result::Result<MediaScanResult, MediaScanFailure>,
+    },
     NotificationReply(String),
     OpenChat,
     Foreground(bool),
@@ -135,6 +261,19 @@ pub trait Platform: Send + Sync {
     fn pick_video(&self) -> bool {
         false
     }
+    /// Автосканирование медиатеки устройства (MEDIA-01, Android MediaStore).
+    ///
+    /// Блокирующий вызов (запрос к ContentResolver по до 200 видео):
+    /// вызывать только из фонового потока, результат приходит на UI через
+    /// [`PlatformEvent::MediaScanCompleted`] (см. `push_event`).
+    /// По умолчанию не поддерживается (десктоп/тесты): фильмы добавляются
+    /// только ручным выбором файла.
+    fn scan_media_store(&self) -> std::result::Result<MediaScanResult, MediaScanFailure> {
+        Err(MediaScanFailure::Unsupported)
+    }
+    /// Кладёт событие в очередь платформы. Нужно фоновой задаче сканирования,
+    /// чтобы вернуть результат на UI-поток без блокировки Slint-цикла.
+    fn push_event(&self, _event: PlatformEvent) {}
     fn copy_text(&self, text: &str);
     /// Копирует приватный текст (код комнаты, сообщение): на Android такой
     /// клип помечается sensitive и по возможности очищается автоматически.
@@ -401,8 +540,9 @@ pub fn default_device_name() -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        LocalIfaceAddress, MediaCommand, jni_call_failed, media_command_from_jni,
-        parse_local_addresses, select_room_interface,
+        LocalIfaceAddress, MediaAccess, MediaCommand, MediaScanFailure, PickedVideo,
+        jni_call_failed, media_command_from_jni, parse_local_addresses, parse_media_scan,
+        select_room_interface,
     };
     use std::net::Ipv4Addr;
 
@@ -482,6 +622,62 @@ mod tests {
         assert!(jni_call_failed(Err::<bool, _>(
             "exception_check unavailable"
         )));
+    }
+
+    #[test]
+    fn media_scan_parses_full_and_partial_results() {
+        let scan = parse_media_scan(
+            "v1\tfull\t1\n/storage/emulated/0/Movies/a.mp4\ta.mp4\t12345\t90000\n",
+        )
+        .expect("full scan");
+        assert_eq!(scan.access, MediaAccess::Full);
+        assert!(scan.complete);
+        assert_eq!(
+            scan.videos,
+            vec![PickedVideo {
+                path: "/storage/emulated/0/Movies/a.mp4".into(),
+                name: "a.mp4".into(),
+                size_bytes: Some(12345),
+                duration_ms: Some(90000),
+            }]
+        );
+
+        let scan = parse_media_scan("v1\tpartial\t0\n/storage/x.mkv\tx.mkv\t-1\t-1\nbad-line\n")
+            .expect("partial scan");
+        assert_eq!(scan.access, MediaAccess::Partial);
+        assert!(!scan.complete);
+        assert_eq!(scan.videos.len(), 1);
+        assert_eq!(scan.videos[0].size_bytes, None);
+        assert_eq!(scan.videos[0].duration_ms, None);
+    }
+
+    #[test]
+    fn media_scan_maps_denied_error_and_bad_header() {
+        assert_eq!(
+            parse_media_scan("v1\tnone\t0\n"),
+            Err(MediaScanFailure::AccessDenied)
+        );
+        assert_eq!(
+            parse_media_scan("v1\terror\t0\nнет контекста приложения"),
+            Err(MediaScanFailure::Failed("нет контекста приложения".into()))
+        );
+        assert!(matches!(
+            parse_media_scan(""),
+            Err(MediaScanFailure::Failed(_))
+        ));
+        assert!(matches!(
+            parse_media_scan("garbage\n"),
+            Err(MediaScanFailure::Failed(_))
+        ));
+    }
+
+    #[test]
+    fn media_scan_unescapes_java_escaped_fields() {
+        // В wire-формате таб/перевод строки/backslash в имени экранированы Java.
+        let scan =
+            parse_media_scan("v1\tfull\t1\n/m/a\\tb.mp4\tim\\nya\\\\x.mp4\t5\t6\n").expect("scan");
+        assert_eq!(scan.videos[0].path, "/m/a\tb.mp4");
+        assert_eq!(scan.videos[0].name, "im\nya\\x.mp4");
     }
 
     // Полный round-trip (Java бросает исключение → Rust его видит и чистит →

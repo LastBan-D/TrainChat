@@ -16,14 +16,17 @@ use trainchat_core::crypto::identity::{DeviceSigner, PUBLIC_KEY_SIZE, validate_p
 use trainchat_core::error::{Error, Result};
 
 use super::{
-    EventQueue, LocalIfaceAddress, Platform, PlatformEvent, WifiCredentials, detect_local_ipv4,
-    jni_call_failed, parse_local_addresses, random_hex, select_room_interface,
+    EventQueue, LocalIfaceAddress, MediaScanFailure, MediaScanResult, Platform, PlatformEvent,
+    WifiCredentials, detect_local_ipv4, jni_call_failed, parse_local_addresses, parse_media_scan,
+    random_hex, select_room_interface,
 };
 
 const BRIDGE: &str = "dev/trainchat/app/NativeBridge";
 const PLAYER: &str = "dev/trainchat/app/PlayerBridge";
 /// Wi-Fi-мост (LocalOnlyHotspot, WifiNetworkSpecifier, привязка сокетов).
 const WIFI: &str = "dev/trainchat/app/WifiBridge";
+/// Мост автосканирования медиатеки (MediaStore, MEDIA-01).
+const MEDIA: &str = "dev/trainchat/app/MediaStoreBridge";
 
 static ANDROID_EVENTS: OnceLock<EventQueue> = OnceLock::new();
 
@@ -646,6 +649,24 @@ impl Platform for AndroidPlatform {
     fn pick_video(&self) -> bool {
         self.jni.call_void(BRIDGE, "pickVideo", "()V");
         true
+    }
+
+    fn scan_media_store(&self) -> std::result::Result<MediaScanResult, MediaScanFailure> {
+        // Блокирующий запрос к ContentResolver — вызывающий обязан быть
+        // фоновым потоком (см. start_media_scan в lib.rs). При отсутствии
+        // разрешения Java-мост сам запрашивает его через Activity и
+        // возвращает заголовок `none` → AccessDenied.
+        let text = self
+            .jni
+            .call_string(MEDIA, "scanVideos", "()Ljava/lang/String;")
+            .ok_or_else(|| {
+                MediaScanFailure::Failed("MediaStoreBridge.scanVideos недоступен".into())
+            })?;
+        parse_media_scan(&text)
+    }
+
+    fn push_event(&self, event: PlatformEvent) {
+        self.events.push(event);
     }
 
     fn copy_text(&self, text: &str) {

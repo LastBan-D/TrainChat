@@ -10,8 +10,9 @@ use std::time::Instant;
 use trainchat_core::crypto::identity::DeviceSigner;
 
 use super::{
-    EventQueue, PickedVideo, Platform, PlatformEvent, WifiCredentials, default_device_name,
-    load_or_create_file_key, load_or_create_identity, random_hex,
+    EventQueue, MediaScanFailure, MediaScanResult, PickedVideo, Platform, PlatformEvent,
+    WifiCredentials, default_device_name, load_or_create_file_key, load_or_create_identity,
+    random_hex,
 };
 
 pub struct DesktopPlatform {
@@ -176,6 +177,16 @@ impl Platform for DesktopPlatform {
             duration_ms: None,
         }));
         true
+    }
+
+    // MEDIA-01: автосканирования MediaStore на десктопе нет — медиатека
+    // пополняется только ручным выбором файла (pick_video).
+    fn scan_media_store(&self) -> std::result::Result<MediaScanResult, MediaScanFailure> {
+        Err(MediaScanFailure::Unsupported)
+    }
+
+    fn push_event(&self, event: PlatformEvent) {
+        self.events.push(event);
     }
 
     fn copy_text(&self, text: &str) {
