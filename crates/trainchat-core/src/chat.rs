@@ -545,6 +545,149 @@ mod tests {
         assert_eq!(assembler.pending_count(), 16);
     }
 
+    /// Детерминированный xorshift64* PRNG для fuzz-векторов (TEST-07):
+    /// фиксированный seed, без зависимости от rand.
+    struct FuzzRng(u64);
+
+    impl FuzzRng {
+        fn new(seed: u64) -> Self {
+            Self(seed | 1)
+        }
+
+        fn next_u64(&mut self) -> u64 {
+            let mut x = self.0;
+            x ^= x >> 12;
+            x ^= x << 25;
+            x ^= x >> 27;
+            self.0 = x;
+            x.wrapping_mul(0x2545_F491_4F6C_DD1D)
+        }
+
+        fn below(&mut self, n: usize) -> usize {
+            (self.next_u64() % n as u64) as usize
+        }
+
+        fn byte(&mut self) -> u8 {
+            (self.next_u64() >> 56) as u8
+        }
+    }
+
+    #[test]
+    fn fuzz_image_chunk_parameters_never_panic_and_stay_bounded() {
+        let totals = [0u32, 1, 2, 3, 16, 17, 100, u32::MAX];
+        let sizes = [
+            0usize,
+            1,
+            100,
+            IMAGE_CHUNK_BYTES,
+            IMAGE_CHUNK_BYTES + 1024,
+            IMAGE_CHUNK_BYTES + 1025,
+            MAX_CHAT_IMAGE_BYTES + 1,
+            1_000_000,
+        ];
+        let mut rng = FuzzRng::new(0x1A6E_0001);
+        let mut rejected = 0usize;
+        for _ in 0..2000 {
+            let total = totals[rng.below(totals.len())];
+            let index = (rng.next_u64() as u32) % 20;
+            let size = sizes[rng.below(sizes.len())];
+            let data = vec![rng.byte(); size];
+            let mut assembler = ImageAssembler::new();
+            let result = assembler.receive_chunk("m", index, total, &data);
+            let invalid = total == 0
+                || total as usize > MAX_IMAGE_CHUNKS
+                || index >= total
+                || data.is_empty()
+                || data.len() > IMAGE_CHUNK_BYTES + 1024;
+            if invalid {
+                assert!(result.is_err(), "index={index} total={total} size={size}");
+                rejected += 1;
+            }
+            if let Ok(Some(image)) = &result {
+                assert!(image.len() <= MAX_CHAT_IMAGE_BYTES);
+                assert!(validate_image(image).is_ok());
+            }
+            assert!(assembler.pending_count() <= 16);
+        }
+        assert!(
+            rejected > 1000,
+            "большинство случайных параметров невалидны"
+        );
+
+        // Граница размера чанка: +1024 байт запаса проходит, +1025 — нет.
+        let mut assembler = ImageAssembler::new();
+        let at_limit = vec![7u8; IMAGE_CHUNK_BYTES + 1024];
+        assert!(assembler.receive_chunk("b1", 0, 2, &at_limit).is_ok());
+        assert!(
+            assembler
+                .receive_chunk("b2", 0, 2, &vec![7u8; IMAGE_CHUNK_BYTES + 1025])
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn fuzz_mutated_image_chunk_sequences_never_panic() {
+        let image = png_bytes(64, 48);
+        let chunks = split_image_chunks(&image, 16).unwrap();
+        let mut rng = FuzzRng::new(0x1A6E_5EED);
+        for round in 0..200 {
+            let message_id = format!("fuzz-api{round}");
+            let mut assembler = ImageAssembler::new();
+            // Случайная последовательность: порядок, дубли, битые total/index,
+            // подмешанные oversize-чанки. Главное — нет паник и лимиты целы.
+            for _ in 0..40 {
+                let at = rng.below(chunks.len());
+                let index = [at as u32, u32::MAX, 0, 17][rng.below(4)];
+                let total = [chunks.len() as u32, 0, 1, 16, 17, u32::MAX][rng.below(6)];
+                let mut data = chunks[at].clone();
+                if rng.below(4) == 0 {
+                    data = vec![rng.byte(); (rng.next_u64() as usize) % 300_000];
+                }
+                if let Ok(Some(assembled)) =
+                    assembler.receive_chunk(&message_id, index, total, &data)
+                {
+                    assert!(assembled.len() <= MAX_CHAT_IMAGE_BYTES);
+                    // Завершённая сборка обязана быть валидным изображением.
+                    assert!(validate_image(&assembled).is_ok());
+                }
+                assert!(assembler.pending_count() <= 16);
+            }
+        }
+
+        // Накопление сверх MAX_CHAT_IMAGE_BYTES отклоняется и сбрасывает запись.
+        let mut assembler = ImageAssembler::new();
+        let full = vec![9u8; IMAGE_CHUNK_BYTES];
+        let mut rejected = false;
+        for index in 0..MAX_IMAGE_CHUNKS as u32 {
+            if assembler
+                .receive_chunk("big", index, MAX_IMAGE_CHUNKS as u32, &full)
+                .is_err()
+            {
+                rejected = true;
+                break;
+            }
+        }
+        assert!(rejected, "16×48 КБ не должны влезать в лимит изображения");
+        assert!(!assembler.is_pending("big"));
+
+        // Фазз самого validate_image: случайные заголовки PNG.
+        let mut rng = FuzzRng::new(0x0916_5EED);
+        for _ in 0..2000 {
+            let mut bytes = (0..rng.below(120)).map(|_| rng.byte()).collect::<Vec<u8>>();
+            if rng.below(2) == 0 && bytes.len() >= 24 {
+                bytes[..8].copy_from_slice(&[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
+                let width = rng.next_u64() as u32;
+                let height = rng.next_u64() as u32;
+                bytes[16..20].copy_from_slice(&width.to_be_bytes());
+                bytes[20..24].copy_from_slice(&height.to_be_bytes());
+            }
+            if let Ok(info) = validate_image(&bytes) {
+                assert!(info.width <= MAX_IMAGE_SIDE && info.height <= MAX_IMAGE_SIDE);
+                assert!(bytes.len() <= MAX_CHAT_IMAGE_BYTES);
+            }
+        }
+    }
+
     #[test]
     fn assembler_rejects_corrupt_assembled_image() {
         let mut assembler = ImageAssembler::new();

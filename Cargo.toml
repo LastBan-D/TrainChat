@@ -4,7 +4,8 @@ members = [
     "crates/trainchat-core",
     "crates/trainchat-app",
 ]
-# UI/platform/app crates are added as they come online.
+# PLAT-01: UI/platform остаются в trainchat-app до релиза 3.0.0 — выделение
+# отдельных крейтов отложено в 3.1, чтобы не ломать Android-сборку перед cutover.
 
 [workspace.package]
 version = "0.1.0"

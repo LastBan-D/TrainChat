@@ -532,3 +532,6 @@ msgstr "Decline"
 
 msgid "Подключить"
 msgstr "Connect"
+
+msgid "Отправить снова"
+msgstr "Send again"

@@ -1,5 +1,10 @@
 # TrainChat — план развития и выпуска
 
+> **Архив (Kotlin 2.4.x).** Этот план описывает завершённый стек 2.4.x. Актуальный
+> перенос на Rust + Slint и его статус — в
+> [`docs/rust-rewrite-migration-plan.md`](docs/rust-rewrite-migration-plan.md);
+> текущий релизный процесс — в [`RELEASE.md`](RELEASE.md).
+
 - **Статус:** этапы 0–6 закрыты. Одобренный объём этапа 7 включён в 2.4.0 через R6-02. **По решению владельца от 16.12.2026 ручные проверки исключены из релизного gate:** приёмка 2.4.0 выполнена автономно автоматическими тестами, instrumentation на двух AVD API 31/36, process-death/release smoke, hosted CI и проверкой опубликованного APK. Релиз 2.4.0 опубликован. Полный построчный аудит: `docs/reviews/2026-12-15-full-plan-audit.md`.
 - **Опубликованный релиз:** тег `v2.4.0` на merge-коммите `e0f7b676372311be53feb57d53056a632c7b01e5` (`master`), GitHub Release: https://github.com/LastBan-D/TrainChat/releases/tag/v2.4.0. APK из `master`: SHA-256 `c07f8a9c0a11b0a43c365c35cc9d561fd456a7d565aae3e00b1eabb8e3daa0ce` (6 842 259 bytes), AAB SHA-256 `23030ab761186471bb5b2d20251083be68027b1065477e51eebc597ab7f75d7d` (9 112 067 bytes); сертификат CN=TrainChat `57924ea72ad0e2a935d0d7928acc9275f1c3e767f8c0600db5e0418ff1cb7d9d`. Скачанный из GitHub Release APK совпал по SHA-256 и установлен поверх 2.3.3 на API 31/36.
 - **Предыдущие кандидаты:** `1e1d463` (APK `7546850c…`), `afe163b` (`8edb0813…`), `8995b5f` (`208cec8d…`), `e5eaeaa`/`a845513` — исторические, заменены финальной сборкой из `master`.

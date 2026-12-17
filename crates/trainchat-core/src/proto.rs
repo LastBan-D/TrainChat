@@ -617,6 +617,133 @@ mod tests {
         ));
     }
 
+    /// Детерминированный xorshift64* PRNG для fuzz-векторов (TEST-07):
+    /// фиксированный seed, без зависимости от rand.
+    struct FuzzRng(u64);
+
+    impl FuzzRng {
+        fn new(seed: u64) -> Self {
+            Self(seed | 1)
+        }
+
+        fn next_u64(&mut self) -> u64 {
+            let mut x = self.0;
+            x ^= x >> 12;
+            x ^= x << 25;
+            x ^= x >> 27;
+            self.0 = x;
+            x.wrapping_mul(0x2545_F491_4F6C_DD1D)
+        }
+
+        fn byte(&mut self) -> u8 {
+            (self.next_u64() >> 56) as u8
+        }
+
+        fn below(&mut self, n: usize) -> usize {
+            (self.next_u64() % n as u64) as usize
+        }
+    }
+
+    #[test]
+    fn fuzz_mutated_cbor_frames_never_panic() {
+        let bases: Vec<Vec<u8>> = vec![
+            encode_message(&Message::Ping {
+                nonce: 42,
+                sent_at_nanos: 1_700_000_000_000,
+            })
+            .unwrap(),
+            encode_message(&Message::Chat {
+                id: "m1".into(),
+                text: "привет, это длинный текст для мутаций".into(),
+                sent_at_millis: 1_700_000_000_000,
+                reply_to: None,
+                image: None,
+                image_chunks: None,
+                sender_id: Some("guest".into()),
+                sender_name: Some("Гость".into()),
+                sender_key: Some(Bytes(vec![4u8; 65])),
+                signature: Some(Bytes(vec![0x30, 0x44])),
+            })
+            .unwrap(),
+            encode_message(&Message::ChatImageChunk {
+                message_id: "m2".into(),
+                index: 3,
+                total: 16,
+                data: Bytes((0..512u32).map(|i| (i % 251) as u8).collect()),
+                sender_id: None,
+                sender_key: None,
+                signature: None,
+            })
+            .unwrap(),
+        ];
+        for base in &bases {
+            assert!(decode_message(base).is_ok());
+        }
+
+        let mut rng = FuzzRng::new(0xC0FF_EE01);
+        let mut errors = 0usize;
+        for _ in 0..4000 {
+            let mut frame = bases[rng.below(bases.len())].clone();
+            match rng.below(5) {
+                0 => {
+                    // Переворот нескольких байт (в т.ч. внутри строк/заголовков).
+                    for _ in 0..=rng.below(8) {
+                        if !frame.is_empty() {
+                            let at = rng.below(frame.len());
+                            frame[at] = rng.byte();
+                        }
+                    }
+                }
+                1 => frame.truncate(rng.below(frame.len() + 1)),
+                2 => {
+                    let extra: Vec<u8> = (0..rng.below(64)).map(|_| rng.byte()).collect();
+                    frame.extend(extra);
+                }
+                3 => {
+                    let at = rng.below(frame.len() + 1);
+                    let patch: Vec<u8> = (0..rng.below(32)).map(|_| rng.byte()).collect();
+                    frame.splice(at..at, patch);
+                }
+                _ => frame = (0..rng.below(300)).map(|_| rng.byte()).collect(),
+            }
+            match decode_message(&frame) {
+                Ok(message) => {
+                    // Успешно распознанное обязано укладываться в лимит кадра.
+                    let encoded = encode_message(&message).unwrap();
+                    assert!(encoded.len() <= MAX_PAYLOAD_SIZE);
+                }
+                Err(_) => errors += 1,
+            }
+        }
+        assert!(errors > 0, "мутации должны давать ошибки декодирования");
+
+        // Враждебные CBOR-заголовки: гигантские заявленные длины и вложенность.
+        let hostile: Vec<Vec<u8>> = vec![
+            vec![0x5b, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff], // bytes, len u64::MAX
+            vec![0x7b, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff], // text, len u64::MAX
+            vec![0x9b, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff], // array, len u64::MAX
+            vec![0xbb, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff], // map, len u64::MAX
+            vec![0x9f, 0x9f, 0x9f, 0x9f],                               // незакрытые массивы
+            vec![0x1a, 0x00],                                           // оборванный varint
+            vec![0xff],                                                 // break вне контекста
+            {
+                let mut nested = vec![0x81u8; 256];
+                nested.push(0x01);
+                nested
+            },
+        ];
+        for frame in &hostile {
+            assert!(decode_message(frame).is_err(), "frame={frame:02x?}");
+        }
+
+        // Превышение лимита отклоняется до парсинга, случайные данные не исключение.
+        let oversized: Vec<u8> = (0..=MAX_PAYLOAD_SIZE).map(|_| rng.byte()).collect();
+        assert!(matches!(
+            decode_message(&oversized),
+            Err(Error::FrameTooLarge(_, _))
+        ));
+    }
+
     #[test]
     fn media_info_same_as() {
         let a = MediaInfo {

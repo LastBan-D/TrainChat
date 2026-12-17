@@ -23,7 +23,7 @@ use std::time::{Duration, Instant};
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use slint::{Image, Model, ModelRc, SharedString, VecModel};
+use slint::{Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, VecModel};
 use tokio::sync::mpsc;
 
 use trainchat_core::chat::needs_chunks;
@@ -41,8 +41,8 @@ use trainchat_core::storage::Store;
 use engine::{GuestConfig, HOST_ID, HostConfig, SessionHandle, build_anchor_message};
 use events::{AppEvent, ConnectionStatus, now_millis};
 use media_util::{
-    bytes_to_slint_image, compress_image_for_chat, format_clock, format_duration, format_relative,
-    make_qr_image, make_small_preview, media_info_of_movie,
+    compress_image_for_chat, format_clock, format_duration, format_relative, make_qr_image,
+    make_small_preview, media_info_of_movie,
 };
 use platform::{
     MediaAccess, MediaCommand, MediaScanFailure, PickedVideo, Platform, PlatformEvent,
@@ -360,6 +360,222 @@ fn media_warning_text(warning: MediaWarning) -> &'static str {
 /// Максимальная длина текста сообщения/правки (как в приёмнике движка).
 const MAX_MESSAGE_CHARS: usize = 4000;
 
+/// CHAT-03: LRU-кэш декодированных превью фото истории (как LRU 4 МБ в Kotlin).
+/// Полноразмерные картинки здесь не хранятся: декодирование выполняется в
+/// фоновом потоке и даёт только thumbnail-превью для пузыря чата.
+const MAX_PREVIEW_CACHE_BYTES: usize = 4 * 1024 * 1024;
+const MAX_PREVIEW_CACHE_ENTRIES: usize = 64;
+
+/// CHAT-03: фоновое декодирование превью в сырые RGBA-байты. `slint::Image`
+/// не `Send`, поэтому картинка собирается уже в UI-потоке из этих байт
+/// (копирование thumbnail — не декодирование). Лимиты размеров повторяют
+/// `media_util::decode_limited` (image-bomb защита не ослабляется):
+/// сторона ≤ 12 000, пикселей ≤ 40 млн, проверка — до полного декодирования.
+fn decode_preview_rgba(raw: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+    use image::GenericImageView;
+    let reader = image::ImageReader::new(std::io::Cursor::new(raw))
+        .with_guessed_format()
+        .ok()?;
+    let (width, height) = reader.into_dimensions().ok()?;
+    const MAX_DECODE_SIDE: u32 = 12_000;
+    const MAX_DECODE_PIXELS: u64 = 40_000_000;
+    if width == 0
+        || height == 0
+        || width > MAX_DECODE_SIDE
+        || height > MAX_DECODE_SIDE
+        || u64::from(width) * u64::from(height) > MAX_DECODE_PIXELS
+    {
+        return None;
+    }
+    let decoded = image::load_from_memory(raw).ok()?;
+    let thumb = decoded.thumbnail(160, 160);
+    let (thumb_w, thumb_h) = thumb.dimensions();
+    Some((thumb_w, thumb_h, thumb.to_rgba8().into_raw()))
+}
+
+/// LRU-кэш превью: доступ/вставка делает запись самой свежей, вытеснение —
+/// с наименее давно использованной. Ограничения — и по числу записей, и по
+/// суммарному объёму RGBA-пикселей.
+#[derive(Default)]
+struct PreviewCache {
+    entries: HashMap<String, (Image, usize)>,
+    /// Порядок от самой старой записи к самой свежей.
+    order: Vec<String>,
+    total_bytes: usize,
+}
+
+impl PreviewCache {
+    fn contains(&self, id: &str) -> bool {
+        self.entries.contains_key(id)
+    }
+
+    fn get(&mut self, id: &str) -> Option<Image> {
+        let image = self.entries.get(id).map(|(image, _)| image.clone())?;
+        if let Some(position) = self.order.iter().position(|entry| entry == id) {
+            let id = self.order.remove(position);
+            self.order.push(id);
+        }
+        Some(image)
+    }
+
+    fn insert(&mut self, id: String, image: Image, bytes: usize) {
+        if bytes > MAX_PREVIEW_CACHE_BYTES {
+            return;
+        }
+        if let Some((_, old_bytes)) = self.entries.insert(id.clone(), (image, bytes)) {
+            self.total_bytes = self.total_bytes.saturating_sub(old_bytes);
+        }
+        self.total_bytes = self.total_bytes.saturating_add(bytes);
+        if let Some(position) = self.order.iter().position(|entry| entry == &id) {
+            self.order.remove(position);
+        }
+        self.order.push(id);
+        while (self.entries.len() > MAX_PREVIEW_CACHE_ENTRIES
+            || self.total_bytes > MAX_PREVIEW_CACHE_BYTES)
+            && self.order.len() > 1
+        {
+            let oldest = self.order.remove(0);
+            if let Some((_, evicted_bytes)) = self.entries.remove(&oldest) {
+                self.total_bytes = self.total_bytes.saturating_sub(evicted_bytes);
+            }
+        }
+    }
+
+    fn remove(&mut self, id: &str) {
+        if let Some((_, bytes)) = self.entries.remove(id) {
+            self.total_bytes = self.total_bytes.saturating_sub(bytes);
+        }
+        self.order.retain(|entry| entry != id);
+    }
+
+    fn clear(&mut self) {
+        self.entries.clear();
+        self.order.clear();
+        self.total_bytes = 0;
+    }
+}
+
+fn local_day(millis: i64) -> Option<chrono::NaiveDate> {
+    use chrono::TimeZone;
+    chrono::Local
+        .timestamp_millis_opt(millis)
+        .single()
+        .map(|value| value.date_naive())
+}
+
+/// CHAT-05: один и тот же локальный календарный день?
+fn same_local_day(first: i64, second: i64) -> bool {
+    match (local_day(first), local_day(second)) {
+        (Some(a), Some(b)) => a == b,
+        _ => false,
+    }
+}
+
+/// CHAT-05: подпись-разделитель даты, как `chatDateLabel` в Kotlin:
+/// «Сегодня»/«Вчера», иначе дата. `now` передаётся явно — для юнит-тестов.
+fn chat_date_label(millis: i64, now_millis: i64, english: bool) -> String {
+    use chrono::TimeZone;
+    let today = if english { "Today" } else { "Сегодня" };
+    let yesterday = if english { "Yesterday" } else { "Вчера" };
+    if same_local_day(millis, now_millis) {
+        return today.into();
+    }
+    if let (Some(day), Some(today_date)) = (local_day(millis), local_day(now_millis))
+        && today_date.pred_opt() == Some(day)
+    {
+        return yesterday.into();
+    }
+    chrono::Local
+        .timestamp_millis_opt(millis)
+        .single()
+        .map(|value| value.format("%d.%m.%Y").to_string())
+        .unwrap_or_else(|| "--.--.----".into())
+}
+
+/// CHAT-05: видна ли подпись даты перед сообщением. Первый день в списке и
+/// каждый новый локальный день получают разделитель.
+fn chat_show_date_label(previous_millis: Option<i64>, millis: i64) -> bool {
+    match previous_millis {
+        None => true,
+        Some(previous) => !same_local_day(previous, millis),
+    }
+}
+
+/// CHAT-05: «у низа» ли лента. Slint `content-y` у `ScrollView` неположителен:
+/// 0 — верх, `-(content − viewport)` — низ.
+fn chat_at_bottom(scroll_y: f32, content_height: f32, visible_height: f32) -> bool {
+    if content_height <= visible_height {
+        return true;
+    }
+    let bottom = -(content_height - visible_height);
+    scroll_y <= bottom + 64.0
+}
+
+/// CHAT-05: автоскролл следует за новыми только в режиме следования (Kotlin
+/// `ChatAutoscrollPolicy`): пользователь, отлиставший вверх, список не уводим.
+fn should_autoscroll(follow_bottom: bool, scroll_pending: bool) -> bool {
+    follow_bottom && scroll_pending
+}
+
+/// CHAT-04: граница текущей чат-сессии (порт Kotlin `ChatSessionBoundary`).
+/// Сообщения, оставшиеся `Failed` раньше границы, не досылаются новому
+/// собеседнику: конец прошлой сессии и «комната без собеседника» сдвигают
+/// границу, `Connected` — только если она ещё не выставлена, промежуточные
+/// состояния (подключение/реконнект) границу не трогают.
+fn next_session_boundary(current: i64, status: &ConnectionStatus, now: i64) -> i64 {
+    match status {
+        ConnectionStatus::Idle | ConnectionStatus::Error(_) | ConnectionStatus::Waiting => now,
+        // Начало сессии с ещё не выставленной границей (гость идёт в
+        // Connecting без предшествующего Idle; сообщения, набранные во
+        // время подключения, должны дослаться в этой же сессии).
+        ConnectionStatus::Connected | ConnectionStatus::Starting | ConnectionStatus::Connecting => {
+            if current == 0 {
+                now
+            } else {
+                current
+            }
+        }
+        ConnectionStatus::AwaitingApproval | ConnectionStatus::Reconnecting => current,
+    }
+}
+
+/// CHAT-04: можно ли дослать `Failed`-сообщение в текущей сессии.
+fn failed_resend_allowed(sent_at_millis: i64, session_boundary: i64) -> bool {
+    sent_at_millis >= session_boundary
+}
+
+/// MEDIA-07: что сделать при получении `host_media` (порт `autoMatchMovie`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum HostMediaPlan {
+    /// Автоподбор: загрузить этот фильм из медиатеки (по id).
+    AutoSelect(String),
+    /// Текущий локальный фильм уже совпадает с хостовым — ничего не трогать.
+    AlreadyMatched,
+    /// Пользователь вручную выбрал другой фильм в этой сессии — не перебивать.
+    ManualDifferent,
+    /// Совпадающего фильма в медиатеке нет.
+    NoMatch,
+}
+
+fn plan_host_media(
+    movies: &[Movie],
+    host_media: &MediaInfo,
+    manual_selected: bool,
+    current_info: Option<&MediaInfo>,
+) -> HostMediaPlan {
+    if current_info.is_some_and(|info| host_media.same_as(info)) {
+        return HostMediaPlan::AlreadyMatched;
+    }
+    match movies
+        .iter()
+        .find(|movie| media_info_of_movie(movie).same_as(host_media))
+    {
+        Some(_) if manual_selected => HostMediaPlan::ManualDifferent,
+        Some(movie) => HostMediaPlan::AutoSelect(movie.id.clone()),
+        None => HostMediaPlan::NoMatch,
+    }
+}
+
 /// Ограничивает фоновые задачи сжатия фото: одновременно декодируется не
 /// более одного выбранного изображения, чтобы серия выборов не привела к OOM.
 struct ImageJobGuard(Arc<AtomicUsize>);
@@ -455,7 +671,25 @@ struct UiState {
     /// Эмодзи, которые поставил локальный пользователь (для снятия реакции).
     my_reactions: HashMap<String, Vec<String>>,
     message_rows: HashMap<String, usize>,
-    images: HashMap<String, Image>,
+    /// CHAT-03: LRU-кэш превью фото (декодирование — в фоне, см.
+    /// `pending_image_decodes`); полноразмер сюда не попадает.
+    images: PreviewCache,
+    /// CHAT-03: очередь фонового декодирования превью:
+    /// (sent_at, id сообщения, байты фото). Декодирует отдельный поток.
+    pending_image_decodes: Vec<(i64, String, Vec<u8>)>,
+    /// CHAT-03: сообщения, декодирование которых уже поставлено в очередь
+    /// или выполняется фоновым потоком (защита от дублей).
+    images_in_flight: Vec<String>,
+    /// CHAT-03: поколение очереди декодирования; сменой комнаты/очисткой
+    /// чата инкрементируется, запоздавшие результаты отбрасываются.
+    image_decode_seq: u64,
+    /// CHAT-04: начало текущей сессии — `Failed` раньше него не досылаем.
+    chat_session_boundary: i64,
+    /// CHAT-05: следует ли лента за новыми сообщениями.
+    follow_bottom: bool,
+    /// CHAT-05: высота контента/вьюпорта ленты с прошлого тика — по ней
+    /// тик отличает ручной скролл пользователя от роста контента.
+    last_chat_content_height: f32,
     rooms: Vec<RoomSummary>,
     movies: Vec<Movie>,
     selected_id: Option<String>,
@@ -464,6 +698,9 @@ struct UiState {
     pending_image: Option<Vec<u8>>,
     last_typing_sent: Option<Instant>,
     host_media: Option<MediaInfo>,
+    /// MEDIA-07: пользователь сам выбрал фильм в этой сессии — автоподбор
+    /// фильма хоста его не перебивает (как `localSelection` в Kotlin).
+    movie_manually_selected: bool,
     local_movie_id: Option<String>,
     current_movie: Option<Movie>,
     player_loaded: bool,
@@ -528,7 +765,13 @@ impl UiState {
             messages: HashMap::new(),
             my_reactions: HashMap::new(),
             message_rows: HashMap::new(),
-            images: HashMap::new(),
+            images: PreviewCache::default(),
+            pending_image_decodes: Vec::new(),
+            images_in_flight: Vec::new(),
+            image_decode_seq: 0,
+            chat_session_boundary: 0,
+            follow_bottom: true,
+            last_chat_content_height: 0.0,
             rooms: Vec::new(),
             movies: Vec::new(),
             selected_id: None,
@@ -537,6 +780,7 @@ impl UiState {
             pending_image: None,
             last_typing_sent: None,
             host_media: None,
+            movie_manually_selected: false,
             local_movie_id: None,
             current_movie: None,
             player_loaded: false,
@@ -583,6 +827,10 @@ struct AppController {
     /// запоздавшие события остановленной сессии не ломают новую комнату.
     session_epoch: Arc<AtomicU64>,
     image_jobs: Arc<AtomicUsize>,
+    /// CHAT-03: занят ли единственный фоновый поток декодирования превью
+    /// истории — новые задачи копятся в очереди состояния и подхватываются
+    /// им по завершении.
+    preview_decode_active: Arc<AtomicBool>,
     /// Идёт ли фоновое сканирование MediaStore (MEDIA-01): повторный запуск
     /// (открытие библиотеки + кнопка) не должен плодить параллельные сканы.
     media_scan_in_flight: Arc<AtomicBool>,
@@ -597,7 +845,7 @@ struct AppController {
     state: RefCell<UiState>,
 }
 
-fn build_item(state: &UiState, message: &ChatMessage) -> MessageItem {
+fn build_item(state: &mut UiState, message: &ChatMessage) -> MessageItem {
     let (reply_author, reply_text) = match message
         .reply_to
         .as_ref()
@@ -630,9 +878,24 @@ fn build_item(state: &UiState, message: &ChatMessage) -> MessageItem {
         .map(|(emoji, count)| format!("{emoji} {count}"))
         .collect::<Vec<_>>()
         .join("  ");
-    let (has_image, image) = match (&message.image, state.images.get(&message.id)) {
-        (Some(_), Some(image)) => (true, image.clone()),
-        _ => (false, Image::default()),
+    let has_cached = message.image.is_some() && state.images.contains(&message.id);
+    let (has_image, image) = if has_cached {
+        (true, state.images.get(&message.id).unwrap_or_default())
+    } else {
+        (false, Image::default())
+    };
+    // CHAT-05: подпись даты — перед первым сообщением нового локального дня.
+    // Предшественник — ближайшее по времени сообщение раньше текущего.
+    let previous_millis = state
+        .messages
+        .values()
+        .filter(|other| other.id != message.id && other.sent_at_millis < message.sent_at_millis)
+        .map(|other| other.sent_at_millis)
+        .max();
+    let date_label = if chat_show_date_label(previous_millis, message.sent_at_millis) {
+        chat_date_label(message.sent_at_millis, now_millis(), is_english())
+    } else {
+        String::new()
     };
     let status = match message.status {
         MessageStatus::Sending => "…",
@@ -650,6 +913,7 @@ fn build_item(state: &UiState, message: &ChatMessage) -> MessageItem {
         id: message.id.clone().into(),
         text: text.into(),
         time: format_clock(message.sent_at_millis).into(),
+        date_label: date_label.into(),
         mine: message.is_mine,
         status: status.into(),
         sender: if message.is_mine || message.is_system {
@@ -825,7 +1089,14 @@ impl AppController {
                 detail = tr!("Собеседник: {}", "Peer: {}", name);
             }
         }
-        self.state.borrow_mut().connection_status = status;
+        {
+            let mut state = self.state.borrow_mut();
+            // CHAT-04: граница сессии для досылки `Failed` (см. `next_session_boundary`).
+            let now = now_millis();
+            state.chat_session_boundary =
+                next_session_boundary(state.chat_session_boundary, &status, now);
+            state.connection_status = status;
+        }
         if let Some(ui) = self.ui() {
             ui.set_status_text(text.into());
             ui.set_status_detail(detail.into());
@@ -898,17 +1169,23 @@ impl AppController {
         self.update_chat_counters();
         self.refresh_sync_label();
         let rows: Vec<(usize, MessageItem)> = {
-            let state = self.state.borrow();
-            state
+            let mut state = self.state.borrow_mut();
+            let ids: Vec<(String, usize)> = state
                 .message_rows
                 .iter()
-                .filter_map(|(id, row)| {
-                    state
-                        .messages
-                        .get(id)
-                        .map(|message| (*row, build_item(&state, message)))
-                })
-                .collect()
+                .map(|(id, row)| (id.clone(), *row))
+                .collect();
+            let mut rows = Vec::with_capacity(ids.len());
+            for (id, row) in ids {
+                if let Some(message) = state.messages.get(&id).cloned() {
+                    // build_item читает превью из кэша и предшественников из
+                    // state.messages: клон сообщения нужен, чтобы не держать
+                    // вложенное заимствование на время сборки строки.
+                    let item = build_item(&mut state, &message);
+                    rows.push((row, item));
+                }
+            }
+            rows
         };
         for (row, item) in rows {
             self.messages_model.set_row_data(row, item);
@@ -1165,6 +1442,12 @@ impl AppController {
             ui.set_player_menu(false);
         }
         if screen == SCREEN_CHAT {
+            // CHAT-05: открытие чата всегда ведёт на последнее сообщение.
+            {
+                let mut state = self.state.borrow_mut();
+                state.follow_bottom = true;
+                state.scroll_pending = true;
+            }
             self.mark_read();
         }
     }
@@ -1279,6 +1562,7 @@ impl AppController {
             ui.set_selected_mine(false);
             ui.set_selected_deleted(false);
             ui.set_selected_has_image(false);
+            ui.set_selected_failed(false);
             ui.set_selected_preview("".into());
             ui.set_has_pending_image(false);
             ui.set_pending_image(Image::default());
@@ -1312,6 +1596,11 @@ impl AppController {
         state.my_reactions.clear();
         state.message_rows.clear();
         state.images.clear();
+        // CHAT-03: инвалидируем очередь фонового декодирования превью.
+        state.pending_image_decodes.clear();
+        state.images_in_flight.clear();
+        state.image_decode_seq = state.image_decode_seq.wrapping_add(1);
+        state.last_chat_content_height = 0.0;
         state.selected_id = None;
         state.reply_to = None;
         state.editing_id = None;
@@ -1321,6 +1610,8 @@ impl AppController {
         state.last_typing_sent = None;
         state.typing_clear_at = None;
         state.scroll_pending = false;
+        // CHAT-05: открываемый чат всегда ведёт на последнее сообщение.
+        state.follow_bottom = true;
         drop(state);
         self.messages_model.clear();
         if let Some(ui) = self.ui() {
@@ -1700,6 +1991,7 @@ impl AppController {
         {
             let mut state = self.state.borrow_mut();
             state.host_media = None;
+            state.movie_manually_selected = false;
             state.peer_id = None;
             state.peer_name = None;
             state.participants.clear();
@@ -2383,17 +2675,28 @@ impl AppController {
     // ── Сообщения ───────────────────────────────────────────────────────
 
     fn upsert_ui_message(&self, message: ChatMessage) {
+        // CHAT-03: декодирование фото НИКОГДА не выполняется здесь (UI-поток):
+        // отсутствующее превью ставит сообщение в очередь фонового потока.
         let needs_image = message.image.is_some() && !message.deleted;
         let mut state = self.state.borrow_mut();
         if needs_image
-            && !state.images.contains_key(&message.id)
+            && !state.images.contains(&message.id)
+            && !state.images_in_flight.contains(&message.id)
+            && !state
+                .pending_image_decodes
+                .iter()
+                .any(|(_, id, _)| id == &message.id)
             && let Some(bytes) = &message.image
-            && let Some(image) = bytes_to_slint_image(bytes)
         {
-            state.images.insert(message.id.clone(), image);
+            state.images_in_flight.push(message.id.clone());
+            state.pending_image_decodes.push((
+                message.sent_at_millis,
+                message.id.clone(),
+                bytes.clone(),
+            ));
         }
         state.messages.insert(message.id.clone(), message.clone());
-        let item = build_item(&state, &message);
+        let item = build_item(&mut state, &message);
         let row = state.message_rows.get(&message.id).copied();
         let is_new = row.is_none();
         match row {
@@ -2406,24 +2709,103 @@ impl AppController {
         }
         if is_new {
             state.scroll_pending = true;
+            // CHAT-05: своё сообщение всегда возвращает ленту вниз.
+            if message.is_mine {
+                state.follow_bottom = true;
+            }
         }
-        let in_chat = state.screen == SCREEN_CHAT;
+        // CHAT-05: у следующего сообщения дата-разделитель мог измениться.
+        let successor_id = if is_new {
+            state
+                .messages
+                .values()
+                .filter(|other| {
+                    other.id != message.id && other.sent_at_millis > message.sent_at_millis
+                })
+                .min_by_key(|other| other.sent_at_millis)
+                .map(|other| other.id.clone())
+        } else {
+            None
+        };
         drop(state);
-        if is_new
-            && in_chat
-            && let Some(ui) = self.ui()
-        {
-            ui.set_chat_scroll_y(1_000_000.0);
+        if let Some(successor_id) = successor_id {
+            self.refresh_ui_message(&successor_id);
         }
+        self.pump_image_decodes();
         self.update_chat_counters();
     }
 
+    /// CHAT-03: запускает фоновый поток декодирования, если он свободен и
+    /// очередь непуста. Один поток декодирует всё по порядку (новые — раньше,
+    /// чтобы видимый низ истории заполнялся первым); UI-поток не участвует.
+    /// Защита от image-bomb — внутри `make_small_preview` (`decode_limited`).
+    fn pump_image_decodes(&self) {
+        if self.preview_decode_active.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let (seq, room_id, mut batch) = {
+            let mut state = self.state.borrow_mut();
+            if state.pending_image_decodes.is_empty() {
+                self.preview_decode_active.store(false, Ordering::SeqCst);
+                return;
+            }
+            let batch = std::mem::take(&mut state.pending_image_decodes);
+            (state.image_decode_seq, state.room_id.clone(), batch)
+        };
+        batch.sort_by_key(|entry| std::cmp::Reverse(entry.0));
+        let active = self.preview_decode_active.clone();
+        std::thread::spawn(move || {
+            for (_, id, bytes) in batch {
+                // Декодирование — вне UI-потока; только превью (thumbnail).
+                // `slint::Image` не `Send`, поэтому поток возвращает сырые
+                // RGBA-байты, а картинку собирает UI-поток в apply.
+                let decoded = decode_preview_rgba(&bytes);
+                let result_id = id.clone();
+                let result_room = room_id.clone();
+                let _ = slint::invoke_from_event_loop(move || {
+                    with_app(|app| app.apply_image_preview(seq, &result_room, &result_id, decoded));
+                });
+            }
+            active.store(false, Ordering::SeqCst);
+            // Подхватить очередь, накопленную во время декодирования.
+            let _ = slint::invoke_from_event_loop(|| {
+                with_app(|app| app.pump_image_decodes());
+            });
+        });
+    }
+
+    /// CHAT-03: результат фонового декодирования одного превью.
+    fn apply_image_preview(
+        &self,
+        seq: u64,
+        room_id: &str,
+        id: &str,
+        decoded: Option<(u32, u32, Vec<u8>)>,
+    ) {
+        {
+            let mut state = self.state.borrow_mut();
+            state.images_in_flight.retain(|entry| entry != id);
+            if state.image_decode_seq != seq || state.room_id != room_id {
+                return;
+            }
+            if let Some((width, height, rgba)) = decoded {
+                let bytes = rgba.len();
+                let buffer =
+                    SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&rgba, width, height);
+                state
+                    .images
+                    .insert(id.to_string(), Image::from_rgba8(buffer), bytes);
+            }
+        }
+        self.refresh_ui_message(id);
+    }
+
     fn refresh_ui_message(&self, id: &str) {
-        let state = self.state.borrow();
-        let Some(message) = state.messages.get(id) else {
+        let mut state = self.state.borrow_mut();
+        let Some(message) = state.messages.get(id).cloned() else {
             return;
         };
-        let item = build_item(&state, message);
+        let item = build_item(&mut state, &message);
         let Some(row) = state.message_rows.get(id).copied() else {
             return;
         };
@@ -2502,6 +2884,130 @@ impl AppController {
         self.clear_composer();
     }
 
+    /// CHAT-04: повторная отправка уже существующего сообщения с сохранением
+    /// его id и времени (как Kotlin `retryInSession`). Вызывающие обязаны
+    /// проверить `failed_resend_allowed` по границе сессии.
+    fn send_existing_message(&self, message: &ChatMessage) -> std::result::Result<bool, String> {
+        let public_key = self.identity.public_key();
+        // Актуальный local_id, а не сохранённый в сообщении: у гостя он
+        // может смениться при reconnect, а подпись обязана идти от нас.
+        let local_id = self.state.borrow().local_id.clone();
+        let (chat, chunks) = engine::build_image_messages(
+            &*self.identity,
+            &local_id,
+            &public_key,
+            &message.id,
+            &message.text,
+            message.sent_at_millis,
+            message.reply_to.as_deref(),
+            message.image.as_deref(),
+        )
+        .map_err(|error| error.to_string())?;
+        let mut ok = false;
+        {
+            let state = self.state.borrow();
+            if state.connected
+                && let Some(session) = &state.session
+            {
+                ok = session.send(chat);
+                if ok {
+                    for chunk in chunks {
+                        if !session.send(chunk) {
+                            ok = false;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        self.set_local_message_status(
+            &message.id,
+            if ok {
+                MessageStatus::Sent
+            } else {
+                MessageStatus::Failed
+            },
+        );
+        Ok(ok)
+    }
+
+    /// CHAT-04: ручная повторная отправка `Failed`-сообщения по тапу.
+    /// Сообщения прошлой сессии (раньше границы) не досылаются.
+    fn retry_message(&self, id: &str) {
+        let (message, boundary, connected) = {
+            let state = self.state.borrow();
+            (
+                state.messages.get(id).cloned(),
+                state.chat_session_boundary,
+                state.connected,
+            )
+        };
+        let Some(message) = message else { return };
+        if !message.is_mine || message.deleted || message.status != MessageStatus::Failed {
+            return;
+        }
+        if !failed_resend_allowed(message.sent_at_millis, boundary) {
+            self.toast(tr!(
+                "Сообщение из прошлой сессии не будет отправлено новому собеседнику",
+                "A message from a previous session will not be sent to a new peer"
+            ));
+            return;
+        }
+        if !connected {
+            self.toast(tr!(
+                "Нет соединения — сообщение не отправлено",
+                "No connection — message not sent"
+            ));
+            return;
+        }
+        match self.send_existing_message(&message) {
+            Ok(true) => {}
+            Ok(false) => self.toast(tr!(
+                "Нет соединения — сообщение не отправлено",
+                "No connection — message not sent"
+            )),
+            Err(error) => self.toast(tr!(
+                "Не удалось подписать сообщение: {}",
+                "Could not sign the message: {}",
+                error
+            )),
+        }
+    }
+
+    /// CHAT-04: после (пере)подключения досылаем только `Failed` текущей
+    /// сессии — раньше границы не уходят новому собеседнику (Kotlin
+    /// `retryFailed(sinceMillis)`).
+    fn retry_failed_messages(&self) {
+        let candidates: Vec<ChatMessage> = {
+            let state = self.state.borrow();
+            if !state.connected {
+                return;
+            }
+            let mut candidates: Vec<ChatMessage> = state
+                .messages
+                .values()
+                .filter(|message| {
+                    message.is_mine
+                        && !message.deleted
+                        && message.status == MessageStatus::Failed
+                        && failed_resend_allowed(
+                            message.sent_at_millis,
+                            state.chat_session_boundary,
+                        )
+                })
+                .cloned()
+                .collect();
+            candidates.sort_by_key(|message| message.sent_at_millis);
+            candidates
+        };
+        for message in candidates {
+            if !self.state.borrow().connected {
+                return;
+            }
+            let _ = self.send_existing_message(&message);
+        }
+    }
+
     /// Возвращает true, если сообщение удалось поставить в очередь отправки.
     fn send_new_message(
         &self,
@@ -2547,18 +3053,8 @@ impl AppController {
         }
         self.upsert_ui_message(message.clone());
 
-        let built = engine::build_image_messages(
-            &*self.identity,
-            &local_id,
-            &public_key,
-            &id,
-            &text,
-            now,
-            reply_to.as_deref(),
-            image.as_deref(),
-        );
-        let (chat, chunks) = match built {
-            Ok(value) => value,
+        let ok = match self.send_existing_message(&message) {
+            Ok(ok) => ok,
             Err(error) => {
                 self.set_local_message_status(&id, MessageStatus::Failed);
                 self.toast(tr!(
@@ -2569,27 +3065,6 @@ impl AppController {
                 return false;
             }
         };
-        let mut ok = false;
-        {
-            let state = self.state.borrow();
-            if let Some(session) = &state.session {
-                ok = session.send(chat);
-                if ok {
-                    for chunk in chunks {
-                        if !session.send(chunk) {
-                            ok = false;
-                            break;
-                        }
-                    }
-                }
-            }
-        }
-        let status = if ok {
-            MessageStatus::Sent
-        } else {
-            MessageStatus::Failed
-        };
-        self.set_local_message_status(&id, status);
         if !ok {
             self.toast(tr!(
                 "Нет соединения — сообщение не отправлено",
@@ -3007,6 +3482,7 @@ impl AppController {
             ui.set_selected_mine(message.is_mine);
             ui.set_selected_deleted(message.deleted);
             ui.set_selected_has_image(message.image.is_some());
+            ui.set_selected_failed(message.status == MessageStatus::Failed);
             ui.set_selected_preview(preview.into());
         }
     }
@@ -3018,6 +3494,7 @@ impl AppController {
             ui.set_selected_mine(false);
             ui.set_selected_deleted(false);
             ui.set_selected_has_image(false);
+            ui.set_selected_failed(false);
             ui.set_selected_preview("".into());
         }
     }
@@ -3041,6 +3518,12 @@ impl AppController {
 
     fn send_greeting(&self) {
         self.send_new_message(tr!("Привет!", "Hello!").into(), None, None);
+    }
+
+    fn retry_selected(&self) {
+        let selected = self.state.borrow().selected_id.clone();
+        let Some(id) = selected else { return };
+        self.retry_message(&id);
     }
 
     fn reply_selected(&self) {
@@ -3198,7 +3681,7 @@ impl AppController {
             }
             // Mutex должен быть освобождён: select_movie_internal тоже блокирует store.
         };
-        self.select_movie_internal(&movie);
+        self.select_movie_internal(&movie, true);
     }
 
     /// Запускает фоновое сканирование медиатеки (MEDIA-01). Блокирующий
@@ -3359,6 +3842,17 @@ impl AppController {
             (added, removed)
         };
         self.refresh_movies();
+        // MEDIA-07: медиатека могла пополниться уже после получения
+        // host_media — повторяем автоподбор/сверку по свежему списку.
+        {
+            let (is_guest, host_media) = {
+                let state = self.state.borrow();
+                (state.role == Role::Guest, state.host_media.clone())
+            };
+            if is_guest && let Some(host_media) = host_media {
+                self.handle_media_changed(Some(host_media), true);
+            }
+        }
         self.log(
             LogLevel::Info,
             &tr!(
@@ -3397,13 +3891,13 @@ impl AppController {
             self.toast(tr!("Фильм не найден", "Movie not found"));
             return;
         };
-        self.select_movie_internal(&movie);
+        self.select_movie_internal(&movie, true);
         if self.state.borrow().player_loaded {
             self.navigate(SCREEN_PLAYER);
         }
     }
 
-    fn select_movie_internal(&self, movie: &Movie) {
+    fn select_movie_internal(&self, movie: &Movie, manual: bool) {
         let info = media_info_of_movie(movie);
         let (role, has_session) = {
             let state = self.state.borrow();
@@ -3447,6 +3941,9 @@ impl AppController {
             state.last_resume_save_at = None;
             state.current_movie = Some(movie.clone());
             state.local_movie_id = Some(movie.id.clone());
+            if manual {
+                state.movie_manually_selected = true;
+            }
             if is_host && has_session {
                 state.host_media = Some(info.clone());
             }
@@ -4059,6 +4556,8 @@ impl AppController {
                     LogLevel::Info,
                     &tr!("участник подключён: {}", "participant connected: {}", name),
                 );
+                // CHAT-04: досылаем только Failed текущей сессии.
+                self.retry_failed_messages();
                 let had_pending_reply = self.state.borrow().pending_reply.is_some();
                 let should_open_chat =
                     std::mem::take(&mut self.state.borrow_mut().pending_open_chat);
@@ -4448,22 +4947,58 @@ impl AppController {
         }
         match media {
             Some(host_media) => {
-                let matching = self
-                    .state
-                    .borrow()
-                    .movies
-                    .iter()
-                    .find(|movie| media_info_of_movie(movie).same_as(&host_media))
-                    .cloned();
-                match matching {
-                    Some(movie) => self.select_movie_internal(&movie),
-                    None => {
-                        self.state.borrow_mut().media_warning =
-                            Some(MediaWarning::HostMovieMissing);
+                // MEDIA-07: автоподбор только если пользователь ещё не выбрал
+                // другой фильм вручную в этой сессии; уже совпадающий фильм
+                // не перезагружаем (иначе каждый MediaUpdate сбрасывал плеер).
+                let (plan, has_current) = {
+                    let state = self.state.borrow();
+                    let current_info = state.current_movie.as_ref().map(media_info_of_movie);
+                    (
+                        plan_host_media(
+                            &state.movies,
+                            &host_media,
+                            state.movie_manually_selected,
+                            current_info.as_ref(),
+                        ),
+                        state.current_movie.is_some(),
+                    )
+                };
+                match plan {
+                    HostMediaPlan::AutoSelect(id) => {
+                        let movie = self
+                            .state
+                            .borrow()
+                            .movies
+                            .iter()
+                            .find(|movie| movie.id == id)
+                            .cloned();
+                        if let Some(movie) = movie {
+                            self.select_movie_internal(&movie, false);
+                        }
+                    }
+                    HostMediaPlan::AlreadyMatched => {
+                        self.state.borrow_mut().media_warning = None;
+                        if let Some(ui) = self.ui() {
+                            ui.set_media_warning("".into());
+                        }
+                    }
+                    HostMediaPlan::ManualDifferent => {
+                        self.state.borrow_mut().media_warning = Some(MediaWarning::FilesDiffer);
                         if let Some(ui) = self.ui() {
                             ui.set_media_warning(
-                                media_warning_text(MediaWarning::HostMovieMissing).into(),
+                                media_warning_text(MediaWarning::FilesDiffer).into(),
                             );
+                        }
+                    }
+                    HostMediaPlan::NoMatch => {
+                        let warning = if has_current {
+                            MediaWarning::FilesDiffer
+                        } else {
+                            MediaWarning::HostMovieMissing
+                        };
+                        self.state.borrow_mut().media_warning = Some(warning);
+                        if let Some(ui) = self.ui() {
+                            ui.set_media_warning(media_warning_text(warning).into());
                         }
                     }
                 }
@@ -4743,13 +5278,12 @@ impl AppController {
             }
         }
 
-        let (screen, player_loaded, mut bounds_visible, scroll_pending, bounds, applied) = {
+        let (screen, player_loaded, mut bounds_visible, bounds, applied) = {
             let state = self.state.borrow();
             (
                 state.screen,
                 state.player_loaded,
                 state.bounds_visible,
-                state.scroll_pending,
                 state.player_bounds,
                 state.applied_bounds,
             )
@@ -4786,9 +5320,34 @@ impl AppController {
             }
         }
 
-        if scroll_pending && screen == SCREEN_CHAT {
-            ui.set_chat_scroll_y(1_000_000.0);
-            self.state.borrow_mut().scroll_pending = false;
+        if screen == SCREEN_CHAT {
+            // CHAT-05: автоскролл следует за низом, пока пользователь сам не
+            // отлистал вверх. Рост контента (новое сообщение) не считается
+            // ручным скроллом: в этот тик режим следования не пересчитываем.
+            let content_height = ui.get_chat_content_height();
+            let visible_height = ui.get_chat_visible_height();
+            let scroll_y = ui.get_chat_scroll_y();
+            let do_scroll = {
+                let mut state = self.state.borrow_mut();
+                let content_changed = (content_height - state.last_chat_content_height).abs() > 1.0;
+                if !state.scroll_pending && !content_changed && visible_height > 0.0 {
+                    state.follow_bottom = chat_at_bottom(scroll_y, content_height, visible_height);
+                }
+                if content_height > 0.0 {
+                    state.last_chat_content_height = content_height;
+                }
+                let do_scroll = should_autoscroll(state.follow_bottom, state.scroll_pending);
+                // Пока лента не измерена (высота 0), запрос на прокрутку не
+                // теряем: применим в ближайшем тике после layout.
+                if content_height > 0.0 {
+                    state.scroll_pending = false;
+                }
+                do_scroll
+            };
+            if do_scroll {
+                // `content-y` неположителен: большой минус — кламп к низу.
+                ui.set_chat_scroll_y(-1_000_000.0);
+            }
         }
         let clear_typing = {
             let state = self.state.borrow();
@@ -5015,6 +5574,9 @@ fn register_callbacks(ui: &AppWindow) {
     });
     ui.on_copy_selected(|| {
         with_app(|app| app.copy_selected());
+    });
+    ui.on_retry_selected(|| {
+        with_app(|app| app.retry_selected());
     });
     ui.on_pick_movie(|| {
         with_app(|app| app.pick_movie());
@@ -5255,6 +5817,7 @@ impl AppController {
                         )
                         .into(),
                         time: "21:03".into(),
+                        date_label: tr!("Сегодня", "Today").into(),
                         mine: false,
                         status: "".into(),
                         sender: "".into(),
@@ -5271,6 +5834,7 @@ impl AppController {
                         id: "m1".into(),
                         text: tr!("Привет! Готов смотреть?", "Hi! Ready to watch?").into(),
                         time: "21:04".into(),
+                        date_label: "".into(),
                         mine: false,
                         status: "".into(),
                         sender: tr!("Аня", "Anna").into(),
@@ -5291,6 +5855,7 @@ impl AppController {
                         )
                         .into(),
                         time: "21:05".into(),
+                        date_label: "".into(),
                         mine: true,
                         status: tr!("доставлено", "delivered").into(),
                         sender: "".into(),
@@ -5307,6 +5872,7 @@ impl AppController {
                         id: "m3".into(),
                         text: tr!("Принято, синхронизация идёт.", "Got it, syncing.").into(),
                         time: "21:06".into(),
+                        date_label: "".into(),
                         mine: false,
                         status: "".into(),
                         sender: tr!("Аня", "Anna").into(),
@@ -5540,6 +6106,7 @@ fn run_with_platform(
         events_tx: events_tx.clone(),
         session_epoch: Arc::new(AtomicU64::new(0)),
         image_jobs: Arc::new(AtomicUsize::new(0)),
+        preview_decode_active: Arc::new(AtomicBool::new(false)),
         media_scan_in_flight: Arc::new(AtomicBool::new(false)),
         settings: settings.clone(),
         diagnostics: diagnostics.clone(),
@@ -5596,12 +6163,16 @@ pub fn run_desktop() -> std::result::Result<(), Box<dyn std::error::Error>> {
 
 #[cfg(test)]
 mod tests {
+    use super::events::ConnectionStatus;
     use super::platform::{MediaAccess, PickedVideo};
     use super::{
-        is_legacy_pairing_code, plan_media_scan, resume_position_restorable, resume_setting_key,
-        resume_value_to_store,
+        HostMediaPlan, PreviewCache, chat_at_bottom, chat_date_label, chat_show_date_label,
+        failed_resend_allowed, is_legacy_pairing_code, media_info_of_movie, next_session_boundary,
+        plan_host_media, plan_media_scan, resume_position_restorable, resume_setting_key,
+        resume_value_to_store, should_autoscroll,
     };
     use trainchat_core::model::Movie;
+    use trainchat_core::proto::MediaInfo;
 
     fn picked(name: &str, path: &str, size: Option<i64>, duration: Option<i64>) -> PickedVideo {
         PickedVideo {
@@ -5721,5 +6292,154 @@ mod tests {
         assert!(resume_position_restorable(5_001, 3_600_000));
         assert!(!resume_position_restorable(3_597_000, 3_600_000));
         assert!(resume_position_restorable(60_000, 0));
+    }
+
+    fn local_millis(year: i32, month: u32, day: u32, hour: u32) -> i64 {
+        use chrono::TimeZone;
+        chrono::Local
+            .with_ymd_and_hms(year, month, day, hour, 0, 0)
+            .single()
+            .expect("valid local date")
+            .timestamp_millis()
+    }
+
+    #[test]
+    fn chat_date_labels_today_yesterday_and_older() {
+        let now = local_millis(2026, 12, 17, 12);
+        let today = local_millis(2026, 12, 17, 9);
+        let yesterday = local_millis(2026, 12, 16, 23);
+        let older = local_millis(2026, 12, 10, 9);
+        assert_eq!(chat_date_label(today, now, false), "Сегодня");
+        assert_eq!(chat_date_label(today, now, true), "Today");
+        assert_eq!(chat_date_label(yesterday, now, false), "Вчера");
+        assert_eq!(chat_date_label(yesterday, now, true), "Yesterday");
+        assert_eq!(chat_date_label(older, now, false), "10.12.2026");
+        // Разделитель — только перед первым сообщением дня.
+        assert!(chat_show_date_label(None, today));
+        assert!(!chat_show_date_label(Some(today), today + 3_600_000));
+        assert!(chat_show_date_label(Some(yesterday), today));
+    }
+
+    #[test]
+    fn chat_autoscroll_follows_bottom_until_user_scrolls_up() {
+        // content-y у ScrollView неположителен: низ — -(content − viewport).
+        assert!(chat_at_bottom(-900.0, 1000.0, 100.0));
+        assert!(chat_at_bottom(-850.0, 1000.0, 100.0)); // в пределах порога
+        assert!(!chat_at_bottom(-100.0, 1000.0, 100.0));
+        assert!(chat_at_bottom(0.0, 100.0, 100.0)); // всё помещается
+        assert!(should_autoscroll(true, true));
+        assert!(!should_autoscroll(true, false));
+        assert!(!should_autoscroll(false, true));
+        assert!(!should_autoscroll(false, false));
+    }
+
+    #[test]
+    fn session_boundary_moves_only_on_session_end_and_hosting() {
+        // Конец прошлой сессии и «комната без собеседника» сдвигают границу.
+        assert_eq!(
+            next_session_boundary(100, &ConnectionStatus::Idle, 500),
+            500
+        );
+        assert_eq!(
+            next_session_boundary(100, &ConnectionStatus::Error("x".into()), 500),
+            500
+        );
+        assert_eq!(
+            next_session_boundary(100, &ConnectionStatus::Waiting, 500),
+            500
+        );
+        // Connected не сдвигает уже выставленную границу: сообщения,
+        // набранные во время подключения, досылаются в этой сессии.
+        assert_eq!(
+            next_session_boundary(100, &ConnectionStatus::Connected, 700),
+            100
+        );
+        assert_eq!(
+            next_session_boundary(0, &ConnectionStatus::Connected, 700),
+            700
+        );
+        // Промежуточные состояния границу не трогают…
+        for status in [
+            ConnectionStatus::Starting,
+            ConnectionStatus::Connecting,
+            ConnectionStatus::AwaitingApproval,
+            ConnectionStatus::Reconnecting,
+        ] {
+            assert_eq!(next_session_boundary(100, &status, 900), 100);
+        }
+        // …но старт сессии при границе 0 её выставляет (гость без Idle).
+        assert_eq!(
+            next_session_boundary(0, &ConnectionStatus::Connecting, 900),
+            900
+        );
+        // Failed раньше границы не досылается новому собеседнику.
+        assert!(!failed_resend_allowed(499, 500));
+        assert!(failed_resend_allowed(500, 500));
+        assert!(failed_resend_allowed(501, 500));
+    }
+
+    fn media_info(name: &str, size: Option<i64>, duration: Option<i64>) -> MediaInfo {
+        MediaInfo {
+            name: Some(name.into()),
+            size_bytes: size,
+            duration_ms: duration,
+            sha256: None,
+        }
+    }
+
+    #[test]
+    fn host_media_plan_never_overrides_manual_selection() {
+        let mut matching = movie("/m/film.mkv", None);
+        matching.id = "match".into();
+        matching.size_bytes = Some(100);
+        matching.duration_ms = Some(10);
+        let mut other = movie("/m/other.mkv", None);
+        other.id = "other".into();
+        other.size_bytes = Some(200);
+        other.duration_ms = Some(20);
+        let movies = vec![matching.clone(), other.clone()];
+        let host = media_info("film.mkv", Some(100), Some(10));
+        let other_info = media_info_of_movie(&other);
+
+        // Автоподбор: совпадающий фильм, ручного выбора ещё не было.
+        assert_eq!(
+            plan_host_media(&movies, &host, false, None),
+            HostMediaPlan::AutoSelect("match".into())
+        );
+        // Уже загружен совпадающий — не перезагружать (MediaUpdate мог
+        // прийти повторно, сбрасывать позицию плеера нельзя).
+        let match_info = media_info_of_movie(&matching);
+        assert_eq!(
+            plan_host_media(&movies, &host, false, Some(&match_info)),
+            HostMediaPlan::AlreadyMatched
+        );
+        // Пользователь выбрал другое вручную — автоподбор его не перебивает.
+        assert_eq!(
+            plan_host_media(&movies, &host, true, Some(&other_info)),
+            HostMediaPlan::ManualDifferent
+        );
+        // Совпадений в медиатеке нет.
+        let unknown = media_info("missing.mkv", Some(999), Some(99));
+        assert_eq!(
+            plan_host_media(&movies, &unknown, false, None),
+            HostMediaPlan::NoMatch
+        );
+    }
+
+    #[test]
+    fn preview_cache_evicts_least_recently_used() {
+        use slint::Image;
+        let mut cache = PreviewCache::default();
+        cache.insert("a".into(), Image::default(), 0);
+        cache.insert("b".into(), Image::default(), 0);
+        // Доступ к «a» делает её свежей.
+        assert!(cache.get("a").is_some());
+        // Ещё MAX-1 записей: всего MAX+1 — вытеснится только «b».
+        for index in 0..(super::MAX_PREVIEW_CACHE_ENTRIES - 1) {
+            cache.insert(format!("m{index}"), Image::default(), 0);
+        }
+        assert_eq!(cache.entries.len(), super::MAX_PREVIEW_CACHE_ENTRIES);
+        assert!(cache.contains("a"), "свежая запись должна выжить");
+        assert!(!cache.contains("b"), "least-recently-used вытеснен первой");
     }
 }

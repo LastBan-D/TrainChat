@@ -9,6 +9,7 @@ export struct MessageItem {
     id: string,
     text: string,
     time: string,
+    date-label: string,
     mine: bool,
     status: string,
     sender: string,
@@ -542,6 +543,7 @@ export component AppWindow inherits Window {
     in-out property <bool> selected-mine: false;
     in-out property <bool> selected-deleted: false;
     in-out property <bool> selected-has-image: false;
+    in-out property <bool> selected-failed: false;
     in-out property <string> selected-preview: "";
     in-out property <image> pending-image;
     in-out property <bool> has-pending-image: false;
@@ -549,6 +551,8 @@ export component AppWindow inherits Window {
     in-out property <int> unread: 0;
     in-out property <string> unread-text: "";
     in-out property <length> chat-scroll-y: 0px;
+    in-out property <length> chat-content-height: 0px;
+    in-out property <length> chat-visible-height: 0px;
     in-out property <string> last-chat-preview: @tr("Пока нет сообщений");
 
     // ── Плеер ─────────────────────────────────────────────────────────
@@ -650,6 +654,7 @@ export component AppWindow inherits Window {
     callback delete-selected();
     callback react-selected(string);
     callback copy-selected();
+    callback retry-selected();
 
     callback pick-movie();
     callback scan-library();
@@ -1449,6 +1454,25 @@ export component AppWindow inherits Window {
                     }
                 }
 
+                // MEDIA-07: баннер расхождения файлов — виден и вне плеера.
+                if root.media-warning != "" : Rectangle {
+                    height: 36px;
+                    width: parent.width;
+                    background: Theme.error-container;
+                    Text {
+                        x: 16px;
+                        y: 0;
+                        width: parent.width - 32px;
+                        height: parent.height;
+                        text: root.media-warning;
+                        color: Theme.on-error-container;
+                        font-size: 12px;
+                        font-weight: 500;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                }
+
                 // Лента сообщений
                 Rectangle {
                     vertical-stretch: 1;
@@ -1469,6 +1493,9 @@ export component AppWindow inherits Window {
                         width: parent.width;
                         height: parent.height;
                         content-y <=> root.chat-scroll-y;
+                        content-height <=> root.chat-content-height;
+                        property <length> chat-visible-height-value: self.visible-height;
+                        changed chat-visible-height-value => { root.chat-visible-height = self.chat-visible-height-value; }
                         VerticalLayout {
                             alignment: start;
                             padding-left: 16px;
@@ -1477,20 +1504,24 @@ export component AppWindow inherits Window {
                             padding-bottom: 12px;
                             spacing: 8px;
 
-                            for msg in root.messages : Text {
-                                visible: msg.system;
-                                height: msg.system ? self.preferred-height + 8px : 0px;
-                                text: msg.text;
-                                color: Theme.on-surface-variant;
-                                font-size: 12px;
-                                font-weight: 500;
-                                horizontal-alignment: center;
-                                wrap: word-wrap;
-                            }
-
-                            for msg in root.messages : HorizontalLayout {
-                                visible: !msg.system;
-                                height: msg.system ? 0px : bubble-layout.preferred-height + 16px;
+                            for msg in root.messages : VerticalLayout {
+                                spacing: 4px;
+                                if msg.date-label != "" : Text {
+                                    text: msg.date-label;
+                                    color: Theme.on-surface-variant;
+                                    font-size: 12px;
+                                    font-weight: 600;
+                                    horizontal-alignment: center;
+                                }
+                                if msg.system : Text {
+                                    text: msg.text;
+                                    color: Theme.on-surface-variant;
+                                    font-size: 12px;
+                                    font-weight: 500;
+                                    horizontal-alignment: center;
+                                    wrap: word-wrap;
+                                }
+                                if !msg.system : HorizontalLayout {
                                 alignment: msg.mine ? end : start;
                                 Rectangle {
                                     width: min(root.width * 0.78, 310px);
@@ -1568,6 +1599,7 @@ export component AppWindow inherits Window {
                                         }
                                     }
                                     TouchArea { clicked => { root.select-message(msg.id); } }
+                                }
                                 }
                             }
                         }
@@ -1701,6 +1733,11 @@ export component AppWindow inherits Window {
                             height: 40px; background: transparent;
                             Text { x: 12px; y: 0; height: parent.height; text: @tr("Изменить"); color: Theme.on-surface; font-size: 14px; vertical-alignment: center; }
                             TouchArea { clicked => { root.edit-selected(); } }
+                        }
+                        if root.selected-mine && root.selected-failed && !root.selected-deleted : Rectangle {
+                            height: 40px; background: transparent;
+                            Text { x: 12px; y: 0; height: parent.height; text: @tr("Отправить снова"); color: Theme.on-surface; font-size: 14px; vertical-alignment: center; }
+                            TouchArea { clicked => { root.retry-selected(); root.clear-selection(); } }
                         }
                         Rectangle {
                             height: 40px; background: transparent;

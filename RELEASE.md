@@ -1,5 +1,11 @@
 # Порядок выпуска TrainChat
 
+> **Исторический процесс (Kotlin 2.4.x).** Для Rust-релиза 3.0.0 действует
+> [`docs/rust-rewrite-migration-plan.md`](docs/rust-rewrite-migration-plan.md)
+> (WP2/WP12): подпись через `TRAINCHAT_KEYSTORE_PROPERTIES`, проверка
+> `.github/scripts/verify-release-apk-rust.sh`, теги `v3.*` в `verify-tag.yml`.
+> Разделы ниже описывают выпуск 2.4.x и сохранены как архив.
+
 Условия выпуска описаны в [PLAN.md](PLAN.md); актуальный статус — в начале
 плана. Здесь — рабочий чек-лист. Команды — PowerShell, из корня репозитория;
 в PowerShell 5.1 `&&` не работает, задачи Gradle запускаются по одной.
