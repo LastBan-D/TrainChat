@@ -26,7 +26,9 @@ CREATE TABLE IF NOT EXISTS rooms (
     name TEXT NOT NULL,
     role TEXT NOT NULL,
     psk BLOB,
-    last_connected_at_millis INTEGER NOT NULL DEFAULT 0
+    last_connected_at_millis INTEGER NOT NULL DEFAULT 0,
+    host_address TEXT,
+    port INTEGER NOT NULL DEFAULT 8988
 );
 CREATE TABLE IF NOT EXISTS messages (
     id TEXT PRIMARY KEY,
@@ -99,6 +101,13 @@ impl Store {
 
     fn from_connection(conn: Connection) -> Result<Self> {
         conn.execute_batch(SCHEMA)?;
+        // Мягкая миграция ранних сборок Rust-версии: добавляем новые колонки,
+        // если таблица rooms уже существовала без них.
+        let _ = conn.execute("ALTER TABLE rooms ADD COLUMN host_address TEXT", []);
+        let _ = conn.execute(
+            "ALTER TABLE rooms ADD COLUMN port INTEGER NOT NULL DEFAULT 8988",
+            [],
+        );
         Ok(Self {
             conn,
             at_rest_key: None,
@@ -142,19 +151,23 @@ impl Store {
 
     pub fn upsert_room(&self, room: &RoomSummary) -> Result<()> {
         self.conn.execute(
-            "INSERT INTO rooms(id, name, role, psk, last_connected_at_millis)
-             VALUES (?1, ?2, ?3, ?4, ?5)
+            "INSERT INTO rooms(id, name, role, psk, last_connected_at_millis, host_address, port)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
              ON CONFLICT(id) DO UPDATE SET
                name = excluded.name,
                role = excluded.role,
                psk = excluded.psk,
-               last_connected_at_millis = excluded.last_connected_at_millis",
+               last_connected_at_millis = excluded.last_connected_at_millis,
+               host_address = excluded.host_address,
+               port = excluded.port",
             params![
                 room.id,
                 room.name,
                 room.role.as_str(),
                 room.psk,
                 room.last_connected_at_millis,
+                room.host_address,
+                room.port,
             ],
         )?;
         Ok(())
@@ -162,7 +175,7 @@ impl Store {
 
     pub fn rooms(&self) -> Result<Vec<RoomSummary>> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, name, role, psk, last_connected_at_millis
+            "SELECT id, name, role, psk, last_connected_at_millis, host_address, port
              FROM rooms ORDER BY last_connected_at_millis DESC, id",
         )?;
         let rows = stmt.query_map([], |row| {
@@ -173,6 +186,8 @@ impl Store {
                 role: Role::parse(&role).unwrap_or(Role::Guest),
                 psk: row.get(3)?,
                 last_connected_at_millis: row.get(4)?,
+                host_address: row.get(5)?,
+                port: row.get::<_, i64>(6).unwrap_or(8988) as u16,
             })
         })?;
         let mut out = Vec::new();
@@ -189,6 +204,23 @@ impl Store {
         )?;
         self.conn
             .execute("DELETE FROM rooms WHERE id = ?1", params![room_id])?;
+        Ok(())
+    }
+
+    /// Очищает историю сообщений всех комнат (настройки и комнаты остаются).
+    pub fn clear_messages(&self) -> Result<()> {
+        self.conn.execute("DELETE FROM attachments", [])?;
+        self.conn.execute("DELETE FROM reactions", [])?;
+        self.conn.execute("DELETE FROM messages", [])?;
+        Ok(())
+    }
+
+    /// Очищает список недавних комнат (и связанные с ними сообщения).
+    pub fn clear_rooms(&self) -> Result<()> {
+        self.conn.execute("DELETE FROM attachments", [])?;
+        self.conn.execute("DELETE FROM reactions", [])?;
+        self.conn.execute("DELETE FROM messages", [])?;
+        self.conn.execute("DELETE FROM rooms", [])?;
         Ok(())
     }
 
@@ -403,6 +435,8 @@ impl Store {
         )?;
         self.conn
             .execute("DELETE FROM attachments WHERE id = ?1", params![id])?;
+        self.conn
+            .execute("DELETE FROM reactions WHERE message_id = ?1", params![id])?;
         Ok(())
     }
 
@@ -562,6 +596,8 @@ mod tests {
             role: Role::Host,
             psk: Some(vec![7u8; 32]),
             last_connected_at_millis: 100,
+            host_address: Some("192.168.1.10".into()),
+            port: 8988,
         }
     }
 

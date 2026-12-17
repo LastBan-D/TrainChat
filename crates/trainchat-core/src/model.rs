@@ -120,6 +120,16 @@ pub struct RoomSummary {
     pub role: Role,
     pub psk: Option<Vec<u8>>,
     pub last_connected_at_millis: i64,
+    /// Адрес хоста (для гостя — чтобы переподключиться из списка недавних).
+    #[serde(default)]
+    pub host_address: Option<String>,
+    /// Порт комнаты (по умолчанию 8988).
+    #[serde(default = "default_room_port")]
+    pub port: u16,
+}
+
+fn default_room_port() -> u16 {
+    8988
 }
 
 /// Метка времени последнего изменения истории комнаты для инкрементальной

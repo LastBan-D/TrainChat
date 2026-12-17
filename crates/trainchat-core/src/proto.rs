@@ -148,6 +148,10 @@ pub enum Message {
         protocol_version: u32,
         device_name: String,
         media: Option<MediaInfo>,
+        /// Публичный ключ подписи хоста (SEC1, 65 байт). Гость сверяет его
+        /// с ключом из QR, если тот там был.
+        #[serde(default)]
+        signing_key: Option<Bytes>,
     },
     MediaUpdate {
         media: Option<MediaInfo>,
@@ -362,6 +366,7 @@ mod tests {
                 protocol_version: PROTOCOL_VERSION,
                 device_name: "PC".into(),
                 media: Some(rich.clone()),
+                signing_key: Some(Bytes(vec![4u8; 65])),
             },
             Message::MediaUpdate { media: None },
             Message::Ping {

@@ -1,0 +1,2499 @@
+// TrainChat UI — Slint 1.19.
+// Дизайн повторяет оригинальное Compose-приложение TrainChat:
+// фиолетовая Material 3 тема (светлая и тёмная), нижние вкладки
+// «Главная / Библиотека / Комнаты / Настройки», карточки и кнопки-пилюли.
+
+import { ScrollView } from "std-widgets.slint";
+
+export struct MessageItem {
+    id: string,
+    text: string,
+    time: string,
+    mine: bool,
+    status: string,
+    sender: string,
+    has-image: bool,
+    image: image,
+    system: bool,
+    deleted: bool,
+    reactions: string,
+    edited: bool,
+    reply-author: string,
+    reply-text: string,
+}
+
+export struct RoomItem {
+    id: string,
+    name: string,
+    role: string,
+    last: string,
+    is-host: bool,
+}
+
+export struct MovieItem {
+    id: string,
+    name: string,
+    details: string,
+    selected: bool,
+}
+
+export struct LogItem {
+    time: string,
+    level: string,
+    text: string,
+}
+
+export global Paths {
+    out property <string> home: "M10 20v-6h4v6h5v-8h3L12 3 2 12h3v8z";
+    out property <string> list: "M3 13h2v-2H3v2zm0 4h2v-2H3v2zm0-8h2V7H3v2zm4 4h14v-2H7v2zm0 4h14v-2H7v2zM7 7v2h14V7H7z";
+    out property <string> person: "M12 12c2.21 0 4-1.79 4-4s-1.79-4-4-4-4 1.79-4 4 1.79 4 4 4zm0 2c-2.67 0-8 1.34-8 4v2h16v-2c0-2.66-5.33-4-8-4z";
+    out property <string> settings: "M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58c.18-.14.23-.41.12-.61l-1.92-3.32c-.12-.22-.37-.29-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54c-.04-.24-.24-.41-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58c-.18.14-.23.41-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6z";
+    out property <string> play: "M8 5v14l11-7z";
+    out property <string> pause: "M6 19h4V5H6v14zm8-14v14h4V5h-4z";
+    out property <string> plus: "M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z";
+    out property <string> search: "M15.5 14h-.79l-.28-.27C15.41 12.59 16 11.11 16 9.5 16 5.91 13.09 3 9.5 3S3 5.91 3 9.5 5.91 16 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z";
+    out property <string> more: "M12 8c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2zm0 2c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm0 6c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2z";
+    out property <string> attach: "M16.5 6v11.5c0 2.21-1.79 4-4 4s-4-1.79-4-4V5c0-1.66 1.34-3 3-3s3 1.34 3 3v10.5c0 .55-.45 1-1 1s-1-.45-1-1V6H11v9.5c0 1.66 1.34 3 3 3s3-1.34 3-3V5c0-2.76-2.24-5-5-5S7 2.24 7 5v12.5c0 3.04 2.46 5.5 5.5 5.5s5.5-2.46 5.5-5.5V6h-1.5z";
+    out property <string> send: "M2.01 21L23 12 2.01 3 2 10l15 2-15 2z";
+    out property <string> close: "M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z";
+    out property <string> check: "M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z";
+    out property <string> mail: "M20 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2zm0 4l-8 5-8-5V6l8 5 8-5v2z";
+    out property <string> camera: "M9 2L7.17 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2h-3.17L15 2H9zm3 15c-2.76 0-5-2.24-5-5s2.24-5 5-5 5 2.24 5 5-2.24 5-5 5z";
+}
+
+export global Theme {
+    in-out property <bool> dark: false;
+    out property <color> primary: dark ? #CFBCFF : #6C4CF1;
+    out property <color> on-primary: dark ? #381E72 : #FFFFFF;
+    out property <color> primary-container: dark ? #4F378B : #E9E2FF;
+    out property <color> on-primary-container: dark ? #EADDFF : #21005D;
+    out property <color> secondary: dark ? #CCC2DC : #625B71;
+    out property <color> on-secondary: dark ? #332D41 : #FFFFFF;
+    out property <color> secondary-container: dark ? #4A4458 : #E8DEF8;
+    out property <color> on-secondary-container: dark ? #E8DEF8 : #1D192B;
+    out property <color> background: dark ? #141218 : #FDFBFF;
+    out property <color> on-background: dark ? #E6E1E5 : #1C1B1F;
+    out property <color> surface: dark ? #141218 : #FDFBFF;
+    out property <color> on-surface: dark ? #E6E1E5 : #1C1B1F;
+    out property <color> surface-variant: dark ? #2A2435 : #F1EDF8;
+    out property <color> on-surface-variant: dark ? #CAC4D0 : #49454F;
+    out property <color> surface-container: dark ? #211F26 : #F3EDF7;
+    out property <color> surface-container-high: dark ? #2B2930 : #ECE6F0;
+    out property <color> outline: dark ? #938F99 : #79747E;
+    out property <color> outline-variant: dark ? #49454F : #CAC4D0;
+    out property <color> error: dark ? #FFB4AB : #B3261E;
+    out property <color> on-error: dark ? #690005 : #FFFFFF;
+    out property <color> error-container: dark ? #93000A : #F9DEDC;
+    out property <color> on-error-container: dark ? #FFDAD6 : #410E0B;
+    out property <color> inverse-surface: dark ? #E6E1E5 : #313033;
+    out property <color> inverse-on-surface: dark ? #313033 : #F4EFF4;
+    out property <color> connected: dark ? #7BD88F : #2E7D32;
+    out property <color> waiting: dark ? #CFBCFF : #6C4CF1;
+    out property <color> warning: dark ? #FFD27A : #8A5A00;
+    out property <color> idle: dark ? #938F99 : #79747E;
+    out property <color> disabled-fg: on-surface.with-alpha(0.38);
+    out property <color> disabled-bg: on-surface.with-alpha(0.12);
+}
+
+component TcIcon inherits Path {
+    in property <string> icon;
+    in property <color> tint: Theme.on-surface;
+    width: 24px;
+    height: 24px;
+    viewbox-width: 24;
+    viewbox-height: 24;
+    commands: root.icon;
+    fill: root.tint;
+}
+
+component TcButton inherits Rectangle {
+    in property <string> text;
+    in property <string> icon: "";
+    in property <int> kind: 0; // 0 — filled, 1 — tonal, 2 — outlined, 3 — text
+    in property <bool> enabled: true;
+    in property <bool> compact: false;
+    in property <bool> danger: false;
+    callback clicked();
+    horizontal-stretch: 1;
+    height: compact ? 40px : 48px;
+    border-radius: compact ? 20px : 24px;
+    background: !enabled ? (kind == 0 ? Theme.disabled-bg : transparent)
+        : (kind == 0 ? Theme.primary : kind == 1 ? Theme.secondary-container : transparent);
+    border-width: kind == 2 ? 1px : 0px;
+    border-color: enabled ? Theme.outline : Theme.disabled-bg;
+    property <color> fg: !enabled ? Theme.disabled-fg
+        : kind == 0 ? Theme.on-primary
+        : kind == 1 ? Theme.on-secondary-container
+        : danger ? Theme.error : Theme.primary;
+    HorizontalLayout {
+        alignment: center;
+        cross-axis-alignment: center;
+        spacing: 8px;
+        padding-left: 12px;
+        padding-right: 12px;
+        if root.icon != "" : TcIcon { icon: root.icon; tint: root.fg; width: 18px; height: 18px; }
+        Text {
+            text: root.text;
+            color: root.fg;
+            font-size: 14px;
+            font-weight: 500;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+    ta := TouchArea {
+        enabled: root.enabled;
+        clicked => { root.clicked(); }
+    }
+}
+
+component TcTextButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> enabled: true;
+    in property <color> tint: Theme.primary;
+    callback clicked();
+    horizontal-stretch: 0;
+    height: 40px;
+    border-radius: 20px;
+    background: transparent;
+    HorizontalLayout {
+        alignment: center;
+        cross-axis-alignment: center;
+        padding-left: 12px;
+        padding-right: 12px;
+        Text {
+            text: root.text;
+            color: root.enabled ? root.tint : Theme.disabled-fg;
+            font-size: 14px;
+            font-weight: 500;
+            vertical-alignment: center;
+        }
+    }
+    ta := TouchArea {
+        enabled: root.enabled;
+        clicked => { root.clicked(); }
+    }
+}
+
+component TcIconButton inherits Rectangle {
+    in property <string> icon;
+    in property <color> tint: Theme.on-surface-variant;
+    in property <bool> enabled: true;
+    callback clicked();
+    width: 40px;
+    height: 40px;
+    border-radius: 20px;
+    background: transparent;
+    TcIcon {
+        icon: root.icon;
+        tint: root.enabled ? root.tint : Theme.disabled-fg;
+        x: (parent.width - 24px) / 2;
+        y: (parent.height - 24px) / 2;
+        width: 24px;
+        height: 24px;
+    }
+    ta := TouchArea {
+        enabled: root.enabled;
+        clicked => { root.clicked(); }
+    }
+}
+
+component TcStatusPill inherits Rectangle {
+    in property <string> title;
+    in property <int> kind: 0;
+    property <color> dot: kind == 3 ? Theme.connected : (kind == 4 ? Theme.error : (kind == 0 ? Theme.idle : Theme.waiting));
+    height: 32px;
+    border-radius: 16px;
+    background: Theme.surface-variant;
+    HorizontalLayout {
+        alignment: center;
+        cross-axis-alignment: center;
+        spacing: 8px;
+        padding-left: 12px;
+        padding-right: 12px;
+        Rectangle {
+            width: 8px;
+            height: 8px;
+            border-radius: 4px;
+            background: root.dot;
+        }
+        Text {
+            text: root.title;
+            color: Theme.on-surface;
+            font-size: 14px;
+            font-weight: 500;
+            vertical-alignment: center;
+        }
+    }
+}
+
+component TcSectionHeader inherits Rectangle {
+    in property <string> title;
+    in property <string> action: "";
+    callback action-clicked();
+    horizontal-stretch: 1;
+    height: 36px;
+    background: transparent;
+    HorizontalLayout {
+        spacing: 8px;
+        Text {
+            text: root.title;
+            color: Theme.on-surface;
+            font-size: 16px;
+            font-weight: 600;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            overflow: elide;
+        }
+        if root.action != "" : TcTextButton {
+            text: root.action;
+            height: 36px;
+            clicked => { root.action-clicked(); }
+        }
+    }
+}
+
+component TcTopBar inherits Rectangle {
+    in property <string> title;
+    in property <string> action-icon: "";
+    in property <string> action-text: "";
+    callback back();
+    callback action();
+    height: 56px;
+    background: transparent;
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 4px;
+        padding-top: 4px;
+        padding-bottom: 4px;
+        spacing: 4px;
+        cross-axis-alignment: center;
+        TcTextButton {
+            text: "Назад";
+            clicked => { root.back(); }
+        }
+        Text {
+            text: root.title;
+            color: Theme.on-surface;
+            font-size: 20px;
+            font-weight: 600;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            overflow: elide;
+        }
+        if root.action-icon != "" : TcIconButton {
+            icon: root.action-icon;
+            clicked => { root.action(); }
+        }
+        if root.action-text != "" : TcTextButton {
+            text: root.action-text;
+            clicked => { root.action(); }
+        }
+    }
+}
+
+component TcOutlinedField inherits Rectangle {
+    in-out property <string> text;
+    in property <string> placeholder;
+    in property <bool> password: false;
+    in property <bool> multiline: false;
+    in property <bool> enabled: true;
+    callback edited(string);
+    callback accepted(string);
+    horizontal-stretch: 1;
+    height: multiline ? 52px : 56px;
+    border-radius: 16px;
+    background: transparent;
+    border-width: 1px;
+    border-color: Theme.outline;
+    clip: true;
+    if root.text == "" : Text {
+        x: 16px;
+        y: root.multiline ? 14px : 0px;
+        width: parent.width - 32px;
+        height: root.multiline ? parent.height - 28px : parent.height;
+        text: root.placeholder;
+        color: Theme.on-surface-variant;
+        font-size: 16px;
+        vertical-alignment: root.multiline ? top : center;
+        overflow: elide;
+    }
+    TextInput {
+        x: 16px;
+        y: root.multiline ? 12px : 0px;
+        width: parent.width - 32px;
+        height: root.multiline ? parent.height - 24px : parent.height;
+        text: root.text;
+        color: Theme.on-surface;
+        font-size: 16px;
+        single-line: !root.multiline;
+        wrap: root.multiline ? word-wrap : no-wrap;
+        vertical-alignment: root.multiline ? top : center;
+        input-type: root.password ? InputType.password : InputType.text;
+        enabled: root.enabled;
+        edited => { root.text = self.text; root.edited(self.text); }
+        accepted => { root.text = self.text; root.accepted(self.text); }
+    }
+}
+
+component TcSlider inherits Rectangle {
+    in-out property <float> value: 0;
+    in property <float> minimum: 0;
+    in property <float> maximum: 100;
+    callback changed(float);
+    callback released(float);
+    property <float> ratio: max(0.0, min(1.0, (root.value - root.minimum) / max(0.0001, root.maximum - root.minimum)));
+    property <length> pos: 10px + root.ratio * (root.width - 20px);
+    function value-for(px: length) -> float {
+        let r = max(0.0, min(1.0, (px - 10px) / max(1px, root.width - 20px)));
+        return root.minimum + r * (root.maximum - root.minimum);
+    }
+    Rectangle {
+        x: 10px;
+        y: (parent.height - 14px) / 2;
+        width: parent.width - 20px;
+        height: 14px;
+        border-radius: 7px;
+        background: Theme.primary-container;
+    }
+    Rectangle {
+        x: 10px;
+        y: (parent.height - 14px) / 2;
+        width: max(0px, root.pos - 10px);
+        height: 14px;
+        border-radius: 7px;
+        background: Theme.primary;
+    }
+    Rectangle {
+        x: root.pos - 2px;
+        y: 3px;
+        width: 4px;
+        height: parent.height - 6px;
+        border-radius: 2px;
+        background: Theme.primary;
+    }
+    ta := TouchArea {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
+        moved => {
+            if (self.pressed) {
+                root.value = root.value-for(self.mouse-x);
+                root.changed(root.value);
+            }
+        }
+        clicked => {
+            root.value = root.value-for(self.mouse-x);
+            root.changed(root.value);
+            root.released(root.value);
+        }
+        changed pressed => {
+            if (!self.pressed) {
+                root.released(root.value);
+            }
+        }
+    }
+}
+
+component TcSwitch inherits Rectangle {
+    in property <bool> checked: false;
+    callback toggled(bool);
+    width: 52px;
+    height: 32px;
+    Rectangle {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
+        border-radius: 16px;
+        background: root.checked ? Theme.primary : Theme.surface-variant;
+        border-width: root.checked ? 0px : 2px;
+        border-color: Theme.outline;
+    }
+    Rectangle {
+        x: root.checked ? parent.width - 28px : 8px;
+        y: root.checked ? 4px : 8px;
+        width: root.checked ? 24px : 16px;
+        height: root.checked ? 24px : 16px;
+        border-radius: 12px;
+        background: root.checked ? Theme.on-primary : Theme.outline;
+    }
+    TouchArea {
+        clicked => {
+            root.toggled(!root.checked);
+        }
+    }
+}
+
+component TcAvatar inherits Rectangle {
+    in property <string> initial: "?";
+    in property <bool> host: false;
+    in property <length> avatar-size: 44px;
+    width: avatar-size;
+    height: avatar-size;
+    border-radius: avatar-size / 2;
+    background: host ? Theme.primary : Theme.primary-container;
+    Text {
+        text: root.initial;
+        color: root.host ? Theme.on-primary : Theme.on-primary-container;
+        font-size: root.avatar-size * 0.4;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+component TcSettingRow inherits Rectangle {
+    in property <string> title;
+    in property <string> subtitle;
+    in property <bool> checked: false;
+    in property <bool> tall: false;
+    callback toggled(bool);
+    horizontal-stretch: 1;
+    height: tall ? 76px : 62px;
+    background: transparent;
+    HorizontalLayout {
+        padding-left: 16px;
+        padding-right: 16px;
+        padding-top: 8px;
+        padding-bottom: 8px;
+        spacing: 12px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 2px;
+            Text { text: root.title; color: Theme.on-surface; font-size: 16px; }
+            Text { text: root.subtitle; color: Theme.on-surface-variant; font-size: 12px; wrap: word-wrap; }
+        }
+        HorizontalLayout {
+            alignment: center;
+            cross-axis-alignment: center;
+            TcSwitch {
+                checked: root.checked;
+                toggled(c) => { root.toggled(c); }
+            }
+        }
+    }
+    TouchArea {
+        clicked => { root.toggled(!root.checked); }
+    }
+}
+
+export component AppWindow inherits Window {
+    title: "TrainChat";
+    background: Theme.background;
+    default-font-size: 14px;
+
+    // ── Навигация и состояние ─────────────────────────────────────────
+    in-out property <int> screen: 0;
+    in-out property <bool> dark: false;
+    in-out property <string> status-text: "";
+    in-out property <string> status-detail: "";
+    in-out property <int> status-kind: 0;
+    in-out property <string> room-name: "";
+    in-out property <string> room-code: "";
+    in-out property <string> room-fingerprint: "";
+    in-out property <string> host-address: "";
+    in-out property <int> port: 8988;
+    in-out property <image> qr-image;
+    in-out property <bool> is-host: false;
+    in-out property <bool> connected: false;
+    in-out property <bool> has-room: false;
+    in-out property <string> peer-name: "";
+    in-out property <string> peer-initial: "?";
+    in-out property <string> local-initial: "?";
+    in-out property <string> toast-text: "";
+    in-out property <string> new-room-name: "";
+    in-out property <string> new-room-port: "8988";
+    in-out property <bool> show-code: false;
+
+    // ── Подключение ────────────────────────────────────────────────────
+    in-out property <string> join-code: "";
+    in-out property <string> join-host: "";
+    in-out property <string> join-port: "8988";
+    in-out property <bool> join-advanced: false;
+
+    // ── Главная ────────────────────────────────────────────────────────
+    in-out property <bool> start-sheet: false;
+    in-out property <bool> has-current-movie: false;
+    in-out property <string> current-movie-title: "";
+    in-out property <string> current-movie-meta: "";
+
+    // ── Чат ───────────────────────────────────────────────────────────
+    in-out property <[MessageItem]> messages;
+    in-out property <string> composer-text: "";
+    in-out property <string> reply-preview: "";
+    in-out property <bool> editing: false;
+    in-out property <string> selected-id: "";
+    in-out property <bool> selected-mine: false;
+    in-out property <bool> selected-deleted: false;
+    in-out property <bool> selected-has-image: false;
+    in-out property <string> selected-preview: "";
+    in-out property <image> pending-image;
+    in-out property <bool> has-pending-image: false;
+    in-out property <string> typing-text: "";
+    in-out property <int> unread: 0;
+    in-out property <string> unread-text: "";
+    in-out property <length> chat-scroll-y: 0px;
+    in-out property <string> last-chat-preview: "Пока нет сообщений";
+
+    // ── Плеер ─────────────────────────────────────────────────────────
+    in-out property <bool> has-media: false;
+    in-out property <bool> has-player-media: false;
+    in-out property <string> media-title: "";
+    in-out property <string> local-media-title: "";
+    in-out property <string> media-warning: "";
+    in-out property <string> sync-label: "";
+    in-out property <bool> playing: false;
+    in-out property <float> position-s: 0;
+    in-out property <float> duration-s: 0;
+    in-out property <string> position-text: "0:00";
+    in-out property <string> duration-text: "0:00";
+    in-out property <bool> seek-guard: false;
+    in-out property <bool> player-scrubbing: false;
+    in-out property <bool> player-menu: false;
+
+    // ── Списки ────────────────────────────────────────────────────────
+    in-out property <[RoomItem]> rooms;
+    in-out property <[MovieItem]> movies;
+    in-out property <[LogItem]> logs;
+    in-out property <string> library-query: "";
+    in-out property <string> library-count-text: "Нет видео";
+
+    // ── Настройки ─────────────────────────────────────────────────────
+    in-out property <bool> pause-in-background: true;
+    in-out property <bool> show-text-notifications: true;
+    in-out property <bool> keep-awake: true;
+    in-out property <bool> power-saving: false;
+    in-out property <int> audio-offset-ms: 0;
+    in-out property <string> audio-offset-label: "0 мс";
+    in-out property <bool> crypto-expanded: false;
+
+    // ── Диагностика ───────────────────────────────────────────────────
+    in-out property <string> diag-offset-text: "нет замеров";
+    in-out property <string> diag-samples-text: "0";
+    in-out property <string> diag-messages-text: "0";
+    in-out property <string> diag-unread-text: "0";
+    in-out property <string> diag-addresses-text: "Сетевых интерфейсов: 0";
+
+    // ── Диалог подтверждения ──────────────────────────────────────────
+    in-out property <bool> dialog-visible: false;
+    in-out property <string> dialog-title: "";
+    in-out property <string> dialog-body: "";
+    in-out property <string> dialog-confirm-text: "ОК";
+    in-out property <string> dialog-action: "";
+    in-out property <bool> dialog-danger: false;
+
+    // ── Колбэки в Rust ────────────────────────────────────────────────
+    callback tick();
+    callback toast-dismissed();
+
+    callback go-home();
+    callback go-create();
+    callback go-join();
+    callback go-chat();
+    callback go-player();
+    callback go-library();
+    callback go-rooms();
+    callback go-settings();
+    callback go-diagnostics();
+    callback go-back();
+
+    callback open-room(string);
+
+    callback create-room();
+    callback copy-code();
+
+    callback scan-qr();
+    callback join-room();
+    callback cancel-join();
+
+    callback composer-edited(string);
+    callback send-message();
+    callback send-greeting();
+    callback attach-image();
+    callback cancel-image();
+    callback cancel-composer-mode();
+    callback select-message(string);
+    callback clear-selection();
+    callback reply-selected();
+    callback edit-selected();
+    callback delete-selected();
+    callback react-selected(string);
+    callback copy-selected();
+
+    callback pick-movie();
+    callback select-movie(string);
+    callback player-play();
+    callback player-pause();
+    callback player-seek(int);
+    callback player-skip(int);
+
+    callback player-bounds(int, int, int, int);
+    callback set-audio-offset(int);
+    callback set-show-notification-text(bool);
+    callback set-keep-awake(bool);
+    callback set-power-saving(bool);
+    callback set-pause-background(bool);
+    callback set-dark(bool);
+    callback copy-logs();
+    callback library-query-edited(string);
+
+    callback dialog-confirm();
+
+    property <bool> show-nav: root.screen == 0 || root.screen == 5 || root.screen == 8 || root.screen == 6;
+    property <length> nav-height: 80px;
+
+    tick-timer := Timer {
+        interval: 250ms;
+        running: true;
+        triggered => { root.tick(); }
+    }
+    toast-timer := Timer {
+        interval: 3400ms;
+        running: root.toast-text != "";
+        triggered => { root.toast-dismissed(); }
+    }
+
+    // ── Контент активного экрана ───────────────────────────────────────
+    content := Rectangle {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.show-nav ? root.height - root.nav-height : root.height;
+        background: Theme.background;
+        clip: true;
+
+        // ── Экран 0: Главная ──────────────────────────────────────────
+        if root.screen == 0 : Rectangle {
+            x: 0; y: 0; width: parent.width; height: parent.height;
+            background: Theme.background;
+            ScrollView {
+                width: parent.width;
+                height: parent.height;
+                VerticalLayout {
+                    alignment: start;
+                    padding-left: 16px;
+                    padding-right: 16px;
+                    padding-top: 8px;
+                    padding-bottom: 28px;
+                    spacing: 16px;
+
+                    VerticalLayout {
+                        vertical-stretch: 0;
+                        spacing: 2px;
+                        Text { text: "TrainChat"; color: Theme.on-background; font-size: 26px; font-weight: 700; }
+                        Text { text: "Кино рядом, без интернета"; color: Theme.on-surface-variant; font-size: 14px; }
+                        Text { text: "Локальная Wi-Fi-сеть · интернет не нужен"; color: Theme.on-surface-variant; font-size: 12px; font-weight: 500; }
+                    }
+
+                    // Hero-карточка
+                    Rectangle {
+                        height: hero-layout.preferred-height + 40px;
+                        border-radius: 28px;
+                        background: Theme.primary-container;
+                        hero-layout := VerticalLayout {
+                            x: 20px;
+                            y: 20px;
+                            width: parent.width - 40px;
+                            alignment: start;
+                            spacing: 10px;
+                            Text {
+                                text: root.connected ? "Комната открыта" : "Смотреть вместе";
+                                color: Theme.on-primary-container;
+                                font-size: 20px;
+                                font-weight: 600;
+                                wrap: word-wrap;
+                            }
+                            Text {
+                                text: root.connected
+                                    ? (root.peer-name != "" ? "Собеседник: " + root.peer-name : root.status-detail)
+                                    : root.status-detail;
+                                color: Theme.on-primary-container;
+                                font-size: 14px;
+                                wrap: word-wrap;
+                            }
+                            Rectangle { height: 2px; background: transparent; }
+                            HorizontalLayout {
+                                height: 40px;
+                                alignment: start;
+                                spacing: 8px;
+                                if root.connected : TcButton {
+                                    text: "Открыть просмотр";
+                                    compact: true;
+                                    width: 190px;
+                                    clicked => { root.go-player(); }
+                                }
+                                if root.connected : TcButton {
+                                    text: root.unread > 0 ? "Чат · " + root.unread-text : "Чат";
+                                    kind: 1;
+                                    compact: true;
+                                    width: root.unread > 0 ? 116px : 88px;
+                                    clicked => { root.go-chat(); }
+                                }
+                                if !root.connected && root.status-kind == 0 : TcButton {
+                                    text: "Начать";
+                                    compact: true;
+                                    width: 112px;
+                                    clicked => { root.start-sheet = true; }
+                                }
+                                if !root.connected && root.status-kind != 0 : TcButton {
+                                    text: "Открыть комнату";
+                                    compact: true;
+                                    width: 184px;
+                                    clicked => { root.go-rooms(); }
+                                }
+                            }
+                        }
+                    }
+
+                    if root.has-current-movie : TcSectionHeader {
+                        title: "Сейчас смотрите";
+                        action: "В библиотеку";
+                        action-clicked => { root.go-library(); }
+                    }
+                    if root.has-current-movie : Rectangle {
+                        height: 92px;
+                        border-radius: 20px;
+                        background: Theme.surface-variant;
+                        HorizontalLayout {
+                            padding: 14px;
+                            spacing: 12px;
+                            cross-axis-alignment: center;
+                            Rectangle {
+                                width: 64px; height: 64px; border-radius: 14px;
+                                background: Theme.primary-container;
+                                TcIcon { icon: Paths.play; tint: Theme.on-primary-container; x: 17px; y: 17px; width: 30px; height: 30px; }
+                            }
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                alignment: center;
+                                spacing: 2px;
+                                Text { text: root.current-movie-title; color: Theme.on-surface; font-size: 16px; font-weight: 600; overflow: elide; }
+                                if root.current-movie-meta != "" : Text { text: root.current-movie-meta; color: Theme.on-surface-variant; font-size: 12px; font-weight: 500; overflow: elide; }
+                            }
+                            TcButton { text: "Смотреть"; compact: true; horizontal-stretch: 0; clicked => { root.go-player(); } }
+                        }
+                        TouchArea { clicked => { root.go-player(); } }
+                    }
+
+                    if !root.has-current-movie : TcSectionHeader { title: "Библиотека"; }
+                    if !root.has-current-movie : Rectangle {
+                        height: 72px;
+                        border-radius: 20px;
+                        background: Theme.surface-container;
+                        HorizontalLayout {
+                            padding-left: 16px;
+                            padding-right: 14px;
+                            spacing: 12px;
+                            Rectangle {
+                                width: 24px; height: 72px; background: transparent;
+                                TcIcon { icon: Paths.list; tint: Theme.primary; x: 0; y: 24px; width: 24px; height: 24px; }
+                            }
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                alignment: center;
+                                spacing: 2px;
+                                Text { text: "Выберите фильм"; color: Theme.on-surface; font-size: 16px; font-weight: 600; overflow: elide; }
+                                Text { text: "Файл должен быть на обоих устройствах"; color: Theme.on-surface-variant; font-size: 14px; overflow: elide; }
+                            }
+                            Text { text: "›"; color: Theme.on-surface; font-size: 24px; vertical-alignment: center; }
+                        }
+                        TouchArea { clicked => { root.go-library(); } }
+                    }
+                }
+            }
+        }
+
+        // ── Экран 8: Комнаты (вкладка) ────────────────────────────────
+        if root.screen == 8 : Rectangle {
+            x: 0; y: 0; width: parent.width; height: parent.height;
+            background: Theme.background;
+            ScrollView {
+                width: parent.width;
+                height: parent.height;
+                VerticalLayout {
+                    alignment: start;
+                    padding-left: 16px;
+                    padding-right: 16px;
+                    padding-top: 8px;
+                    padding-bottom: 28px;
+                    spacing: 12px;
+
+                    VerticalLayout {
+                        vertical-stretch: 0;
+                        spacing: 2px;
+                        Text { text: "Комнаты"; color: Theme.on-background; font-size: 24px; font-weight: 700; }
+                        Text { text: "Локальная сеть, без интернета"; color: Theme.on-surface-variant; font-size: 14px; }
+                    }
+
+                    if root.has-room : Rectangle {
+                        height: active-layout.preferred-height + 36px;
+                        border-radius: 24px;
+                        background: Theme.surface-variant;
+                        active-layout := VerticalLayout {
+                            x: 18px;
+                            y: 18px;
+                            width: parent.width - 36px;
+                            alignment: start;
+                            spacing: 10px;
+                            HorizontalLayout {
+                                height: 48px;
+                                spacing: 12px;
+                                cross-axis-alignment: center;
+                                TcAvatar {
+                                    initial: root.is-host ? root.local-initial : root.peer-initial;
+                                    host: root.is-host;
+                                    avatar-size: 48px;
+                                }
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    alignment: center;
+                                    spacing: 1px;
+                                    Text { text: root.is-host ? "Вы — ведущий" : "Вы — участник"; color: Theme.primary; font-size: 12px; font-weight: 500; }
+                                    Text { text: root.peer-name != "" ? root.peer-name : "Ожидаем участника"; color: Theme.on-surface; font-size: 20px; font-weight: 600; overflow: elide; }
+                                }
+                                HorizontalLayout {
+                                    alignment: center;
+                                    cross-axis-alignment: center;
+                                    TcStatusPill { title: root.status-text; kind: root.status-kind; }
+                                }
+                            }
+                            Text { text: root.status-detail; color: Theme.on-surface-variant; font-size: 14px; wrap: word-wrap; }
+                            HorizontalLayout {
+                                height: 40px;
+                                alignment: start;
+                                spacing: 8px;
+                                if root.connected : TcButton {
+                                    text: "Смотреть";
+                                    icon: Paths.play;
+                                    compact: true;
+                                    width: 140px;
+                                    clicked => { root.go-player(); }
+                                }
+                                if root.connected : TcButton {
+                                    text: "Чат";
+                                    kind: 1;
+                                    compact: true;
+                                    width: 84px;
+                                    clicked => { root.go-chat(); }
+                                }
+                                TcButton {
+                                    text: "Закрыть";
+                                    kind: 3;
+                                    compact: true;
+                                    width: 92px;
+                                    clicked => {
+                                        root.dialog-title = "Закрыть комнату?";
+                                        root.dialog-body = "Участники потеряют соединение с вами.";
+                                        root.dialog-confirm-text = "Закрыть";
+                                        root.dialog-action = "close_room";
+                                        root.dialog-danger = false;
+                                        root.dialog-visible = true;
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if !root.has-room : HorizontalLayout {
+                        height: 48px;
+                        spacing: 12px;
+                        TcButton { text: "Создать комнату"; clicked => { root.go-create(); } }
+                        TcButton { text: "Присоединиться"; kind: 1; clicked => { root.go-join(); } }
+                    }
+
+                    if root.status-kind == 4 && root.status-text != "" : Rectangle {
+                        height: fail-layout.preferred-height + 32px;
+                        border-radius: 16px;
+                        background: Theme.error-container;
+                        fail-layout := VerticalLayout {
+                            x: 16px;
+                            y: 16px;
+                            width: parent.width - 32px;
+                            alignment: start;
+                            spacing: 4px;
+                            Text { text: "Не удалось подключиться"; color: Theme.on-error-container; font-size: 16px; font-weight: 600; }
+                            Text { text: root.status-detail; color: Theme.on-error-container; font-size: 14px; wrap: word-wrap; }
+                        }
+                    }
+
+                    TcSectionHeader {
+                        title: "Недавние комнаты";
+                        action: root.rooms.length > 0 ? "Очистить" : "";
+                        action-clicked => {
+                            root.dialog-title = "Очистить историю комнат?";
+                            root.dialog-body = "Список недавних комнат будет удалён с этого телефона.";
+                            root.dialog-confirm-text = "Очистить";
+                            root.dialog-action = "clear_rooms";
+                            root.dialog-danger = false;
+                            root.dialog-visible = true;
+                        }
+                    }
+
+                    if root.rooms.length == 0 : Text {
+                        text: "Здесь появятся комнаты, к которым вы подключались.";
+                        color: Theme.on-surface-variant;
+                        font-size: 14px;
+                    }
+
+                    for room in root.rooms : Rectangle {
+                        height: 68px;
+                        border-radius: 16px;
+                        background: Theme.surface-container;
+                        HorizontalLayout {
+                            padding-left: 14px;
+                            padding-right: 14px;
+                            spacing: 12px;
+                            Rectangle {
+                                width: 40px; height: 40px; border-radius: 20px;
+                                background: Theme.primary-container;
+                                TcIcon { icon: Paths.person; tint: Theme.on-primary-container; x: 9px; y: 9px; width: 22px; height: 22px; }
+                            }
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                alignment: center;
+                                spacing: 2px;
+                                Text { text: room.name; color: Theme.on-surface; font-size: 16px; font-weight: 600; overflow: elide; }
+                                Text { text: room.role + " · " + room.last; color: Theme.on-surface-variant; font-size: 12px; font-weight: 500; overflow: elide; }
+                            }
+                            Text { text: "›"; color: Theme.on-surface; font-size: 20px; vertical-alignment: center; }
+                        }
+                        TouchArea { clicked => { root.open-room(room.id); } }
+                    }
+
+                    Text {
+                        text: "Нажмите на комнату, чтобы подключиться снова.";
+                        color: Theme.on-surface-variant;
+                        font-size: 12px;
+                        font-weight: 500;
+                    }
+                }
+            }
+        }
+
+        // ── Экран 1: Новая комната ────────────────────────────────────
+        if root.screen == 1 : Rectangle {
+            x: 0; y: 0; width: parent.width; height: parent.height;
+            background: Theme.background;
+            VerticalLayout {
+                spacing: 0px;
+                TcTopBar { title: "Новая комната"; back => { root.go-back(); } }
+                ScrollView {
+                    vertical-stretch: 1;
+                    width: parent.width;
+                    VerticalLayout {
+                        alignment: start;
+                        padding-left: 16px;
+                        padding-right: 16px;
+                        padding-top: 8px;
+                        padding-bottom: 32px;
+                        spacing: 14px;
+
+                        Text {
+                            text: "Создайте комнату и покажите QR-код второму устройству.";
+                            color: Theme.on-surface-variant;
+                            font-size: 14px;
+                            wrap: word-wrap;
+                        }
+
+                        if root.room-code == "" : Rectangle {
+                            height: howto-layout.preferred-height + 32px;
+                            border-radius: 20px;
+                            background: Theme.surface-variant;
+                            howto-layout := VerticalLayout {
+                                x: 16px;
+                                y: 16px;
+                                width: parent.width - 32px;
+                                alignment: start;
+                                spacing: 8px;
+                                Text { text: "Как подключить гостя"; color: Theme.on-surface; font-size: 16px; font-weight: 600; }
+                                Text {
+                                    text: "Оба устройства должны быть в одной Wi-Fi-сети. Нажмите «Создать комнату» и покажите QR-код гостю — он отсканирует его в приложении.";
+                                    color: Theme.on-surface-variant;
+                                    font-size: 14px;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+                        if root.room-code == "" : TcButton {
+                            text: "Создать комнату";
+                            icon: Paths.plus;
+                            clicked => { root.create-room(); }
+                        }
+                        if root.room-code == "" : TcButton {
+                            text: "Присоединиться";
+                            kind: 2;
+                            icon: Paths.person;
+                            clicked => { root.go-join(); }
+                        }
+
+                        if root.room-code != "" : Rectangle {
+                            height: qr-layout.preferred-height + 32px;
+                            border-radius: 24px;
+                            background: Theme.surface-variant;
+                            qr-layout := VerticalLayout {
+                                x: 16px;
+                                y: 16px;
+                                width: parent.width - 32px;
+                                alignment: start;
+                                spacing: 8px;
+                                Text { text: "Покажите этот код гостю"; color: Theme.on-surface; font-size: 16px; font-weight: 600; horizontal-alignment: center; }
+                                HorizontalLayout {
+                                    alignment: center;
+                                    Rectangle {
+                                        width: 240px;
+                                        height: 240px;
+                                        border-radius: 12px;
+                                        background: #FFFFFF;
+                                        Image { source: root.qr-image; x: 8px; y: 8px; width: parent.width - 16px; height: parent.height - 16px; image-fit: contain; }
+                                    }
+                                }
+                                Text { text: "Ключ: " + root.room-fingerprint; color: Theme.on-surface-variant; font-size: 12px; font-weight: 500; horizontal-alignment: center; }
+                                Text { text: "Адрес: " + (root.host-address == "" ? "не определён" : root.host-address) + ":" + root.port; color: Theme.on-surface-variant; font-size: 12px; horizontal-alignment: center; wrap: word-wrap; }
+                                HorizontalLayout {
+                                    alignment: center;
+                                    TcTextButton { text: "Скопировать код комнаты"; clicked => { root.copy-code(); } }
+                                }
+                                Text {
+                                    text: "Код содержит ключ шифрования — отправляйте его только гостю.";
+                                    color: Theme.on-surface-variant;
+                                    font-size: 12px;
+                                    font-weight: 500;
+                                    horizontal-alignment: center;
+                                    wrap: word-wrap;
+                                }
+                                HorizontalLayout {
+                                    alignment: center;
+                                    TcTextButton {
+                                        text: root.show-code ? "Скрыть код" : "Показать код";
+                                        clicked => { root.show-code = !root.show-code; }
+                                    }
+                                }
+                                if root.show-code : Text {
+                                    text: "Если камера недоступна, отправьте гостю этот код и попросите вставить его на экране «Присоединиться».";
+                                    color: Theme.on-surface-variant;
+                                    font-size: 12px;
+                                    font-weight: 500;
+                                    horizontal-alignment: center;
+                                    wrap: word-wrap;
+                                }
+                                if root.show-code : Rectangle {
+                                    height: code-text.preferred-height + 16px;
+                                    border-radius: 10px;
+                                    background: Theme.surface;
+                                    code-text := Text {
+                                        x: 8px; y: 8px;
+                                        width: parent.width - 16px;
+                                        text: root.room-code;
+                                        color: Theme.on-surface-variant;
+                                        font-size: 11px;
+                                        horizontal-alignment: center;
+                                        wrap: char-wrap;
+                                    }
+                                }
+                            }
+                        }
+                        if root.room-code != "" && !root.connected : HorizontalLayout {
+                            height: 32px;
+                            alignment: center;
+                            TcStatusPill { title: root.status-text; kind: root.status-kind; }
+                        }
+
+                        if root.room-code != "" && root.connected : Rectangle {
+                            height: connected-layout.preferred-height + 32px;
+                            border-radius: 20px;
+                            background: Theme.primary-container;
+                            connected-layout := VerticalLayout {
+                                x: 16px;
+                                y: 16px;
+                                width: parent.width - 32px;
+                                alignment: start;
+                                spacing: 6px;
+                                Text { text: "Гость подключён"; color: Theme.on-primary-container; font-size: 16px; font-weight: 600; }
+                                Text { text: "Можно переходить к совместному просмотру."; color: Theme.on-primary-container; font-size: 14px; }
+                                HorizontalLayout {
+                                    height: 40px;
+                                    alignment: start;
+                                    TcTextButton {
+                                        text: "Открыть комнату";
+                                        tint: Theme.on-primary-container;
+                                        clicked => { root.go-chat(); }
+                                    }
+                                }
+                            }
+                        }
+
+                        if root.room-code != "" : TcButton {
+                            text: "Закрыть комнату";
+                            kind: 1;
+                            clicked => {
+                                root.dialog-title = "Закрыть комнату?";
+                                root.dialog-body = "Участники потеряют соединение с вами.";
+                                root.dialog-confirm-text = "Закрыть";
+                                root.dialog-action = "close_room";
+                                root.dialog-danger = false;
+                                root.dialog-visible = true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // ── Экран 2: Присоединиться ───────────────────────────────────
+        if root.screen == 2 : Rectangle {
+            x: 0; y: 0; width: parent.width; height: parent.height;
+            background: Theme.background;
+            VerticalLayout {
+                spacing: 0px;
+                TcTopBar { title: "Присоединиться"; back => { root.go-back(); } }
+                ScrollView {
+                    vertical-stretch: 1;
+                    width: parent.width;
+                    VerticalLayout {
+                        alignment: start;
+                        padding-left: 16px;
+                        padding-right: 16px;
+                        padding-bottom: 24px;
+                        spacing: 12px;
+
+                        if root.connected : Rectangle {
+                            height: join-ok-layout.preferred-height + 36px;
+                            border-radius: 20px;
+                            background: Theme.primary-container;
+                            join-ok-layout := VerticalLayout {
+                                x: 18px;
+                                y: 18px;
+                                width: parent.width - 36px;
+                                alignment: start;
+                                spacing: 8px;
+                                Text { text: "Подключено"; color: Theme.on-primary-container; font-size: 20px; font-weight: 600; }
+                                Text { text: root.peer-name != "" ? root.peer-name : "Собеседник"; color: Theme.on-primary-container; font-size: 14px; }
+                                HorizontalLayout {
+                                    height: 40px;
+                                    alignment: start;
+                                    spacing: 8px;
+                                    TcButton { text: "Смотреть"; compact: true; width: 130px; clicked => { root.go-player(); } }
+                                    TcButton { text: "Чат"; kind: 2; compact: true; width: 82px; clicked => { root.go-chat(); } }
+                                }
+                            }
+                        }
+
+                        if !root.connected : HorizontalLayout {
+                            height: 32px;
+                            alignment: center;
+                            TcStatusPill { title: root.status-text; kind: root.status-kind; }
+                        }
+
+                        if !root.connected && (root.status-kind == 1 || root.status-kind == 2) : VerticalLayout {
+                            vertical-stretch: 0;
+                            spacing: 4px;
+                            Text {
+                                text: root.status-kind == 2 && root.has-room ? "Восстанавливаем соединение…" : "Ищем устройство и подключаемся…";
+                                color: Theme.on-surface;
+                                font-size: 16px;
+                                font-weight: 600;
+                                horizontal-alignment: center;
+                            }
+                            Text {
+                                text: "Если система спросит подключение к Wi-Fi, подтвердите его.";
+                                color: Theme.on-surface-variant;
+                                font-size: 14px;
+                                horizontal-alignment: center;
+                                wrap: word-wrap;
+                            }
+                        }
+
+                        if !root.connected : Text {
+                            text: "Наведите камеру на QR-код ведущего";
+                            color: Theme.on-surface-variant;
+                            font-size: 14px;
+                            horizontal-alignment: center;
+                        }
+                        if !root.connected : Rectangle {
+                            height: 280px;
+                            border-radius: 24px;
+                            background: Theme.surface-variant;
+                            VerticalLayout {
+                                alignment: center;
+                                spacing: 12px;
+                                Rectangle {
+                                    width: 72px; height: 72px; border-radius: 36px;
+                                    background: Theme.primary-container;
+                                    TcIcon { icon: Paths.camera; tint: Theme.on-primary-container; x: 18px; y: 18px; width: 36px; height: 36px; }
+                                }
+                                Text { text: "QR-код комнаты"; color: Theme.on-surface; font-size: 16px; font-weight: 600; horizontal-alignment: center; }
+                                TcButton {
+                                    text: "Сканировать QR-код";
+                                    icon: Paths.camera;
+                                    compact: true;
+                                    width: 200px;
+                                    clicked => { root.scan-qr(); }
+                                }
+                            }
+                        }
+
+                        if !root.connected && root.status-kind == 4 : Rectangle {
+                            height: join-err-layout.preferred-height + 32px;
+                            border-radius: 20px;
+                            background: Theme.error-container;
+                            join-err-layout := VerticalLayout {
+                                x: 16px;
+                                y: 16px;
+                                width: parent.width - 32px;
+                                alignment: start;
+                                spacing: 8px;
+                                Text { text: root.status-detail; color: Theme.on-error-container; font-size: 14px; horizontal-alignment: center; wrap: word-wrap; }
+                                HorizontalLayout {
+                                    height: 40px;
+                                    alignment: center;
+                                    TcTextButton { text: "Повторить"; clicked => { root.join-room(); } }
+                                }
+                            }
+                        }
+
+                        if !root.connected : HorizontalLayout {
+                            height: 40px;
+                            alignment: center;
+                            TcTextButton {
+                                text: root.join-advanced ? "Скрыть дополнительные способы" : "Другие способы подключения";
+                                clicked => { root.join-advanced = !root.join-advanced; }
+                            }
+                        }
+
+                        if !root.connected && root.join-advanced : VerticalLayout {
+                            vertical-stretch: 0;
+                            spacing: 8px;
+                            Text { text: "Код комнаты"; color: Theme.on-surface-variant; font-size: 12px; font-weight: 500; }
+                            TcOutlinedField {
+                                text <=> root.join-code;
+                                placeholder: "Код комнаты";
+                                accepted(t) => { root.join-room(); }
+                            }
+                            TcButton {
+                                text: "Подключиться по коду";
+                                kind: 2;
+                                enabled: root.join-code != "";
+                                clicked => { root.join-room(); }
+                            }
+                            Text {
+                                text: "Нет камеры? Вставьте код комнаты с экрана ведущего.";
+                                color: Theme.on-surface-variant;
+                                font-size: 12px;
+                                font-weight: 500;
+                                wrap: word-wrap;
+                            }
+                            Rectangle { height: 4px; background: transparent; }
+                            TcOutlinedField {
+                                text <=> root.join-host;
+                                placeholder: "Адрес хоста, например 192.168.43.1";
+                                accepted(t) => { root.join-room(); }
+                            }
+                            TcButton {
+                                text: "Подключиться по адресу";
+                                kind: 2;
+                                enabled: root.join-host != "" && root.join-code != "";
+                                clicked => { root.join-room(); }
+                            }
+                            Text {
+                                text: "Адрес нужен, если хост в общей Wi-Fi-сети. Для ручного ввода вставьте код комнаты (PSK или код из QR-кода).";
+                                color: Theme.on-surface-variant;
+                                font-size: 12px;
+                                font-weight: 500;
+                                wrap: word-wrap;
+                            }
+                        }
+
+                        if root.has-room && !root.connected : HorizontalLayout {
+                            height: 40px;
+                            alignment: center;
+                            TcTextButton { text: "Отменить подключение"; clicked => { root.cancel-join(); } }
+                        }
+                    }
+                }
+            }
+        }
+
+        // ── Экран 3: Чат ──────────────────────────────────────────────
+        if root.screen == 3 : Rectangle {
+            x: 0; y: 0; width: parent.width; height: parent.height;
+            background: Theme.background;
+            VerticalLayout {
+                spacing: 0px;
+
+                // Верхняя панель
+                Rectangle {
+                    height: 64px;
+                    background: Theme.background;
+                    HorizontalLayout {
+                        padding-left: 4px;
+                        padding-right: 4px;
+                        spacing: 2px;
+                        cross-axis-alignment: center;
+                        TcTextButton { text: "Назад"; clicked => { root.go-back(); } }
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: center;
+                            spacing: 0px;
+                            Text {
+                                text: root.peer-name != "" ? root.peer-name : "Чат";
+                                color: Theme.on-surface;
+                                font-size: 20px;
+                                font-weight: 600;
+                                overflow: elide;
+                            }
+                            if !root.connected : Text { text: "не подключено"; color: Theme.on-surface-variant; font-size: 12px; font-weight: 500; }
+                            if root.connected && root.typing-text != "" : Text { text: "печатает…"; color: Theme.on-surface-variant; font-size: 12px; font-weight: 500; }
+                        }
+                        TcIconButton {
+                            icon: Paths.more;
+                            clicked => {
+                                root.dialog-title = "Отключиться от комнаты?";
+                                root.dialog-body = "Комната закроется для всех участников.";
+                                root.dialog-confirm-text = "Отключиться";
+                                root.dialog-action = "disconnect";
+                                root.dialog-danger = true;
+                                root.dialog-visible = true;
+                            }
+                        }
+                    }
+                }
+
+                // Плашка «нет связи»
+                if !root.connected : Rectangle {
+                    height: 36px;
+                    width: parent.width;
+                    background: Theme.secondary-container;
+                    Text {
+                        x: 16px;
+                        y: 0;
+                        width: parent.width - 32px;
+                        height: parent.height;
+                        text: root.status-kind == 1 || root.status-kind == 2
+                            ? "Связь потеряна. Сообщения отправятся после восстановления."
+                            : "Нет соединения с комнатой.";
+                        color: Theme.on-secondary-container;
+                        font-size: 12px;
+                        font-weight: 500;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                }
+
+                // Лента сообщений
+                Rectangle {
+                    vertical-stretch: 1;
+                    width: parent.width;
+                    background: Theme.background;
+
+                    if root.messages.length == 0 : VerticalLayout {
+                        alignment: center;
+                        spacing: 4px;
+                        padding-left: 24px;
+                        padding-right: 24px;
+                        Text { text: "Пока нет сообщений"; color: Theme.on-surface; font-size: 16px; font-weight: 600; horizontal-alignment: center; }
+                        Text { text: "Напишите первым — сообщение появится у собеседника."; color: Theme.on-surface-variant; font-size: 14px; horizontal-alignment: center; wrap: word-wrap; }
+                        if root.connected : TcTextButton { text: "Отправить «Привет!»"; clicked => { root.send-greeting(); } }
+                    }
+
+                    if root.messages.length > 0 : ScrollView {
+                        width: parent.width;
+                        height: parent.height;
+                        content-y <=> root.chat-scroll-y;
+                        VerticalLayout {
+                            alignment: start;
+                            padding-left: 16px;
+                            padding-right: 16px;
+                            padding-top: 8px;
+                            padding-bottom: 12px;
+                            spacing: 8px;
+
+                            for msg in root.messages : Text {
+                                visible: msg.system;
+                                height: msg.system ? self.preferred-height + 8px : 0px;
+                                text: msg.text;
+                                color: Theme.on-surface-variant;
+                                font-size: 12px;
+                                font-weight: 500;
+                                horizontal-alignment: center;
+                                wrap: word-wrap;
+                            }
+
+                            for msg in root.messages : HorizontalLayout {
+                                visible: !msg.system;
+                                height: msg.system ? 0px : bubble-layout.preferred-height + 16px;
+                                alignment: msg.mine ? end : start;
+                                Rectangle {
+                                    width: min(root.width * 0.78, 310px);
+                                    height: bubble-layout.preferred-height + 16px;
+                                    border-radius: 12px;
+                                    background: msg.mine ? Theme.primary-container : Theme.surface-variant;
+                                    bubble-layout := VerticalLayout {
+                                        x: 8px;
+                                        y: 8px;
+                                        width: parent.width - 16px;
+                                        alignment: start;
+                                        spacing: 4px;
+                                        if !msg.mine && msg.sender != "" : Text {
+                                            text: msg.sender;
+                                            color: Theme.primary;
+                                            font-size: 12px;
+                                            font-weight: 500;
+                                        }
+                                        if msg.reply-author != "" : Rectangle {
+                                            height: quote-layout.preferred-height + 12px;
+                                            border-radius: 8px;
+                                            background: Theme.surface.with-alpha(0.45);
+                                            quote-layout := VerticalLayout {
+                                                x: 6px;
+                                                y: 6px;
+                                                width: parent.width - 12px;
+                                                alignment: start;
+                                                spacing: 2px;
+                                                Text { text: msg.reply-author; color: Theme.primary; font-size: 11px; font-weight: 500; }
+                                                Text { text: msg.reply-text; color: Theme.on-surface; font-size: 12px; wrap: no-wrap; overflow: elide; }
+                                            }
+                                        }
+                                        if msg.deleted : Text {
+                                            text: "Сообщение удалено";
+                                            color: Theme.on-surface-variant;
+                                            font-size: 14px;
+                                            font-italic: true;
+                                        }
+                                        if !msg.deleted && msg.text != "" : Text {
+                                            text: msg.text;
+                                            color: msg.mine ? Theme.on-primary-container : Theme.on-surface;
+                                            font-size: 16px;
+                                            wrap: word-wrap;
+                                        }
+                                        if !msg.deleted && msg.has-image : Rectangle {
+                                            height: 180px;
+                                            border-radius: 8px;
+                                            background: Theme.surface.with-alpha(0.3);
+                                            clip: true;
+                                            Image { x: 0; y: 0; width: parent.width; height: parent.height; source: msg.image; image-fit: cover; }
+                                        }
+                                        if msg.reactions != "" : HorizontalLayout {
+                                            height: reactions-text.preferred-height + 4px;
+                                            alignment: start;
+                                            Rectangle {
+                                                width: reactions-text.preferred-width + 12px;
+                                                height: parent.height;
+                                                border-radius: 10px;
+                                                background: Theme.surface.with-alpha(0.45);
+                                                reactions-text := Text {
+                                                    x: 6px; y: 2px;
+                                                    text: msg.reactions;
+                                                    color: Theme.on-surface;
+                                                    font-size: 12px;
+                                                    font-weight: 500;
+                                                }
+                                            }
+                                        }
+                                        HorizontalLayout {
+                                            height: 16px;
+                                            alignment: end;
+                                            spacing: 4px;
+                                            Text { text: msg.time; color: Theme.on-surface-variant; font-size: 12px; font-weight: 500; vertical-alignment: center; }
+                                            if msg.mine && msg.status != "" : Text { text: msg.status; color: Theme.on-surface-variant; font-size: 12px; font-weight: 500; vertical-alignment: center; }
+                                        }
+                                    }
+                                    TouchArea { clicked => { root.select-message(msg.id); } }
+                                }
+                            }
+                        }
+                    }
+                }
+
+            }
+
+            // Композер (отдельный слой, чтобы не растягиваться)
+            Rectangle {
+                y: parent.height - composer-layout.preferred-height;
+                width: parent.width;
+                height: composer-layout.preferred-height;
+                background: Theme.surface;
+                composer-layout := VerticalLayout {
+                    width: parent.width;
+                    spacing: 0px;
+                    HorizontalLayout {
+                        height: 20px;
+                        padding-left: 16px;
+                        padding-right: 16px;
+                        Text {
+                            text: "История каждой комнаты хранится до удаления";
+                            color: Theme.on-surface-variant;
+                            font-size: 12px;
+                            font-weight: 500;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                        }
+                    }
+
+                    if root.reply-preview != "" : HorizontalLayout {
+                        height: 46px;
+                        padding-left: 16px;
+                        padding-right: 8px;
+                        spacing: 8px;
+                        cross-axis-alignment: center;
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: center;
+                            spacing: 0px;
+                            Text { text: root.editing ? "Изменение" : "Ответ"; color: Theme.primary; font-size: 12px; font-weight: 500; }
+                            Text { text: root.reply-preview; color: Theme.on-surface; font-size: 12px; overflow: elide; }
+                        }
+                        TcIconButton { icon: Paths.close; clicked => { root.cancel-composer-mode(); } }
+                    }
+
+                    if root.has-pending-image : HorizontalLayout {
+                        height: 64px;
+                        padding-left: 12px;
+                        padding-right: 8px;
+                        spacing: 10px;
+                        cross-axis-alignment: center;
+                        Rectangle {
+                            width: 52px; height: 52px; border-radius: 10px; background: Theme.surface-variant; clip: true;
+                            Image { x: 0; y: 0; width: parent.width; height: parent.height; source: root.pending-image; image-fit: cover; }
+                        }
+                        Text { text: "Фото прикреплено"; color: Theme.on-surface; font-size: 14px; vertical-alignment: center; horizontal-stretch: 1; }
+                        TcIconButton { icon: Paths.close; tint: Theme.error; clicked => { root.cancel-image(); } }
+                    }
+
+                    HorizontalLayout {
+                        height: 64px;
+                        padding-left: 4px;
+                        padding-right: 12px;
+                        padding-top: 6px;
+                        padding-bottom: 6px;
+                        spacing: 4px;
+                        cross-axis-alignment: center;
+                        TcIconButton { icon: Paths.attach; clicked => { root.attach-image(); } }
+                        TcOutlinedField {
+                            text <=> root.composer-text;
+                            placeholder: "Сообщение";
+                            multiline: false;
+                            height: 52px;
+                            edited(t) => { root.composer-edited(t); }
+                            accepted(t) => { if (t != "") { root.send-message(); } }
+                        }
+                        Rectangle {
+                            width: 48px;
+                            height: 40px;
+                            border-radius: 20px;
+                            background: (root.composer-text != "" || root.has-pending-image) ? Theme.primary : Theme.disabled-bg;
+                            Text {
+                                text: root.editing ? "✓" : "→";
+                                color: (root.composer-text != "" || root.has-pending-image) ? Theme.on-primary : Theme.disabled-fg;
+                                font-size: 20px;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                            TouchArea {
+                                enabled: root.composer-text != "" || root.has-pending-image;
+                                clicked => { root.send-message(); }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Меню действий над выбранным сообщением
+            if root.selected-id != "" : Rectangle {
+                x: 0; y: 0; width: parent.width; height: parent.height;
+                background: transparent;
+                TouchArea { clicked => { root.clear-selection(); } }
+                Rectangle {
+                    x: parent.width - 224px;
+                    y: parent.height - composer-layout.preferred-height - action-menu.preferred-height - 8px;
+                    width: 212px;
+                    height: action-menu.preferred-height + 16px;
+                    border-radius: 6px;
+                    background: Theme.surface-container-high;
+                    border-width: 1px;
+                    border-color: Theme.outline-variant;
+                    action-menu := VerticalLayout {
+                        x: 0px;
+                        y: 8px;
+                        width: parent.width;
+                        alignment: start;
+                        spacing: 0px;
+                        Rectangle {
+                            height: 40px; background: transparent;
+                            Text { x: 12px; y: 0; height: parent.height; text: "Ответить"; color: Theme.on-surface; font-size: 14px; vertical-alignment: center; }
+                            TouchArea { clicked => { root.reply-selected(); } }
+                        }
+                        if root.selected-preview != "" : Rectangle {
+                            height: 40px; background: transparent;
+                            Text { x: 12px; y: 0; height: parent.height; text: "Копировать"; color: Theme.on-surface; font-size: 14px; vertical-alignment: center; }
+                            TouchArea { clicked => { root.copy-selected(); root.clear-selection(); } }
+                        }
+                        if root.selected-mine && !root.selected-deleted && !root.selected-has-image : Rectangle {
+                            height: 40px; background: transparent;
+                            Text { x: 12px; y: 0; height: parent.height; text: "Изменить"; color: Theme.on-surface; font-size: 14px; vertical-alignment: center; }
+                            TouchArea { clicked => { root.edit-selected(); } }
+                        }
+                        Rectangle {
+                            height: 40px; background: transparent;
+                            Text { x: 12px; y: 0; height: parent.height; text: "👍"; color: Theme.on-surface; font-size: 16px; vertical-alignment: center; }
+                            TouchArea { clicked => { root.react-selected("👍"); root.clear-selection(); } }
+                        }
+                        Rectangle {
+                            height: 40px; background: transparent;
+                            Text { x: 12px; y: 0; height: parent.height; text: "❤️"; color: Theme.on-surface; font-size: 16px; vertical-alignment: center; }
+                            TouchArea { clicked => { root.react-selected("❤️"); root.clear-selection(); } }
+                        }
+                        Rectangle {
+                            height: 40px; background: transparent;
+                            Text { x: 12px; y: 0; height: parent.height; text: "😂"; color: Theme.on-surface; font-size: 16px; vertical-alignment: center; }
+                            TouchArea { clicked => { root.react-selected("😂"); root.clear-selection(); } }
+                        }
+                        if root.selected-mine && !root.selected-deleted : Rectangle {
+                            height: 40px; background: transparent;
+                            Text { x: 12px; y: 0; height: parent.height; text: "Удалить"; color: Theme.on-surface; font-size: 14px; vertical-alignment: center; }
+                            TouchArea {
+                                clicked => {
+                                    root.dialog-title = "Удалить сообщение?";
+                                    root.dialog-body = "Сообщение будет удалено у всех участников комнаты.";
+                                    root.dialog-confirm-text = "Удалить";
+                                    root.dialog-action = "delete_message";
+                                    root.dialog-danger = true;
+                                    root.dialog-visible = true;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // ── Экран 4: Плеер ────────────────────────────────────────────
+        if root.screen == 4 : Rectangle {
+            x: 0; y: 0; width: parent.width; height: parent.height;
+            background: #000000;
+            VerticalLayout {
+                spacing: 0px;
+
+                // Верхняя панель плеера
+                Rectangle {
+                    height: 52px;
+                    background: #000000;
+                    HorizontalLayout {
+                        padding-left: 4px;
+                        padding-right: 4px;
+                        spacing: 2px;
+                        cross-axis-alignment: center;
+                        TcTextButton { text: "Назад"; tint: #FFFFFF; clicked => { root.player-menu = false; root.go-back(); } }
+                        Text {
+                            text: root.media-title != "" ? root.media-title : "Совместный просмотр";
+                            color: #FFFFFF;
+                            font-size: 16px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                            overflow: elide;
+                        }
+                        if root.has-room : Text {
+                            text: root.sync-label;
+                            color: #FFFFFF;
+                            font-size: 12px;
+                            font-weight: 500;
+                            vertical-alignment: center;
+                        }
+                        if root.has-room : Rectangle {
+                            width: 40px;
+                            height: 40px;
+                            background: transparent;
+                            TcIcon { icon: Paths.mail; tint: #FFFFFF; x: 8px; y: 8px; width: 24px; height: 24px; }
+                            if root.unread > 0 : Rectangle {
+                                x: 24px; y: 4px; width: 16px; height: 16px; border-radius: 8px;
+                                background: Theme.primary;
+                                Text { text: root.unread-text; color: Theme.on-primary; font-size: 10px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
+                            }
+                            TouchArea { clicked => { root.go-chat(); } }
+                        }
+                        TcIconButton { icon: Paths.more; tint: #FFFFFF; clicked => { root.player-menu = !root.player-menu; } }
+                    }
+                }
+
+                // Область видео
+                Rectangle {
+                    vertical-stretch: 1;
+                    width: parent.width;
+                    background: #000000;
+                    clip: true;
+                    changed height => {
+                        if (root.screen == 4) {
+                            root.player-bounds(0, 52, round(root.width / 1px), round(self.height / 1px));
+                        }
+                    }
+                    changed width => {
+                        if (root.screen == 4) {
+                            root.player-bounds(0, 52, round(root.width / 1px), round(self.height / 1px));
+                        }
+                    }
+                    if !root.has-player-media : VerticalLayout {
+                        alignment: center;
+                        spacing: 8px;
+                        Text { text: "Выберите фильм"; color: #FFFFFF; font-size: 20px; font-weight: 600; horizontal-alignment: center; }
+                        TcTextButton { text: "Открыть библиотеку"; tint: #FFFFFF; clicked => { root.go-library(); } }
+                    }
+                }
+
+                // Панель управления
+                Rectangle {
+                    height: root.has-player-media ? 86px : 0px;
+                    width: parent.width;
+                    background: #000000;
+                    clip: true;
+                    if root.has-player-media : VerticalLayout {
+                        padding-left: 12px;
+                        padding-right: 12px;
+                        padding-top: 0px;
+                        padding-bottom: 4px;
+                        spacing: 2px;
+                        if root.media-warning != "" : Text {
+                            text: root.media-warning;
+                            color: Theme.error;
+                            font-size: 11px;
+                            horizontal-alignment: center;
+                            overflow: elide;
+                        }
+                        TcSlider {
+                            value: root.position-s;
+                            minimum: 0;
+                            maximum: root.duration-s > 0 ? root.duration-s : 1.0;
+                            height: 28px;
+                            changed(v) => {
+                                root.player-scrubbing = true;
+                                root.position-s = v;
+                            }
+                            released(v) => {
+                                root.player-scrubbing = false;
+                                root.position-s = v;
+                                root.player-seek(round(v * 1000));
+                            }
+                        }
+                        HorizontalLayout {
+                            height: 40px;
+                            spacing: 0px;
+                            cross-axis-alignment: center;
+                            Text { text: root.position-text; color: #FFFFFF; font-size: 12px; font-weight: 500; vertical-alignment: center; }
+                            Rectangle { horizontal-stretch: 1; height: 1px; background: transparent; }
+                            TcTextButton { text: "−10"; tint: #FFFFFF; clicked => { root.player-skip(-10000); } }
+                            TcIconButton {
+                                icon: root.playing ? Paths.pause : Paths.play;
+                                tint: #FFFFFF;
+                                width: 44px;
+                                height: 44px;
+                                clicked => { if (root.playing) { root.player-pause(); } else { root.player-play(); } }
+                            }
+                            TcTextButton { text: "+10"; tint: #FFFFFF; clicked => { root.player-skip(10000); } }
+                            Rectangle { horizontal-stretch: 1; height: 1px; background: transparent; }
+                            Text { text: root.duration-text; color: #FFFFFF; font-size: 12px; font-weight: 500; vertical-alignment: center; }
+                        }
+                    }
+                }
+
+                // Док чата (свёрнутый)
+                if root.has-room : Rectangle {
+                    height: 160px;
+                    width: parent.width;
+                    background: Theme.surface-container;
+                    VerticalLayout {
+                        spacing: 0px;
+                        Rectangle {
+                            height: 18px;
+                            width: parent.width;
+                            background: transparent;
+                            Rectangle { x: (parent.width - 36px) / 2; y: 8px; width: 36px; height: 4px; border-radius: 2px; background: Theme.outline-variant; }
+                        }
+                        HorizontalLayout {
+                            height: 56px;
+                            padding-left: 16px;
+                            padding-right: 12px;
+                            spacing: 8px;
+                            cross-axis-alignment: center;
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                alignment: center;
+                                spacing: 2px;
+                                Text { text: root.unread > 0 ? "Чат · " + root.unread-text : "Чат"; color: Theme.on-surface; font-size: 16px; font-weight: 600; }
+                                Text {
+                                    text: root.connected ? root.last-chat-preview : "Нет связи — отправка недоступна";
+                                    color: root.connected ? Theme.on-surface-variant : Theme.error;
+                                    font-size: 12px;
+                                    overflow: elide;
+                                }
+                            }
+                            TcTextButton { text: "Развернуть чат"; clicked => { root.go-chat(); } }
+                        }
+                        HorizontalLayout {
+                            height: 48px;
+                            padding-right: 12px;
+                            alignment: end;
+                            cross-axis-alignment: center;
+                            TcTextButton { text: "Открыть чат"; clicked => { root.go-chat(); } }
+                        }
+                    }
+                }
+            }
+
+            // Меню плеера
+            if root.player-menu : Rectangle {
+                x: 0; y: 0; width: parent.width; height: parent.height;
+                background: transparent;
+                TouchArea { clicked => { root.player-menu = false; } }
+                Rectangle {
+                    x: parent.width - 228px;
+                    y: 50px;
+                    width: 216px;
+                    height: pmenu.preferred-height + 16px;
+                    border-radius: 6px;
+                    background: Theme.surface-container-high;
+                    border-width: 1px;
+                    border-color: Theme.outline-variant;
+                    pmenu := VerticalLayout {
+                        x: 0px; y: 8px; width: parent.width; height: parent.height - 16px; alignment: start; spacing: 0px;
+                        Rectangle {
+                            height: 42px; background: transparent;
+                            Text { x: 12px; y: 0; height: parent.height; text: "Звук и калибровка"; color: Theme.on-surface; font-size: 14px; vertical-alignment: center; }
+                            TouchArea { clicked => { root.player-menu = false; root.go-settings(); } }
+                        }
+                        Rectangle {
+                            height: 42px; background: transparent;
+                            Text { x: 12px; y: 0; height: parent.height; text: "Диагностика"; color: Theme.on-surface; font-size: 14px; vertical-alignment: center; }
+                            TouchArea { clicked => { root.player-menu = false; root.go-diagnostics(); } }
+                        }
+                        Rectangle {
+                            height: 42px; background: transparent;
+                            Text { x: 12px; y: 0; height: parent.height; text: "Открыть библиотеку"; color: Theme.on-surface; font-size: 14px; vertical-alignment: center; }
+                            TouchArea { clicked => { root.player-menu = false; root.go-library(); } }
+                        }
+                    }
+                }
+            }
+        }
+
+        // ── Экран 5: Библиотека (вкладка) ─────────────────────────────
+        if root.screen == 5 : Rectangle {
+            x: 0; y: 0; width: parent.width; height: parent.height;
+            background: Theme.background;
+            VerticalLayout {
+                spacing: 0px;
+                HorizontalLayout {
+                    height: 56px;
+                    padding-left: 16px;
+                    padding-right: 4px;
+                    padding-top: 4px;
+                    padding-bottom: 4px;
+                    spacing: 0px;
+                    cross-axis-alignment: center;
+                    Text { text: "Библиотека"; color: Theme.on-surface; font-size: 20px; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; }
+                    TcIconButton { icon: Paths.list; tint: Theme.on-surface; clicked => {} }
+                    TcIconButton { icon: Paths.plus; tint: Theme.on-surface; clicked => { root.pick-movie(); } }
+                }
+                HorizontalLayout {
+                    padding-left: 16px;
+                    padding-right: 16px;
+                    height: 56px;
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        height: 56px;
+                        border-radius: 16px;
+                        background: transparent;
+                        border-width: 1px;
+                        border-color: Theme.outline;
+                        clip: true;
+                        TcIcon { icon: Paths.search; tint: Theme.on-surface-variant; x: 14px; y: 16px; width: 24px; height: 24px; }
+                        if root.library-query == "" : Text {
+                            x: 50px; y: 0; width: parent.width - 64px; height: parent.height;
+                            text: "Поиск по библиотеке"; color: Theme.on-surface-variant; font-size: 16px; vertical-alignment: center;
+                        }
+                        TextInput {
+                            x: 50px; y: 0; width: parent.width - 64px; height: parent.height;
+                            text: root.library-query;
+                            color: Theme.on-surface;
+                            font-size: 16px;
+                            single-line: true;
+                            vertical-alignment: center;
+                            edited => { root.library-query = self.text; root.library-query-edited(self.text); }
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    height: 44px;
+                    padding-left: 16px;
+                    padding-right: 8px;
+                    padding-top: 2px;
+                    padding-bottom: 2px;
+                    spacing: 8px;
+                    Text { text: root.library-count-text; color: Theme.on-surface-variant; font-size: 12px; font-weight: 500; vertical-alignment: center; horizontal-stretch: 1; }
+                    TcTextButton { text: "Сканировать"; clicked => { root.pick-movie(); } }
+                }
+
+                if root.movies.length == 0 : Rectangle {
+                    vertical-stretch: 1;
+                    width: parent.width;
+                    background: Theme.background;
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 8px;
+                        padding-left: 24px;
+                        padding-right: 24px;
+                        Rectangle {
+                            width: 64px; height: 64px; border-radius: 32px;
+                            background: Theme.primary-container;
+                            TcIcon { icon: Paths.list; tint: Theme.on-primary-container; x: 18px; y: 18px; width: 28px; height: 28px; }
+                        }
+                        Text {
+                            text: root.library-query != "" ? "Ничего не найдено" : "Библиотека пуста";
+                            color: Theme.on-surface; font-size: 16px; font-weight: 600; horizontal-alignment: center;
+                        }
+                        Text {
+                            text: root.library-query != ""
+                                ? "Измените запрос или очистите поиск."
+                                : "Добавьте видео вручную или найдите файлы в памяти устройства.";
+                            color: Theme.on-surface-variant; font-size: 14px; horizontal-alignment: center; wrap: word-wrap;
+                        }
+                        TcButton {
+                            text: root.library-query != "" ? "Сбросить поиск" : "Добавить фильм";
+                            kind: 2;
+                            compact: true;
+                            width: 176px;
+                            clicked => {
+                                if (root.library-query != "") {
+                                    root.library-query = "";
+                                    root.library-query-edited("");
+                                } else {
+                                    root.pick-movie();
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if root.movies.length > 0 : ScrollView {
+                    vertical-stretch: 1;
+                    width: parent.width;
+                    VerticalLayout {
+                        alignment: start;
+                        padding-left: 16px;
+                        padding-right: 16px;
+                        padding-top: 4px;
+                        padding-bottom: 24px;
+                        spacing: 8px;
+                        for movie in root.movies : Rectangle {
+                            height: 74px;
+                            border-radius: 16px;
+                            background: movie.selected ? Theme.primary-container : Theme.surface-container;
+                            HorizontalLayout {
+                                padding: 10px;
+                                spacing: 12px;
+                                cross-axis-alignment: center;
+                                Rectangle {
+                                    width: 96px; height: 54px; border-radius: 10px;
+                                    background: Theme.surface-variant;
+                                    clip: true;
+                                    TcIcon { icon: Paths.list; tint: Theme.on-surface-variant; x: 36px; y: 15px; width: 24px; height: 24px; }
+                                }
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    alignment: center;
+                                    spacing: 2px;
+                                    Text { text: movie.name; color: movie.selected ? Theme.on-primary-container : Theme.on-surface; font-size: 16px; font-weight: 600; overflow: elide; }
+                                    Text { text: movie.details; color: Theme.on-surface-variant; font-size: 12px; font-weight: 500; overflow: elide; }
+                                }
+                                if movie.selected : Text { text: "✓"; color: Theme.primary; font-size: 20px; font-weight: 600; vertical-alignment: center; }
+                            }
+                            TouchArea { clicked => { root.select-movie(movie.id); } }
+                        }
+                    }
+                }
+            }
+        }
+
+        // ── Экран 6: Настройки (вкладка) ──────────────────────────────
+        if root.screen == 6 : Rectangle {
+            x: 0; y: 0; width: parent.width; height: parent.height;
+            background: Theme.background;
+            VerticalLayout {
+                spacing: 0px;
+                HorizontalLayout {
+                    height: 56px;
+                    padding-left: 20px;
+                    padding-right: 16px;
+                    padding-top: 4px;
+                    padding-bottom: 4px;
+                    Text { text: "Настройки"; color: Theme.on-surface; font-size: 20px; font-weight: 600; vertical-alignment: center; }
+                }
+                ScrollView {
+                    vertical-stretch: 1;
+                    width: parent.width;
+                    VerticalLayout {
+                        alignment: start;
+                        padding-left: 16px;
+                        padding-right: 16px;
+                        padding-top: 4px;
+                        padding-bottom: 28px;
+                        spacing: 10px;
+
+                        TcSectionHeader { title: "Звук"; }
+                        Rectangle {
+                            height: sound-layout.preferred-height + 32px;
+                            border-radius: 18px;
+                            background: Theme.surface-container;
+                            sound-layout := VerticalLayout {
+                                x: 16px; y: 16px;
+                                width: parent.width - 32px;
+                                alignment: start;
+                                spacing: 4px;
+                                HorizontalLayout {
+                                    height: 24px;
+                                    Text { text: "Сдвиг звука"; color: Theme.on-surface; font-size: 16px; horizontal-stretch: 1; vertical-alignment: center; }
+                                    Text { text: root.audio-offset-label; color: Theme.primary; font-size: 14px; font-weight: 500; vertical-alignment: center; }
+                                }
+                                TcSlider {
+                                    value: root.audio-offset-ms;
+                                    minimum: -500;
+                                    maximum: 500;
+                                    height: 44px;
+                                    changed(v) => { root.audio-offset-ms = round(v); }
+                                    released(v) => { root.audio-offset-ms = round(v); root.set-audio-offset(round(v)); }
+                                }
+                                Text { text: "Подберите на слух, чтобы звук в наушниках совпадал у обоих."; color: Theme.on-surface-variant; font-size: 12px; wrap: word-wrap; }
+                            }
+                        }
+
+                        TcSectionHeader { title: "Уведомления"; }
+                        Rectangle {
+                            height: 62px;
+                            border-radius: 18px;
+                            background: Theme.surface-container;
+                            TcSettingRow {
+                                title: "Текст в уведомлениях";
+                                subtitle: "Показывать текст сообщения в уведомлении";
+                                checked: root.show-text-notifications;
+                                toggled(c) => { root.show-text-notifications = c; root.set-show-notification-text(c); }
+                            }
+                        }
+
+                        TcSectionHeader { title: "Просмотр и энергия"; }
+                        Rectangle {
+                            height: 200px;
+                            border-radius: 18px;
+                            background: Theme.surface-container;
+                            VerticalLayout {
+                                TcSettingRow {
+                                    title: "Не гасить экран в плеере";
+                                    subtitle: "Пока идёт воспроизведение";
+                                    checked: root.keep-awake;
+                                    toggled(c) => { root.keep-awake = c; root.set-keep-awake(c); }
+                                }
+                                TcSettingRow {
+                                    title: "Экономия батареи";
+                                    subtitle: "Реже якоря и пинги во время просмотра";
+                                    checked: root.power-saving;
+                                    toggled(c) => { root.power-saving = c; root.set-power-saving(c); }
+                                }
+                                TcSettingRow {
+                                    tall: true;
+                                    title: "Пауза в фоне";
+                                    subtitle: "Останавливать видео при сворачивании приложения";
+                                    checked: root.pause-in-background;
+                                    toggled(c) => { root.pause-in-background = c; root.set-pause-background(c); }
+                                }
+                            }
+                        }
+
+                        TcSectionHeader { title: "Оформление"; }
+                        Rectangle {
+                            height: 62px;
+                            border-radius: 18px;
+                            background: Theme.surface-container;
+                            TcSettingRow {
+                                title: "Тёмная тема";
+                                subtitle: "Тёмные цвета интерфейса";
+                                checked: root.dark;
+                                toggled(c) => { root.dark = c; root.set-dark(c); }
+                            }
+                        }
+
+                        TcSectionHeader { title: "Безопасность"; }
+                        Rectangle {
+                            height: crypto-layout.preferred-height + 32px;
+                            border-radius: 18px;
+                            background: Theme.surface-container;
+                            crypto-layout := VerticalLayout {
+                                x: 16px; y: 16px;
+                                width: parent.width - 32px;
+                                alignment: start;
+                                spacing: 4px;
+                                HorizontalLayout {
+                                    height: 40px;
+                                    Text { text: "Переписка защищена"; color: Theme.on-surface; font-size: 14px; horizontal-stretch: 1; vertical-alignment: center; }
+                                    TcTextButton {
+                                        text: root.crypto-expanded ? "Скрыть" : "Подробнее";
+                                        clicked => { root.crypto-expanded = !root.crypto-expanded; }
+                                    }
+                                }
+                                if root.crypto-expanded : Text {
+                                    text: "AES-256-GCM. Ключ выводится из QR-кода или кода комнаты и эфемерных ключей ECDH и не передаётся по сети.";
+                                    color: Theme.on-surface-variant;
+                                    font-size: 12px;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+
+                        TcSectionHeader { title: "Данные"; }
+                        Rectangle {
+                            height: data-layout.preferred-height + 16px;
+                            border-radius: 18px;
+                            background: Theme.surface-container;
+                            data-layout := VerticalLayout {
+                                x: 0px; y: 8px;
+                                width: parent.width;
+                                alignment: start;
+                                spacing: 0px;
+                                TcButton {
+                                    text: "Очистить историю сообщений";
+                                    kind: 3;
+                                    compact: true;
+                                    danger: true;
+                                    clicked => {
+                                        root.dialog-title = "Очистить историю?";
+                                        root.dialog-body = "Все сохранённые истории чатов будут удалены с этого телефона безвозвратно.";
+                                        root.dialog-confirm-text = "Очистить";
+                                        root.dialog-action = "clear_messages";
+                                        root.dialog-danger = true;
+                                        root.dialog-visible = true;
+                                    }
+                                }
+                                TcButton {
+                                    text: "Очистить историю комнат";
+                                    kind: 3;
+                                    compact: true;
+                                    danger: true;
+                                    clicked => {
+                                        root.dialog-title = "Очистить историю комнат?";
+                                        root.dialog-body = "Список недавних комнат будет удалён с этого телефона.";
+                                        root.dialog-confirm-text = "Очистить";
+                                        root.dialog-action = "clear_rooms";
+                                        root.dialog-danger = true;
+                                        root.dialog-visible = true;
+                                    }
+                                }
+                                if root.has-room : TcButton {
+                                    text: "Отключиться от собеседника";
+                                    kind: 3;
+                                    compact: true;
+                                    danger: true;
+                                    clicked => {
+                                        root.dialog-title = "Отключиться?";
+                                        root.dialog-body = "Комната закроется для всех участников.";
+                                        root.dialog-confirm-text = "Отключиться";
+                                        root.dialog-action = "disconnect";
+                                        root.dialog-danger = true;
+                                        root.dialog-visible = true;
+                                    }
+                                }
+                            }
+                        }
+
+                        TcSectionHeader { title: "Диагностика"; }
+                        Rectangle {
+                            height: diag-card-layout.preferred-height + 32px;
+                            border-radius: 18px;
+                            background: Theme.surface-container;
+                            diag-card-layout := VerticalLayout {
+                                x: 16px; y: 16px;
+                                width: parent.width - 32px;
+                                alignment: start;
+                                spacing: 8px;
+                                Text { text: "Журнал подключения, адреса и смещение часов."; color: Theme.on-surface-variant; font-size: 12px; wrap: word-wrap; }
+                                TcButton { text: "Открыть диагностику"; clicked => { root.go-diagnostics(); } }
+                            }
+                        }
+
+                        Text {
+                            text: "TrainChat Rust · Slint 1.19 · локальная сеть без интернета";
+                            color: Theme.on-surface-variant;
+                            font-size: 12px;
+                            font-weight: 500;
+                            horizontal-alignment: center;
+                        }
+                    }
+                }
+            }
+        }
+
+        // ── Экран 7: Диагностика ──────────────────────────────────────
+        if root.screen == 7 : Rectangle {
+            x: 0; y: 0; width: parent.width; height: parent.height;
+            background: Theme.background;
+            VerticalLayout {
+                spacing: 0px;
+                TcTopBar { title: "Диагностика"; back => { root.go-back(); } }
+                ScrollView {
+                    vertical-stretch: 1;
+                    width: parent.width;
+                    VerticalLayout {
+                        alignment: start;
+                        padding-left: 20px;
+                        padding-right: 20px;
+                        padding-top: 4px;
+                        padding-bottom: 24px;
+                        spacing: 8px;
+
+                        Rectangle {
+                            height: info1.preferred-height + 32px;
+                            border-radius: 12px;
+                            background: Theme.surface-container;
+                            info1 := VerticalLayout {
+                                x: 16px; y: 16px;
+                                width: parent.width - 32px;
+                                alignment: start;
+                                spacing: 6px;
+                                HorizontalLayout { height: 20px; Text { text: "Соединение"; color: Theme.on-surface-variant; font-size: 14px; horizontal-stretch: 1; vertical-alignment: center; } Text { text: root.status-text; color: Theme.on-surface; font-size: 14px; vertical-alignment: center; } }
+                                HorizontalLayout { height: 20px; Text { text: "Собеседник"; color: Theme.on-surface-variant; font-size: 14px; horizontal-stretch: 1; vertical-alignment: center; } Text { text: root.connected ? "Собеседник подключён" : "—"; color: Theme.on-surface; font-size: 14px; vertical-alignment: center; } }
+                                HorizontalLayout { height: 20px; Text { text: "Роль"; color: Theme.on-surface-variant; font-size: 14px; horizontal-stretch: 1; vertical-alignment: center; } Text { text: root.is-host ? "хост" : "гость"; color: Theme.on-surface; font-size: 14px; vertical-alignment: center; } }
+                                HorizontalLayout { height: 20px; Text { text: "Адреса"; color: Theme.on-surface-variant; font-size: 14px; horizontal-stretch: 1; vertical-alignment: center; } Text { text: root.diag-addresses-text; color: Theme.on-surface; font-size: 14px; vertical-alignment: center; } }
+                                HorizontalLayout { height: 20px; Text { text: "Ошибка"; color: Theme.on-surface-variant; font-size: 14px; horizontal-stretch: 1; vertical-alignment: center; } Text { text: root.status-kind == 4 ? root.status-detail : "—"; color: Theme.on-surface; font-size: 14px; vertical-alignment: center; overflow: elide; } }
+                            }
+                        }
+
+                        Rectangle {
+                            height: info2.preferred-height + 32px;
+                            border-radius: 12px;
+                            background: Theme.surface-container;
+                            info2 := VerticalLayout {
+                                x: 16px; y: 16px;
+                                width: parent.width - 32px;
+                                alignment: start;
+                                spacing: 6px;
+                                HorizontalLayout { height: 20px; Text { text: "Смещение часов"; color: Theme.on-surface-variant; font-size: 14px; horizontal-stretch: 1; vertical-alignment: center; } Text { text: root.diag-offset-text; color: Theme.on-surface; font-size: 14px; vertical-alignment: center; } }
+                                HorizontalLayout { height: 20px; Text { text: "Замеров"; color: Theme.on-surface-variant; font-size: 14px; horizontal-stretch: 1; vertical-alignment: center; } Text { text: root.diag-samples-text; color: Theme.on-surface; font-size: 14px; vertical-alignment: center; } }
+                                HorizontalLayout { height: 20px; Text { text: "Сообщений"; color: Theme.on-surface-variant; font-size: 14px; horizontal-stretch: 1; vertical-alignment: center; } Text { text: root.diag-messages-text; color: Theme.on-surface; font-size: 14px; vertical-alignment: center; } }
+                                HorizontalLayout { height: 20px; Text { text: "Непрочитанных"; color: Theme.on-surface-variant; font-size: 14px; horizontal-stretch: 1; vertical-alignment: center; } Text { text: root.diag-unread-text; color: Theme.on-surface; font-size: 14px; vertical-alignment: center; } }
+                                HorizontalLayout { height: 20px; Text { text: "Сдвиг звука"; color: Theme.on-surface-variant; font-size: 14px; horizontal-stretch: 1; vertical-alignment: center; } Text { text: root.audio-offset-label; color: Theme.on-surface; font-size: 14px; vertical-alignment: center; } }
+                            }
+                        }
+
+                        Text {
+                            text: "Если соединения нет: оба телефона должны быть в одной Wi-Fi-сети. Проверьте, что устройства подключены к одной сети.";
+                            color: Theme.on-surface-variant;
+                            font-size: 12px;
+                            wrap: word-wrap;
+                        }
+
+                        Rectangle { height: 4px; background: transparent; }
+
+                        Rectangle {
+                            height: log-card.preferred-height + 32px;
+                            border-radius: 12px;
+                            background: Theme.surface-container;
+                            log-card := VerticalLayout {
+                                x: 16px; y: 16px;
+                                width: parent.width - 32px;
+                                alignment: start;
+                                spacing: 6px;
+                                Text { text: "Журнал"; color: Theme.on-surface; font-size: 14px; font-weight: 600; }
+                                if root.logs.length == 0 : Text { text: "Пока пусто"; color: Theme.on-surface-variant; font-size: 12px; }
+                                for entry in root.logs : Text {
+                                    text: "[" + entry.time + "] " + entry.level + " " + entry.text;
+                                    color: Theme.on-surface-variant;
+                                    font-size: 12px;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+
+                        TcButton { text: "Поделиться журналом"; clicked => { root.copy-logs(); } }
+                        Rectangle { height: 8px; background: transparent; }
+                    }
+                }
+            }
+        }
+    }
+
+    // ── Нижняя навигация (только на корневых вкладках) ────────────────
+    if root.show-nav : Rectangle {
+        x: 0;
+        y: root.height - root.nav-height;
+        width: root.width;
+        height: root.nav-height;
+        background: Theme.surface-container;
+        HorizontalLayout {
+            padding-left: 4px;
+            padding-right: 4px;
+            padding-top: 8px;
+            padding-bottom: 6px;
+            spacing: 0px;
+
+            Rectangle {
+                horizontal-stretch: 1;
+                height: parent.height;
+                background: transparent;
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 4px;
+                    Rectangle {
+                        width: 64px; height: 32px; border-radius: 16px;
+                        background: root.screen == 0 ? Theme.primary-container : transparent;
+                        TcIcon { icon: Paths.home; tint: root.screen == 0 ? Theme.on-primary-container : Theme.on-surface-variant; x: 20px; y: 4px; width: 24px; height: 24px; }
+                    }
+                    Text { text: "Главная"; color: root.screen == 0 ? Theme.primary : Theme.on-surface-variant; font-size: 12px; font-weight: 500; horizontal-alignment: center; }
+                }
+                TouchArea { clicked => { root.go-home(); } }
+            }
+            Rectangle {
+                horizontal-stretch: 1;
+                height: parent.height;
+                background: transparent;
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 4px;
+                    Rectangle {
+                        width: 64px; height: 32px; border-radius: 16px;
+                        background: root.screen == 5 ? Theme.primary-container : transparent;
+                        TcIcon { icon: Paths.list; tint: root.screen == 5 ? Theme.on-primary-container : Theme.on-surface-variant; x: 20px; y: 4px; width: 24px; height: 24px; }
+                    }
+                    Text { text: "Библиотека"; color: root.screen == 5 ? Theme.primary : Theme.on-surface-variant; font-size: 12px; font-weight: 500; horizontal-alignment: center; }
+                }
+                TouchArea { clicked => { root.go-library(); } }
+            }
+            Rectangle {
+                horizontal-stretch: 1;
+                height: parent.height;
+                background: transparent;
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 4px;
+                    Rectangle {
+                        width: 64px; height: 32px; border-radius: 16px;
+                        background: root.screen == 8 ? Theme.primary-container : transparent;
+                        TcIcon { icon: Paths.person; tint: root.screen == 8 ? Theme.on-primary-container : Theme.on-surface-variant; x: 20px; y: 4px; width: 24px; height: 24px; }
+                    }
+                    Text { text: "Комнаты"; color: root.screen == 8 ? Theme.primary : Theme.on-surface-variant; font-size: 12px; font-weight: 500; horizontal-alignment: center; }
+                }
+                TouchArea { clicked => { root.go-rooms(); } }
+            }
+            Rectangle {
+                horizontal-stretch: 1;
+                height: parent.height;
+                background: transparent;
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 4px;
+                    Rectangle {
+                        width: 64px; height: 32px; border-radius: 16px;
+                        background: root.screen == 6 ? Theme.primary-container : transparent;
+                        TcIcon { icon: Paths.settings; tint: root.screen == 6 ? Theme.on-primary-container : Theme.on-surface-variant; x: 20px; y: 4px; width: 24px; height: 24px; }
+                    }
+                    Text { text: "Настройки"; color: root.screen == 6 ? Theme.primary : Theme.on-surface-variant; font-size: 12px; font-weight: 500; horizontal-alignment: center; }
+                }
+                TouchArea { clicked => { root.go-settings(); } }
+            }
+        }
+    }
+
+    // ── Модальная шторка «Смотреть вместе» ────────────────────────────
+    if root.start-sheet : Rectangle {
+        x: 0; y: 0; width: root.width; height: root.height;
+        background: transparent;
+        Rectangle { x: 0; y: 0; width: parent.width; height: parent.height; background: #000000; opacity: 0.45; }
+        TouchArea { x: 0; y: 0; width: parent.width; height: root.height - sheet-panel.height - 8px; clicked => { root.start-sheet = false; } }
+        sheet-panel := Rectangle {
+            x: 0;
+            y: root.height - self.height;
+            width: parent.width;
+            height: sheet-layout.preferred-height + 28px;
+            background: Theme.surface-container-high;
+            border-radius: 28px;
+            sheet-layout := VerticalLayout {
+                x: 20px;
+                y: 12px;
+                width: parent.width - 40px;
+                alignment: start;
+                spacing: 10px;
+                Rectangle {
+                    height: 20px;
+                    width: parent.width;
+                    background: transparent;
+                    Rectangle { x: (parent.width - 32px) / 2; y: 8px; width: 32px; height: 4px; border-radius: 2px; background: Theme.outline-variant; }
+                }
+                Text { text: "Смотреть вместе"; color: Theme.on-surface; font-size: 20px; font-weight: 600; }
+                Text { text: "Создайте комнату на этом телефоне или присоединитесь к уже открытой."; color: Theme.on-surface-variant; font-size: 14px; wrap: word-wrap; }
+                Rectangle { height: 4px; background: transparent; }
+                TcButton {
+                    text: "Создать комнату";
+                    icon: Paths.plus;
+                    clicked => { root.start-sheet = false; root.go-create(); }
+                }
+                TcButton {
+                    text: "Присоединиться";
+                    kind: 2;
+                    icon: Paths.person;
+                    clicked => { root.start-sheet = false; root.go-join(); }
+                }
+            }
+        }
+    }
+
+    // ── Диалог подтверждения ──────────────────────────────────────────
+    if root.dialog-visible : Rectangle {
+        x: 0; y: 0; width: root.width; height: root.height;
+        background: transparent;
+        Rectangle { x: 0; y: 0; width: parent.width; height: parent.height; background: #000000; opacity: 0.4; }
+        TouchArea { x: 0; y: 0; width: parent.width; height: parent.height; clicked => { root.dialog-visible = false; } }
+        Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: min(parent.width - 48px, 320px);
+            height: dialog-layout.preferred-height + 48px;
+            border-radius: 28px;
+            background: Theme.surface-container-high;
+            dialog-layout := VerticalLayout {
+                x: 24px;
+                y: 24px;
+                width: parent.width - 48px;
+                alignment: start;
+                spacing: 16px;
+                Text { text: root.dialog-title; color: Theme.on-surface; font-size: 20px; font-weight: 500; wrap: word-wrap; }
+                Text { text: root.dialog-body; color: Theme.on-surface-variant; font-size: 14px; wrap: word-wrap; }
+                HorizontalLayout {
+                    height: 40px;
+                    alignment: end;
+                    spacing: 4px;
+                    TcTextButton { text: "Отмена"; clicked => { root.dialog-visible = false; } }
+                    TcTextButton { text: root.dialog-confirm-text; tint: root.dialog-danger ? Theme.error : Theme.primary; clicked => { root.dialog-confirm(); } }
+                }
+            }
+        }
+    }
+
+    // ── Тост (Snackbar) ───────────────────────────────────────────────
+    if root.toast-text != "" : Rectangle {
+        x: 16px;
+        y: root.height - (root.show-nav ? root.nav-height : 0px) - 64px;
+        width: root.width - 32px;
+        height: 48px;
+        border-radius: 8px;
+        background: Theme.inverse-surface;
+        Text {
+            x: 14px;
+            y: 0;
+            width: parent.width - 28px;
+            height: parent.height;
+            text: root.toast-text;
+            color: Theme.inverse-on-surface;
+            font-size: 14px;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        TouchArea { clicked => { root.toast-dismissed(); } }
+    }
+}

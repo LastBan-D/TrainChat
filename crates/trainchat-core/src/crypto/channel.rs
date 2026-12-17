@@ -12,42 +12,21 @@ use crate::model::Role;
 /// 65535 байт кадра минус 16 байт GCM-тега.
 pub const MAX_PLAINTEXT: usize = MAX_PAYLOAD_SIZE - 16;
 
-pub struct SecureChannel {
-    send_key: [u8; KEY_SIZE],
-    receive_key: [u8; KEY_SIZE],
-    send_counter: u64,
-    receive_counter: u64,
-    binding: [u8; 32],
+/// Отправляющая половина шифрованного канала (после `split`).
+pub struct ChannelSender {
+    key: [u8; KEY_SIZE],
+    counter: u64,
     closed: bool,
 }
 
-impl SecureChannel {
-    pub fn new(material: &SessionMaterial, role: Role) -> Self {
-        let (send_key, receive_key) = material.keys_for(role);
-        Self {
-            send_key,
-            receive_key,
-            send_counter: 0,
-            receive_counter: 0,
-            binding: material.binding(),
-            closed: false,
-        }
-    }
-
-    pub fn binding(&self) -> [u8; 32] {
-        self.binding
-    }
-
+impl ChannelSender {
     pub fn is_closed(&self) -> bool {
         self.closed
     }
 
-    /// Принудительно закрывает канал и зануляет ключи.
     pub fn close(&mut self) {
         self.closed = true;
-        self.send_key.fill(0);
-        self.receive_key.fill(0);
-        self.binding.fill(0);
+        self.key.fill(0);
     }
 
     pub fn seal(&mut self, plaintext: &[u8]) -> Result<Vec<u8>> {
@@ -57,17 +36,41 @@ impl SecureChannel {
         if plaintext.len() > MAX_PLAINTEXT {
             return Err(Error::FrameTooLarge(plaintext.len(), MAX_PLAINTEXT));
         }
-        if self.send_counter == u64::MAX {
+        if self.counter == u64::MAX {
             self.close();
             return Err(Error::crypto("send counter exhausted"));
         }
-        let nonce = counter_nonce(self.send_counter);
-        let ciphertext = aes_gcm_encrypt(&self.send_key, &nonce, plaintext, None)?;
-        self.send_counter += 1;
+        let nonce = counter_nonce(self.counter);
+        let ciphertext = aes_gcm_encrypt(&self.key, &nonce, plaintext, None)?;
+        self.counter += 1;
         Ok(ciphertext)
     }
+}
 
-    /// Расшифровывает кадр. При ошибке канал закрывается: продолжать
+impl Drop for ChannelSender {
+    fn drop(&mut self) {
+        self.key.fill(0);
+    }
+}
+
+/// Принимающая половина шифрованного канала (после `split`).
+pub struct ChannelReceiver {
+    key: [u8; KEY_SIZE],
+    counter: u64,
+    closed: bool,
+}
+
+impl ChannelReceiver {
+    pub fn is_closed(&self) -> bool {
+        self.closed
+    }
+
+    pub fn close(&mut self) {
+        self.closed = true;
+        self.key.fill(0);
+    }
+
+    /// Расшифровывает кадр. При ошибке половина закрывается: продолжать
     /// с ушедшим вперёд счётчиком nonce нельзя.
     pub fn open(&mut self, frame: &[u8]) -> Result<Vec<u8>> {
         if self.closed {
@@ -77,14 +80,14 @@ impl SecureChannel {
             self.close();
             return Err(Error::crypto("invalid encrypted frame size"));
         }
-        if self.receive_counter == u64::MAX {
+        if self.counter == u64::MAX {
             self.close();
             return Err(Error::crypto("receive counter exhausted"));
         }
-        let nonce = counter_nonce(self.receive_counter);
-        match aes_gcm_decrypt(&self.receive_key, &nonce, frame, None) {
+        let nonce = counter_nonce(self.counter);
+        match aes_gcm_decrypt(&self.key, &nonce, frame, None) {
             Ok(plaintext) => {
-                self.receive_counter += 1;
+                self.counter += 1;
                 Ok(plaintext)
             }
             Err(error) => {
@@ -95,10 +98,73 @@ impl SecureChannel {
     }
 }
 
+impl Drop for ChannelReceiver {
+    fn drop(&mut self) {
+        self.key.fill(0);
+    }
+}
+
+pub struct SecureChannel {
+    sender: ChannelSender,
+    receiver: ChannelReceiver,
+    binding: [u8; 32],
+}
+
+impl SecureChannel {
+    pub fn new(material: &SessionMaterial, role: Role) -> Self {
+        let (send_key, receive_key) = material.keys_for(role);
+        Self {
+            sender: ChannelSender {
+                key: send_key,
+                counter: 0,
+                closed: false,
+            },
+            receiver: ChannelReceiver {
+                key: receive_key,
+                counter: 0,
+                closed: false,
+            },
+            binding: material.binding(),
+        }
+    }
+
+    pub fn binding(&self) -> [u8; 32] {
+        self.binding
+    }
+
+    pub fn is_closed(&self) -> bool {
+        self.sender.is_closed() || self.receiver.is_closed()
+    }
+
+    /// Принудительно закрывает канал и зануляет ключи.
+    pub fn close(&mut self) {
+        self.sender.close();
+        self.receiver.close();
+        self.binding.fill(0);
+    }
+
+    pub fn seal(&mut self, plaintext: &[u8]) -> Result<Vec<u8>> {
+        self.sender.seal(plaintext)
+    }
+
+    /// Расшифровывает кадр. При ошибке канал закрывается.
+    pub fn open(&mut self, frame: &[u8]) -> Result<Vec<u8>> {
+        self.receiver.open(frame)
+    }
+
+    /// Разделяет канал на независимые половины для чтения и записи из
+    /// разных задач: счётчики nonce у направлений свои.
+    pub fn split(self) -> (ChannelSender, ChannelReceiver) {
+        let mut this = std::mem::ManuallyDrop::new(self);
+        this.binding.fill(0);
+        // SAFETY: `this` не будет автоматически удалён (ManuallyDrop), а
+        // поля перемещаются ровно один раз.
+        unsafe { (std::ptr::read(&this.sender), std::ptr::read(&this.receiver)) }
+    }
+}
+
 impl Drop for SecureChannel {
     fn drop(&mut self) {
-        self.send_key.fill(0);
-        self.receive_key.fill(0);
         self.binding.fill(0);
     }
 }

@@ -3,9 +3,9 @@
 //! `SecureStream` объединяет кадрирование, рукопожатие ECDH+PSK и
 //! AES-256-GCM на каждый кадр. Любая ошибка расшифровки закрывает канал.
 
-use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::io::{AsyncRead, AsyncWrite, ReadHalf, WriteHalf};
 
-use crate::crypto::channel::SecureChannel;
+use crate::crypto::channel::{ChannelReceiver, ChannelSender, SecureChannel};
 use crate::crypto::handshake::{
     initiator_finish, initiator_start, responder_accept, SessionMaterial,
 };
@@ -91,6 +91,79 @@ impl<S: AsyncRead + AsyncWrite + Unpin> SecureStream<S> {
     pub fn into_inner(self) -> S {
         self.stream
     }
+
+    /// Разделяет поток на читающую и пишущую половины, чтобы приём и
+    /// отправка могли работать в отдельных задачах без `select!` над
+    /// неотменяемым `read_exact`.
+    pub fn split(self) -> (SecureWriter<WriteHalf<S>>, SecureReader<ReadHalf<S>>) {
+        let (read_half, write_half) = tokio::io::split(self.stream);
+        let (sender, receiver) = self.channel.split();
+        (
+            SecureWriter {
+                stream: write_half,
+                channel: sender,
+            },
+            SecureReader {
+                stream: read_half,
+                channel: receiver,
+            },
+        )
+    }
+}
+
+pub struct SecureWriter<S> {
+    stream: S,
+    channel: ChannelSender,
+}
+
+impl<S: AsyncWrite + Unpin> SecureWriter<S> {
+    pub fn is_closed(&self) -> bool {
+        self.channel.is_closed()
+    }
+
+    pub async fn send(&mut self, payload: &[u8]) -> Result<()> {
+        let sealed = self.channel.seal(payload)?;
+        write_frame(&mut self.stream, &sealed).await
+    }
+
+    pub async fn send_message(&mut self, message: &Message) -> Result<()> {
+        let encoded = encode_message(message)?;
+        self.send(&encoded).await
+    }
+
+    pub fn into_inner(self) -> S {
+        self.stream
+    }
+}
+
+pub struct SecureReader<S> {
+    stream: S,
+    channel: ChannelReceiver,
+}
+
+impl<S: AsyncRead + Unpin> SecureReader<S> {
+    pub fn is_closed(&self) -> bool {
+        self.channel.is_closed()
+    }
+
+    /// Читает и расшифровывает один кадр. `Ok(None)` — штатный конец потока.
+    pub async fn recv(&mut self) -> Result<Option<Vec<u8>>> {
+        match read_frame(&mut self.stream).await? {
+            None => Ok(None),
+            Some(frame) => Ok(Some(self.channel.open(&frame)?)),
+        }
+    }
+
+    pub async fn recv_message(&mut self) -> Result<Option<Message>> {
+        match self.recv().await? {
+            None => Ok(None),
+            Some(payload) => Ok(Some(decode_message(&payload)?)),
+        }
+    }
+
+    pub fn into_inner(self) -> S {
+        self.stream
+    }
 }
 
 /// Полный обмен «рукопожатие + сообщения» поверх пары потоков (для тестов
@@ -142,6 +215,7 @@ mod tests {
             protocol_version: PROTOCOL_VERSION,
             device_name: "ПК".into(),
             media: None,
+            signing_key: None,
         };
         host.send_message(&welcome).await.unwrap();
         assert_eq!(guest.recv_message().await.unwrap(), Some(welcome));
@@ -224,5 +298,29 @@ mod tests {
         drop(guest);
         assert_eq!(host.recv().await.unwrap(), Some(b"last".to_vec()));
         assert_eq!(host.recv().await.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn split_stream_sends_and_receives_independently() {
+        let (guest_io, host_io) = tokio::io::duplex(64 * 1024);
+        let (guest, host) = run_loopback_handshake(guest_io, host_io, &PSK)
+            .await
+            .unwrap();
+        let (mut guest_writer, mut guest_reader) = guest.split();
+        let (mut host_writer, mut host_reader) = host.split();
+
+        guest_writer.send(b"ping").await.unwrap();
+        assert_eq!(host_reader.recv().await.unwrap(), Some(b"ping".to_vec()));
+        host_writer.send_message(&Message::Bye { reason: None }).await.unwrap();
+        assert!(matches!(
+            guest_reader.recv_message().await.unwrap(),
+            Some(Message::Bye { .. })
+        ));
+
+        host_writer.send(b"ok").await.unwrap();
+        assert_eq!(guest_reader.recv().await.unwrap(), Some(b"ok".to_vec()));
+        drop(guest_writer);
+        drop(guest_reader);
+        assert_eq!(host_reader.recv().await.unwrap(), None);
     }
 }
