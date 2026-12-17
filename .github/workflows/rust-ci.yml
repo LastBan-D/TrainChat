@@ -23,11 +23,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       # На ubuntu-latest rustup уже установлен; ставим зафиксированную
-      # версию тулчейна с rustfmt/clippy, чтобы проверки были воспроизводимы.
-      - name: Install Rust 1.85
+      # версию тулчейна (MSRV = 1.96: slint 1.19.1 требует rustc >= 1.95,
+      # parlance — >= 1.96) с rustfmt/clippy, чтобы проверки были воспроизводимы.
+      - name: Install Rust 1.96
         run: |
-          rustup toolchain install 1.85 --profile minimal --component rustfmt clippy
-          rustup default 1.85
+          rustup toolchain install 1.96 --profile minimal --component rustfmt --component clippy
+          rustup default 1.96
 
       - name: cargo fmt
         run: cargo fmt --all -- --check
@@ -57,9 +58,15 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
+      # На ubuntu-latest rustup уже установлен; фиксируем тулчейн, как в rust-checks.
+      - name: Install Rust 1.96
+        run: |
+          rustup toolchain install 1.96 --profile minimal
+          rustup default 1.96
+
       # Аудит известных уязвимостей в Cargo.lock (RustSec Advisory DB).
       - name: Install cargo-audit
-        run: cargo install cargo-audit --locked
+        run: cargo install cargo-audit --version 0.23.0 --locked
 
       - name: cargo audit
         run: cargo audit --file Cargo.lock
@@ -70,13 +77,14 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      - name: Install Rust 1.85 with llvm-tools
+      - name: Install Rust 1.96 with llvm-tools
         run: |
-          rustup toolchain install 1.85 --profile minimal --component llvm-tools-preview
-          rustup default 1.85
+          rustup toolchain install 1.96 --profile minimal --component llvm-tools-preview
+          rustup default 1.96
 
+      # Зафиксированная версия: cargo-llvm-cov 0.9.4 требует rustc >= 1.87.
       - name: Install cargo-llvm-cov
-        run: cargo install cargo-llvm-cov --locked
+        run: cargo install cargo-llvm-cov --version 0.9.4 --locked
 
       # Порог line coverage для Rust-крейтов (CI-07). Начинаем с 40 %:
       # ядро покрыто хорошо, app/UI — частично; порог поднимаем по мере роста тестов.
@@ -100,9 +108,15 @@ jobs:
           # build-tools 37.0.0 и NDK 28.2.13676358.
           packages: "platform-tools platforms;android-36 build-tools;37.0.0 ndk;28.2.13676358"
 
-      # cargo-ndk нужен скрипту сборки; без --locked версия плавает.
+      # На ubuntu-latest rustup уже установлен; фиксируем тулчейн, как в rust-checks.
+      - name: Install Rust 1.96
+        run: |
+          rustup toolchain install 1.96 --profile minimal
+          rustup default 1.96
+
+      # cargo-ndk нужен скрипту сборки; версия и lockfile зафиксированы.
       - name: Install cargo-ndk
-        run: cargo install cargo-ndk --locked
+        run: cargo install cargo-ndk --version 4.1.2 --locked
 
       - name: Add Android targets
         run: rustup target add aarch64-linux-android x86_64-linux-android

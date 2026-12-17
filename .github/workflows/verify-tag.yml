@@ -127,13 +127,13 @@ jobs:
 
       # На ubuntu-latest rustup уже установлен; фиксируем версию тулчейна,
       # как в rust-ci.yml, чтобы сборка была воспроизводимой.
-      - name: Install Rust 1.85
+      - name: Install Rust 1.96
         run: |
-          rustup toolchain install 1.85 --profile minimal
-          rustup default 1.85
+          rustup toolchain install 1.96 --profile minimal
+          rustup default 1.96
 
       - name: Install cargo-ndk
-        run: cargo install cargo-ndk --locked
+        run: cargo install cargo-ndk --version 4.1.2 --locked
 
       - name: Add Android targets
         run: rustup target add aarch64-linux-android x86_64-linux-android

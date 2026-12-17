@@ -44,7 +44,7 @@ TrainChat 3.0.0 (`applicationId dev.trainchat.app`) собирается не Gr
 
 Требования:
 
-- Rust 1.85+ (edition 2024), цели `aarch64-linux-android` и `x86_64-linux-android`;
+- Rust 1.96+ (edition 2024), цели `aarch64-linux-android` и `x86_64-linux-android`;
 - `cargo-ndk` (`cargo install cargo-ndk`);
 - Android NDK `28.2.13676358`;
 - Android SDK: platform `android-36`, build-tools `37.0.0`;
