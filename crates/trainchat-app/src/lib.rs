@@ -93,6 +93,13 @@ fn is_root_tab(screen: i32) -> bool {
     )
 }
 
+/// QR-коды старых Kotlin-версий (v3/v4/v5) несовместимы с протоколом v1.
+fn is_legacy_pairing_code(code: &str) -> bool {
+    ["3|", "4|", "5|"]
+        .iter()
+        .any(|prefix| code.starts_with(prefix))
+}
+
 fn initial_of(name: &str) -> String {
     name.trim()
         .chars()
@@ -1296,6 +1303,14 @@ impl AppController {
         let join_port_text = ui.get_join_port().trim().to_string();
         if raw_code.is_empty() {
             self.toast("Вставьте код приглашения или отсканируйте QR-код");
+            return;
+        }
+        // Старые QR-коды Kotlin-приложения (v3/v4/v5) используют несовместимый
+        // протокол и формат ключей. Сообщаем об этом явно, вместо ошибки/base64.
+        if is_legacy_pairing_code(&raw_code) {
+            self.toast(
+                "Старый QR 2.4.x несовместим с 3.0: создайте комнату заново и отсканируйте новый код",
+            );
             return;
         }
         let payload = if raw_code.starts_with("tc2|") {
@@ -3953,4 +3968,18 @@ fn run_with_platform(
 pub fn run_desktop() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let platform = platform::desktop::DesktopPlatform::new();
     run_with_platform(platform)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_legacy_pairing_code;
+
+    #[test]
+    fn legacy_qr_prefixes_are_detected_without_touching_new_format() {
+        assert!(is_legacy_pairing_code("5|8988|psk|name|ssid|pass|addr|key"));
+        assert!(is_legacy_pairing_code("4|8988|psk"));
+        assert!(is_legacy_pairing_code("3|8988|psk"));
+        assert!(!is_legacy_pairing_code("tc2|1|8988|psk|name"));
+        assert!(!is_legacy_pairing_code("  tc2|1|8988|psk|name  "));
+    }
 }

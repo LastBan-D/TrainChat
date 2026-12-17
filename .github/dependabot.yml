@@ -16,3 +16,12 @@ updates:
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 5
+
+  # Rust-зависимости workspace в Cargo.toml / crates/*/Cargo.toml.
+  # После каждого PR от Dependabot нужно обновить Cargo.lock и зафиксировать
+  # его в том же коммите, иначе `cargo test --locked` в CI упадёт.
+  - package-ecosystem: "cargo"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5

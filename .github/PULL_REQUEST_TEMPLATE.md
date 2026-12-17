@@ -6,9 +6,13 @@
 
 <!-- Какие проверки прогнаны и с каким результатом. -->
 
-- [ ] `:app:testDebugUnitTest` — зелёные
-- [ ] `:app:lintDebug` — 0 errors
-- [ ] `:app:assembleDebug` — собирается
+- [ ] (только для Kotlin 2.4.x) `:app:testDebugUnitTest` — зелёные
+- [ ] (только для Kotlin 2.4.x) `:app:lintDebug` — 0 errors
+- [ ] (только для Kotlin 2.4.x) `:app:assembleDebug` — собирается
+- [ ] `cargo fmt --all -- --check` — без расхождений
+- [ ] `cargo clippy --workspace --all-targets -- -D warnings` — 0 warnings
+- [ ] `cargo test --locked --workspace` — зелёные, `Cargo.lock` актуален
+- [ ] `scripts/build-android.sh debug` — APK собирается
 
 ## Чек-лист
 

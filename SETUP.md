@@ -37,7 +37,36 @@ $env:JAVA_HOME = "C:\Android\android-studio\jbr"
 $env:ANDROID_HOME = "C:\Android\Sdk"
 ```
 
-## Частые команды
+## Rust + Slint (ветка `rust-rewrite`)
+
+TrainChat 3.0.0 (`applicationId dev.trainchat.app`) собирается не Gradle-задачами
+`:app`, а связкой `cargo-ndk` + Gradle в `android/`.
+
+Требования:
+
+- Rust 1.85+ (edition 2024), цели `aarch64-linux-android` и `x86_64-linux-android`;
+- `cargo-ndk` (`cargo install cargo-ndk`);
+- Android NDK `28.2.13676358`;
+- Android SDK: platform `android-36`, build-tools `37.0.0`;
+- JDK 21 (`JAVA_HOME`). JBR 25 из таблицы выше — исторический Kotlin-стек;
+  для Rust-сборки установите JDK 21 (например, Temurin 21) и явно задайте
+  `$env:JAVA_HOME = "<путь к JDK 21>"` перед сборкой.
+
+```bash
+cargo test --workspace
+scripts/build-android.sh debug
+# APK: android/app/build/outputs/apk/debug/app-debug.apk
+```
+
+Пути переопределяются переменными `ANDROID_HOME`, `ANDROID_NDK_ROOT`,
+`JAVA_HOME`, `ANDROID_PLATFORM`, `ANDROID_MIN_SDK`,
+`ANDROID_BUILD_TOOLS_VERSION`. Подробнее —
+[`docs/rust-rewrite.md`](docs/rust-rewrite.md).
+
+## Частые команды (Kotlin 2.4.x, исторический стек)
+
+Команды `:app` ниже относятся к старому Kotlin-приложению 2.4.x; в ветке
+`rust-rewrite` они не используются — см. раздел выше.
 
 ```powershell
 # Собрать debug APK
@@ -66,7 +95,7 @@ adb logcat --pid=$(adb shell pidof -s dev.trainchat)
 C:\Android\android-studio\bin\studio64.exe
 ```
 
-## Release-подпись
+## Release-подпись (исторический Kotlin-стек 2.4.x)
 
 Gradle читает `%USERPROFILE%\.trainchat\secrets\keystore.properties`
 по умолчанию. Хранилище JKS и этот файл держите вне каталога проекта;

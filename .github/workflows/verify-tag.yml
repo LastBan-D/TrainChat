@@ -12,7 +12,7 @@ permissions:
 jobs:
   # Проверка исходников на теге (сборка с временным CI-ключом).
   verify-release:
-    if: github.event_name == 'push'
+    if: github.event_name == 'push' && !startsWith(github.ref_name, 'v3')
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -64,7 +64,7 @@ jobs:
   # Автоматическая проверка production-подписи опубликованного APK.
   # Сертификат публичный (не секрет); ключ подписи в CI не передаётся.
   verify-published-apk:
-    if: github.event_name == 'release'
+    if: github.event_name == 'release' && !startsWith(github.event.release.tag_name, 'v3')
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
@@ -103,3 +103,117 @@ jobs:
           bash .github/scripts/verify-release-apk.sh "release-apk/TrainChat-${version_name}-release.apk" \
             --version-code "$version_code" --version-name "$version_name" \
             --cn "TrainChat" --cert-sha256 "$PRODUCTION_CERT_SHA256"
+
+  # Rust-APK (v3.*): проверка исходников на теге со временным CI-ключом.
+  # Версия берётся из android/app/build.gradle.kts, а не из старого app/.
+  verify-rust-release:
+    if: github.event_name == 'push' && startsWith(github.ref_name, 'v3')
+    runs-on: ubuntu-latest
+    # Release-сборка cargo + подпись занимают не меньше debug-сборки rust-ci.yml.
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4
+        with:
+          packages: "platform-tools platforms;android-36 build-tools;37.0.0 ndk;28.2.13676358"
+
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6
+
+      # На ubuntu-latest rustup уже установлен; фиксируем версию тулчейна,
+      # как в rust-ci.yml, чтобы сборка была воспроизводимой.
+      - name: Install Rust 1.85
+        run: |
+          rustup toolchain install 1.85 --profile minimal
+          rustup default 1.85
+
+      - name: Install cargo-ndk
+        run: cargo install cargo-ndk --locked
+
+      - name: Add Android targets
+        run: rustup target add aarch64-linux-android x86_64-linux-android
+
+      - name: Match tag to app version
+        run: |
+          version_name=$(sed -n 's/^[[:space:]]*versionName = "\([^"]*\)".*/\1/p' android/app/build.gradle.kts | head -1)
+          test "${GITHUB_REF_NAME}" = "v${version_name}"
+
+      - name: Assemble release Rust APK with a temporary CI key
+        env:
+          TRAINCHAT_KEYSTORE_PROPERTIES: ${{ runner.temp }}/keystore.properties
+        run: |
+          ci_key_password="$(openssl rand -hex 32)"
+          keytool -genkeypair -keystore "$RUNNER_TEMP/ci-release.jks" -alias ci \
+            -keyalg RSA -keysize 2048 -validity 1 \
+            -storepass "$ci_key_password" -keypass "$ci_key_password" \
+            -dname "CN=TrainChat CI" -noprompt
+          printf 'storeFile=%s/ci-release.jks\nstorePassword=%s\nkeyAlias=ci\nkeyPassword=%s\n' \
+            "$RUNNER_TEMP" "$ci_key_password" "$ci_key_password" > "$TRAINCHAT_KEYSTORE_PROPERTIES"
+          unset ci_key_password
+          bash scripts/build-android.sh release
+
+      - name: Verify release Rust APK
+        run: |
+          version_code=$(sed -n 's/^[[:space:]]*versionCode = \([0-9][0-9]*\).*/\1/p' android/app/build.gradle.kts | head -1)
+          version_name=$(sed -n 's/^[[:space:]]*versionName = "\([^"]*\)".*/\1/p' android/app/build.gradle.kts | head -1)
+          bash .github/scripts/verify-release-apk-rust.sh android/app/build/outputs/apk/release/app-release.apk \
+            --version-code "$version_code" --version-name "$version_name" --cn "TrainChat CI"
+
+  # Автоматическая проверка production-подписи опубликованного Rust-APK.
+  # Отпечаток сертификата публичный (не секрет); ключ в CI не передаётся.
+  # RUST_PRODUCTION_CERT_SHA256 — Repository variable: при первом релизе 3.0.0
+  # нужно указать реальный отпечаток production-сертификата. Пока переменная
+  # пуста, проверяем только подпись v3 и CN (без сверки отпечатка).
+  verify-rust-published:
+    if: github.event_name == 'release' && startsWith(github.event.release.tag_name, 'v3')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      RUST_PRODUCTION_CERT_SHA256: ${{ vars.RUST_PRODUCTION_CERT_SHA256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.event.release.tag_name || github.ref_name }}
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4
+        with:
+          packages: "platform-tools platforms;android-36 build-tools;37.0.0"
+
+      - name: Match tag to app version
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          version_name=$(sed -n 's/^[[:space:]]*versionName = "\([^"]*\)".*/\1/p' android/app/build.gradle.kts | head -1)
+          test "$RELEASE_TAG" = "v${version_name}"
+
+      - name: Download published Rust APK
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          version_name=$(sed -n 's/^[[:space:]]*versionName = "\([^"]*\)".*/\1/p' android/app/build.gradle.kts | head -1)
+          mkdir -p release-apk
+          curl --fail --location --silent --show-error \
+            --output "release-apk/TrainChat-${version_name}-release.apk" \
+            "https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}/TrainChat-${version_name}-release.apk"
+
+      - name: Verify published Rust APK certificate and contents
+        run: |
+          version_code=$(sed -n 's/^[[:space:]]*versionCode = \([0-9][0-9]*\).*/\1/p' android/app/build.gradle.kts | head -1)
+          version_name=$(sed -n 's/^[[:space:]]*versionName = "\([^"]*\)".*/\1/p' android/app/build.gradle.kts | head -1)
+          cert_args=()
+          if [ -n "${RUST_PRODUCTION_CERT_SHA256}" ]; then
+            cert_args+=(--cert-sha256 "$RUST_PRODUCTION_CERT_SHA256")
+          fi
+          bash .github/scripts/verify-release-apk-rust.sh "release-apk/TrainChat-${version_name}-release.apk" \
+            --version-code "$version_code" --version-name "$version_name" \
+            --cn "TrainChat" "${cert_args[@]}"
