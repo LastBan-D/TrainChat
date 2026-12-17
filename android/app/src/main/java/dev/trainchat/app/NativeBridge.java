@@ -567,6 +567,106 @@ public final class NativeBridge {
         copyToClipboard(text, true);
     }
 
+    /** PLAT-04: системный chooser «Поделиться» (ACTION_SEND, text/plain). */
+    public static void shareText(String title, String text) {
+        Activity activity = activity();
+        Runnable show = () -> {
+            Context context = activity != null ? activity : appContext();
+            if (context == null) return;
+            Intent send = new Intent(Intent.ACTION_SEND);
+            send.setType("text/plain");
+            if (title != null && !title.isEmpty()) {
+                send.putExtra(Intent.EXTRA_SUBJECT, title);
+            }
+            send.putExtra(Intent.EXTRA_TEXT, text == null ? "" : text);
+            Intent chooser = Intent.createChooser(send, title);
+            if (activity == null) {
+                chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            }
+            try {
+                context.startActivity(chooser);
+            } catch (Exception error) {
+                Log.e(KEY_TAG, "shareText: не удалось открыть chooser", error);
+            }
+        };
+        if (activity != null) {
+            activity.runOnUiThread(show);
+        } else {
+            MAIN.post(show);
+        }
+    }
+
+    /** PLAT-04: алиас shareText для журнала диагностики. */
+    public static void shareLogText(String title, String text) {
+        shareText(title, text);
+    }
+
+    /** PLAT-05: открывает URL страницы релиза в браузере (ACTION_VIEW). */
+    public static void openUrl(String url) {
+        Activity activity = activity();
+        Runnable open = () -> {
+            Context context = activity != null ? activity : appContext();
+            if (context == null || url == null || url.isEmpty()) return;
+            Intent view = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+            if (activity == null) {
+                view.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            }
+            try {
+                context.startActivity(view);
+            } catch (Exception error) {
+                Log.e(KEY_TAG, "openUrl: не удалось открыть " + url, error);
+            }
+        };
+        if (activity != null) {
+            activity.runOnUiThread(open);
+        } else {
+            MAIN.post(open);
+        }
+    }
+
+    /**
+     * PLAT-05: HTTPS GET последнего релиза GitHub. Возвращает строку
+     * {@code "<код>\n<тело>"} при любом HTTP-ответе (тело ограничено 256 КБ)
+     * или пустую строку при сетевой ошибке. Вызывать только из фонового потока.
+     */
+    public static String fetchLatestRelease() {
+        java.net.HttpURLConnection connection = null;
+        try {
+            java.net.URL url = new java.net.URL(
+                    "https://api.github.com/repos/LastBan-D/TrainChat/releases/latest");
+            connection = (java.net.HttpURLConnection) url.openConnection();
+            connection.setConnectTimeout(10_000);
+            connection.setReadTimeout(10_000);
+            connection.setRequestMethod("GET");
+            connection.setRequestProperty("Accept", "application/vnd.github+json");
+            connection.setRequestProperty("User-Agent", "TrainChat-Android");
+            int code = connection.getResponseCode();
+            java.io.InputStream stream = code >= 200 && code < 300
+                    ? connection.getInputStream()
+                    : connection.getErrorStream();
+            String body = "";
+            if (stream != null) {
+                java.io.ByteArrayOutputStream buffer = new java.io.ByteArrayOutputStream();
+                byte[] chunk = new byte[8192];
+                int total = 0;
+                int read;
+                while ((read = stream.read(chunk)) != -1) {
+                    total += read;
+                    if (total > 256 * 1024) break;
+                    buffer.write(chunk, 0, read);
+                }
+                stream.close();
+                body = buffer.toString("UTF-8");
+            }
+            return code + "\n" + body;
+        } catch (Exception error) {
+            Log.e(KEY_TAG, "fetchLatestRelease failed", error);
+            return "";
+        } finally {
+            if (connection != null) connection.disconnect();
+        }
+    }
+
     private static void copyToClipboard(final String text, final boolean sensitive) {
         Activity activity = activity();
         if (activity == null) return;
@@ -576,6 +676,7 @@ public final class NativeBridge {
             if (manager == null) return;
             ClipData clip = ClipData.newPlainText("TrainChat", text);
             if (sensitive) {
+                lastSensitiveText = text;
                 if (Build.VERSION.SDK_INT >= 33) {
                     PersistableBundle extras = new PersistableBundle();
                     extras.putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true);
@@ -587,6 +688,29 @@ public final class NativeBridge {
             }
             manager.setPrimaryClip(clip);
         });
+    }
+
+    private static volatile String lastSensitiveText = null;
+
+    /**
+     * SEC-04: очищает sensitive-код из буфера при уходе приложения в фон
+     * (паритет с Kotlin `SecureUi`); Android 10+ может запретить чтение —
+     * тогда остаётся только 60-секундный таймер и sensitive-флаг.
+     */
+    public static void clearSensitiveClipboardNow() {
+        String expected = lastSensitiveText;
+        if (expected == null) return;
+        Activity activity = activity();
+        if (activity == null) {
+            lastSensitiveText = null;
+            return;
+        }
+        ClipboardManager manager = (ClipboardManager)
+                activity.getSystemService(Context.CLIPBOARD_SERVICE);
+        if (manager != null) {
+            clearSensitiveClipboard(manager, expected);
+        }
+        lastSensitiveText = null;
     }
 
     /** Очищает буфер, только если пользователь не скопировал что-то другое. */

@@ -275,6 +275,25 @@ pub trait Platform: Send + Sync {
     /// чтобы вернуть результат на UI-поток без блокировки Slint-цикла.
     fn push_event(&self, _event: PlatformEvent) {}
     fn copy_text(&self, text: &str);
+    /// PLAT-04: делится текстом через системный механизм ОС (на Android —
+    /// `Intent.ACTION_SEND` с chooser). `true` — платформа приняла текст к
+    /// отправке/показу chooser; по умолчанию (десктоп/тесты) не поддерживается.
+    fn share_text(&self, _title: &str, _text: &str) -> bool {
+        false
+    }
+    /// PLAT-05: открывает URL в браузере по умолчанию (на Android —
+    /// `Intent.ACTION_VIEW`). `true` — браузер запрошен; по умолчанию
+    /// (десктоп/тесты) не поддерживается.
+    fn open_url(&self, _url: &str) -> bool {
+        false
+    }
+    /// PLAT-05: HTTPS GET GitHub Releases API. Возвращает строку вида
+    /// `"<код>\n<тело>"` при любом HTTP-ответе (как `parse_release_http_response`
+    /// в lib.rs) или `Err` при сетевой проблеме. На Android реализован через
+    /// `HttpsURLConnection` (TLS на стороне платформы); на десктопе недоступно.
+    fn fetch_latest_release(&self) -> std::result::Result<String, String> {
+        Err("HTTPS недоступен на этой платформе".into())
+    }
     /// Копирует приватный текст (код комнаты, сообщение): на Android такой
     /// клип помечается sensitive и по возможности очищается автоматически.
     fn copy_sensitive_text(&self, text: &str) {

@@ -360,6 +360,186 @@ fn media_warning_text(warning: MediaWarning) -> &'static str {
 /// Максимальная длина текста сообщения/правки (как в приёмнике движка).
 const MAX_MESSAGE_CHARS: usize = 4000;
 
+/// PLAT-05: версия приложения для ручной проверки обновлений. Должна совпадать
+/// с `versionName` в `android/app/build.gradle.kts` (3.0.0, D-05).
+const APP_VERSION: &str = "3.0.0";
+/// PLAT-05: страница релизов — показывается/открывается, когда доступно
+/// обновление или проверку выполнить не удалось (нет сети/HTTPS).
+const GITHUB_RELEASES_URL: &str = "https://github.com/LastBan-D/TrainChat/releases/latest";
+// PLAT-05: URL releases/latest задан в Java-мосте (NativeBridge.fetchLatestRelease);
+// транспорт HTTPS на Android выполняет платформа (см. fetch_latest_release).
+
+/// PLAT-05: причина неудачи ручной проверки обновлений (как
+/// `VersionCheckResult.Reason` в старом Kotlin `GithubReleaseChecker`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum UpdateCheckError {
+    /// Нет сети/DNS/таймаут или прочие не-2xx ответы.
+    Network,
+    /// Ответ пришёл, но тело не является валидным релизом (нет tag/URL).
+    InvalidResponse,
+    /// GitHub отказал: HTTP 403/429/5xx.
+    ServiceUnavailable,
+}
+
+/// PLAT-05: исход успешной ручной проверки обновлений.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum UpdateCheckOutcome {
+    UpdateAvailable { version: String, url: String },
+    UpToDate { version: String },
+}
+
+/// PLAT-05: разбирает `v3.0.0`/`3.0.0`/`3.0.0-rc1` в `(major, minor, patch)`
+/// (паттерн Kotlin `^v?(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$`).
+fn parse_app_version(value: &str) -> Option<(u32, u32, u32)> {
+    let value = value.trim().strip_prefix('v').unwrap_or(value.trim());
+    let core = value
+        .split(['-', '+'])
+        .next()
+        .filter(|part| !part.is_empty())?;
+    let mut parts = core.split('.');
+    let major: u32 = parts.next()?.parse().ok()?;
+    let minor: u32 = parts.next()?.parse().ok()?;
+    let patch: u32 = parts.next()?.parse().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some((major, minor, patch))
+}
+
+/// PLAT-05: минимальное извлечение строкового поля из JSON без парсера:
+/// ищет `"field"`, затем `:` и читает JSON-строку с простыми escape-последовательностями.
+fn extract_json_string_field(body: &str, field: &str) -> Option<String> {
+    let needle = format!("\"{field}\"");
+    let after_key = body.find(&needle)? + needle.len();
+    let rest = body[after_key..].trim_start();
+    let rest = rest.strip_prefix(':')?.trim_start();
+    let mut chars = rest.chars();
+    if chars.next()? != '"' {
+        return None;
+    }
+    let mut out = String::new();
+    while let Some(char) = chars.next() {
+        match char {
+            '"' => return Some(out),
+            '\\' => match chars.next()? {
+                '"' => out.push('"'),
+                '\\' => out.push('\\'),
+                '/' => out.push('/'),
+                'n' => out.push('\n'),
+                'r' => out.push('\r'),
+                't' => out.push('\t'),
+                'b' => out.push('\u{0008}'),
+                'f' => out.push('\u{000C}'),
+                'u' => {
+                    let hex: String = chars.by_ref().take(4).collect();
+                    if hex.len() != 4 {
+                        return None;
+                    }
+                    out.push(char::from_u32(u32::from_str_radix(&hex, 16).ok()?)?);
+                }
+                _ => return None,
+            },
+            other => out.push(other),
+        }
+    }
+    None
+}
+
+/// PLAT-05: `(версия без «v», URL страницы релиза)` из тела ответа GitHub API.
+/// URL обязан вести на страницу релизов этого репозитория (как Kotlin `require`).
+fn parse_latest_release(body: &str) -> Option<(String, String)> {
+    let tag = extract_json_string_field(body, "tag_name")?;
+    let url = extract_json_string_field(body, "html_url")?;
+    if !url.starts_with("https://github.com/LastBan-D/TrainChat/releases/") {
+        return None;
+    }
+    parse_app_version(&tag)?;
+    let version = tag.strip_prefix('v').unwrap_or(&tag).to_string();
+    Some((version, url))
+}
+
+/// PLAT-05: сравнивает последнюю версию с установленной.
+fn classify_latest_release(
+    current_version: &str,
+    latest: (String, String),
+) -> std::result::Result<UpdateCheckOutcome, UpdateCheckError> {
+    let current = parse_app_version(current_version).ok_or(UpdateCheckError::InvalidResponse)?;
+    let available = parse_app_version(&latest.0).ok_or(UpdateCheckError::InvalidResponse)?;
+    Ok(if available > current {
+        UpdateCheckOutcome::UpdateAvailable {
+            version: latest.0,
+            url: latest.1,
+        }
+    } else {
+        UpdateCheckOutcome::UpToDate { version: latest.0 }
+    })
+}
+
+/// PLAT-05: разбирает HTTP-ответ GitHub API: статус → причина, тело → релиз.
+/// 403/429/5xx — `SERVICE_UNAVAILABLE`, прочие не-2xx — `NETWORK` (как Kotlin),
+/// битое тело на 2xx — `INVALID_RESPONSE`. Тело может быть chunked: поиск полей
+/// идёт подстрокой по всему ответу, поэтому chunk-разметка извлечению не мешает.
+fn parse_release_http_response(
+    response: &str,
+) -> std::result::Result<(String, String), UpdateCheckError> {
+    let status: u16 = response
+        .split_whitespace()
+        .nth(1)
+        .and_then(|token| token.parse().ok())
+        .ok_or(UpdateCheckError::InvalidResponse)?;
+    match status {
+        403 | 429 | 500..=599 => Err(UpdateCheckError::ServiceUnavailable),
+        200..=299 => parse_latest_release(response).ok_or(UpdateCheckError::InvalidResponse),
+        _ => Err(UpdateCheckError::Network),
+    }
+}
+
+/// PLAT-05: HTTPS GET к GitHub API выполняет платформа (на Android —
+/// `HttpsURLConnection` в Java-мостe; `std` без TLS к api.github.com не
+/// подключится). Платформа возвращает `"<код>\n<тело>"`; разбираем тем же
+/// классифицирующим парсером, что и сырые HTTP-ответы, поэтому маппинг
+/// статусов и парсинг `tag_name`/`html_url` покрыты общими юнит-тестами.
+fn fetch_latest_release(
+    platform: &dyn Platform,
+) -> std::result::Result<(String, String), UpdateCheckError> {
+    let raw = platform
+        .fetch_latest_release()
+        .map_err(|_| UpdateCheckError::Network)?;
+    let Some((code, body)) = raw.split_once('\n') else {
+        return Err(UpdateCheckError::Network);
+    };
+    let code: u32 = code.trim().parse().map_err(|_| UpdateCheckError::Network)?;
+    parse_release_http_response(&format!("HTTP/1.1 {code} X\r\n\r\n{body}"))
+}
+
+/// PLAT-05: полная ручная проверка: fetch + сравнение с `APP_VERSION`.
+fn check_latest_release(
+    platform: &dyn Platform,
+) -> std::result::Result<UpdateCheckOutcome, UpdateCheckError> {
+    classify_latest_release(APP_VERSION, fetch_latest_release(platform)?)
+}
+
+/// PLAT-05: локализованный тост по причине неудачи проверки (со ссылкой на релизы).
+fn update_check_error_text(error: UpdateCheckError) -> String {
+    match error {
+        UpdateCheckError::Network => tr!(
+            "Нет сети или HTTPS недоступен. Релизы: {}",
+            "No network or HTTPS is unavailable. Releases: {}",
+            GITHUB_RELEASES_URL
+        ),
+        UpdateCheckError::ServiceUnavailable => tr!(
+            "Сервис GitHub временно недоступен. Релизы: {}",
+            "GitHub service is temporarily unavailable. Releases: {}",
+            GITHUB_RELEASES_URL
+        ),
+        UpdateCheckError::InvalidResponse => tr!(
+            "Некорректный ответ GitHub. Релизы: {}",
+            "Invalid response from GitHub. Releases: {}",
+            GITHUB_RELEASES_URL
+        ),
+    }
+}
+
 /// CHAT-03: LRU-кэш декодированных превью фото истории (как LRU 4 МБ в Kotlin).
 /// Полноразмерные картинки здесь не хранятся: декодирование выполняется в
 /// фоновом потоке и даёт только thumbnail-превью для пузыря чата.
@@ -834,6 +1014,9 @@ struct AppController {
     /// Идёт ли фоновое сканирование MediaStore (MEDIA-01): повторный запуск
     /// (открытие библиотеки + кнопка) не должен плодить параллельные сканы.
     media_scan_in_flight: Arc<AtomicBool>,
+    /// PLAT-05: идёт ли ручная проверка обновлений — повторное нажатие не
+    /// должно плодить параллельные запросы к GitHub.
+    update_check_in_flight: Arc<AtomicBool>,
     settings: Arc<Mutex<AppSettings>>,
     diagnostics: Arc<DiagnosticsLog>,
     app_backgrounded: Arc<AtomicBool>,
@@ -4261,9 +4444,11 @@ impl AppController {
         );
     }
 
-    fn copy_logs(&self) {
-        let entries = self.diagnostics.entries();
-        let text = entries
+    /// PLAT-04: текст журнала одной строкой на запись. Адреса уже замаскированы
+    /// `DiagnosticsLog` (`redact_addresses` при записи).
+    fn diagnostics_text(&self) -> String {
+        self.diagnostics
+            .entries()
             .iter()
             .map(|entry| {
                 format!(
@@ -4274,9 +4459,94 @@ impl AppController {
                 )
             })
             .collect::<Vec<_>>()
-            .join("\n");
-        self.platform.copy_text(&text);
-        self.toast(tr!("Журнал скопирован", "Log copied"));
+            .join("\n")
+    }
+
+    /// PLAT-04: «Поделиться журналом» — Android ACTION_SEND chooser; на
+    /// десктопе (dev-only) платформа возвращает `false`, показываем тост.
+    fn share_logs(&self) {
+        let title = tr!("Журнал TrainChat", "TrainChat log").to_string();
+        let text = self.diagnostics_text();
+        if self.platform.share_text(&title, &text) {
+            self.log(
+                LogLevel::Info,
+                tr!(
+                    "журнал передан в системный выбор приложения",
+                    "log handed to the system app chooser"
+                ),
+            );
+        } else {
+            self.toast(tr!(
+                "Шаринг не поддерживается на десктопе",
+                "Sharing is not supported on desktop"
+            ));
+        }
+    }
+
+    /// PLAT-05: ручная проверка GitHub Releases — один запрос по явному
+    /// нажатию, без фоновых проверок. Сеть — в отдельном потоке; результат
+    /// возвращается в UI через `AppEvent::Toast` (как сжатие фото).
+    fn check_for_updates(&self) {
+        if self.update_check_in_flight.swap(true, Ordering::SeqCst) {
+            self.toast(tr!(
+                "Проверка обновлений уже выполняется",
+                "An update check is already running"
+            ));
+            return;
+        }
+        if let Some(ui) = self.ui() {
+            ui.set_update_checking(true);
+        }
+        self.toast(tr!("Проверяем обновления…", "Checking for updates…"));
+        let platform = self.platform.clone();
+        let events = self.events_tx.clone();
+        let in_flight = self.update_check_in_flight.clone();
+        let spawned = std::thread::Builder::new()
+            .name("update-check".into())
+            .spawn(move || {
+                let text = match check_latest_release(&*platform) {
+                    Ok(UpdateCheckOutcome::UpdateAvailable { version, url }) => {
+                        // PLAT-05: браузер на страницу релиза + тост с версией.
+                        if platform.open_url(&url) {
+                            tr!(
+                                "Доступна версия {} — открываем страницу релиза",
+                                "Version {} is available — opening the release page",
+                                version
+                            )
+                        } else {
+                            tr!(
+                                "Доступна версия {}: {}",
+                                "Version {} is available: {}",
+                                version,
+                                url
+                            )
+                        }
+                    }
+                    Ok(UpdateCheckOutcome::UpToDate { .. }) => tr!(
+                        "Установлена последняя версия",
+                        "You have the latest version"
+                    )
+                    .to_string(),
+                    Err(error) => update_check_error_text(error),
+                };
+                let _ = events.send(AppEvent::Toast(text));
+                in_flight.store(false, Ordering::SeqCst);
+            });
+        if let Err(error) = spawned {
+            self.update_check_in_flight.store(false, Ordering::SeqCst);
+            if let Some(ui) = self.ui() {
+                ui.set_update_checking(false);
+            }
+            self.log(
+                LogLevel::Warn,
+                &tr!(
+                    "обновления: не удалось запустить проверку: {}",
+                    "updates: could not start the check: {}",
+                    error
+                ),
+            );
+            self.toast(update_check_error_text(UpdateCheckError::Network));
+        }
     }
 
     fn copy_code(&self) {
@@ -4430,7 +4700,13 @@ impl AppController {
                 }
             }
             AppEvent::Log { level, message } => self.handle_log(level, &message),
-            AppEvent::Toast(text) => self.toast(text),
+            AppEvent::Toast(text) => {
+                // PLAT-05: тост проверки обновлений завершает кнопку «в процессе».
+                if let Some(ui) = self.ui() {
+                    ui.set_update_checking(false);
+                }
+                self.toast(text);
+            }
             // NET-02: точка доступа поднялась уже после показа QR — переписываем
             // код с SSID/паролем, чтобы гость мог подключиться одной операцией.
             AppEvent::HotspotStarted(wifi) => {
@@ -5629,8 +5905,11 @@ fn register_callbacks(ui: &AppWindow) {
     ui.on_set_language(|mode| {
         with_app(|app| app.set_language(mode));
     });
-    ui.on_copy_logs(|| {
-        with_app(|app| app.copy_logs());
+    ui.on_share_logs(|| {
+        with_app(|app| app.share_logs());
+    });
+    ui.on_check_updates(|| {
+        with_app(|app| app.check_for_updates());
     });
     ui.on_library_query_edited(|query| {
         let query = query.to_string();
@@ -6108,6 +6387,7 @@ fn run_with_platform(
         image_jobs: Arc::new(AtomicUsize::new(0)),
         preview_decode_active: Arc::new(AtomicBool::new(false)),
         media_scan_in_flight: Arc::new(AtomicBool::new(false)),
+        update_check_in_flight: Arc::new(AtomicBool::new(false)),
         settings: settings.clone(),
         diagnostics: diagnostics.clone(),
         app_backgrounded: app_backgrounded.clone(),
@@ -6166,10 +6446,12 @@ mod tests {
     use super::events::ConnectionStatus;
     use super::platform::{MediaAccess, PickedVideo};
     use super::{
-        HostMediaPlan, PreviewCache, chat_at_bottom, chat_date_label, chat_show_date_label,
-        failed_resend_allowed, is_legacy_pairing_code, media_info_of_movie, next_session_boundary,
-        plan_host_media, plan_media_scan, resume_position_restorable, resume_setting_key,
-        resume_value_to_store, should_autoscroll,
+        APP_VERSION, HostMediaPlan, PreviewCache, UpdateCheckError, UpdateCheckOutcome,
+        chat_at_bottom, chat_date_label, chat_show_date_label, classify_latest_release,
+        extract_json_string_field, failed_resend_allowed, is_legacy_pairing_code,
+        media_info_of_movie, next_session_boundary, parse_app_version, parse_latest_release,
+        parse_release_http_response, plan_host_media, plan_media_scan, resume_position_restorable,
+        resume_setting_key, resume_value_to_store, should_autoscroll,
     };
     use trainchat_core::model::Movie;
     use trainchat_core::proto::MediaInfo;
@@ -6423,6 +6705,88 @@ mod tests {
         assert_eq!(
             plan_host_media(&movies, &unknown, false, None),
             HostMediaPlan::NoMatch
+        );
+    }
+
+    #[test]
+    fn plat05_app_version_matches_android_version_name() {
+        assert_eq!(APP_VERSION, "3.0.0");
+        assert_eq!(parse_app_version(APP_VERSION), Some((3, 0, 0)));
+    }
+
+    #[test]
+    fn plat05_versions_parse_like_kotlin_checker() {
+        assert_eq!(parse_app_version("v3.0.1"), Some((3, 0, 1)));
+        assert_eq!(parse_app_version("3.1.0"), Some((3, 1, 0)));
+        assert_eq!(parse_app_version("3.0.0-rc2"), Some((3, 0, 0)));
+        assert_eq!(parse_app_version("3.0"), None);
+        assert_eq!(parse_app_version("v3.0.0.1"), None);
+        assert_eq!(parse_app_version("latest"), None);
+    }
+
+    #[test]
+    fn plat05_latest_release_extracts_tag_and_url_and_validates_host() {
+        let body = r#"{"tag_name":"v3.1.0","html_url":"https://github.com/LastBan-D/TrainChat/releases/tag/v3.1.0"}"#;
+        assert_eq!(
+            parse_latest_release(body),
+            Some((
+                "3.1.0".to_string(),
+                "https://github.com/LastBan-D/TrainChat/releases/tag/v3.1.0".to_string()
+            ))
+        );
+        let foreign = r#"{"tag_name":"v3.1.0","html_url":"https://example.com/x"}"#;
+        assert_eq!(parse_latest_release(foreign), None);
+        assert_eq!(
+            extract_json_string_field(r#"{"tag_name" : "v3\/0\"0"}"#, "tag_name"),
+            Some("v3/0\"0".to_string())
+        );
+    }
+
+    #[test]
+    fn plat05_classifies_newer_equal_and_older_releases() {
+        let url = "https://github.com/LastBan-D/TrainChat/releases/tag/v3.1.0".to_string();
+        assert_eq!(
+            classify_latest_release("3.0.0", ("3.1.0".into(), url.clone())),
+            Ok(UpdateCheckOutcome::UpdateAvailable {
+                version: "3.1.0".into(),
+                url
+            })
+        );
+        assert_eq!(
+            classify_latest_release("3.0.0", ("3.0.0".into(), "u".into())),
+            Ok(UpdateCheckOutcome::UpToDate {
+                version: "3.0.0".into()
+            })
+        );
+        assert_eq!(
+            classify_latest_release("garbage", ("3.0.0".into(), "u".into())),
+            Err(UpdateCheckError::InvalidResponse)
+        );
+    }
+
+    #[test]
+    fn plat05_http_statuses_map_to_kotlin_reasons() {
+        let ok = "HTTP/1.1 200 OK\r\n\r\n{\"tag_name\":\"v9.9.9\",\"html_url\":\"https://github.com/LastBan-D/TrainChat/releases/tag/v9.9.9\"}";
+        assert!(parse_release_http_response(ok).is_ok());
+        for status in [403, 429, 500, 503] {
+            let response = format!("HTTP/1.1 {status} X\r\n\r\nnope");
+            assert_eq!(
+                parse_release_http_response(&response),
+                Err(UpdateCheckError::ServiceUnavailable),
+                "{status}"
+            );
+        }
+        assert_eq!(
+            parse_release_http_response("HTTP/1.1 404 Not Found\r\n\r\nnope"),
+            Err(UpdateCheckError::Network)
+        );
+        assert_eq!(
+            parse_release_http_response("HTTP/1.1 200 OK\r\n\r\n{}"),
+            Err(UpdateCheckError::InvalidResponse)
+        );
+        assert_eq!(
+            parse_release_http_response("garbage"),
+            Err(UpdateCheckError::InvalidResponse)
         );
     }
 

@@ -596,6 +596,8 @@ export component AppWindow inherits Window {
     in-out property <bool> crypto-expanded: false;
     // Язык интерфейса: 0 — системный, 1 — русский, 2 — английский.
     in-out property <int> language: 0;
+    // PLAT-05: идёт ручная проверка обновлений (кнопка неактивна).
+    in-out property <bool> update-checking: false;
 
     // ── Диагностика ───────────────────────────────────────────────────
     in-out property <string> diag-offset-text: @tr("нет замеров");
@@ -674,7 +676,8 @@ export component AppWindow inherits Window {
     callback set-pause-background(bool);
     callback set-dark(bool);
     callback set-language(int);
-    callback copy-logs();
+    callback share-logs();
+    callback check-updates();
     callback library-query-edited(string);
 
     callback dialog-confirm();
@@ -2403,6 +2406,25 @@ export component AppWindow inherits Window {
                             }
                         }
 
+                        TcSectionHeader { title: @tr("Обновления"); }
+                        Rectangle {
+                            height: update-card-layout.preferred-height + 32px;
+                            border-radius: 18px;
+                            background: Theme.surface-container;
+                            update-card-layout := VerticalLayout {
+                                x: 16px; y: 16px;
+                                width: parent.width - 32px;
+                                alignment: start;
+                                spacing: 8px;
+                                Text { text: @tr("По нажатию — один запрос к GitHub Releases. Автоматических проверок нет."); color: Theme.on-surface-variant; font-size: 12px; wrap: word-wrap; }
+                                TcButton {
+                                    text: root.update-checking ? @tr("Проверяем…") : @tr("Проверить обновления");
+                                    enabled: !root.update-checking;
+                                    clicked => { root.check-updates(); }
+                                }
+                            }
+                        }
+
                         Text {
                             text: @tr("TrainChat Rust · Slint 1.19 · локальная сеть без интернета");
                             color: Theme.on-surface-variant;
@@ -2496,7 +2518,7 @@ export component AppWindow inherits Window {
                             }
                         }
 
-                        TcButton { text: @tr("Поделиться журналом"); clicked => { root.copy-logs(); } }
+                        TcButton { text: @tr("Поделиться журналом"); clicked => { root.share-logs(); } }
                         Rectangle { height: 8px; background: transparent; }
                     }
                 }

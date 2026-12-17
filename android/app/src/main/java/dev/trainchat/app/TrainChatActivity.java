@@ -57,6 +57,7 @@ public class TrainChatActivity extends NativeActivity {
     @Override
     protected void onStop() {
         super.onStop();
+        NativeBridge.clearSensitiveClipboardNow();
         NativeBridge.onForegroundChanged(false);
     }
 

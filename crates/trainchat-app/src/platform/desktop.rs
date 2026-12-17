@@ -209,6 +209,23 @@ impl Platform for DesktopPlatform {
         eprintln!("[TrainChat] буфер обмена: {text}");
     }
 
+    fn share_text(&self, title: &str, _text: &str) -> bool {
+        // PLAT-04: десктоп — dev-only (решение владельца): системного
+        // share-chooser нет, текст никуда не отправляем.
+        eprintln!(
+            "[TrainChat] «{title}»: шаринг не поддерживается на десктопе \
+             (sharing is not supported on desktop, dev-only)"
+        );
+        false
+    }
+
+    fn open_url(&self, url: &str) -> bool {
+        // PLAT-05: десктоп — dev-only: браузер не открываем, URL уходит
+        // в тост вызывающего кода.
+        eprintln!("[TrainChat] открыть URL (не поддерживается на десктопе): {url}");
+        false
+    }
+
     fn exit_app(&self) {
         std::process::exit(0);
     }

@@ -1566,6 +1566,485 @@ mod tests {
         assert_eq!(store.rooms().unwrap()[0], room());
     }
 
+    // --- COMP-05: golden-фикстура «реальной БД 0.1.0» ---
+    //
+    // Замороженный DDL старой схемы. Ключевое отличие от текущей SCHEMA:
+    // таблица rooms ещё без host_address / port / host_signing_key (их
+    // добавляет `add_room_column_if_missing` при открытии). Остальные
+    // таблицы приведены в исходном открытом (plaintext) виде, как их писал
+    // код до at-rest шифрования. Менять этот DDL нельзя: фикстура должна
+    // оставаться старой БД, иначе тест перестанет что-либо доказывать.
+    const GOLDEN_OLD_010_DDL: &str = "
+        CREATE TABLE rooms (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            role TEXT NOT NULL,
+            psk BLOB,
+            last_connected_at_millis INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE TABLE messages (
+            id TEXT PRIMARY KEY,
+            room_id TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+            text TEXT NOT NULL,
+            sent_at_millis INTEGER NOT NULL,
+            is_mine INTEGER NOT NULL,
+            status TEXT NOT NULL,
+            reply_to TEXT,
+            sender_id TEXT,
+            sender_name TEXT,
+            sender_key BLOB,
+            is_system INTEGER NOT NULL DEFAULT 0,
+            edited_at_millis INTEGER,
+            deleted INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE INDEX idx_messages_room_time
+            ON messages(room_id, sent_at_millis, id);
+        CREATE TABLE attachments (
+            id TEXT PRIMARY KEY,
+            room_id TEXT NOT NULL,
+            data BLOB NOT NULL
+        );
+        CREATE TABLE reactions (
+            message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+            emoji TEXT NOT NULL,
+            count INTEGER NOT NULL,
+            PRIMARY KEY (message_id, emoji)
+        );
+        CREATE TABLE settings (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL
+        );
+        CREATE TABLE movies (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            path TEXT NOT NULL,
+            size_bytes INTEGER,
+            duration_ms INTEGER,
+            sha256 TEXT,
+            added_at_millis INTEGER NOT NULL,
+            last_played_at_millis INTEGER,
+            played INTEGER NOT NULL DEFAULT 0
+        );
+    ";
+
+    const GOLDEN_KEY: [u8; 32] = [0xC5; 32];
+    const GOLDEN_WRONG_KEY: [u8; 32] = [0xD6; 32];
+    const GOLDEN_HOST_ROOM_ID: &str = "golden-host";
+    const GOLDEN_GUEST_ROOM_ID: &str = "golden-guest";
+    const GOLDEN_ROOM_HOST_NAME: &str = "Golden host room TC-GOLDEN-ROOM-HOST-010";
+    const GOLDEN_ROOM_GUEST_NAME: &str = "Golden guest room TC-GOLDEN-ROOM-GUEST-010";
+    const GOLDEN_PSK: &[u8] = b"TC-GOLDEN-PSK-010-0123456789";
+    const GOLDEN_MSG1_ID: &str = "m-golden-1";
+    const GOLDEN_MSG1_TEXT: &str = "Golden message one TC-GOLDEN-MSG1-010";
+    const GOLDEN_MSG2_TEXT: &str = "Golden message two TC-GOLDEN-MSG2-010";
+    const GOLDEN_MSG3_TEXT: &str = "Golden guest message TC-GOLDEN-MSG3-010";
+    const GOLDEN_SENDER_NAME: &str = "Golden sender TC-GOLDEN-SENDER-010";
+    const GOLDEN_SENDER_ID: &str = "golden-peer-1";
+    const GOLDEN_IMAGE: &[u8] = b"TC-GOLDEN-IMAGE-010-0123456789";
+    const GOLDEN_SETTING_SESSION: &str = "TC-GOLDEN-SETTING-SESSION-010";
+    const GOLDEN_MOVIE1_NAME: &str = "Golden movie TC-GOLDEN-MOVIE1-010";
+    const GOLDEN_MOVIE1_PATH: &str = "/movies/TC-GOLDEN-MOVIE1-010.mkv";
+    const GOLDEN_MOVIE1_SHA: &str = "TC-GOLDEN-SHA1-010";
+    const GOLDEN_MOVIE2_NAME: &str = "Golden movie TC-GOLDEN-MOVIE2-010";
+    const GOLDEN_MOVIE2_PATH: &str = "/movies/TC-GOLDEN-MOVIE2-010.mkv";
+
+    /// Чувствительный plaintext фикстуры: до миграции обязан лежать в файле
+    /// открыто, после `set_at_rest_key` — отсутствовать в файле и WAL.
+    /// Сюда не входят ids/ключи настроек/sender_key (не шифруются) и
+    /// reply_to (это id сообщения, он и так открыт как PK).
+    fn golden_markers() -> Vec<&'static [u8]> {
+        vec![
+            GOLDEN_ROOM_HOST_NAME.as_bytes(),
+            GOLDEN_ROOM_GUEST_NAME.as_bytes(),
+            GOLDEN_PSK,
+            GOLDEN_MSG1_TEXT.as_bytes(),
+            GOLDEN_MSG2_TEXT.as_bytes(),
+            GOLDEN_MSG3_TEXT.as_bytes(),
+            GOLDEN_SENDER_NAME.as_bytes(),
+            GOLDEN_IMAGE,
+            GOLDEN_SETTING_SESSION.as_bytes(),
+            GOLDEN_MOVIE1_NAME.as_bytes(),
+            GOLDEN_MOVIE1_PATH.as_bytes(),
+            GOLDEN_MOVIE1_SHA.as_bytes(),
+            GOLDEN_MOVIE2_NAME.as_bytes(),
+            GOLDEN_MOVIE2_PATH.as_bytes(),
+        ]
+    }
+
+    fn golden_room_host() -> RoomSummary {
+        RoomSummary {
+            id: GOLDEN_HOST_ROOM_ID.into(),
+            name: GOLDEN_ROOM_HOST_NAME.into(),
+            role: Role::Host,
+            psk: Some(GOLDEN_PSK.to_vec()),
+            last_connected_at_millis: 1_700_000_000_001,
+            host_address: None,
+            port: 8988,
+            host_signing_key: None,
+        }
+    }
+
+    fn golden_room_guest() -> RoomSummary {
+        // psk = NULL в старой БД: миграция не должна терять строку или падать.
+        RoomSummary {
+            id: GOLDEN_GUEST_ROOM_ID.into(),
+            name: GOLDEN_ROOM_GUEST_NAME.into(),
+            role: Role::Guest,
+            psk: None,
+            last_connected_at_millis: 0,
+            host_address: None,
+            port: 8988,
+            host_signing_key: None,
+        }
+    }
+
+    fn golden_message_1() -> ChatMessage {
+        let mut message = ChatMessage {
+            id: GOLDEN_MSG1_ID.into(),
+            room_id: GOLDEN_HOST_ROOM_ID.into(),
+            text: GOLDEN_MSG1_TEXT.into(),
+            sent_at_millis: 1000,
+            is_mine: true,
+            status: MessageStatus::Sent,
+            reply_to: None,
+            image: Some(GOLDEN_IMAGE.to_vec()),
+            sender_id: Some(GOLDEN_SENDER_ID.into()),
+            sender_name: Some(GOLDEN_SENDER_NAME.into()),
+            sender_key: Some(vec![0xA0, 0xA1, 0xA2, 0xA3]),
+            is_system: false,
+            reactions: Default::default(),
+            edited_at_millis: None,
+            deleted: false,
+        };
+        message.reactions.insert("👍".into(), 2);
+        message
+    }
+
+    fn golden_message_2() -> ChatMessage {
+        // sender_id/sender_name/sender_key = NULL: миграция обязана их
+        // сохранить и не считать перешифрованными.
+        ChatMessage {
+            id: "m-golden-2".into(),
+            room_id: GOLDEN_HOST_ROOM_ID.into(),
+            text: GOLDEN_MSG2_TEXT.into(),
+            sent_at_millis: 2000,
+            is_mine: false,
+            status: MessageStatus::Read,
+            reply_to: Some(GOLDEN_MSG1_ID.into()),
+            image: None,
+            sender_id: None,
+            sender_name: None,
+            sender_key: None,
+            is_system: true,
+            reactions: Default::default(),
+            edited_at_millis: Some(2500),
+            deleted: false,
+        }
+    }
+
+    fn golden_message_3() -> ChatMessage {
+        // Сообщение второй (guest) комнаты: миграция не должна терять
+        // строки чужих комнат.
+        ChatMessage {
+            id: "m-golden-3".into(),
+            room_id: GOLDEN_GUEST_ROOM_ID.into(),
+            text: GOLDEN_MSG3_TEXT.into(),
+            sent_at_millis: 500,
+            is_mine: false,
+            status: MessageStatus::Failed,
+            reply_to: None,
+            image: None,
+            sender_id: None,
+            sender_name: None,
+            sender_key: None,
+            is_system: false,
+            reactions: Default::default(),
+            edited_at_millis: None,
+            deleted: false,
+        }
+    }
+
+    fn golden_movie_1() -> Movie {
+        Movie {
+            id: "f-golden-1".into(),
+            name: GOLDEN_MOVIE1_NAME.into(),
+            path: GOLDEN_MOVIE1_PATH.into(),
+            size_bytes: Some(4_096),
+            duration_ms: Some(90_000),
+            sha256: Some(GOLDEN_MOVIE1_SHA.into()),
+            added_at_millis: 1_700_000_000_002,
+            last_played_at_millis: Some(1_700_000_000_003),
+            played: true,
+        }
+    }
+
+    fn golden_movie_2() -> Movie {
+        // size/duration/sha/last_played = NULL в старой БД.
+        Movie {
+            id: "f-golden-2".into(),
+            name: GOLDEN_MOVIE2_NAME.into(),
+            path: GOLDEN_MOVIE2_PATH.into(),
+            size_bytes: None,
+            duration_ms: None,
+            sha256: None,
+            added_at_millis: 1_699_000_000_002,
+            last_played_at_millis: None,
+            played: false,
+        }
+    }
+
+    /// Создаёт файл «БД 0.1.0»: только старый DDL + plaintext-данные,
+    /// без участия текущего `Store` (иначе фикстура будет новой схемой).
+    fn create_golden_old_010_db(path: &Path) {
+        let conn = Connection::open(path).unwrap();
+        conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+        conn.execute_batch(GOLDEN_OLD_010_DDL).unwrap();
+
+        conn.execute(
+            "INSERT INTO rooms(id, name, role, psk, last_connected_at_millis)
+             VALUES (?1, ?2, 'host', ?3, 1700000000001)",
+            params![GOLDEN_HOST_ROOM_ID, GOLDEN_ROOM_HOST_NAME, GOLDEN_PSK],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO rooms(id, name, role, psk, last_connected_at_millis)
+             VALUES (?1, ?2, 'guest', NULL, 0)",
+            params![GOLDEN_GUEST_ROOM_ID, GOLDEN_ROOM_GUEST_NAME],
+        )
+        .unwrap();
+
+        conn.execute(
+            "INSERT INTO messages(id, room_id, text, sent_at_millis, is_mine, status,
+                reply_to, sender_id, sender_name, sender_key, is_system,
+                edited_at_millis, deleted)
+             VALUES (?1, ?2, ?3, 1000, 1, 'sent', NULL, ?4, ?5, X'A0A1A2A3', 0, NULL, 0)",
+            params![
+                GOLDEN_MSG1_ID,
+                GOLDEN_HOST_ROOM_ID,
+                GOLDEN_MSG1_TEXT,
+                GOLDEN_SENDER_ID,
+                GOLDEN_SENDER_NAME,
+            ],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO messages(id, room_id, text, sent_at_millis, is_mine, status,
+                reply_to, sender_id, sender_name, sender_key, is_system,
+                edited_at_millis, deleted)
+             VALUES ('m-golden-2', ?1, ?2, 2000, 0, 'read', ?3, NULL, NULL, NULL, 1, 2500, 0)",
+            params![GOLDEN_HOST_ROOM_ID, GOLDEN_MSG2_TEXT, GOLDEN_MSG1_ID],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO messages(id, room_id, text, sent_at_millis, is_mine, status,
+                reply_to, sender_id, sender_name, sender_key, is_system,
+                edited_at_millis, deleted)
+             VALUES ('m-golden-3', ?1, ?2, 500, 0, 'failed', NULL, NULL, NULL, NULL, 0, NULL, 0)",
+            params![GOLDEN_GUEST_ROOM_ID, GOLDEN_MSG3_TEXT],
+        )
+        .unwrap();
+
+        // Вложение и реакция — тоже в исходном открытом виде.
+        conn.execute(
+            "INSERT INTO attachments(id, room_id, data) VALUES (?1, ?2, ?3)",
+            params![GOLDEN_MSG1_ID, GOLDEN_HOST_ROOM_ID, GOLDEN_IMAGE],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO reactions(message_id, emoji, count) VALUES (?1, '👍', 2)",
+            params![GOLDEN_MSG1_ID],
+        )
+        .unwrap();
+
+        conn.execute(
+            "INSERT INTO settings(key, value) VALUES ('session', ?1), ('theme', 'dark')",
+            params![GOLDEN_SETTING_SESSION],
+        )
+        .unwrap();
+
+        conn.execute(
+            "INSERT INTO movies(id, name, path, size_bytes, duration_ms, sha256,
+                added_at_millis, last_played_at_millis, played)
+             VALUES ('f-golden-1', ?1, ?2, 4096, 90000, ?3, 1700000000002, 1700000000003, 1)",
+            params![GOLDEN_MOVIE1_NAME, GOLDEN_MOVIE1_PATH, GOLDEN_MOVIE1_SHA],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO movies(id, name, path, size_bytes, duration_ms, sha256,
+                added_at_millis, last_played_at_millis, played)
+             VALUES ('f-golden-2', ?1, ?2, NULL, NULL, NULL, 1699000000002, NULL, 0)",
+            params![GOLDEN_MOVIE2_NAME, GOLDEN_MOVIE2_PATH],
+        )
+        .unwrap();
+    }
+
+    fn room_columns(conn: &Connection) -> Vec<(String, Option<String>)> {
+        let mut stmt = conn.prepare("PRAGMA table_info(rooms)").unwrap();
+        let columns = stmt
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(1)?, row.get::<_, Option<String>>(4)?))
+            })
+            .unwrap()
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .unwrap();
+        drop(stmt);
+        columns
+    }
+
+    fn assert_golden_values(store: &Store) {
+        // rooms(): порядок — last_connected_at_millis DESC (host, затем guest).
+        assert_eq!(
+            store.rooms().unwrap(),
+            vec![golden_room_host(), golden_room_guest()]
+        );
+        assert_eq!(
+            store.load_messages(GOLDEN_HOST_ROOM_ID).unwrap(),
+            vec![golden_message_1(), golden_message_2()]
+        );
+        assert_eq!(
+            store.load_messages(GOLDEN_GUEST_ROOM_ID).unwrap(),
+            vec![golden_message_3()]
+        );
+        assert_eq!(
+            store.setting("session").unwrap().as_deref(),
+            Some(GOLDEN_SETTING_SESSION)
+        );
+        assert_eq!(store.setting("theme").unwrap().as_deref(), Some("dark"));
+        // movies(): порядок — added_at_millis DESC.
+        assert_eq!(
+            store.movies().unwrap(),
+            vec![golden_movie_1(), golden_movie_2()]
+        );
+        assert_eq!(
+            store.attachment(GOLDEN_MSG1_ID).unwrap().as_deref(),
+            Some(GOLDEN_IMAGE)
+        );
+    }
+
+    #[test]
+    fn golden_old_010_database_migrates_schema_and_preserves_all_data() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("golden-0.1.0.sqlite");
+        create_golden_old_010_db(&path);
+
+        // Фикстура действительно старая: в rooms ровно исходные пять колонок,
+        // а чувствительные значения лежат в файле открытым текстом.
+        {
+            let conn = Connection::open(&path).unwrap();
+            let columns = room_columns(&conn);
+            let names: Vec<&str> = columns.iter().map(|(name, _)| name.as_str()).collect();
+            assert_eq!(
+                names,
+                vec!["id", "name", "role", "psk", "last_connected_at_millis"]
+            );
+        }
+        let markers = golden_markers();
+        for marker in &markers {
+            assert!(
+                any_sqlite_file_contains(&path, marker),
+                "golden fixture should contain {:?} in plaintext before migration",
+                String::from_utf8_lossy(marker)
+            );
+        }
+
+        // Открытие текущим Store: схема rooms мигрирует на месте.
+        let mut store = Store::open(&path).unwrap();
+        {
+            let columns = room_columns(&store.conn);
+            let names: Vec<&str> = columns.iter().map(|(name, _)| name.as_str()).collect();
+            for added in ["host_address", "port", "host_signing_key"] {
+                assert!(
+                    names.contains(&added),
+                    "rooms lost column {added}: {names:?}"
+                );
+            }
+            // Старым строкам порт достаётся из DDL новой колонки.
+            let port_default = columns
+                .iter()
+                .find(|(name, _)| name == "port")
+                .map(|(_, default)| default.clone());
+            assert_eq!(port_default, Some(Some("8988".to_string())));
+        }
+
+        // До установки ключа все унаследованные данные читаются как раньше,
+        // включая строки с NULL (psk гостя, sender/movie NULL-поля).
+        assert_golden_values(&store);
+        for room in store.rooms().unwrap() {
+            assert_eq!(room.port, 8988);
+            assert!(room.host_address.is_none());
+            assert!(room.host_signing_key.is_none());
+        }
+
+        // set_at_rest_key перешифровывает legacy plaintext на месте.
+        store.set_at_rest_key(GOLDEN_KEY).unwrap();
+        assert_golden_values(&store);
+        assert_eq!(store.migrate_at_rest().unwrap(), 0);
+        assert_absent_from_sqlite_files(&path, &markers);
+        let raw_text: String = store
+            .conn
+            .query_row(
+                "SELECT text FROM messages WHERE id = ?1",
+                params![GOLDEN_MSG1_ID],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(raw_text.starts_with(AT_REST_TEXT_PREFIX));
+        drop(store);
+
+        // Без ключа и с неверным ключом чтение обязано падать ошибкой,
+        // а не возвращать пустой/мусорный результат; попытки не портят БД.
+        {
+            let store = Store::open(&path).unwrap();
+            let error = store.rooms().unwrap_err();
+            assert!(matches!(error, Error::Crypto(_)), "{error:?}");
+            assert!(store.load_messages(GOLDEN_HOST_ROOM_ID).is_err());
+            assert!(store.setting("session").is_err());
+            assert!(store.movies().is_err());
+        }
+        {
+            let mut store = Store::open(&path).unwrap();
+            store.set_at_rest_key(GOLDEN_WRONG_KEY).unwrap();
+            let error = store.load_messages(GOLDEN_HOST_ROOM_ID).unwrap_err();
+            assert!(matches!(error, Error::Crypto(_)), "{error:?}");
+            assert!(error.to_string().contains("messages.text"), "{error}");
+            assert!(store.rooms().is_err());
+            assert!(store.setting("session").is_err());
+            assert!(store.movies().is_err());
+        }
+
+        // Повторные переоткрытия уже мигрированной БД (верным ключом)
+        // идемпотентны: схема не ломается, данные не меняются.
+        for _ in 0..2 {
+            let mut reopened = Store::open(&path).unwrap();
+            reopened.set_at_rest_key(GOLDEN_KEY).unwrap();
+            assert_golden_values(&reopened);
+            assert_eq!(reopened.migrate_at_rest().unwrap(), 0);
+        }
+        assert_absent_from_sqlite_files(&path, &markers);
+    }
+
+    #[test]
+    fn golden_old_010_migrate_at_rest_counts_every_legacy_field_including_nulls() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("golden-count.sqlite");
+        create_golden_old_010_db(&path);
+
+        let mut store = Store::open(&path).unwrap();
+        // Ключ в обход автоматической миграции — чтобы увидеть точный счёт:
+        // миграция, тихо теряющая строки или пропускающая NULL-строки,
+        // даст число меньше ожидаемого.
+        store.at_rest_key = Some(GOLDEN_KEY);
+        let migrated = store.migrate_at_rest().unwrap();
+        // rooms: host(name, psk) + guest(name) = 3 (host_address после
+        // миграции схемы NULL у обеих);
+        // messages: m1(text, sender_name) + m2(text, reply_to) + m3(text) = 5;
+        // вложение m1 = 1; settings: session + theme = 2;
+        // movies: f1(name, path, sha256) + f2(name, path) = 5.
+        assert_eq!(migrated, 16);
+        assert_eq!(store.migrate_at_rest().unwrap(), 0);
+        assert_golden_values(&store);
+    }
+
     #[test]
     fn undecryptable_attachment_is_skipped_not_fatal() {
         let mut store = Store::open_in_memory().unwrap();

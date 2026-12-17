@@ -506,6 +506,18 @@ msgstr "Empty for now"
 msgid "Поделиться журналом"
 msgstr "Share log"
 
+msgid "Обновления"
+msgstr "Updates"
+
+msgid "По нажатию — один запрос к GitHub Releases. Автоматических проверок нет."
+msgstr "On tap — a single request to GitHub Releases. No automatic checks."
+
+msgid "Проверить обновления"
+msgstr "Check for updates"
+
+msgid "Проверяем…"
+msgstr "Checking…"
+
 msgid "Главная"
 msgstr "Home"
 

@@ -679,6 +679,34 @@ impl Platform for AndroidPlatform {
             .call_void_str(BRIDGE, "copySensitiveText", "(Ljava/lang/String;)V", text);
     }
 
+    fn share_text(&self, title: &str, text: &str) -> bool {
+        // PLAT-04: NativeBridge.shareText открывает ACTION_SEND chooser.
+        self.jni.call_void_str2(
+            BRIDGE,
+            "shareText",
+            "(Ljava/lang/String;Ljava/lang/String;)V",
+            title,
+            text,
+        );
+        true
+    }
+
+    fn open_url(&self, url: &str) -> bool {
+        // PLAT-05: NativeBridge.openUrl открывает страницу релиза (ACTION_VIEW).
+        self.jni
+            .call_void_str(BRIDGE, "openUrl", "(Ljava/lang/String;)V", url);
+        true
+    }
+
+    fn fetch_latest_release(&self) -> std::result::Result<String, String> {
+        // PLAT-05: HTTPS делает Java-мост (HttpsURLConnection, TLS платформы);
+        // std::net без TLS к api.github.com подключиться не сможет.
+        self.jni
+            .call_string(BRIDGE, "fetchLatestRelease", "()Ljava/lang/String;")
+            .filter(|raw| !raw.is_empty())
+            .ok_or_else(|| "пустой ответ проверки обновлений".to_string())
+    }
+
     fn set_secure_screen(&self, secure: bool) {
         self.jni
             .call_void_bool(BRIDGE, "setSecureScreen", "(Z)V", secure);
