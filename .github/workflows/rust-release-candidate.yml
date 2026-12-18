@@ -1,0 +1,133 @@
+name: Rust release candidate
+
+on:
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      release_tag:
+        description: Tag name to validate against the Rust app version
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rust-release-candidate-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify-release-candidate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4
+        with:
+          packages: "platform-tools platforms;android-36 build-tools;37.0.0 ndk;30.0.16248370"
+
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6
+
+      - name: Install Rust 1.96 and Android targets
+        run: |
+          rustup toolchain install 1.96 --profile minimal
+          rustup default 1.96
+          rustup target add aarch64-linux-android x86_64-linux-android
+
+      - name: Install cargo-ndk
+        run: cargo install cargo-ndk --version 4.1.2 --locked
+
+      - name: Verify Android toolchain versions
+        run: bash scripts/check-android-toolchain.sh
+
+      - name: Set Android environment and test key path
+        run: |
+          echo "ANDROID_NDK_ROOT=$ANDROID_HOME/ndk/30.0.16248370" >> "$GITHUB_ENV"
+          echo "ANDROID_PLATFORM=android-36" >> "$GITHUB_ENV"
+          echo "ANDROID_JAR=$ANDROID_HOME/platforms/android-36/android.jar" >> "$GITHUB_ENV"
+          echo "TRAINCHAT_KEYSTORE_PROPERTIES=$RUNNER_TEMP/keystore.properties" >> "$GITHUB_ENV"
+
+      - name: Match release tag to app version
+        if: inputs.release_tag != ''
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          version_name=$(sed -n 's/^[[:space:]]*versionName = "\([^"]*\)".*/\1/p' android/app/build.gradle.kts | head -1)
+          test "$RELEASE_TAG" = "v${version_name}"
+
+      - name: Create temporary CI signing key
+        run: |
+          set -euo pipefail
+          ci_key_password="$(openssl rand -hex 32)"
+          keytool -genkeypair -keystore "$RUNNER_TEMP/ci-release.jks" -alias ci \
+            -keyalg RSA -keysize 2048 -validity 1 \
+            -storepass "$ci_key_password" -keypass "$ci_key_password" \
+            -dname "CN=TrainChat CI" -noprompt
+          printf 'storeFile=%s/ci-release.jks\nstorePassword=%s\nkeyAlias=ci\nkeyPassword=%s\n' \
+            "$RUNNER_TEMP" "$ci_key_password" "$ci_key_password" \
+            > "$TRAINCHAT_KEYSTORE_PROPERTIES"
+          printf 'storeFile=%s/ci-release.jks\nstorePassword=%s\nkeyAlias=missing\nkeyPassword=%s\n' \
+            "$RUNNER_TEMP" "$ci_key_password" "$ci_key_password" \
+            > "$RUNNER_TEMP/bad-alias.properties"
+          unset ci_key_password
+
+      - name: Build signed Rust release candidate
+        run: bash scripts/build-android.sh release
+
+      - name: Verify release package, signature, and ABI libraries
+        run: |
+          version_code=$(sed -n 's/^[[:space:]]*versionCode = \([0-9][0-9]*\).*/\1/p' android/app/build.gradle.kts | head -1)
+          version_name=$(sed -n 's/^[[:space:]]*versionName = "\([^"]*\)".*/\1/p' android/app/build.gradle.kts | head -1)
+          bash .github/scripts/verify-release-apk-rust.sh android/app/build/outputs/apk/release/app-release.apk \
+            --version-code "$version_code" --version-name "$version_name" --cn "TrainChat CI"
+          bash scripts/verify-android-apk-libs.sh android/app/build/outputs/apk/release/app-release.apk
+
+      - name: Release build rejects missing signing file
+        working-directory: android
+        env:
+          TRAINCHAT_KEYSTORE_PROPERTIES: ${{ runner.temp }}/missing.properties
+        run: |
+          if bash ./gradlew :app:packageRelease --no-daemon --rerun-tasks; then
+            echo 'Release unexpectedly succeeded without keystore.properties' >&2
+            exit 1
+          fi
+
+      - name: Release build rejects incomplete signing properties
+        working-directory: android
+        env:
+          TRAINCHAT_KEYSTORE_PROPERTIES: ${{ runner.temp }}/incomplete.properties
+        run: |
+          printf 'storeFile=%s/ci-release.jks\n' "$RUNNER_TEMP" > "$TRAINCHAT_KEYSTORE_PROPERTIES"
+          if bash ./gradlew :app:packageRelease --no-daemon --rerun-tasks; then
+            echo 'Release unexpectedly succeeded with incomplete signing properties' >&2
+            exit 1
+          fi
+
+      - name: Release build rejects unknown key alias
+        working-directory: android
+        env:
+          TRAINCHAT_KEYSTORE_PROPERTIES: ${{ runner.temp }}/bad-alias.properties
+        run: |
+          if bash ./gradlew :app:packageRelease --no-daemon --rerun-tasks; then
+            echo 'Release unexpectedly succeeded with an unknown signing alias' >&2
+            exit 1
+          fi
+
+      - name: Release verifier rejects a foreign certificate
+        run: |
+          if bash .github/scripts/verify-release-apk-rust.sh android/app/build/outputs/apk/release/app-release.apk \
+              --cn "TrainChat CI" --cert-sha256 "0000000000000000000000000000000000000000000000000000000000000000"; then
+            echo 'Release verifier unexpectedly accepted a foreign certificate' >&2
+            exit 1
+          fi
+
+      - name: Remove temporary signing files
+        if: always()
+        run: rm -f "$RUNNER_TEMP/ci-release.jks" "$RUNNER_TEMP/keystore.properties" "$RUNNER_TEMP/bad-alias.properties" "$RUNNER_TEMP/incomplete.properties"

@@ -108,67 +108,9 @@ jobs:
   # Версия берётся из android/app/build.gradle.kts, а не из старого app/.
   verify-rust-release:
     if: github.event_name == 'push' && startsWith(github.ref_name, 'v3')
-    runs-on: ubuntu-latest
-    # Release-сборка cargo + подпись занимают не меньше debug-сборки rust-ci.yml.
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
-        with:
-          distribution: temurin
-          java-version: "21"
-
-      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4
-        with:
-          packages: "platform-tools platforms;android-36 build-tools;37.0.0 ndk;30.0.16248370"
-
-      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6
-
-      # На ubuntu-latest rustup уже установлен; фиксируем версию тулчейна,
-      # как в rust-ci.yml, чтобы сборка была воспроизводимой.
-      - name: Install Rust 1.96
-        run: |
-          rustup toolchain install 1.96 --profile minimal
-          rustup default 1.96
-
-      - name: Install cargo-ndk
-        run: cargo install cargo-ndk --version 4.1.2 --locked
-
-      - name: Add Android targets
-        run: rustup target add aarch64-linux-android x86_64-linux-android
-
-      - name: Verify Android toolchain versions
-        run: bash scripts/check-android-toolchain.sh
-
-      - name: Match tag to app version
-        run: |
-          version_name=$(sed -n 's/^[[:space:]]*versionName = "\([^"]*\)".*/\1/p' android/app/build.gradle.kts | head -1)
-          test "${GITHUB_REF_NAME}" = "v${version_name}"
-
-      - name: Assemble release Rust APK with a temporary CI key
-        env:
-          TRAINCHAT_KEYSTORE_PROPERTIES: ${{ runner.temp }}/keystore.properties
-        run: |
-          ci_key_password="$(openssl rand -hex 32)"
-          keytool -genkeypair -keystore "$RUNNER_TEMP/ci-release.jks" -alias ci \
-            -keyalg RSA -keysize 2048 -validity 1 \
-            -storepass "$ci_key_password" -keypass "$ci_key_password" \
-            -dname "CN=TrainChat CI" -noprompt
-          printf 'storeFile=%s/ci-release.jks\nstorePassword=%s\nkeyAlias=ci\nkeyPassword=%s\n' \
-            "$RUNNER_TEMP" "$ci_key_password" "$ci_key_password" > "$TRAINCHAT_KEYSTORE_PROPERTIES"
-          unset ci_key_password
-          bash scripts/build-android.sh release
-
-      - name: Verify release Rust APK
-        run: |
-          version_code=$(sed -n 's/^[[:space:]]*versionCode = \([0-9][0-9]*\).*/\1/p' android/app/build.gradle.kts | head -1)
-          version_name=$(sed -n 's/^[[:space:]]*versionName = "\([^"]*\)".*/\1/p' android/app/build.gradle.kts | head -1)
-          bash .github/scripts/verify-release-apk-rust.sh android/app/build/outputs/apk/release/app-release.apk \
-            --version-code "$version_code" --version-name "$version_name" --cn "TrainChat CI"
-
-      - name: Verify release APK ABI libraries
-        run: bash scripts/verify-android-apk-libs.sh android/app/build/outputs/apk/release/app-release.apk
+    uses: ./.github/workflows/rust-release-candidate.yml
+    with:
+      release_tag: ${{ github.ref_name }}
 
   # Автоматическая проверка production-подписи опубликованного Rust-APK.
   # Отпечаток сертификата публичный (не секрет); ключ в CI не передаётся.
