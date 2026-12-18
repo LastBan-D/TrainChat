@@ -157,7 +157,7 @@ jobs:
           disable-animations: true
           # Проверяем и код возврата, и файл результатов: AGP может отчитаться
           # об успехе, даже если APK не установился.
-          script: bash .github/scripts/android-acceptance-ci.sh "${{ matrix.api-level }}"
+          script: bash .github/scripts/android-acceptance-ci.sh "${{ matrix.api-level }}" kotlin
 
       - name: Upload instrumentation results
         if: always()

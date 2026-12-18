@@ -64,6 +64,12 @@ fi
 
 badging=$("$aapt2" dump badging "$apk")
 package_line=$(printf '%s\n' "$badging" | grep -m1 "^package: ")
+actual_package=$(printf '%s\n' "$package_line" | sed -n "s/^package: name='\\([^']*\\)'.*/\\1/p")
+[ "$actual_package" = "dev.trainchat" ] \
+  || { echo "Ожидался пакет dev.trainchat, получен '$actual_package'" >&2; exit 1; }
+actual_launcher=$(printf '%s\n' "$badging" | sed -n "s/^launchable-activity: name='\\([^']*\\)'.*/\\1/p")
+[ "$actual_launcher" = "dev.trainchat.MainActivity" ] \
+  || { echo "Ожидался launcher dev.trainchat.MainActivity, получен '$actual_launcher'" >&2; exit 1; }
 actual_code=$(printf '%s\n' "$package_line" | sed -n "s/.*versionCode='\\([^']*\\)'.*/\\1/p")
 actual_name=$(printf '%s\n' "$package_line" | sed -n "s/.*versionName='\\([^']*\\)'.*/\\1/p")
 [ -n "$actual_code" ] && [ -n "$actual_name" ] || { echo "Не удалось определить версию APK" >&2; exit 1; }
