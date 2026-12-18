@@ -1,0 +1,18 @@
+<?xml version='1.0' encoding='UTF-8' ?>
+<testsuites tests="5" failures="0" errors="0" skipped="0" time="0.000" timestamp="2026-12-18T17:49:27" hostname="localhost">
+  <testsuite name="dev.trainchat.app.TrainChatAccessibilityTest" tests="1" failures="0" errors="0" skipped="0" time="4.785" timestamp="2026-12-18T17:49:27" hostname="localhost">
+    <properties>
+      <property name="device" value="emulator-5560" />
+    </properties>
+    <testcase name="accessibilityTreeExposesHomeCreateJoinAndComposer" classname="dev.trainchat.app.TrainChatAccessibilityTest" time="4.785" />
+  </testsuite>
+  <testsuite name="dev.trainchat.app.TrainChatActivityLaunchTest" tests="4" failures="0" errors="0" skipped="0" time="9.261" timestamp="2026-12-18T17:49:27" hostname="localhost">
+    <properties>
+      <property name="device" value="emulator-5560" />
+    </properties>
+    <testcase name="repeatedActivityCreationReinitializesRustBridgeSafely" classname="dev.trainchat.app.TrainChatActivityLaunchTest" time="7.301" />
+    <testcase name="launchesRustActivityInExpectedTargetPackage" classname="dev.trainchat.app.TrainChatActivityLaunchTest" time="1.746" />
+    <testcase name="javaExceptionMarkerDoesNotReachKeyErrorOrLogcat" classname="dev.trainchat.app.TrainChatActivityLaunchTest" time="0.214" />
+    <testcase name="diagnosticsShareIntentCarriesOnlySanitizedExportText" classname="dev.trainchat.app.TrainChatActivityLaunchTest" time="0.000" />
+  </testsuite>
+</testsuites>
