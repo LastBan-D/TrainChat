@@ -63,6 +63,9 @@ jobs:
       - name: Python tools tests
         run: python3 -m unittest discover -s tools
 
+      - name: Check Slint AppWindow callback registrations
+        run: python3 tools/check_slint_callbacks.py
+
   dependency-audit:
     runs-on: ubuntu-latest
     timeout-minutes: 20
