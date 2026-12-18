@@ -10,7 +10,8 @@
 //!   `settings.value`, `movies.name/path/sha256`. AAD привязан к таблице,
 //!   полю и id строки (см. `at_rest_aad`);
 //! - вложения шифруются тем же ключом в прежнем формате `[1][nonce][ct+tag]`
-//!   с AAD = id вложения.
+//!   с AAD из идентификаторов комнаты и сообщения (см. `message_aad_id`).
+//!   Для сообщений эта же пара служит id строки при вычислении AAD полей.
 //!
 //! Формат новых полей версионирован: текст — `tcenc:v1:<base64(nonce||ct+tag)>`,
 //! BLOB (PSK) — `b"tcenc:v1:" || nonce || ct+tag`. Значения без префикса
@@ -52,34 +53,6 @@ CREATE TABLE IF NOT EXISTS rooms (
     port INTEGER NOT NULL DEFAULT 8988,
     host_signing_key BLOB
 );
-CREATE TABLE IF NOT EXISTS messages (
-    id TEXT PRIMARY KEY,
-    room_id TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
-    text TEXT NOT NULL,
-    sent_at_millis INTEGER NOT NULL,
-    is_mine INTEGER NOT NULL,
-    status TEXT NOT NULL,
-    reply_to TEXT,
-    sender_id TEXT,
-    sender_name TEXT,
-    sender_key BLOB,
-    is_system INTEGER NOT NULL DEFAULT 0,
-    edited_at_millis INTEGER,
-    deleted INTEGER NOT NULL DEFAULT 0
-);
-CREATE INDEX IF NOT EXISTS idx_messages_room_time
-    ON messages(room_id, sent_at_millis, id);
-CREATE TABLE IF NOT EXISTS attachments (
-    id TEXT PRIMARY KEY,
-    room_id TEXT NOT NULL,
-    data BLOB NOT NULL
-);
-CREATE TABLE IF NOT EXISTS reactions (
-    message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
-    emoji TEXT NOT NULL,
-    count INTEGER NOT NULL,
-    PRIMARY KEY (message_id, emoji)
-);
 CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -94,6 +67,42 @@ CREATE TABLE IF NOT EXISTS movies (
     added_at_millis INTEGER NOT NULL,
     last_played_at_millis INTEGER,
     played INTEGER NOT NULL DEFAULT 0
+);
+";
+
+const CHAT_SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS messages (
+    id TEXT NOT NULL,
+    room_id TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+    text TEXT NOT NULL,
+    sent_at_millis INTEGER NOT NULL,
+    is_mine INTEGER NOT NULL,
+    status TEXT NOT NULL,
+    reply_to TEXT,
+    sender_id TEXT,
+    sender_name TEXT,
+    sender_key BLOB,
+    is_system INTEGER NOT NULL DEFAULT 0,
+    edited_at_millis INTEGER,
+    deleted INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (room_id, id)
+);
+CREATE INDEX IF NOT EXISTS idx_messages_room_time
+    ON messages(room_id, sent_at_millis, id);
+CREATE TABLE IF NOT EXISTS attachments (
+    id TEXT NOT NULL,
+    room_id TEXT NOT NULL,
+    data BLOB NOT NULL,
+    PRIMARY KEY (room_id, id),
+    FOREIGN KEY (room_id, id) REFERENCES messages(room_id, id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS reactions (
+    room_id TEXT NOT NULL,
+    message_id TEXT NOT NULL,
+    emoji TEXT NOT NULL,
+    count INTEGER NOT NULL,
+    PRIMARY KEY (room_id, message_id, emoji),
+    FOREIGN KEY (room_id, message_id) REFERENCES messages(room_id, id) ON DELETE CASCADE
 );
 ";
 
@@ -260,7 +269,7 @@ fn open_sealed_blob_with_key(
 }
 
 /// Запечатывает вложение заданным ключом в формате `[1][nonce][ct+tag]`
-/// (AAD = id вложения) — тот же формат, что у `Store::seal_blob`.
+/// (AAD = составной id из `message_aad_id`).
 fn seal_attachment_with_key(key: &[u8; KEY_SIZE], id: &str, data: &[u8]) -> Result<Vec<u8>> {
     let mut nonce = [0u8; NONCE_SIZE];
     OsRng.fill_bytes(&mut nonce);
@@ -282,9 +291,14 @@ fn open_attachment_with_key(key: &[u8; KEY_SIZE], id: &str, data: &[u8]) -> Resu
     aes_gcm_decrypt(key, &nonce, &data[1 + NONCE_SIZE..], Some(id.as_bytes()))
 }
 
+// Длина в байтах отделяет комнату от произвольного id без неоднозначной склейки.
+fn message_aad_id(room: &str, id: &str) -> String {
+    format!("room:{}:{room}{id}", room.len())
+}
+
 /// Строки комнат/сообщений/фильмов для прохода перешифровки.
 type RoomRowForReseal = (String, String, Option<Vec<u8>>, Option<String>);
-type MessageRowForReseal = (String, String, Option<String>, Option<String>);
+type MessageRowForReseal = (String, String, String, Option<String>, Option<String>);
 type MovieRowForReseal = (String, String, String, Option<String>);
 
 /// Режим перешифровки в транзакции: миграция legacy текущим ключом либо
@@ -325,13 +339,52 @@ impl Store {
         Self::from_connection(Connection::open_in_memory()?)
     }
 
-    fn from_connection(conn: Connection) -> Result<Self> {
+    fn from_connection(mut conn: Connection) -> Result<Self> {
         conn.execute_batch(SCHEMA)?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        tx.execute_batch(CHAT_SCHEMA)?;
+        let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
+        if !(0..=2).contains(&version) {
+            return Err(Error::invalid("unsupported chat schema version"));
+        }
+        let legacy: bool = tx.query_row(
+            "SELECT pk = 0 FROM pragma_table_info('messages') WHERE name = 'room_id'",
+            [],
+            |r| r.get(0),
+        )?;
+        if legacy {
+            // Старый id был глобальным. Сохраняем порядок сообщений с равным временем.
+            tx.execute_batch(
+                "
+                DROP INDEX idx_messages_room_time;
+                ALTER TABLE reactions RENAME TO old_reactions;
+                ALTER TABLE attachments RENAME TO old_attachments;
+                ALTER TABLE messages RENAME TO old_messages;
+            ",
+            )?;
+            tx.execute_batch(CHAT_SCHEMA)?;
+            tx.execute_batch(
+                "
+                INSERT INTO messages SELECT * FROM old_messages ORDER BY rowid;
+                INSERT INTO attachments SELECT * FROM old_attachments;
+                INSERT INTO reactions(room_id, message_id, emoji, count)
+                  SELECT m.room_id, r.message_id, r.emoji, r.count
+                  FROM old_reactions r LEFT JOIN old_messages m ON m.id = r.message_id;
+                DROP TABLE old_reactions;
+                DROP TABLE old_attachments;
+                DROP TABLE old_messages;
+                PRAGMA user_version = 1;
+            ",
+            )?;
+        } else if version == 0 {
+            tx.pragma_update(None, "user_version", 2)?;
+        }
         // Мягкая миграция ранних сборок Rust-версии: добавляем новые колонки,
         // если таблица rooms уже существовала без них.
-        add_room_column_if_missing(&conn, "host_address", "TEXT")?;
-        add_room_column_if_missing(&conn, "port", "INTEGER NOT NULL DEFAULT 8988")?;
-        add_room_column_if_missing(&conn, "host_signing_key", "BLOB")?;
+        add_room_column_if_missing(&tx, "host_address", "TEXT")?;
+        add_room_column_if_missing(&tx, "port", "INTEGER NOT NULL DEFAULT 8988")?;
+        add_room_column_if_missing(&tx, "host_signing_key", "BLOB")?;
+        tx.commit()?;
         Ok(Self {
             conn,
             at_rest_key: None,
@@ -695,14 +748,15 @@ impl Store {
     fn fetch_messages_for_reseal(&self) -> Result<Vec<MessageRowForReseal>> {
         let mut stmt = self
             .conn
-            .prepare("SELECT id, text, sender_name, reply_to FROM messages")?;
+            .prepare("SELECT room_id, id, text, sender_name, reply_to FROM messages")?;
         let rows = stmt
             .query_map([], |row| {
                 Ok((
                     row.get::<_, String>(0)?,
                     row.get::<_, String>(1)?,
-                    row.get::<_, Option<String>>(2)?,
+                    row.get::<_, String>(2)?,
                     row.get::<_, Option<String>>(3)?,
+                    row.get::<_, Option<String>>(4)?,
                 ))
             })?
             .collect::<std::result::Result<Vec<_>, _>>()?;
@@ -736,11 +790,17 @@ impl Store {
         Ok(rows)
     }
 
-    fn fetch_attachments_for_reseal(&self) -> Result<Vec<(String, Vec<u8>)>> {
-        let mut stmt = self.conn.prepare("SELECT id, data FROM attachments")?;
+    fn fetch_attachments_for_reseal(&self) -> Result<Vec<(String, String, Vec<u8>)>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT room_id, id, data FROM attachments")?;
         let rows = stmt
             .query_map([], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, Vec<u8>>(1)?))
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Vec<u8>>(2)?,
+                ))
             })?
             .collect::<std::result::Result<Vec<_>, _>>()?;
         Ok(rows)
@@ -779,14 +839,29 @@ impl Store {
             }
         }
 
-        for (id, text, sender_name, reply_to) in self.fetch_messages_for_reseal()? {
-            let new_text = self.reseal_text_field(mode, "messages", "text", &id, &text)?;
+        // v1 — таблицы уже разделены по комнатам, но старые конверты ещё
+        // привязаны к одному id. Мигрируем их один раз при получении ключа.
+        let legacy: bool = self.conn.query_row(
+            "SELECT user_version = 1 FROM pragma_user_version",
+            [],
+            |r| r.get(0),
+        )?;
+        for (room, id, text, sender_name, reply_to) in self.fetch_messages_for_reseal()? {
+            let scoped = message_aad_id(&room, &id);
+            let reseal = |field: &str, raw: &str| -> Result<Option<String>> {
+                if legacy && !is_legacy_text(raw) {
+                    let plain = self.open_text("messages", field, &id, raw)?;
+                    return Ok(Some(self.seal_text("messages", field, &scoped, &plain)?));
+                }
+                self.reseal_text_field(mode, "messages", field, &scoped, raw)
+            };
+            let new_text = reseal("text", &text)?;
             let new_sender_name = match sender_name.as_deref() {
-                Some(raw) => self.reseal_text_field(mode, "messages", "sender_name", &id, raw)?,
+                Some(raw) => reseal("sender_name", raw)?,
                 None => None,
             };
             let new_reply_to = match reply_to.as_deref() {
-                Some(raw) => self.reseal_text_field(mode, "messages", "reply_to", &id, raw)?,
+                Some(raw) => reseal("reply_to", raw)?,
                 None => None,
             };
             if new_text.is_some() || new_sender_name.is_some() || new_reply_to.is_some() {
@@ -794,12 +869,12 @@ impl Store {
                     + usize::from(new_sender_name.is_some())
                     + usize::from(new_reply_to.is_some());
                 self.conn.execute(
-                    "UPDATE messages SET text = ?1, sender_name = ?2, reply_to = ?3 WHERE id = ?4",
+                    "UPDATE messages SET text = ?1, sender_name = ?2, reply_to = ?3 WHERE id = ?4 AND room_id = ?5",
                     params![
                         new_text.unwrap_or(text),
                         new_sender_name.or(sender_name),
                         new_reply_to.or(reply_to),
-                        id
+                        id, room
                     ],
                 )?;
             }
@@ -838,16 +913,25 @@ impl Store {
             }
         }
 
-        for (id, data) in self.fetch_attachments_for_reseal()? {
-            if let Some(sealed) = self.reseal_attachment(mode, &id, &data)? {
+        for (room, id, data) in self.fetch_attachments_for_reseal()? {
+            let scoped = message_aad_id(&room, &id);
+            let sealed = if legacy && attachment_is_sealed(&data) {
+                Some(self.seal_blob(&scoped, &self.open_blob(&id, &data)?)?)
+            } else {
+                self.reseal_attachment(mode, &scoped, &data)?
+            };
+            if let Some(sealed) = sealed {
                 self.conn.execute(
-                    "UPDATE attachments SET data = ?1 WHERE id = ?2",
-                    params![sealed, id],
+                    "UPDATE attachments SET data = ?1 WHERE id = ?2 AND room_id = ?3",
+                    params![sealed, id, room],
                 )?;
                 resealed += 1;
             }
         }
 
+        if legacy {
+            self.conn.pragma_update(None, "user_version", 2)?;
+        }
         Ok(resealed)
     }
 
@@ -986,26 +1070,22 @@ impl Store {
 
     /// Точечная запись сообщения: обновляется одна строка, а не вся история.
     pub fn upsert_message(&self, message: &ChatMessage) -> Result<()> {
-        let text = self.seal_text("messages", "text", &message.id, &message.text)?;
-        let reply_to = self.seal_opt_text(
-            "messages",
-            "reply_to",
-            &message.id,
-            message.reply_to.as_deref(),
-        )?;
+        let scoped = message_aad_id(&message.room_id, &message.id);
+        let text = self.seal_text("messages", "text", &scoped, &message.text)?;
+        let reply_to =
+            self.seal_opt_text("messages", "reply_to", &scoped, message.reply_to.as_deref())?;
         let sender_name = self.seal_opt_text(
             "messages",
             "sender_name",
-            &message.id,
+            &scoped,
             message.sender_name.as_deref(),
         )?;
-        self.conn.execute(
+        let changed = self.conn.execute(
             "INSERT INTO messages(
                 id, room_id, text, sent_at_millis, is_mine, status, reply_to,
                 sender_id, sender_name, sender_key, is_system, edited_at_millis, deleted
              ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
-             ON CONFLICT(id) DO UPDATE SET
-                room_id = excluded.room_id,
+             ON CONFLICT(room_id, id) DO UPDATE SET
                 text = excluded.text,
                 sent_at_millis = excluded.sent_at_millis,
                 is_mine = excluded.is_mine,
@@ -1016,7 +1096,11 @@ impl Store {
                 sender_key = excluded.sender_key,
                 is_system = excluded.is_system,
                 edited_at_millis = excluded.edited_at_millis,
-                deleted = excluded.deleted",
+                deleted = excluded.deleted
+             WHERE messages.sender_key IS excluded.sender_key
+               AND messages.sender_id IS excluded.sender_id
+               AND messages.is_mine = excluded.is_mine
+               AND messages.is_system = excluded.is_system",
             params![
                 message.id,
                 message.room_id,
@@ -1034,31 +1118,37 @@ impl Store {
             ],
         )?;
 
+        if changed != 1 {
+            return Err(Error::invalid("message author cannot change"));
+        }
+
         match &message.image {
             Some(image) => {
-                let sealed = self.seal_blob(&message.id, image)?;
+                let sealed = self.seal_blob(&scoped, image)?;
                 self.conn.execute(
                     "INSERT INTO attachments(id, room_id, data) VALUES (?1, ?2, ?3)
-                     ON CONFLICT(id) DO UPDATE SET data = excluded.data",
+                     ON CONFLICT(room_id, id) DO UPDATE SET data = excluded.data",
                     params![message.id, message.room_id, sealed],
                 )?;
             }
             None => {
-                self.conn
-                    .execute("DELETE FROM attachments WHERE id = ?1", params![message.id])?;
+                self.conn.execute(
+                    "DELETE FROM attachments WHERE id = ?1 AND room_id = ?2",
+                    params![message.id, message.room_id],
+                )?;
             }
         }
 
         self.conn.execute(
-            "DELETE FROM reactions WHERE message_id = ?1",
-            params![message.id],
+            "DELETE FROM reactions WHERE message_id = ?1 AND room_id = ?2",
+            params![message.id, message.room_id],
         )?;
-        let mut stmt = self
-            .conn
-            .prepare("INSERT INTO reactions(message_id, emoji, count) VALUES (?1, ?2, ?3)")?;
+        let mut stmt = self.conn.prepare(
+            "INSERT INTO reactions(message_id, emoji, count, room_id) VALUES (?1, ?2, ?3, ?4)",
+        )?;
         for (emoji, count) in &message.reactions {
             if *count > 0 {
-                stmt.execute(params![message.id, emoji, *count as i64])?;
+                stmt.execute(params![message.id, emoji, *count as i64, message.room_id])?;
             }
         }
         Ok(())
@@ -1090,7 +1180,7 @@ impl Store {
                     m.reply_to, a.data, m.sender_id, m.sender_name, m.sender_key,
                     m.is_system, m.edited_at_millis, m.deleted
              FROM messages m
-             LEFT JOIN attachments a ON a.id = m.id
+             LEFT JOIN attachments a ON a.id = m.id AND a.room_id = m.room_id
              WHERE m.room_id = ?1
              ORDER BY m.sent_at_millis, m.rowid",
         )?;
@@ -1136,15 +1226,17 @@ impl Store {
         {
             // Ошибка расшифровки текста — явная ошибка загрузки (например,
             // сменился ключ), а не тихий пропуск сообщения.
-            let text = self.open_text("messages", "text", &id, &text)?;
-            let reply_to = self.open_opt_text("messages", "reply_to", &id, reply_to.as_deref())?;
+            let scoped = message_aad_id(&room_id, &id);
+            let text = self.open_text("messages", "text", &scoped, &text)?;
+            let reply_to =
+                self.open_opt_text("messages", "reply_to", &scoped, reply_to.as_deref())?;
             let sender_name =
-                self.open_opt_text("messages", "sender_name", &id, sender_name.as_deref())?;
+                self.open_opt_text("messages", "sender_name", &scoped, sender_name.as_deref())?;
             // Повреждённое или нерасшифрованное вложение не должно скрывать
             // всю историю комнаты: показываем сообщение без фото.
             let image = raw_image
                 .as_deref()
-                .and_then(|raw| self.open_blob(&id, raw).ok());
+                .and_then(|raw| self.open_blob(&scoped, raw).ok());
             let message = ChatMessage {
                 id: id.clone(),
                 room_id,
@@ -1168,8 +1260,7 @@ impl Store {
 
         let mut reactions = self.conn.prepare(
             "SELECT r.message_id, r.emoji, r.count
-             FROM reactions r JOIN messages m ON m.id = r.message_id
-             WHERE m.room_id = ?1",
+             FROM reactions r WHERE r.room_id = ?1",
         )?;
         let reaction_rows = reactions.query_map(params![room_id], |row| {
             Ok((
@@ -1192,16 +1283,21 @@ impl Store {
         Ok(all.drain(..).find(|message| message.id == id))
     }
 
-    pub fn set_message_status(&self, id: &str, status: MessageStatus) -> Result<()> {
+    pub fn set_message_status(&self, room_id: &str, id: &str, status: MessageStatus) -> Result<()> {
         self.conn.execute(
-            "UPDATE messages SET status = ?1 WHERE id = ?2",
-            params![status.as_str(), id],
+            "UPDATE messages SET status = ?1 WHERE id = ?2 AND room_id = ?3",
+            params![status.as_str(), id, room_id],
         )?;
         Ok(())
     }
 
     /// Один UPDATE на пачку сообщений вместо O(n) перезаписей всей истории.
-    pub fn set_messages_status(&self, ids: &[String], status: MessageStatus) -> Result<()> {
+    pub fn set_messages_status(
+        &self,
+        room_id: &str,
+        ids: &[String],
+        status: MessageStatus,
+    ) -> Result<()> {
         if ids.is_empty() {
             return Ok(());
         }
@@ -1209,9 +1305,9 @@ impl Store {
         let result = (|| -> Result<()> {
             let mut stmt = self
                 .conn
-                .prepare("UPDATE messages SET status = ?1 WHERE id = ?2")?;
+                .prepare("UPDATE messages SET status = ?1 WHERE id = ?2 AND room_id = ?3")?;
             for id in ids {
-                stmt.execute(params![status.as_str(), id])?;
+                stmt.execute(params![status.as_str(), id, room_id])?;
             }
             Ok(())
         })();
@@ -1227,27 +1323,37 @@ impl Store {
         }
     }
 
-    pub fn edit_message(&self, id: &str, text: &str, edited_at_millis: i64) -> Result<()> {
-        let text = self.seal_text("messages", "text", id, text)?;
+    pub fn edit_message(
+        &self,
+        room_id: &str,
+        id: &str,
+        text: &str,
+        edited_at_millis: i64,
+    ) -> Result<()> {
+        let text = self.seal_text("messages", "text", &message_aad_id(room_id, id), text)?;
         self.conn.execute(
-            "UPDATE messages SET text = ?1, edited_at_millis = ?2 WHERE id = ?3",
-            params![text, edited_at_millis, id],
+            "UPDATE messages SET text = ?1, edited_at_millis = ?2 WHERE id = ?3 AND room_id = ?4",
+            params![text, edited_at_millis, id, room_id],
         )?;
         Ok(())
     }
 
-    pub fn delete_message(&self, id: &str) -> Result<()> {
+    pub fn delete_message(&self, room_id: &str, id: &str) -> Result<()> {
         // При заданном ключе даже пустой текст храним конвертом, чтобы не
         // смешивать открытые значения с шифртекстом в одной колонке.
-        let empty = self.seal_text("messages", "text", id, "")?;
+        let empty = self.seal_text("messages", "text", &message_aad_id(room_id, id), "")?;
         self.conn.execute(
-            "UPDATE messages SET deleted = 1, text = ?1 WHERE id = ?2",
-            params![empty, id],
+            "UPDATE messages SET deleted = 1, text = ?1 WHERE id = ?2 AND room_id = ?3",
+            params![empty, id, room_id],
         )?;
-        self.conn
-            .execute("DELETE FROM attachments WHERE id = ?1", params![id])?;
-        self.conn
-            .execute("DELETE FROM reactions WHERE message_id = ?1", params![id])?;
+        self.conn.execute(
+            "DELETE FROM attachments WHERE id = ?1 AND room_id = ?2",
+            params![id, room_id],
+        )?;
+        self.conn.execute(
+            "DELETE FROM reactions WHERE message_id = ?1 AND room_id = ?2",
+            params![id, room_id],
+        )?;
         // Затираем старый шифртекст (текст/вложение) в файле и WAL.
         self.purge_removed_data()
     }
@@ -1255,16 +1361,18 @@ impl Store {
     pub fn set_message_image(&self, room_id: &str, id: &str, image: Option<&[u8]>) -> Result<()> {
         match image {
             Some(bytes) => {
-                let sealed = self.seal_blob(id, bytes)?;
+                let sealed = self.seal_blob(&message_aad_id(room_id, id), bytes)?;
                 self.conn.execute(
                     "INSERT INTO attachments(id, room_id, data) VALUES (?1, ?2, ?3)
-                     ON CONFLICT(id) DO UPDATE SET data = excluded.data",
+                     ON CONFLICT(room_id, id) DO UPDATE SET data = excluded.data",
                     params![id, room_id, sealed],
                 )?;
             }
             None => {
-                self.conn
-                    .execute("DELETE FROM attachments WHERE id = ?1", params![id])?;
+                self.conn.execute(
+                    "DELETE FROM attachments WHERE id = ?1 AND room_id = ?2",
+                    params![id, room_id],
+                )?;
             }
         }
         Ok(())
@@ -1272,6 +1380,7 @@ impl Store {
 
     pub fn set_reaction(
         &self,
+        room_id: &str,
         message_id: &str,
         emoji: &str,
         sender_id: &str,
@@ -1281,19 +1390,19 @@ impl Store {
         // Агрегированный счётчик: инкремент/декремент без пересборки списка.
         if active {
             self.conn.execute(
-                "INSERT INTO reactions(message_id, emoji, count) VALUES (?1, ?2, 1)
-                 ON CONFLICT(message_id, emoji) DO UPDATE SET count = count + 1",
-                params![message_id, emoji],
+                "INSERT INTO reactions(message_id, emoji, count, room_id) VALUES (?1, ?2, 1, ?3)
+                 ON CONFLICT(room_id, message_id, emoji) DO UPDATE SET count = count + 1",
+                params![message_id, emoji, room_id],
             )?;
         } else {
             self.conn.execute(
                 "UPDATE reactions SET count = count - 1
-                 WHERE message_id = ?1 AND emoji = ?2 AND count > 0",
-                params![message_id, emoji],
+                 WHERE room_id = ?3 AND message_id = ?1 AND emoji = ?2 AND count > 0",
+                params![message_id, emoji, room_id],
             )?;
             self.conn.execute(
-                "DELETE FROM reactions WHERE message_id = ?1 AND emoji = ?2 AND count <= 0",
-                params![message_id, emoji],
+                "DELETE FROM reactions WHERE room_id = ?3 AND message_id = ?1 AND emoji = ?2 AND count <= 0",
+                params![message_id, emoji, room_id],
             )?;
         }
         Ok(())
@@ -1415,18 +1524,18 @@ impl Store {
         self.purge_removed_data()
     }
 
-    pub fn attachment(&self, id: &str) -> Result<Option<Vec<u8>>> {
+    pub fn attachment(&self, room_id: &str, id: &str) -> Result<Option<Vec<u8>>> {
         let raw: Option<Vec<u8>> = self
             .conn
             .query_row(
-                "SELECT data FROM attachments WHERE id = ?1",
-                params![id],
+                "SELECT data FROM attachments WHERE id = ?1 AND room_id = ?2",
+                params![id, room_id],
                 |row| row.get(0),
             )
             .optional()?;
         match raw {
             None => Ok(None),
-            Some(raw) => Ok(Some(self.open_blob(id, &raw)?)),
+            Some(raw) => Ok(Some(self.open_blob(&message_aad_id(room_id, id), &raw)?)),
         }
     }
 }
@@ -1916,9 +2025,170 @@ mod tests {
             vec![golden_movie_1(), golden_movie_2()]
         );
         assert_eq!(
-            store.attachment(GOLDEN_MSG1_ID).unwrap().as_deref(),
+            store
+                .attachment(GOLDEN_HOST_ROOM_ID, GOLDEN_MSG1_ID)
+                .unwrap()
+                .as_deref(),
             Some(GOLDEN_IMAGE)
         );
+    }
+
+    #[test]
+    fn same_id_is_independent_across_rooms_after_rotation_and_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rooms.db");
+        let mut store = Store::open(&path).unwrap();
+        store.set_at_rest_key([7; 32]).unwrap();
+        let mut a = ChatMessage::new_text("same", "room1", "first", 1, true);
+        a.sender_key = Some(vec![1]);
+        a.image = Some(vec![1, 2, 3]);
+        a.reactions.insert("ok".into(), 1);
+        let mut b = ChatMessage::new_text("same", "room2", "second", 2, false);
+        b.sender_key = Some(vec![2]);
+        b.image = Some(vec![4, 5, 6]);
+        b.reactions.insert("ok".into(), 2);
+        for m in [&a, &b] {
+            store
+                .upsert_room(&RoomSummary {
+                    id: m.room_id.clone(),
+                    ..room()
+                })
+                .unwrap();
+            store.upsert_message(m).unwrap();
+        }
+        let mut wrong = b.clone();
+        wrong.sender_key = Some(vec![3]);
+        assert!(store.upsert_message(&wrong).is_err());
+        store.rotate_at_rest_key([8; 32]).unwrap();
+        drop(store);
+        let mut store = Store::open(&path).unwrap();
+        store.set_at_rest_key([8; 32]).unwrap();
+        assert_eq!(store.load_messages("room1").unwrap(), vec![a]);
+        assert_eq!(store.load_messages("room2").unwrap(), vec![b.clone()]);
+        store
+            .set_message_status("room1", "same", MessageStatus::Delivered)
+            .unwrap();
+        store
+            .set_messages_status("room1", &["same".into()], MessageStatus::Read)
+            .unwrap();
+        store
+            .set_reaction("room1", "same", "ok", "guest", true)
+            .unwrap();
+        store
+            .set_message_image("room1", "same", Some(&[9]))
+            .unwrap();
+        store.edit_message("room1", "same", "edited", 3).unwrap();
+        let edited = store.message("room1", "same").unwrap().unwrap();
+        assert_eq!(edited.text, "edited");
+        assert_eq!(edited.status, MessageStatus::Read);
+        assert_eq!(edited.reactions["ok"], 2);
+        assert_eq!(edited.image, Some(vec![9]));
+        assert_eq!(store.load_messages("room2").unwrap(), vec![b.clone()]);
+        store.delete_message("room1", "same").unwrap();
+        assert!(store.message("room1", "same").unwrap().unwrap().deleted);
+        assert_eq!(store.attachment("room1", "same").unwrap(), None);
+        store.delete_room("room1").unwrap();
+        assert_eq!(store.load_messages("room2").unwrap(), vec![b]);
+    }
+
+    #[test]
+    fn moving_encrypted_fields_between_rooms_with_same_id_fails_authentication() {
+        let mut store = Store::open_in_memory().unwrap();
+        store.set_at_rest_key([9; 32]).unwrap();
+        for id in ["a", "b"] {
+            store
+                .upsert_room(&RoomSummary {
+                    id: id.into(),
+                    ..room()
+                })
+                .unwrap();
+            let mut msg = ChatMessage::new_text("x", id, id, 1, true);
+            msg.image = Some(vec![9, 1, 2]);
+            store.upsert_message(&msg).unwrap();
+        }
+        store.conn.execute_batch("
+            UPDATE attachments SET data=(SELECT data FROM attachments WHERE room_id='a') WHERE room_id='b';
+            UPDATE messages SET text=(SELECT text FROM messages WHERE room_id='a') WHERE room_id='b';
+        ").unwrap();
+        assert!(store.attachment("b", "x").is_err());
+        assert!(store.load_messages("b").is_err());
+        assert_eq!(store.load_messages("a").unwrap()[0].text, "a");
+    }
+
+    #[test]
+    fn encrypted_global_ids_rebind_once_and_wrong_key_rolls_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("legacy.db");
+        create_golden_old_010_db(&path);
+        let key = [42; 32];
+        let msg = golden_message_1();
+        {
+            let conn = Connection::open(&path).unwrap();
+            let old_text =
+                seal_text_with_key(&key, "messages", "text", &msg.id, &msg.text).unwrap();
+            let old_image = seal_attachment_with_key(&key, &msg.id, GOLDEN_IMAGE).unwrap();
+            conn.execute(
+                "UPDATE messages SET text=?1 WHERE id=?2",
+                params![old_text, msg.id],
+            )
+            .unwrap();
+            conn.execute(
+                "UPDATE attachments SET data=?1 WHERE id=?2",
+                params![old_image, msg.id],
+            )
+            .unwrap();
+        }
+        let mut store = Store::open(&path).unwrap();
+        assert!(store.set_at_rest_key([1; 32]).is_err());
+        assert_eq!(
+            store
+                .conn
+                .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
+                .unwrap(),
+            1
+        );
+        drop(store);
+        for _ in 0..2 {
+            let mut store = Store::open(&path).unwrap();
+            store.set_at_rest_key(key).unwrap();
+            assert_golden_values(&store);
+            assert_eq!(store.migrate_at_rest().unwrap(), 0);
+        }
+    }
+
+    #[test]
+    fn invalid_legacy_attachment_rolls_back_schema_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("broken.db");
+        create_golden_old_010_db(&path);
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute("UPDATE attachments SET room_id='missing'", [])
+                .unwrap();
+        }
+        assert!(Store::open(&path).is_err());
+        let conn = Connection::open(&path).unwrap();
+        assert_eq!(
+            conn.query_row(
+                "SELECT pk FROM pragma_table_info('messages') WHERE name='room_id'",
+                [],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+            0
+        );
+        assert_eq!(
+            conn.query_row("SELECT count(*) FROM messages", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            3
+        );
+        conn.execute(
+            "UPDATE attachments SET room_id=?1",
+            params![GOLDEN_HOST_ROOM_ID],
+        )
+        .unwrap();
+        drop(conn);
+        assert_golden_values(&Store::open(&path).unwrap());
     }
 
     #[test]
@@ -2115,13 +2385,13 @@ mod tests {
         }
         let ids: Vec<String> = (0..10).map(|i| format!("m{i}")).collect();
         store
-            .set_messages_status(&ids, MessageStatus::Read)
+            .set_messages_status("room1", &ids, MessageStatus::Read)
             .unwrap();
         for message in store.load_messages("room1").unwrap() {
             assert_eq!(message.status, MessageStatus::Read);
         }
         store
-            .set_message_status("m0", MessageStatus::Delivered)
+            .set_message_status("room1", "m0", MessageStatus::Delivered)
             .unwrap();
         let first = store.message("room1", "m0").unwrap().unwrap();
         assert_eq!(first.status, MessageStatus::Delivered);
@@ -2145,10 +2415,10 @@ mod tests {
         let delivered: Vec<String> = (0..3).map(|i| format!("m{i}")).collect();
         let read: Vec<String> = (3..6).map(|i| format!("m{i}")).collect();
         store
-            .set_messages_status(&delivered, MessageStatus::Delivered)
+            .set_messages_status("room1", &delivered, MessageStatus::Delivered)
             .unwrap();
         store
-            .set_messages_status(&read, MessageStatus::Read)
+            .set_messages_status("room1", &read, MessageStatus::Read)
             .unwrap();
 
         // Повторные загрузки не откатывают Delivered/Read обратно в Sent.
@@ -2182,7 +2452,7 @@ mod tests {
         store.upsert_messages(&[first, second]).unwrap();
 
         // Снятие реакции у m1 не трогает ни другой эмодзи, ни другую запись.
-        store.set_reaction("m1", "👍", "g", false).unwrap();
+        store.set_reaction("room1", "m1", "👍", "g", false).unwrap();
         {
             let loaded = store.load_messages("room1").unwrap();
             assert_eq!(loaded[0].reactions.get("👍"), Some(&1));
@@ -2191,14 +2461,14 @@ mod tests {
         }
 
         // Обнуление удаляет строку реакции, счётчик не уходит в минус.
-        store.set_reaction("m1", "👍", "g", false).unwrap();
+        store.set_reaction("room1", "m1", "👍", "g", false).unwrap();
         {
             let loaded = store.load_messages("room1").unwrap();
             assert!(!loaded[0].reactions.contains_key("👍"));
             assert_eq!(loaded[0].reactions.get("❤"), Some(&1));
             assert_eq!(loaded[1].reactions.get("👍"), Some(&1));
         }
-        store.set_reaction("m1", "👍", "g", false).unwrap();
+        store.set_reaction("room1", "m1", "👍", "g", false).unwrap();
         let loaded = store.load_messages("room1").unwrap();
         assert!(!loaded[0].reactions.contains_key("👍"));
         assert_eq!(loaded[1].reactions.get("👍"), Some(&1));
@@ -2232,7 +2502,11 @@ mod tests {
         // Без ключа расшифровать нельзя.
         let mut wrong = Store::open_in_memory().unwrap();
         wrong.set_at_rest_key([8u8; 32]).unwrap();
-        assert!(wrong.open_blob("m1", &raw).is_err());
+        assert!(
+            wrong
+                .open_blob(&message_aad_id("room1", "m1"), &raw)
+                .is_err()
+        );
     }
 
     #[test]
@@ -2271,8 +2545,8 @@ mod tests {
         message.reactions.insert("ok".into(), 1);
         store.upsert_message(&message).unwrap();
 
-        store.delete_message("m1").unwrap();
-        assert_eq!(store.attachment("m1").unwrap(), None);
+        store.delete_message("room1", "m1").unwrap();
+        assert_eq!(store.attachment("room1", "m1").unwrap(), None);
         let loaded = store.load_messages("room1").unwrap();
         assert!(loaded[0].deleted);
         assert!(loaded[0].text.is_empty());
@@ -2744,7 +3018,7 @@ mod tests {
 
         store.clear_messages().unwrap();
         assert!(store.load_messages("room1").unwrap().is_empty());
-        assert_eq!(store.attachment("m1").unwrap(), None);
+        assert_eq!(store.attachment("room1", "m1").unwrap(), None);
         // Старый шифртекст сообщений и вложения тоже не остаётся в файле/WAL.
         let old_message_ciphertext: &[&[u8]] = &[
             raw_message_text.as_bytes(),
@@ -2766,7 +3040,7 @@ mod tests {
         store.clear_rooms().unwrap();
         assert!(store.rooms().unwrap().is_empty());
         assert!(store.load_messages("room1").unwrap().is_empty());
-        assert_eq!(store.attachment("m1").unwrap(), None);
+        assert_eq!(store.attachment("room1", "m1").unwrap(), None);
         let old_room_ciphertext: &[&[u8]] = &[
             raw_room_name.as_bytes(),
             raw_psk.as_slice(),
@@ -2963,11 +3237,11 @@ mod tests {
         let markers = sensitive_markers();
         assert_absent_from_sqlite_files(&path, &markers);
 
-        store.delete_message("m1").unwrap();
+        store.delete_message("room1", "m1").unwrap();
         // Старый шифртекст удалённого текста и вложения вычищен из файла/WAL.
         assert_absent_from_sqlite_files(&path, &[raw_text.as_bytes(), raw_image.as_slice()]);
         assert_absent_from_sqlite_files(&path, &markers);
-        assert_eq!(store.attachment("m1").unwrap(), None);
+        assert_eq!(store.attachment("room1", "m1").unwrap(), None);
         let loaded = store.load_messages("room1").unwrap();
         assert_eq!(loaded.len(), 2);
         assert!(loaded[0].deleted);
@@ -3015,7 +3289,7 @@ mod tests {
         );
         assert_eq!(store.movies().unwrap(), vec![marker_movie()]);
         assert_eq!(
-            store.attachment("m1").unwrap().as_deref(),
+            store.attachment("room1", "m1").unwrap().as_deref(),
             Some(IMAGE_MARKER)
         );
     }

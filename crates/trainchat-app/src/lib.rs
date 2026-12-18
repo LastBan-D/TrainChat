@@ -2967,8 +2967,15 @@ impl AppController {
     ) {
         {
             let mut state = self.state.borrow_mut();
-            state.images_in_flight.retain(|entry| entry != id);
             if state.image_decode_seq != seq || state.room_id != room_id {
+                return;
+            }
+            state.images_in_flight.retain(|entry| entry != id);
+            if !state
+                .messages
+                .get(id)
+                .is_some_and(|m| !m.deleted && m.image.is_some())
+            {
                 return;
             }
             if let Some((width, height, rgba)) = decoded {
@@ -3009,7 +3016,7 @@ impl AppController {
         let updated = message.clone();
         drop(state);
         if let Ok(store) = self.store.lock() {
-            let _ = store.set_message_status(id, status);
+            let _ = store.set_message_status(&updated.room_id, id, status);
         }
         self.upsert_ui_message(updated);
     }
@@ -3329,7 +3336,7 @@ impl AppController {
         }
         let at = now_millis();
         if let Ok(store) = self.store.lock() {
-            let _ = store.edit_message(id, text, at);
+            let _ = store.edit_message(&self.state.borrow().room_id, id, text, at);
         }
         {
             let mut state = self.state.borrow_mut();
@@ -3381,7 +3388,7 @@ impl AppController {
             .map(|session| session.send(message))
             .unwrap_or(false);
         if let Ok(store) = self.store.lock() {
-            let _ = store.delete_message(id);
+            let _ = store.delete_message(&self.state.borrow().room_id, id);
         }
         {
             let mut state = self.state.borrow_mut();
@@ -3464,7 +3471,7 @@ impl AppController {
             return;
         }
         if let Ok(store) = self.store.lock() {
-            let _ = store.set_reaction(id, emoji, &local_id, true);
+            let _ = store.set_reaction(&self.state.borrow().room_id, id, emoji, &local_id, true);
         }
         {
             let mut state = self.state.borrow_mut();
@@ -3514,7 +3521,7 @@ impl AppController {
             return;
         }
         if let Ok(store) = self.store.lock() {
-            let _ = store.set_reaction(id, emoji, &local_id, false);
+            let _ = store.set_reaction(&self.state.borrow().room_id, id, emoji, &local_id, false);
         }
         {
             let mut state = self.state.borrow_mut();
@@ -3582,7 +3589,11 @@ impl AppController {
             self.refresh_ui_message(id);
         }
         if let Ok(store) = self.store.lock() {
-            let _ = store.set_messages_status(&changed, MessageStatus::Read);
+            let _ = store.set_messages_status(
+                &self.state.borrow().room_id,
+                &changed,
+                MessageStatus::Read,
+            );
         }
         if let Some(peer_id) = peer_id {
             let public_key = self.identity.public_key();
@@ -5190,6 +5201,7 @@ impl AppController {
         }
         if let Ok(store) = self.store.lock() {
             let _ = store.set_messages_status(
+                &self.state.borrow().room_id,
                 &changed,
                 if read {
                     MessageStatus::Read

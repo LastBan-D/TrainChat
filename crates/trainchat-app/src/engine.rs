@@ -3545,13 +3545,17 @@ impl ChatReceiver {
         })
     }
 
-    fn finish_message(&mut self, message: ChatMessage) {
+    fn finish_message(&mut self, message: ChatMessage) -> bool {
         if !self.dedup.insert(&message.id) {
-            return;
+            return false;
         }
         if let Ok(store) = self.store.lock()
             && let Err(error) = store.upsert_message(&message)
         {
+            // Конфликт автора нельзя публиковать в UI или пересылать другим гостям.
+            if matches!(error, trainchat_core::Error::Invalid(_)) {
+                return false;
+            }
             self.log(
                 LogLevel::Warn,
                 &format!("не удалось сохранить сообщение: {error}"),
@@ -3570,6 +3574,7 @@ impl ChatReceiver {
             .unwrap_or_else(|| self.peer_id.clone());
         self.ack_queue.push((message.id.clone(), recipient));
         send_event(&self.events, AppEvent::MessageUpsert { message });
+        true
     }
 
     fn build_message(
@@ -3689,8 +3694,7 @@ impl ChatReceiver {
         }
         let sender = sender_id.as_deref().unwrap_or(&self.peer_id);
         let message = self.build_message(id, text, sent_at_millis, reply_to, image_bytes, sender);
-        self.finish_message(message);
-        true
+        self.finish_message(message)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -3761,8 +3765,7 @@ impl ChatReceiver {
                     Some(image),
                     sender,
                 );
-                self.finish_message(message);
-                true
+                self.finish_message(message)
             }
             Ok(None) => true,
             Err(error) => {
@@ -3886,7 +3889,7 @@ impl ChatReceiver {
         }
         let at = crate::events::now_millis();
         if let Ok(store) = self.store.lock() {
-            let _ = store.edit_message(&id, &text, at);
+            let _ = store.edit_message(&self.room_id, &id, &text, at);
         }
         send_event(
             &self.events,
@@ -3937,7 +3940,7 @@ impl ChatReceiver {
             return false;
         }
         if let Ok(store) = self.store.lock() {
-            let _ = store.delete_message(&id);
+            let _ = store.delete_message(&self.room_id, &id);
         }
         send_event(&self.events, AppEvent::MessageDeleted { id });
         true
@@ -3998,7 +4001,7 @@ impl ChatReceiver {
             return true;
         }
         if let Ok(store) = self.store.lock() {
-            let _ = store.set_reaction(&message_id, &emoji, &reactor, true);
+            let _ = store.set_reaction(&self.room_id, &message_id, &emoji, &reactor, true);
         }
         send_event(
             &self.events,
@@ -4070,7 +4073,7 @@ impl ChatReceiver {
             return false;
         }
         if let Ok(store) = self.store.lock() {
-            let _ = store.set_reaction(&message_id, &emoji, &reactor, false);
+            let _ = store.set_reaction(&self.room_id, &message_id, &emoji, &reactor, false);
         }
         {
             let mut authors = self
