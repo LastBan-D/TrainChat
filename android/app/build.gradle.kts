@@ -106,6 +106,13 @@ android {
             useLegacyPackaging = false
         }
     }
+
+    testOptions {
+        // R02/R03: JVM-тесты чистой логики и MediaSession-адаптера. Методы
+        // android.jar-заглушек возвращают значения по умолчанию (SparseBooleanArray
+        // в Media3 FlagSet), без Robolectric и эмулятора.
+        unitTests.isReturnDefaultValues = true
+    }
 }
 
 dependencies {

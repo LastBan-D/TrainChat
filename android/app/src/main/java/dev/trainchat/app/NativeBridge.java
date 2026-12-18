@@ -724,11 +724,8 @@ public final class NativeBridge {
                 if (current == null || current.getItemCount() == 0) return;
                 CharSequence text = current.getItemAt(0).getText();
                 if (text == null || !expected.contentEquals(text)) return;
-                if (Build.VERSION.SDK_INT >= 28) {
-                    manager.clearPrimaryClip();
-                } else {
-                    manager.setPrimaryClip(ClipData.newPlainText("", ""));
-                }
+                // minSdk 31: clearPrimaryClip доступен всегда (API 28+).
+                manager.clearPrimaryClip();
             } catch (Exception ignored) {
                 // Android 10+ ограничивает чтение буфера в фоне; очистка
                 // остаётся best-effort, но флаг sensitive уже скрывает превью.

@@ -6,7 +6,9 @@ import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
 
+import androidx.annotation.OptIn;
 import androidx.media3.common.Player;
+import androidx.media3.common.util.UnstableApi;
 import androidx.media3.session.DefaultMediaNotificationProvider;
 import androidx.media3.session.MediaSession;
 import androidx.media3.session.MediaSessionService;
@@ -74,13 +76,7 @@ public final class PlaybackService extends MediaSessionService {
         instance = this;
         createChannel();
 
-        // Имя канала задаём сами в createChannel() (Builder принимает только
-        // @StringRes, своей строки в ресурсах пока нет).
-        setMediaNotificationProvider(
-                new DefaultMediaNotificationProvider.Builder(this)
-                        .setChannelId(CHANNEL_ID)
-                        .setNotificationId(NOTIFICATION_ID)
-                        .build());
+        configureNotificationProvider();
 
         session = buildSession(PlayerBridge.sessionPlayer());
         if (session != null) {
@@ -88,6 +84,23 @@ public final class PlaybackService extends MediaSessionService {
         }
         // Foreground/уведомление — зона ответственности MediaSessionService
         // и провайдера: сервис стартанёт через обычный startService.
+    }
+
+    /**
+     * R03: единственное место с нестабильным API Media3
+     * ({@code DefaultMediaNotificationProvider}). Opt-in ограничен этим
+     * методом, а не всем сервисом. Имя канала задаём сами в createChannel()
+     * (Builder принимает только @StringRes, своей строки в ресурсах пока нет).
+     * Media3 закреплён на версии 1.11.1 в android/app/build.gradle.kts;
+     * при обновлении проверьте контракт Builder (tools/test_media3_optin.py).
+     */
+    @OptIn(markerClass = UnstableApi.class)
+    private void configureNotificationProvider() {
+        setMediaNotificationProvider(
+                new DefaultMediaNotificationProvider.Builder(this)
+                        .setChannelId(CHANNEL_ID)
+                        .setNotificationId(NOTIFICATION_ID)
+                        .build());
     }
 
     @Override

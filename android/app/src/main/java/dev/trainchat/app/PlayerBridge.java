@@ -17,6 +17,7 @@ import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.widget.FrameLayout;
 
+import androidx.annotation.OptIn;
 import androidx.media3.common.AudioAttributes;
 import androidx.media3.common.C;
 import androidx.media3.common.ForwardingPlayer;
@@ -25,6 +26,7 @@ import androidx.media3.common.MediaMetadata;
 import androidx.media3.common.PlaybackParameters;
 import androidx.media3.common.Player;
 import androidx.media3.common.PlaybackException;
+import androidx.media3.common.util.UnstableApi;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.ui.PlayerView;
 
@@ -81,122 +83,194 @@ public final class PlayerBridge {
      * напрямую над этим плеером.
      */
     static Player interceptingPlayer(Player real) {
-        return new ForwardingPlayer(real) {
-            // ВАЖНО: ForwardingPlayer.play()/pause() делегируют напрямую в
-            // завёрнутый плеер, а MediaSession вызывает именно их. Поэтому
-            // перехватываем всю мутирующую поверхность, иначе гость мог бы
-            // играть/перематывать локально в обход синхронизации с хостом.
-            @Override
-            public void setPlayWhenReady(boolean playWhenReady) {
-                pushMediaCommand(playWhenReady ? CMD_PLAY : CMD_PAUSE, 0);
-            }
+        return new InterceptingPlayer(real, PlayerBridge::pushMediaCommand);
+    }
 
-            @Override
-            public void play() {
-                pushMediaCommand(CMD_PLAY, 0);
-            }
+    /**
+     * R03: нестабильные API Media3 ({@link ForwardingPlayer} и
+     * {@code Player.Commands.Builder}, включая переопределения методов
+     * {@code Player}) изолированы в этом одном классе. Opt-in локальный:
+     * класс {@link PlayerBridge} и остальные адаптеры его не требуют.
+     * Версия Media3 закреплена в android/app/build.gradle.kts (media3 1.11.1);
+     * при обновлении Media3 контракт этого класса пересматривается отдельно
+     * (тест tools/test_media3_optin.py сверяет версию с комментарием).
+     */
+    @OptIn(markerClass = UnstableApi.class)
+    static final class InterceptingPlayer extends ForwardingPlayer {
+        /** Куда уходят команды: в production — JNI-события Rust, в тесте — запись. */
+        interface CommandSink {
+            void send(int command, long value);
+        }
 
-            @Override
-            public void pause() {
-                pushMediaCommand(CMD_PAUSE, 0);
-            }
+        private final CommandSink sink;
 
-            @Override
-            public void stop() {
-                pushMediaCommand(CMD_STOP, 0);
-            }
+        InterceptingPlayer(Player player, CommandSink sink) {
+            super(player);
+            this.sink = sink;
+        }
 
-            @Override
-            public void seekTo(long positionMs) {
-                pushMediaCommand(CMD_SEEK, positionMs);
-            }
+        // ВАЖНО: ForwardingPlayer.play()/pause() делегируют напрямую в
+        // завёрнутый плеер, а MediaSession вызывает именно их. Поэтому
+        // перехватываем всю мутирующую поверхность, иначе гость мог бы
+        // играть/перематывать локально в обход синхронизации с хостом.
+        @Override
+        public void setPlayWhenReady(boolean playWhenReady) {
+            sink.send(playWhenReady ? CMD_PLAY : CMD_PAUSE, 0);
+        }
 
-            @Override
-            public void seekTo(int mediaItemIndex, long positionMs) {
-                pushMediaCommand(CMD_SEEK, positionMs);
-            }
+        @Override
+        public void play() {
+            sink.send(CMD_PLAY, 0);
+        }
 
-            @Override
-            public void seekBack() {
-                pushMediaCommand(CMD_SKIP, -getSeekBackIncrement());
-            }
+        @Override
+        public void pause() {
+            sink.send(CMD_PAUSE, 0);
+        }
 
-            @Override
-            public void seekForward() {
-                pushMediaCommand(CMD_SKIP, getSeekForwardIncrement());
-            }
+        @Override
+        public void stop() {
+            sink.send(CMD_STOP, 0);
+        }
 
-            // Один media item: prev/next/default-position бессмысленны, а
-            // ⏮ в уведомлении Медиа-провайдера иначе прыгает в начало.
-            @Override
-            public void seekToPrevious() {
-            }
+        @Override
+        public void seekTo(long positionMs) {
+            sink.send(CMD_SEEK, positionMs);
+        }
 
-            @Override
-            public void seekToNext() {
-            }
+        @Override
+        public void seekTo(int mediaItemIndex, long positionMs) {
+            sink.send(CMD_SEEK, positionMs);
+        }
 
-            @Override
-            public void seekToPreviousMediaItem() {
-            }
+        @Override
+        public void seekBack() {
+            sink.send(CMD_SKIP, -getSeekBackIncrement());
+        }
 
-            @Override
-            public void seekToNextMediaItem() {
-            }
+        @Override
+        public void seekForward() {
+            sink.send(CMD_SKIP, getSeekForwardIncrement());
+        }
 
-            @Override
-            public void seekToDefaultPosition() {
-            }
+        // Один media item: prev/next/default-position бессмысленны, а
+        // ⏮ в уведомлении Медиа-провайдера иначе прыгает в начало.
+        @Override
+        public void seekToPrevious() {
+        }
 
-            @Override
-            public void seekToDefaultPosition(int mediaItemIndex) {
-            }
+        @Override
+        public void seekToNext() {
+        }
 
-            // Смена плейлиста снаружи запрещена: фильм выбирает только UI/Rust.
-            @Override
-            public void setMediaItem(MediaItem mediaItem) {
-            }
+        @Override
+        public void seekToPreviousMediaItem() {
+        }
 
-            @Override
-            public void setMediaItem(MediaItem mediaItem, long startPositionMs) {
-            }
+        @Override
+        public void seekToNextMediaItem() {
+        }
 
-            @Override
-            public void setMediaItems(java.util.List<MediaItem> mediaItems) {
-            }
+        @Override
+        public void seekToDefaultPosition() {
+        }
 
-            @Override
-            public void setMediaItems(java.util.List<MediaItem> mediaItems,
-                                      boolean resetPosition) {
-            }
+        @Override
+        public void seekToDefaultPosition(int mediaItemIndex) {
+        }
 
-            @Override
-            public void setMediaItems(java.util.List<MediaItem> mediaItems,
-                                      int startIndex, long startPositionMs) {
-            }
+        // Смена плейлиста снаружи запрещена: фильм выбирает только UI/Rust.
+        @Override
+        public void setMediaItem(MediaItem mediaItem) {
+        }
 
-            @Override
-            public void clearMediaItems() {
-            }
+        @Override
+        public void setMediaItem(MediaItem mediaItem, long startPositionMs) {
+        }
 
-            // Release сессии не должен освобождать плеер моста: им владеет
-            // PlayerBridge, а не MediaSession.
-            @Override
-            public void release() {
-            }
+        @Override
+        public void setMediaItem(MediaItem mediaItem, boolean resetPosition) {
+        }
 
-            @Override
-            public Player.Commands getAvailableCommands() {
-                return super.getAvailableCommands().buildUpon()
-                        .removeAll(
-                                Player.COMMAND_SEEK_TO_PREVIOUS,
-                                Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM,
-                                Player.COMMAND_SEEK_TO_NEXT,
-                                Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
-                                Player.COMMAND_SEEK_TO_DEFAULT_POSITION)
-                        .build();
-            }
+        @Override
+        public void setMediaItems(java.util.List<MediaItem> mediaItems) {
+        }
+
+        @Override
+        public void setMediaItems(java.util.List<MediaItem> mediaItems,
+                                  boolean resetPosition) {
+        }
+
+        @Override
+        public void setMediaItems(java.util.List<MediaItem> mediaItems,
+                                  int startIndex, long startPositionMs) {
+        }
+
+        @Override
+        public void addMediaItem(MediaItem mediaItem) {
+        }
+
+        @Override
+        public void addMediaItem(int index, MediaItem mediaItem) {
+        }
+
+        @Override
+        public void addMediaItems(java.util.List<MediaItem> mediaItems) {
+        }
+
+        @Override
+        public void addMediaItems(int index, java.util.List<MediaItem> mediaItems) {
+        }
+
+        @Override
+        public void moveMediaItem(int currentIndex, int newIndex) {
+        }
+
+        @Override
+        public void moveMediaItems(int fromIndex, int toIndex, int newIndex) {
+        }
+
+        @Override
+        public void replaceMediaItem(int index, MediaItem mediaItem) {
+        }
+
+        @Override
+        public void replaceMediaItems(int fromIndex, int toIndex,
+                                      java.util.List<MediaItem> mediaItems) {
+        }
+
+        @Override
+        public void removeMediaItem(int index) {
+        }
+
+        @Override
+        public void removeMediaItems(int fromIndex, int toIndex) {
+        }
+
+        @Override
+        public void clearMediaItems() {
+        }
+
+        // Release сессии не должен освобождать плеер моста: им владеет
+        // PlayerBridge, а не MediaSession.
+        @Override
+        public void release() {
+        }
+
+        static final int[] HIDDEN_NAVIGATION_COMMANDS = {
+            Player.COMMAND_SEEK_TO_PREVIOUS,
+            Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM,
+            Player.COMMAND_SEEK_TO_NEXT,
+            Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
+            Player.COMMAND_SEEK_TO_DEFAULT_POSITION,
         };
+
+        @Override
+        public Player.Commands getAvailableCommands() {
+            return super.getAvailableCommands().buildUpon()
+                    .removeAll(HIDDEN_NAVIGATION_COMMANDS)
+                    .build();
+        }
     }
 
     private static final Runnable TICKER = new Runnable() {
@@ -227,8 +301,11 @@ public final class PlayerBridge {
         if (playerView != null) return;
         // TextureView (surface_type=texture_view в player_overlay.xml) рисуется
         // в иерархии View поверх окна Slint, в отличие от отдельного SurfaceView.
+        // Текстура PlayerView рисуется поверх Slint: non-null root нужен,
+        // чтобы LayoutInflater корректно разрешил layout-параметры корня.
+        ViewGroup contentRoot = activity.findViewById(android.R.id.content);
         playerView = (PlayerView) android.view.LayoutInflater.from(activity)
-                .inflate(R.layout.player_overlay, null);
+                .inflate(R.layout.player_overlay, contentRoot, false);
         playerView.setUseController(false);
         playerView.setBackgroundColor(Color.BLACK);
         // MEDIA-06: PlayerView лежит поверх окна Slint и перехватывает
@@ -257,6 +334,11 @@ public final class PlayerBridge {
 
     private static void releaseInternal() {
         MAIN.removeCallbacks(TICKER);
+        if (playerView != null) {
+            // Смена фильма/закрытие плеера: сначала отцепляем старый
+            // ExoPlayer от PlayerView, затем освобождаем его.
+            playerView.setPlayer(null);
+        }
         if (player != null) {
             try {
                 player.release();
