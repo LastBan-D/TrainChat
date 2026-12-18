@@ -307,15 +307,15 @@ public final class WifiBridge {
         try {
             manager.requestNetwork(request, callback, MAIN, CONNECT_TIMEOUT_MS);
         } catch (SecurityException exception) {
-            Log.e(TAG, "requestNetwork SecurityException", exception);
+            Log.e(TAG, "requestNetwork failed (SecurityException)");
             clearNetworkCallback(manager);
             requestWifiPermissions();
             lastWifiError = "нет разрешения на подключение к Wi-Fi";
             return false;
         } catch (Throwable throwable) {
-            Log.e(TAG, "requestNetwork failed", throwable);
+            Log.e(TAG, "requestNetwork failed (" + throwable.getClass().getSimpleName() + ")");
             clearNetworkCallback(manager);
-            lastWifiError = "не удалось запросить подключение к Wi-Fi: " + throwable.getMessage();
+            lastWifiError = "не удалось запросить подключение к Wi-Fi";
             return false;
         }
 
@@ -430,7 +430,8 @@ public final class WifiBridge {
             // рефлексия может быть запрещена. Тогда привязываем весь процесс
             // публичным API (гостевая сессия — единственный трафик через
             // эту сеть); сброс — в disconnectWifi()/onLost().
-            Log.e(TAG, "bindSocket(fd) failed, fallback to bindProcessToNetwork", error);
+            Log.e(TAG, "bindSocket(fd) failed, fallback to bindProcessToNetwork ("
+                    + error.getClass().getSimpleName() + ")");
             ConnectivityManager manager = connectivityManager();
             if (manager == null) {
                 return false;
@@ -438,7 +439,8 @@ public final class WifiBridge {
             try {
                 return manager.bindProcessToNetwork(network);
             } catch (Exception fallbackError) {
-                Log.e(TAG, "bindProcessToNetwork failed", fallbackError);
+                Log.e(TAG, "bindProcessToNetwork failed ("
+                        + fallbackError.getClass().getSimpleName() + ")");
                 return false;
             }
         }

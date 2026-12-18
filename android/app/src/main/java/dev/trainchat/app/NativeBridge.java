@@ -121,6 +121,11 @@ public final class NativeBridge {
     public static void init(Activity activity) {
         activityRef = new WeakReference<>(activity);
         appContext = activity.getApplicationContext();
+        nativeInitClasses(
+                NativeBridge.class,
+                PlayerBridge.class,
+                WifiBridge.class,
+                MediaStoreBridge.class);
         createNotificationChannels(activity);
         // NOTIF-02: POST_NOTIFICATIONS запрашиваем только после подключения
         // (см. ensureNotificationPermission в startForegroundService), а не при старте.
@@ -919,6 +924,11 @@ public final class NativeBridge {
 
     // ── Native (Rust) ───────────────────────────────────────────────────
 
+    private static native void nativeInitClasses(
+            Class<?> bridge,
+            Class<?> player,
+            Class<?> wifi,
+            Class<?> media);
     public static native void nativeOnQrScanned(String code);
     public static native void nativeOnImagePicked(byte[] data);
     public static native void nativeOnVideoPicked(

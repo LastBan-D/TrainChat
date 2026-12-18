@@ -4,20 +4,32 @@
 # Требования:
 #   - Rust с целями aarch64-linux-android и x86_64-linux-android, cargo-ndk;
 #   - Android SDK (platform android-36, build-tools 37.0.0);
-#   - Android NDK 28.2.13676358;
+#   - Android NDK 30.0.16248370 (required by Slint's Skia 0.157 libc++ ABI);
 #   - JDK 21.
 #
 # Переменные окружения можно переопределить:
 #   ANDROID_HOME, ANDROID_NDK_ROOT, JAVA_HOME (если не задан — Gradle ищет
 #   java в PATH), ANDROID_PLATFORM (compileSdk), ANDROID_MIN_SDK (minSdk),
-#   ANDROID_BUILD_TOOLS_VERSION.
+#   ANDROID_BUILD_TOOLS_VERSION, RUST_TOOLCHAIN (по умолчанию 1.96).
 # Если ANDROID_HOME не задан: Windows — C:/Android/Sdk, прочие — ~/Android/Sdk.
 #
 # Использование:
 #   scripts/build-android.sh [debug|release]
 set -euo pipefail
 
+if [ "$#" -gt 1 ]; then
+    echo "Скрипт принимает не более одного аргумента: debug или release" >&2
+    exit 2
+fi
 MODE="${1:-debug}"
+RUST_TOOLCHAIN="${RUST_TOOLCHAIN:-1.96}"
+case "$MODE" in
+    debug|release) ;;
+    *)
+        echo "Неизвестный режим сборки: $MODE (допустимы debug и release)" >&2
+        exit 2
+        ;;
+esac
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
@@ -52,7 +64,7 @@ if [ ! -d "$sdk" ]; then
 fi
 export ANDROID_HOME="$(to_mixed "$sdk")"
 export ANDROID_SDK_ROOT="$ANDROID_HOME"
-export ANDROID_NDK_ROOT="$(to_mixed "${ANDROID_NDK_ROOT:-$ANDROID_HOME/ndk/28.2.13676358}")"
+export ANDROID_NDK_ROOT="$(to_mixed "${ANDROID_NDK_ROOT:-$ANDROID_HOME/ndk/30.0.16248370}")"
 export ANDROID_NDK_HOME="$ANDROID_NDK_ROOT"
 export ANDROID_PLATFORM="${ANDROID_PLATFORM:-android-36}"
 export ANDROID_MIN_SDK="${ANDROID_MIN_SDK:-31}"
@@ -66,15 +78,27 @@ fi
 export PATH="$HOME/.cargo/bin:$PATH"
 
 JNI_DIR="$ROOT/android/app/src/main/jniLibs"
-mkdir -p "$JNI_DIR"
+BUILD_JNI_DIR="$ROOT/android/app/build/rust-jni/$MODE"
+rm -rf "$BUILD_JNI_DIR"
+mkdir -p "$BUILD_JNI_DIR"
 
 if [ "$MODE" = "release" ]; then
-    cargo ndk -t arm64-v8a -t x86_64 --platform "$ANDROID_MIN_SDK" -o "$JNI_DIR" \
-        build --release --lib -p trainchat-app
+    cargo "+$RUST_TOOLCHAIN" ndk --link-libcxx-shared -t arm64-v8a -t x86_64 --platform "$ANDROID_MIN_SDK" -o "$BUILD_JNI_DIR" \
+        build --locked --release --lib -p trainchat-app
+else
+    cargo "+$RUST_TOOLCHAIN" ndk --link-libcxx-shared -t arm64-v8a -t x86_64 --platform "$ANDROID_MIN_SDK" -o "$BUILD_JNI_DIR" \
+        build --locked --lib -p trainchat-app
+fi
+
+# Only install the ABI outputs produced in this invocation. This prevents a
+# previous mode, ABI, or NDK build from surviving in the APK input directory.
+rm -rf "$JNI_DIR"
+mkdir -p "$JNI_DIR"
+cp -a "$BUILD_JNI_DIR"/. "$JNI_DIR"/
+
+if [ "$MODE" = "release" ]; then
     (cd "$ROOT/android" && bash ./gradlew assembleRelease)
 else
-    cargo ndk -t arm64-v8a -t x86_64 --platform "$ANDROID_MIN_SDK" -o "$JNI_DIR" \
-        build --lib -p trainchat-app
     (cd "$ROOT/android" && bash ./gradlew assembleDebug)
 fi
 

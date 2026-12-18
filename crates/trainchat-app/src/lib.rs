@@ -31,7 +31,9 @@ use trainchat_core::crypto::identity::{DeviceSigner, validate_public_key};
 use trainchat_core::crypto::pairing::{PSK_SIZE, PairingPayload, validate_manual_host};
 use trainchat_core::crypto::room_id::room_id_of_psk;
 use trainchat_core::crypto::signing;
-use trainchat_core::diagnostics::{DiagnosticsLog, LogEntry, LogLevel, redact_addresses};
+use trainchat_core::diagnostics::{
+    DiagnosticsLog, LogEntry, LogLevel, sanitize_diagnostic_message,
+};
 use trainchat_core::model::{ChatMessage, MessageStatus, Movie, Role, RoomSummary};
 use trainchat_core::proto::{
     Bytes, MediaInfo, Message, PROTOCOL_VERSION, Participant, PlaybackAction,
@@ -48,6 +50,60 @@ use platform::{
     MediaAccess, MediaCommand, MediaScanFailure, PickedVideo, Platform, PlatformEvent,
     WifiCredentials,
 };
+
+trait SafeDiagnosticError {
+    fn safe_diagnostic_code(&self) -> &'static str;
+}
+
+impl SafeDiagnosticError for trainchat_core::Error {
+    fn safe_diagnostic_code(&self) -> &'static str {
+        match self {
+            trainchat_core::Error::Io(error) => match error.kind() {
+                std::io::ErrorKind::NotFound => "not_found",
+                std::io::ErrorKind::PermissionDenied => "permission_denied",
+                std::io::ErrorKind::TimedOut => "timed_out",
+                std::io::ErrorKind::ConnectionRefused => "connection_refused",
+                std::io::ErrorKind::ConnectionReset => "connection_reset",
+                _ => "io_error",
+            },
+            trainchat_core::Error::Storage(_) => "storage_error",
+            trainchat_core::Error::FrameTooLarge(_, _) => "frame_too_large",
+            trainchat_core::Error::MalformedFrame(_) => "malformed_frame",
+            trainchat_core::Error::Codec(_) => "serialization_error",
+            trainchat_core::Error::Crypto(_) => "crypto_error",
+            trainchat_core::Error::Invalid(_) => "invalid_input",
+            trainchat_core::Error::NotFound(_) => "not_found",
+            trainchat_core::Error::Protocol(_) => "protocol_error",
+            trainchat_core::Error::Closed(_) => "closed",
+            trainchat_core::Error::Timeout(_) => "timeout",
+        }
+    }
+}
+
+impl SafeDiagnosticError for std::io::Error {
+    fn safe_diagnostic_code(&self) -> &'static str {
+        match self.kind() {
+            std::io::ErrorKind::NotFound => "not_found",
+            std::io::ErrorKind::PermissionDenied => "permission_denied",
+            std::io::ErrorKind::TimedOut => "timed_out",
+            std::io::ErrorKind::ConnectionRefused => "connection_refused",
+            std::io::ErrorKind::ConnectionReset => "connection_reset",
+            _ => "io_error",
+        }
+    }
+}
+
+impl SafeDiagnosticError for String {
+    fn safe_diagnostic_code(&self) -> &'static str {
+        "operation_failed"
+    }
+}
+
+/// Do not put Display text from storage/platform errors in diagnostics: those
+/// values can contain paths, room identifiers, or provider details.
+fn safe_error_code(error: &impl SafeDiagnosticError) -> &'static str {
+    error.safe_diagnostic_code()
+}
 use session::{PendingReply, SavedSession};
 use settings::AppSettings;
 
@@ -1962,9 +2018,9 @@ impl AppController {
                     self.log(
                         LogLevel::Warn,
                         &tr!(
-                            "не удалось загрузить историю сообщений: {}",
-                            "failed to load message history: {}",
-                            error
+                            "не удалось загрузить историю сообщений ({})",
+                            "failed to load message history ({})",
+                            safe_error_code(&error)
                         ),
                     );
                     Vec::new()
@@ -2112,11 +2168,7 @@ impl AppController {
         };
         self.log(
             LogLevel::Info,
-            &tr!(
-                "восстановление комнаты «{}»",
-                "restoring room «{}»",
-                saved.name
-            ),
+            tr!("восстановление комнаты", "restoring room"),
         );
         match saved.role {
             Role::Host => self.restore_host_session(saved),
@@ -2753,11 +2805,9 @@ impl AppController {
         self.log(
             LogLevel::Info,
             &tr!(
-                "гость: подключение к {}:{} (ID {})",
-                "guest: connecting to {}:{} (ID {})",
-                payload.display_name,
-                port,
-                room_id
+                "гость: подключение к комнате через порт {}",
+                "guest: connecting to room through port {}",
+                port
             ),
         );
         if self.state.borrow().screen != SCREEN_JOIN {
@@ -3228,9 +3278,9 @@ impl AppController {
             self.log(
                 LogLevel::Warn,
                 &tr!(
-                    "чат: не удалось сохранить сообщение: {}",
-                    "chat: failed to save message: {}",
-                    error
+                    "чат: не удалось сохранить сообщение ({})",
+                    "chat: failed to save message ({})",
+                    safe_error_code(&error)
                 ),
             );
             self.toast(tr!(
@@ -3835,10 +3885,9 @@ impl AppController {
             if let Some(movie) = existing {
                 self.log(
                     LogLevel::Info,
-                    &tr!(
-                        "медиатека: фильм «{}» уже добавлен",
-                        "library: movie «{}» already added",
-                        movie.name
+                    tr!(
+                        "медиатека: фильм уже добавлен",
+                        "library: movie already added"
                     ),
                 );
                 movie
@@ -3864,11 +3913,7 @@ impl AppController {
                 }
                 self.log(
                     LogLevel::Info,
-                    &tr!(
-                        "медиатека: добавлен фильм «{}»",
-                        "library: movie «{}» added",
-                        movie.name
-                    ),
+                    tr!("медиатека: фильм добавлен", "library: movie added"),
                 );
                 movie
             }
@@ -3911,9 +3956,9 @@ impl AppController {
             self.log(
                 LogLevel::Warn,
                 &tr!(
-                    "медиатека: не удалось запустить сканирование: {}",
-                    "library: could not start the media scan: {}",
-                    error
+                    "медиатека: не удалось запустить сканирование ({})",
+                    "library: could not start media scan ({})",
+                    safe_error_code(&error)
                 ),
             );
             if manual {
@@ -3972,9 +4017,9 @@ impl AppController {
                 self.log(
                     LogLevel::Warn,
                     &tr!(
-                        "медиатека: сканирование не удалось: {}",
-                        "library: scan failed: {}",
-                        error
+                        "медиатека: сканирование не удалось ({})",
+                        "library: scan failed ({})",
+                        safe_error_code(&error)
                     ),
                 );
                 self.toast(tr!(
@@ -4010,10 +4055,9 @@ impl AppController {
                     Err(error) => self.log(
                         LogLevel::Warn,
                         &tr!(
-                            "медиатека: не удалось сохранить «{}»: {}",
-                            "library: could not save \"{}\": {}",
-                            movie.name,
-                            error
+                            "медиатека: не удалось сохранить фильм ({})",
+                            "library: could not save movie ({})",
+                            safe_error_code(&error)
                         ),
                     ),
                 }
@@ -4024,10 +4068,9 @@ impl AppController {
                     Err(error) => self.log(
                         LogLevel::Warn,
                         &tr!(
-                            "медиатека: не удалось удалить исчезнувший фильм {}: {}",
-                            "library: could not remove the missing movie {}: {}",
-                            id,
-                            error
+                            "медиатека: не удалось удалить исчезнувший фильм ({})",
+                            "library: could not remove missing movie ({})",
+                            safe_error_code(&error)
                         ),
                     ),
                 }
@@ -4203,16 +4246,11 @@ impl AppController {
         self.refresh_sync_label();
         self.log(
             LogLevel::Info,
-            &tr!(
-                "{}: выбран фильм «{}»",
-                "{}: selected movie «{}»",
-                if is_host {
-                    tr!("хост", "host")
-                } else {
-                    tr!("гость", "guest")
-                },
-                movie.name
-            ),
+            if is_host {
+                tr!("хост: выбран фильм", "host: movie selected")
+            } else {
+                tr!("гость: выбран фильм", "guest: movie selected")
+            },
         );
     }
 
@@ -4550,9 +4588,9 @@ impl AppController {
             self.log(
                 LogLevel::Warn,
                 &tr!(
-                    "обновления: не удалось запустить проверку: {}",
-                    "updates: could not start the check: {}",
-                    error
+                    "обновления: не удалось запустить проверку ({})",
+                    "updates: could not start the check ({})",
+                    safe_error_code(&error)
                 ),
             );
             self.toast(update_check_error_text(UpdateCheckError::Network));
@@ -4694,7 +4732,7 @@ impl AppController {
         let entry = LogEntry {
             timestamp_millis: now_millis(),
             level,
-            message: redact_addresses(message),
+            message: sanitize_diagnostic_message(message),
         };
         self.logs_model.push(log_item(&entry));
         if self.logs_model.row_count() > 500 {
@@ -4732,9 +4770,9 @@ impl AppController {
                 self.log(
                     LogLevel::Warn,
                     &tr!(
-                        "хост: не удалось запустить комнату: {}",
-                        "host: failed to start the room: {}",
-                        error
+                        "хост: не удалось запустить комнату ({})",
+                        "host: failed to start room ({})",
+                        safe_error_code(&error)
                     ),
                 );
                 self.toast(tr!(
@@ -4835,7 +4873,7 @@ impl AppController {
                 self.update_current_room_timestamp();
                 self.log(
                     LogLevel::Info,
-                    &tr!("участник подключён: {}", "participant connected: {}", name),
+                    tr!("участник подключён", "participant connected"),
                 );
                 // CHAT-04: досылаем только Failed текущей сессии.
                 self.retry_failed_messages();
@@ -4848,7 +4886,7 @@ impl AppController {
                     self.set_screen(SCREEN_CHAT);
                 }
             }
-            AppEvent::PeerLeft { name, room_id } => {
+            AppEvent::PeerLeft { name: _, room_id } => {
                 if room_id != self.state.borrow().room_id {
                     return;
                 }
@@ -4873,11 +4911,7 @@ impl AppController {
                 self.refresh_sync_label();
                 self.log(
                     LogLevel::Info,
-                    &tr!(
-                        "участник отключился: {}",
-                        "participant disconnected: {}",
-                        name
-                    ),
+                    tr!("участник отключился", "participant disconnected"),
                 );
             }
             AppEvent::JoinRequest {
@@ -4902,10 +4936,9 @@ impl AppController {
                     if approved {
                         self.log(
                             LogLevel::Info,
-                            &tr!(
-                                "хост: доверенный гость «{}» подключён автоматически",
-                                "host: trusted guest «{}» connected automatically",
-                                name
+                            tr!(
+                                "хост: доверенный гость подключён автоматически",
+                                "host: trusted guest connected automatically"
                             ),
                         );
                     }
@@ -4919,10 +4952,9 @@ impl AppController {
                 }
                 self.log(
                     LogLevel::Info,
-                    &tr!(
-                        "хост: запрос на подключение от «{}»",
-                        "host: join request from «{}»",
-                        name
+                    tr!(
+                        "хост: получен запрос на подключение",
+                        "host: join request received"
                     ),
                 );
             }
@@ -5354,9 +5386,9 @@ impl AppController {
                 self.log(
                     LogLevel::Warn,
                     &tr!(
-                        "хост: ошибка приглашения после привязки: {}",
-                        "host: invitation error after binding: {}",
-                        error
+                        "хост: ошибка приглашения после привязки ({})",
+                        "host: invitation error after binding ({})",
+                        safe_error_code(&error)
                     ),
                 );
                 self.toast(tr!("Ошибка приглашения: {}", "Invitation error: {}", error));
@@ -5395,37 +5427,28 @@ impl AppController {
                 ready.port
             ),
         );
-        if let Some(wifi) = &ready.wifi {
+        if ready.wifi.is_some() {
             self.log(
                 LogLevel::Info,
-                &tr!(
-                    "хост: точка доступа Wi-Fi запущена (SSID {})",
-                    "host: Wi-Fi hotspot started (SSID {})",
-                    wifi.ssid
+                tr!(
+                    "хост: точка доступа Wi-Fi запущена",
+                    "host: Wi-Fi hotspot started"
                 ),
             );
             self.log(
                 LogLevel::Info,
-                &tr!(
-                    "хост: QR обновлён с сетью Wi-Fi «{}»",
-                    "host: QR updated with Wi-Fi network \"{}\"",
-                    wifi.ssid
+                tr!(
+                    "хост: QR обновлён с сетью Wi-Fi",
+                    "host: QR updated with Wi-Fi network"
                 ),
             );
         }
         self.log(
             LogLevel::Info,
             &tr!(
-                "хост: комната «{}» готова на {}:{} (ID {})",
-                "host: room «{}» ready on {}:{} (ID {})",
-                room_name,
-                if host_address.is_empty() {
-                    "0.0.0.0"
-                } else {
-                    host_address.as_str()
-                },
-                ready.port,
-                room_id
+                "хост: комната готова (порт {})",
+                "host: room ready (port {})",
+                ready.port
             ),
         );
         self.apply_status(ConnectionStatus::Waiting);
@@ -5915,8 +5938,8 @@ impl AppController {
                             LogLevel::Warn,
                             &tr!(
                                 "не удалось очистить историю сообщений: {}",
-                                "failed to clear message history: {}",
-                                error
+                                "failed to clear message history ({})",
+                                safe_error_code(&error)
                             ),
                         );
                         self.toast(tr!(
@@ -5932,9 +5955,9 @@ impl AppController {
                             self.log(
                                 LogLevel::Warn,
                                 &tr!(
-                                    "история сообщений очищена, но очистка файла БД требует повтора: {}",
-                                    "message history cleared, but database file cleanup needs a retry: {}",
-                                    error
+                                    "история сообщений очищена, но очистка файла БД требует повтора ({})",
+                                    "message history cleared, but database file cleanup needs a retry ({})",
+                                    safe_error_code(&error)
                                 ),
                             );
                             self.toast(tr!(
@@ -5961,9 +5984,9 @@ impl AppController {
                         self.log(
                             LogLevel::Warn,
                             &tr!(
-                                "не удалось очистить историю комнат: {}",
-                                "failed to clear room history: {}",
-                                error
+                                "не удалось очистить историю комнат ({})",
+                                "failed to clear room history ({})",
+                                safe_error_code(&error)
                             ),
                         );
                         self.toast(tr!(
@@ -6021,9 +6044,9 @@ impl AppController {
                             self.log(
                                 LogLevel::Warn,
                                 &tr!(
-                                    "история комнат очищена, но очистка файла БД требует повтора: {}",
-                                    "room history cleared, but database file cleanup needs a retry: {}",
-                                    error
+                                    "история комнат очищена, но очистка файла БД требует повтора ({})",
+                                    "room history cleared, but database file cleanup needs a retry ({})",
+                                    safe_error_code(&error)
                                 ),
                             );
                             self.toast(tr!(
@@ -6803,10 +6826,18 @@ mod tests {
         is_legacy_pairing_code, media_info_of_movie, next_session_boundary, parse_app_version,
         parse_latest_release, parse_release_http_response, plan_host_media, plan_media_scan,
         resume_position_restorable, resume_setting_key, resume_value_to_store,
-        room_endpoint_for_history_update, should_autoscroll,
+        room_endpoint_for_history_update, safe_error_code, should_autoscroll,
     };
     use trainchat_core::model::Movie;
     use trainchat_core::proto::MediaInfo;
+
+    #[test]
+    fn diagnostics_error_labels_are_static_and_keep_only_safe_categories() {
+        let marker = "QR_SYNTHETIC_PSK_PRIVATE_74\nparticipant-name".to_string();
+        assert_eq!(safe_error_code(&marker), "operation_failed");
+        let protocol_error = trainchat_core::Error::protocol(marker);
+        assert_eq!(safe_error_code(&protocol_error), "protocol_error");
+    }
 
     fn picked(name: &str, path: &str, size: Option<i64>, duration: Option<i64>) -> PickedVideo {
         PickedVideo {

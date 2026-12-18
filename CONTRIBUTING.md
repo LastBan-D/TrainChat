@@ -5,7 +5,7 @@
 ## Окружение
 
 > Значения ниже относятся к историческому Kotlin-стеку 2.4.x. Для
-> Rust-ветки 3.0.0: JDK 21, NDK `28.2.13676358`, platform `android-36`,
+> Rust-ветки 3.0.0: JDK 21, NDK `30.0.16248370`, platform `android-36`,
 > build-tools `37.0.0` (см. раздел «Rust-ветка (3.0.0)»).
 
 - **JDK 21+** (локально проверено на JBR 25; CI использует Temurin 21).
@@ -49,7 +49,7 @@ bash scripts/build-android.sh debug
 
 - `cargo test --locked` не даёт незаметно изменить `Cargo.lock`; после
   обновления зависимостей зафиксируйте его в том же коммите.
-- Для сборки APK нужны JDK 21, NDK `28.2.13676358`, platform `android-36`,
+- Для сборки APK нужны JDK 21, NDK `30.0.16248370`, platform `android-36`,
   build-tools `37.0.0`, `cargo-ndk` и таргеты
   `aarch64-linux-android`/`x86_64-linux-android` (подробности — в
   `docs/rust-rewrite-migration-plan.md`, раздел 1 и этап A).

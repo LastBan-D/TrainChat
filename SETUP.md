@@ -46,7 +46,7 @@ TrainChat 3.0.0 (`applicationId dev.trainchat.app`) собирается не Gr
 
 - Rust 1.96+ (edition 2024), цели `aarch64-linux-android` и `x86_64-linux-android`;
 - `cargo-ndk` (`cargo install cargo-ndk`);
-- Android NDK `28.2.13676358`;
+- Android NDK `30.0.16248370` (required by Slint's Skia 0.157 libc++ ABI);
 - Android SDK: platform `android-36`, build-tools `37.0.0`;
 - JDK 21 (`JAVA_HOME`). JBR 25 из таблицы выше — исторический Kotlin-стек;
   для Rust-сборки установите JDK 21 (например, Temurin 21) и явно задайте

@@ -42,11 +42,14 @@ jobs:
         run: cargo fmt --all -- --check
 
       - name: cargo clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
       - name: cargo test
         # --locked: расхождение Cargo.lock с манифестами — ошибка CI.
         run: cargo test --locked --workspace
+
+      - name: Cargo.lock unchanged
+        run: git diff --exit-code -- Cargo.lock
 
   localization:
     runs-on: ubuntu-latest
@@ -121,8 +124,8 @@ jobs:
       - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4
         with:
           # Наборы пакетов зафиксированы под сборку скрипта: platform 36,
-          # build-tools 37.0.0 и NDK 28.2.13676358.
-          packages: "platform-tools platforms;android-36 build-tools;37.0.0 ndk;28.2.13676358"
+          # build-tools 37.0.0 и NDK 30.0.16248370 (Skia 0.157 libc++ ABI).
+          packages: "platform-tools platforms;android-36 build-tools;37.0.0 ndk;30.0.16248370"
 
       # На ubuntu-latest rustup уже установлен; фиксируем тулчейн, как в rust-checks.
       - name: Install Rust 1.96
@@ -137,10 +140,16 @@ jobs:
       - name: Add Android targets
         run: rustup target add aarch64-linux-android x86_64-linux-android
 
+      - name: Verify Android toolchain versions
+        run: bash scripts/check-android-toolchain.sh
+
+      - name: Test Android build script guards
+        run: bash scripts/tests/test-build-android.sh
+
       - name: Set Android environment
         run: |
           echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
-          echo "ANDROID_NDK_ROOT=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_ROOT=$ANDROID_HOME/ndk/30.0.16248370" >> "$GITHUB_ENV"
 
       - name: Build debug APK
         run: bash scripts/build-android.sh debug

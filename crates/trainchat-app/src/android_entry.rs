@@ -4,8 +4,26 @@ use jni::JNIEnv;
 use jni::objects::{JByteArray, JClass, JString};
 use jni::sys::{JNI_FALSE, JNI_TRUE, jlong};
 
-use crate::platform::android::{AndroidPlatform, clear_pending_exception, push_android_event};
+use crate::platform::android::{
+    AndroidPlatform, clear_pending_exception, push_android_event, register_java_classes,
+};
 use crate::platform::{PickedVideo, PlatformEvent};
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_trainchat_app_NativeBridge_nativeInitClasses<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    bridge: JClass<'local>,
+    player: JClass<'local>,
+    wifi: JClass<'local>,
+    media: JClass<'local>,
+) {
+    let result = register_java_classes(&mut env, bridge, player, wifi, media);
+    if result.is_err() {
+        clear_pending_exception(&mut env);
+        eprintln!("[TrainChat][JNI] не удалось зарегистрировать классы Android-моста");
+    }
+}
 
 #[unsafe(no_mangle)]
 pub fn android_main(app: slint::android::AndroidApp) {

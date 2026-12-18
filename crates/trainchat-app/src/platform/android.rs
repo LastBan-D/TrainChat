@@ -4,13 +4,14 @@
 //! foreground service, выбор файлов, камера для QR и ExoPlayer. Всё остальное
 //! (сеть, криптография, SQLite, чат, синхронизация, UI) — в Rust.
 
+use std::collections::HashMap;
 use std::ffi::c_void;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use jni::JNIEnv;
 use jni::JavaVM;
-use jni::objects::{JByteArray, JString, JValue, JValueOwned};
+use jni::objects::{GlobalRef, JByteArray, JClass, JString, JValue, JValueOwned};
 use rand_core::{OsRng, RngCore};
 use trainchat_core::crypto::identity::{DeviceSigner, PUBLIC_KEY_SIZE, validate_public_key};
 use trainchat_core::error::{Error, Result};
@@ -27,6 +28,57 @@ const PLAYER: &str = "dev/trainchat/app/PlayerBridge";
 const WIFI: &str = "dev/trainchat/app/WifiBridge";
 /// Мост автосканирования медиатеки (MediaStore, MEDIA-01).
 const MEDIA: &str = "dev/trainchat/app/MediaStoreBridge";
+
+static JAVA_CLASSES: OnceLock<Mutex<HashMap<&'static str, GlobalRef>>> = OnceLock::new();
+
+/// Keeps application classes resolved on Java's Activity thread. `FindClass`
+/// on an attached Rust worker uses the bootstrap loader on Android and cannot
+/// see classes from the app APK.
+pub(crate) fn register_java_classes(
+    env: &mut JNIEnv<'_>,
+    bridge: JClass<'_>,
+    player: JClass<'_>,
+    wifi: JClass<'_>,
+    media: JClass<'_>,
+) -> jni::errors::Result<()> {
+    let classes = [
+        (BRIDGE, env.new_global_ref(bridge)?),
+        (PLAYER, env.new_global_ref(player)?),
+        (WIFI, env.new_global_ref(wifi)?),
+        (MEDIA, env.new_global_ref(media)?),
+    ];
+    let registry = JAVA_CLASSES.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut registry = registry.lock().unwrap_or_else(|poison| poison.into_inner());
+    for (name, class) in classes {
+        registry.insert(name, class);
+    }
+    Ok(())
+}
+
+fn java_class<'local>(env: &mut JNIEnv<'local>, name: &str) -> jni::errors::Result<JClass<'local>> {
+    let global = JAVA_CLASSES.get().and_then(|registry| {
+        registry
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .get(name)
+            .cloned()
+    });
+    match global {
+        Some(class) => Ok(JClass::from(env.new_local_ref(class.as_obj())?)),
+        None => env.find_class(name),
+    }
+}
+
+fn call_static_method<'local, 'obj_ref>(
+    env: &mut JNIEnv<'local>,
+    class: &str,
+    name: &str,
+    signature: &str,
+    arguments: &[JValue<'local, 'obj_ref>],
+) -> jni::errors::Result<JValueOwned<'local>> {
+    let class = java_class(env, class)?;
+    env.call_static_method(class, name, signature, arguments)
+}
 
 static ANDROID_EVENTS: OnceLock<EventQueue> = OnceLock::new();
 
@@ -92,14 +144,14 @@ impl AndroidJni {
 
     fn call_void(&self, class: &str, name: &str, sig: &str) {
         let _ = self.with_env(|env| {
-            env.call_static_method(class, name, sig, &[])?;
+            call_static_method(env, class, name, sig, &[])?;
             Ok(())
         });
     }
 
     fn call_bool(&self, class: &str, name: &str, sig: &str) -> bool {
         self.with_env(|env| {
-            let value: JValueOwned = env.call_static_method(class, name, sig, &[])?;
+            let value: JValueOwned = call_static_method(env, class, name, sig, &[])?;
             value.z()
         })
         .unwrap_or(false)
@@ -107,7 +159,7 @@ impl AndroidJni {
 
     fn call_i64(&self, class: &str, name: &str, sig: &str) -> i64 {
         self.with_env(|env| {
-            let value: JValueOwned = env.call_static_method(class, name, sig, &[])?;
+            let value: JValueOwned = call_static_method(env, class, name, sig, &[])?;
             value.j()
         })
         .unwrap_or(0)
@@ -115,8 +167,13 @@ impl AndroidJni {
 
     fn call_bool_int(&self, class: &str, name: &str, sig: &str, value: i32) -> bool {
         self.with_env(|env| {
-            let result: JValueOwned =
-                env.call_static_method(class, name, sig, &[JValue::Int(value as jni::sys::jint)])?;
+            let result: JValueOwned = call_static_method(
+                env,
+                class,
+                name,
+                sig,
+                &[JValue::Int(value as jni::sys::jint)],
+            )?;
             result.z()
         })
         .unwrap_or(false)
@@ -133,7 +190,8 @@ impl AndroidJni {
         self.with_env(|env| {
             let a = env.new_string(first)?;
             let b = env.new_string(second)?;
-            let result: JValueOwned = env.call_static_method(
+            let result: JValueOwned = call_static_method(
+                env,
                 class,
                 name,
                 sig,
@@ -146,7 +204,7 @@ impl AndroidJni {
 
     fn call_string(&self, class: &str, name: &str, sig: &str) -> Option<String> {
         self.with_env(|env| {
-            let value: JValueOwned = env.call_static_method(class, name, sig, &[])?;
+            let value: JValueOwned = call_static_method(env, class, name, sig, &[])?;
             let object = value.l()?;
             let text = JString::from(object);
             let java_str = env.get_string(&text)?;
@@ -157,7 +215,7 @@ impl AndroidJni {
     fn call_void_str(&self, class: &str, name: &str, sig: &str, value: &str) {
         let _ = self.with_env(|env| {
             let arg = env.new_string(value)?;
-            env.call_static_method(class, name, sig, &[JValue::Object(&arg)])?;
+            call_static_method(env, class, name, sig, &[JValue::Object(&arg)])?;
             Ok(())
         });
     }
@@ -166,7 +224,13 @@ impl AndroidJni {
         let _ = self.with_env(|env| {
             let a = env.new_string(first)?;
             let b = env.new_string(second)?;
-            env.call_static_method(class, name, sig, &[JValue::Object(&a), JValue::Object(&b)])?;
+            call_static_method(
+                env,
+                class,
+                name,
+                sig,
+                &[JValue::Object(&a), JValue::Object(&b)],
+            )?;
             Ok(())
         });
     }
@@ -177,7 +241,8 @@ impl AndroidJni {
             let b = env.new_string(values[1])?;
             let c = env.new_string(values[2])?;
             let d = env.new_string(values[3])?;
-            env.call_static_method(
+            call_static_method(
+                env,
                 class,
                 name,
                 sig,
@@ -194,21 +259,28 @@ impl AndroidJni {
 
     fn call_void_bool(&self, class: &str, name: &str, sig: &str, value: bool) {
         let _ = self.with_env(|env| {
-            env.call_static_method(class, name, sig, &[JValue::Bool(u8::from(value))])?;
+            call_static_method(env, class, name, sig, &[JValue::Bool(u8::from(value))])?;
             Ok(())
         });
     }
 
     fn call_void_long(&self, class: &str, name: &str, sig: &str, value: i64) {
         let _ = self.with_env(|env| {
-            env.call_static_method(class, name, sig, &[JValue::Long(value as jni::sys::jlong)])?;
+            call_static_method(
+                env,
+                class,
+                name,
+                sig,
+                &[JValue::Long(value as jni::sys::jlong)],
+            )?;
             Ok(())
         });
     }
 
     fn call_void_float(&self, class: &str, name: &str, sig: &str, value: f32) {
         let _ = self.with_env(|env| {
-            env.call_static_method(
+            call_static_method(
+                env,
                 class,
                 name,
                 sig,
@@ -220,7 +292,8 @@ impl AndroidJni {
 
     fn call_void_floats(&self, class: &str, name: &str, sig: &str, values: [f32; 4]) {
         let _ = self.with_env(|env| {
-            env.call_static_method(
+            call_static_method(
+                env,
                 class,
                 name,
                 sig,
@@ -237,7 +310,7 @@ impl AndroidJni {
 
     fn call_bytes(&self, class: &str, name: &str, sig: &str) -> Option<Vec<u8>> {
         self.with_env(|env| {
-            let value: JValueOwned = env.call_static_method(class, name, sig, &[])?;
+            let value: JValueOwned = call_static_method(env, class, name, sig, &[])?;
             let object = value.l()?;
             let array = JByteArray::from(object);
             env.convert_byte_array(array)
@@ -248,7 +321,7 @@ impl AndroidJni {
         self.with_env(|env| {
             let input = env.byte_array_from_slice(data)?;
             let value: JValueOwned =
-                env.call_static_method(class, name, sig, &[JValue::Object(&input)])?;
+                call_static_method(env, class, name, sig, &[JValue::Object(&input)])?;
             let object = value.l()?;
             let array = JByteArray::from(object);
             env.convert_byte_array(array)
@@ -283,17 +356,15 @@ impl AndroidJni {
 /// Проверяет, очищает и логирует pending-исключение Java на текущем потоке.
 ///
 /// Вызывается в `with_env` после каждого JNI-вызова и в JNI-колбэках из Java.
-/// `exception_describe` печатает стек в stderr (на Android — в logcat).
+/// Исключение очищается без `exception_describe`: Android пишет его текст
+/// и стек в logcat, где могут оказаться пользовательские пути/параметры.
 /// Возвращает `true`, если исключение было найдено: результат вызова следует
 /// считать недостоверным.
 pub(crate) fn clear_pending_exception(env: &mut JNIEnv<'_>) -> bool {
     if jni_call_failed(env.exception_check()) {
         eprintln!("[TrainChat][JNI] Java-исключение после вызова; очищаем");
-        if let Err(error) = env.exception_describe() {
-            eprintln!("[TrainChat][JNI] exception_describe не удался: {error}");
-        }
-        if let Err(error) = env.exception_clear() {
-            eprintln!("[TrainChat][JNI] exception_clear не удался: {error}");
+        if env.exception_clear().is_err() {
+            eprintln!("[TrainChat][JNI] не удалось очистить Java-исключение");
         }
         true
     } else {
@@ -484,7 +555,7 @@ fn remove_plaintext_key(path: &std::path::Path) {
     if let Err(error) = std::fs::remove_file(path)
         && error.kind() != std::io::ErrorKind::NotFound
     {
-        eprintln!("[TrainChat][Keystore] не удалось удалить открытую копию ключа: {error}");
+        eprintln!("[TrainChat][Keystore] не удалось удалить старую копию ключа");
     }
 }
 

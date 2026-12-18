@@ -145,7 +145,7 @@ public final class MediaStoreBridge {
                 }
             } catch (SecurityException exception) {
                 // Разрешение отозвано между проверкой и запросом.
-                Log.e(TAG, "MediaStore query SecurityException", exception);
+                Log.e(TAG, "MediaStore query failed (SecurityException)");
                 requestMediaPermissions();
                 if (found == 0) {
                     return header("none", false);
@@ -156,7 +156,8 @@ public final class MediaStoreBridge {
                 truncated = true;
             } catch (Exception exception) {
                 // Одна коллекция недоступна — пробуем следующую.
-                Log.e(TAG, "MediaStore query failed", exception);
+                Log.e(TAG, "MediaStore query failed ("
+                        + exception.getClass().getSimpleName() + ")");
             } finally {
                 if (cursor != null) {
                     cursor.close();

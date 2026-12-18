@@ -184,7 +184,7 @@ scripts/build-android.sh debug
 # APK: android/app/build/outputs/apk/debug/app-debug.apk
 ```
 
-Требования: Rust 1.96 (edition 2024), cargo-ndk, NDK 28.2.13676358,
+Требования: Rust 1.96 (edition 2024), cargo-ndk, NDK 30.0.16248370,
 Android platform 36 и build-tools 37.0.0, JDK 21. См. [SETUP.md](SETUP.md).
 
 ### Kotlin 2.4.x (исторический стек)

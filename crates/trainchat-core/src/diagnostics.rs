@@ -75,6 +75,14 @@ pub fn redact_addresses(input: &str) -> String {
     out
 }
 
+/// Redacts addresses and collapses control characters before text enters the
+/// ring buffer. This prevents newline injection from making one event look
+/// like several entries in both the UI and exported ACTION_SEND content.
+pub fn sanitize_diagnostic_message(input: &str) -> String {
+    let redacted = redact_addresses(input);
+    redacted.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 fn split_punctuation(token: &str) -> (&str, &str, &str) {
     let leading_end = token
         .char_indices()
@@ -118,7 +126,7 @@ impl DiagnosticsLog {
         let entry = LogEntry {
             timestamp_millis,
             level,
-            message: redact_addresses(message),
+            message: sanitize_diagnostic_message(message),
         };
         let mut guard = self
             .entries
@@ -205,5 +213,14 @@ mod tests {
         assert_eq!(entries[1].level, LogLevel::Error);
         log.clear();
         assert!(log.is_empty());
+    }
+
+    #[test]
+    fn sanitizes_addresses_and_newlines_before_buffering() {
+        let log = DiagnosticsLog::new(4);
+        log.add_at(LogLevel::Warn, "peer 192.168.43.1:8988\r\nPSK_MARKER", 7);
+        let entries = log.entries();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].message, "peer [redacted]:8988 PSK_MARKER");
     }
 }

@@ -135,7 +135,8 @@ impl Platform for DesktopPlatform {
     fn set_foreground_service(&self, _active: bool, _title: &str, _text: &str) {}
 
     fn notify_message(&self, _room_id: &str, action_id: &str, sender: &str, text: &str) {
-        eprintln!("[TrainChat {action_id}] {sender}: {text}");
+        let _ = (action_id, sender, text);
+        eprintln!("[TrainChat] уведомление о сообщении");
     }
 
     fn pick_image(&self) -> bool {
@@ -151,7 +152,8 @@ impl Platform for DesktopPlatform {
                 true
             }
             Err(error) => {
-                eprintln!("не удалось прочитать изображение: {error}");
+                let _ = error;
+                eprintln!("не удалось прочитать выбранное изображение");
                 false
             }
         }
@@ -208,7 +210,8 @@ impl Platform for DesktopPlatform {
                 return;
             }
         }
-        eprintln!("[TrainChat] буфер обмена: {text}");
+        let _ = text;
+        eprintln!("[TrainChat] текст скопирован в буфер обмена");
     }
 
     fn share_text(&self, title: &str, _text: &str) -> bool {
@@ -224,7 +227,8 @@ impl Platform for DesktopPlatform {
     fn open_url(&self, url: &str) -> bool {
         // PLAT-05: десктоп — dev-only: браузер не открываем, URL уходит
         // в тост вызывающего кода.
-        eprintln!("[TrainChat] открыть URL (не поддерживается на десктопе): {url}");
+        let _ = url;
+        eprintln!("[TrainChat] открытие ссылки не поддерживается на десктопе");
         false
     }
 

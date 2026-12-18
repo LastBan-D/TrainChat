@@ -189,7 +189,7 @@ cargo run -p trainchat-app --bin trainchat
 
 Нужны: Rust с целями `aarch64-linux-android` и `x86_64-linux-android`,
 `cargo-ndk`, Android SDK (platform 36, build-tools 37.0.0), NDK
-28.2.13676358, JDK 21 (`JAVA_HOME`).
+30.0.16248370, JDK 21 (`JAVA_HOME`).
 
 ```bash
 scripts/build-android.sh debug
@@ -236,7 +236,7 @@ scripts/build-android.sh debug
 - **D-04:** старая история не переносится; при старом QR показывается понятное
   сообщение о несовместимости.
 - **D-05:** версия `3.0.0`, versionCode 1, minSdk 31, compileSdk/targetSdk 36,
-  NDK 28.2.13676358, JDK 21.
+  NDK 30.0.16248370, JDK 21.
 
 Протокол v1 и QR `tc2` несовместимы со старым стеком 2.4.x: старые QR и форматы
 данных не импортируются.

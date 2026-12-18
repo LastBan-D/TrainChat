@@ -26,7 +26,7 @@ use trainchat_core::crypto::identity::{
 };
 use trainchat_core::crypto::pairing::validate_manual_host;
 use trainchat_core::crypto::signing;
-use trainchat_core::diagnostics::LogLevel;
+use trainchat_core::diagnostics::{LogLevel, sanitize_diagnostic_message};
 use trainchat_core::error::{Error as CoreError, Result as CoreResult};
 use trainchat_core::model::{ChatMessage, MessageStatus, Role};
 use trainchat_core::net::SecureStream;
@@ -582,7 +582,8 @@ impl NetworkEngine {
                             &events,
                             LogLevel::Warn,
                             &format!(
-                                "хост: не удалось занять порт {preferred_port}: {error}"
+                                "хост: не удалось занять порт {preferred_port} ({})",
+                                safe_io_error_code(&error)
                             ),
                         );
                         send_event(
@@ -616,7 +617,7 @@ impl NetworkEngine {
                     send_log(
                         &events,
                         LogLevel::Warn,
-                        &format!("хост: не удалось перевести слушатель в неблокирующий режим: {error}"),
+                        &format!("хост: неблокирующий режим недоступен ({})", safe_io_error_code(&error)),
                     );
                     send_event(
                         &events,
@@ -636,7 +637,7 @@ impl NetworkEngine {
                         send_log(
                             &events,
                             LogLevel::Warn,
-                            &format!("хост: не удалось подготовить слушатель: {error}"),
+                            &format!("хост: не удалось подготовить слушатель ({})", safe_io_error_code(&error)),
                         );
                         send_event(
                             &events,
@@ -722,15 +723,8 @@ impl NetworkEngine {
                 }
                 return;
             }
-            if let Some(credentials) = &wifi {
-                send_log(
-                    &events,
-                    LogLevel::Info,
-                    &format!(
-                        "хост: точка доступа Wi-Fi запущена (SSID {})",
-                        credentials.ssid
-                    ),
-                );
+            if wifi.is_some() {
+                send_log(&events, LogLevel::Info, "хост: точка доступа Wi-Fi запущена");
             }
             // R09: единый результат готовности публикуется только после
             // успешной привязки TCP и запуска UDP на том же адресе/порте.
@@ -847,11 +841,14 @@ impl NetworkEngine {
                                             .await;
                                         });
                                     }
-                                    HostApproval::Rejected(reason) => {
+                                    HostApproval::Rejected(_reason) => {
                                         send_log(
                                             &events,
                                             LogLevel::Warn,
-                                            &format!("хост: гость отклонён: {reason}"),
+                                            &format!(
+                                                "хост: гость отклонён ({})",
+                                                safe_handshake_failure_code(&_reason)
+                                            ),
                                         );
                                         if peers.is_empty() && preauth.is_empty() {
                                             send_status(&events, ConnectionStatus::Waiting);
@@ -864,7 +861,10 @@ impl NetworkEngine {
                                 send_log(
                                     &events,
                                     LogLevel::Warn,
-                                    &format!("хост: гость отклонён: {error}"),
+                                    &format!(
+                                        "хост: гость отклонён ({})",
+                                        safe_handshake_failure_code(&error)
+                                    ),
                                 );
                                 if peers.is_empty() && preauth.is_empty() {
                                     send_status(&events, ConnectionStatus::Waiting);
@@ -875,7 +875,7 @@ impl NetworkEngine {
                                     send_log(
                                         &events,
                                         LogLevel::Warn,
-                                        &format!("хост: ошибка фоновой попытки подключения: {error}"),
+                                        "хост: внутренняя ошибка задачи подключения",
                                     );
                                     if peers.is_empty() && preauth.is_empty() {
                                         send_status(&events, ConnectionStatus::Waiting);
@@ -891,7 +891,7 @@ impl NetworkEngine {
                             send_log(
                                 &events,
                                 LogLevel::Warn,
-                                &format!("хост: соединение гостя завершилось ошибкой: {error}"),
+                                "хост: задача соединения завершилась ошибкой",
                             );
                         }
                     }
@@ -904,7 +904,7 @@ impl NetworkEngine {
                         let (stream, addr) = match accepted {
                             Ok(value) => value,
                             Err(error) => {
-                                send_log(&events, LogLevel::Warn, &format!("хост: ошибка accept: {error}"));
+                                send_log(&events, LogLevel::Warn, &format!("хост: ошибка accept ({})", safe_io_error_code(&error)));
                                 tokio::time::sleep(Duration::from_millis(300)).await;
                                 continue;
                             }
@@ -1168,7 +1168,7 @@ impl NetworkEngine {
                     }
                     Err(error) => {
                         let message = error.message();
-                        send_log(&events, LogLevel::Warn, &format!("гость: {message}"));
+                        send_log(&events, LogLevel::Warn, "гость: соединение не установлено, выполняется повтор");
                         if !error.is_transient() {
                             // Принципиальная ошибка (чужой ключ хоста, неверный PSK,
                             // несовместимый протокол): автоповторы бессмысленны,
@@ -1229,10 +1229,7 @@ impl NetworkEngine {
                         send_log(
                             &events,
                             LogLevel::Info,
-                            &format!(
-                                "гость: хост найден через UDP: {}:{} ({})",
-                                found.address, found.port, found.name
-                            ),
+                            &format!("гость: хост найден через UDP на TCP-порту {}", found.port),
                         );
                         // Локальный кандидат для повторного connect; в
                         // SavedSession попадёт только после успешного
@@ -1741,12 +1738,8 @@ fn spawn_discovery_responder(
         let bind_addr = SocketAddr::new(bind_ip, udp_port);
         let socket = match UdpSocket::bind(bind_addr).await {
             Ok(socket) => socket,
-            Err(error) => {
-                send_log(
-                    &events,
-                    LogLevel::Warn,
-                    &format!("хост: UDP-поиск не запущен на {bind_addr}: {error}"),
-                );
+            Err(_error) => {
+                send_log(&events, LogLevel::Warn, "хост: UDP-поиск не запущен");
                 return;
             }
         };
@@ -1754,7 +1747,7 @@ fn spawn_discovery_responder(
         send_log(
             &events,
             LogLevel::Info,
-            &format!("хост: UDP-поиск хоста запущен на {bind_addr} (TCP-порт {tcp_port})"),
+            &format!("хост: UDP-поиск запущен (TCP-порт {tcp_port})"),
         );
         respond_discovery_on_socket(socket, psk, host_name, filter, tcp_port, shutdown_rx).await;
     })
@@ -1905,9 +1898,59 @@ fn send_log(events: &mpsc::UnboundedSender<AppEvent>, level: LogLevel, message: 
         events,
         AppEvent::Log {
             level,
-            message: message.to_string(),
+            message: sanitize_diagnostic_message(message),
         },
     );
+}
+
+fn safe_io_error_code(error: &std::io::Error) -> &'static str {
+    match error.kind() {
+        ErrorKind::NotFound => "not_found",
+        ErrorKind::PermissionDenied => "permission_denied",
+        ErrorKind::ConnectionRefused => "connection_refused",
+        ErrorKind::ConnectionReset => "connection_reset",
+        ErrorKind::ConnectionAborted => "connection_aborted",
+        ErrorKind::NotConnected => "not_connected",
+        ErrorKind::AddrInUse => "address_in_use",
+        ErrorKind::AddrNotAvailable => "address_unavailable",
+        ErrorKind::TimedOut => "timed_out",
+        ErrorKind::Interrupted => "interrupted",
+        ErrorKind::UnexpectedEof => "unexpected_eof",
+        ErrorKind::WouldBlock => "would_block",
+        _ => "io_error",
+    }
+}
+
+fn safe_core_error_code(error: &CoreError) -> &'static str {
+    match error {
+        CoreError::Io(error) => safe_io_error_code(error),
+        CoreError::Storage(_) => "storage_error",
+        CoreError::FrameTooLarge(_, _) => "frame_too_large",
+        CoreError::MalformedFrame(_) => "malformed_frame",
+        CoreError::Codec(_) => "serialization_error",
+        CoreError::Crypto(_) => "crypto_error",
+        CoreError::Invalid(_) => "invalid_input",
+        CoreError::NotFound(_) => "not_found",
+        CoreError::Protocol(_) => "protocol_error",
+        CoreError::Closed(_) => "closed",
+        CoreError::Timeout(_) => "timeout",
+    }
+}
+
+fn safe_core_error_code_from_text(error: &str) -> &'static str {
+    match error.split_once(':').map(|(kind, _)| kind.trim()) {
+        Some("I/O") => "io_error",
+        Some("storage") => "storage_error",
+        Some("frame too large") => "frame_too_large",
+        Some("malformed frame") => "malformed_frame",
+        Some("serialization") => "serialization_error",
+        Some("crypto") => "crypto_error",
+        Some("invalid input") => "invalid_input",
+        Some("protocol") => "protocol_error",
+        Some("closed") => "closed",
+        Some("timeout") => "timeout",
+        _ => "other",
+    }
 }
 
 /// Allowlist protocol error codes before they enter the diagnostic buffer.
@@ -1919,6 +1962,18 @@ fn safe_error_code(code: &str) -> &'static str {
         "protocol_error" => "protocol_error",
         "unauthorized" => "unauthorized",
         _ => "other",
+    }
+}
+
+fn safe_handshake_failure_code(reason: &str) -> &'static str {
+    if reason.contains("таймаут рукопожатия") {
+        "таймаут рукопожатия"
+    } else if reason.contains("комната заполнена") {
+        "комната заполнена"
+    } else if reason.contains("неверный") || reason.contains("недопустим") {
+        "некорректный запрос"
+    } else {
+        "ошибка рукопожатия"
     }
 }
 
@@ -2623,13 +2678,15 @@ async fn cancel_preauth_attempts(preauth: &mut JoinSet<PreAuthResult>) {
 /// Комната заполнена: вежливо сообщаем кандидату и закрываем его сокет, не
 /// не показывая пользователю лишний запрос на подтверждение.
 async fn reject_full_candidate(cfg: &HostConfig, candidate: PreAuthCandidate) {
-    let PreAuthCandidate { mut stream, guest } = candidate;
+    let PreAuthCandidate {
+        mut stream,
+        guest: _,
+    } = candidate;
     send_log(
         &cfg.events,
         LogLevel::Warn,
         &format!(
-            "хост: отклонено лишнее подключение ({MAX_CONCURRENT_SESSIONS} гостей уже в комнате): {}",
-            guest.name
+            "хост: отклонено лишнее подключение ({MAX_CONCURRENT_SESSIONS} гостей уже в комнате)"
         ),
     );
     let _ = timeout(
@@ -3104,7 +3161,7 @@ async fn run_host_peer(
                 send_log(
                     &writer_events,
                     LogLevel::Warn,
-                    &format!("сеть: ошибка отправки: {error}"),
+                    &format!("сеть: ошибка отправки ({})", safe_core_error_code(&error)),
                 );
                 break;
             }
@@ -3256,8 +3313,8 @@ async fn run_host_peer(
                         send_log(&cfg.events, LogLevel::Info, "хост: гость закрыл соединение");
                         break;
                     }
-                    Some(Err(error)) => {
-                        send_log(&cfg.events, LogLevel::Warn, &format!("хост: соединение прервано: {error}"));
+                    Some(Err(_error)) => {
+                        send_log(&cfg.events, LogLevel::Warn, "хост: соединение прервано");
                         break;
                     }
                     None => break,
@@ -3634,7 +3691,7 @@ async fn run_guest_connection(
                 send_log(
                     &writer_events,
                     LogLevel::Warn,
-                    &format!("сеть: ошибка отправки: {error}"),
+                    &format!("сеть: ошибка отправки ({})", safe_core_error_code(&error)),
                 );
                 break;
             }
@@ -3738,7 +3795,7 @@ async fn run_guest_connection(
                         break;
                     }
                     Some(Err(error)) => {
-                        send_log(&cfg.events, LogLevel::Warn, &format!("гость: соединение прервано: {error}"));
+                        send_log(&cfg.events, LogLevel::Warn, &format!("гость: соединение прервано ({})", safe_core_error_code_from_text(&error)));
                         break;
                     }
                     None => break,
@@ -3975,22 +4032,19 @@ fn handle_guest_message(
             recv.retain_peers(&participants);
             send_event(&cfg.events, AppEvent::Participants(participants));
         }
-        Message::Bye { reason } => {
+        Message::Bye { reason: _ } => {
             send_log(
                 &cfg.events,
                 LogLevel::Info,
-                &format!("гость: хост попрощался ({})", reason.unwrap_or_default()),
+                "гость: хост отключил соединение",
             );
             return false;
         }
-        Message::Error { code, detail } => {
+        Message::Error { code, detail: _ } => {
             send_log(
                 &cfg.events,
                 LogLevel::Warn,
-                &format!(
-                    "гость: ошибка от хоста {code}: {}",
-                    detail.unwrap_or_default()
-                ),
+                &format!("гость: ошибка от хоста {}", safe_error_code(&code)),
             );
         }
         Message::PlaybackCommand {
@@ -4274,10 +4328,7 @@ impl ChatReceiver {
             if matches!(error, trainchat_core::Error::Invalid(_)) {
                 return false;
             }
-            self.log(
-                LogLevel::Warn,
-                &format!("не удалось сохранить сообщение: {error}"),
-            );
+            self.log(LogLevel::Warn, "не удалось сохранить сообщение");
             return false;
         }
         // Согласованная точка сохранения: только теперь dedup, ack и событие.
@@ -4502,9 +4553,9 @@ impl ChatReceiver {
                 }
                 true
             }
-            Err(error) => {
+            Err(_error) => {
                 self.finish_photo(&message_id);
-                self.log(LogLevel::Warn, &format!("чат: ошибка сборки фото: {error}"));
+                self.log(LogLevel::Warn, "чат: ошибка сборки фото");
                 false
             }
         }
