@@ -28,6 +28,8 @@ const PLAYER: &str = "dev/trainchat/app/PlayerBridge";
 const WIFI: &str = "dev/trainchat/app/WifiBridge";
 /// Мост автосканирования медиатеки (MediaStore, MEDIA-01).
 const MEDIA: &str = "dev/trainchat/app/MediaStoreBridge";
+/// B02: хост-представление виртуального дерева доступности.
+pub(crate) const ACCESSIBILITY: &str = "dev/trainchat/app/AccessibilityBridge";
 
 static JAVA_CLASSES: OnceLock<Mutex<HashMap<&'static str, GlobalRef>>> = OnceLock::new();
 
@@ -40,12 +42,14 @@ pub(crate) fn register_java_classes(
     player: JClass<'_>,
     wifi: JClass<'_>,
     media: JClass<'_>,
+    accessibility: JClass<'_>,
 ) -> jni::errors::Result<()> {
     let classes = [
         (BRIDGE, env.new_global_ref(bridge)?),
         (PLAYER, env.new_global_ref(player)?),
         (WIFI, env.new_global_ref(wifi)?),
         (MEDIA, env.new_global_ref(media)?),
+        (ACCESSIBILITY, env.new_global_ref(accessibility)?),
     ];
     let registry = JAVA_CLASSES.get_or_init(|| Mutex::new(HashMap::new()));
     let mut registry = registry.lock().unwrap_or_else(|poison| poison.into_inner());
@@ -55,7 +59,10 @@ pub(crate) fn register_java_classes(
     Ok(())
 }
 
-fn java_class<'local>(env: &mut JNIEnv<'local>, name: &str) -> jni::errors::Result<JClass<'local>> {
+pub(crate) fn java_class<'local>(
+    env: &mut JNIEnv<'local>,
+    name: &str,
+) -> jni::errors::Result<JClass<'local>> {
     let global = JAVA_CLASSES.get().and_then(|registry| {
         registry
             .lock()

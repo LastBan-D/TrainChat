@@ -4,8 +4,12 @@
 //! (`engine.rs`), SQLite-хранилище и платформенный слой (`platform/`).
 
 #[cfg(target_os = "android")]
+mod android_a11y;
+#[cfg(target_os = "android")]
 mod android_entry;
 mod controller_core;
+#[cfg(all(target_os = "android", debug_assertions))]
+mod debug_state;
 pub mod engine;
 pub mod events;
 pub mod media_util;
@@ -6787,6 +6791,44 @@ impl AppController {
     }
 }
 
+#[cfg(any(test, all(target_os = "android", debug_assertions)))]
+fn debug_screen_name(screen: i32) -> &'static str {
+    match screen {
+        SCREEN_HOME => "home",
+        SCREEN_CREATE => "create",
+        SCREEN_JOIN => "join",
+        SCREEN_CHAT => "chat",
+        SCREEN_PLAYER => "player",
+        SCREEN_LIBRARY => "library",
+        SCREEN_SETTINGS => "settings",
+        SCREEN_DIAGNOSTICS => "diagnostics",
+        SCREEN_ROOMS => "rooms",
+        _ => "unknown",
+    }
+}
+
+#[cfg(any(test, all(target_os = "android", debug_assertions)))]
+impl AppController {
+    /// B02.2: снимок тестового состояния (только чтение). Без текстов
+    /// сообщений, ключей и персональных данных — только идентификаторы
+    /// навигации/сессии, нужные для проверок.
+    fn debug_state_json(&self) -> String {
+        let state = self.state.borrow();
+        let phase = self.lifecycle.borrow().phase();
+        serde_json::json!({
+            "screen": debug_screen_name(state.screen),
+            "phase": format!("{phase:?}"),
+            "role": state.role.as_str(),
+            "room_id": state.room_id,
+            "connected": state.connected,
+            "has_session": state.session.is_some(),
+            "messages": state.messages.len(),
+            "english": is_english(),
+        })
+        .to_string()
+    }
+}
+
 fn run_with_platform(
     platform: Arc<dyn Platform>,
 ) -> std::result::Result<(), Box<dyn std::error::Error>> {
@@ -6883,6 +6925,10 @@ fn run_with_platform(
         *cell.borrow_mut() = Some(controller.clone());
     });
     register_callbacks(&ui);
+    #[cfg(target_os = "android")]
+    android_a11y::install(&ui);
+    #[cfg(all(target_os = "android", debug_assertions))]
+    debug_state::start(&data_dir, ui.as_weak());
     controller.refresh_rooms();
     controller.refresh_movies();
     controller.refresh_logs();
@@ -8506,5 +8552,46 @@ mod b04 {
         APP.with(|cell| {
             cell.borrow_mut().take();
         });
+    }
+
+    #[test]
+    fn b04_debug_state_json_reflects_screen_phase_and_session() {
+        let harness = Harness::new(1_700_000_000_000);
+        let controller = &harness.controller;
+        let initial: serde_json::Value =
+            serde_json::from_str(&controller.debug_state_json()).unwrap();
+        assert_eq!(initial["screen"], "home");
+        assert_eq!(initial["phase"], "Idle");
+        assert_eq!(initial["connected"], false);
+        assert_eq!(initial["has_session"], false);
+
+        let psk = [31u8; 32];
+        let room = room_id_of_psk(&psk);
+        harness.save_session(&SavedSession::new(
+            Role::Host,
+            room.clone(),
+            "H".into(),
+            psk.to_vec(),
+            65_340,
+            None,
+            None,
+            harness.now(),
+        ));
+        assert!(controller.restore_last_session());
+        controller.go_chat();
+        let running: serde_json::Value =
+            serde_json::from_str(&controller.debug_state_json()).unwrap();
+        assert_eq!(running["screen"], "chat");
+        assert_eq!(running["phase"], "Hosting");
+        assert_eq!(running["role"], "host");
+        assert_eq!(running["room_id"], room.as_str());
+        assert_eq!(running["has_session"], true);
+        assert_eq!(running["messages"], 0);
+
+        controller.shutdown();
+        let closed: serde_json::Value =
+            serde_json::from_str(&controller.debug_state_json()).unwrap();
+        assert_eq!(closed["phase"], "Left");
+        assert_eq!(closed["has_session"], false);
     }
 }

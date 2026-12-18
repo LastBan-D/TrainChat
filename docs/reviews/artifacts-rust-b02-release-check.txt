@@ -1,0 +1,17 @@
+B02 release-vs-debug checks (x86_64, 18.12.2026)
+
+1) Rust JNI symbols (llvm-nm -D):
+debug libtrainchat_app.so:
+  000000000113a790 T Java_dev_trainchat_app_AccessibilityBridge_nativeAction
+  000000000113a9a0 T Java_dev_trainchat_app_AccessibilityBridge_nativeSnapshot
+  000000000113aaf0 T Java_dev_trainchat_app_DebugStateBridge_readState
+release libtrainchat_app.so DebugStateBridge symbols count: 0
+release libtrainchat_app.so contains debug-state.json string: False
+release libtrainchat_app.so AccessibilityBridge symbols: Java_dev_trainchat_app_AccessibilityBridge_nativeAction, Java_dev_trainchat_app_AccessibilityBridge_nativeSnapshot
+
+2) Gradle javac classes:
+debug classes (26): AccessibilityBridge$HostView.class, AccessibilityBridge$Provider.class, AccessibilityBridge$Snapshot.class, AccessibilityBridge.class, DebugStateBridge.class, HotspotState$Attempt.class, HotspotState$Reservation.class, HotspotState.class, MediaStoreBridge.class, NativeBridge.class, PlaybackService.class, PlayerBridge$1.class, PlayerBridge$2.class, PlayerBridge$3.class, PlayerBridge$InterceptingPlayer$CommandSink.class, PlayerBridge$InterceptingPlayer.class, PlayerBridge.class, QrScanActivity.class, ReleaseResponseReader$ResponseTooLargeException.class, ReleaseResponseReader.class, ReplyActivity.class, TrainChatActivity.class, TrainChatService.class, WifiBridge$1.class, WifiBridge$2.class, WifiBridge.class
+release classes (25): AccessibilityBridge$HostView.class, AccessibilityBridge$Provider.class, AccessibilityBridge$Snapshot.class, AccessibilityBridge.class, HotspotState$Attempt.class, HotspotState$Reservation.class, HotspotState.class, MediaStoreBridge.class, NativeBridge.class, PlaybackService.class, PlayerBridge$1.class, PlayerBridge$2.class, PlayerBridge$3.class, PlayerBridge$InterceptingPlayer$CommandSink.class, PlayerBridge$InterceptingPlayer.class, PlayerBridge.class, QrScanActivity.class, ReleaseResponseReader$ResponseTooLargeException.class, ReleaseResponseReader.class, ReplyActivity.class, TrainChatActivity.class, TrainChatService.class, WifiBridge$1.class, WifiBridge$2.class, WifiBridge.class
+release contains DebugStateBridge.class: False
+
+3) Merged manifest components (debug == release): see docs/reviews/2026-12-18-rust-b02-implementation.md

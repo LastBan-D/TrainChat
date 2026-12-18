@@ -33,6 +33,10 @@ rfd = "0.15"
 [target.'cfg(target_os = "android")'.dependencies]
 slint = { version = "=1.19.1", default-features = false, features = ["backend-android-activity-06"] }
 jni = "0.21"
+# B02: мост дерева доступности Slint в Android AccessibilityNodeProvider.
+# i-slint-core должен совпадать по версии с уже собранным через slint 1.19.1,
+# иначе `WindowInner::from_pub`/`ItemRc` относятся к другому экземпляру crate.
+i-slint-core = { version = "=1.19.1", default-features = false }
 
 [build-dependencies]
 slint-build = "=1.19.1"

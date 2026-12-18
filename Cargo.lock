@@ -5399,6 +5399,7 @@ version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
+ "i-slint-core",
  "image",
  "jni 0.21.1",
  "qrcode",

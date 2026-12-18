@@ -127,7 +127,13 @@ component TcButton inherits Rectangle {
     in property <bool> enabled: true;
     in property <bool> compact: false;
     in property <bool> danger: false;
+    in property <string> a11y-id: "";
     callback clicked();
+    accessible-role: button;
+    accessible-id: root.a11y-id;
+    accessible-label: root.text;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { root.clicked(); }
     horizontal-stretch: 1;
     height: compact ? 40px : 48px;
     border-radius: compact ? 20px : 24px;
@@ -153,6 +159,7 @@ component TcButton inherits Rectangle {
             font-weight: 500;
             vertical-alignment: center;
             overflow: elide;
+            accessible-role: none;
         }
     }
     ta := TouchArea {
@@ -165,7 +172,13 @@ component TcTextButton inherits Rectangle {
     in property <string> text;
     in property <bool> enabled: true;
     in property <color> tint: Theme.primary;
+    in property <string> a11y-id: "";
     callback clicked();
+    accessible-role: button;
+    accessible-id: root.a11y-id;
+    accessible-label: root.text;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { root.clicked(); }
     horizontal-stretch: 0;
     height: 40px;
     border-radius: 20px;
@@ -181,6 +194,7 @@ component TcTextButton inherits Rectangle {
             font-size: 14px;
             font-weight: 500;
             vertical-alignment: center;
+            accessible-role: none;
         }
     }
     ta := TouchArea {
@@ -193,7 +207,14 @@ component TcIconButton inherits Rectangle {
     in property <string> icon;
     in property <color> tint: Theme.on-surface-variant;
     in property <bool> enabled: true;
+    in property <string> label: "";
+    in property <string> a11y-id: "";
     callback clicked();
+    accessible-role: button;
+    accessible-id: root.a11y-id;
+    accessible-label: root.label;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { root.clicked(); }
     width: 40px;
     height: 40px;
     border-radius: 20px;
@@ -283,6 +304,7 @@ component TcTopBar inherits Rectangle {
         spacing: 4px;
         cross-axis-alignment: center;
         TcTextButton {
+            a11y-id: "back";
             text: @tr("Назад");
             clicked => { root.back(); }
         }
@@ -297,6 +319,7 @@ component TcTopBar inherits Rectangle {
         }
         if root.action-icon != "" : TcIconButton {
             icon: root.action-icon;
+            label: root.action-text;
             clicked => { root.action(); }
         }
         if root.action-text != "" : TcTextButton {
@@ -312,6 +335,7 @@ component TcOutlinedField inherits Rectangle {
     in property <bool> password: false;
     in property <bool> multiline: false;
     in property <bool> enabled: true;
+    in property <string> a11y-id: "";
     callback edited(string);
     callback accepted(string);
     horizontal-stretch: 1;
@@ -331,6 +355,7 @@ component TcOutlinedField inherits Rectangle {
         font-size: 16px;
         vertical-alignment: root.multiline ? top : center;
         overflow: elide;
+        accessible-role: none;
     }
     TextInput {
         x: 16px;
@@ -345,6 +370,8 @@ component TcOutlinedField inherits Rectangle {
         vertical-alignment: root.multiline ? top : center;
         input-type: root.password ? InputType.password : InputType.text;
         enabled: root.enabled;
+        accessible-id: root.a11y-id;
+        accessible-label: root.placeholder;
         edited => { root.text = self.text; root.edited(self.text); }
         accepted => { root.text = self.text; root.accepted(self.text); }
     }
@@ -354,8 +381,29 @@ component TcSlider inherits Rectangle {
     in-out property <float> value: 0;
     in property <float> minimum: 0;
     in property <float> maximum: 100;
+    in property <float> step: 1;
+    in property <string> label: "";
+    in property <string> value-text: "";
+    in property <string> a11y-id: "";
     callback changed(float);
     callback released(float);
+    accessible-role: slider;
+    accessible-id: root.a11y-id;
+    accessible-label: root.label;
+    accessible-value: root.value-text;
+    accessible-value-minimum: root.minimum;
+    accessible-value-maximum: root.maximum;
+    accessible-value-step: root.step;
+    accessible-action-increment => {
+        root.value = min(root.maximum, root.value + root.step);
+        root.changed(root.value);
+        root.released(root.value);
+    }
+    accessible-action-decrement => {
+        root.value = max(root.minimum, root.value - root.step);
+        root.changed(root.value);
+        root.released(root.value);
+    }
     property <float> ratio: max(0.0, min(1.0, (root.value - root.minimum) / max(0.0001, root.maximum - root.minimum)));
     property <length> pos: 10px + root.ratio * (root.width - 20px);
     function value-for(px: length) -> float {
@@ -412,7 +460,15 @@ component TcSlider inherits Rectangle {
 
 component TcSwitch inherits Rectangle {
     in property <bool> checked: false;
+    in property <string> label: "";
+    in property <string> a11y-id: "";
     callback toggled(bool);
+    accessible-role: switch;
+    accessible-id: root.a11y-id;
+    accessible-label: root.label;
+    accessible-checkable: true;
+    accessible-checked: root.checked;
+    accessible-action-default => { root.toggled(!root.checked); }
     width: 52px;
     height: 32px;
     Rectangle {
@@ -463,6 +519,7 @@ component TcSettingRow inherits Rectangle {
     in property <string> subtitle;
     in property <bool> checked: false;
     in property <bool> tall: false;
+    in property <string> a11y-id: "";
     callback toggled(bool);
     horizontal-stretch: 1;
     height: tall ? 76px : 62px;
@@ -484,6 +541,8 @@ component TcSettingRow inherits Rectangle {
             alignment: center;
             cross-axis-alignment: center;
             TcSwitch {
+                a11y-id: root.a11y-id;
+                label: root.title;
                 checked: root.checked;
                 toggled(c) => { root.toggled(c); }
             }
@@ -763,12 +822,14 @@ export component AppWindow inherits Window {
                                 alignment: start;
                                 spacing: 8px;
                                 if root.connected : TcButton {
+                                    a11y-id: "home_open_player";
                                     text: @tr("Открыть просмотр");
                                     compact: true;
                                     width: 190px;
                                     clicked => { root.go-player(); }
                                 }
                                 if root.connected : TcButton {
+                                    a11y-id: "home_open_chat";
                                     text: root.unread > 0 ? @tr("Чат · {}", root.unread-text) : @tr("Чат");
                                     kind: 1;
                                     compact: true;
@@ -776,12 +837,14 @@ export component AppWindow inherits Window {
                                     clicked => { root.go-chat(); }
                                 }
                                 if !root.connected && root.status-kind == 0 : TcButton {
+                                    a11y-id: "home_start";
                                     text: @tr("Начать");
                                     compact: true;
                                     width: 112px;
                                     clicked => { root.start-sheet = true; }
                                 }
                                 if !root.connected && root.status-kind != 0 : TcButton {
+                                    a11y-id: "home_open_room";
                                     text: @tr("Открыть комнату");
                                     compact: true;
                                     width: 184px;
@@ -816,7 +879,7 @@ export component AppWindow inherits Window {
                                 Text { text: root.current-movie-title; color: Theme.on-surface; font-size: 16px; font-weight: 600; overflow: elide; }
                                 if root.current-movie-meta != "" : Text { text: root.current-movie-meta; color: Theme.on-surface-variant; font-size: 12px; font-weight: 500; overflow: elide; }
                             }
-                            TcButton { text: @tr("Смотреть"); compact: true; horizontal-stretch: 0; clicked => { root.go-player(); } }
+                            TcButton { a11y-id: "home_watch_current"; text: @tr("Смотреть"); compact: true; horizontal-stretch: 0; clicked => { root.go-player(); } }
                         }
                         TouchArea { clicked => { root.go-player(); } }
                     }
@@ -955,6 +1018,7 @@ export component AppWindow inherits Window {
                                     clicked => { root.go-chat(); }
                                 }
                                 TcButton {
+                                    a11y-id: "rooms_close";
                                     text: @tr("Закрыть");
                                     kind: 3;
                                     compact: true;
@@ -975,8 +1039,8 @@ export component AppWindow inherits Window {
                     if !root.has-room : HorizontalLayout {
                         height: 48px;
                         spacing: 12px;
-                        TcButton { text: @tr("Создать комнату"); clicked => { root.go-create(); } }
-                        TcButton { text: @tr("Присоединиться"); kind: 1; clicked => { root.go-join(); } }
+                        TcButton { a11y-id: "rooms_create_room"; text: @tr("Создать комнату"); clicked => { root.go-create(); } }
+                        TcButton { a11y-id: "rooms_join"; text: @tr("Присоединиться"); kind: 1; clicked => { root.go-join(); } }
                     }
 
                     if root.status-kind == 4 && root.status-text != "" : Rectangle {
@@ -1093,11 +1157,13 @@ export component AppWindow inherits Window {
                             }
                         }
                         if root.room-code == "" : TcButton {
+                            a11y-id: "create_room";
                             text: @tr("Создать комнату");
                             icon: Paths.plus;
                             clicked => { root.create-room(); }
                         }
                         if root.room-code == "" : TcButton {
+                            a11y-id: "create_join";
                             text: @tr("Присоединиться");
                             kind: 2;
                             icon: Paths.person;
@@ -1129,7 +1195,7 @@ export component AppWindow inherits Window {
                                 Text { text: @tr("Адрес: {}:{}", root.host-address == "" ? @tr("не определён") : root.host-address, root.port); color: Theme.on-surface-variant; font-size: 12px; horizontal-alignment: center; wrap: word-wrap; }
                                 HorizontalLayout {
                                     alignment: center;
-                                    TcTextButton { text: @tr("Скопировать код комнаты"); clicked => { root.copy-code(); } }
+                                    TcTextButton { a11y-id: "create_copy_code"; text: @tr("Скопировать код комнаты"); clicked => { root.copy-code(); } }
                                 }
                                 Text {
                                     text: @tr("Код содержит ключ шифрования — отправляйте его только гостю.");
@@ -1142,6 +1208,7 @@ export component AppWindow inherits Window {
                                 HorizontalLayout {
                                     alignment: center;
                                     TcTextButton {
+                                        a11y-id: "create_toggle_code";
                                         text: root.show-code ? @tr("Скрыть код") : @tr("Показать код");
                                         clicked => { root.show-code = !root.show-code; }
                                     }
@@ -1192,6 +1259,7 @@ export component AppWindow inherits Window {
                                     height: 40px;
                                     alignment: start;
                                     TcTextButton {
+                                        a11y-id: "host_open_chat";
                                         text: @tr("Открыть комнату");
                                         tint: Theme.on-primary-container;
                                         clicked => { root.go-chat(); }
@@ -1201,6 +1269,7 @@ export component AppWindow inherits Window {
                         }
 
                         if root.room-code != "" : TcButton {
+                            a11y-id: "create_close_room";
                             text: @tr("Закрыть комнату");
                             kind: 1;
                             clicked => {
@@ -1250,8 +1319,8 @@ export component AppWindow inherits Window {
                                     height: 40px;
                                     alignment: start;
                                     spacing: 8px;
-                                    TcButton { text: @tr("Смотреть"); compact: true; width: 130px; clicked => { root.go-player(); } }
-                                    TcButton { text: @tr("Чат"); kind: 2; compact: true; width: 82px; clicked => { root.go-chat(); } }
+                                    TcButton { a11y-id: "room_watch"; text: @tr("Смотреть"); compact: true; width: 130px; clicked => { root.go-player(); } }
+                                    TcButton { a11y-id: "room_chat"; text: @tr("Чат"); kind: 2; compact: true; width: 82px; clicked => { root.go-chat(); } }
                                 }
                             }
                         }
@@ -1301,6 +1370,7 @@ export component AppWindow inherits Window {
                                 }
                                 Text { text: @tr("QR-код комнаты"); color: Theme.on-surface; font-size: 16px; font-weight: 600; horizontal-alignment: center; }
                                 TcButton {
+                                    a11y-id: "join_scan_qr";
                                     text: @tr("Сканировать QR-код");
                                     icon: Paths.camera;
                                     compact: true;
@@ -1324,7 +1394,7 @@ export component AppWindow inherits Window {
                                 HorizontalLayout {
                                     height: 40px;
                                     alignment: center;
-                                    TcTextButton { text: @tr("Повторить"); clicked => { root.join-room(); } }
+                                    TcTextButton { a11y-id: "join_retry"; text: @tr("Повторить"); clicked => { root.join-room(); } }
                                 }
                             }
                         }
@@ -1333,6 +1403,7 @@ export component AppWindow inherits Window {
                             height: 40px;
                             alignment: center;
                             TcTextButton {
+                                a11y-id: "join_toggle_methods";
                                 text: root.join-advanced ? @tr("Скрыть дополнительные способы") : @tr("Другие способы подключения");
                                 clicked => { root.join-advanced = !root.join-advanced; }
                             }
@@ -1343,11 +1414,13 @@ export component AppWindow inherits Window {
                             spacing: 8px;
                             Text { text: @tr("Код комнаты"); color: Theme.on-surface-variant; font-size: 12px; font-weight: 500; }
                             TcOutlinedField {
+                                a11y-id: "join_code";
                                 text <=> root.join-code;
                                 placeholder: @tr("Код комнаты");
                                 accepted(t) => { root.join-room(); }
                             }
                             TcButton {
+                                a11y-id: "join_connect_code";
                                 text: @tr("Подключиться по коду");
                                 kind: 2;
                                 enabled: root.join-code != "";
@@ -1362,11 +1435,13 @@ export component AppWindow inherits Window {
                             }
                             Rectangle { height: 4px; background: transparent; }
                             TcOutlinedField {
+                                a11y-id: "join_host";
                                 text <=> root.join-host;
                                 placeholder: @tr("Адрес хоста, например 192.168.43.1");
                                 accepted(t) => { root.join-room(); }
                             }
                             TcButton {
+                                a11y-id: "join_connect_address";
                                 text: @tr("Подключиться по адресу");
                                 kind: 2;
                                 enabled: root.join-host != "" && root.join-code != "";
@@ -1384,7 +1459,7 @@ export component AppWindow inherits Window {
                         if root.has-room && !root.connected : HorizontalLayout {
                             height: 40px;
                             alignment: center;
-                            TcTextButton { text: @tr("Отменить подключение"); clicked => { root.cancel-join(); } }
+                            TcTextButton { a11y-id: "join_cancel"; text: @tr("Отменить подключение"); clicked => { root.cancel-join(); } }
                         }
                     }
                 }
@@ -1407,7 +1482,7 @@ export component AppWindow inherits Window {
                         padding-right: 4px;
                         spacing: 2px;
                         cross-axis-alignment: center;
-                        TcTextButton { text: @tr("Назад"); clicked => { root.go-back(); } }
+                        TcTextButton { a11y-id: "chat_back"; text: @tr("Назад"); clicked => { root.go-back(); } }
                         VerticalLayout {
                             horizontal-stretch: 1;
                             alignment: center;
@@ -1424,6 +1499,8 @@ export component AppWindow inherits Window {
                         }
                         TcIconButton {
                             icon: Paths.more;
+                            a11y-id: "chat_disconnect";
+                            label: @tr("Отключиться от комнаты");
                             clicked => {
                                 root.dialog-title = @tr("Отключиться от комнаты?");
                                 root.dialog-body = @tr("Комната закроется для всех участников.");
@@ -1489,7 +1566,7 @@ export component AppWindow inherits Window {
                         padding-right: 24px;
                         Text { text: @tr("Пока нет сообщений"); color: Theme.on-surface; font-size: 16px; font-weight: 600; horizontal-alignment: center; }
                         Text { text: @tr("Напишите первым — сообщение появится у собеседника."); color: Theme.on-surface-variant; font-size: 14px; horizontal-alignment: center; wrap: word-wrap; }
-                        if root.connected : TcTextButton { text: @tr("Отправить «Привет!»"); clicked => { root.send-greeting(); } }
+                        if root.connected : TcTextButton { a11y-id: "chat_send_greeting"; text: @tr("Отправить «Привет!»"); clicked => { root.send-greeting(); } }
                     }
 
                     if root.messages.length > 0 : ScrollView {
@@ -1647,7 +1724,7 @@ export component AppWindow inherits Window {
                             Text { text: root.editing ? @tr("Изменение") : @tr("Ответ"); color: Theme.primary; font-size: 12px; font-weight: 500; }
                             Text { text: root.reply-preview; color: Theme.on-surface; font-size: 12px; overflow: elide; }
                         }
-                        TcIconButton { icon: Paths.close; clicked => { root.cancel-composer-mode(); } }
+                        TcIconButton { a11y-id: "chat_cancel_reply"; icon: Paths.close; label: @tr("Отменить ответ"); clicked => { root.cancel-composer-mode(); } }
                     }
 
                     if root.has-pending-image : HorizontalLayout {
@@ -1661,7 +1738,7 @@ export component AppWindow inherits Window {
                             Image { x: 0; y: 0; width: parent.width; height: parent.height; source: root.pending-image; image-fit: cover; }
                         }
                         Text { text: @tr("Фото прикреплено"); color: Theme.on-surface; font-size: 14px; vertical-alignment: center; horizontal-stretch: 1; }
-                        TcIconButton { icon: Paths.close; tint: Theme.error; clicked => { root.cancel-image(); } }
+                        TcIconButton { a11y-id: "chat_remove_photo"; icon: Paths.close; tint: Theme.error; label: @tr("Убрать фото"); clicked => { root.cancel-image(); } }
                     }
 
                     HorizontalLayout {
@@ -1672,8 +1749,9 @@ export component AppWindow inherits Window {
                         padding-bottom: 6px;
                         spacing: 4px;
                         cross-axis-alignment: center;
-                        TcIconButton { icon: Paths.attach; clicked => { root.attach-image(); } }
+                        TcIconButton { a11y-id: "chat_attach_photo"; icon: Paths.attach; label: @tr("Прикрепить фото"); clicked => { root.attach-image(); } }
                         TcOutlinedField {
+                            a11y-id: "chat_message";
                             text <=> root.composer-text;
                             placeholder: @tr("Сообщение");
                             multiline: false;
@@ -1682,6 +1760,15 @@ export component AppWindow inherits Window {
                             accepted(t) => { if (t != "") { root.send-message(); } }
                         }
                         Rectangle {
+                            accessible-role: button;
+                            accessible-id: "chat_send";
+                            accessible-label: root.editing ? @tr("Сохранить изменение") : @tr("Отправить сообщение");
+                            accessible-enabled: root.composer-text != "" || root.has-pending-image;
+                            accessible-action-default => {
+                                if (root.composer-text != "" || root.has-pending-image) {
+                                    root.send-message();
+                                }
+                            }
                             width: 48px;
                             height: 40px;
                             border-radius: 20px;
@@ -1692,6 +1779,7 @@ export component AppWindow inherits Window {
                                 font-size: 20px;
                                 horizontal-alignment: center;
                                 vertical-alignment: center;
+                                accessible-role: none;
                             }
                             TouchArea {
                                 enabled: root.composer-text != "" || root.has-pending-image;
@@ -1793,7 +1881,7 @@ export component AppWindow inherits Window {
                         padding-right: 4px;
                         spacing: 2px;
                         cross-axis-alignment: center;
-                        TcTextButton { text: @tr("Назад"); tint: #FFFFFF; clicked => { root.player-menu = false; root.go-back(); } }
+                        TcTextButton { a11y-id: "player_back"; text: @tr("Назад"); tint: #FFFFFF; clicked => { root.player-menu = false; root.go-back(); } }
                         Text {
                             text: root.media-title != "" ? root.media-title : @tr("Совместный просмотр");
                             color: #FFFFFF;
@@ -1822,7 +1910,7 @@ export component AppWindow inherits Window {
                             }
                             TouchArea { clicked => { root.go-chat(); } }
                         }
-                        TcIconButton { icon: Paths.more; tint: #FFFFFF; clicked => { root.player-menu = !root.player-menu; } }
+                        TcIconButton { a11y-id: "player_menu"; icon: Paths.more; label: @tr("Действия"); tint: #FFFFFF; clicked => { root.player-menu = !root.player-menu; } }
                     }
                     // Участники и их готовность видны и во время просмотра.
                     if root.has-room && root.participants.length > 0 : HorizontalLayout {
@@ -1860,7 +1948,7 @@ export component AppWindow inherits Window {
                         alignment: center;
                         spacing: 8px;
                         Text { text: @tr("Выберите фильм"); color: #FFFFFF; font-size: 20px; font-weight: 600; horizontal-alignment: center; }
-                        TcTextButton { text: @tr("Открыть библиотеку"); tint: #FFFFFF; clicked => { root.go-library(); } }
+                        TcTextButton { a11y-id: "player_open_library"; text: @tr("Открыть библиотеку"); tint: #FFFFFF; clicked => { root.go-library(); } }
                     }
                     // Жесты по видео (MEDIA-06): тап — контролы, двойной тап
                     // по половинам — ∓10 с. На Android область перекрывает
@@ -1895,9 +1983,13 @@ export component AppWindow inherits Window {
                             overflow: elide;
                         }
                         TcSlider {
+                            a11y-id: "player_position";
                             value: root.position-s;
                             minimum: 0;
                             maximum: root.duration-s > 0 ? root.duration-s : 1.0;
+                            step: 5;
+                            label: @tr("Позиция воспроизведения");
+                            value-text: root.position-text;
                             height: 28px;
                             changed(v) => {
                                 root.player-scrubbing = true;
@@ -1915,17 +2007,19 @@ export component AppWindow inherits Window {
                             cross-axis-alignment: center;
                             Text { text: root.position-text; color: #FFFFFF; font-size: 12px; font-weight: 500; vertical-alignment: center; }
                             Rectangle { horizontal-stretch: 1; height: 1px; background: transparent; }
-                            TcTextButton { text: "−10"; tint: #FFFFFF; clicked => { root.player-skip(-10000); } }
+                            TcTextButton { a11y-id: "player_skip_back"; text: "−10"; tint: #FFFFFF; clicked => { root.player-skip(-10000); } }
                             TcIconButton {
                                 icon: root.playing ? Paths.pause : Paths.play;
+                                label: root.playing ? @tr("Пауза") : @tr("Воспроизвести");
                                 tint: #FFFFFF;
                                 width: 44px;
                                 height: 44px;
                                 clicked => { if (root.playing) { root.player-pause(); } else { root.player-play(); } }
                             }
-                            TcTextButton { text: "+10"; tint: #FFFFFF; clicked => { root.player-skip(10000); } }
+                            TcTextButton { a11y-id: "player_skip_forward"; text: "+10"; tint: #FFFFFF; clicked => { root.player-skip(10000); } }
                             TcIconButton {
                                 icon: root.player-fullscreen ? Paths.fullscreen-exit : Paths.fullscreen;
+                                label: root.player-fullscreen ? @tr("Выйти из полноэкранного режима") : @tr("Полный экран");
                                 tint: #FFFFFF;
                                 width: 44px;
                                 height: 44px;
@@ -1968,14 +2062,14 @@ export component AppWindow inherits Window {
                                     overflow: elide;
                                 }
                             }
-                            TcTextButton { text: @tr("Развернуть чат"); clicked => { root.go-chat(); } }
+                            TcTextButton { a11y-id: "player_expand_chat"; text: @tr("Развернуть чат"); clicked => { root.go-chat(); } }
                         }
                         HorizontalLayout {
                             height: 48px;
                             padding-right: 12px;
                             alignment: end;
                             cross-axis-alignment: center;
-                            TcTextButton { text: @tr("Открыть чат"); clicked => { root.go-chat(); } }
+                            TcTextButton { a11y-id: "player_open_chat"; text: @tr("Открыть чат"); clicked => { root.go-chat(); } }
                         }
                     }
                 }
@@ -2041,7 +2135,7 @@ export component AppWindow inherits Window {
                         width: 40px; height: 40px; background: transparent;
                         TcIcon { icon: Paths.list; tint: Theme.on-surface-variant; x: 8px; y: 8px; width: 24px; height: 24px; }
                     }
-                    TcIconButton { icon: Paths.plus; tint: Theme.on-surface; clicked => { root.pick-movie(); } }
+                    TcIconButton { a11y-id: "library_add_movie"; icon: Paths.plus; label: @tr("Добавить фильм"); tint: Theme.on-surface; clicked => { root.pick-movie(); } }
                 }
                 HorizontalLayout {
                     padding-left: 16px;
@@ -2080,6 +2174,7 @@ export component AppWindow inherits Window {
                     spacing: 8px;
                     Text { text: root.library-count-text; color: Theme.on-surface-variant; font-size: 12px; font-weight: 500; vertical-alignment: center; horizontal-stretch: 1; }
                     TcTextButton {
+                        a11y-id: "library_scan";
                         text: root.library-scanning ? @tr("Сканирование…") : @tr("Сканировать");
                         enabled: !root.library-scanning;
                         clicked => { root.scan-library(); }
@@ -2111,6 +2206,7 @@ export component AppWindow inherits Window {
                             color: Theme.on-surface-variant; font-size: 14px; horizontal-alignment: center; wrap: word-wrap;
                         }
                         TcButton {
+                            a11y-id: "library_search_action";
                             text: root.library-query != "" ? @tr("Сбросить поиск") : @tr("Добавить фильм");
                             kind: 2;
                             compact: true;
@@ -2208,9 +2304,13 @@ export component AppWindow inherits Window {
                                     Text { text: root.audio-offset-label; color: Theme.primary; font-size: 14px; font-weight: 500; vertical-alignment: center; }
                                 }
                                 TcSlider {
+                                    a11y-id: "settings_audio_offset";
                                     value: root.audio-offset-ms;
                                     minimum: -500;
                                     maximum: 500;
+                                    step: 10;
+                                    label: @tr("Сдвиг звука");
+                                    value-text: root.audio-offset-label;
                                     height: 44px;
                                     changed(v) => { root.audio-offset-ms = round(v); }
                                     released(v) => { root.audio-offset-ms = round(v); root.set-audio-offset(round(v)); }
@@ -2225,6 +2325,7 @@ export component AppWindow inherits Window {
                             border-radius: 18px;
                             background: Theme.surface-container;
                             TcSettingRow {
+                                a11y-id: "settings_notify_text";
                                 title: @tr("Текст в уведомлениях");
                                 subtitle: @tr("Показывать текст сообщения в уведомлении");
                                 checked: root.show-text-notifications;
@@ -2239,12 +2340,14 @@ export component AppWindow inherits Window {
                             background: Theme.surface-container;
                             VerticalLayout {
                                 TcSettingRow {
+                                    a11y-id: "settings_keep_awake";
                                     title: @tr("Не гасить экран в плеере");
                                     subtitle: @tr("Пока идёт воспроизведение");
                                     checked: root.keep-awake;
                                     toggled(c) => { root.keep-awake = c; root.set-keep-awake(c); }
                                 }
                                 TcSettingRow {
+                                    a11y-id: "settings_power_saving";
                                     title: @tr("Экономия батареи");
                                     subtitle: @tr("Реже якоря и пинги во время просмотра");
                                     checked: root.power-saving;
@@ -2252,6 +2355,7 @@ export component AppWindow inherits Window {
                                 }
                                 TcSettingRow {
                                     tall: true;
+                                    a11y-id: "settings_pause_background";
                                     title: @tr("Пауза в фоне");
                                     subtitle: @tr("Останавливать видео при сворачивании приложения");
                                     checked: root.pause-in-background;
@@ -2266,6 +2370,7 @@ export component AppWindow inherits Window {
                             border-radius: 18px;
                             background: Theme.surface-container;
                             TcSettingRow {
+                                a11y-id: "settings_dark";
                                 title: @tr("Тёмная тема");
                                 subtitle: @tr("Тёмные цвета интерфейса");
                                 checked: root.dark;
@@ -2288,18 +2393,21 @@ export component AppWindow inherits Window {
                                     spacing: 8px;
                                     height: 40px;
                                     TcButton {
+                                        a11y-id: "settings_lang_system";
                                         text: @tr("Система");
                                         kind: root.language == 0 ? 1 : 2;
                                         compact: true;
                                         clicked => { root.set-language(0); }
                                     }
                                     TcButton {
+                                        a11y-id: "settings_lang_ru";
                                         text: @tr("Русский");
                                         kind: root.language == 1 ? 1 : 2;
                                         compact: true;
                                         clicked => { root.set-language(1); }
                                     }
                                     TcButton {
+                                        a11y-id: "settings_lang_en";
                                         text: "English";
                                         kind: root.language == 2 ? 1 : 2;
                                         compact: true;
@@ -2323,6 +2431,7 @@ export component AppWindow inherits Window {
                                     height: 40px;
                                     Text { text: @tr("Переписка защищена"); color: Theme.on-surface; font-size: 14px; horizontal-stretch: 1; vertical-alignment: center; }
                                     TcTextButton {
+                                        a11y-id: "settings_crypto_details";
                                         text: root.crypto-expanded ? @tr("Скрыть") : @tr("Подробнее");
                                         clicked => { root.crypto-expanded = !root.crypto-expanded; }
                                     }
@@ -2347,6 +2456,7 @@ export component AppWindow inherits Window {
                                 alignment: start;
                                 spacing: 0px;
                                 TcButton {
+                                    a11y-id: "settings_clear_messages";
                                     text: @tr("Очистить историю сообщений");
                                     kind: 3;
                                     compact: true;
@@ -2361,6 +2471,7 @@ export component AppWindow inherits Window {
                                     }
                                 }
                                 TcButton {
+                                    a11y-id: "settings_clear_rooms";
                                     text: @tr("Очистить историю комнат");
                                     kind: 3;
                                     compact: true;
@@ -2375,6 +2486,7 @@ export component AppWindow inherits Window {
                                     }
                                 }
                                 if root.has-room : TcButton {
+                                    a11y-id: "settings_disconnect_peer";
                                     text: @tr("Отключиться от собеседника");
                                     kind: 3;
                                     compact: true;
@@ -2402,7 +2514,7 @@ export component AppWindow inherits Window {
                                 alignment: start;
                                 spacing: 8px;
                                 Text { text: @tr("Журнал подключения, адреса и смещение часов."); color: Theme.on-surface-variant; font-size: 12px; wrap: word-wrap; }
-                                TcButton { text: @tr("Открыть диагностику"); clicked => { root.go-diagnostics(); } }
+                                TcButton { a11y-id: "settings_open_diagnostics"; text: @tr("Открыть диагностику"); clicked => { root.go-diagnostics(); } }
                             }
                         }
 
@@ -2418,6 +2530,7 @@ export component AppWindow inherits Window {
                                 spacing: 8px;
                                 Text { text: @tr("По нажатию — один запрос к GitHub Releases. Автоматических проверок нет."); color: Theme.on-surface-variant; font-size: 12px; wrap: word-wrap; }
                                 TcButton {
+                                    a11y-id: "settings_check_updates";
                                     text: root.update-checking ? @tr("Проверяем…") : @tr("Проверить обновления");
                                     enabled: !root.update-checking;
                                     clicked => { root.check-updates(); }
@@ -2518,7 +2631,7 @@ export component AppWindow inherits Window {
                             }
                         }
 
-                        TcButton { text: @tr("Поделиться журналом"); clicked => { root.share-logs(); } }
+                        TcButton { a11y-id: "diagnostics_share_logs"; text: @tr("Поделиться журналом"); clicked => { root.share-logs(); } }
                         Rectangle { height: 8px; background: transparent; }
                     }
                 }
@@ -2541,6 +2654,12 @@ export component AppWindow inherits Window {
             spacing: 0px;
 
             Rectangle {
+                accessible-role: button;
+                accessible-id: "nav_home";
+                accessible-label: @tr("Главная");
+                accessible-item-selectable: true;
+                accessible-item-selected: root.screen == 0;
+                accessible-action-default => { root.go-home(); }
                 horizontal-stretch: 1;
                 height: parent.height;
                 background: transparent;
@@ -2552,11 +2671,17 @@ export component AppWindow inherits Window {
                         background: root.screen == 0 ? Theme.primary-container : transparent;
                         TcIcon { icon: Paths.home; tint: root.screen == 0 ? Theme.on-primary-container : Theme.on-surface-variant; x: 20px; y: 4px; width: 24px; height: 24px; }
                     }
-                    Text { text: @tr("Главная"); color: root.screen == 0 ? Theme.primary : Theme.on-surface-variant; font-size: 12px; font-weight: 500; horizontal-alignment: center; }
+                    Text { text: @tr("Главная"); color: root.screen == 0 ? Theme.primary : Theme.on-surface-variant; font-size: 12px; font-weight: 500; horizontal-alignment: center; accessible-role: none; }
                 }
                 TouchArea { clicked => { root.go-home(); } }
             }
             Rectangle {
+                accessible-role: button;
+                accessible-id: "nav_library";
+                accessible-label: @tr("Библиотека");
+                accessible-item-selectable: true;
+                accessible-item-selected: root.screen == 5;
+                accessible-action-default => { root.go-library(); }
                 horizontal-stretch: 1;
                 height: parent.height;
                 background: transparent;
@@ -2568,11 +2693,17 @@ export component AppWindow inherits Window {
                         background: root.screen == 5 ? Theme.primary-container : transparent;
                         TcIcon { icon: Paths.list; tint: root.screen == 5 ? Theme.on-primary-container : Theme.on-surface-variant; x: 20px; y: 4px; width: 24px; height: 24px; }
                     }
-                    Text { text: @tr("Библиотека"); color: root.screen == 5 ? Theme.primary : Theme.on-surface-variant; font-size: 12px; font-weight: 500; horizontal-alignment: center; }
+                    Text { text: @tr("Библиотека"); color: root.screen == 5 ? Theme.primary : Theme.on-surface-variant; font-size: 12px; font-weight: 500; horizontal-alignment: center; accessible-role: none; }
                 }
                 TouchArea { clicked => { root.go-library(); } }
             }
             Rectangle {
+                accessible-role: button;
+                accessible-id: "nav_rooms";
+                accessible-label: @tr("Комнаты");
+                accessible-item-selectable: true;
+                accessible-item-selected: root.screen == 8;
+                accessible-action-default => { root.go-rooms(); }
                 horizontal-stretch: 1;
                 height: parent.height;
                 background: transparent;
@@ -2584,11 +2715,17 @@ export component AppWindow inherits Window {
                         background: root.screen == 8 ? Theme.primary-container : transparent;
                         TcIcon { icon: Paths.person; tint: root.screen == 8 ? Theme.on-primary-container : Theme.on-surface-variant; x: 20px; y: 4px; width: 24px; height: 24px; }
                     }
-                    Text { text: @tr("Комнаты"); color: root.screen == 8 ? Theme.primary : Theme.on-surface-variant; font-size: 12px; font-weight: 500; horizontal-alignment: center; }
+                    Text { text: @tr("Комнаты"); color: root.screen == 8 ? Theme.primary : Theme.on-surface-variant; font-size: 12px; font-weight: 500; horizontal-alignment: center; accessible-role: none; }
                 }
                 TouchArea { clicked => { root.go-rooms(); } }
             }
             Rectangle {
+                accessible-role: button;
+                accessible-id: "nav_settings";
+                accessible-label: @tr("Настройки");
+                accessible-item-selectable: true;
+                accessible-item-selected: root.screen == 6;
+                accessible-action-default => { root.go-settings(); }
                 horizontal-stretch: 1;
                 height: parent.height;
                 background: transparent;
@@ -2600,7 +2737,7 @@ export component AppWindow inherits Window {
                         background: root.screen == 6 ? Theme.primary-container : transparent;
                         TcIcon { icon: Paths.settings; tint: root.screen == 6 ? Theme.on-primary-container : Theme.on-surface-variant; x: 20px; y: 4px; width: 24px; height: 24px; }
                     }
-                    Text { text: @tr("Настройки"); color: root.screen == 6 ? Theme.primary : Theme.on-surface-variant; font-size: 12px; font-weight: 500; horizontal-alignment: center; }
+                    Text { text: @tr("Настройки"); color: root.screen == 6 ? Theme.primary : Theme.on-surface-variant; font-size: 12px; font-weight: 500; horizontal-alignment: center; accessible-role: none; }
                 }
                 TouchArea { clicked => { root.go-settings(); } }
             }
@@ -2636,11 +2773,13 @@ export component AppWindow inherits Window {
                 Text { text: @tr("Создайте комнату на этом телефоне или присоединитесь к уже открытой."); color: Theme.on-surface-variant; font-size: 14px; wrap: word-wrap; }
                 Rectangle { height: 4px; background: transparent; }
                 TcButton {
+                    a11y-id: "sheet_create_room";
                     text: @tr("Создать комнату");
                     icon: Paths.plus;
                     clicked => { root.start-sheet = false; root.go-create(); }
                 }
                 TcButton {
+                    a11y-id: "sheet_join";
                     text: @tr("Присоединиться");
                     kind: 2;
                     icon: Paths.person;
@@ -2675,8 +2814,8 @@ export component AppWindow inherits Window {
                     height: 40px;
                     alignment: end;
                     spacing: 4px;
-                    TcTextButton { text: @tr("Отмена"); clicked => { root.dialog-visible = false; } }
-                    TcTextButton { text: root.dialog-confirm-text; tint: root.dialog-danger ? Theme.error : Theme.primary; clicked => { root.dialog-confirm(); } }
+                    TcTextButton { a11y-id: "dialog_cancel"; text: @tr("Отмена"); clicked => { root.dialog-visible = false; } }
+                    TcTextButton { a11y-id: "dialog_confirm"; text: root.dialog-confirm-text; tint: root.dialog-danger ? Theme.error : Theme.primary; clicked => { root.dialog-confirm(); } }
                 }
             }
         }
@@ -2739,8 +2878,8 @@ export component AppWindow inherits Window {
                     height: 40px;
                     alignment: end;
                     spacing: 8px;
-                    TcTextButton { text: @tr("Отклонить"); tint: Theme.error; clicked => { root.reject-join(); } }
-                    TcButton { text: @tr("Подключить"); compact: true; width: 132px; clicked => { root.approve-join(); } }
+                    TcTextButton { a11y-id: "join_request_reject"; text: @tr("Отклонить"); tint: Theme.error; clicked => { root.reject-join(); } }
+                    TcButton { a11y-id: "join_request_approve"; text: @tr("Подключить"); compact: true; width: 132px; clicked => { root.approve-join(); } }
                 }
             }
         }

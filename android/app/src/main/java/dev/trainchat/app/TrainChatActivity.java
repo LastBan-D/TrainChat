@@ -21,6 +21,7 @@ public class TrainChatActivity extends NativeActivity {
     protected void onCreate(Bundle savedInstanceState) {
         NativeBridge.init(this);
         super.onCreate(savedInstanceState);
+        AccessibilityBridge.install(this);
         // С targetSdk 36 системный жест «Назад» на Android 16+ не вызывает
         // onBackPressed: регистрируем современный callback. Для старых API
         // остаётся переопределённый onBackPressed ниже.
@@ -34,6 +35,7 @@ public class TrainChatActivity extends NativeActivity {
 
     @Override
     protected void onDestroy() {
+        AccessibilityBridge.uninstall(this);
         if (Build.VERSION.SDK_INT >= 33 && backCallback != null) {
             getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(backCallback);
             backCallback = null;

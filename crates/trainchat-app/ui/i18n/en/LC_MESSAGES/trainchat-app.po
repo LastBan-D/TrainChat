@@ -547,3 +547,36 @@ msgstr "Connect"
 
 msgid "Отправить снова"
 msgstr "Send again"
+
+msgid "Отключиться от комнаты"
+msgstr "Disconnect from room"
+
+msgid "Отменить ответ"
+msgstr "Cancel reply"
+
+msgid "Убрать фото"
+msgstr "Remove photo"
+
+msgid "Прикрепить фото"
+msgstr "Attach photo"
+
+msgid "Сохранить изменение"
+msgstr "Save changes"
+
+msgid "Отправить сообщение"
+msgstr "Send message"
+
+msgid "Действия"
+msgstr "Actions"
+
+msgid "Позиция воспроизведения"
+msgstr "Playback position"
+
+msgid "Пауза"
+msgstr "Pause"
+
+msgid "Воспроизвести"
+msgstr "Play"
+
+msgid "Полный экран"
+msgstr "Full screen"

@@ -17,8 +17,9 @@ pub extern "system" fn Java_dev_trainchat_app_NativeBridge_nativeInitClasses<'lo
     player: JClass<'local>,
     wifi: JClass<'local>,
     media: JClass<'local>,
+    accessibility: JClass<'local>,
 ) {
-    let result = register_java_classes(&mut env, bridge, player, wifi, media);
+    let result = register_java_classes(&mut env, bridge, player, wifi, media, accessibility);
     if result.is_err() {
         clear_pending_exception(&mut env);
         eprintln!("[TrainChat][JNI] не удалось зарегистрировать классы Android-моста");
@@ -32,6 +33,7 @@ pub fn android_main(app: slint::android::AndroidApp) {
         .unwrap_or_else(|| std::path::PathBuf::from("."));
     let vm_ptr = app.vm_as_ptr();
 
+    crate::android_a11y::set_vm(vm_ptr);
     if let Err(_error) = slint::android::init(app) {
         eprintln!("TrainChat: ошибка инициализации Slint");
         return;
@@ -150,6 +152,61 @@ pub extern "system" fn Java_dev_trainchat_app_NativeBridge_nativeOnBackPressed<'
 ) -> jni::sys::jboolean {
     push_android_event(PlatformEvent::BackPressed);
     JNI_TRUE
+}
+
+/// B02: последний JSON-снимок дерева доступности для Java-провайдера.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_trainchat_app_AccessibilityBridge_nativeSnapshot<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+) -> jni::sys::jstring {
+    let snapshot = crate::android_a11y::snapshot_json();
+    match env.new_string(snapshot) {
+        Ok(value) => value.into_raw(),
+        Err(_) => {
+            clear_pending_exception(&mut env);
+            std::ptr::null_mut()
+        }
+    }
+}
+
+/// B02: действие доступности над виртуальным узлом (выполняется в очереди
+/// событий Slint). Возвращает `true`, если действие известно и принято.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_trainchat_app_AccessibilityBridge_nativeAction<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    virtual_view_id: jni::sys::jint,
+    action: JString<'local>,
+    argument: JString<'local>,
+) -> jni::sys::jboolean {
+    let Some(action) = java_string(&mut env, &action) else {
+        clear_pending_exception(&mut env);
+        return JNI_FALSE;
+    };
+    let argument = java_string(&mut env, &argument).unwrap_or_default();
+    clear_pending_exception(&mut env);
+    if crate::android_a11y::perform_action(virtual_view_id, &action, &argument) {
+        JNI_TRUE
+    } else {
+        JNI_FALSE
+    }
+}
+
+#[cfg(debug_assertions)]
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_trainchat_app_DebugStateBridge_readState<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+) -> jni::sys::jstring {
+    let json = crate::debug_state::snapshot();
+    match env.new_string(json) {
+        Ok(value) => value.into_raw(),
+        Err(_) => {
+            clear_pending_exception(&mut env);
+            std::ptr::null_mut()
+        }
+    }
 }
 
 #[allow(dead_code)]

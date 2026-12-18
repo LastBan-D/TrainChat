@@ -125,7 +125,8 @@ public final class NativeBridge {
                 NativeBridge.class,
                 PlayerBridge.class,
                 WifiBridge.class,
-                MediaStoreBridge.class);
+                MediaStoreBridge.class,
+                AccessibilityBridge.class);
         createNotificationChannels(activity);
         // NOTIF-02: POST_NOTIFICATIONS запрашиваем только после подключения
         // (см. ensureNotificationPermission в startForegroundService), а не при старте.
@@ -927,7 +928,8 @@ public final class NativeBridge {
             Class<?> bridge,
             Class<?> player,
             Class<?> wifi,
-            Class<?> media);
+            Class<?> media,
+            Class<?> accessibility);
     public static native void nativeOnQrScanned(String code);
     public static native void nativeOnImagePicked(byte[] data);
     public static native void nativeOnVideoPicked(
