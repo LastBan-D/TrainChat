@@ -5,6 +5,7 @@
 
 #[cfg(target_os = "android")]
 mod android_entry;
+mod controller_core;
 pub mod engine;
 pub mod events;
 pub mod media_util;
@@ -17,7 +18,7 @@ slint::include_modules!();
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -40,6 +41,7 @@ use trainchat_core::proto::{
 };
 use trainchat_core::storage::{CleanupOutcome, Store};
 
+use controller_core::{EventScope, SessionLifecycle};
 use engine::{GuestConfig, HOST_ID, HostConfig, SessionHandle, build_anchor_message};
 use events::{AppEvent, ConnectionStatus, HostReady, now_millis};
 use media_util::{
@@ -1196,10 +1198,13 @@ struct AppController {
     store: Arc<Mutex<Store>>,
     engine: engine::NetworkEngine,
     events_tx: mpsc::UnboundedSender<AppEvent>,
-    /// Поколение активной сессии. События движка проходят через отдельный
-    /// канал и пересылаются в UI, только пока их поколение актуально: так
-    /// запоздавшие события остановленной сессии не ломают новую комнату.
-    session_epoch: Arc<AtomicU64>,
+    /// B04: поколение и фаза активной сессии. События движка проходят через
+    /// отдельный канал и пересылаются в UI, только пока их поколение
+    /// актуально: так запоздавшие события остановленной сессии не ломают
+    /// новую комнату, а после закрытия окна события отбрасываются все.
+    lifecycle: RefCell<SessionLifecycle>,
+    /// B04: источник времени для контроллера (в тестах подменяется).
+    clock: Arc<dyn Fn() -> i64 + Send + Sync>,
     image_jobs: Arc<AtomicUsize>,
     /// CHAT-03: занят ли единственный фоновый поток декодирования превью
     /// истории — новые задачи копятся в очереди состояния и подхватываются
@@ -1225,7 +1230,7 @@ struct AppController {
     state: RefCell<UiState>,
 }
 
-fn build_item(state: &mut UiState, message: &ChatMessage) -> MessageItem {
+fn build_item(state: &mut UiState, message: &ChatMessage, now_millis: i64) -> MessageItem {
     let (reply_author, reply_text) = match message
         .reply_to
         .as_ref()
@@ -1273,7 +1278,7 @@ fn build_item(state: &mut UiState, message: &ChatMessage) -> MessageItem {
         .map(|other| other.sent_at_millis)
         .max();
     let date_label = if chat_show_date_label(previous_millis, message.sent_at_millis) {
-        chat_date_label(message.sent_at_millis, now_millis(), is_english())
+        chat_date_label(message.sent_at_millis, now_millis, is_english())
     } else {
         String::new()
     };
@@ -1450,6 +1455,24 @@ impl AppController {
         self.ui.upgrade()
     }
 
+    /// B04: время контроллера. В проде — системные часы, в тестах — подставные.
+    fn now_millis(&self) -> i64 {
+        (self.clock)()
+    }
+
+    /// B04: событие комнаты применяется только к активной сессии и только
+    /// к её текущей комнате.
+    fn accepts_room_event(&self, event_room: &str) -> bool {
+        let current_room = self.state.borrow().room_id.clone();
+        self.lifecycle
+            .borrow()
+            .decide(EventScope::Room {
+                event_room,
+                current_room: &current_room,
+            })
+            .apply
+    }
+
     fn toast(&self, text: impl Into<String>) {
         let text: String = text.into();
         if let Some(ui) = self.ui() {
@@ -1472,7 +1495,7 @@ impl AppController {
         {
             let mut state = self.state.borrow_mut();
             // CHAT-04: граница сессии для досылки `Failed` (см. `next_session_boundary`).
-            let now = now_millis();
+            let now = self.now_millis();
             state.chat_session_boundary =
                 next_session_boundary(state.chat_session_boundary, &status, now);
             state.connection_status = status;
@@ -1550,6 +1573,7 @@ impl AppController {
         self.refresh_sync_label();
         let rows: Vec<(usize, MessageItem)> = {
             let mut state = self.state.borrow_mut();
+            let now_millis = self.now_millis();
             let ids: Vec<(String, usize)> = state
                 .message_rows
                 .iter()
@@ -1561,7 +1585,7 @@ impl AppController {
                     // build_item читает превью из кэша и предшественников из
                     // state.messages: клон сообщения нужен, чтобы не держать
                     // вложенное заимствование на время сборки строки.
-                    let item = build_item(&mut state, &message);
+                    let item = build_item(&mut state, &message, now_millis);
                     rows.push((row, item));
                 }
             }
@@ -2026,13 +2050,16 @@ impl AppController {
         }
     }
 
-    /// Создаёт канал событий для новой сессии. Все события старого поколения
-    /// после этого отбрасываются, даже если его задача ещё не успела завершиться.
+    /// Создаёт канал событий для новой сессии. Поколение уже выделено
+    /// `SessionLifecycle::start_host/start_join`; события старого поколения
+    /// после этого отбрасываются, даже если его задача ещё не завершилась.
     fn new_session_events(&self) -> mpsc::UnboundedSender<AppEvent> {
-        let epoch = self.session_epoch.fetch_add(1, Ordering::SeqCst) + 1;
+        let (epoch, gate) = {
+            let lifecycle = self.lifecycle.borrow();
+            (lifecycle.epoch(), lifecycle.epoch_handle())
+        };
         let (tx, mut rx) = mpsc::unbounded_channel::<AppEvent>();
         let forward = self.events_tx.clone();
-        let gate = self.session_epoch.clone();
         self.engine.runtime().spawn(async move {
             while let Some(event) = rx.recv().await {
                 if gate.load(Ordering::SeqCst) != epoch {
@@ -2072,7 +2099,7 @@ impl AppController {
                 port,
                 host_address,
                 host_signing_key,
-                now_millis(),
+                self.now_millis(),
             )
             .save(&store);
         }
@@ -2149,24 +2176,35 @@ impl AppController {
     /// гостя заново подключается к сохранённому адресу, для хоста — открывает
     /// тот же порт и ждёт гостя. Возвращает true, если сессия запущена.
     fn restore_last_session(&self) -> bool {
+        // B04: закрытое окно терминально — восстановление невозможно.
+        if self.lifecycle.borrow().is_closed() {
+            return false;
+        }
         if self.state.borrow().session.is_some() {
             return true;
         }
         let saved = match self.store.lock() {
-            Ok(store) => SavedSession::load(&store, now_millis()),
+            Ok(store) => SavedSession::load(&store, self.now_millis()),
             Err(_) => None,
         };
         let Some(saved) = saved else {
             return false;
         };
+        // B04.1: явная фаза восстановления; запуск сессии ниже переведёт её
+        // в Hosting/Joining, а при отказе вернём Idle.
+        self.lifecycle.borrow_mut().begin_restore();
         self.log(
             LogLevel::Info,
             tr!("восстановление комнаты", "restoring room"),
         );
-        match saved.role {
+        let started = match saved.role {
             Role::Host => self.restore_host_session(saved),
             Role::Guest => self.restore_guest_session(saved),
+        };
+        if !started {
+            self.lifecycle.borrow_mut().finish_restore();
         }
+        started
     }
 
     fn restore_host_session(&self, saved: SavedSession) -> bool {
@@ -2198,7 +2236,7 @@ impl AppController {
             self.clear_saved_session();
             return false;
         };
-        payload.host_address = Some(host);
+        payload.host_address = Some(host.clone());
         payload.host_signing_key = saved.host_signing_key.clone();
         let Ok(code) = payload.encode() else {
             self.clear_saved_session();
@@ -2209,8 +2247,14 @@ impl AppController {
             ui.set_join_host("".into());
             ui.set_join_port(saved.port.to_string().into());
         }
-        self.join_room();
-        let started = self.state.borrow().session.is_some();
+        let started = self.start_guest_room(
+            host,
+            saved.port,
+            psk,
+            payload.display_name.clone(),
+            saved.host_signing_key.clone(),
+            None,
+        );
         if started {
             self.log(
                 LogLevel::Info,
@@ -2248,10 +2292,12 @@ impl AppController {
         }
         let memory = self.state.borrow_mut().pending_reply.take();
         let decision = match self.store.lock() {
-            Ok(store) => decide_pending_reply(memory.clone(), &store, &room_id, now_millis()),
+            Ok(store) => decide_pending_reply(memory.clone(), &store, &room_id, self.now_millis()),
             Err(_) => match memory.clone() {
                 Some(reply) if reply.room_id != room_id => PendingReplyDecision::OtherRoom,
-                Some(reply) if reply.is_usable(now_millis()) => PendingReplyDecision::Send(reply),
+                Some(reply) if reply.is_usable(self.now_millis()) => {
+                    PendingReplyDecision::Send(reply)
+                }
                 _ => PendingReplyDecision::None,
             },
         };
@@ -2277,7 +2323,7 @@ impl AppController {
                             &store,
                             &reply.room_id,
                             &reply.action_id,
-                            now_millis(),
+                            self.now_millis(),
                         );
                     }
                     self.platform.cancel_chat_notification();
@@ -2324,7 +2370,7 @@ impl AppController {
         }
         // Инвалидируем события сессии до её остановки: задача движка может
         // завершаться асинхронно (например, посреди рукопожатия).
-        self.session_epoch.fetch_add(1, Ordering::SeqCst);
+        self.lifecycle.borrow_mut().leave();
         let session = self.state.borrow_mut().session.take();
         if let Some(session) = session {
             session.stop();
@@ -2459,6 +2505,9 @@ impl AppController {
         psk: [u8; PSK_SIZE],
         preferred_port: u16,
     ) {
+        if self.lifecycle.borrow().is_closed() {
+            return;
+        }
         let settings = self.settings_snapshot();
         let display_name: String = settings.device_name.chars().take(32).collect();
         let display_name = if display_name.trim().is_empty() {
@@ -2535,6 +2584,9 @@ impl AppController {
         }
         self.update_current_movie_ui();
         self.refresh_sync_label();
+        let Some(_session) = self.lifecycle.borrow_mut().start_host(&room_id) else {
+            return;
+        };
         let cfg = HostConfig {
             room_id,
             psk,
@@ -2657,8 +2709,6 @@ impl AppController {
                 }
             }
         };
-        let port = payload.port;
-        let psk = payload.psk;
         // NET-02: если в QR есть SSID/пароль точки хоста, гость сначала
         // подключается к этой Wi-Fi сети (движок), затем — обычный TCP.
         let wifi_credentials = match (&payload.wifi_ssid, &payload.wifi_password) {
@@ -2668,6 +2718,30 @@ impl AppController {
             }),
             _ => None,
         };
+        self.start_guest_room(
+            host,
+            payload.port,
+            payload.psk,
+            payload.display_name.clone(),
+            payload.host_signing_key.clone(),
+            wifi_credentials,
+        );
+    }
+
+    /// Запуск гостевой сессии из уже разобранных параметров приглашения
+    /// (B04: отделено от чтения UI, чтобы контроллер тестировался без Slint).
+    fn start_guest_room(
+        &self,
+        host: String,
+        port: u16,
+        psk: [u8; PSK_SIZE],
+        host_name: String,
+        host_signing_key: Option<Vec<u8>>,
+        wifi_credentials: Option<WifiCredentials>,
+    ) -> bool {
+        if self.lifecycle.borrow().is_closed() {
+            return false;
+        }
         self.stop_session();
         self.clear_chat_state();
         self.reset_room_ui();
@@ -2693,15 +2767,14 @@ impl AppController {
             .find(|room| room.id == room_id)
             .cloned();
         let existing_name = existing.as_ref().map(|room| room.name.clone());
-        let pinned_host_key = payload.host_signing_key.clone().or_else(|| {
+        let pinned_host_key = host_signing_key.or_else(|| {
             existing
                 .as_ref()
                 .and_then(|room| room.host_signing_key.clone())
                 .filter(|key| validate_public_key(key))
         });
-        let now = now_millis();
-        let room_name =
-            existing_name.unwrap_or_else(|| tr!("Комната {}", "Room {}", payload.display_name));
+        let now = self.now_millis();
+        let room_name = existing_name.unwrap_or_else(|| tr!("Комната {}", "Room {}", host_name));
         let room = RoomSummary {
             id: room_id.clone(),
             name: room_name.clone(),
@@ -2764,6 +2837,9 @@ impl AppController {
         }
         self.apply_status(ConnectionStatus::Connecting);
         self.refresh_sync_label();
+        let Some(_session) = self.lifecycle.borrow_mut().start_join(&room_id) else {
+            return false;
+        };
         let cfg = GuestConfig {
             room_id: room_id.clone(),
             psk,
@@ -2793,7 +2869,7 @@ impl AppController {
         self.platform.set_foreground_service(
             true,
             tr!("TrainChat: подключение", "TrainChat: connecting"),
-            &format!("{}:{}", payload.display_name, port),
+            &format!("{}:{}", host_name, port),
         );
         self.log(
             LogLevel::Info,
@@ -2806,6 +2882,7 @@ impl AppController {
         if self.state.borrow().screen != SCREEN_JOIN {
             self.navigate(SCREEN_JOIN);
         }
+        true
     }
 
     fn open_room(&self, id: &str) {
@@ -2888,7 +2965,7 @@ impl AppController {
             ));
         }
         state.messages.insert(message.id.clone(), message.clone());
-        let item = build_item(&mut state, &message);
+        let item = build_item(&mut state, &message, self.now_millis());
         let row = state.message_rows.get(&message.id).copied();
         let is_new = row.is_none();
         match row {
@@ -3004,7 +3081,7 @@ impl AppController {
         let Some(message) = state.messages.get(id).cloned() else {
             return;
         };
-        let item = build_item(&mut state, &message);
+        let item = build_item(&mut state, &message, self.now_millis());
         let Some(row) = state.message_rows.get(id).copied() else {
             return;
         };
@@ -3251,7 +3328,7 @@ impl AppController {
             ));
             return false;
         }
-        let now = now_millis();
+        let now = self.now_millis();
         let public_key = self.identity.public_key();
         let mut message = ChatMessage::new_text(&id, &room_id, text.clone(), now, true);
         message.status = MessageStatus::Sending;
@@ -3376,7 +3453,7 @@ impl AppController {
             ));
             return;
         }
-        let at = now_millis();
+        let at = self.now_millis();
         if let Ok(store) = self.store.lock() {
             let _ = store.edit_message(&self.state.borrow().room_id, id, text, at);
         }
@@ -3892,7 +3969,7 @@ impl AppController {
                     size_bytes: picked.size_bytes,
                     duration_ms: picked.duration_ms,
                     sha256: None,
-                    added_at_millis: now_millis(),
+                    added_at_millis: self.now_millis(),
                     last_played_at_millis: None,
                     played: false,
                 };
@@ -4039,7 +4116,7 @@ impl AppController {
                     size_bytes: picked.size_bytes,
                     duration_ms: picked.duration_ms,
                     sha256: None,
-                    added_at_millis: now_millis(),
+                    added_at_millis: self.now_millis(),
                     last_played_at_millis: None,
                     played: false,
                 };
@@ -4188,7 +4265,7 @@ impl AppController {
             ui.set_player_controls_visible(true);
         }
         let mut updated = movie.clone();
-        updated.last_played_at_millis = Some(now_millis());
+        updated.last_played_at_millis = Some(self.now_millis());
         updated.played = true;
         if let Ok(store) = self.store.lock() {
             let _ = store.upsert_movie(&updated);
@@ -4711,7 +4788,7 @@ impl AppController {
     fn handle_log(&self, level: LogLevel, message: &str) {
         self.diagnostics.add(level, message);
         let entry = LogEntry {
-            timestamp_millis: now_millis(),
+            timestamp_millis: self.now_millis(),
             level,
             message: sanitize_diagnostic_message(message),
         };
@@ -4722,9 +4799,25 @@ impl AppController {
     }
 
     fn handle_event(&self, event: AppEvent) {
+        // B04: решения о применимости события принимает SessionLifecycle.
+        // Лог/тост — глобальные события (только не после закрытия окна);
+        // события без обёртки Session — только для активной сессии.
+        if matches!(event, AppEvent::Log { .. } | AppEvent::Toast(_)) {
+            if !self.lifecycle.borrow().decide(EventScope::Global).apply {
+                return;
+            }
+        } else if !matches!(event, AppEvent::Session { .. })
+            && !self.lifecycle.borrow().phase().is_active()
+        {
+            return;
+        }
         match event {
             AppEvent::Session { epoch, event } => {
-                if epoch == self.session_epoch.load(Ordering::SeqCst) {
+                let decision = self
+                    .lifecycle
+                    .borrow()
+                    .decide(EventScope::Session { epoch });
+                if decision.apply {
                     self.handle_event(*event);
                 }
             }
@@ -4810,7 +4903,15 @@ impl AppController {
                 host_address,
                 host_port,
             } => {
-                if room_id != self.state.borrow().room_id {
+                let current_room = self.state.borrow().room_id.clone();
+                let decision = self
+                    .lifecycle
+                    .borrow_mut()
+                    .on_peer_joined(EventScope::Room {
+                        event_room: &room_id,
+                        current_room: &current_room,
+                    });
+                if !decision.apply {
                     return;
                 }
                 {
@@ -4868,7 +4969,12 @@ impl AppController {
                 }
             }
             AppEvent::PeerLeft { name: _, room_id } => {
-                if room_id != self.state.borrow().room_id {
+                let current_room = self.state.borrow().room_id.clone();
+                let decision = self.lifecycle.borrow_mut().on_peer_left(EventScope::Room {
+                    event_room: &room_id,
+                    current_room: &current_room,
+                });
+                if !decision.apply {
                     return;
                 }
                 {
@@ -4903,6 +5009,9 @@ impl AppController {
                     if state.role != Role::Host || state.room_id != room_id {
                         return;
                     }
+                }
+                if !self.accepts_room_event(&room_id) {
+                    return;
                 }
                 // Ранее подтверждённый гость с тем же ключом подписи
                 // подключается без повторного вопроса. Ключ пришёл только
@@ -4940,7 +5049,7 @@ impl AppController {
                 );
             }
             AppEvent::JoinRequestClosed { room_id } => {
-                if room_id != self.state.borrow().room_id {
+                if !self.accepts_room_event(&room_id) {
                     return;
                 }
                 if let Some(ui) = self.ui() {
@@ -5106,7 +5215,7 @@ impl AppController {
             self.store
                 .lock()
                 .ok()
-                .and_then(|store| SavedSession::load(&store, now_millis()))
+                .and_then(|store| SavedSession::load(&store, self.now_millis()))
         } else {
             None
         };
@@ -5140,7 +5249,7 @@ impl AppController {
             name,
             role,
             psk,
-            last_connected_at_millis: now_millis(),
+            last_connected_at_millis: self.now_millis(),
             host_address,
             port,
             host_signing_key,
@@ -5153,7 +5262,7 @@ impl AppController {
 
     fn handle_incoming_message(&self, message: ChatMessage) {
         // Запоздавшие события старой сессии не должны попадать в новую комнату.
-        if message.room_id != self.state.borrow().room_id {
+        if !self.accepts_room_event(&message.room_id) {
             return;
         }
         let is_new = {
@@ -5360,7 +5469,7 @@ impl AppController {
             psk,
             &device_name,
             Some(self.identity.public_key()),
-            now_millis(),
+            self.now_millis(),
         ) {
             Ok(artifacts) => artifacts,
             Err(error) => {
@@ -5488,7 +5597,7 @@ impl AppController {
                     reply_room.clone(),
                     action_id.clone(),
                     text,
-                    now_millis(),
+                    self.now_millis(),
                 ) else {
                     return;
                 };
@@ -5527,7 +5636,7 @@ impl AppController {
                                     &store,
                                     &reply.room_id,
                                     &reply.action_id,
-                                    now_millis(),
+                                    self.now_millis(),
                                 );
                             }
                         } else {
@@ -5986,7 +6095,7 @@ impl AppController {
                         if had_session {
                             self.stop_session();
                         } else {
-                            self.session_epoch.fetch_add(1, Ordering::SeqCst);
+                            self.lifecycle.borrow_mut().invalidate();
                         }
                         self.clear_chat_state();
                         self.platform.cancel_chat_notification();
@@ -6100,6 +6209,8 @@ impl AppController {
     }
 
     fn shutdown(&self) {
+        // B04: закрытие окна навсегда закрывает приём событий контроллером.
+        self.lifecycle.borrow_mut().close_window();
         self.stop_session();
     }
 }
@@ -6751,7 +6862,8 @@ fn run_with_platform(
         store: store.clone(),
         engine,
         events_tx: events_tx.clone(),
-        session_epoch: Arc::new(AtomicU64::new(0)),
+        lifecycle: RefCell::new(SessionLifecycle::new()),
+        clock: Arc::new(now_millis),
         image_jobs: Arc::new(AtomicUsize::new(0)),
         preview_decode_active: Arc::new(AtomicBool::new(false)),
         media_scan_in_flight: Arc::new(AtomicBool::new(false)),
@@ -7596,5 +7708,803 @@ mod tests {
                 .as_deref(),
             Some("[\"trusted\"]")
         );
+    }
+}
+
+/// B04: тесты `AppController` без Slint-окна (мёртвый `Weak`), с подставными
+/// `Platform`, in-memory `Store` и часами.
+#[cfg(test)]
+mod b04 {
+    use std::cell::{Cell, RefCell};
+    use std::path::PathBuf;
+    use std::rc::Rc;
+    use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    use slint::{Model, VecModel};
+    use tokio::sync::mpsc;
+
+    use trainchat_core::crypto::identity::{DeviceSigner, SoftwareIdentity};
+    use trainchat_core::crypto::room_id::room_id_of_psk;
+    use trainchat_core::diagnostics::{DiagnosticsLog, LogLevel};
+    use trainchat_core::model::{ChatMessage, Role};
+    use trainchat_core::storage::Store;
+
+    use crate::controller_core::{SessionLifecycle, SessionPhase};
+    use crate::engine::NetworkEngine;
+    use crate::events::{AppEvent, ConnectionStatus};
+    use crate::platform::{EventQueue, Platform, PlatformEvent};
+    use crate::session::{PendingReply, SAVED_SESSION_TTL_MS, SavedSession};
+    use crate::settings::AppSettings;
+    use crate::{
+        APP, AppController, LogItem, MessageItem, MovieItem, ParticipantItem, RoomItem,
+        SCREEN_HOME, SCREEN_JOIN, UiState, with_app,
+    };
+
+    type PlatformHook = Rc<dyn Fn(&str)>;
+
+    thread_local! {
+        /// Хук, вызываемый подставной платформой в момент каждого внешнего
+        /// вызова: так тест проверяет, что контроллер не держит RefCell.
+        static PLATFORM_HOOK: RefCell<Option<PlatformHook>> = const { RefCell::new(None) };
+    }
+
+    #[derive(Default)]
+    struct RecordingPlatform {
+        identity: Option<Arc<dyn DeviceSigner>>,
+        events: EventQueue,
+        calls: Mutex<Vec<String>>,
+    }
+
+    impl RecordingPlatform {
+        fn new(identity: Arc<dyn DeviceSigner>) -> Self {
+            Self {
+                identity: Some(identity),
+                ..Self::default()
+            }
+        }
+
+        fn record(&self, call: impl Into<String>) {
+            let call = call.into();
+            self.calls.lock().unwrap().push(call.clone());
+            PLATFORM_HOOK.with(|hook| {
+                let hook = hook.borrow().clone();
+                if let Some(hook) = hook {
+                    hook(&call);
+                }
+            });
+        }
+
+        fn calls(&self) -> Vec<String> {
+            self.calls.lock().unwrap().clone()
+        }
+
+        fn clear_calls(&self) {
+            self.calls.lock().unwrap().clear();
+        }
+
+        fn count(&self, prefix: &str) -> usize {
+            self.calls
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|call| call.starts_with(prefix))
+                .count()
+        }
+    }
+
+    impl Platform for RecordingPlatform {
+        fn data_dir(&self) -> PathBuf {
+            PathBuf::from("unused-b04")
+        }
+
+        fn device_name(&self) -> String {
+            "Test Device".into()
+        }
+
+        fn device_id(&self) -> String {
+            "test-device-id".into()
+        }
+
+        fn identity(&self) -> Arc<dyn DeviceSigner> {
+            self.identity
+                .clone()
+                .expect("RecordingPlatform создан с identity")
+        }
+
+        fn attachment_key(&self) -> [u8; 32] {
+            [7; 32]
+        }
+
+        fn take_events(&self) -> Vec<PlatformEvent> {
+            self.events.drain()
+        }
+
+        fn set_foreground_service(&self, active: bool, _title: &str, text: &str) {
+            self.record(format!("foreground:{active}:{text}"));
+        }
+
+        fn notify_message(&self, room_id: &str, _action_id: &str, sender: &str, text: &str) {
+            self.record(format!("notify:{room_id}:{sender}:{text}"));
+        }
+
+        fn cancel_chat_notification(&self) {
+            self.record("cancel_notification");
+        }
+
+        fn copy_text(&self, _text: &str) {
+            self.record("copy_text");
+        }
+
+        fn set_secure_screen(&self, secure: bool) {
+            self.record(format!("secure:{secure}"));
+        }
+
+        fn set_keep_screen_on(&self, on: bool) {
+            self.record(format!("keep_screen_on:{on}"));
+        }
+
+        fn exit_app(&self) {
+            self.record("exit_app");
+        }
+
+        fn player_load(&self, path: &str) {
+            self.record(format!("player_load:{path}"));
+        }
+
+        fn player_pause(&self) {
+            self.record("player_pause");
+        }
+
+        fn player_release(&self) {
+            self.record("player_release");
+        }
+
+        fn local_address(&self) -> Option<String> {
+            None
+        }
+
+        fn local_addresses(&self) -> Vec<crate::platform::LocalIfaceAddress> {
+            Vec::new()
+        }
+    }
+
+    struct Harness {
+        controller: Rc<AppController>,
+        platform: Arc<RecordingPlatform>,
+        clock: Arc<AtomicI64>,
+    }
+
+    impl Harness {
+        fn new(now: i64) -> Self {
+            let identity: Arc<dyn DeviceSigner> = Arc::new(SoftwareIdentity::generate());
+            let platform = Arc::new(RecordingPlatform::new(identity.clone()));
+            let mut store = Store::open_in_memory().unwrap();
+            store.set_at_rest_key([7u8; 32]).unwrap();
+            let store = Arc::new(Mutex::new(store));
+            let settings = Arc::new(Mutex::new(AppSettings::load(
+                &store.lock().unwrap(),
+                "Test Device",
+            )));
+            let clock = Arc::new(AtomicI64::new(now));
+            let clock_fn = clock.clone();
+            let (events_tx, _events_rx) = mpsc::unbounded_channel::<AppEvent>();
+            let controller = Rc::new(AppController {
+                ui: Default::default(),
+                platform: platform.clone(),
+                identity,
+                store,
+                engine: NetworkEngine::new().unwrap(),
+                events_tx,
+                lifecycle: RefCell::new(SessionLifecycle::new()),
+                clock: Arc::new(move || clock_fn.load(Ordering::SeqCst)),
+                image_jobs: Arc::new(AtomicUsize::new(0)),
+                preview_decode_active: Arc::new(AtomicBool::new(false)),
+                media_scan_in_flight: Arc::new(AtomicBool::new(false)),
+                update_check_in_flight: Arc::new(AtomicBool::new(false)),
+                cleanup_retry_pending: AtomicBool::new(false),
+                settings,
+                diagnostics: Arc::new(DiagnosticsLog::new(500)),
+                app_backgrounded: Arc::new(AtomicBool::new(false)),
+                messages_model: Rc::new(VecModel::<MessageItem>::from(Vec::<MessageItem>::new())),
+                participants_model: Rc::new(VecModel::<ParticipantItem>::from(Vec::<
+                    ParticipantItem,
+                >::new(
+                ))),
+                rooms_model: Rc::new(VecModel::<RoomItem>::from(Vec::<RoomItem>::new())),
+                movies_model: Rc::new(VecModel::<MovieItem>::from(Vec::<MovieItem>::new())),
+                logs_model: Rc::new(VecModel::<LogItem>::from(Vec::<LogItem>::new())),
+                state: RefCell::new(UiState::new()),
+            });
+            Self {
+                controller,
+                platform,
+                clock,
+            }
+        }
+
+        fn now(&self) -> i64 {
+            self.clock.load(Ordering::SeqCst)
+        }
+
+        fn set_now(&self, now: i64) {
+            self.clock.store(now, Ordering::SeqCst);
+        }
+
+        fn saved(&self) -> Option<SavedSession> {
+            let store = self.controller.store.lock().unwrap();
+            SavedSession::load(&store, self.now())
+        }
+
+        fn save_session(&self, session: &SavedSession) {
+            assert!(session.save(&self.controller.store.lock().unwrap()));
+        }
+
+        fn room_ids(&self) -> Vec<String> {
+            let mut ids: Vec<String> = self
+                .controller
+                .store
+                .lock()
+                .unwrap()
+                .rooms()
+                .unwrap()
+                .into_iter()
+                .map(|room| room.id)
+                .collect();
+            ids.sort();
+            ids
+        }
+    }
+
+    fn peer_joined(room_id: &str) -> AppEvent {
+        AppEvent::PeerJoined {
+            id: "peer-b".into(),
+            name: "Host B".into(),
+            room_id: room_id.into(),
+            host_key: None,
+            host_address: None,
+            host_port: None,
+        }
+    }
+
+    #[test]
+    fn b04_connect_a_leave_connect_b_drops_late_a_and_repeats_b_once() {
+        let now = 1_700_000_000_000;
+        let harness = Harness::new(now);
+        let controller = &harness.controller;
+        let psk_a = [11u8; 32];
+        let psk_b = [22u8; 32];
+        let room_a = room_id_of_psk(&psk_a);
+        let room_b = room_id_of_psk(&psk_b);
+
+        // Запуск A: новая сессия гостя, Store и Platform получают эффекты A.
+        assert!(controller.start_guest_room(
+            "127.0.0.1".into(),
+            65_534,
+            psk_a,
+            "Host A".into(),
+            None,
+            None,
+        ));
+        let epoch_a = controller.lifecycle.borrow().epoch();
+        assert_eq!(controller.lifecycle.borrow().phase(), SessionPhase::Joining);
+        assert_eq!(controller.state.borrow().room_id, room_a);
+        assert!(controller.state.borrow().session.is_some());
+        assert_eq!(harness.saved().unwrap().room_id, room_a);
+        assert_eq!(harness.room_ids(), vec![room_a.clone()]);
+        assert_eq!(harness.platform.count("foreground:true"), 1);
+
+        // Незавершённый быстрый ответ A тоже должен исчезнуть при выходе.
+        let reply = PendingReply::new(
+            "m-a".into(),
+            room_a.clone(),
+            "n-a".into(),
+            "ответ A".into(),
+            now,
+        )
+        .unwrap();
+        assert!(reply.save(&controller.store.lock().unwrap()));
+
+        // Выход: сессия остановлена, Store/Platform/уведомления очищены,
+        // история комнаты A сохранена.
+        harness.platform.clear_calls();
+        controller.disconnect();
+        assert_eq!(controller.lifecycle.borrow().phase(), SessionPhase::Left);
+        assert!(controller.state.borrow().room_id.is_empty());
+        assert!(controller.state.borrow().session.is_none());
+        assert_eq!(controller.state.borrow().screen, SCREEN_HOME);
+        assert_eq!(
+            controller.state.borrow().connection_status,
+            ConnectionStatus::Idle
+        );
+        assert!(harness.saved().is_none());
+        let store = controller.store.lock().unwrap();
+        assert!(PendingReply::load(&store, now).is_none());
+        drop(store);
+        assert_eq!(harness.room_ids(), vec![room_a.clone()]);
+        assert_eq!(harness.platform.count("foreground:false"), 1);
+        assert_eq!(harness.platform.count("cancel_notification"), 1);
+        assert_eq!(harness.platform.count("player_release"), 1);
+
+        // Подключение B: новое поколение, Store/Platform снова относятся к B.
+        harness.platform.clear_calls();
+        assert!(controller.start_guest_room(
+            "127.0.0.1".into(),
+            65_533,
+            psk_b,
+            "Host B".into(),
+            None,
+            None,
+        ));
+        let epoch_b = controller.lifecycle.borrow().epoch();
+        assert!(epoch_b > epoch_a + 1);
+        assert_eq!(controller.lifecycle.borrow().phase(), SessionPhase::Joining);
+        assert_eq!(controller.state.borrow().room_id, room_b);
+        assert_eq!(harness.saved().unwrap().room_id, room_b);
+        assert_eq!(harness.platform.count("foreground:true"), 1);
+        let mut expected_rooms = vec![room_a.clone(), room_b.clone()];
+        expected_rooms.sort();
+        assert_eq!(harness.room_ids(), expected_rooms);
+
+        // Поздние события поколения A (и комната A в них) отбрасываются:
+        // выбранная комната B, Store, Platform и уведомления не меняются.
+        let calls_before_late = harness.platform.calls();
+        let rooms_before_late = harness.room_ids();
+        for late in [
+            peer_joined(&room_a),
+            AppEvent::Status(ConnectionStatus::Connected),
+            AppEvent::MessageUpsert {
+                message: ChatMessage::new_text("m-late-a", &room_a, "позднее A", now, false),
+            },
+        ] {
+            controller.handle_event(AppEvent::Session {
+                epoch: epoch_a,
+                event: Box::new(late),
+            });
+        }
+        assert_eq!(controller.state.borrow().room_id, room_b);
+        assert!(!controller.state.borrow().connected);
+        assert!(controller.state.borrow().messages.is_empty());
+        assert_eq!(harness.platform.calls(), calls_before_late);
+        assert_eq!(harness.room_ids(), rooms_before_late);
+
+        // Текущее событие B применяется; повтор B не дублирует эффекты.
+        controller.handle_event(AppEvent::Session {
+            epoch: epoch_b,
+            event: Box::new(peer_joined(&room_b)),
+        });
+        assert!(controller.state.borrow().connected);
+        assert_eq!(controller.state.borrow().peer_id.as_deref(), Some("peer-b"));
+        assert_eq!(
+            controller.lifecycle.borrow().phase(),
+            SessionPhase::Connected
+        );
+        let calls_after_join = harness.platform.calls();
+        let rooms_after_join = harness.room_ids();
+
+        controller.handle_event(AppEvent::Session {
+            epoch: epoch_b,
+            event: Box::new(peer_joined(&room_b)),
+        });
+        assert_eq!(controller.state.borrow().room_id, room_b);
+        assert!(controller.state.borrow().connected);
+        assert_eq!(controller.state.borrow().peer_id.as_deref(), Some("peer-b"));
+        assert_eq!(harness.platform.calls(), calls_after_join);
+        assert_eq!(harness.room_ids(), rooms_after_join);
+
+        // Входящее сообщение B уведомляет один раз; повтор не уведомляет снова.
+        let mut message = ChatMessage::new_text("m-b", &room_b, "привет B", now, false);
+        message.sender_id = Some("peer-b".into());
+        message.sender_name = Some("Host B".into());
+        let upsert_b = |epoch: u64| AppEvent::Session {
+            epoch,
+            event: Box::new(AppEvent::MessageUpsert {
+                message: message.clone(),
+            }),
+        };
+        let notifications_before = harness.platform.count("notify:");
+        controller.handle_event(upsert_b(epoch_b));
+        assert_eq!(harness.platform.count("notify:"), notifications_before + 1);
+        controller.handle_event(upsert_b(epoch_b));
+        assert_eq!(harness.platform.count("notify:"), notifications_before + 1);
+        assert_eq!(controller.state.borrow().room_id, room_b);
+        assert_eq!(controller.state.borrow().messages.len(), 1);
+        assert!(controller.state.borrow().messages.contains_key("m-b"));
+
+        // Уход собеседника возвращает Joining, повторный PeerJoined снова
+        // переводит в Connected (эффект MarkConnected не «залипает»).
+        controller.handle_event(AppEvent::Session {
+            epoch: epoch_b,
+            event: Box::new(AppEvent::PeerLeft {
+                name: "Host B".into(),
+                room_id: room_b.clone(),
+            }),
+        });
+        assert_eq!(controller.lifecycle.borrow().phase(), SessionPhase::Joining);
+        assert!(!controller.state.borrow().connected);
+        controller.handle_event(AppEvent::Session {
+            epoch: epoch_b,
+            event: Box::new(peer_joined(&room_b)),
+        });
+        assert_eq!(
+            controller.lifecycle.borrow().phase(),
+            SessionPhase::Connected
+        );
+        assert!(controller.state.borrow().connected);
+
+        // Закрытие окна: после shutdown никакие события не дают эффектов.
+        controller.shutdown();
+        assert!(controller.lifecycle.borrow().is_closed());
+        assert_eq!(controller.lifecycle.borrow().phase(), SessionPhase::Left);
+        assert!(controller.state.borrow().session.is_none());
+        assert!(!controller.state.borrow().connected);
+        let calls_after_close = harness.platform.calls();
+        let rooms_after_close = harness.room_ids();
+        let current_epoch = controller.lifecycle.borrow().epoch();
+        controller.handle_event(AppEvent::Session {
+            epoch: current_epoch,
+            event: Box::new(AppEvent::Status(ConnectionStatus::Connected)),
+        });
+        controller.handle_event(AppEvent::Session {
+            epoch: current_epoch,
+            event: Box::new(peer_joined(&room_b)),
+        });
+        controller.handle_event(upsert_b(current_epoch));
+        controller.handle_event(AppEvent::ImagePrepared {
+            request_id: 7,
+            room_id: room_b.clone(),
+            result: Ok(vec![1, 2, 3]),
+        });
+        assert_eq!(harness.platform.calls(), calls_after_close);
+        assert_eq!(harness.room_ids(), rooms_after_close);
+        assert_eq!(controller.state.borrow().room_id, room_b);
+        assert!(!controller.state.borrow().connected);
+        assert!(controller.lifecycle.borrow().is_closed());
+
+        // Закрытие окна терминально: восстановление и новый запуск после
+        // shutdown ничего не меняют и не вызывают платформу.
+        assert!(!controller.restore_last_session());
+        assert!(!controller.start_guest_room(
+            "127.0.0.1".into(),
+            65_529,
+            [77u8; 32],
+            "Host C".into(),
+            None,
+            None,
+        ));
+        controller.start_host_room("room-c".into(), "C".into(), [78u8; 32], 65_529);
+        assert_eq!(harness.platform.calls(), calls_after_close);
+        assert_eq!(harness.room_ids(), rooms_after_close);
+        assert_eq!(controller.state.borrow().room_id, room_b);
+        assert!(controller.state.borrow().session.is_none());
+        assert!(controller.lifecycle.borrow().is_closed());
+    }
+
+    #[test]
+    fn b04_filters_wrong_room_and_global_events_and_uses_fake_clock_for_date_label() {
+        let now = 1_700_000_000_000;
+        let harness = Harness::new(now);
+        let controller = &harness.controller;
+        let psk_a = [71u8; 32];
+        let room_a = room_id_of_psk(&psk_a);
+        let psk_b = [72u8; 32];
+        let room_b = room_id_of_psk(&psk_b);
+
+        harness.save_session(&SavedSession::new(
+            Role::Host,
+            room_a.clone(),
+            "A".into(),
+            psk_a.to_vec(),
+            65_531,
+            None,
+            None,
+            now,
+        ));
+        assert!(controller.restore_last_session());
+        let epoch_a = controller.lifecycle.borrow().epoch();
+        controller.disconnect();
+
+        assert_eq!(harness.platform.count("foreground:false"), 1);
+        harness.save_session(&SavedSession::new(
+            Role::Guest,
+            room_b.clone(),
+            "B".into(),
+            psk_b.to_vec(),
+            65_530,
+            Some("127.0.0.1".into()),
+            None,
+            now,
+        ));
+        assert!(controller.restore_last_session());
+        let epoch_b = controller.lifecycle.borrow().epoch();
+        assert_eq!(controller.lifecycle.borrow().phase(), SessionPhase::Joining);
+        assert_eq!(controller.state.borrow().room_id, room_b);
+
+        // Глобальные Log/Toast при активной сессии применяются.
+        let logs_before = controller.logs_model.row_count();
+        controller.handle_event(AppEvent::Log {
+            level: LogLevel::Info,
+            message: "b04 global".into(),
+        });
+        assert_eq!(controller.logs_model.row_count(), logs_before + 1);
+        controller.handle_event(AppEvent::Toast("b04 toast".into()));
+
+        // Текущее поколение B, но события чужой комнаты A отбрасываются
+        // без эффектов Store/Platform/логов.
+        let calls_before = harness.platform.calls();
+        let rooms_before = harness.room_ids();
+        let logs_before_reject = controller.logs_model.row_count();
+        let diagnostics_before = controller.diagnostics.entries().len();
+        for wrong in [
+            peer_joined(&room_a),
+            AppEvent::PeerLeft {
+                name: "Host A".into(),
+                room_id: room_a.clone(),
+            },
+            AppEvent::JoinRequest {
+                id: "x".into(),
+                name: "X".into(),
+                room_id: room_a.clone(),
+                key: vec![1u8; 65],
+            },
+            AppEvent::JoinRequestClosed {
+                room_id: room_a.clone(),
+            },
+            AppEvent::MessageUpsert {
+                message: ChatMessage::new_text("m-wrong", &room_a, "чужая", now, false),
+            },
+        ] {
+            controller.handle_event(AppEvent::Session {
+                epoch: epoch_b,
+                event: Box::new(wrong),
+            });
+        }
+        let current_request = controller.state.borrow().image_request_seq;
+        controller.handle_event(AppEvent::ImagePrepared {
+            request_id: current_request,
+            room_id: room_a.clone(),
+            result: Ok(vec![1]),
+        });
+        let wrong_room_calls = harness.platform.calls();
+        // Глобальный Toast из цикла выше не вызывает платформу; сравнение
+        // фиксирует отсутствие новых вызовов именно после чужих событий.
+        assert_eq!(wrong_room_calls, calls_before);
+        assert_eq!(harness.room_ids(), rooms_before);
+        assert_eq!(controller.state.borrow().room_id, room_b);
+        assert!(!controller.state.borrow().connected);
+        assert!(controller.state.borrow().messages.is_empty());
+        assert_eq!(controller.logs_model.row_count(), logs_before_reject);
+        assert_eq!(controller.diagnostics.entries().len(), diagnostics_before);
+
+        // Устаревшее поколение A не подключает комнату B.
+        controller.handle_event(AppEvent::Session {
+            epoch: epoch_a,
+            event: Box::new(peer_joined(&room_b)),
+        });
+        assert!(!controller.state.borrow().connected);
+
+        // Дата в MessageItem считается по подставным часам, а не системным.
+        controller.handle_event(AppEvent::Session {
+            epoch: epoch_b,
+            event: Box::new(peer_joined(&room_b)),
+        });
+        let sent_at = now - 3 * 86_400_000;
+        let mut message = ChatMessage::new_text("m-date", &room_b, "дата", sent_at, false);
+        message.sender_id = Some("peer-b".into());
+        controller.handle_event(AppEvent::Session {
+            epoch: epoch_b,
+            event: Box::new(AppEvent::MessageUpsert { message }),
+        });
+        let row = controller.messages_model.row_data(0).unwrap();
+        let expected = crate::chat_date_label(sent_at, now, crate::is_english());
+        assert!(!expected.is_empty());
+        assert_eq!(row.date_label.as_str(), expected);
+
+        // После shutdown глобальные Toast/Log тоже отбрасываются.
+        controller.shutdown();
+        let logs_after_close = controller.logs_model.row_count();
+        let calls_after_close = harness.platform.calls();
+        controller.handle_event(AppEvent::Toast("after close".into()));
+        controller.handle_event(AppEvent::Log {
+            level: LogLevel::Warn,
+            message: "after close".into(),
+        });
+        assert_eq!(controller.logs_model.row_count(), logs_after_close);
+        assert_eq!(harness.platform.calls(), calls_after_close);
+    }
+
+    #[test]
+    fn b04_disconnect_blocks_events_even_with_matching_room_and_epoch() {
+        let now = 1_700_000_000_000;
+        let harness = Harness::new(now);
+        let controller = &harness.controller;
+        let psk = [44u8; 32];
+        let room_id = room_id_of_psk(&psk);
+
+        assert!(controller.start_guest_room(
+            "127.0.0.1".into(),
+            65_532,
+            psk,
+            "Host".into(),
+            None,
+            None,
+        ));
+        let epoch = controller.lifecycle.borrow().epoch();
+        controller.handle_event(AppEvent::Session {
+            epoch,
+            event: Box::new(peer_joined(&room_id)),
+        });
+        assert!(controller.state.borrow().connected);
+
+        controller.disconnect();
+        let epoch_after_leave = controller.lifecycle.borrow().epoch();
+        assert!(epoch_after_leave > epoch);
+        harness.platform.clear_calls();
+
+        // Прежнее поколение, «текущее» поколение после выхода и событие без
+        // обёртки Session не должны менять состояние или вызывать платформу.
+        controller.handle_event(AppEvent::Session {
+            epoch,
+            event: Box::new(peer_joined(&room_id)),
+        });
+        controller.handle_event(AppEvent::Session {
+            epoch: epoch_after_leave,
+            event: Box::new(AppEvent::Status(ConnectionStatus::Connected)),
+        });
+        controller.handle_event(AppEvent::MessageUpsert {
+            message: ChatMessage::new_text("m-after", &room_id, "после выхода", now, false),
+        });
+        controller.handle_event(AppEvent::ImagePrepared {
+            request_id: 1,
+            room_id: room_id.clone(),
+            result: Ok(vec![1, 2, 3]),
+        });
+
+        assert!(harness.platform.calls().is_empty());
+        assert!(controller.state.borrow().room_id.is_empty());
+        assert!(controller.state.borrow().messages.is_empty());
+        assert!(!controller.state.borrow().connected);
+        assert!(controller.state.borrow().session.is_none());
+        assert_eq!(controller.lifecycle.borrow().phase(), SessionPhase::Left);
+        assert!(harness.saved().is_none());
+        assert!(harness.platform.count("notify:") == 0);
+    }
+
+    #[test]
+    fn b04_restore_uses_substituted_clock_and_ttl() {
+        let now = 1_700_000_000_000;
+        let harness = Harness::new(now);
+        let controller = &harness.controller;
+        let psk = [33u8; 32];
+        let room_id = room_id_of_psk(&psk);
+        let saved_host = SavedSession::new(
+            Role::Host,
+            room_id.clone(),
+            "Room".into(),
+            psk.to_vec(),
+            65_531,
+            None,
+            None,
+            now,
+        );
+        harness.save_session(&saved_host);
+
+        // Просроченная запись по подставным часам не запускает сессию.
+        harness.set_now(now + SAVED_SESSION_TTL_MS);
+        assert!(!controller.restore_last_session());
+        assert_eq!(controller.lifecycle.borrow().phase(), SessionPhase::Idle);
+        assert!(controller.state.borrow().session.is_none());
+        assert!(harness.platform.calls().is_empty());
+
+        // В пределах TTL (по тем же часам) сохранённый хост восстанавливается:
+        // Restoring → Hosting, комната выбрана.
+        harness.set_now(now + SAVED_SESSION_TTL_MS - 1);
+        harness.save_session(&saved_host);
+        assert!(controller.restore_last_session());
+        assert_eq!(controller.lifecycle.borrow().phase(), SessionPhase::Hosting);
+        assert_eq!(controller.state.borrow().room_id, room_id);
+        assert!(controller.state.borrow().session.is_some());
+        controller.disconnect();
+        assert_eq!(controller.lifecycle.borrow().phase(), SessionPhase::Left);
+        assert!(controller.state.borrow().session.is_none());
+
+        // Восстановление гостя идёт тем же путём без Slint-полей: Joining,
+        // SavedSession обновляется временем подставных часов.
+        let guest_psk = [55u8; 32];
+        let guest_room = room_id_of_psk(&guest_psk);
+        let restore_time = now + SAVED_SESSION_TTL_MS - 1;
+        harness.set_now(restore_time);
+        harness.save_session(&SavedSession::new(
+            Role::Guest,
+            guest_room.clone(),
+            "Room G".into(),
+            guest_psk.to_vec(),
+            65_530,
+            Some("127.0.0.1".into()),
+            None,
+            restore_time,
+        ));
+        assert!(controller.restore_last_session());
+        assert_eq!(controller.lifecycle.borrow().phase(), SessionPhase::Joining);
+        assert_eq!(controller.state.borrow().room_id, guest_room);
+        assert_eq!(controller.state.borrow().screen, SCREEN_JOIN);
+        assert_eq!(harness.saved().unwrap().saved_at_millis, restore_time);
+        controller.shutdown();
+        assert!(controller.state.borrow().session.is_none());
+    }
+
+    #[test]
+    fn b04_platform_callbacks_run_without_borrowing_controller_cells() {
+        let harness = Harness::new(1_700_000_000_000);
+        let controller = &harness.controller;
+        let violations: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
+        let hook_calls = Rc::new(Cell::new(0usize));
+        let hook_controller = controller.clone();
+        let hook_violations = violations.clone();
+        let hook_calls_clone = hook_calls.clone();
+        PLATFORM_HOOK.with(|slot| {
+            *slot.borrow_mut() = Some(Rc::new(move |call: &str| {
+                hook_calls_clone.set(hook_calls_clone.get() + 1);
+                // Внешний вызов платформы не должен заставать RefCell занятым.
+                if hook_controller.state.try_borrow_mut().is_err()
+                    || hook_controller.lifecycle.try_borrow_mut().is_err()
+                {
+                    hook_violations.borrow_mut().push(call.to_string());
+                }
+            }));
+        });
+
+        let psk = [66u8; 32];
+        let room_id = room_id_of_psk(&psk);
+        assert!(controller.start_guest_room(
+            "127.0.0.1".into(),
+            65_534,
+            psk,
+            "Host".into(),
+            None,
+            None,
+        ));
+        let epoch = controller.lifecycle.borrow().epoch();
+        controller.handle_event(AppEvent::Session {
+            epoch,
+            event: Box::new(peer_joined(&room_id)),
+        });
+        let mut message = ChatMessage::new_text("m-hook", &room_id, "текст", 1, false);
+        message.sender_id = Some("peer-b".into());
+        message.sender_name = Some("Host B".into());
+        controller.handle_event(AppEvent::Session {
+            epoch,
+            event: Box::new(AppEvent::MessageUpsert { message }),
+        });
+        controller.disconnect();
+
+        PLATFORM_HOOK.with(|slot| {
+            slot.borrow_mut().take();
+        });
+        assert!(hook_calls.get() > 0, "хук платформы должен был сработать");
+        assert!(
+            violations.borrow().is_empty(),
+            "RefCell удерживался во время вызовов платформы: {:?}",
+            violations.borrow()
+        );
+    }
+
+    #[test]
+    fn b04_with_app_does_not_hold_app_cell_across_callback() {
+        let harness = Harness::new(1_000);
+        APP.with(|cell| {
+            *cell.borrow_mut() = Some(harness.controller.clone());
+        });
+        let reentered = Cell::new(false);
+        with_app(|app| {
+            assert!(app.state.try_borrow_mut().is_ok());
+            // Повторный вход через with_app не должен упираться в занятый APP.
+            assert_eq!(with_app(|_| true), Some(true));
+            reentered.set(true);
+        });
+        assert!(reentered.get());
+        APP.with(|cell| {
+            cell.borrow_mut().take();
+        });
     }
 }
