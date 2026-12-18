@@ -12,6 +12,7 @@ import android.net.NetworkRequest;
 import android.net.wifi.SoftApConfiguration;
 import android.net.wifi.WifiManager;
 import android.net.wifi.WifiNetworkSpecifier;
+import android.net.wifi.WifiSsid;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
@@ -23,7 +24,6 @@ import java.net.Inet4Address;
 import java.net.InetAddress;
 import java.net.InterfaceAddress;
 import java.net.NetworkInterface;
-import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 import java.util.Enumeration;
 import java.util.List;
@@ -51,9 +51,7 @@ public final class WifiBridge {
     private static final Object LOCK = new Object();
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
 
-    private static WifiManager.LocalOnlyHotspotReservation hotspotReservation;
-    private static String hotspotSsid = "";
-    private static String hotspotPassphrase = "";
+    private static final HotspotState HOTSPOT = new HotspotState();
     private static volatile String lastHotspotError = "";
 
     private static ConnectivityManager.NetworkCallback networkCallback;
@@ -84,7 +82,7 @@ public final class WifiBridge {
         }
         final WifiManager manager;
         synchronized (LOCK) {
-            if (hotspotReservation != null && !hotspotSsid.isEmpty()) {
+            if (HOTSPOT.hasActiveHotspot()) {
                 return true;
             }
             if (!wifiPermissionsGranted(context)) {
@@ -108,149 +106,102 @@ public final class WifiBridge {
             }
         }
 
-        final CountDownLatch latch = new CountDownLatch(1);
-        final AtomicBoolean ok = new AtomicBoolean(false);
-        final AtomicBoolean timedOut = new AtomicBoolean(false);
-        final AtomicReference<String> error = new AtomicReference<>("");
+        final HotspotState.Attempt attempt = HOTSPOT.begin();
+        if (attempt == null) {
+            return true;
+        }
 
         MAIN.post(() -> {
             try {
                 manager.startLocalOnlyHotspot(new WifiManager.LocalOnlyHotspotCallback() {
                     @Override
                     public void onStarted(WifiManager.LocalOnlyHotspotReservation reservation) {
-                        if (timedOut.get()) {
-                            closeQuietly(reservation);
-                            return;
-                        }
-                        String ssid = "";
-                        String passphrase = "";
-                        try {
-                            SoftApConfiguration configuration =
-                                    reservation.getSoftApConfiguration();
-                            if (configuration != null) {
-                                if (configuration.getWifiSsid() != null
-                                        && configuration.getWifiSsid().getBytes() != null) {
-                                    ssid = new String(
-                                            configuration.getWifiSsid().getBytes(),
-                                            StandardCharsets.UTF_8);
-                                }
-                                if (configuration.getPassphrase() != null) {
-                                    passphrase = configuration.getPassphrase();
-                                }
-                            }
-                        } catch (Exception exception) {
-                            error.set("не удалось прочитать параметры точки доступа: "
-                                    + exception.getMessage());
-                            closeQuietly(reservation);
-                            latch.countDown();
-                            return;
-                        }
-                        if (ssid.trim().isEmpty() || passphrase == null
-                                || passphrase.trim().isEmpty()) {
-                            error.set("точка доступа не сообщила SSID или пароль");
-                            closeQuietly(reservation);
-                            latch.countDown();
-                            return;
-                        }
-                        synchronized (LOCK) {
-                            if (timedOut.get()) {
-                                closeQuietly(reservation);
-                                return;
-                            }
-                            hotspotReservation = reservation;
-                            hotspotSsid = ssid;
-                            hotspotPassphrase = passphrase;
-                        }
-                        ok.set(true);
-                        latch.countDown();
+                        handleHotspotStarted(attempt, reservation);
                     }
 
                     @Override
                     public void onStopped() {
-                        synchronized (LOCK) {
-                            if (hotspotReservation != null) {
-                                hotspotReservation = null;
-                                hotspotSsid = "";
-                                hotspotPassphrase = "";
-                            } else {
-                                error.compareAndSet("", "точка доступа была остановлена системой");
-                            }
-                        }
-                        latch.countDown();
+                        HOTSPOT.onStopped(attempt);
                     }
 
                     @Override
                     public void onFailed(int reason) {
-                        error.compareAndSet("", "не удалось создать точку доступа (код " + reason + ")");
-                        latch.countDown();
+                        HOTSPOT.onFailed(attempt, reason);
                     }
                 }, MAIN);
             } catch (SecurityException exception) {
                 requestWifiPermissions();
-                error.compareAndSet("", "нет разрешения на создание точки доступа Wi-Fi");
-                latch.countDown();
+                HOTSPOT.fail(attempt, "нет разрешения на создание точки доступа Wi-Fi");
             } catch (Throwable throwable) {
-                error.compareAndSet("", "не удалось запустить точку доступа: "
+                HOTSPOT.fail(attempt, "не удалось запустить точку доступа: "
                         + throwable.getMessage());
-                latch.countDown();
             }
         });
 
         try {
-            if (!latch.await(HOTSPOT_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
-                timedOut.set(true);
-                synchronized (LOCK) {
-                    // Успел ли onStarted до таймаута — освобождаем reservation.
-                    if (hotspotReservation != null) {
-                        closeQuietly(hotspotReservation);
-                        hotspotReservation = null;
-                        hotspotSsid = "";
-                        hotspotPassphrase = "";
-                    }
-                }
-                lastHotspotError = "таймаут запуска точки доступа (15 с)";
+            if (!attempt.done.await(HOTSPOT_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
+                lastHotspotError = HOTSPOT.timeout(attempt);
                 return false;
             }
         } catch (InterruptedException exception) {
             Thread.currentThread().interrupt();
-            lastHotspotError = "запуск точки доступа прерван";
+            lastHotspotError = HOTSPOT.interrupt(attempt);
             return false;
         }
-        if (!ok.get()) {
-            String message = error.get();
+        if (!attempt.succeeded) {
+            String message = HOTSPOT.errorOf(attempt);
             lastHotspotError = message.isEmpty() ? "не удалось создать точку доступа" : message;
             return false;
         }
         return true;
     }
 
-    public static void stopHotspot() {
-        WifiManager.LocalOnlyHotspotReservation reservation;
-        synchronized (LOCK) {
-            reservation = hotspotReservation;
-            hotspotReservation = null;
-            hotspotSsid = "";
-            hotspotPassphrase = "";
+    /**
+     * Reads SSID/passphrase from a LocalOnlyHotspot callback and publishes the
+     * attempt into {@link HotspotState}. The API branch is checked inline so
+     * Android Lint can verify NewApi (minSdk 31): API 33+ uses WifiSsid bytes,
+     * API 31/32 uses the legacy getSsid() string.
+     */
+    static void handleHotspotStarted(
+            HotspotState.Attempt attempt, WifiManager.LocalOnlyHotspotReservation reservation) {
+        HotspotState.Reservation wrapped = reservation == null ? null : reservation::close;
+        try {
+            SoftApConfiguration configuration =
+                    reservation == null ? null : reservation.getSoftApConfiguration();
+            String ssid = configuration == null ? null : ssidOf(configuration);
+            String passphrase = configuration == null ? null : configuration.getPassphrase();
+            HOTSPOT.onStarted(attempt, wrapped, ssid, passphrase);
+        } catch (Exception exception) {
+            HOTSPOT.onStartedFailure(
+                    attempt,
+                    wrapped,
+                    "не удалось прочитать параметры точки доступа: " + exception.getMessage());
         }
-        closeQuietly(reservation);
+    }
+
+    @SuppressWarnings("deprecation")
+    private static String ssidOf(SoftApConfiguration configuration) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            WifiSsid wifiSsid = configuration.getWifiSsid();
+            return HotspotState.ssidForApi(true, null, wifiSsid == null ? null : wifiSsid.getBytes());
+        }
+        return HotspotState.ssidForApi(false, configuration.getSsid(), null);
+    }
+
+    public static void stopHotspot() {
+        closeQuietly(HOTSPOT.clearActive());
     }
 
     public static boolean hotspotActive() {
-        synchronized (LOCK) {
-            return hotspotReservation != null && !hotspotSsid.isEmpty();
-        }
+        return HOTSPOT.hasActiveHotspot();
     }
 
     public static String hotspotSsid() {
-        synchronized (LOCK) {
-            return hotspotSsid;
-        }
+        return HOTSPOT.ssid();
     }
 
     public static String hotspotPassphrase() {
-        synchronized (LOCK) {
-            return hotspotPassphrase;
-        }
+        return HOTSPOT.passphrase();
     }
 
     public static String lastHotspotError() {
@@ -599,7 +550,7 @@ public final class WifiBridge {
         return (ConnectivityManager) context.getSystemService(Context.CONNECTIVITY_SERVICE);
     }
 
-    private static void closeQuietly(WifiManager.LocalOnlyHotspotReservation reservation) {
+    private static void closeQuietly(HotspotState.Reservation reservation) {
         if (reservation == null) {
             return;
         }

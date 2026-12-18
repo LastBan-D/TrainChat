@@ -119,4 +119,7 @@ dependencies {
     implementation("androidx.media3:media3-ui:1.11.1")
     // MEDIA-04: MediaSessionService/DefaultMediaNotification (в media3-ui не входит).
     implementation("androidx.media3:media3-session:1.11.1")
+
+    // R02: JVM-тесты чистой логики HotspotState (без Android-зависимостей и Robolectric).
+    testImplementation("junit:junit:4.13.2")
 }
