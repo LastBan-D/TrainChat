@@ -225,7 +225,14 @@ pub enum PlatformEvent {
         manual: bool,
         result: std::result::Result<MediaScanResult, MediaScanFailure>,
     },
-    NotificationReply(String),
+    /// R07: быстрый ответ из уведомления несёт неизменяемую привязку к
+    /// исходной комнате и идентификатор действия конкретного уведомления;
+    /// платформа возвращает их без изменений в этом событии.
+    NotificationReply {
+        text: String,
+        room_id: String,
+        action_id: String,
+    },
     OpenChat,
     Foreground(bool),
     BackPressed,
@@ -247,7 +254,10 @@ pub trait Platform: Send + Sync {
 
     // Уведомления и сервис
     fn set_foreground_service(&self, active: bool, title: &str, text: &str);
-    fn notify_message(&self, sender: &str, text: &str);
+    /// R07: показывает уведомление о сообщении. `room_id` и `action_id` —
+    /// неизменяемая привязка быстрого ответа к исходной комнате и конкретному
+    /// уведомлению; платформа возвращает их в [`PlatformEvent::NotificationReply`].
+    fn notify_message(&self, room_id: &str, action_id: &str, sender: &str, text: &str);
     /// Убирает уведомление о новом сообщении после успешной отправки ответа.
     fn cancel_chat_notification(&self) {}
 

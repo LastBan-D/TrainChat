@@ -134,8 +134,8 @@ impl Platform for DesktopPlatform {
 
     fn set_foreground_service(&self, _active: bool, _title: &str, _text: &str) {}
 
-    fn notify_message(&self, sender: &str, text: &str) {
-        eprintln!("[TrainChat] {sender}: {text}");
+    fn notify_message(&self, _room_id: &str, action_id: &str, sender: &str, text: &str) {
+        eprintln!("[TrainChat {action_id}] {sender}: {text}");
     }
 
     fn pick_image(&self) -> bool {

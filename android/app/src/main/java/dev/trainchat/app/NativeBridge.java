@@ -69,6 +69,9 @@ public final class NativeBridge {
     public static final String SERVICE_CHANNEL_ID = "trainchat_service";
     public static final String ACTION_OPEN_CHAT = "dev.trainchat.app.OPEN_CHAT";
     public static final String REPLY_KEY = "reply_text";
+    // R07: привязка быстрого ответа к исходной комнате и действию уведомления.
+    public static final String REPLY_EXTRA_ROOM_ID = "dev.trainchat.app.REPLY_ROOM_ID";
+    public static final String REPLY_EXTRA_ACTION_ID = "dev.trainchat.app.REPLY_ACTION_ID";
 
     static final int REQ_QR = 3001;
     static final int REQ_IMAGE = 3002;
@@ -190,12 +193,18 @@ public final class NativeBridge {
     static void handleReplyIntent(Intent intent) {
         if (intent == null) return;
         Bundle results = RemoteInput.getResultsFromIntent(intent);
-        if (results != null) {
-            CharSequence reply = results.getCharSequence(REPLY_KEY);
-            if (reply != null && reply.length() > 0) {
-                nativeOnNotificationReply(reply.toString());
-            }
-        }
+        if (results == null) return;
+        CharSequence reply = results.getCharSequence(REPLY_KEY);
+        if (reply == null || reply.length() == 0) return;
+        // R07: комната и действие уведомления передаются без изменений.
+        // Старый Intent без extras даёт пустые строки — Rust явно откажет
+        // в автоматической отправке, а не отправит текст в текущую комнату.
+        String roomId = intent.getStringExtra(REPLY_EXTRA_ROOM_ID);
+        String actionId = intent.getStringExtra(REPLY_EXTRA_ACTION_ID);
+        nativeOnNotificationReply(
+                reply.toString(),
+                roomId == null ? "" : roomId,
+                actionId == null ? "" : actionId);
     }
 
     /** Вызывается из Rust после того, как ответ поставлен в очередь отправки. */
@@ -774,7 +783,8 @@ public final class NativeBridge {
         }
     }
 
-    public static void notifyMessage(String sender, String text) {
+    public static void notifyMessage(
+            String sender, String text, String roomId, String actionId) {
         final Context context = appContext();
         if (context == null) return;
         if (Build.VERSION.SDK_INT >= 33
@@ -797,6 +807,10 @@ public final class NativeBridge {
         // экспортированная launcher-Activity не должна доверять RemoteInput.
         Intent replyIntent = new Intent(context, ReplyActivity.class);
         replyIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        // R07: неизменяемая привязка к комнате исходного уведомления и его
+        // действию; ReplyActivity/RemoteInput вернут её в Rust без изменений.
+        replyIntent.putExtra(REPLY_EXTRA_ROOM_ID, roomId == null ? "" : roomId);
+        replyIntent.putExtra(REPLY_EXTRA_ACTION_ID, actionId == null ? "" : actionId);
         PendingIntent replyPending = PendingIntent.getActivity(
                 context, 11, replyIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_MUTABLE);
@@ -906,7 +920,8 @@ public final class NativeBridge {
     public static native void nativeOnImagePicked(byte[] data);
     public static native void nativeOnVideoPicked(
             String name, String uri, long size, long durationMs);
-    public static native void nativeOnNotificationReply(String text);
+    public static native void nativeOnNotificationReply(
+            String text, String roomId, String actionId);
     public static native void nativeOnOpenChat();
     public static native void nativeOnForeground(boolean foreground);
     public static native boolean nativeOnBackPressed();

@@ -915,8 +915,9 @@ struct UiState {
     current_host_key: Option<Vec<u8>>,
     image_request_seq: u64,
     secure_screen_active: bool,
-    /// Ответ из уведомления, ожидающий подключения (room_id, текст).
-    pending_reply: Option<(String, String)>,
+    /// Ответ из уведомления, ожидающий подключения (R07: с привязкой к
+    /// комнате, действию уведомления и исходным ID сообщения).
+    pending_reply: Option<PendingReply>,
     /// Открыть чат после восстановления соединения (переход из уведомления).
     pending_open_chat: bool,
     /// Ключ подписи гостя из текущего JoinRequest (для запоминания после approve).
@@ -992,6 +993,68 @@ impl UiState {
             media_warning: None,
             typing_name: None,
         }
+    }
+}
+
+/// R07: детерминированный ID сообщения для быстрого ответа из уведомления,
+/// привязанный к комнате и действию уведомления. Повторный Intent с тем же
+/// `action_id` даёт тот же ID: Store обновляет ту же строку, а получатель
+/// дедуплицирует кадр по ID, поэтому дубль не создаётся.
+pub(crate) fn pending_reply_message_id(room_id: &str, action_id: &str) -> String {
+    let mut input = Vec::with_capacity(room_id.len() + action_id.len() + 40);
+    input.extend_from_slice(b"trainchat:notification-reply:v2\0");
+    input.extend_from_slice(room_id.as_bytes());
+    input.push(0);
+    input.extend_from_slice(action_id.as_bytes());
+    let digest = trainchat_core::crypto::sha256(&input);
+    let hex: String = digest
+        .iter()
+        .take(10)
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    format!("m-{hex}")
+}
+
+/// R07: решение об отправке ожидающего ответа в текущей комнате.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum PendingReplyDecision {
+    /// Пригодного ответа нет (пусто, просрочен, без привязки или старая запись v1).
+    None,
+    /// Ответ привязан к другой комнате: в текущую комнату не отправлять.
+    OtherRoom,
+    /// Ответ привязан к текущей комнате и не просрочен — отправлять.
+    Send(PendingReply),
+}
+
+/// R07: единое условие выбора ожидающего ответа с учётом RAM и диска.
+///
+/// Четыре сочетания: RAM+диск — приоритет у RAM (действие текущего процесса);
+/// только RAM — проверяем TTL/комнату/привязку; только диск — загружаем
+/// `PendingReply::load` (запись v1 без привязки отклоняется и удаляется);
+/// ничего нет — `None`.
+pub(crate) fn decide_pending_reply(
+    memory: Option<PendingReply>,
+    store: &Store,
+    room_id: &str,
+    now_millis: i64,
+) -> PendingReplyDecision {
+    if room_id.trim().is_empty() {
+        return PendingReplyDecision::None;
+    }
+    if let Some(reply) = memory {
+        if reply.room_id != room_id {
+            return PendingReplyDecision::OtherRoom;
+        }
+        if reply.is_usable(now_millis) {
+            return PendingReplyDecision::Send(reply);
+        }
+        // Просроченная/невалидная RAM-копия не отправляется; ниже проверяем
+        // диск (вдруг там более свежая запись того же действия).
+    }
+    match PendingReply::load(store, now_millis) {
+        Some(reply) if reply.room_id == room_id => PendingReplyDecision::Send(reply),
+        Some(_) => PendingReplyDecision::OtherRoom,
+        None => PendingReplyDecision::None,
     }
 }
 
@@ -2081,60 +2144,86 @@ impl AppController {
         started
     }
 
-    /// Сохраняет быстрый ответ в хранилище (SEC-05b): переживёт kill процесса.
-    fn persist_pending_reply(&self, room_id: &str, text: &str) {
-        if let Some(reply) = PendingReply::new(room_id.to_string(), text.to_string(), now_millis())
-            && let Ok(store) = self.store.lock()
-        {
-            reply.save(&store);
-        }
-    }
-
-    fn clear_persisted_pending_reply(&self) {
-        if let Ok(store) = self.store.lock() {
-            PendingReply::clear(&store);
+    /// R07: сохраняет быстрый ответ в хранилище (SEC-05b): переживёт kill
+    /// процесса. `false` — запись не удалась; RAM-копия всё равно остаётся.
+    fn persist_pending_reply(&self, reply: &PendingReply) -> bool {
+        match self.store.lock() {
+            Ok(store) => reply.save(&store),
+            Err(_) => false,
         }
     }
 
     /// Отправляет ответ из уведомления, дождавшийся подключения.
-    fn try_send_pending_reply(&self) {
-        let mut pending = self.state.borrow_mut().pending_reply.take();
-        if pending.is_none()
-            && let Ok(store) = self.store.lock()
-            && let Some(reply) = PendingReply::load(&store, now_millis())
-        {
-            pending = Some((reply.room_id, reply.text));
-        }
-        let Some((room_id, text)) = pending else {
-            return;
-        };
-        let ready = {
+    ///
+    /// R07: проверяет и RAM, и диск (после смерти процесса RAM пуста), TTL,
+    /// привязку к комнате/действию. Возвращает `true`, если ответ относился к
+    /// текущей комнате (нужно открыть чат). Запись на диске удаляется только
+    /// после подтверждённой отправки и только для этого `action_id`.
+    fn try_send_pending_reply(&self) -> bool {
+        let (connected, room_id) = {
             let state = self.state.borrow();
-            state.connected && state.room_id == room_id
+            (state.connected, state.room_id.clone())
         };
-        if !ready {
-            self.state.borrow_mut().pending_reply = Some((room_id, text));
-            return;
+        if !connected || room_id.is_empty() {
+            return false;
         }
-        if self.send_new_message(text, None, None) {
-            self.clear_persisted_pending_reply();
-            self.platform.cancel_chat_notification();
-            self.log(
-                LogLevel::Info,
-                tr!(
-                    "ответ из уведомления отправлен",
-                    "reply from notification sent"
-                ),
-            );
-            self.toast(tr!("Ответ отправлен", "Reply sent"));
-        } else {
-            self.log(
-                LogLevel::Warn,
-                tr!(
-                    "ответ из уведомления не удалось поставить в очередь",
-                    "failed to queue reply from notification"
-                ),
-            );
+        let memory = self.state.borrow_mut().pending_reply.take();
+        let decision = match self.store.lock() {
+            Ok(store) => decide_pending_reply(memory.clone(), &store, &room_id, now_millis()),
+            Err(_) => match memory.clone() {
+                Some(reply) if reply.room_id != room_id => PendingReplyDecision::OtherRoom,
+                Some(reply) if reply.is_usable(now_millis()) => PendingReplyDecision::Send(reply),
+                _ => PendingReplyDecision::None,
+            },
+        };
+        match decision {
+            PendingReplyDecision::None => false,
+            PendingReplyDecision::OtherRoom => {
+                // Ответ привязан к другой комнате: в текущую не отправляем.
+                if let Some(reply) = memory {
+                    self.state.borrow_mut().pending_reply = Some(reply);
+                }
+                false
+            }
+            PendingReplyDecision::Send(reply) => {
+                if self.send_new_message_with_id(
+                    reply.message_id.clone(),
+                    reply.text.clone(),
+                    None,
+                    None,
+                ) {
+                    // Подтверждено: удаляем только запись этого действия.
+                    if let Ok(store) = self.store.lock() {
+                        PendingReply::clear_if_action(
+                            &store,
+                            &reply.room_id,
+                            &reply.action_id,
+                            now_millis(),
+                        );
+                    }
+                    self.platform.cancel_chat_notification();
+                    self.log(
+                        LogLevel::Info,
+                        tr!(
+                            "ответ из уведомления отправлен",
+                            "reply from notification sent"
+                        ),
+                    );
+                    self.toast(tr!("Ответ отправлен", "Reply sent"));
+                } else {
+                    // Отправка не подтверждена: запись сохраняем для повтора.
+                    self.persist_pending_reply(&reply);
+                    self.state.borrow_mut().pending_reply = Some(reply);
+                    self.log(
+                        LogLevel::Warn,
+                        tr!(
+                            "ответ из уведомления не удалось поставить в очередь",
+                            "failed to queue reply from notification"
+                        ),
+                    );
+                }
+                true
+            }
         }
     }
 
@@ -2647,7 +2736,7 @@ impl AppController {
             if state
                 .pending_reply
                 .as_ref()
-                .is_some_and(|(pending_room, _)| pending_room != &room_id)
+                .is_some_and(|reply| reply.room_id != room_id)
             {
                 state.pending_reply = None;
                 state.pending_open_chat = false;
@@ -3208,6 +3297,20 @@ impl AppController {
         image: Option<Vec<u8>>,
         reply_to: Option<String>,
     ) -> bool {
+        let id = format!("m-{}", platform::random_hex(10));
+        self.send_new_message_with_id(id, text, image, reply_to)
+    }
+
+    /// R07: отправка сообщения с заданным ID. Ответ из уведомления использует
+    /// исходный (детерминированный от действия) ID, чтобы повтор после сбоя
+    /// между постановкой в очередь, отправкой и подтверждением не создавал дубль.
+    fn send_new_message_with_id(
+        &self,
+        id: String,
+        text: String,
+        image: Option<Vec<u8>>,
+        reply_to: Option<String>,
+    ) -> bool {
         if text.chars().count() > MAX_MESSAGE_CHARS {
             self.toast(tr!(
                 "Сообщение слишком длинное (максимум 4000 символов)",
@@ -3231,7 +3334,6 @@ impl AppController {
             ));
             return false;
         }
-        let id = format!("m-{}", platform::random_hex(10));
         let now = now_millis();
         let public_key = self.identity.public_key();
         let mut message = ChatMessage::new_text(&id, &room_id, text.clone(), now, true);
@@ -4868,13 +4970,12 @@ impl AppController {
                 );
                 // CHAT-04: досылаем только Failed текущей сессии.
                 self.retry_failed_messages();
-                let had_pending_reply = self.state.borrow().pending_reply.is_some();
+                // R07: проверяем ожидающий ответ и в RAM, и на диске (после
+                // смерти процесса RAM пуста) — до решения об открытии чата.
+                let pending_matched = self.try_send_pending_reply();
                 let should_open_chat =
                     std::mem::take(&mut self.state.borrow_mut().pending_open_chat);
-                if had_pending_reply {
-                    self.try_send_pending_reply();
-                }
-                if should_open_chat || had_pending_reply {
+                if should_open_chat || pending_matched {
                     self.set_screen(SCREEN_CHAT);
                 }
             }
@@ -5192,7 +5293,11 @@ impl AppController {
                 message.text.chars().take(140).collect()
             };
             if !preview.is_empty() {
-                self.platform.notify_message(&sender, &preview);
+                // R07: уведомление несёт привязку к комнате и уникальное
+                // действие, чтобы быстрый ответ вернулся именно в эту комнату.
+                let action_id = format!("n-{}", platform::random_hex(8));
+                self.platform
+                    .notify_message(&message.room_id, &action_id, &sender, &preview);
             }
         }
     }
@@ -5346,11 +5451,41 @@ impl AppController {
             PlatformEvent::MediaScanCompleted { manual, result } => {
                 self.handle_media_scan_completed(manual, result);
             }
-            PlatformEvent::NotificationReply(text) => {
+            PlatformEvent::NotificationReply {
+                text,
+                room_id: reply_room,
+                action_id,
+            } => {
                 let text = text.trim().to_string();
+                if reply_room.trim().is_empty() || action_id.trim().is_empty() {
+                    // R07: Intent/уведомление старой версии без привязки к
+                    // комнате и действию — явный отказ от автоотправки.
+                    self.log(
+                        LogLevel::Warn,
+                        tr!(
+                            "ответ из уведомления отклонён: нет привязки к комнате",
+                            "notification reply rejected: missing room binding"
+                        ),
+                    );
+                    self.toast(tr!(
+                        "Уведомление устарело — ответ не отправлен",
+                        "Notification is outdated — reply not sent"
+                    ));
+                    return;
+                }
                 if text.is_empty() {
                     return;
                 }
+                let message_id = pending_reply_message_id(&reply_room, &action_id);
+                let Some(reply) = PendingReply::new(
+                    message_id,
+                    reply_room.clone(),
+                    action_id.clone(),
+                    text,
+                    now_millis(),
+                ) else {
+                    return;
+                };
                 let (has_session, connected, room_id) = {
                     let state = self.state.borrow();
                     (
@@ -5360,15 +5495,45 @@ impl AppController {
                     )
                 };
                 if has_session {
-                    if connected && !room_id.is_empty() {
-                        if self.send_new_message(text, None, None) {
+                    if room_id != reply.room_id {
+                        // A → B: ответ из уведомления комнаты A не уходит в B.
+                        self.log(
+                            LogLevel::Warn,
+                            tr!(
+                                "ответ из уведомления отклонён: комната сменилась",
+                                "notification reply rejected: room changed"
+                            ),
+                        );
+                        self.toast(tr!(
+                            "Ответ относится к другой комнате — не отправлен",
+                            "The reply belongs to another room — not sent"
+                        ));
+                    } else if connected {
+                        if self.send_new_message_with_id(
+                            reply.message_id.clone(),
+                            reply.text.clone(),
+                            None,
+                            None,
+                        ) {
                             self.platform.cancel_chat_notification();
+                            if let Ok(store) = self.store.lock() {
+                                PendingReply::clear_if_action(
+                                    &store,
+                                    &reply.room_id,
+                                    &reply.action_id,
+                                    now_millis(),
+                                );
+                            }
+                        } else {
+                            // Отправка не подтверждена — сохраняем для повтора.
+                            self.persist_pending_reply(&reply);
+                            self.state.borrow_mut().pending_reply = Some(reply);
                         }
                     } else {
                         // Комната есть, но соединение ещё восстанавливается:
                         // отправим ответ сразу после PeerJoined.
-                        self.persist_pending_reply(&room_id, &text);
-                        self.state.borrow_mut().pending_reply = Some((room_id, text));
+                        self.persist_pending_reply(&reply);
+                        self.state.borrow_mut().pending_reply = Some(reply);
                         self.log(
                             LogLevel::Info,
                             tr!(
@@ -5383,8 +5548,23 @@ impl AppController {
                     }
                 } else if self.restore_last_session() {
                     let pending_room = self.state.borrow().room_id.clone();
-                    self.persist_pending_reply(&pending_room, &text);
-                    self.state.borrow_mut().pending_reply = Some((pending_room, text));
+                    if pending_room != reply.room_id {
+                        // Восстановилась другая комната — не отправляем в неё.
+                        self.log(
+                            LogLevel::Warn,
+                            tr!(
+                                "ответ из уведомления отклонён: комната сменилась",
+                                "notification reply rejected: room changed"
+                            ),
+                        );
+                        self.toast(tr!(
+                            "Ответ относится к другой комнате — не отправлен",
+                            "The reply belongs to another room — not sent"
+                        ));
+                        return;
+                    }
+                    self.persist_pending_reply(&reply);
+                    self.state.borrow_mut().pending_reply = Some(reply);
                     self.toast(tr!(
                         "Восстанавливаем комнату — ответ отправится после подключения",
                         "Restoring the room — the reply will be sent after connecting"
@@ -6579,12 +6759,13 @@ mod tests {
     use super::events::ConnectionStatus;
     use super::platform::{MediaAccess, PickedVideo};
     use super::{
-        APP_VERSION, HostMediaPlan, PreviewCache, UpdateCheckError, UpdateCheckOutcome,
-        chat_at_bottom, chat_date_label, chat_show_date_label, classify_latest_release,
-        extract_json_string_field, failed_resend_allowed, is_legacy_pairing_code,
-        media_info_of_movie, next_session_boundary, parse_app_version, parse_latest_release,
-        parse_release_http_response, plan_host_media, plan_media_scan, resume_position_restorable,
-        resume_setting_key, resume_value_to_store, should_autoscroll,
+        APP_VERSION, ChatMessage, HOST_ID, HostMediaPlan, MessageStatus, PendingReply,
+        PreviewCache, Role, Store, UpdateCheckError, UpdateCheckOutcome, chat_at_bottom,
+        chat_date_label, chat_show_date_label, classify_latest_release, extract_json_string_field,
+        failed_resend_allowed, is_legacy_pairing_code, media_info_of_movie, next_session_boundary,
+        parse_app_version, parse_latest_release, parse_release_http_response, plan_host_media,
+        plan_media_scan, resume_position_restorable, resume_setting_key, resume_value_to_store,
+        should_autoscroll,
     };
     use trainchat_core::model::Movie;
     use trainchat_core::proto::MediaInfo;
@@ -6938,5 +7119,159 @@ mod tests {
         assert_eq!(cache.entries.len(), super::MAX_PREVIEW_CACHE_ENTRIES);
         assert!(cache.contains("a"), "свежая запись должна выжить");
         assert!(!cache.contains("b"), "least-recently-used вытеснен первой");
+    }
+
+    // ── R07: привязка быстрого ответа к комнате/действию ───────────────
+
+    fn r07_reply(room: &str, action: &str, text: &str, now: i64) -> PendingReply {
+        PendingReply::new(
+            super::pending_reply_message_id(room, action),
+            room.into(),
+            action.into(),
+            text.into(),
+            now,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn r07_pending_reply_decision_covers_memory_disk_ttl_and_room() {
+        use super::{PendingReplyDecision, decide_pending_reply, pending_reply_message_id};
+        use crate::session::{PENDING_REPLY_TTL_MS, PendingReplyLoad};
+
+        let store = Store::open_in_memory().unwrap();
+        let now = 1_700_000_000_000;
+        let room = "room-a";
+        let memory = r07_reply(room, "act-ram", "из памяти", now);
+        let disk = r07_reply(room, "act-disk", "с диска", now);
+
+        // ни RAM, ни диска
+        assert_eq!(
+            decide_pending_reply(None, &store, room, now + 1),
+            PendingReplyDecision::None
+        );
+        // только RAM (диск не сохранился)
+        assert_eq!(
+            decide_pending_reply(Some(memory.clone()), &store, room, now + 1),
+            PendingReplyDecision::Send(memory.clone())
+        );
+        // только диск (RAM пуста после смерти процесса)
+        assert!(disk.save(&store));
+        assert_eq!(
+            decide_pending_reply(None, &store, room, now + 2),
+            PendingReplyDecision::Send(disk.clone())
+        );
+        // и RAM, и диск: приоритет у RAM (действие текущего процесса)
+        assert_eq!(
+            decide_pending_reply(Some(memory.clone()), &store, room, now + 3),
+            PendingReplyDecision::Send(memory.clone())
+        );
+        // RAM от другой комнаты, хотя на диске запись текущей
+        let other_room = r07_reply("room-b", "act-other", "чужая комната", now);
+        assert_eq!(
+            decide_pending_reply(Some(other_room), &store, room, now + 4),
+            PendingReplyDecision::OtherRoom
+        );
+        // диск от другой комнаты
+        let store_b = Store::open_in_memory().unwrap();
+        assert!(r07_reply("room-b", "act-b", "для b", now).save(&store_b));
+        assert_eq!(
+            decide_pending_reply(None, &store_b, room, now + 5),
+            PendingReplyDecision::OtherRoom
+        );
+        // TTL: RAM-копия истекла (в т.ч. при пустом диске) — не отправлять
+        let store_empty = Store::open_in_memory().unwrap();
+        assert_eq!(
+            decide_pending_reply(
+                Some(memory.clone()),
+                &store_empty,
+                room,
+                now + PENDING_REPLY_TTL_MS + 1
+            ),
+            PendingReplyDecision::None
+        );
+        // пустая комната — никогда не отправлять
+        assert_eq!(
+            decide_pending_reply(Some(memory.clone()), &store, "  ", now + 1),
+            PendingReplyDecision::None
+        );
+        // legacy v1 без привязки (в RAM её быть не может) отклоняется и очищается
+        let legacy = format!(
+            "{{\"version\":1,\"room_id\":\"{room}\",\"text\":\"old\",\"saved_at_millis\":{now}}}"
+        );
+        store
+            .set_setting(crate::session::PENDING_REPLY_KEY, &legacy)
+            .unwrap();
+        assert_eq!(
+            decide_pending_reply(None, &store, room, now + 1),
+            PendingReplyDecision::None
+        );
+        assert_eq!(
+            PendingReply::load_checked(&store, now + 1),
+            PendingReplyLoad::Missing
+        );
+        assert_ne!(
+            pending_reply_message_id(room, "act-ram"),
+            pending_reply_message_id(room, "act-disk")
+        );
+    }
+
+    #[test]
+    fn r07_reply_message_id_is_deterministic_and_retry_does_not_duplicate() {
+        use super::pending_reply_message_id;
+        use trainchat_core::model::RoomSummary;
+
+        let first = pending_reply_message_id("room-a", "n-1");
+        let repeat = pending_reply_message_id("room-a", "n-1");
+        let other_action = pending_reply_message_id("room-a", "n-2");
+        let other_room = pending_reply_message_id("room-b", "n-1");
+        assert_eq!(
+            first, repeat,
+            "повтор Intent с тем же действием даёт тот же ID"
+        );
+        assert_ne!(first, other_action);
+        assert_ne!(first, other_room);
+        assert!(first.starts_with("m-") && first.len() == 22, "{first}");
+
+        // Повторная отправка с исходным ID обновляет ту же строку Store,
+        // а не создаёт дубль (дедупликация получателя по тому же ID).
+        let store = Store::open_in_memory().unwrap();
+        store
+            .upsert_room(&RoomSummary {
+                id: "room-a".into(),
+                name: "Комната".into(),
+                role: Role::Host,
+                psk: Some(vec![5u8; 32]),
+                last_connected_at_millis: 0,
+                host_address: None,
+                port: 8988,
+                host_signing_key: None,
+            })
+            .unwrap();
+        let mut message = ChatMessage::new_text(&first, "room-a", "ответ", 10, true);
+        message.status = MessageStatus::Sending;
+        message.sender_id = Some(HOST_ID.into());
+        message.sender_key = Some(vec![1, 2, 3]);
+        store.upsert_message(&message).unwrap();
+        message.status = MessageStatus::Sent;
+        store.upsert_message(&message).unwrap();
+        assert_eq!(store.load_messages("room-a").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn r07_clear_after_confirmation_only_clears_confirmed_action() {
+        let store = Store::open_in_memory().unwrap();
+        let now = 1_700_000_000_000;
+        let reply = r07_reply("room-a", "n-1", "ответ", now);
+        assert!(reply.save(&store));
+
+        // Сбой между отправкой и подтверждением: запись остаётся для повтора.
+        assert_eq!(PendingReply::load(&store, now + 1), Some(reply.clone()));
+        // Подтверждение другого действия не удаляет запись.
+        PendingReply::clear_if_action(&store, "room-a", "n-other", now + 2);
+        assert_eq!(PendingReply::load(&store, now + 3), Some(reply.clone()));
+        // Подтверждение исходного действия удаляет только её.
+        PendingReply::clear_if_action(&store, "room-a", "n-1", now + 4);
+        assert!(PendingReply::load(&store, now + 5).is_none());
     }
 }

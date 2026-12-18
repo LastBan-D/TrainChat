@@ -91,9 +91,19 @@ pub extern "system" fn Java_dev_trainchat_app_NativeBridge_nativeOnNotificationR
     mut env: JNIEnv<'local>,
     _class: JClass<'local>,
     text: JString<'local>,
+    room_id: JString<'local>,
+    action_id: JString<'local>,
 ) {
     if let Some(text) = java_string(&mut env, &text) {
-        push_android_event(PlatformEvent::NotificationReply(text));
+        // R07: привязка к комнате/действию идёт по цепочке без изменений;
+        // пустые значения (старый Intent без extras) отклоняет контроллер.
+        let room_id = java_string(&mut env, &room_id).unwrap_or_default();
+        let action_id = java_string(&mut env, &action_id).unwrap_or_default();
+        push_android_event(PlatformEvent::NotificationReply {
+            text,
+            room_id,
+            action_id,
+        });
     }
     clear_pending_exception(&mut env);
 }

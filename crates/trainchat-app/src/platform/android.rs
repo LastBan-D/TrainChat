@@ -171,6 +171,27 @@ impl AndroidJni {
         });
     }
 
+    fn call_void_str4(&self, class: &str, name: &str, sig: &str, values: [&str; 4]) {
+        let _ = self.with_env(|env| {
+            let a = env.new_string(values[0])?;
+            let b = env.new_string(values[1])?;
+            let c = env.new_string(values[2])?;
+            let d = env.new_string(values[3])?;
+            env.call_static_method(
+                class,
+                name,
+                sig,
+                &[
+                    JValue::Object(&a),
+                    JValue::Object(&b),
+                    JValue::Object(&c),
+                    JValue::Object(&d),
+                ],
+            )?;
+            Ok(())
+        });
+    }
+
     fn call_void_bool(&self, class: &str, name: &str, sig: &str, value: bool) {
         let _ = self.with_env(|env| {
             env.call_static_method(class, name, sig, &[JValue::Bool(u8::from(value))])?;
@@ -615,13 +636,14 @@ impl Platform for AndroidPlatform {
         }
     }
 
-    fn notify_message(&self, sender: &str, text: &str) {
-        self.jni.call_void_str2(
+    fn notify_message(&self, room_id: &str, action_id: &str, sender: &str, text: &str) {
+        // R07: room_id + action_id уходят в Intent быстрого ответа и
+        // возвращаются в PlatformEvent::NotificationReply без изменений.
+        self.jni.call_void_str4(
             BRIDGE,
             "notifyMessage",
-            "(Ljava/lang/String;Ljava/lang/String;)V",
-            sender,
-            text,
+            "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V",
+            [sender, text, room_id, action_id],
         );
     }
 

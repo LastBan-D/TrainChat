@@ -89,7 +89,7 @@ impl Platform for TestPlatform {
         self.events.drain()
     }
     fn set_foreground_service(&self, _active: bool, _title: &str, _text: &str) {}
-    fn notify_message(&self, _sender: &str, _text: &str) {}
+    fn notify_message(&self, _room_id: &str, _action_id: &str, _sender: &str, _text: &str) {}
     fn copy_text(&self, _text: &str) {}
     fn connect_wifi(&self, _ssid: &str, _passphrase: &str) -> std::result::Result<(), String> {
         if self
@@ -2669,13 +2669,20 @@ fn pending_reply_survives_store_reopen_and_handle_clears_it_after_send() {
     let now = now_millis();
     {
         let store = Store::open(&path).unwrap();
-        PendingReply::new(room_id.clone(), "ответ с холодного старта".into(), now)
-            .unwrap()
-            .save(&store);
+        PendingReply::new(
+            "m-cold-reply".into(),
+            room_id.clone(),
+            "n-cold-action".into(),
+            "ответ с холодного старта".into(),
+            now,
+        )
+        .unwrap()
+        .save(&store);
     }
     let store = Arc::new(Mutex::new(Store::open(&path).unwrap()));
     let loaded = PendingReply::load(&store.lock().unwrap(), now + 1_000).unwrap();
     assert_eq!(loaded.room_id, room_id);
+    assert_eq!(loaded.action_id, "n-cold-action");
     assert_eq!(loaded.text, "ответ с холодного старта");
 
     // Точка движка: SessionHandle видит pending reply своей комнаты и чистит
