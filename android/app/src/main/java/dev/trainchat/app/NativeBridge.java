@@ -663,17 +663,11 @@ public final class NativeBridge {
                     : connection.getErrorStream();
             String body = "";
             if (stream != null) {
-                java.io.ByteArrayOutputStream buffer = new java.io.ByteArrayOutputStream();
-                byte[] chunk = new byte[8192];
-                int total = 0;
-                int read;
-                while ((read = stream.read(chunk)) != -1) {
-                    total += read;
-                    if (total > 256 * 1024) break;
-                    buffer.write(chunk, 0, read);
+                try {
+                    body = ReleaseResponseReader.readBounded(stream, 256 * 1024);
+                } catch (ReleaseResponseReader.ResponseTooLargeException tooLarge) {
+                    return code + "\n!BODY_TOO_LARGE";
                 }
-                stream.close();
-                body = buffer.toString("UTF-8");
             }
             return code + "\n" + body;
         } catch (Exception error) {

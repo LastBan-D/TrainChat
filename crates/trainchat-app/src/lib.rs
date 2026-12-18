@@ -416,9 +416,9 @@ fn media_warning_text(warning: MediaWarning) -> &'static str {
 /// Максимальная длина текста сообщения/правки (как в приёмнике движка).
 const MAX_MESSAGE_CHARS: usize = 4000;
 
-/// PLAT-05: версия приложения для ручной проверки обновлений. Должна совпадать
-/// с `versionName` в `android/app/build.gradle.kts` (3.0.0, D-05).
-const APP_VERSION: &str = "3.0.0";
+/// Версия продукта передаётся build.rs из Android Gradle `versionName`.
+/// Версии этого crate (0.1.0) и приложения (3.0.0) намеренно независимы.
+const APP_VERSION: &str = env!("TRAINCHAT_APP_VERSION");
 /// PLAT-05: страница релизов — показывается/открывается, когда доступно
 /// обновление или проверку выполнить не удалось (нет сети/HTTPS).
 const GITHUB_RELEASES_URL: &str = "https://github.com/LastBan-D/TrainChat/releases/latest";
@@ -462,56 +462,36 @@ fn parse_app_version(value: &str) -> Option<(u32, u32, u32)> {
     Some((major, minor, patch))
 }
 
-/// PLAT-05: минимальное извлечение строкового поля из JSON без парсера:
-/// ищет `"field"`, затем `:` и читает JSON-строку с простыми escape-последовательностями.
-fn extract_json_string_field(body: &str, field: &str) -> Option<String> {
-    let needle = format!("\"{field}\"");
-    let after_key = body.find(&needle)? + needle.len();
-    let rest = body[after_key..].trim_start();
-    let rest = rest.strip_prefix(':')?.trim_start();
-    let mut chars = rest.chars();
-    if chars.next()? != '"' {
-        return None;
-    }
-    let mut out = String::new();
-    while let Some(char) = chars.next() {
-        match char {
-            '"' => return Some(out),
-            '\\' => match chars.next()? {
-                '"' => out.push('"'),
-                '\\' => out.push('\\'),
-                '/' => out.push('/'),
-                'n' => out.push('\n'),
-                'r' => out.push('\r'),
-                't' => out.push('\t'),
-                'b' => out.push('\u{0008}'),
-                'f' => out.push('\u{000C}'),
-                'u' => {
-                    let hex: String = chars.by_ref().take(4).collect();
-                    if hex.len() != 4 {
-                        return None;
-                    }
-                    out.push(char::from_u32(u32::from_str_radix(&hex, 16).ok()?)?);
-                }
-                _ => return None,
-            },
-            other => out.push(other),
-        }
-    }
-    None
+#[derive(serde::Deserialize)]
+struct GithubReleaseResponse {
+    tag_name: String,
+    html_url: String,
+    #[serde(default)]
+    prerelease: bool,
+    #[serde(default)]
+    draft: bool,
 }
 
-/// PLAT-05: `(версия без «v», URL страницы релиза)` из тела ответа GitHub API.
-/// URL обязан вести на страницу релизов этого репозитория (как Kotlin `require`).
+/// `(версия без «v», URL страницы этого же релиза)` из верхнего уровня GitHub API.
+/// Десериализация структуры не принимает одноимённые поля из вложенных объектов.
 fn parse_latest_release(body: &str) -> Option<(String, String)> {
-    let tag = extract_json_string_field(body, "tag_name")?;
-    let url = extract_json_string_field(body, "html_url")?;
-    if !url.starts_with("https://github.com/LastBan-D/TrainChat/releases/") {
+    let release: GithubReleaseResponse = serde_json::from_str(body).ok()?;
+    if release.prerelease || release.draft {
         return None;
     }
-    parse_app_version(&tag)?;
-    let version = tag.strip_prefix('v').unwrap_or(&tag).to_string();
-    Some((version, url))
+    let version = release
+        .tag_name
+        .strip_prefix('v')
+        .unwrap_or(&release.tag_name);
+    parse_app_version(version)?;
+    let expected_url = format!(
+        "https://github.com/LastBan-D/TrainChat/releases/tag/{}",
+        release.tag_name
+    );
+    if release.html_url != expected_url {
+        return None;
+    }
+    Some((version.to_string(), release.html_url))
 }
 
 /// PLAT-05: сравнивает последнюю версию с установленной.
@@ -533,8 +513,7 @@ fn classify_latest_release(
 
 /// PLAT-05: разбирает HTTP-ответ GitHub API: статус → причина, тело → релиз.
 /// 403/429/5xx — `SERVICE_UNAVAILABLE`, прочие не-2xx — `NETWORK` (как Kotlin),
-/// битое тело на 2xx — `INVALID_RESPONSE`. Тело может быть chunked: поиск полей
-/// идёт подстрокой по всему ответу, поэтому chunk-разметка извлечению не мешает.
+/// битое, усечённое или превышающее лимит тело на 2xx — `INVALID_RESPONSE`.
 fn parse_release_http_response(
     response: &str,
 ) -> std::result::Result<(String, String), UpdateCheckError> {
@@ -545,9 +524,26 @@ fn parse_release_http_response(
         .ok_or(UpdateCheckError::InvalidResponse)?;
     match status {
         403 | 429 | 500..=599 => Err(UpdateCheckError::ServiceUnavailable),
-        200..=299 => parse_latest_release(response).ok_or(UpdateCheckError::InvalidResponse),
+        200..=299 => {
+            let body = response
+                .split_once("\r\n\r\n")
+                .map(|(_, body)| body)
+                .ok_or(UpdateCheckError::InvalidResponse)?;
+            parse_latest_release(body).ok_or(UpdateCheckError::InvalidResponse)
+        }
         _ => Err(UpdateCheckError::Network),
     }
+}
+
+fn parse_release_fetch_result(
+    raw: std::result::Result<String, String>,
+) -> std::result::Result<(String, String), UpdateCheckError> {
+    let raw = raw.map_err(|_| UpdateCheckError::Network)?;
+    let Some((code, body)) = raw.split_once('\n') else {
+        return Err(UpdateCheckError::Network);
+    };
+    let code: u32 = code.trim().parse().map_err(|_| UpdateCheckError::Network)?;
+    parse_release_http_response(&format!("HTTP/1.1 {code} X\r\n\r\n{body}"))
 }
 
 /// PLAT-05: HTTPS GET к GitHub API выполняет платформа (на Android —
@@ -558,14 +554,7 @@ fn parse_release_http_response(
 fn fetch_latest_release(
     platform: &dyn Platform,
 ) -> std::result::Result<(String, String), UpdateCheckError> {
-    let raw = platform
-        .fetch_latest_release()
-        .map_err(|_| UpdateCheckError::Network)?;
-    let Some((code, body)) = raw.split_once('\n') else {
-        return Err(UpdateCheckError::Network);
-    };
-    let code: u32 = code.trim().parse().map_err(|_| UpdateCheckError::Network)?;
-    parse_release_http_response(&format!("HTTP/1.1 {code} X\r\n\r\n{body}"))
+    parse_release_fetch_result(platform.fetch_latest_release())
 }
 
 /// PLAT-05: полная ручная проверка: fetch + сравнение с `APP_VERSION`.
@@ -573,6 +562,10 @@ fn check_latest_release(
     platform: &dyn Platform,
 ) -> std::result::Result<UpdateCheckOutcome, UpdateCheckError> {
     classify_latest_release(APP_VERSION, fetch_latest_release(platform)?)
+}
+
+fn begin_update_check(in_flight: &AtomicBool) -> bool {
+    !in_flight.swap(true, Ordering::SeqCst)
 }
 
 /// PLAT-05: локализованный тост по причине неудачи проверки (со ссылкой на релизы).
@@ -4535,7 +4528,7 @@ impl AppController {
     /// нажатию, без фоновых проверок. Сеть — в отдельном потоке; результат
     /// возвращается в UI через `AppEvent::Toast` (как сжатие фото).
     fn check_for_updates(&self) {
-        if self.update_check_in_flight.swap(true, Ordering::SeqCst) {
+        if !begin_update_check(&self.update_check_in_flight) {
             self.toast(tr!(
                 "Проверка обновлений уже выполняется",
                 "An update check is already running"
@@ -6821,12 +6814,13 @@ mod tests {
     use super::{
         APP_VERSION, ChatMessage, CleanupOutcome, HOST_ID, HostMediaPlan, MessageStatus,
         PendingReply, PreviewCache, Role, SavedSession, Store, UpdateCheckError,
-        UpdateCheckOutcome, chat_at_bottom, chat_date_label, chat_show_date_label,
-        classify_latest_release, extract_json_string_field, failed_resend_allowed,
+        UpdateCheckOutcome, begin_update_check, chat_at_bottom, chat_date_label,
+        chat_show_date_label, classify_latest_release, failed_resend_allowed,
         is_legacy_pairing_code, media_info_of_movie, next_session_boundary, parse_app_version,
-        parse_latest_release, parse_release_http_response, plan_host_media, plan_media_scan,
-        resume_position_restorable, resume_setting_key, resume_value_to_store,
-        room_endpoint_for_history_update, safe_error_code, should_autoscroll,
+        parse_latest_release, parse_release_fetch_result, parse_release_http_response,
+        plan_host_media, plan_media_scan, resume_position_restorable, resume_setting_key,
+        resume_value_to_store, room_endpoint_for_history_update, safe_error_code,
+        should_autoscroll,
     };
     use trainchat_core::model::Movie;
     use trainchat_core::proto::MediaInfo;
@@ -7094,11 +7088,14 @@ mod tests {
     #[test]
     fn plat05_app_version_matches_android_version_name() {
         assert_eq!(APP_VERSION, "3.0.0");
+        assert_eq!(env!("CARGO_PKG_VERSION"), "0.1.0");
         assert_eq!(parse_app_version(APP_VERSION), Some((3, 0, 0)));
     }
 
     #[test]
     fn plat05_versions_parse_like_kotlin_checker() {
+        assert_eq!(parse_app_version("2.4.1"), Some((2, 4, 1)));
+        assert_eq!(parse_app_version("3.0.0"), Some((3, 0, 0)));
         assert_eq!(parse_app_version("v3.0.1"), Some((3, 0, 1)));
         assert_eq!(parse_app_version("3.1.0"), Some((3, 1, 0)));
         assert_eq!(parse_app_version("3.0.0-rc2"), Some((3, 0, 0)));
@@ -7109,7 +7106,7 @@ mod tests {
 
     #[test]
     fn plat05_latest_release_extracts_tag_and_url_and_validates_host() {
-        let body = r#"{"tag_name":"v3.1.0","html_url":"https://github.com/LastBan-D/TrainChat/releases/tag/v3.1.0"}"#;
+        let body = r#"{"tag_name":"v3.1.0","html_url":"https://github.com/LastBan-D/TrainChat/releases/tag/v3.1.0","prerelease":false}"#;
         assert_eq!(
             parse_latest_release(body),
             Some((
@@ -7117,12 +7114,16 @@ mod tests {
                 "https://github.com/LastBan-D/TrainChat/releases/tag/v3.1.0".to_string()
             ))
         );
-        let foreign = r#"{"tag_name":"v3.1.0","html_url":"https://example.com/x"}"#;
+        let foreign =
+            r#"{"tag_name":"v3.1.0","html_url":"https://example.com/x","prerelease":false}"#;
         assert_eq!(parse_latest_release(foreign), None);
-        assert_eq!(
-            extract_json_string_field(r#"{"tag_name" : "v3\/0\"0"}"#, "tag_name"),
-            Some("v3/0\"0".to_string())
-        );
+        let nested_only = r#"{"tag_name":"v3.1.0","assets":[{"html_url":"https://github.com/LastBan-D/TrainChat/releases/tag/v3.1.0"}],"prerelease":false}"#;
+        assert_eq!(parse_latest_release(nested_only), None);
+        let mismatched = r#"{"tag_name":"v3.1.0","html_url":"https://github.com/LastBan-D/TrainChat/releases/tag/v3.2.0","prerelease":false}"#;
+        assert_eq!(parse_latest_release(mismatched), None);
+        let candidate = r#"{"tag_name":"v3.1.0-rc1","html_url":"https://github.com/LastBan-D/TrainChat/releases/tag/v3.1.0-rc1","prerelease":true}"#;
+        assert_eq!(parse_latest_release(candidate), None);
+        assert_eq!(parse_latest_release("{\"tag_name\":\"v3.1.0\""), None);
     }
 
     #[test]
@@ -7145,6 +7146,23 @@ mod tests {
             classify_latest_release("garbage", ("3.0.0".into(), "u".into())),
             Err(UpdateCheckError::InvalidResponse)
         );
+        assert_eq!(
+            classify_latest_release("3.0.0", ("2.4.1".into(), "u".into())),
+            Ok(UpdateCheckOutcome::UpToDate {
+                version: "2.4.1".into()
+            })
+        );
+    }
+
+    #[test]
+    fn plat05_update_check_rejects_duplicate_tap_while_request_is_in_flight() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let in_flight = AtomicBool::new(false);
+        assert!(begin_update_check(&in_flight));
+        assert!(!begin_update_check(&in_flight));
+        in_flight.store(false, Ordering::SeqCst);
+        assert!(begin_update_check(&in_flight));
     }
 
     #[test]
@@ -7168,8 +7186,20 @@ mod tests {
             Err(UpdateCheckError::InvalidResponse)
         );
         assert_eq!(
+            parse_release_http_response("HTTP/1.1 200 OK\r\n\r\n!BODY_TOO_LARGE"),
+            Err(UpdateCheckError::InvalidResponse)
+        );
+        assert_eq!(
             parse_release_http_response("garbage"),
             Err(UpdateCheckError::InvalidResponse)
+        );
+        assert_eq!(
+            parse_release_fetch_result(Err("network unavailable".into())),
+            Err(UpdateCheckError::Network)
+        );
+        assert_eq!(
+            parse_release_fetch_result(Ok(String::new())),
+            Err(UpdateCheckError::Network)
         );
     }
 
