@@ -371,7 +371,7 @@ pub trait Platform: Send + Sync {
     /// Адрес назначения UDP-запроса поиска хоста (NET-03): по умолчанию
     /// широковещательный `255.255.255.255:<port>`.
     fn discovery_target(&self, port: u16) -> SocketAddr {
-        SocketAddr::from(([255, 255, 255, 255], port))
+        discovery_target_for(&[], port)
     }
 }
 
@@ -423,6 +423,33 @@ pub fn select_room_interface(
     } else {
         wifi.or(ethernet)
     }
+}
+
+/// Адрес назначения UDP-поиска хоста (NET-03, R04).
+///
+/// Если среди интерфейсов есть подходящий для комнаты (Wi-Fi/Ethernet),
+/// возвращается directed broadcast его подсети с тем же портом; иначе —
+/// общий broadcast `255.255.255.255:<port>` (контракт
+/// [`Platform::discovery_target`]).
+///
+/// Границы префикса проверяются до побитового сдвига: `prefix_length = 0`
+/// или `> 32` не должны паниковать (сдвиг на 32 — переполнение) и дают
+/// fallback на общий broadcast, как и отсутствие интерфейса.
+pub fn discovery_target_for(entries: &[LocalIfaceAddress], port: u16) -> SocketAddr {
+    const FALLBACK_BROADCAST: [u8; 4] = [255, 255, 255, 255];
+    if let Some(entry) = select_room_interface(entries, false)
+        && (1..=32).contains(&entry.prefix_length)
+    {
+        let prefix = u32::from(entry.prefix_length);
+        let mask = if prefix == 32 {
+            u32::MAX
+        } else {
+            u32::MAX << (32 - prefix)
+        };
+        let broadcast = Ipv4Addr::from(u32::from(entry.address) | !mask);
+        return SocketAddr::from((broadcast, port));
+    }
+    SocketAddr::from((FALLBACK_BROADCAST, port))
 }
 
 /// Очередь платформенных событий (общая для десктопа и Android).
@@ -560,10 +587,10 @@ pub fn default_device_name() -> String {
 mod tests {
     use super::{
         LocalIfaceAddress, MediaAccess, MediaCommand, MediaScanFailure, PickedVideo,
-        jni_call_failed, media_command_from_jni, parse_local_addresses, parse_media_scan,
-        select_room_interface,
+        discovery_target_for, jni_call_failed, media_command_from_jni, parse_local_addresses,
+        parse_media_scan, select_room_interface,
     };
-    use std::net::Ipv4Addr;
+    use std::net::{Ipv4Addr, SocketAddr};
 
     fn entry(interface: &str, address: [u8; 4], prefix_length: u8) -> LocalIfaceAddress {
         LocalIfaceAddress {
@@ -611,6 +638,111 @@ mod tests {
             Some("eth0")
         );
         assert!(select_room_interface(&[], true).is_none());
+    }
+
+    #[test]
+    fn discovery_target_uses_directed_broadcast_for_24_and_preserves_port() {
+        let entries = vec![entry("wlan0", [192, 168, 10, 7], 24)];
+        assert_eq!(
+            discovery_target_for(&entries, 47_632),
+            SocketAddr::from((Ipv4Addr::new(192, 168, 10, 255), 47_632))
+        );
+        assert_eq!(
+            discovery_target_for(&entries, 0),
+            SocketAddr::from((Ipv4Addr::new(192, 168, 10, 255), 0))
+        );
+        assert_eq!(
+            discovery_target_for(&entries, 65_535),
+            SocketAddr::from((Ipv4Addr::new(192, 168, 10, 255), 65_535))
+        );
+    }
+
+    #[test]
+    fn discovery_target_32_prefix_is_the_address_itself_with_port() {
+        let entries = vec![entry("wlan0", [192, 168, 10, 7], 32)];
+        assert_eq!(
+            discovery_target_for(&entries, 5000),
+            SocketAddr::from((Ipv4Addr::new(192, 168, 10, 7), 5000))
+        );
+    }
+
+    #[test]
+    fn discovery_target_empty_or_unsuitable_interface_falls_back_to_global_broadcast() {
+        // Пустой список.
+        assert_eq!(
+            discovery_target_for(&[], 47632),
+            SocketAddr::from((Ipv4Addr::new(255, 255, 255, 255), 47632))
+        );
+        // Только сотовый/loopback/AP без клиентского wlan/eth: для гостя
+        // (hotspot = false) интерфейс комнаты не выбирается.
+        let unsuitable = vec![
+            entry("rmnet0", [10, 1, 0, 2], 24),
+            entry("lo", [127, 0, 0, 1], 8),
+            entry("ap0", [192, 168, 43, 1], 24),
+            entry("dummy0", [192, 168, 50, 1], 24),
+        ];
+        assert_eq!(
+            discovery_target_for(&unsuitable, 47632),
+            SocketAddr::from((Ipv4Addr::new(255, 255, 255, 255), 47632))
+        );
+    }
+
+    #[test]
+    fn discovery_target_checks_prefix_bounds_before_shift() {
+        // prefix_length = 0 раньше дал бы сдвиг на 32 (паника в debug),
+        // 33+ — переполнение/некорректную маску: оба обязаны дать fallback.
+        for prefix in [0u8, 33, 64, 255] {
+            let entries = vec![entry("wlan0", [192, 168, 10, 7], prefix)];
+            assert_eq!(
+                discovery_target_for(&entries, 47632),
+                SocketAddr::from((Ipv4Addr::new(255, 255, 255, 255), 47632)),
+                "prefix {prefix}"
+            );
+        }
+        // Верхняя корректная граница 32 остаётся валидной.
+        let entries = vec![entry("wlan0", [10, 0, 0, 1], 32)];
+        assert_eq!(
+            discovery_target_for(&entries, 1),
+            SocketAddr::from((Ipv4Addr::new(10, 0, 0, 1), 1))
+        );
+    }
+
+    #[test]
+    fn discovery_target_prefers_wifi_over_ethernet_and_handles_other_prefixes() {
+        let entries = vec![
+            entry("eth0", [10, 0, 5, 7], 16),
+            entry("wlan0", [192, 168, 10, 7], 23),
+        ];
+        assert_eq!(
+            discovery_target_for(&entries, 47632),
+            SocketAddr::from((Ipv4Addr::new(192, 168, 11, 255), 47632))
+        );
+        let wired_only = vec![entry("eth0", [10, 0, 5, 7], 16)];
+        assert_eq!(
+            discovery_target_for(&wired_only, 47632),
+            SocketAddr::from((Ipv4Addr::new(10, 0, 255, 255), 47632))
+        );
+        let point_to_point = vec![entry("wlan0", [192, 168, 10, 6], 31)];
+        assert_eq!(
+            discovery_target_for(&point_to_point, 47632),
+            SocketAddr::from((Ipv4Addr::new(192, 168, 10, 7), 47632))
+        );
+    }
+
+    #[test]
+    fn repeated_discovery_target_calls_after_interface_disappears_use_fallback() {
+        let present = vec![entry("wlan0", [192, 168, 10, 7], 24)];
+        let first = discovery_target_for(&present, 47632);
+        let second = discovery_target_for(&present, 47632);
+        assert_eq!(first, second);
+        assert_eq!(first.ip(), Ipv4Addr::new(192, 168, 10, 255));
+        // Интерфейс исчез (Wi-Fi выключен): без паники возвращается общий broadcast.
+        let gone: Vec<LocalIfaceAddress> = Vec::new();
+        assert_eq!(
+            discovery_target_for(&gone, 47632),
+            SocketAddr::from((Ipv4Addr::new(255, 255, 255, 255), 47632))
+        );
+        assert_eq!(discovery_target_for(&present, 47632), first);
     }
 
     #[test]

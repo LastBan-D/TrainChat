@@ -584,17 +584,10 @@ impl Platform for AndroidPlatform {
         // WifiNetworkSpecifier может не попасть в подсеть точки доступа:
         // используем directed broadcast интерфейса гостя (wlan*, выдан
         // точкой доступа хоста). Нет интерфейса — общий broadcast.
+        // R04: общий помощник вызывается напрямую, без виртуального
+        // самовызова `<Self as Platform>::discovery_target`.
         let entries = self.local_addresses();
-        if let Some(entry) = select_room_interface(&entries, false) {
-            let mask = if entry.prefix_length == 32 {
-                u32::MAX
-            } else {
-                u32::MAX << (32 - u32::from(entry.prefix_length))
-            };
-            let broadcast = std::net::Ipv4Addr::from(u32::from(entry.address) | !mask);
-            return std::net::SocketAddr::from((broadcast, port));
-        }
-        <Self as Platform>::discovery_target(self, port)
+        super::discovery_target_for(&entries, port)
     }
 
     fn host_bind_address(&self) -> Option<String> {
