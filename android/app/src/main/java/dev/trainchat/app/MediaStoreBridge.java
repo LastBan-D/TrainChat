@@ -25,7 +25,13 @@ import android.util.Log;
  * первая строка — заголовок {@code v1\t<full|partial|none|error>\t<complete>},
  * далее по строке на видео: {@code path\tname\tsize\tduration} ({@code -1} —
  * неизвестно). Поля экранируются: backslash, переводы строки, табы и CR.
- * {@code complete=0} означает, что список обрезан лимитом скана.
+ * {@code complete=0} означает, что список обрезан лимитом скана или неполон.
+ *
+ * R19: {@code null}-курсор, ошибка любой коллекции или прерванный обход
+ * возвращают заголовок {@code error} без строк, а отзыв разрешения в ходе
+ * запроса — {@code none} с повторным запросом разрешения. Только успешный
+ * полный скан ({@code full\t1}) позволяет Rust удалять исчезнувшие записи;
+ * успешный пустой скан отличается от отказа провайдера.
  *
  * Разрешения (матрица как в Kotlin MediaPermissions): API 34+ —
  * READ_MEDIA_VIDEO (полный доступ) или READ_MEDIA_VISUAL_USER_SELECTED
@@ -38,7 +44,7 @@ import android.util.Log;
 public final class MediaStoreBridge {
     private static final String TAG = "TrainChatMedia";
     /** Потолок скана, как в Kotlin MediaStoreScanner (200 на обе коллекции). */
-    private static final int LIMIT = 200;
+    private static final int LIMIT = MediaScanEngine.LIMIT;
     private static final int PERMISSION_REQUEST_CODE = 2003;
 
     private static final int FULL = 2;
@@ -69,102 +75,112 @@ public final class MediaStoreBridge {
         // Rust обязан вызывать метод из фонового потока (см. комментарий в
         // AndroidPlatform::scan_media_store).
         if (Looper.myLooper() == Looper.getMainLooper()) {
-            return error("сканирование медиатеки должно выполняться в фоне");
+            return MediaScanEngine.error("сканирование медиатеки должно выполняться в фоне");
         }
         Context context = NativeBridge.appContext();
         if (context == null) {
-            return error("нет контекста приложения");
+            return MediaScanEngine.error("нет контекста приложения");
         }
         int access = mediaAccessLevel(context);
         if (access == NONE) {
             requestMediaPermissions();
-            return header("none", false);
+            return MediaScanEngine.header("none", false);
         }
 
         String level = access == FULL ? "full" : "partial";
-        StringBuilder rows = new StringBuilder();
-        boolean truncated = false;
-        int found = 0;
         Uri[] collections = {
                 MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
                 MediaStore.Video.Media.INTERNAL_CONTENT_URI,
         };
-        for (Uri collection : collections) {
-            if (truncated) {
-                break;
+        MediaScanEngine.Query query = collectionIndex -> {
+            Uri collection = collections[collectionIndex];
+            Cursor cursor = context.getContentResolver().query(
+                    collection,
+                    PROJECTION,
+                    null,
+                    null,
+                    MediaStore.MediaColumns.DATE_ADDED + " DESC");
+            if (cursor == null) {
+                Log.e(TAG, "MediaStore query returned a null cursor");
+                return null;
             }
-            Cursor cursor = null;
             try {
-                cursor = context.getContentResolver().query(
-                        collection,
-                        PROJECTION,
-                        null,
-                        null,
-                        MediaStore.MediaColumns.DATE_ADDED + " DESC");
-                if (cursor == null) {
-                    continue;
-                }
-                int idIndex = cursor.getColumnIndexOrThrow(MediaStore.Video.Media._ID);
-                int dataIndex = cursor.getColumnIndex(MediaStore.MediaColumns.DATA);
-                int nameIndex =
-                        cursor.getColumnIndexOrThrow(MediaStore.Video.Media.DISPLAY_NAME);
-                int titleIndex = cursor.getColumnIndex(MediaStore.MediaColumns.TITLE);
-                int sizeIndex = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.SIZE);
-                int durationIndex =
-                        cursor.getColumnIndexOrThrow(MediaStore.Video.Media.DURATION);
-                while (cursor.moveToNext()) {
-                    if (found >= LIMIT) {
-                        truncated = true;
-                        break;
-                    }
-                    String path = stringAt(cursor, dataIndex);
-                    if (path == null || path.isEmpty()) {
-                        // DATA недоступна (OEM/облачные строки): стабильный
-                        // идентификатор строки — content URI коллекции.
-                        path = ContentUris.withAppendedId(collection, cursor.getLong(idIndex))
-                                .toString();
-                    }
-                    String name = stringAt(cursor, nameIndex);
-                    if (name == null || name.isEmpty()) {
-                        name = stringAt(cursor, titleIndex);
-                    }
-                    if (name == null || name.isEmpty()) {
-                        int slash = path.lastIndexOf('/');
-                        name = slash >= 0 && slash + 1 < path.length()
-                                ? path.substring(slash + 1)
-                                : "Видео";
-                    }
-                    long size = cursor.isNull(sizeIndex) ? -1 : cursor.getLong(sizeIndex);
-                    long duration =
-                            cursor.isNull(durationIndex) ? -1 : cursor.getLong(durationIndex);
-                    rows.append(escape(path)).append('\t')
-                            .append(escape(name)).append('\t')
-                            .append(size > 0 ? size : -1).append('\t')
-                            .append(duration > 0 ? duration : -1).append('\n');
-                    found++;
-                }
-            } catch (SecurityException exception) {
-                // Разрешение отозвано между проверкой и запросом.
-                Log.e(TAG, "MediaStore query failed (SecurityException)");
-                requestMediaPermissions();
-                if (found == 0) {
-                    return header("none", false);
-                }
-                // Что успели собрать — частичный результат, полных удалений
-                // по нему Rust делать не будет.
-                level = "partial";
-                truncated = true;
-            } catch (Exception exception) {
-                // Одна коллекция недоступна — пробуем следующую.
-                Log.e(TAG, "MediaStore query failed ("
-                        + exception.getClass().getSimpleName() + ")");
-            } finally {
-                if (cursor != null) {
+                return new AndroidRowCursor(cursor, collection);
+            } catch (RuntimeException exception) {
+                try {
                     cursor.close();
+                } catch (RuntimeException ignored) {
+                    // Уже закрываем после ошибки чтения колонок.
                 }
+                Log.e(TAG, "MediaStore cursor failed ("
+                        + exception.getClass().getSimpleName() + ")");
+                throw exception;
             }
+        };
+        String result = MediaScanEngine.scan(
+                level, query, MediaStoreBridge::requestMediaPermissions);
+        if (result.startsWith("v1\terror\t")) {
+            Log.e(TAG, "MediaStore scan failed: incomplete provider response");
         }
-        return header(level, !truncated) + rows.toString();
+        return result;
+    }
+
+    /** Адаптер Android {@link Cursor} к строкам wire-формата. */
+    private static final class AndroidRowCursor implements MediaScanEngine.RowCursor {
+        private final Cursor cursor;
+        private final Uri collection;
+        private final int idIndex;
+        private final int dataIndex;
+        private final int nameIndex;
+        private final int titleIndex;
+        private final int sizeIndex;
+        private final int durationIndex;
+
+        AndroidRowCursor(Cursor cursor, Uri collection) {
+            this.cursor = cursor;
+            this.collection = collection;
+            this.idIndex = cursor.getColumnIndexOrThrow(MediaStore.Video.Media._ID);
+            this.dataIndex = cursor.getColumnIndex(MediaStore.MediaColumns.DATA);
+            this.nameIndex =
+                    cursor.getColumnIndexOrThrow(MediaStore.Video.Media.DISPLAY_NAME);
+            this.titleIndex = cursor.getColumnIndex(MediaStore.MediaColumns.TITLE);
+            this.sizeIndex = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.SIZE);
+            this.durationIndex =
+                    cursor.getColumnIndexOrThrow(MediaStore.Video.Media.DURATION);
+        }
+
+        @Override
+        public String[] nextRow() {
+            if (!cursor.moveToNext()) {
+                return null;
+            }
+            String path = stringAt(cursor, dataIndex);
+            if (path == null || path.isEmpty()) {
+                // DATA недоступна (OEM/облачные строки): стабильный
+                // идентификатор строки — content URI коллекции.
+                path = ContentUris.withAppendedId(collection, cursor.getLong(idIndex)).toString();
+            }
+            String name = stringAt(cursor, nameIndex);
+            if (name == null || name.isEmpty()) {
+                name = stringAt(cursor, titleIndex);
+            }
+            if (name == null || name.isEmpty()) {
+                int slash = path.lastIndexOf('/');
+                name = slash >= 0 && slash + 1 < path.length()
+                        ? path.substring(slash + 1)
+                        : "Видео";
+            }
+            long size = cursor.isNull(sizeIndex) ? -1 : cursor.getLong(sizeIndex);
+            long duration = cursor.isNull(durationIndex) ? -1 : cursor.getLong(durationIndex);
+            return new String[] {
+                    path, name, Long.toString(size), Long.toString(duration)
+            };
+        }
+
+        @Override
+        public void close() {
+            cursor.close();
+        }
     }
 
     /** Уровень доступа к медиа: FULL / PARTIAL (только Android 14+) / NONE. */
@@ -226,39 +242,5 @@ public final class MediaStoreBridge {
             return null;
         }
         return cursor.getString(index);
-    }
-
-    private static String header(String level, boolean complete) {
-        return "v1\t" + level + "\t" + (complete ? "1" : "0") + "\n";
-    }
-
-    private static String error(String message) {
-        return header("error", false) + escape(message) + "\n";
-    }
-
-    /** Экранирование полей wire-формата: {@code \}, LF, TAB, CR. */
-    private static String escape(String value) {
-        StringBuilder out = new StringBuilder(value.length());
-        for (int i = 0; i < value.length(); i++) {
-            char c = value.charAt(i);
-            switch (c) {
-                case '\\':
-                    out.append("\\\\");
-                    break;
-                case '\n':
-                    out.append("\\n");
-                    break;
-                case '\t':
-                    out.append("\\t");
-                    break;
-                case '\r':
-                    out.append("\\r");
-                    break;
-                default:
-                    out.append(c);
-                    break;
-            }
-        }
-        return out.toString();
     }
 }

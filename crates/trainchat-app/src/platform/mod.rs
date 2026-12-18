@@ -232,7 +232,10 @@ pub enum PlatformEvent {
     VideoPicked(PickedVideo),
     /// Завершение фонового автосканирования медиатеки (MEDIA-01):
     /// `manual` — скан запущен кнопкой «Сканировать», а не открытием экрана.
+    /// R19.2: `request_id` связывает результат с конкретным запуском; старый
+    /// результат не применяется после нового запроса или отзыва доступа.
     MediaScanCompleted {
+        request_id: u64,
         manual: bool,
         result: std::result::Result<MediaScanResult, MediaScanFailure>,
     },

@@ -22,7 +22,7 @@ slint::include_modules!();
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -1216,7 +1216,14 @@ struct AppController {
     preview_decode_active: Arc<AtomicBool>,
     /// Идёт ли фоновое сканирование MediaStore (MEDIA-01): повторный запуск
     /// (открытие библиотеки + кнопка) не должен плодить параллельные сканы.
+    /// R19.2: удерживается от старта до принятия результата UI, а не только
+    /// до конца фонового потока.
     media_scan_in_flight: Arc<AtomicBool>,
+    /// R19.2: монотонный номер запроса сканирования; результат применяется
+    /// только при совпадении с активным номером.
+    media_scan_sequence: AtomicU64,
+    /// R19.2: номер запроса, результат которого ждёт UI; 0 — ожидания нет.
+    media_scan_active: AtomicU64,
     /// PLAT-05: идёт ли ручная проверка обновлений — повторное нажатие не
     /// должно плодить параллельные запросы к GitHub.
     update_check_in_flight: Arc<AtomicBool>,
@@ -4010,19 +4017,27 @@ impl AppController {
             }
             return;
         }
+        let request_id = self.media_scan_sequence.fetch_add(1, Ordering::SeqCst) + 1;
+        self.media_scan_active.store(request_id, Ordering::SeqCst);
         if let Some(ui) = self.ui() {
             ui.set_library_scanning(true);
         }
         let platform = self.platform.clone();
-        let in_flight = self.media_scan_in_flight.clone();
         let spawned = std::thread::Builder::new()
             .name("media-scan".into())
             .spawn(move || {
                 let result = platform.scan_media_store();
-                platform.push_event(PlatformEvent::MediaScanCompleted { manual, result });
-                in_flight.store(false, Ordering::SeqCst);
+                // R19.2: состояние сканирования снимает UI при принятии
+                // результата (handle_media_scan_completed), а не фоновый поток:
+                // иначе новый скан мог стартовать до обработки старого события.
+                platform.push_event(PlatformEvent::MediaScanCompleted {
+                    request_id,
+                    manual,
+                    result,
+                });
             });
         if let Err(error) = spawned {
+            self.media_scan_active.store(0, Ordering::SeqCst);
             self.media_scan_in_flight.store(false, Ordering::SeqCst);
             if let Some(ui) = self.ui() {
                 ui.set_library_scanning(false);
@@ -4046,9 +4061,23 @@ impl AppController {
 
     fn handle_media_scan_completed(
         &self,
+        request_id: u64,
         manual: bool,
         result: std::result::Result<platform::MediaScanResult, MediaScanFailure>,
     ) {
+        // R19.2: запоздалый результат прежнего запуска не применяется и не
+        // снимает состояние более нового скана.
+        if request_id == 0 || self.media_scan_active.load(Ordering::SeqCst) != request_id {
+            self.log(
+                LogLevel::Info,
+                tr!(
+                    "медиатека: устаревший результат сканирования проигнорирован",
+                    "library: stale scan result ignored"
+                ),
+            );
+            return;
+        }
+        self.media_scan_active.store(0, Ordering::SeqCst);
         self.media_scan_in_flight.store(false, Ordering::SeqCst);
         if let Some(ui) = self.ui() {
             ui.set_library_scanning(false);
@@ -5567,8 +5596,12 @@ impl AppController {
             }
             PlatformEvent::ImagePicked(bytes) => self.handle_image_picked(bytes),
             PlatformEvent::VideoPicked(picked) => self.handle_video_picked(picked),
-            PlatformEvent::MediaScanCompleted { manual, result } => {
-                self.handle_media_scan_completed(manual, result);
+            PlatformEvent::MediaScanCompleted {
+                request_id,
+                manual,
+                result,
+            } => {
+                self.handle_media_scan_completed(request_id, manual, result);
             }
             PlatformEvent::NotificationReply {
                 text,
@@ -6909,6 +6942,8 @@ fn run_with_platform(
         image_jobs: Arc::new(AtomicUsize::new(0)),
         preview_decode_active: Arc::new(AtomicBool::new(false)),
         media_scan_in_flight: Arc::new(AtomicBool::new(false)),
+        media_scan_sequence: AtomicU64::new(0),
+        media_scan_active: AtomicU64::new(0),
         update_check_in_flight: Arc::new(AtomicBool::new(false)),
         cleanup_retry_pending: AtomicBool::new(false),
         settings: settings.clone(),
@@ -6971,7 +7006,7 @@ pub fn run_desktop() -> std::result::Result<(), Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod tests {
     use super::events::ConnectionStatus;
-    use super::platform::{MediaAccess, PickedVideo};
+    use super::platform::{MediaAccess, MediaScanFailure, PickedVideo, parse_media_scan};
     use super::{
         APP_VERSION, ChatMessage, CleanupOutcome, HOST_ID, HostMediaPlan, MessageStatus,
         PendingReply, PreviewCache, Role, SavedSession, Store, UpdateCheckError,
@@ -7096,6 +7131,54 @@ mod tests {
         // скан по пути не представляет — её не трогаем.
         let plan = plan_media_scan(&existing, &[], MediaAccess::Full, true);
         assert_eq!(plan.remove_ids, vec!["gone"]);
+    }
+
+    #[test]
+    fn media_scan_wire_outcomes_match_java_contract_and_preserve_or_remove_safely() {
+        let mut existing = movie("/storage/Movies/a.mp4", None);
+        existing.id = "a".into();
+        let existing = vec![existing];
+
+        // R19: успешный пустой скан (full + complete=1) — подтверждённое
+        // отсутствие файла, запись удаляется.
+        let empty = parse_media_scan("v1\tfull\t1\n").expect("complete empty scan");
+        assert_eq!(empty.access, MediaAccess::Full);
+        assert!(empty.complete);
+        assert!(empty.videos.is_empty());
+        let plan = plan_media_scan(&existing, &empty.videos, empty.access, empty.complete);
+        assert_eq!(plan.remove_ids, vec!["a"]);
+
+        // Неполный скан (лимит 200 / прерванный обход) и частичный доступ —
+        // удалять ничего нельзя.
+        let incomplete = parse_media_scan("v1\tfull\t0\n").expect("incomplete scan");
+        assert!(!incomplete.complete);
+        assert!(
+            plan_media_scan(
+                &existing,
+                &incomplete.videos,
+                incomplete.access,
+                incomplete.complete
+            )
+            .remove_ids
+            .is_empty()
+        );
+        let partial = parse_media_scan("v1\tpartial\t1\n").expect("partial scan");
+        assert!(
+            plan_media_scan(&existing, &partial.videos, partial.access, partial.complete)
+                .remove_ids
+                .is_empty()
+        );
+
+        // Отказ провайдера MediaStore и отзыв доступа — ошибки, а не пустой
+        // успешный скан: Store не меняется.
+        assert_eq!(
+            parse_media_scan("v1\tnone\t0\n"),
+            Err(MediaScanFailure::AccessDenied)
+        );
+        assert!(matches!(
+            parse_media_scan("v1\terror\t0\nошибка чтения MediaStore\n"),
+            Err(MediaScanFailure::Failed(detail)) if detail == "ошибка чтения MediaStore"
+        ));
     }
 
     fn movie(path: &str, sha256: Option<&str>) -> Movie {
@@ -7762,6 +7845,7 @@ mod tests {
 #[cfg(test)]
 mod b04 {
     use std::cell::{Cell, RefCell};
+    use std::collections::VecDeque;
     use std::path::PathBuf;
     use std::rc::Rc;
     use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
@@ -7773,13 +7857,16 @@ mod b04 {
     use trainchat_core::crypto::identity::{DeviceSigner, SoftwareIdentity};
     use trainchat_core::crypto::room_id::room_id_of_psk;
     use trainchat_core::diagnostics::{DiagnosticsLog, LogLevel};
-    use trainchat_core::model::{ChatMessage, Role};
+    use trainchat_core::model::{ChatMessage, Movie, Role};
     use trainchat_core::storage::Store;
 
     use crate::controller_core::{SessionLifecycle, SessionPhase};
     use crate::engine::NetworkEngine;
     use crate::events::{AppEvent, ConnectionStatus};
-    use crate::platform::{EventQueue, Platform, PlatformEvent};
+    use crate::platform::{
+        EventQueue, MediaAccess, MediaScanFailure, MediaScanResult, PickedVideo, Platform,
+        PlatformEvent,
+    };
     use crate::session::{PendingReply, SAVED_SESSION_TTL_MS, SavedSession};
     use crate::settings::AppSettings;
     use crate::{
@@ -7800,6 +7887,10 @@ mod b04 {
         identity: Option<Arc<dyn DeviceSigner>>,
         events: EventQueue,
         calls: Mutex<Vec<String>>,
+        scan_results: Mutex<VecDeque<std::result::Result<MediaScanResult, MediaScanFailure>>>,
+        scan_calls: AtomicUsize,
+        pushed_events: AtomicUsize,
+        scan_gate: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
     }
 
     impl RecordingPlatform {
@@ -7808,6 +7899,24 @@ mod b04 {
                 identity: Some(identity),
                 ..Self::default()
             }
+        }
+
+        fn push_scan_result(&self, result: std::result::Result<MediaScanResult, MediaScanFailure>) {
+            self.scan_results.lock().unwrap().push_back(result);
+        }
+
+        fn arm_scan_gate(&self) -> std::sync::mpsc::Sender<()> {
+            let (sender, receiver) = std::sync::mpsc::channel();
+            *self.scan_gate.lock().unwrap() = Some(receiver);
+            sender
+        }
+
+        fn scan_calls(&self) -> usize {
+            self.scan_calls.load(Ordering::SeqCst)
+        }
+
+        fn pushed_events(&self) -> usize {
+            self.pushed_events.load(Ordering::SeqCst)
         }
 
         fn record(&self, call: impl Into<String>) {
@@ -7864,6 +7973,24 @@ mod b04 {
 
         fn take_events(&self) -> Vec<PlatformEvent> {
             self.events.drain()
+        }
+
+        fn scan_media_store(&self) -> std::result::Result<MediaScanResult, MediaScanFailure> {
+            self.scan_calls.fetch_add(1, Ordering::SeqCst);
+            let gate = self.scan_gate.lock().unwrap().take();
+            if let Some(receiver) = gate {
+                let _ = receiver.recv();
+            }
+            self.scan_results
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or(Err(MediaScanFailure::Unsupported))
+        }
+
+        fn push_event(&self, event: PlatformEvent) {
+            self.events.push(event);
+            self.pushed_events.fetch_add(1, Ordering::SeqCst);
         }
 
         fn set_foreground_service(&self, active: bool, _title: &str, text: &str) {
@@ -7923,10 +8050,14 @@ mod b04 {
 
     impl Harness {
         fn new(now: i64) -> Self {
-            let identity: Arc<dyn DeviceSigner> = Arc::new(SoftwareIdentity::generate());
-            let platform = Arc::new(RecordingPlatform::new(identity.clone()));
             let mut store = Store::open_in_memory().unwrap();
             store.set_at_rest_key([7u8; 32]).unwrap();
+            Self::with_store(now, store)
+        }
+
+        fn with_store(now: i64, store: Store) -> Self {
+            let identity: Arc<dyn DeviceSigner> = Arc::new(SoftwareIdentity::generate());
+            let platform = Arc::new(RecordingPlatform::new(identity.clone()));
             let store = Arc::new(Mutex::new(store));
             let settings = Arc::new(Mutex::new(AppSettings::load(
                 &store.lock().unwrap(),
@@ -7947,6 +8078,8 @@ mod b04 {
                 image_jobs: Arc::new(AtomicUsize::new(0)),
                 preview_decode_active: Arc::new(AtomicBool::new(false)),
                 media_scan_in_flight: Arc::new(AtomicBool::new(false)),
+                media_scan_sequence: std::sync::atomic::AtomicU64::new(0),
+                media_scan_active: std::sync::atomic::AtomicU64::new(0),
                 update_check_in_flight: Arc::new(AtomicBool::new(false)),
                 cleanup_retry_pending: AtomicBool::new(false),
                 settings,
@@ -8593,5 +8726,248 @@ mod b04 {
             serde_json::from_str(&controller.debug_state_json()).unwrap();
         assert_eq!(closed["phase"], "Left");
         assert_eq!(closed["has_session"], false);
+    }
+
+    fn scan_movie(id: &str, path: &str) -> Movie {
+        Movie {
+            id: id.into(),
+            name: "keep.mp4".into(),
+            path: path.into(),
+            size_bytes: Some(100),
+            duration_ms: Some(10),
+            sha256: None,
+            added_at_millis: 1,
+            last_played_at_millis: None,
+            played: false,
+        }
+    }
+
+    fn scan_result(
+        videos: Vec<PickedVideo>,
+        access: MediaAccess,
+        complete: bool,
+    ) -> MediaScanResult {
+        MediaScanResult {
+            videos,
+            access,
+            complete,
+        }
+    }
+
+    fn wait_until(mut condition: impl FnMut() -> bool) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !condition() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for scan worker"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn r19_scan_state_is_held_until_ui_accepts_result_and_repeat_start_is_ignored() {
+        let harness = Harness::new(1_700_000_000_000);
+        let controller = &harness.controller;
+        let release = harness.platform.arm_scan_gate();
+        harness.platform.push_scan_result(Ok(scan_result(
+            vec![PickedVideo {
+                name: "a.mp4".into(),
+                path: "/storage/Movies/a.mp4".into(),
+                size_bytes: Some(100),
+                duration_ms: Some(10),
+            }],
+            MediaAccess::Full,
+            true,
+        )));
+        controller.start_media_scan(true);
+        wait_until(|| harness.platform.scan_calls() == 1);
+
+        // Повторный запуск во время фонового скана игнорируется.
+        controller.start_media_scan(true);
+        assert_eq!(harness.platform.scan_calls(), 1);
+
+        release.send(()).unwrap();
+        wait_until(|| harness.platform.pushed_events() == 1);
+        // Фоновый поток завершился, но UI ещё не принял результат: состояние
+        // сканирования удерживается, результат не применён, повтор запрещён.
+        assert!(controller.media_scan_in_flight.load(Ordering::SeqCst));
+        assert!(
+            controller
+                .store
+                .lock()
+                .unwrap()
+                .movies()
+                .unwrap()
+                .is_empty()
+        );
+        controller.start_media_scan(true);
+        assert_eq!(harness.platform.scan_calls(), 1);
+
+        controller.tick();
+        assert!(!controller.media_scan_in_flight.load(Ordering::SeqCst));
+        assert_eq!(controller.media_scan_active.load(Ordering::SeqCst), 0);
+        let movies = controller.store.lock().unwrap().movies().unwrap();
+        assert_eq!(movies.len(), 1);
+        assert_eq!(movies[0].path, "/storage/Movies/a.mp4");
+        drop(movies);
+
+        // После принятия результата новый скан разрешён; подтверждённый
+        // полный пустой скан удаляет запись о файле.
+        harness
+            .platform
+            .push_scan_result(Ok(scan_result(Vec::new(), MediaAccess::Full, true)));
+        controller.start_media_scan(true);
+        wait_until(|| harness.platform.scan_calls() == 2);
+        wait_until(|| harness.platform.pushed_events() == 2);
+        controller.tick();
+        assert!(
+            controller
+                .store
+                .lock()
+                .unwrap()
+                .movies()
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn r19_stale_scan_result_cannot_delete_after_newer_request_or_access_revocation() {
+        let harness = Harness::new(1_700_000_000_000);
+        let controller = &harness.controller;
+        controller
+            .store
+            .lock()
+            .unwrap()
+            .upsert_movie(&scan_movie("keep", "/storage/Movies/keep.mp4"))
+            .unwrap();
+
+        // Скан #1: отказ доступа (отзыв разрешения) — библиотека сохраняется.
+        let release1 = harness.platform.arm_scan_gate();
+        harness
+            .platform
+            .push_scan_result(Err(MediaScanFailure::AccessDenied));
+        controller.start_media_scan(true);
+        wait_until(|| harness.platform.scan_calls() == 1);
+        release1.send(()).unwrap();
+        wait_until(|| harness.platform.pushed_events() == 1);
+        controller.tick();
+        assert!(!controller.media_scan_in_flight.load(Ordering::SeqCst));
+        assert_eq!(controller.store.lock().unwrap().movies().unwrap().len(), 1);
+
+        // Скан #2 активен; в очередь приходит запоздалый успешный пустой
+        // результат скана #1 — он не применяется и не снимает состояние #2.
+        let release2 = harness.platform.arm_scan_gate();
+        harness
+            .platform
+            .push_scan_result(Err(MediaScanFailure::AccessDenied));
+        controller.start_media_scan(true);
+        wait_until(|| harness.platform.scan_calls() == 2);
+        harness
+            .platform
+            .push_event(PlatformEvent::MediaScanCompleted {
+                request_id: 1,
+                manual: true,
+                result: Ok(scan_result(Vec::new(), MediaAccess::Full, true)),
+            });
+        controller.tick();
+        assert_eq!(
+            controller.store.lock().unwrap().movies().unwrap().len(),
+            1,
+            "stale complete scan must not delete an indexed movie"
+        );
+        assert!(
+            controller.media_scan_in_flight.load(Ordering::SeqCst),
+            "stale result must not clear the newer scan state"
+        );
+        controller.start_media_scan(true);
+        assert_eq!(harness.platform.scan_calls(), 2);
+
+        release2.send(()).unwrap();
+        wait_until(|| harness.platform.pushed_events() == 3);
+        controller.tick();
+        assert!(!controller.media_scan_in_flight.load(Ordering::SeqCst));
+        assert_eq!(controller.store.lock().unwrap().movies().unwrap().len(), 1);
+
+        // Повтор уже после завершения скана #2 тоже игнорируется.
+        controller.handle_media_scan_completed(
+            1,
+            true,
+            Ok(scan_result(Vec::new(), MediaAccess::Full, true)),
+        );
+        assert_eq!(controller.store.lock().unwrap().movies().unwrap().len(), 1);
+        assert!(!controller.media_scan_in_flight.load(Ordering::SeqCst));
+    }
+
+    fn reopen_movies(path: &std::path::Path) -> Vec<Movie> {
+        let mut store = Store::open(path).unwrap();
+        store.set_at_rest_key([7u8; 32]).unwrap();
+        store.movies().unwrap()
+    }
+
+    fn run_scan_outcome(
+        db_path: &std::path::Path,
+        result: std::result::Result<MediaScanResult, MediaScanFailure>,
+    ) -> Vec<Movie> {
+        {
+            let mut store = Store::open(db_path).unwrap();
+            store.set_at_rest_key([7u8; 32]).unwrap();
+            let harness = Harness::with_store(1_700_000_000_000, store);
+            harness.platform.push_scan_result(result);
+            harness.controller.start_media_scan(false);
+            wait_until(|| harness.platform.pushed_events() == 1);
+            harness.controller.tick();
+            assert!(
+                !harness
+                    .controller
+                    .media_scan_in_flight
+                    .load(Ordering::SeqCst)
+            );
+            assert_eq!(
+                harness.controller.media_scan_active.load(Ordering::SeqCst),
+                0
+            );
+        }
+        reopen_movies(db_path)
+    }
+
+    #[test]
+    fn r19_scan_outcomes_persist_correct_library_after_store_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("library.sqlite");
+        {
+            let mut store = Store::open(&db_path).unwrap();
+            store.set_at_rest_key([7u8; 32]).unwrap();
+            store
+                .upsert_movie(&scan_movie("keep", "/storage/Movies/keep.mp4"))
+                .unwrap();
+        }
+        assert_eq!(reopen_movies(&db_path).len(), 1);
+        let preserving_outcomes = [
+            Err(MediaScanFailure::Failed("ошибка чтения MediaStore".into())),
+            Err(MediaScanFailure::AccessDenied),
+            Ok(scan_result(Vec::new(), MediaAccess::Full, false)),
+            Ok(scan_result(Vec::new(), MediaAccess::Partial, true)),
+        ];
+        for result in preserving_outcomes {
+            let movies = run_scan_outcome(&db_path, result);
+            assert_eq!(
+                movies.len(),
+                1,
+                "failed/incomplete/partial scan must preserve indexed movie"
+            );
+            assert_eq!(movies[0].path, "/storage/Movies/keep.mp4");
+            assert_eq!(movies[0].size_bytes, Some(100));
+            assert_eq!(movies[0].duration_ms, Some(10));
+        }
+        let movies = run_scan_outcome(
+            &db_path,
+            Ok(scan_result(Vec::new(), MediaAccess::Full, true)),
+        );
+        assert!(
+            movies.is_empty(),
+            "confirmed complete full empty scan removes missing file record"
+        );
     }
 }
