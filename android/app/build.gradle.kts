@@ -70,6 +70,7 @@ android {
         targetSdk = 36
         versionCode = 1
         versionName = "3.0.0"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk {
             abiFilters += listOf("arm64-v8a", "x86_64")
         }
@@ -129,4 +130,10 @@ dependencies {
 
     // R02: JVM-тесты чистой логики HotspotState (без Android-зависимостей и Robolectric).
     testImplementation("junit:junit:4.13.2")
+
+    // B01: минимальный device test подтверждает target package, запуск NativeActivity
+    // и загрузку Rust JNI на чистом API 31/36 AVD.
+    androidTestImplementation("androidx.test:core:1.7.0")
+    androidTestImplementation("androidx.test.ext:junit:1.3.0")
+    androidTestImplementation("androidx.test:runner:1.7.0")
 }
