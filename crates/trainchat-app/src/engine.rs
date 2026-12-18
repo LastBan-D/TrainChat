@@ -538,23 +538,19 @@ impl NetworkEngine {
                     }
                     match hotspot_result {
                         Ok(Ok(credentials)) => Some(credentials),
-                        Ok(Err(reason)) => {
+                        Ok(Err(_reason)) => {
                             send_log(
                                 &events,
                                 LogLevel::Info,
-                                &format!(
-                                    "хост: локальная точка доступа недоступна ({reason}) — работаем в общей сети"
-                                ),
+                                "хост: локальная точка доступа недоступна — работаем в общей сети",
                             );
                             None
                         }
-                        Err(error) => {
+                        Err(_error) => {
                             send_log(
                                 &events,
                                 LogLevel::Warn,
-                                &format!(
-                                    "хост: ошибка запуска точки доступа ({error}) — работаем в общей сети"
-                                ),
+                                "хост: ошибка запуска точки доступа — работаем в общей сети",
                             );
                             None
                         }
@@ -1043,7 +1039,7 @@ impl NetworkEngine {
                 send_log(
                     &events,
                     LogLevel::Info,
-                    &format!("гость: подключение к Wi-Fi сети хоста «{}»", wifi.ssid),
+                    "гость: подключение к Wi-Fi сети хоста",
                 );
                 let platform = cfg.platform.clone();
                 let ssid = wifi.ssid;
@@ -1060,9 +1056,7 @@ impl NetworkEngine {
                     send_log(
                         &events,
                         LogLevel::Warn,
-                        &format!(
-                            "гость: не удалось подключиться к Wi-Fi хоста: {reason} — пробуем обычную сеть"
-                        ),
+                        "гость: не удалось подключиться к Wi-Fi хоста — пробуем обычную сеть",
                     );
                     send_event(
                         &events,
@@ -1127,7 +1121,7 @@ impl NetworkEngine {
                         send_log(
                             &events,
                             LogLevel::Info,
-                            &format!("гость: подключено к {}", host.name),
+                            "гость: подключение установлено",
                         );
                         send_event(
                             &events,
@@ -1349,9 +1343,9 @@ fn bind_tcp_at(address: Option<&str>, port: u16) -> std::io::Result<std::net::Tc
     if let Some(address) = address.filter(|value| !value.trim().is_empty()) {
         match std::net::TcpListener::bind((address, port)) {
             Ok(listener) => return Ok(listener),
-            Err(error) => {
+            Err(_error) => {
                 eprintln!(
-                    "[TrainChat] не удалось привязать TCP к {address}:{port} ({error}), используем 0.0.0.0"
+                    "[TrainChat] не удалось привязать TCP к интерфейсу, используем резервный адрес"
                 );
             }
         }
@@ -1914,6 +1908,18 @@ fn send_log(events: &mpsc::UnboundedSender<AppEvent>, level: LogLevel, message: 
             message: message.to_string(),
         },
     );
+}
+
+/// Allowlist protocol error codes before they enter the diagnostic buffer.
+/// A remote peer controls the original string and may put private data there.
+fn safe_error_code(code: &str) -> &'static str {
+    match code {
+        "room_full" => "room_full",
+        "invalid_payload" => "invalid_payload",
+        "protocol_error" => "protocol_error",
+        "unauthorized" => "unauthorized",
+        _ => "other",
+    }
 }
 
 pub fn build_anchor_message(platform: &Arc<dyn Platform>) -> Message {
@@ -3144,11 +3150,7 @@ async fn run_host_peer(
             host_port: None,
         },
     );
-    send_log(
-        &cfg.events,
-        LogLevel::Info,
-        &format!("хост: гость подключён: {guest_name}"),
-    );
+    send_log(&cfg.events, LogLevel::Info, "хост: гость подключён");
 
     // Ключи подписи участников распространяются через уже проверенные
     // Hello: новичок узнаёт о старых гостях, старые — о новичке. Так подписи
@@ -3475,22 +3477,15 @@ fn handle_host_message(
                 "хост: сетевое системное сообщение отклонено",
             );
         }
-        Message::Bye { reason } => {
-            send_log(
-                &cfg.events,
-                LogLevel::Info,
-                &format!("хост: гость попрощался ({})", reason.unwrap_or_default()),
-            );
+        Message::Bye { reason: _ } => {
+            send_log(&cfg.events, LogLevel::Info, "хост: гость отключился");
             return (false, false);
         }
-        Message::Error { code, detail } => {
+        Message::Error { code, detail: _ } => {
             send_log(
                 &cfg.events,
                 LogLevel::Warn,
-                &format!(
-                    "хост: гость сообщил об ошибке {code}: {}",
-                    detail.unwrap_or_default()
-                ),
+                &format!("хост: гость сообщил об ошибке {}", safe_error_code(&code)),
             );
         }
         Message::Ready { ready } => {
@@ -3500,8 +3495,7 @@ fn handle_host_message(
                     &cfg.events,
                     LogLevel::Info,
                     &format!(
-                        "хост: {} {}",
-                        peer_id,
+                        "хост: участник {}",
                         if ready {
                             "готов"
                         } else {
@@ -4029,13 +4023,13 @@ fn handle_guest_message(
                     send_log(
                         &cfg.events,
                         LogLevel::Info,
-                        &format!("гость: в комнате новый участник: {}", peer.name),
+                        "гость: в комнате новый участник",
                     );
                 }
-                Err(reason) => send_log(
+                Err(_reason) => send_log(
                     &cfg.events,
                     LogLevel::Warn,
-                    &format!("гость: объявление участника отклонено: {reason}"),
+                    "гость: объявление участника отклонено",
                 ),
             }
         }
@@ -5091,6 +5085,14 @@ mod tests {
 
     fn v4(last: u8) -> IpAddr {
         IpAddr::V4(Ipv4Addr::new(192, 0, 2, last))
+    }
+
+    #[test]
+    fn r12_remote_error_codes_are_allowlisted_before_logging() {
+        assert_eq!(safe_error_code("room_full"), "room_full");
+        assert_eq!(safe_error_code("invalid_payload"), "invalid_payload");
+        assert_eq!(safe_error_code("PSK_SYNTHETIC_SECRET_41"), "other");
+        assert_eq!(safe_error_code("Иванов synthetic participant"), "other");
     }
 
     #[test]

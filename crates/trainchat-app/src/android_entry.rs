@@ -14,22 +14,22 @@ pub fn android_main(app: slint::android::AndroidApp) {
         .unwrap_or_else(|| std::path::PathBuf::from("."));
     let vm_ptr = app.vm_as_ptr();
 
-    if let Err(error) = slint::android::init(app) {
-        eprintln!("TrainChat: ошибка инициализации Slint: {error}");
+    if let Err(_error) = slint::android::init(app) {
+        eprintln!("TrainChat: ошибка инициализации Slint");
         return;
     }
     let platform = match unsafe { AndroidPlatform::new(vm_ptr, data_dir) } {
         Ok(platform) => platform,
-        Err(reason) => {
+        Err(_reason) => {
             // Fail closed: без Keystore мы сознательно не запускаем UI и не
             // создаём файлы с ключами. Причина уже показана пользователю через
             // Java-мост (Toast + Log.e) и продублирована в logcat здесь.
-            eprintln!("TrainChat: Android-платформа не инициализирована: {reason}");
+            eprintln!("TrainChat: Android-платформа не инициализирована");
             return;
         }
     };
-    if let Err(error) = crate::run_with_platform(platform) {
-        eprintln!("TrainChat: ошибка запуска: {error}");
+    if let Err(_error) = crate::run_with_platform(platform) {
+        eprintln!("TrainChat: ошибка запуска приложения");
     }
 }
 

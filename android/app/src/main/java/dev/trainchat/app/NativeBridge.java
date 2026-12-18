@@ -86,9 +86,9 @@ public final class NativeBridge {
     private static volatile String lastKeyError;
 
     private static void rememberKeyError(String operation, Throwable error) {
-        String message = operation + ": " + error;
+        String message = operation + ":" + error.getClass().getSimpleName();
         lastKeyError = message;
-        Log.e(KEY_TAG, message, error);
+        Log.e(KEY_TAG, message);
     }
 
     /** Вызывается из Rust: возвращает пустую строку, если ошибок не было. */
@@ -99,10 +99,10 @@ public final class NativeBridge {
 
     /** Вызывается из Rust при фатальной ошибке ключей: лог + видимый пользователю Toast. */
     public static void reportFatalKeyError(String message) {
-        Log.e(KEY_TAG, message);
+        Log.e(KEY_TAG, "Keystore operation failed");
         Context context = appContext();
         if (context != null) {
-            toast(context, "TrainChat: недоступно хранилище ключей. " + message);
+            toast(context, "TrainChat: недоступно хранилище ключей.");
         }
     }
 
@@ -596,7 +596,8 @@ public final class NativeBridge {
             try {
                 context.startActivity(chooser);
             } catch (Exception error) {
-                Log.e(KEY_TAG, "shareText: не удалось открыть chooser", error);
+                Log.e(KEY_TAG, "shareText: unable to open chooser ("
+                        + error.getClass().getSimpleName() + ")");
             }
         };
         if (activity != null) {
@@ -624,7 +625,8 @@ public final class NativeBridge {
             try {
                 context.startActivity(view);
             } catch (Exception error) {
-                Log.e(KEY_TAG, "openUrl: не удалось открыть " + url, error);
+                Log.e(KEY_TAG, "openUrl: unable to open release link ("
+                        + error.getClass().getSimpleName() + ")");
             }
         };
         if (activity != null) {
@@ -670,7 +672,8 @@ public final class NativeBridge {
             }
             return code + "\n" + body;
         } catch (Exception error) {
-            Log.e(KEY_TAG, "fetchLatestRelease failed", error);
+            Log.e(KEY_TAG, "fetchLatestRelease failed ("
+                    + error.getClass().getSimpleName() + ")");
             return "";
         } finally {
             if (connection != null) connection.disconnect();
