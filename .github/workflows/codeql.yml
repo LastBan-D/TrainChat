@@ -2,9 +2,9 @@ name: CodeQL
 
 on:
   push:
-    branches: [master]
+    branches: [master, rust-rewrite]
   pull_request:
-    branches: [master]
+    branches: [master, rust-rewrite]
   schedule:
     - cron: "27 5 * * 1"
 
