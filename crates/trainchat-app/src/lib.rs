@@ -1115,6 +1115,31 @@ pub(crate) fn host_ready_artifacts(
     })
 }
 
+/// R10: адрес/порт для записи комнаты при обновлении метки подключения.
+/// У гостя приоритет у подтверждённой `SavedSession` этой комнаты (движок
+/// обновляет её только после проверки ключа хоста), а не у полей UI, которые
+/// могли остаться со старым портом; у хоста и без сохранённой сессии — UI.
+fn room_endpoint_for_history_update(
+    role: Role,
+    room_id: &str,
+    ui_host_address: &str,
+    ui_port: u16,
+    saved: Option<&SavedSession>,
+) -> (Option<String>, u16) {
+    if role == Role::Guest
+        && let Some(saved) = saved
+        && saved.role == Role::Guest
+        && saved.room_id == room_id
+        && let Some(host_address) = saved.host_address.as_deref()
+    {
+        return (Some(host_address.to_string()), saved.port);
+    }
+    (
+        (!ui_host_address.is_empty()).then(|| ui_host_address.to_string()),
+        ui_port,
+    )
+}
+
 struct AppController {
     ui: slint::Weak<AppWindow>,
     platform: Arc<dyn Platform>,
@@ -4763,6 +4788,8 @@ impl AppController {
                 name,
                 room_id,
                 host_key,
+                host_address,
+                host_port,
             } => {
                 if room_id != self.state.borrow().room_id {
                     return;
@@ -4796,6 +4823,15 @@ impl AppController {
                 }
                 self.apply_status(ConnectionStatus::Connected);
                 self.refresh_sync_label();
+                // R10: подтверждённый движком endpoint хоста обновляет поля
+                // формы до записи комнаты, чтобы UI не остался на старом порту.
+                if self.state.borrow().role == Role::Guest
+                    && let (Some(address), Some(port)) = (host_address.as_deref(), host_port)
+                    && let Some(ui) = self.ui()
+                {
+                    ui.set_host_address(address.into());
+                    ui.set_port(i32::from(port));
+                }
                 self.update_current_room_timestamp();
                 self.log(
                     LogLevel::Info,
@@ -5038,7 +5074,7 @@ impl AppController {
     }
 
     fn update_current_room_timestamp(&self) {
-        let (room_id, role, host_address, port) = {
+        let (room_id, role, ui_host_address, ui_port) = {
             let state = self.state.borrow();
             let port = self
                 .ui()
@@ -5053,6 +5089,21 @@ impl AppController {
         if room_id.is_empty() {
             return;
         }
+        let saved = if role == Role::Guest {
+            self.store
+                .lock()
+                .ok()
+                .and_then(|store| SavedSession::load(&store, now_millis()))
+        } else {
+            None
+        };
+        let (host_address, port) = room_endpoint_for_history_update(
+            role,
+            &room_id,
+            &ui_host_address,
+            ui_port,
+            saved.as_ref(),
+        );
         let name = self
             .ui()
             .map(|ui| ui.get_room_name().to_string())
@@ -5077,11 +5128,7 @@ impl AppController {
             role,
             psk,
             last_connected_at_millis: now_millis(),
-            host_address: if host_address.is_empty() {
-                None
-            } else {
-                Some(host_address)
-            },
+            host_address,
             port,
             host_signing_key,
         };
@@ -6755,7 +6802,8 @@ mod tests {
         classify_latest_release, extract_json_string_field, failed_resend_allowed,
         is_legacy_pairing_code, media_info_of_movie, next_session_boundary, parse_app_version,
         parse_latest_release, parse_release_http_response, plan_host_media, plan_media_scan,
-        resume_position_restorable, resume_setting_key, resume_value_to_store, should_autoscroll,
+        resume_position_restorable, resume_setting_key, resume_value_to_store,
+        room_endpoint_for_history_update, should_autoscroll,
     };
     use trainchat_core::model::Movie;
     use trainchat_core::proto::MediaInfo;
@@ -7337,6 +7385,53 @@ mod tests {
         assert_eq!(
             store.setting("unrelated_setting").unwrap().as_deref(),
             Some("keep")
+        );
+    }
+
+    #[test]
+    fn r10_room_endpoint_prefers_confirmed_guest_session_over_stale_ui_port() {
+        let now = 1_700_000_000_000;
+        let saved = SavedSession::new(
+            Role::Guest,
+            "room-g".into(),
+            "Комната".into(),
+            vec![6u8; 32],
+            51_234,
+            Some("127.0.0.1".into()),
+            None,
+            now,
+        );
+        // R10: комната гостя получает подтверждённый порт из SavedSession,
+        // даже если поля UI всё ещё показывают старый порт.
+        assert_eq!(
+            room_endpoint_for_history_update(
+                Role::Guest,
+                "room-g",
+                "127.0.0.1",
+                47_632,
+                Some(&saved)
+            ),
+            (Some("127.0.0.1".into()), 51_234)
+        );
+        // Другая комната — используются поля UI.
+        assert_eq!(
+            room_endpoint_for_history_update(
+                Role::Guest,
+                "room-other",
+                "10.0.0.2",
+                47_632,
+                Some(&saved)
+            ),
+            (Some("10.0.0.2".into()), 47_632)
+        );
+        // Хост и отсутствие сессии — поля UI (пустой адрес → None).
+        assert_eq!(
+            room_endpoint_for_history_update(Role::Host, "room-g", "", 8988, Some(&saved)),
+            (None, 8988)
+        );
+        assert_eq!(
+            room_endpoint_for_history_update(Role::Guest, "room-g", "10.0.0.2", 47_632, None),
+            (Some("10.0.0.2".into()), 47_632)
         );
     }
 

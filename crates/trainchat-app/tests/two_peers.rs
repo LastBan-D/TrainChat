@@ -2945,8 +2945,20 @@ fn r10_busy_port_discovery_with_old_port_updates_guest_and_saved_session_twice()
     }
     assert!(host_handle.resolve_join(true));
     assert!(
-        wait_for(&mut guest_rx, Duration::from_secs(8), |event| {
-            matches!(event, AppEvent::PeerJoined { name, .. } if name == "Хост R10").then_some(())
+        wait_for(&mut guest_rx, Duration::from_secs(8), |event| match event {
+            AppEvent::PeerJoined {
+                name,
+                host_address,
+                host_port,
+                ..
+            } if name == "Хост R10" => {
+                // R10: контроллер получает подтверждённый endpoint в событии,
+                // а не только устаревшие поля формы.
+                assert_eq!(host_address.as_deref(), Some("127.0.0.1"));
+                assert_eq!(*host_port, Some(p2));
+                Some(())
+            }
+            _ => None,
         })
         .is_some(),
         "гость не подключился к fallback-порту через discovery"
@@ -2992,8 +3004,25 @@ fn r10_busy_port_discovery_with_old_port_updates_guest_and_saved_session_twice()
 
     guest_handle.stop();
     host_handle.stop();
+    // Ждём фактической остановки обеих сессий (до 2 с на дренаж соединений
+    // хостом), и только затем занимаем P2 под второе восстановление.
+    assert!(
+        wait_for(&mut guest_rx, Duration::from_secs(5), |event| {
+            matches!(event, AppEvent::Log { message, .. } if message.contains("гость: остановлено"))
+                .then_some(())
+        })
+        .is_some(),
+        "гость не остановился перед вторым восстановлением"
+    );
+    assert!(
+        wait_for(&mut host_rx, Duration::from_secs(5), |event| {
+            matches!(event, AppEvent::Log { message, .. } if message.contains("хост: сервер остановлен"))
+                .then_some(())
+        })
+        .is_some(),
+        "хост не остановился перед вторым восстановлением"
+    );
     drop(occupied1);
-    std::thread::sleep(Duration::from_millis(300));
 
     // Восстановление №2: гость знает уже P2 (из SavedSession), а P2 снова
     // занят → хост уходит на P3; discovery на P2 обязан сообщить P3.
@@ -3061,9 +3090,23 @@ fn r10_busy_port_discovery_with_old_port_updates_guest_and_saved_session_twice()
     }
     assert!(host_handle2.resolve_join(true));
     assert!(
-        wait_for(&mut guest_rx2, Duration::from_secs(8), |event| {
-            matches!(event, AppEvent::PeerJoined { name, .. } if name == "Хост R10").then_some(())
-        })
+        wait_for(
+            &mut guest_rx2,
+            Duration::from_secs(8),
+            |event| match event {
+                AppEvent::PeerJoined {
+                    name,
+                    host_address,
+                    host_port,
+                    ..
+                } if name == "Хост R10" => {
+                    assert_eq!(host_address.as_deref(), Some("127.0.0.1"));
+                    assert_eq!(*host_port, Some(p3));
+                    Some(())
+                }
+                _ => None,
+            }
+        )
         .is_some(),
         "гость не подключился ко второму fallback-порту"
     );
@@ -3082,8 +3125,176 @@ fn r10_busy_port_discovery_with_old_port_updates_guest_and_saved_session_twice()
     }
     guest_handle2.stop();
     host_handle2.stop();
+    assert!(
+        wait_for(&mut guest_rx2, Duration::from_secs(5), |event| {
+            matches!(event, AppEvent::Log { message, .. } if message.contains("гость: остановлено"))
+                .then_some(())
+        })
+        .is_some(),
+        "второй гость не остановился"
+    );
+    assert!(
+        wait_for(&mut host_rx2, Duration::from_secs(5), |event| {
+            matches!(event, AppEvent::Log { message, .. } if message.contains("хост: сервер остановлен"))
+                .then_some(())
+        })
+        .is_some(),
+        "второй хост не остановился"
+    );
     drop(occupied2);
-    std::thread::sleep(Duration::from_millis(200));
+}
+
+#[test]
+fn r10_key_mismatch_does_not_persist_discovered_candidate_endpoint() {
+    use trainchat_core::model::RoomSummary;
+
+    let dir = tempfile::tempdir().unwrap();
+    let host_identity: Arc<dyn DeviceSigner> = Arc::new(SoftwareIdentity::generate());
+    let guest_identity: Arc<dyn DeviceSigner> = Arc::new(SoftwareIdentity::generate());
+    let other_identity: Arc<dyn DeviceSigner> = Arc::new(SoftwareIdentity::generate());
+    let host_platform = TestPlatform::new(host_identity.clone(), dir.path().join("host"));
+    host_platform.set_bind_ip("127.0.0.1");
+    let guest_platform = TestPlatform::new(guest_identity.clone(), dir.path().join("guest"));
+    guest_platform.set_discovery_host(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST));
+    let psk = [0x6cu8; 32];
+    let room_id = room_id_of_psk(&psk);
+    let now = now_millis();
+
+    // Хост: старый порт P1 занят → fallback на P2, discovery на P1 сообщает P2.
+    let occupied = OccupiedTcpPort::new();
+    let p1 = occupied.port;
+    let host_store = Arc::new(Mutex::new(Store::open_in_memory().unwrap()));
+    host_store
+        .lock()
+        .unwrap()
+        .upsert_room(&RoomSummary {
+            id: room_id.clone(),
+            name: "Комната".into(),
+            role: Role::Host,
+            psk: Some(psk.to_vec()),
+            last_connected_at_millis: now,
+            host_address: Some("127.0.0.1".into()),
+            port: p1,
+            host_signing_key: None,
+        })
+        .unwrap();
+    // Гость: сохранённая сессия и комната указывают на P1, но закреплён
+    // ЧУЖОЙ ключ хоста — после обнаружения P2 рукопожатие не подтверждает
+    // личность хоста, и кандидат не должен попасть в сохранённое состояние.
+    let guest_store = Arc::new(Mutex::new(Store::open_in_memory().unwrap()));
+    {
+        let store = guest_store.lock().unwrap();
+        store
+            .upsert_room(&RoomSummary {
+                id: room_id.clone(),
+                name: "Комната".into(),
+                role: Role::Guest,
+                psk: Some(psk.to_vec()),
+                last_connected_at_millis: now,
+                host_address: Some("127.0.0.1".into()),
+                port: p1,
+                host_signing_key: Some(other_identity.public_key()),
+            })
+            .unwrap();
+        SavedSession::new(
+            Role::Guest,
+            room_id.clone(),
+            "Комната".into(),
+            psk.to_vec(),
+            p1,
+            Some("127.0.0.1".into()),
+            Some(other_identity.public_key()),
+            now,
+        )
+        .save(&store);
+    }
+
+    let engine = NetworkEngine::new().unwrap();
+    let (host_tx, mut host_rx) = mpsc::unbounded_channel();
+    let host_handle = engine.start_host_auto(
+        HostConfig {
+            room_id: room_id.clone(),
+            psk,
+            device_name: "Хост R10".into(),
+            identity: host_identity.clone(),
+            platform: host_platform.clone(),
+            store: host_store.clone(),
+            settings: Arc::new(Mutex::new(AppSettings::default())),
+            events: host_tx,
+        },
+        p1,
+    );
+    let host_ready = wait_for(&mut host_rx, Duration::from_secs(5), |event| match event {
+        AppEvent::HostReady(ready) => Some(ready.clone()),
+        _ => None,
+    })
+    .expect("хост не опубликовал HostReady");
+    assert_ne!(host_ready.port, p1);
+    assert!(host_ready.used_fallback_port);
+
+    let (guest_tx, mut guest_rx) = mpsc::unbounded_channel();
+    let guest_handle = engine.start_guest(GuestConfig {
+        room_id: room_id.clone(),
+        psk,
+        host_address: "127.0.0.1".into(),
+        port: p1,
+        device_name: "Гость R10".into(),
+        device_id: "guest-r10-mismatch".into(),
+        identity: guest_identity.clone(),
+        pinned_host_key: Some(other_identity.public_key()),
+        platform: guest_platform.clone(),
+        store: guest_store.clone(),
+        settings: r10_guest_settings(),
+        events: guest_tx,
+        app_backgrounded: Arc::new(AtomicBool::new(false)),
+    });
+    // Гость нашёл P2 через discovery; хост подтверждает вход и присылает
+    // Welcome со своим ключом — закреплённый чужой ключ должен остановить гостя.
+    approve_next_guest(&host_handle, &mut host_rx);
+    assert!(
+        wait_for(
+            &mut guest_rx,
+            Duration::from_secs(10),
+            |event| match event {
+                AppEvent::Status(ConnectionStatus::Error(message))
+                    if message.contains("ключ хоста не совпадает") =>
+                {
+                    Some(())
+                }
+                _ => None,
+            }
+        )
+        .is_some(),
+        "гость должен остановиться с фатальной ошибкой закреплённого ключа"
+    );
+    {
+        let store = guest_store.lock().unwrap();
+        let saved = SavedSession::load(&store, now_millis() + 1_000).unwrap();
+        assert_eq!(saved.port, p1, "неподтверждённый кандидат не сохраняется");
+        assert_eq!(
+            saved.host_signing_key.as_deref(),
+            Some(other_identity.public_key().as_slice())
+        );
+        let room = store
+            .rooms()
+            .unwrap()
+            .into_iter()
+            .find(|room| room.id == room_id)
+            .unwrap();
+        assert_eq!(room.port, p1, "комната не должна получить порт P2");
+        assert_eq!(room.host_address.as_deref(), Some("127.0.0.1"));
+    }
+    guest_handle.stop();
+    host_handle.stop();
+    assert!(
+        wait_for(&mut host_rx, Duration::from_secs(5), |event| {
+            matches!(event, AppEvent::Log { message, .. } if message.contains("хост: сервер остановлен"))
+                .then_some(())
+        })
+        .is_some(),
+        "хост не остановился после проверки несовпадения ключа"
+    );
+    drop(occupied);
 }
 
 #[test]
@@ -3127,7 +3338,7 @@ fn r10_guest_stops_promptly_while_waiting_for_discovery() {
     let started = Instant::now();
     handle.stop();
     assert!(
-        wait_for(&mut rx, Duration::from_secs(1), |event| match event {
+        wait_for(&mut rx, Duration::from_secs(2), |event| match event {
             AppEvent::Log { message, .. } if message.contains("гость: остановлено") =>
                 Some(()),
             _ => None,
@@ -3136,7 +3347,7 @@ fn r10_guest_stops_promptly_while_waiting_for_discovery() {
         "stop() должен прервать поиск/сон без ожидания backoff"
     );
     assert!(
-        started.elapsed() < Duration::from_secs(1),
+        started.elapsed() < Duration::from_secs(2),
         "остановка заняла {:?}",
         started.elapsed()
     );

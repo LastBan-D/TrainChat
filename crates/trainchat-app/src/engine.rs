@@ -24,6 +24,7 @@ use trainchat_core::crypto::hmac_sha256;
 use trainchat_core::crypto::identity::{
     DeviceSigner, VerifyingKeyCache, validate_public_key, verify_signature,
 };
+use trainchat_core::crypto::pairing::validate_manual_host;
 use trainchat_core::crypto::signing;
 use trainchat_core::diagnostics::LogLevel;
 use trainchat_core::error::{Error as CoreError, Result as CoreResult};
@@ -565,18 +566,35 @@ impl NetworkEngine {
             // считаются от одного и того же фактически привязанного адреса.
             let publish_address = publish_address_for(listener_addr.ip(), cfg.platform.as_ref());
             let room_filter = room_filter_for_listener(listener_addr.ip(), cfg.platform.as_ref());
-            let discovery_task = spawn_discovery_responder(
-                listener_addr.ip(),
-                preferred_port,
-                listener_addr.port(),
-                cfg.psk,
-                cfg.device_name.clone(),
-                room_filter,
-                shutdown_rx.clone(),
-                events.clone(),
-            );
+            // R10: основной ответчик — на стабильном предпочитаемом порту
+            // (даже если TCP ушёл на fallback и отвечает v2). Дополнительный —
+            // на фактическом TCP-порту: его знают гости из обновлённого QR, а
+            // на совпадающем UDP-порту отвечает legacy v1 (совместимость со
+            // старыми клиентами). Ошибка bind второго сокета не ломает хост.
+            let actual_port = listener_addr.port();
+            let mut discovery_ports = vec![preferred_port];
+            if preferred_port != actual_port {
+                discovery_ports.push(actual_port);
+            }
+            let discovery_tasks: Vec<tokio::task::JoinHandle<()>> = discovery_ports
+                .into_iter()
+                .map(|udp_port| {
+                    spawn_discovery_responder(
+                        listener_addr.ip(),
+                        udp_port,
+                        actual_port,
+                        cfg.psk,
+                        cfg.device_name.clone(),
+                        room_filter,
+                        shutdown_rx.clone(),
+                        events.clone(),
+                    )
+                })
+                .collect();
             if *shutdown_rx.borrow() {
-                discovery_task.abort();
+                for task in &discovery_tasks {
+                    task.abort();
+                }
                 drop(listener);
                 if wifi.is_some() {
                     cfg.platform.stop_hotspot_for(generation);
@@ -830,7 +848,9 @@ impl NetworkEngine {
             };
             let _ = tokio::time::timeout(Duration::from_secs(2), drain).await;
             connections.abort_all();
-            discovery_task.abort();
+            for task in &discovery_tasks {
+                task.abort();
+            }
             // Точка доступа принадлежит этой сессии хоста: освобождаем
             // reservation только своего поколения (R09), иначе система держит
             // её до закрытия приложения, а запоздалый stop старой сессии не
@@ -965,6 +985,13 @@ impl NetworkEngine {
                 };
                 match connected {
                     Ok((stream, host)) => {
+                        // R10: гонка stop() с завершением рукопожатия не должна
+                        // писать подтверждённый endpoint в БД и слать события
+                        // уже остановленной сессии.
+                        if *shutdown_rx.borrow() {
+                            drop(stream);
+                            break;
+                        }
                         let host_name = host.name.clone();
                         // R10: ключ хоста уже проверен (pinned_host_key в
                         // guest_connect_once) — только теперь сохраняем
@@ -984,6 +1011,8 @@ impl NetworkEngine {
                                 name: host.name.clone(),
                                 room_id: cfg.room_id.clone(),
                                 host_key: Some(host.key.clone()),
+                                host_address: Some(host_address.clone()),
+                                host_port: Some(host_port),
                             },
                         );
                         send_event(
@@ -1126,19 +1155,24 @@ impl NetworkEngine {
 
 /// R10: фиксирует ПОДТВЕРЖДЁННЫЙ (ключ хоста уже проверен в рукопожатии)
 /// адрес/порт гостевой сессии в SavedSession и записи комнаты. Кандидаты из
-/// UDP-поиска до успешного подключения сюда не попадают.
-fn persist_confirmed_guest_endpoint(cfg: &GuestConfig, host_address: &str, host_port: u16) {
+/// UDP-поиска до успешного подключения сюда не попадают. Адрес/порт один раз
+/// проверяются до любой записи; сбой записи не считается успехом.
+fn persist_confirmed_guest_endpoint(cfg: &GuestConfig, host_address: &str, host_port: u16) -> bool {
+    if !validate_manual_host(host_address) || !(1024..=65535).contains(&host_port) {
+        return false;
+    }
     let Ok(store) = cfg.store.lock() else {
-        return;
+        return false;
     };
     let now = now_millis();
-    let _ = crate::session::SavedSession::update_endpoint(
+    let session_saved = crate::session::SavedSession::update_endpoint(
         &store,
         &cfg.room_id,
         host_address,
         host_port,
         now,
     );
+    let mut room_saved = true;
     if let Ok(rooms) = store.rooms()
         && let Some(mut room) = rooms
             .into_iter()
@@ -1147,8 +1181,9 @@ fn persist_confirmed_guest_endpoint(cfg: &GuestConfig, host_address: &str, host_
     {
         room.host_address = Some(host_address.to_string());
         room.port = host_port;
-        let _ = store.upsert_room(&room);
+        room_saved = store.upsert_room(&room).is_ok();
     }
+    session_saved && room_saved
 }
 
 /// Паритет Kotlin `BackoffPolicy`: 1/2/4/8 с и дальше по 8, без «сдался
@@ -1455,13 +1490,15 @@ pub(crate) fn parse_discovery_answer(
             if !(1024..=65535).contains(&port) {
                 return None;
             }
+            // HMAC проверяется по исходному тексту поля порта: неканоническая
+            // запись («+51234», «051234») не пройдёт проверку подписи хоста.
             (
                 *nonce,
                 *name,
                 *address,
                 port,
                 *mac,
-                format!("{DISCOVERY_ANSWER_PREFIX}|2|{nonce}|{name}|{address}|{port}"),
+                format!("{DISCOVERY_ANSWER_PREFIX}|2|{nonce}|{name}|{address}|{port_text}"),
             )
         }
         _ => return None,
@@ -2913,6 +2950,8 @@ async fn run_host_peer(
             name: guest_name.clone(),
             room_id: cfg.room_id.clone(),
             host_key: None,
+            host_address: None,
+            host_port: None,
         },
     );
     send_log(
@@ -5119,6 +5158,18 @@ mod tests {
                 "порт {bad_port}"
             );
         }
+        // Неканоническая запись порта при каноническом HMAC отклоняется:
+        // HMAC проверяется по исходному тексту поля порта.
+        for odd in ["+51234", "051234"] {
+            let noncanonical =
+                build_discovery_answer_v2(&psk, nonce, "Хост", "192.168.43.1", 51234)
+                    .replace("51234", odd);
+            assert_eq!(
+                parse_discovery_answer(&psk, Some(nonce), &noncanonical, source, 8988),
+                None,
+                "неканонический порт {odd}"
+            );
+        }
         // Неподдерживаемая версия ответа (3) отклоняется, а не читается как v2.
         let future = format!(
             "TC2A|3|{nonce}|Хост|192.168.43.1|51234|{}",
@@ -5731,6 +5782,12 @@ mod tests {
         let found = r09_discovery_probe(&ready.address, preferred, &psk);
         assert_eq!(found.address, "127.0.0.2");
         assert_eq!(found.port, ready.port);
+        // R10: ответчик также слушает фактический TCP-порт fallback (его
+        // знает обновлённый QR) и отвечает legacy v1: гость с новым портом
+        // может переоткрыть хост через UDP без нового QR.
+        let at_tcp_port = r09_discovery_probe(&ready.address, ready.port, &psk);
+        assert_eq!(at_tcp_port.address, "127.0.0.2");
+        assert_eq!(at_tcp_port.port, ready.port);
         drop(occupied);
         handle.stop();
     }

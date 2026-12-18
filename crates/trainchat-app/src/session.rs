@@ -67,9 +67,11 @@ impl SavedSession {
         }
     }
 
-    pub fn save(&self, store: &Store) {
-        if let Ok(raw) = serde_json::to_string(self) {
-            let _ = store.set_setting(SAVED_SESSION_KEY, &raw);
+    /// Сохраняет сессию; `false`, если запись в настройки не удалась.
+    pub fn save(&self, store: &Store) -> bool {
+        match serde_json::to_string(self) {
+            Ok(raw) => store.set_setting(SAVED_SESSION_KEY, &raw).is_ok(),
+            Err(_) => false,
         }
     }
 
@@ -165,8 +167,7 @@ impl SavedSession {
         }
         saved.host_address = Some(host_address.to_string());
         saved.port = port;
-        saved.save(store);
-        true
+        saved.save(store)
     }
 }
 
@@ -517,6 +518,15 @@ mod tests {
     fn saved_session_update_endpoint_only_for_confirmed_matching_guest_and_keeps_ttl() {
         let store = Store::open_in_memory().unwrap();
         let now = 1_700_000_000_000;
+        // Нет сохранённой сессии — обновление не создаёт новую запись.
+        assert!(!SavedSession::update_endpoint(
+            &store,
+            "room-missing",
+            "127.0.0.1",
+            51234,
+            now
+        ));
+        assert!(SavedSession::load(&store, now).is_none());
         let saved = sample(Role::Guest, now);
         saved.save(&store);
         assert!(SavedSession::update_endpoint(
@@ -560,6 +570,17 @@ mod tests {
             50000,
             now + 6_000
         ));
+        // Просроченная сессия не обновляется и не воскресает.
+        let expired = sample(Role::Guest, now);
+        expired.save(&store);
+        assert!(!SavedSession::update_endpoint(
+            &store,
+            &expired.room_id,
+            "127.0.0.1",
+            51234,
+            now + SAVED_SESSION_TTL_MS + 1
+        ));
+        assert!(SavedSession::load(&store, now + SAVED_SESSION_TTL_MS + 2).is_none());
     }
 
     #[test]
