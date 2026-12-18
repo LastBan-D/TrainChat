@@ -6,6 +6,7 @@
 //! поддерживается `HashMap<id, index>`, а статусы обновляются батчем.
 
 use std::collections::{HashMap, VecDeque};
+use std::time::{Duration, Instant};
 
 use crate::error::{Error, Result};
 use crate::model::{ChatMessage, MessageStatus};
@@ -16,6 +17,10 @@ pub const MAX_CHAT_IMAGE_BYTES: usize = 180_000;
 pub const IMAGE_CHUNK_BYTES: usize = 48_000;
 /// Максимальное число частей одного фото.
 pub const MAX_IMAGE_CHUNKS: usize = 16;
+/// R11: срок незавершённой сборки фото по монотонным часам с последней
+/// активности (заголовок/принятая часть). По истечении запись удаляется
+/// синхронно, освобождая слот и удерживаемые байты.
+pub const IMAGE_ASSEMBLY_TTL: Duration = Duration::from_secs(30);
 const MAX_IMAGE_SIDE: u32 = 10_000;
 const MAX_IMAGE_PIXELS: u64 = 40_000_000;
 
@@ -108,15 +113,17 @@ pub fn needs_chunks(image: &[u8]) -> bool {
     image.len() > IMAGE_CHUNK_BYTES
 }
 
-#[derive(Default)]
 struct PendingImage {
     total: usize,
     parts: Vec<Option<Vec<u8>>>,
     received_bytes: usize,
+    updated_at: Instant,
 }
 
 /// Собирает фото из чанков. Ограничивает число частей и общий размер,
-/// отклоняет дубли и несогласованные `total`.
+/// отклоняет дубли и несогласованные `total`. R11: незавершённые сборки
+/// истекают по монотонным часам (`IMAGE_ASSEMBLY_TTL`) и удаляются
+/// синхронно при приёме/по явному вызову.
 #[derive(Default)]
 pub struct ImageAssembler {
     pending: HashMap<String, PendingImage>,
@@ -134,6 +141,21 @@ impl ImageAssembler {
         total: u32,
         data: &[u8],
     ) -> Result<Option<Vec<u8>>> {
+        self.receive_chunk_at(message_id, index, total, data, Instant::now())
+    }
+
+    /// R11: приём части с явным монотонным временем (тестовые часы).
+    /// Просроченные записи удаляются синхронно до проверки лимита слотов;
+    /// каждая принятая часть продлевает срок сборки.
+    pub fn receive_chunk_at(
+        &mut self,
+        message_id: &str,
+        index: u32,
+        total: u32,
+        data: &[u8],
+        now: Instant,
+    ) -> Result<Option<Vec<u8>>> {
+        self.expire_at(now, IMAGE_ASSEMBLY_TTL);
         let total = total as usize;
         let index = index as usize;
         if total == 0 || total > MAX_IMAGE_CHUNKS || index >= total {
@@ -154,6 +176,7 @@ impl ImageAssembler {
                 total,
                 parts: vec![None; total],
                 received_bytes: 0,
+                updated_at: now,
             });
         if pending.total != total {
             self.pending.remove(message_id);
@@ -169,6 +192,7 @@ impl ImageAssembler {
         }
         pending.parts[index] = Some(data.to_vec());
         pending.received_bytes += data.len();
+        pending.updated_at = now;
 
         let complete = pending.parts.iter().all(Option::is_some);
         if !complete {
@@ -181,6 +205,23 @@ impl ImageAssembler {
         }
         validate_image(&image)?;
         Ok(Some(image))
+    }
+
+    /// R11: синхронно удаляет незавершённые сборки, простые дольше `ttl` по
+    /// монотонным часам. Возвращает число удалённых записей.
+    pub fn expire_at(&mut self, now: Instant, ttl: Duration) -> usize {
+        let before = self.pending.len();
+        self.pending
+            .retain(|_, pending| now.saturating_duration_since(pending.updated_at) < ttl);
+        before - self.pending.len()
+    }
+
+    /// R11: байты, удерживаемые незавершёнными сборками (принятые части).
+    pub fn pending_bytes(&self) -> usize {
+        self.pending
+            .values()
+            .map(|pending| pending.received_bytes)
+            .sum()
     }
 
     pub fn is_pending(&self, message_id: &str) -> bool {
@@ -862,5 +903,121 @@ mod tests {
         let after = state.revision();
         assert_eq!(state.apply_ack(&ids, true), 0);
         assert_eq!(state.revision(), after);
+    }
+
+    #[test]
+    fn assembler_expires_stale_parts_by_monotonic_clock_and_frees_slots() {
+        let base = Instant::now();
+        let mut assembler = ImageAssembler::new();
+        for index in 0..16 {
+            let id = format!("p{index}");
+            assembler
+                .receive_chunk_at(&id, 0, 2, &[1, 2, 3], base)
+                .unwrap();
+        }
+        assert_eq!(assembler.pending_count(), 16);
+        assert_eq!(assembler.pending_bytes(), 48);
+        assert!(
+            assembler
+                .receive_chunk_at("overflow", 0, 2, &[1], base)
+                .is_err()
+        );
+
+        // До истечения TTL записи сохраняются.
+        assert_eq!(
+            assembler.expire_at(
+                base + IMAGE_ASSEMBLY_TTL - Duration::from_millis(1),
+                IMAGE_ASSEMBLY_TTL
+            ),
+            0
+        );
+        // Ровно на границе TTL все сборки удаляются синхронно, байты и слоты
+        // освобождаются; новое фото принимается без перезапуска.
+        assert_eq!(
+            assembler.expire_at(base + IMAGE_ASSEMBLY_TTL, IMAGE_ASSEMBLY_TTL),
+            16
+        );
+        assert_eq!(assembler.pending_count(), 0);
+        assert_eq!(assembler.pending_bytes(), 0);
+        assert!(
+            assembler
+                .receive_chunk_at("p0", 0, 2, &[9], base + IMAGE_ASSEMBLY_TTL)
+                .unwrap()
+                .is_none()
+        );
+        assert!(assembler.is_pending("p0"));
+        assert_eq!(assembler.pending_bytes(), 1);
+
+        // Активная сборка продлевает срок: старая запись истекает, обновлённая
+        // остаётся, удерживаемые байты считаются только по оставшейся.
+        let mut assembler = ImageAssembler::new();
+        assembler
+            .receive_chunk_at("keep", 0, 3, &[1, 2], base)
+            .unwrap();
+        assembler
+            .receive_chunk_at("drop", 0, 2, &[3, 4, 5], base)
+            .unwrap();
+        let halfway = base + IMAGE_ASSEMBLY_TTL / 2;
+        assert!(
+            assembler
+                .receive_chunk_at("keep", 1, 3, &[6, 7, 8, 9], halfway)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(assembler.pending_bytes(), 9);
+        let after_drop = base + IMAGE_ASSEMBLY_TTL + Duration::from_millis(1);
+        assert_eq!(assembler.expire_at(after_drop, IMAGE_ASSEMBLY_TTL), 1);
+        assert!(assembler.is_pending("keep"));
+        assert!(!assembler.is_pending("drop"));
+        assert_eq!(assembler.pending_bytes(), 6);
+    }
+
+    #[test]
+    fn assembler_tracks_bytes_until_success_cancel_and_late_chunk() {
+        let base = Instant::now();
+        let image = png_bytes(64, 48);
+        let chunks = split_image_chunks(&image, 16).unwrap();
+        assert!(chunks.len() > 1);
+        let total = chunks.len() as u32;
+        let mut assembler = ImageAssembler::new();
+        assert!(
+            assembler
+                .receive_chunk_at("m1", 0, total, &chunks[0], base)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(assembler.pending_bytes(), chunks[0].len());
+        let mut last = None;
+        for (index, chunk) in chunks.iter().enumerate().skip(1) {
+            let now = base + Duration::from_millis(index as u64);
+            last = assembler
+                .receive_chunk_at("m1", index as u32, total, chunk, now)
+                .unwrap();
+        }
+        assert_eq!(last, Some(image));
+        assert_eq!(assembler.pending_count(), 0);
+        assert_eq!(assembler.pending_bytes(), 0);
+
+        // Отмена/ошибка освобождают байты немедленно.
+        assembler
+            .receive_chunk_at("m2", 0, 2, &[1, 2, 3], base)
+            .unwrap();
+        assert_eq!(assembler.pending_bytes(), 3);
+        assembler.cancel("m2");
+        assert_eq!(assembler.pending_bytes(), 0);
+
+        // Поздняя часть после истечения срока не оставляет удерживаемых байт.
+        assembler
+            .receive_chunk_at("late", 0, 2, &[5, 6], base)
+            .unwrap();
+        let expired_at = base + IMAGE_ASSEMBLY_TTL + Duration::from_millis(5);
+        assert_eq!(assembler.expire_at(expired_at, IMAGE_ASSEMBLY_TTL), 1);
+        assert_eq!(assembler.pending_bytes(), 0);
+        assert!(
+            assembler
+                .receive_chunk_at("late", 1, 2, &[7, 8], expired_at)
+                .is_ok()
+        );
+        assert_eq!(assembler.pending_bytes(), 2);
     }
 }

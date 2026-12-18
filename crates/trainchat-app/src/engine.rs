@@ -17,8 +17,8 @@ use tokio::task::JoinSet;
 use tokio::time::{MissedTickBehavior, interval, timeout};
 
 use trainchat_core::chat::{
-    BoundedDedupSet, IMAGE_CHUNK_BYTES, ImageAssembler, MAX_IMAGE_CHUNKS, needs_chunks,
-    split_image_chunks, validate_image,
+    BoundedDedupSet, IMAGE_ASSEMBLY_TTL, IMAGE_CHUNK_BYTES, ImageAssembler, MAX_IMAGE_CHUNKS,
+    needs_chunks, split_image_chunks, validate_image,
 };
 use trainchat_core::crypto::hmac_sha256;
 use trainchat_core::crypto::identity::{
@@ -172,12 +172,137 @@ pub struct GuestConfig {
 /// R09: монотонный номер запуска хоста (общий для всех движков процесса).
 static NEXT_HOST_GENERATION: AtomicU64 = AtomicU64::new(1);
 
+/// R11.2: предел надёжной FIFO-очереди исходящих кадров (сообщения, ack,
+/// команды завершения). Заменяемые состояния плеера идут отдельным слотом
+/// «последнее состояние» и не занимают место в этой очереди.
+const OUTBOX_RELIABLE_CAPACITY: usize = 256;
+/// R11.2: предел входящей очереди кадров от сокета к циклу соединения
+/// (переполнение даёт обратное давление TCP, а не рост памяти).
+const INBOUND_QUEUE_CAPACITY: usize = 64;
+
+/// R11.2: заменяемые состояния плеера — актуально только последнее значение,
+/// промежуточные можно безопасно вытеснять, не трогая сообщения и команды.
+fn is_replaceable_player_state(message: &Message) -> bool {
+    matches!(
+        message,
+        Message::Anchor { .. } | Message::MediaUpdate { .. }
+    )
+}
+
+/// R11.2: исходящая очередь соединения/рассылки. Владелец — писатель
+/// (writer task) или главный цикл хоста для UI→хост. Надёжные кадры ограничены
+/// `capacity`: `send` использует `try_send` и возвращает `false` при
+/// переполнении/закрытии; заменяемые состояния плеера хранятся в watch-слоте
+/// и всегда оставляют только последнее.
+#[derive(Clone)]
+struct Outbox {
+    reliable: mpsc::Sender<Message>,
+    state: watch::Sender<Option<(u64, Message)>>,
+    next_state_version: Arc<AtomicU64>,
+}
+
+struct OutboxReceiver {
+    reliable: mpsc::Receiver<Message>,
+    state: watch::Receiver<Option<(u64, Message)>>,
+    last_state_version: u64,
+    state_open: bool,
+}
+
+impl Outbox {
+    fn channel(capacity: usize) -> (Self, OutboxReceiver) {
+        let (reliable_tx, reliable_rx) = mpsc::channel(capacity.max(1));
+        let (state_tx, state_rx) = watch::channel(None);
+        (
+            Self {
+                reliable: reliable_tx,
+                state: state_tx,
+                next_state_version: Arc::new(AtomicU64::new(0)),
+            },
+            OutboxReceiver {
+                reliable: reliable_rx,
+                state: state_rx,
+                last_state_version: 0,
+                state_open: true,
+            },
+        )
+    }
+
+    /// Отправляет кадр по политике очереди: состояние плеера заменяется,
+    /// остальное — в ограниченный FIFO (`false` — очередь заполнена/закрыта).
+    fn send(&self, message: Message) -> bool {
+        if is_replaceable_player_state(&message) {
+            self.send_state(message)
+        } else {
+            self.reliable.try_send(message).is_ok()
+        }
+    }
+
+    /// Явная надёжная отправка (Ping/Bye/команды завершения): при переполнении
+    /// `false`, получатель считается зависшим.
+    fn try_send_reliable(&self, message: Message) -> bool {
+        self.reliable.try_send(message).is_ok()
+    }
+
+    fn send_state(&self, message: Message) -> bool {
+        if self.state.receiver_count() == 0 {
+            return false;
+        }
+        let version = self.next_state_version.fetch_add(1, Ordering::Relaxed) + 1;
+        self.state.send_replace(Some((version, message)));
+        true
+    }
+}
+
+impl OutboxReceiver {
+    fn take_new_state(&mut self) -> Option<Message> {
+        let next = self.state.borrow_and_update().clone();
+        match next {
+            Some((version, message)) if version != self.last_state_version => {
+                self.last_state_version = version;
+                Some(message)
+            }
+            _ => None,
+        }
+    }
+
+    /// Отдаёт следующее сообщение. Надёжный FIFO имеет приоритет порядка
+    /// (Welcome/Error/сообщения/команды не обгоняются состоянием плеера);
+    /// заменяемое состояние отдаётся, когда FIFO пуст. Cancel-safe: можно
+    /// использовать в `tokio::select!`.
+    async fn recv(&mut self) -> Option<Message> {
+        loop {
+            match self.reliable.try_recv() {
+                Ok(message) => return Some(message),
+                Err(mpsc::error::TryRecvError::Disconnected) => {
+                    return self.take_new_state();
+                }
+                Err(mpsc::error::TryRecvError::Empty) => {}
+            }
+            if let Some(message) = self.take_new_state() {
+                return Some(message);
+            }
+            if !self.state_open {
+                return self.reliable.recv().await;
+            }
+            tokio::select! {
+                biased;
+                message = self.reliable.recv() => return message,
+                changed = self.state.changed() => {
+                    if changed.is_err() {
+                        self.state_open = false;
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct SessionHandle {
     pub room_id: String,
     pub role: Role,
     pub local_id: String,
-    pub outgoing: Arc<RwLock<Option<mpsc::UnboundedSender<Message>>>>,
+    outgoing: Arc<RwLock<Option<Outbox>>>,
     pub media: Arc<Mutex<Option<MediaInfo>>>,
     pub peer_id: Arc<RwLock<Option<String>>>,
     /// Фактический порт слушателя хоста (SEC-05a): при fallback на эфемерный
@@ -205,7 +330,7 @@ impl SessionHandle {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone();
         match sender {
-            Some(sender) => sender.send(message).is_ok(),
+            Some(sender) => sender.send(message),
             None => false,
         }
     }
@@ -355,8 +480,7 @@ impl NetworkEngine {
         allow_hotspot: bool,
     ) -> SessionHandle {
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
-        let outgoing: Arc<RwLock<Option<mpsc::UnboundedSender<Message>>>> =
-            Arc::new(RwLock::new(None));
+        let outgoing: Arc<RwLock<Option<Outbox>>> = Arc::new(RwLock::new(None));
         let media: Arc<Mutex<Option<MediaInfo>>> = Arc::new(Mutex::new(None));
         let peer_id: Arc<RwLock<Option<String>>> = Arc::new(RwLock::new(None));
         let approval = Arc::new(Mutex::new(None));
@@ -365,7 +489,8 @@ impl NetworkEngine {
         let stopped = Arc::new(AtomicBool::new(false));
         // Сообщения от UI (чат, медиа, Anchor, Ready) идут в общую очередь
         // хоста, откуда рассылаются всем подключённым гостям.
-        let (broadcast_tx, mut broadcast_rx) = mpsc::unbounded_channel::<Message>();
+        // R11.2: ограниченный FIFO + отдельный слот последнего состояния плеера.
+        let (broadcast_tx, mut broadcast_rx) = Outbox::channel(OUTBOX_RELIABLE_CAPACITY);
 
         let handle = SessionHandle {
             room_id: cfg.room_id.clone(),
@@ -632,6 +757,7 @@ impl NetworkEngine {
                 outgoing.clone(),
                 broadcast_tx,
                 stopped,
+                events.clone(),
             );
             send_status(&events, ConnectionStatus::Waiting);
             send_log(
@@ -888,8 +1014,7 @@ impl NetworkEngine {
         wifi: Option<WifiCredentials>,
     ) -> SessionHandle {
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
-        let outgoing: Arc<RwLock<Option<mpsc::UnboundedSender<Message>>>> =
-            Arc::new(RwLock::new(None));
+        let outgoing: Arc<RwLock<Option<Outbox>>> = Arc::new(RwLock::new(None));
         let media: Arc<Mutex<Option<MediaInfo>>> = Arc::new(Mutex::new(None));
         let peer_id: Arc<RwLock<Option<String>>> = Arc::new(RwLock::new(None));
         let approval = Arc::new(Mutex::new(None));
@@ -2078,7 +2203,9 @@ struct HostPeer {
     /// Hello с проверенным ключом подписи — используется для объявления
     /// этого гостя остальным и для обучения ключам новичка.
     hello: Message,
-    tx: mpsc::UnboundedSender<Message>,
+    tx: Outbox,
+    /// R11.2: сигнал закрытия соединения зависшего получателя (очередь полна).
+    kick: watch::Sender<bool>,
 }
 
 struct HostPeersState {
@@ -2098,17 +2225,19 @@ struct HostPeers {
     host_name: String,
     state: Arc<Mutex<HostPeersState>>,
     /// Канал сообщений от UI. Активен, пока в комнате есть хотя бы один гость.
-    outgoing: Arc<RwLock<Option<mpsc::UnboundedSender<Message>>>>,
-    broadcast_tx: mpsc::UnboundedSender<Message>,
+    outgoing: Arc<RwLock<Option<Outbox>>>,
+    broadcast_tx: Outbox,
     stopped: Arc<AtomicBool>,
+    events: mpsc::UnboundedSender<AppEvent>,
 }
 
 impl HostPeers {
     fn new(
         host_name: String,
-        outgoing: Arc<RwLock<Option<mpsc::UnboundedSender<Message>>>>,
-        broadcast_tx: mpsc::UnboundedSender<Message>,
+        outgoing: Arc<RwLock<Option<Outbox>>>,
+        broadcast_tx: Outbox,
         stopped: Arc<AtomicBool>,
+        events: mpsc::UnboundedSender<AppEvent>,
     ) -> Self {
         Self {
             host_name,
@@ -2120,6 +2249,7 @@ impl HostPeers {
             outgoing,
             broadcast_tx,
             stopped,
+            events,
         }
     }
 
@@ -2130,7 +2260,13 @@ impl HostPeers {
     }
 
     /// Регистрирует гостя. `false` — комната заполнена или такой id уже есть.
-    fn register(&self, guest: &GuestInfo, tx: mpsc::UnboundedSender<Message>, ready: bool) -> bool {
+    fn register(
+        &self,
+        guest: &GuestInfo,
+        tx: Outbox,
+        kick: watch::Sender<bool>,
+        ready: bool,
+    ) -> bool {
         let mut state = self.lock();
         if state.peers.len() >= MAX_CONCURRENT_SESSIONS || state.peers.contains_key(&guest.id) {
             return false;
@@ -2143,6 +2279,7 @@ impl HostPeers {
                 ready,
                 hello: guest.hello.clone(),
                 tx,
+                kick,
             },
         );
         if state.peers.len() == 1 && !self.stopped.load(Ordering::SeqCst) {
@@ -2203,13 +2340,54 @@ impl HostPeers {
     }
 
     /// Сообщает новичку ключи подписи всех уже подключённых гостей.
-    fn announce_existing_to(&self, tx: &mpsc::UnboundedSender<Message>, newcomer: &str) {
+    fn announce_existing_to(&self, tx: &Outbox, newcomer: &str) {
         let state = self.lock();
         for (id, peer) in &state.peers {
             if id != newcomer {
-                let _ = tx.send(peer.hello.clone());
+                let _ = tx.try_send_reliable(peer.hello.clone());
             }
         }
+    }
+
+    /// R11.2: снимает зависших/закрытых получателей из реестра, будит их
+    /// соединения и рассылает оставшимся актуальный состав. Вызывается вне
+    /// блокировки `state`.
+    fn drop_stuck(&self, stuck: &[String]) {
+        if stuck.is_empty() {
+            return;
+        }
+        let mut removed = 0usize;
+        {
+            let mut state = self.lock();
+            for id in stuck {
+                if let Some(peer) = state.peers.remove(id) {
+                    let _ = peer.kick.send(true);
+                    removed += 1;
+                }
+            }
+            if state.peers.is_empty() {
+                *self
+                    .outgoing
+                    .write()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+            }
+        }
+        if removed == 0 {
+            return;
+        }
+        send_log(
+            &self.events,
+            LogLevel::Warn,
+            &format!("хост: отключено зависших получателей (очередь переполнена): {removed}"),
+        );
+        let participants = self.participants();
+        self.broadcast(
+            Message::Participants {
+                participants: participants.clone(),
+            },
+            None,
+        );
+        send_event(&self.events, AppEvent::Participants(participants));
     }
 
     /// Рассылает актуальный состав всем подключённым и локальному UI.
@@ -2226,13 +2404,19 @@ impl HostPeers {
 
     /// Рассылка всем, кроме `except` (обычно — отправителю кадра).
     fn broadcast(&self, message: Message, except: Option<&str>) {
-        let mut state = self.lock();
-        state.peers.retain(|id, peer| {
-            if except == Some(id.as_str()) {
-                return true;
+        let mut stuck = Vec::new();
+        {
+            let state = self.lock();
+            for (id, peer) in &state.peers {
+                if except == Some(id.as_str()) {
+                    continue;
+                }
+                if !peer.tx.send(message.clone()) {
+                    stuck.push(id.clone());
+                }
             }
-            peer.tx.send(message.clone()).is_ok()
-        });
+        }
+        self.drop_stuck(&stuck);
     }
 
     /// Ретранслирует кадр от одного гостя остальным. Отправитель его не
@@ -2281,11 +2465,14 @@ impl HostPeers {
         {
             return;
         }
+        let mut stuck = Vec::new();
         for (id, peer) in &state.peers {
             if id == from {
                 continue;
             }
-            let _ = peer.tx.send(message.clone());
+            if !peer.tx.send(message.clone()) {
+                stuck.push(id.clone());
+            }
         }
         // Снятие голоса открывает новую версию: последующее добавление
         // того же эмодзи должно быть разослано заново.
@@ -2296,6 +2483,8 @@ impl HostPeers {
                 .or_insert(0);
             *entry = entry.saturating_add(1);
         }
+        drop(state);
+        self.drop_stuck(&stuck);
     }
 }
 
@@ -2900,10 +3089,10 @@ async fn run_host_peer(
     let guest_id = guest.id.clone();
     let guest_name = guest.name.clone();
     let (mut writer, mut reader) = stream.split();
-    let (out_tx, mut out_rx) = mpsc::unbounded_channel::<Message>();
+    let (out_tx, mut out_rx) = Outbox::channel(OUTBOX_RELIABLE_CAPACITY);
 
     let writer_events = cfg.events.clone();
-    let writer_task = tokio::spawn(async move {
+    let mut writer_task = tokio::spawn(async move {
         while let Some(message) = out_rx.recv().await {
             if let Err(error) = writer.send_message(&message).await {
                 send_log(
@@ -2917,20 +3106,21 @@ async fn run_host_peer(
     });
 
     let (in_tx, mut in_rx) =
-        mpsc::unbounded_channel::<std::result::Result<Option<Message>, String>>();
+        mpsc::channel::<std::result::Result<Option<Message>, String>>(INBOUND_QUEUE_CAPACITY);
     let reader_task = tokio::spawn(async move {
         loop {
             let result = reader.recv_message().await;
             let terminal = !matches!(&result, Ok(Some(_)));
             let mapped = result.map_err(|error| error.to_string());
-            if in_tx.send(mapped).is_err() || terminal {
+            if in_tx.send(mapped).await.is_err() || terminal {
                 break;
             }
         }
     });
 
-    if !peers.register(&guest, out_tx.clone(), true) {
-        let _ = out_tx.send(Message::Error {
+    let (kick_tx, mut kick_rx) = watch::channel(false);
+    if !peers.register(&guest, out_tx.clone(), kick_tx, true) {
+        let _ = out_tx.try_send_reliable(Message::Error {
             code: "room_full".into(),
             detail: Some(format!(
                 "комната заполнена ({MAX_CONCURRENT_SESSIONS} гостей)"
@@ -3026,6 +3216,17 @@ async fn run_host_peer(
                     break;
                 }
             }
+            _ = kick_rx.changed() => {
+                if *kick_rx.borrow() {
+                    send_log(
+                        &cfg.events,
+                        LogLevel::Warn,
+                        "хост: гость не читает очередь — соединение закрыто",
+                    );
+                    break;
+                }
+            }
+            _ = &mut writer_task => break,
             incoming = in_rx.recv() => {
                 match incoming {
                     Some(Ok(Some(message))) => {
@@ -3082,11 +3283,12 @@ async fn run_host_peer(
                 if anchor_due
                     && media.lock().unwrap_or_else(|p| p.into_inner()).is_some()
                 {
-                    if out_tx.send(anchor_message(&cfg.platform)).is_err() {
+                    if !out_tx.send(anchor_message(&cfg.platform)) {
                         break;
                     }
                     next_anchor = Some(advance_deadline(next_anchor, now, period));
                 }
+                recv.expire_photos();
                 recv.flush_ack(&out_tx);
             }
         }
@@ -3094,7 +3296,7 @@ async fn run_host_peer(
 
     let shutting_down = *shutdown_rx.borrow();
     if shutting_down {
-        let _ = out_tx.send(Message::Bye {
+        let _ = out_tx.try_send_reliable(Message::Bye {
             reason: Some("closed".into()),
         });
         tokio::time::sleep(Duration::from_millis(40)).await;
@@ -3145,7 +3347,7 @@ async fn run_host_peer(
 fn handle_host_message(
     message: Message,
     recv: &mut ChatReceiver,
-    out_tx: &mpsc::UnboundedSender<Message>,
+    out_tx: &Outbox,
     cfg: &HostConfig,
     peers: &HostPeers,
     peer_id: &str,
@@ -3424,12 +3626,12 @@ async fn run_guest_connection(
     cfg: GuestConfig,
     stream: SecureStream<TcpStream>,
     host: HostInfo,
-    outgoing: &Arc<RwLock<Option<mpsc::UnboundedSender<Message>>>>,
+    outgoing: &Arc<RwLock<Option<Outbox>>>,
     mut shutdown_rx: watch::Receiver<bool>,
     reaction_authors: ReactionAuthors,
 ) {
     let (mut writer, mut reader) = stream.split();
-    let (out_tx, mut out_rx) = mpsc::unbounded_channel::<Message>();
+    let (out_tx, mut out_rx) = Outbox::channel(OUTBOX_RELIABLE_CAPACITY);
 
     let writer_events = cfg.events.clone();
     let writer_task = tokio::spawn(async move {
@@ -3446,13 +3648,13 @@ async fn run_guest_connection(
     });
 
     let (in_tx, mut in_rx) =
-        mpsc::unbounded_channel::<std::result::Result<Option<Message>, String>>();
+        mpsc::channel::<std::result::Result<Option<Message>, String>>(INBOUND_QUEUE_CAPACITY);
     let reader_task = tokio::spawn(async move {
         loop {
             let result = reader.recv_message().await;
             let terminal = !matches!(&result, Ok(Some(_)));
             let mapped = result.map_err(|error| error.to_string());
-            if in_tx.send(mapped).is_err() || terminal {
+            if in_tx.send(mapped).await.is_err() || terminal {
                 break;
             }
         }
@@ -3564,6 +3766,7 @@ async fn run_guest_connection(
                     break;
                 }
                 guest_tick(&cfg, &mut sync, &cfg.platform, &cfg.settings);
+                recv.expire_photos();
                 recv.flush_ack(&out_tx);
             }
             _ = ping_tick.tick() => {
@@ -3582,7 +3785,7 @@ async fn run_guest_connection(
                 if due {
                     let now = now_nanos();
                     let (nonce, sent_at) = sync.next_ping(now);
-                    if out_tx.send(Message::Ping { nonce, sent_at_nanos: sent_at }).is_err() {
+                    if !out_tx.send(Message::Ping { nonce, sent_at_nanos: sent_at }) {
                         break;
                     }
                     next_ping = Some(advance_deadline(next_ping, now_instant, period));
@@ -3593,7 +3796,7 @@ async fn run_guest_connection(
 
     let shutting_down = *shutdown_rx.borrow();
     if shutting_down {
-        let _ = out_tx.send(Message::Bye {
+        let _ = out_tx.try_send_reliable(Message::Bye {
             reason: Some("closed".into()),
         });
         tokio::time::sleep(Duration::from_millis(40)).await;
@@ -3610,7 +3813,7 @@ fn handle_guest_message(
     message: Message,
     recv: &mut ChatReceiver,
     sync: &mut SyncCore,
-    out_tx: &mpsc::UnboundedSender<Message>,
+    out_tx: &Outbox,
     cfg: &GuestConfig,
 ) -> bool {
     match message {
@@ -3854,6 +4057,46 @@ struct PendingChat {
     sender_id: Option<String>,
     sender_key: Option<Bytes>,
     signature: Option<Bytes>,
+    /// R11: последняя активность (заголовок или принятая подписанная часть)
+    /// по монотонным часам; по истечении `IMAGE_ASSEMBLY_TTL` заголовок
+    /// удаляется синхронно вместе с частями в ImageAssembler.
+    updated_at: Instant,
+}
+
+/// R11: монотонные часы для сроков сборки фото. В проде — `Instant::now()`,
+/// в тестах — управляемый сдвиг, чтобы проверять TTL без реальных задержек.
+#[derive(Clone)]
+struct ChatClock {
+    origin: Instant,
+    manual_millis: Option<Arc<AtomicU64>>,
+}
+
+impl ChatClock {
+    fn system() -> Self {
+        Self {
+            origin: Instant::now(),
+            manual_millis: None,
+        }
+    }
+
+    #[cfg(test)]
+    fn manual() -> (Self, Arc<AtomicU64>) {
+        let millis = Arc::new(AtomicU64::new(0));
+        (
+            Self {
+                origin: Instant::now(),
+                manual_millis: Some(millis.clone()),
+            },
+            millis,
+        )
+    }
+
+    fn now(&self) -> Instant {
+        match &self.manual_millis {
+            Some(millis) => self.origin + Duration::from_millis(millis.load(Ordering::Relaxed)),
+            None => Instant::now(),
+        }
+    }
 }
 
 struct ChatReceiver {
@@ -3880,6 +4123,8 @@ struct ChatReceiver {
     /// живёт здесь и разделяется между переподключениями одной сессии.
     reaction_authors: ReactionAuthors,
     pending: HashMap<String, PendingChat>,
+    /// R11: монотонные часы для сроков незавершённой сборки фото.
+    clock: ChatClock,
     /// (id сообщения, кому адресован ack — автору сообщения).
     ///
     /// R06: ack означает «сообщение с вложением и реакциями атомарно
@@ -3926,6 +4171,7 @@ impl ChatReceiver {
             dedup: BoundedDedupSet::new(4096),
             reaction_authors,
             pending: HashMap::new(),
+            clock: ChatClock::system(),
             ack_queue: Vec::new(),
         }
     }
@@ -3944,6 +4190,38 @@ impl ChatReceiver {
 
     fn log(&self, level: LogLevel, message: &str) {
         send_log(&self.events, level, message);
+    }
+
+    /// R11: единая операция завершения/отмены сборки фото — удаляет и
+    /// заголовок PendingChat, и части из ImageAssembler.
+    fn finish_photo(&mut self, message_id: &str) -> Option<PendingChat> {
+        self.assembler.cancel(message_id);
+        self.pending.remove(message_id)
+    }
+
+    /// R11: синхронно удаляет просроченные заголовки и части по монотонным
+    /// часам. Возвращает число удалённых заголовков.
+    fn expire_photos_at(&mut self, now: Instant) -> usize {
+        let expired: Vec<String> = self
+            .pending
+            .iter()
+            .filter(|(_, pending)| {
+                now.saturating_duration_since(pending.updated_at) >= IMAGE_ASSEMBLY_TTL
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in &expired {
+            self.finish_photo(id);
+        }
+        self.assembler.expire_at(now, IMAGE_ASSEMBLY_TTL);
+        expired.len()
+    }
+
+    /// R11: очистка по системным монотонным часам (вызывается на тике
+    /// соединения и синхронно при приёме заголовка/части).
+    fn expire_photos(&mut self) {
+        let now = self.clock.now();
+        self.expire_photos_at(now);
     }
 
     fn verify_peer(
@@ -4074,6 +4352,8 @@ impl ChatReceiver {
             );
             return false;
         }
+        let now = self.clock.now();
+        self.expire_photos_at(now);
         if self.dedup.contains(&id) || self.pending.contains_key(&id) {
             return false;
         }
@@ -4109,6 +4389,7 @@ impl ChatReceiver {
                     sender_id,
                     sender_key,
                     signature,
+                    updated_at: now,
                 },
             );
             // Заголовок фото прошёл проверку полей и ключа отправителя;
@@ -4159,13 +4440,16 @@ impl ChatReceiver {
         sender_key: Option<Bytes>,
         signature: Option<Bytes>,
     ) -> bool {
+        let now = self.clock.now();
+        self.expire_photos_at(now);
         let Some(expected_total) = self.pending.get(&message_id).map(|p| p.image_chunks) else {
+            // R11: поздняя часть не должна оставлять запись в ImageAssembler.
+            self.finish_photo(&message_id);
             self.log(LogLevel::Warn, "чат: часть фото без заголовка сообщения");
             return false;
         };
         if total != expected_total {
-            self.pending.remove(&message_id);
-            self.assembler.cancel(&message_id);
+            self.finish_photo(&message_id);
             self.log(LogLevel::Warn, "чат: число частей фото не совпало");
             return false;
         }
@@ -4177,17 +4461,16 @@ impl ChatReceiver {
             signature.as_ref(),
             &payload,
         ) {
-            self.pending.remove(&message_id);
-            self.assembler.cancel(&message_id);
+            self.finish_photo(&message_id);
             self.log(LogLevel::Warn, "чат: подпись части фото не сошлась");
             return false;
         }
         match self
             .assembler
-            .receive_chunk(&message_id, index, total, &data.0)
+            .receive_chunk_at(&message_id, index, total, &data.0, now)
         {
             Ok(Some(image)) => {
-                let Some(meta) = self.pending.remove(&message_id) else {
+                let Some(meta) = self.finish_photo(&message_id) else {
                     return false;
                 };
                 let payload = signing::chat_payload(
@@ -4218,10 +4501,15 @@ impl ChatReceiver {
                 );
                 self.finish_message(message)
             }
-            Ok(None) => true,
+            Ok(None) => {
+                // Принятая часть продлевает срок и заголовка, и сборки.
+                if let Some(pending) = self.pending.get_mut(&message_id) {
+                    pending.updated_at = now;
+                }
+                true
+            }
             Err(error) => {
-                self.pending.remove(&message_id);
-                self.assembler.cancel(&message_id);
+                self.finish_photo(&message_id);
                 self.log(LogLevel::Warn, &format!("чат: ошибка сборки фото: {error}"));
                 false
             }
@@ -4590,7 +4878,7 @@ impl ChatReceiver {
 
     /// Один ack на каждого автора сообщений: адресат входит в подпись, поэтому
     /// нельзя просто разослать общий ack всем участникам комнаты.
-    fn flush_ack(&mut self, out_tx: &mpsc::UnboundedSender<Message>) {
+    fn flush_ack(&mut self, out_tx: &Outbox) {
         if self.ack_queue.is_empty() {
             return;
         }
@@ -4604,7 +4892,7 @@ impl ChatReceiver {
             let Ok(signature) = signing::sign(&*self.identity, &payload) else {
                 continue;
             };
-            let _ = out_tx.send(Message::ChatAck {
+            let _ = out_tx.try_send_reliable(Message::ChatAck {
                 ids,
                 read: false,
                 sender_id: Some(self.local_id.clone()),
@@ -4686,6 +4974,120 @@ pub fn build_image_messages(
 mod tests {
     use super::*;
     use std::net::{Ipv4Addr, Ipv6Addr};
+
+    #[tokio::test]
+    async fn r11_outbox_bounds_reliable_frames_and_coalesces_player_state() {
+        let (outbox, mut receiver) = Outbox::channel(1);
+        let queued = Message::Bye {
+            reason: Some("queued".into()),
+        };
+        assert!(outbox.send(queued.clone()));
+        assert!(!outbox.send(Message::Bye {
+            reason: Some("overflow".into()),
+        }));
+
+        assert!(outbox.send(Message::Anchor {
+            position_ms: 10,
+            host_time_nanos: 10,
+            playing: true,
+        }));
+        assert!(outbox.send(Message::Anchor {
+            position_ms: 20,
+            host_time_nanos: 20,
+            playing: false,
+        }));
+
+        // FIFO сохраняет управляющие кадры, затем выдаёт последнее состояние.
+        assert_eq!(receiver.recv().await, Some(queued));
+        assert_eq!(
+            receiver.recv().await,
+            Some(Message::Anchor {
+                position_ms: 20,
+                host_time_nanos: 20,
+                playing: false,
+            })
+        );
+
+        // После освобождения места команда завершения гарантированно может
+        // занять очередь; при переполнении вызывающая сторона получает false.
+        assert!(outbox.try_send_reliable(Message::Bye {
+            reason: Some("pending".into()),
+        }));
+        assert!(!outbox.try_send_reliable(Message::Bye {
+            reason: Some("shutdown".into()),
+        }));
+        assert!(matches!(receiver.recv().await, Some(Message::Bye { .. })));
+        assert!(outbox.try_send_reliable(Message::Bye {
+            reason: Some("shutdown".into()),
+        }));
+        assert!(matches!(receiver.recv().await, Some(Message::Bye { .. })));
+    }
+
+    #[tokio::test]
+    async fn r11_full_guest_queue_disconnects_only_stuck_recipient() {
+        let (broadcast_tx, _broadcast_rx) = Outbox::channel(8);
+        let outgoing = Arc::new(RwLock::new(None));
+        let (events, _event_rx) = mpsc::unbounded_channel();
+        let peers = HostPeers::new(
+            "Хост".into(),
+            outgoing.clone(),
+            broadcast_tx,
+            Arc::new(AtomicBool::new(false)),
+            events,
+        );
+
+        let (stuck_tx, mut stuck_rx) = Outbox::channel(1);
+        let (stuck_kick_tx, mut stuck_kick_rx) = watch::channel(false);
+        assert!(stuck_tx.send(Message::Bye { reason: None }));
+        peers.lock().peers.insert(
+            "stuck".into(),
+            HostPeer {
+                id: "stuck".into(),
+                name: "Зависший".into(),
+                ready: true,
+                hello: Message::Bye { reason: None },
+                tx: stuck_tx,
+                kick: stuck_kick_tx,
+            },
+        );
+
+        let (healthy_tx, mut healthy_rx) = Outbox::channel(2);
+        let (healthy_kick_tx, _healthy_kick_rx) = watch::channel(false);
+        peers.lock().peers.insert(
+            "healthy".into(),
+            HostPeer {
+                id: "healthy".into(),
+                name: "Исправный".into(),
+                ready: true,
+                hello: Message::Bye { reason: None },
+                tx: healthy_tx,
+                kick: healthy_kick_tx,
+            },
+        );
+
+        peers.broadcast(
+            Message::Bye {
+                reason: Some("broadcast".into()),
+            },
+            None,
+        );
+
+        assert_eq!(peers.len(), 1);
+        assert_eq!(peers.participants()[1].id, "healthy");
+        assert_eq!(
+            healthy_rx.recv().await,
+            Some(Message::Bye {
+                reason: Some("broadcast".into()),
+            })
+        );
+        assert!(stuck_kick_rx.changed().await.is_ok());
+        assert!(*stuck_kick_rx.borrow());
+        assert!(stuck_rx.recv().await.is_some());
+        assert!(matches!(
+            healthy_rx.recv().await,
+            Some(Message::Participants { .. })
+        ));
+    }
 
     fn v4(last: u8) -> IpAddr {
         IpAddr::V4(Ipv4Addr::new(192, 0, 2, last))
@@ -5889,5 +6291,251 @@ mod tests {
         );
         handle2.stop();
         r09_wait_until(|| platform.owner().is_none());
+    }
+
+    // ── R11: сроки сборки фото по монотонным часам ──────────────────────
+
+    fn r11_png(width: u32, height: u32) -> Vec<u8> {
+        let mut bytes = vec![0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
+        bytes.extend_from_slice(&13u32.to_be_bytes());
+        bytes.extend_from_slice(b"IHDR");
+        bytes.extend_from_slice(&width.to_be_bytes());
+        bytes.extend_from_slice(&height.to_be_bytes());
+        bytes.extend_from_slice(&[8, 6, 0, 0, 0]);
+        bytes.extend_from_slice(&[0, 0, 0, 0]);
+        bytes
+    }
+
+    fn r11_photo_receiver() -> (
+        ChatReceiver,
+        mpsc::UnboundedReceiver<AppEvent>,
+        Arc<Mutex<Store>>,
+        trainchat_core::crypto::identity::SoftwareIdentity,
+        Arc<AtomicU64>,
+    ) {
+        use trainchat_core::crypto::identity::SoftwareIdentity;
+        use trainchat_core::model::RoomSummary;
+
+        let store = Store::open_in_memory().unwrap();
+        store
+            .upsert_room(&RoomSummary {
+                id: "room-r11".into(),
+                name: "Комната".into(),
+                role: Role::Host,
+                psk: Some(vec![5u8; 32]),
+                last_connected_at_millis: 1,
+                host_address: None,
+                port: 8988,
+                host_signing_key: None,
+            })
+            .unwrap();
+        let store = Arc::new(Mutex::new(store));
+        let identity: Arc<dyn DeviceSigner> = Arc::new(SoftwareIdentity::generate());
+        let peer = SoftwareIdentity::generate();
+        let (tx, rx) = mpsc::unbounded_channel::<AppEvent>();
+        let mut receiver = ChatReceiver::new(
+            "room-r11".into(),
+            HOST_ID.into(),
+            "Хост".into(),
+            identity,
+            "guest".into(),
+            "Гость".into(),
+            peer.public_key(),
+            store.clone(),
+            tx,
+            Arc::new(Mutex::new(HashMap::new())),
+        );
+        let (clock, millis) = ChatClock::manual();
+        receiver.clock = clock;
+        (receiver, rx, store, peer, millis)
+    }
+
+    fn r11_header(
+        recv: &mut ChatReceiver,
+        peer: &trainchat_core::crypto::identity::SoftwareIdentity,
+        id: &str,
+        chunks: u32,
+        image: Option<&[u8]>,
+    ) -> bool {
+        let payload = signing::chat_payload(id, "фото", 10, None, image, Some("guest"));
+        let signature = signing::sign(peer, &payload).unwrap();
+        recv.handle_chat(
+            id.to_string(),
+            "фото".into(),
+            10,
+            None,
+            None,
+            Some(chunks),
+            Some("guest".into()),
+            Some("Гость".into()),
+            Some(Bytes(peer.public_key())),
+            Some(signature),
+        )
+    }
+
+    fn r11_chunk(
+        recv: &mut ChatReceiver,
+        peer: &trainchat_core::crypto::identity::SoftwareIdentity,
+        id: &str,
+        index: u32,
+        total: u32,
+        data: &[u8],
+    ) -> bool {
+        let payload = signing::chunk_payload(id, index, total, data, Some("guest"));
+        let signature = signing::sign(peer, &payload).unwrap();
+        recv.handle_chunk(
+            id.to_string(),
+            index,
+            total,
+            Bytes(data.to_vec()),
+            Some("guest".into()),
+            Some(Bytes(peer.public_key())),
+            Some(signature),
+        )
+    }
+
+    #[test]
+    fn r11_pending_photos_expire_by_monotonic_clock_and_accept_new_without_reconnect() {
+        let (mut recv, _events, store, peer, millis) = r11_photo_receiver();
+        for index in 0..16 {
+            assert!(r11_header(&mut recv, &peer, &format!("p{index}"), 2, None));
+        }
+        assert_eq!(recv.pending.len(), 16);
+        assert_eq!(recv.assembler.pending_count(), 0);
+        assert!(!r11_header(&mut recv, &peer, "overflow", 2, None));
+        // Одна часть первого фото удерживает байты в ImageAssembler.
+        assert!(r11_chunk(&mut recv, &peer, "p0", 0, 2, &[1, 2, 3]));
+        assert_eq!(recv.assembler.pending_count(), 1);
+        assert_eq!(recv.assembler.pending_bytes(), 3);
+
+        // До TTL слоты заняты: новый заголовок отклоняется.
+        millis.store(
+            (IMAGE_ASSEMBLY_TTL - Duration::from_millis(1)).as_millis() as u64,
+            Ordering::Relaxed,
+        );
+        assert!(!r11_header(&mut recv, &peer, "still-full", 2, None));
+        assert_eq!(recv.pending.len(), 16);
+
+        // Ровно на границе TTL синхронная очистка срабатывает по первому же
+        // обращению (поздняя часть), удаляя и заголовки, и части.
+        millis.store(IMAGE_ASSEMBLY_TTL.as_millis() as u64, Ordering::Relaxed);
+        assert!(!r11_chunk(&mut recv, &peer, "p0", 1, 2, &[4]));
+        assert_eq!(recv.pending.len(), 0);
+        assert_eq!(recv.assembler.pending_count(), 0);
+        assert_eq!(recv.assembler.pending_bytes(), 0);
+
+        // Слоты свободны без reconnect: новое фото принимается и собирается.
+        let image = r11_png(64, 48);
+        assert!(r11_header(&mut recv, &peer, "fresh", 1, Some(&image)));
+        assert_eq!(recv.pending.len(), 1);
+        assert!(r11_chunk(&mut recv, &peer, "fresh", 0, 1, &image));
+        assert_eq!(recv.pending.len(), 0);
+        assert_eq!(recv.assembler.pending_count(), 0);
+        assert_eq!(recv.assembler.pending_bytes(), 0);
+        let stored = store.lock().unwrap().load_messages("room-r11").unwrap();
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].image.as_deref(), Some(image.as_slice()));
+
+        // Поздняя часть уже завершённого (в dedup) фото отклоняется без мусора.
+        assert!(!r11_chunk(&mut recv, &peer, "fresh", 0, 1, &image));
+        assert_eq!(recv.assembler.pending_count(), 0);
+        assert_eq!(recv.assembler.pending_bytes(), 0);
+    }
+
+    #[test]
+    fn r11_photo_finish_cancel_expiry_and_disconnect_clear_both_maps_and_bytes() {
+        let (mut recv, _events, _store, peer, millis) = r11_photo_receiver();
+
+        // Успех: заголовок + все части -> обе записи удалены, байты свободны.
+        let image = r11_png(64, 48);
+        let half = image.len().div_ceil(2);
+        let chunks = split_image_chunks(&image, half).unwrap();
+        assert_eq!(chunks.len(), 2);
+        assert!(r11_header(&mut recv, &peer, "ok", 2, Some(&image)));
+        assert!(r11_chunk(&mut recv, &peer, "ok", 0, 2, &chunks[0]));
+        assert_eq!(recv.pending.len(), 1);
+        assert_eq!(recv.assembler.pending_count(), 1);
+        assert_eq!(recv.assembler.pending_bytes(), chunks[0].len());
+        assert!(r11_chunk(&mut recv, &peer, "ok", 1, 2, &chunks[1]));
+        assert_eq!(recv.pending.len(), 0);
+        assert_eq!(recv.assembler.pending_count(), 0);
+        assert_eq!(recv.assembler.pending_bytes(), 0);
+
+        // Отмена ошибкой (несовпадение total / плохая подпись части).
+        assert!(r11_header(&mut recv, &peer, "cancel-total", 2, None));
+        assert!(r11_chunk(
+            &mut recv,
+            &peer,
+            "cancel-total",
+            0,
+            2,
+            &[1, 2, 3]
+        ));
+        assert!(!r11_chunk(&mut recv, &peer, "cancel-total", 1, 3, &[4, 5]));
+        assert_eq!(recv.pending.len(), 0);
+        assert_eq!(recv.assembler.pending_count(), 0);
+        assert_eq!(recv.assembler.pending_bytes(), 0);
+
+        assert!(r11_header(&mut recv, &peer, "cancel-sign", 2, None));
+        let good_payload = signing::chunk_payload("cancel-sign", 0, 2, &[7, 8], Some("guest"));
+        let good_sig = signing::sign(&peer, &good_payload).unwrap();
+        assert!(recv.handle_chunk(
+            "cancel-sign".into(),
+            0,
+            2,
+            Bytes(vec![7, 8]),
+            Some("guest".into()),
+            Some(Bytes(peer.public_key())),
+            Some(good_sig),
+        ));
+        assert_eq!(recv.assembler.pending_bytes(), 2);
+        assert!(!r11_chunk(&mut recv, &peer, "cancel-sign", 1, 2, &[9]));
+        assert_eq!(recv.pending.len(), 0);
+        assert_eq!(recv.assembler.pending_count(), 0);
+        assert_eq!(recv.assembler.pending_bytes(), 0);
+
+        // Активность продлевает срок и для заголовка, и для частей; на тике
+        // (expire_photos) просроченное удаляется синхронно.
+        assert!(r11_header(&mut recv, &peer, "slow", 3, None));
+        assert!(r11_chunk(&mut recv, &peer, "slow", 0, 3, &[1, 2]));
+        let halfway = (IMAGE_ASSEMBLY_TTL / 2).as_millis() as u64;
+        millis.store(halfway, Ordering::Relaxed);
+        assert!(r11_chunk(&mut recv, &peer, "slow", 1, 3, &[3, 4, 5]));
+        assert_eq!(recv.assembler.pending_bytes(), 5);
+        // Исходный дедлайн (t0+TTL) уже прошёл, но активность в t0+TTL/2
+        // продлила срок обеих записей.
+        millis.store(
+            IMAGE_ASSEMBLY_TTL.as_millis() as u64 + 100,
+            Ordering::Relaxed,
+        );
+        recv.expire_photos();
+        assert_eq!(recv.pending.len(), 1);
+        assert_eq!(recv.assembler.pending_count(), 1);
+        assert_eq!(recv.assembler.pending_bytes(), 5);
+        // Поздняя часть после истечения продлённого срока отклоняется, запись
+        // в ImageAssembler не остаётся.
+        millis.store(
+            halfway + IMAGE_ASSEMBLY_TTL.as_millis() as u64,
+            Ordering::Relaxed,
+        );
+        assert!(!r11_chunk(&mut recv, &peer, "slow", 2, 3, &[6]));
+        assert_eq!(recv.pending.len(), 0);
+        assert_eq!(recv.assembler.pending_count(), 0);
+        assert_eq!(recv.assembler.pending_bytes(), 0);
+
+        // Разрыв соединения: ChatReceiver соединения уничтожается, новое
+        // соединение начинает с нуля и принимает фото без остатков старого.
+        assert!(r11_header(&mut recv, &peer, "before-drop", 2, None));
+        assert!(r11_chunk(&mut recv, &peer, "before-drop", 0, 2, &[9, 9, 9]));
+        assert_eq!(recv.assembler.pending_bytes(), 3);
+        drop(recv);
+        let (mut next, _events2, _store2, next_peer, _millis2) = r11_photo_receiver();
+        assert_eq!(next.pending.len(), 0);
+        assert_eq!(next.assembler.pending_count(), 0);
+        assert_eq!(next.assembler.pending_bytes(), 0);
+        assert!(r11_header(&mut next, &next_peer, "after-drop", 2, None));
+        assert!(r11_chunk(&mut next, &next_peer, "after-drop", 0, 2, &[1]));
+        assert_eq!(next.pending.len(), 1);
+        assert_eq!(next.assembler.pending_bytes(), 1);
     }
 }
