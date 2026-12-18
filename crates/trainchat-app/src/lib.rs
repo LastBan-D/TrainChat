@@ -36,7 +36,7 @@ use trainchat_core::model::{ChatMessage, MessageStatus, Movie, Role, RoomSummary
 use trainchat_core::proto::{
     Bytes, MediaInfo, Message, PROTOCOL_VERSION, Participant, PlaybackAction,
 };
-use trainchat_core::storage::Store;
+use trainchat_core::storage::{CleanupOutcome, Store};
 
 use engine::{GuestConfig, HOST_ID, HostConfig, SessionHandle, build_anchor_message};
 use events::{AppEvent, ConnectionStatus, now_millis};
@@ -1017,6 +1017,9 @@ struct AppController {
     /// PLAT-05: идёт ли ручная проверка обновлений — повторное нажатие не
     /// должно плодить параллельные запросы к GitHub.
     update_check_in_flight: Arc<AtomicBool>,
+    /// R06: очистка после удаления зафиксирована, но WAL/VACUUM не завершился
+    /// (`CleanupOutcome::CleanupPending`); повторяем в `tick()`.
+    cleanup_retry_pending: AtomicBool,
     settings: Arc<Mutex<AppSettings>>,
     diagnostics: Arc<DiagnosticsLog>,
     app_backgrounded: Arc<AtomicBool>,
@@ -3238,8 +3241,28 @@ impl AppController {
         message.sender_id = Some(local_id.clone());
         message.sender_name = Some(device_name.clone());
         message.sender_key = Some(public_key.clone());
-        if let Ok(store) = self.store.lock() {
-            let _ = store.upsert_message(&message);
+        // R06: сохраняем сообщение (текст + вложение) до UI и отправки.
+        // При ошибке записи/COMMIT не показываем сообщение и не отправляем:
+        // иначе UI обещал бы сохранение, которого нет в БД.
+        let save_error = match self.store.lock() {
+            Ok(store) => store.upsert_message(&message).err(),
+            Err(_) => Some(trainchat_core::Error::invalid("хранилище недоступно")),
+        };
+        if let Some(error) = save_error {
+            self.log(
+                LogLevel::Warn,
+                &tr!(
+                    "чат: не удалось сохранить сообщение: {}",
+                    "chat: failed to save message: {}",
+                    error
+                ),
+            );
+            self.toast(tr!(
+                "Не удалось сохранить сообщение: {}",
+                "Could not save the message: {}",
+                error
+            ));
+            return false;
         }
         self.upsert_ui_message(message.clone());
 
@@ -5458,7 +5481,29 @@ impl AppController {
         }
     }
 
+    /// R06: повтор отложенной очистки WAL/VACUUM после CleanupPending.
+    fn retry_pending_cleanup(&self) {
+        if !self.cleanup_retry_pending.load(Ordering::Relaxed) {
+            return;
+        }
+        let retried = match self.store.lock() {
+            Ok(store) => store.retry_purge_removed_data(),
+            Err(_) => return,
+        };
+        if retried.is_ok() {
+            self.cleanup_retry_pending.store(false, Ordering::Relaxed);
+            self.log(
+                LogLevel::Info,
+                tr!(
+                    "очистка файла БД завершена после повтора",
+                    "database file cleanup completed after retry"
+                ),
+            );
+        }
+    }
+
     fn tick(&self) {
+        self.retry_pending_cleanup();
         for event in self.platform.take_events() {
             self.platform_event(event);
         }
@@ -5675,33 +5720,108 @@ impl AppController {
                 self.clear_selection();
             }
             "clear_messages" => {
-                if let Ok(store) = self.store.lock() {
-                    let _ = store.clear_messages();
+                // R06: Err — транзакция откачена, ничего не удалено: UI и
+                // сообщения не трогаем, показываем ошибку. CleanupPending —
+                // удаление зафиксировано, но WAL/VACUUM повторим в tick().
+                let outcome = match self.store.lock() {
+                    Ok(store) => store.clear_messages(),
+                    Err(_) => Err(trainchat_core::Error::invalid("хранилище недоступно")),
+                };
+                match outcome {
+                    Err(error) => {
+                        self.log(
+                            LogLevel::Warn,
+                            &tr!(
+                                "не удалось очистить историю сообщений: {}",
+                                "failed to clear message history: {}",
+                                error
+                            ),
+                        );
+                        self.toast(tr!(
+                            "Не удалось очистить историю сообщений: {}",
+                            "Could not clear message history: {}",
+                            error
+                        ));
+                    }
+                    Ok(outcome) => {
+                        self.clear_chat_state();
+                        if let CleanupOutcome::CleanupPending(error) = outcome {
+                            self.cleanup_retry_pending.store(true, Ordering::Relaxed);
+                            self.log(
+                                LogLevel::Warn,
+                                &tr!(
+                                    "история сообщений очищена, но очистка файла БД требует повтора: {}",
+                                    "message history cleared, but database file cleanup needs a retry: {}",
+                                    error
+                                ),
+                            );
+                            self.toast(tr!(
+                                "История очищена; очистка файла БД будет повторена",
+                                "History cleared; database file cleanup will be retried"
+                            ));
+                        } else {
+                            self.log(
+                                LogLevel::Info,
+                                tr!("история сообщений очищена", "message history cleared"),
+                            );
+                            self.toast(tr!("История сообщений очищена", "Message history cleared"));
+                        }
+                    }
                 }
-                self.clear_chat_state();
-                self.log(
-                    LogLevel::Info,
-                    tr!("история сообщений очищена", "message history cleared"),
-                );
-                self.toast(tr!("История сообщений очищена", "Message history cleared"));
             }
             "clear_rooms" => {
-                if let Ok(store) = self.store.lock() {
-                    let _ = store.clear_rooms();
+                let outcome = match self.store.lock() {
+                    Ok(store) => store.clear_rooms(),
+                    Err(_) => Err(trainchat_core::Error::invalid("хранилище недоступно")),
+                };
+                match outcome {
+                    Err(error) => {
+                        self.log(
+                            LogLevel::Warn,
+                            &tr!(
+                                "не удалось очистить историю комнат: {}",
+                                "failed to clear room history: {}",
+                                error
+                            ),
+                        );
+                        self.toast(tr!(
+                            "Не удалось очистить историю комнат: {}",
+                            "Could not clear room history: {}",
+                            error
+                        ));
+                    }
+                    Ok(outcome) => {
+                        self.forget_trusted_guests();
+                        self.clear_saved_session();
+                        {
+                            let mut state = self.state.borrow_mut();
+                            state.pending_reply = None;
+                            state.pending_open_chat = false;
+                        }
+                        self.refresh_rooms();
+                        if let CleanupOutcome::CleanupPending(error) = outcome {
+                            self.cleanup_retry_pending.store(true, Ordering::Relaxed);
+                            self.log(
+                                LogLevel::Warn,
+                                &tr!(
+                                    "история комнат очищена, но очистка файла БД требует повтора: {}",
+                                    "room history cleared, but database file cleanup needs a retry: {}",
+                                    error
+                                ),
+                            );
+                            self.toast(tr!(
+                                "История комнат очищена; очистка файла БД будет повторена",
+                                "Room history cleared; database file cleanup will be retried"
+                            ));
+                        } else {
+                            self.log(
+                                LogLevel::Info,
+                                tr!("история комнат очищена", "room history cleared"),
+                            );
+                            self.toast(tr!("История комнат очищена", "Room history cleared"));
+                        }
+                    }
                 }
-                self.forget_trusted_guests();
-                self.clear_saved_session();
-                {
-                    let mut state = self.state.borrow_mut();
-                    state.pending_reply = None;
-                    state.pending_open_chat = false;
-                }
-                self.refresh_rooms();
-                self.log(
-                    LogLevel::Info,
-                    tr!("история комнат очищена", "room history cleared"),
-                );
-                self.toast(tr!("История комнат очищена", "Room history cleared"));
             }
             _ => {}
         }
@@ -6400,6 +6520,7 @@ fn run_with_platform(
         preview_decode_active: Arc::new(AtomicBool::new(false)),
         media_scan_in_flight: Arc::new(AtomicBool::new(false)),
         update_check_in_flight: Arc::new(AtomicBool::new(false)),
+        cleanup_retry_pending: AtomicBool::new(false),
         settings: settings.clone(),
         diagnostics: diagnostics.clone(),
         app_backgrounded: app_backgrounded.clone(),

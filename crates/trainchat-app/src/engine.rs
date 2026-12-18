@@ -3455,6 +3455,14 @@ struct ChatReceiver {
     reaction_authors: ReactionAuthors,
     pending: HashMap<String, PendingChat>,
     /// (id сообщения, кому адресован ack — автору сообщения).
+    ///
+    /// R06: ack означает «сообщение с вложением и реакциями атомарно
+    /// зафиксировано в SQLite получателя (COMMIT прошёл)». В очередь ack
+    /// попадает только после успешного `Store::upsert_message`; при откате
+    /// (ошибка записи/commit) ack не отправляется, dedup не помечается, и
+    /// повторная доставка кадра обрабатывается заново. Доставленный ack не
+    /// означает прочтение: `read` выставляется отдельным ack после отметки
+    /// прочтения в UI.
     ack_queue: Vec<(String, String)>,
 }
 
@@ -3546,12 +3554,24 @@ impl ChatReceiver {
     }
 
     fn finish_message(&mut self, message: ChatMessage) -> bool {
-        if !self.dedup.insert(&message.id) {
+        if self.dedup.contains(&message.id) {
             return false;
         }
-        if let Ok(store) = self.store.lock()
-            && let Err(error) = store.upsert_message(&message)
-        {
+        // R06: сначала фиксируем строку (текст + вложение + реакции) в БД.
+        // При ошибке записи или COMMIT транзакция откачена: сообщение не
+        // публикуем, dedup не помечаем и ack не ставим в очередь — повторная
+        // доставка после восстановления хранилища создаст одну запись.
+        let stored = match self.store.lock() {
+            Ok(store) => store.upsert_message(&message),
+            Err(_) => {
+                self.log(
+                    LogLevel::Warn,
+                    "чат: хранилище недоступно, сообщение не сохранено",
+                );
+                return false;
+            }
+        };
+        if let Err(error) = stored {
             // Конфликт автора нельзя публиковать в UI или пересылать другим гостям.
             if matches!(error, trainchat_core::Error::Invalid(_)) {
                 return false;
@@ -3560,6 +3580,11 @@ impl ChatReceiver {
                 LogLevel::Warn,
                 &format!("не удалось сохранить сообщение: {error}"),
             );
+            return false;
+        }
+        // Согласованная точка сохранения: только теперь dedup, ack и событие.
+        if !self.dedup.insert(&message.id) {
+            return false;
         }
         send_event(
             &self.events,
@@ -4631,6 +4656,177 @@ mod tests {
                 IpAddr::V4(Ipv4Addr::new(192, 168, 43, 2)),
             ),
             None
+        );
+    }
+
+    // ── R06: dedup и ack только после согласованной записи в БД ─────────
+
+    fn r06_receiver(
+        path: &std::path::Path,
+    ) -> (
+        ChatReceiver,
+        mpsc::UnboundedReceiver<AppEvent>,
+        Arc<Mutex<Store>>,
+    ) {
+        use trainchat_core::crypto::identity::SoftwareIdentity;
+        use trainchat_core::model::RoomSummary;
+
+        let store = Store::open(path).unwrap();
+        store
+            .upsert_room(&RoomSummary {
+                id: "room-r06".into(),
+                name: "Комната".into(),
+                role: Role::Host,
+                psk: Some(vec![5u8; 32]),
+                last_connected_at_millis: 1,
+                host_address: None,
+                port: 8988,
+                host_signing_key: None,
+            })
+            .unwrap();
+        let store = Arc::new(Mutex::new(store));
+        let identity: Arc<dyn DeviceSigner> = Arc::new(SoftwareIdentity::generate());
+        let peer = SoftwareIdentity::generate();
+        let (tx, rx) = mpsc::unbounded_channel::<AppEvent>();
+        let receiver = ChatReceiver::new(
+            "room-r06".into(),
+            HOST_ID.into(),
+            "Хост".into(),
+            identity,
+            "guest".into(),
+            "Гость".into(),
+            peer.public_key(),
+            store.clone(),
+            tx,
+            Arc::new(Mutex::new(HashMap::new())),
+        );
+        (receiver, rx, store)
+    }
+
+    fn r06_incoming(id: &str) -> ChatMessage {
+        let mut message = ChatMessage::new_text(id, "room-r06", "входящее", 10, false);
+        message.status = MessageStatus::Delivered;
+        message.sender_id = Some("guest".into());
+        message.sender_name = Some("Гость".into());
+        message.sender_key = Some(vec![9u8; 65]);
+        message.image = Some(vec![1, 2, 3, 4]);
+        message.reactions.insert("👍".into(), 1);
+        message
+    }
+
+    fn r06_upsert_events(rx: &mut mpsc::UnboundedReceiver<AppEvent>) -> Vec<ChatMessage> {
+        let mut out = Vec::new();
+        while let Ok(event) = rx.try_recv() {
+            if let AppEvent::MessageUpsert { message } = event {
+                out.push(message);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn write_failure_keeps_message_out_of_dedup_ack_and_ui_until_redelivery() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("r06-engine-write.sqlite");
+        let (mut recv, mut events, store) = r06_receiver(&path);
+        {
+            let raw = rusqlite::Connection::open(&path).unwrap();
+            raw.execute_batch(
+                "CREATE TRIGGER fail_write BEFORE INSERT ON messages
+                 WHEN NEW.id = 'm-write-fail'
+                 BEGIN SELECT RAISE(ABORT, 'injected write failure'); END;",
+            )
+            .unwrap();
+        }
+        let message = r06_incoming("m-write-fail");
+        assert!(!recv.finish_message(message.clone()));
+        // Откат: dedup не помечен, ack не в очереди, UI-события нет, в БД пусто.
+        assert!(!recv.dedup.contains(&message.id));
+        assert!(recv.ack_queue.is_empty());
+        assert!(r06_upsert_events(&mut events).is_empty());
+        assert!(
+            store
+                .lock()
+                .unwrap()
+                .load_messages("room-r06")
+                .unwrap()
+                .is_empty()
+        );
+
+        // Лечим причину отказа и доставляем сообщение повторно — ровно одна запись.
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute_batch("DROP TRIGGER fail_write;")
+            .unwrap();
+        assert!(recv.finish_message(message.clone()));
+        assert!(recv.dedup.contains(&message.id));
+        assert_eq!(recv.ack_queue.len(), 1);
+        assert_eq!(recv.ack_queue[0].0, "m-write-fail");
+        assert_eq!(r06_upsert_events(&mut events), vec![message.clone()]);
+        let stored = store.lock().unwrap().load_messages("room-r06").unwrap();
+        assert_eq!(stored, vec![message.clone()]);
+
+        // Повторная доставка после commit: ни второй записи, ни второго ack/события.
+        assert!(!recv.finish_message(message));
+        assert_eq!(recv.ack_queue.len(), 1);
+        assert!(r06_upsert_events(&mut events).is_empty());
+        assert_eq!(
+            store
+                .lock()
+                .unwrap()
+                .load_messages("room-r06")
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn commit_failure_keeps_message_out_of_dedup_ack_and_ui_until_redelivery() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("r06-engine-commit.sqlite");
+        let (mut recv, mut events, store) = r06_receiver(&path);
+        {
+            let raw = rusqlite::Connection::open(&path).unwrap();
+            raw.execute_batch(
+                "CREATE TABLE commit_probe(
+                     room_id TEXT,
+                     message_id TEXT,
+                     FOREIGN KEY(room_id, message_id)
+                       REFERENCES messages(room_id, id)
+                       DEFERRABLE INITIALLY DEFERRED
+                 );
+                 CREATE TRIGGER fail_commit AFTER INSERT ON messages
+                 WHEN NEW.id = 'm-commit-fail'
+                 BEGIN
+                     INSERT INTO commit_probe VALUES ('missing-room', 'missing-id');
+                 END;",
+            )
+            .unwrap();
+        }
+        let message = r06_incoming("m-commit-fail");
+        assert!(!recv.finish_message(message.clone()));
+        assert!(!recv.dedup.contains(&message.id));
+        assert!(recv.ack_queue.is_empty());
+        assert!(r06_upsert_events(&mut events).is_empty());
+        assert!(
+            store
+                .lock()
+                .unwrap()
+                .load_messages("room-r06")
+                .unwrap()
+                .is_empty()
+        );
+
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute_batch("DROP TRIGGER fail_commit;")
+            .unwrap();
+        assert!(recv.finish_message(message.clone()));
+        assert_eq!(r06_upsert_events(&mut events), vec![message.clone()]);
+        assert_eq!(
+            store.lock().unwrap().load_messages("room-r06").unwrap(),
+            vec![message]
         );
     }
 }

@@ -1081,6 +1081,22 @@ impl HostHarness {
         let platform = TestPlatform::new(identity.clone(), dir.path().join("host"));
         let store = Arc::new(Mutex::new(Store::open_in_memory().unwrap()));
         let room_id = room_id_of_psk(&psk);
+        // R06: finish_message сохраняет сообщение до ack/UI; FK messages→rooms
+        // требует строку комнаты, как в рабочем AppController (upsert_room).
+        store
+            .lock()
+            .unwrap()
+            .upsert_room(&trainchat_core::model::RoomSummary {
+                id: room_id.clone(),
+                name: "Хост".into(),
+                role: Role::Host,
+                psk: Some(psk.to_vec()),
+                last_connected_at_millis: 0,
+                host_address: Some("127.0.0.1".into()),
+                port: 0,
+                host_signing_key: None,
+            })
+            .unwrap();
         let settings = guest_settings();
         let engine = NetworkEngine::new().unwrap();
         let (tx, events) = mpsc::unbounded_channel();
@@ -1134,6 +1150,21 @@ impl HostHarness {
             self.dir.path().join(format!("guest-{device_id}")),
         );
         let (tx, events) = mpsc::unbounded_channel();
+        let store = Arc::new(Mutex::new(Store::open_in_memory().unwrap()));
+        store
+            .lock()
+            .unwrap()
+            .upsert_room(&trainchat_core::model::RoomSummary {
+                id: self.room_id.clone(),
+                name: name.into(),
+                role: Role::Guest,
+                psk: Some(self.psk.to_vec()),
+                last_connected_at_millis: 0,
+                host_address: Some("127.0.0.1".into()),
+                port: self.port,
+                host_signing_key: None,
+            })
+            .unwrap();
         let handle = self.engine.start_guest(GuestConfig {
             room_id: self.room_id.clone(),
             psk: self.psk,
@@ -1144,7 +1175,7 @@ impl HostHarness {
             identity: identity.clone(),
             pinned_host_key: Some(self.identity.public_key()),
             platform,
-            store: Arc::new(Mutex::new(Store::open_in_memory().unwrap())),
+            store,
             settings: self.settings.clone(),
             events: tx,
             app_backgrounded: Arc::new(AtomicBool::new(false)),

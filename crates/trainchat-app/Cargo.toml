@@ -39,3 +39,6 @@ slint-build = "=1.19.1"
 
 [dev-dependencies]
 tempfile = "3"
+# R06: тесты движка создают SQLite-триггеры отказа на файле БД (та же
+# версия/фича, что у trainchat-core; новых пакетов в Cargo.lock не добавляет).
+rusqlite = { version = "0.44", features = ["bundled"] }

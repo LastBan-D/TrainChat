@@ -30,6 +30,7 @@
 
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
@@ -39,6 +40,25 @@ use rusqlite::{Connection, OptionalExtension, params};
 use crate::crypto::{KEY_SIZE, NONCE_SIZE, TAG_SIZE, aes_gcm_decrypt, aes_gcm_encrypt};
 use crate::error::{Error, Result};
 use crate::model::{ChatMessage, MessageStatus, Movie, Role, RoomSummary};
+
+/// Имя следующего вложенного сейвпоинта (`Store::in_transaction`): SQLite
+/// допускает вложенные транзакции только через уникальные savepoint-имена.
+static NEXT_SAVEPOINT: AtomicU64 = AtomicU64::new(0);
+
+/// Исход операции очистки БД, за которой следует очистка WAL/VACUUM.
+///
+/// `Err(_)`, возвращённый методом очистки, означает откат транзакции: ни одна
+/// строка не удалена, прежние данные и вложения читаются как раньше.
+///
+/// [`CleanupOutcome::CleanupPending`] означает, что удаление уже
+/// зафиксировано (`COMMIT` прошёл), но финальный `checkpoint`/`VACUUM` не
+/// удался (например, WAL занят читателем). Логически данные удалены; старые
+/// страницы/WAL требуется очистить повтором [`Store::retry_purge_removed_data`].
+#[derive(Debug)]
+pub enum CleanupOutcome {
+    Clean,
+    CleanupPending(Error),
+}
 
 const SCHEMA: &str = "
 PRAGMA secure_delete = ON;
@@ -318,6 +338,9 @@ pub struct Store {
     /// true только после успешного `set_at_rest_key`: после этого открытый
     /// текст в защищённых полях — признак downgrade-атаки, а не легаси.
     at_rest_ready: bool,
+    /// R06: тестовый инжектор отказа уже ПОСЛЕ commit (очистка WAL/VACUUM).
+    #[cfg(test)]
+    fail_next_cleanup: std::sync::atomic::AtomicBool,
 }
 
 impl Store {
@@ -389,6 +412,8 @@ impl Store {
             conn,
             at_rest_key: None,
             at_rest_ready: false,
+            #[cfg(test)]
+            fail_next_cleanup: std::sync::atomic::AtomicBool::new(false),
         })
     }
 
@@ -952,6 +977,69 @@ impl Store {
         Ok(())
     }
 
+    /// Выполняет изменение БД атомарно: `BEGIN IMMEDIATE`/`COMMIT` на верхнем
+    /// уровне либо `SAVEPOINT`/`RELEASE`, если соединение уже находится во
+    /// внешней транзакции. При любой ошибке изменения откатываются (включая
+    /// отказ `COMMIT`), наружу возвращается ошибка.
+    fn in_transaction<T>(&self, body: impl FnOnce() -> Result<T>) -> Result<T> {
+        if !self.conn.is_autocommit() {
+            let savepoint = format!("tc_sp_{}", NEXT_SAVEPOINT.fetch_add(1, Ordering::Relaxed));
+            self.conn.execute_batch(&format!("SAVEPOINT {savepoint}"))?;
+            match body() {
+                Ok(value) => match self.conn.execute_batch(&format!("RELEASE {savepoint}")) {
+                    Ok(()) => Ok(value),
+                    Err(error) => {
+                        let _ = self.conn.execute_batch(&format!(
+                            "ROLLBACK TO {savepoint}; RELEASE {savepoint}"
+                        ));
+                        Err(error.into())
+                    }
+                },
+                Err(error) => {
+                    let _ = self
+                        .conn
+                        .execute_batch(&format!("ROLLBACK TO {savepoint}; RELEASE {savepoint}"));
+                    Err(error)
+                }
+            }
+        } else {
+            self.conn.execute_batch("BEGIN IMMEDIATE")?;
+            match body() {
+                Ok(value) => match self.conn.execute_batch("COMMIT") {
+                    Ok(()) => Ok(value),
+                    Err(error) => {
+                        let _ = self.conn.execute_batch("ROLLBACK");
+                        Err(error.into())
+                    }
+                },
+                Err(error) => {
+                    let _ = self.conn.execute_batch("ROLLBACK");
+                    Err(error)
+                }
+            }
+        }
+    }
+
+    /// После успешного COMMIT очистки: разделяет ошибку очистки WAL/VACUUM
+    /// (данные уже удалены) от ошибки изменения БД (откат, данные на месте).
+    fn finish_cleanup(&self) -> CleanupOutcome {
+        #[cfg(test)]
+        if self.fail_next_cleanup.swap(false, Ordering::SeqCst) {
+            return CleanupOutcome::CleanupPending(Error::invalid(
+                "injected cleanup failure after commit",
+            ));
+        }
+        match self.purge_removed_data() {
+            Ok(()) => CleanupOutcome::Clean,
+            Err(error) => CleanupOutcome::CleanupPending(error),
+        }
+    }
+
+    /// Повтор очистки WAL/VACUUM после [`CleanupOutcome::CleanupPending`].
+    pub fn retry_purge_removed_data(&self) -> Result<()> {
+        self.purge_removed_data()
+    }
+
     /// Удаляет старые версии строк из файла: WAL → VACUUM → WAL.
     /// `secure_delete = ON` затирает освобождённые ячейки, VACUUM пересобирает
     /// файл без свободных страниц, а чекпоинты не дают старым кадрам WAL
@@ -1040,36 +1128,54 @@ impl Store {
         Ok(out)
     }
 
-    pub fn delete_room(&self, room_id: &str) -> Result<()> {
-        self.conn.execute(
-            "DELETE FROM attachments WHERE room_id = ?1",
-            params![room_id],
-        )?;
-        self.conn
-            .execute("DELETE FROM rooms WHERE id = ?1", params![room_id])?;
-        self.purge_removed_data()
+    pub fn delete_room(&self, room_id: &str) -> Result<CleanupOutcome> {
+        self.in_transaction(|| {
+            self.conn.execute(
+                "DELETE FROM attachments WHERE room_id = ?1",
+                params![room_id],
+            )?;
+            self.conn
+                .execute("DELETE FROM rooms WHERE id = ?1", params![room_id])?;
+            Ok(())
+        })?;
+        Ok(self.finish_cleanup())
     }
 
     /// Очищает историю сообщений всех комнат (настройки и комнаты остаются).
-    pub fn clear_messages(&self) -> Result<()> {
-        self.conn.execute("DELETE FROM attachments", [])?;
-        self.conn.execute("DELETE FROM reactions", [])?;
-        self.conn.execute("DELETE FROM messages", [])?;
-        self.purge_removed_data()
+    pub fn clear_messages(&self) -> Result<CleanupOutcome> {
+        self.in_transaction(|| {
+            self.conn.execute("DELETE FROM attachments", [])?;
+            self.conn.execute("DELETE FROM reactions", [])?;
+            self.conn.execute("DELETE FROM messages", [])?;
+            Ok(())
+        })?;
+        Ok(self.finish_cleanup())
     }
 
     /// Очищает список недавних комнат и каскадно связанную с ними историю
     /// сообщений, реакций и вложений.
-    pub fn clear_rooms(&self) -> Result<()> {
-        self.conn.execute("DELETE FROM attachments", [])?;
-        self.conn.execute("DELETE FROM reactions", [])?;
-        self.conn.execute("DELETE FROM messages", [])?;
-        self.conn.execute("DELETE FROM rooms", [])?;
-        self.purge_removed_data()
+    pub fn clear_rooms(&self) -> Result<CleanupOutcome> {
+        self.in_transaction(|| {
+            self.conn.execute("DELETE FROM attachments", [])?;
+            self.conn.execute("DELETE FROM reactions", [])?;
+            self.conn.execute("DELETE FROM messages", [])?;
+            self.conn.execute("DELETE FROM rooms", [])?;
+            Ok(())
+        })?;
+        Ok(self.finish_cleanup())
     }
 
-    /// Точечная запись сообщения: обновляется одна строка, а не вся история.
+    /// Точечная запись сообщения (текст, вложение и реакции) атомарно: при
+    /// ошибке любого шага или отказе COMMIT не меняется ничего. Если
+    /// вызывающий уже открыл внешнюю транзакцию, используется SAVEPOINT.
     pub fn upsert_message(&self, message: &ChatMessage) -> Result<()> {
+        self.in_transaction(|| self.write_message_row(message))
+    }
+
+    /// Запись одной строки с вложениями и реакциями БЕЗ открытия своей
+    /// транзакции: вызывающий (`upsert_message`/`upsert_messages`) уже держит
+    /// транзакцию или savepoint.
+    fn write_message_row(&self, message: &ChatMessage) -> Result<()> {
         let scoped = message_aad_id(&message.room_id, &message.id);
         let text = self.seal_text("messages", "text", &scoped, &message.text)?;
         let reply_to =
@@ -1154,24 +1260,15 @@ impl Store {
         Ok(())
     }
 
+    /// Пакетная запись в одной транзакции (или savepoint внешней транзакции):
+    /// ошибка любой строки, вложения или реакции откатывает весь пакет.
     pub fn upsert_messages(&self, messages: &[ChatMessage]) -> Result<()> {
-        self.conn.execute_batch("BEGIN IMMEDIATE")?;
-        let result = (|| -> Result<()> {
+        self.in_transaction(|| {
             for message in messages {
-                self.upsert_message(message)?;
+                self.write_message_row(message)?;
             }
             Ok(())
-        })();
-        match result {
-            Ok(()) => {
-                self.conn.execute_batch("COMMIT")?;
-                Ok(())
-            }
-            Err(error) => {
-                let _ = self.conn.execute_batch("ROLLBACK");
-                Err(error)
-            }
-        }
+        })
     }
 
     pub fn load_messages(&self, room_id: &str) -> Result<Vec<ChatMessage>> {
@@ -1301,8 +1398,7 @@ impl Store {
         if ids.is_empty() {
             return Ok(());
         }
-        self.conn.execute_batch("BEGIN IMMEDIATE")?;
-        let result = (|| -> Result<()> {
+        self.in_transaction(|| {
             let mut stmt = self
                 .conn
                 .prepare("UPDATE messages SET status = ?1 WHERE id = ?2 AND room_id = ?3")?;
@@ -1310,17 +1406,7 @@ impl Store {
                 stmt.execute(params![status.as_str(), id, room_id])?;
             }
             Ok(())
-        })();
-        match result {
-            Ok(()) => {
-                self.conn.execute_batch("COMMIT")?;
-                Ok(())
-            }
-            Err(error) => {
-                let _ = self.conn.execute_batch("ROLLBACK");
-                Err(error)
-            }
-        }
+        })
     }
 
     pub fn edit_message(
@@ -1338,24 +1424,28 @@ impl Store {
         Ok(())
     }
 
-    pub fn delete_message(&self, room_id: &str, id: &str) -> Result<()> {
-        // При заданном ключе даже пустой текст храним конвертом, чтобы не
-        // смешивать открытые значения с шифртекстом в одной колонке.
-        let empty = self.seal_text("messages", "text", &message_aad_id(room_id, id), "")?;
-        self.conn.execute(
-            "UPDATE messages SET deleted = 1, text = ?1 WHERE id = ?2 AND room_id = ?3",
-            params![empty, id, room_id],
-        )?;
-        self.conn.execute(
-            "DELETE FROM attachments WHERE id = ?1 AND room_id = ?2",
-            params![id, room_id],
-        )?;
-        self.conn.execute(
-            "DELETE FROM reactions WHERE message_id = ?1 AND room_id = ?2",
-            params![id, room_id],
-        )?;
+    pub fn delete_message(&self, room_id: &str, id: &str) -> Result<CleanupOutcome> {
+        self.in_transaction(|| {
+            // При заданном ключе даже пустой текст храним конвертом, чтобы не
+            // смешивать открытые значения с шифртекстом в одной колонке.
+            let empty = self.seal_text("messages", "text", &message_aad_id(room_id, id), "")?;
+            self.conn.execute(
+                "UPDATE messages SET deleted = 1, text = ?1 WHERE id = ?2 AND room_id = ?3",
+                params![empty, id, room_id],
+            )?;
+            self.conn.execute(
+                "DELETE FROM attachments WHERE id = ?1 AND room_id = ?2",
+                params![id, room_id],
+            )?;
+            self.conn.execute(
+                "DELETE FROM reactions WHERE message_id = ?1 AND room_id = ?2",
+                params![id, room_id],
+            )?;
+            Ok(())
+        })?;
         // Затираем старый шифртекст (текст/вложение) в файле и WAL.
-        self.purge_removed_data()
+        // Ошибка здесь — CleanupPending: удаление уже зафиксировано.
+        Ok(self.finish_cleanup())
     }
 
     pub fn set_message_image(&self, room_id: &str, id: &str, image: Option<&[u8]>) -> Result<()> {
@@ -1388,24 +1478,28 @@ impl Store {
     ) -> Result<()> {
         let _ = sender_id;
         // Агрегированный счётчик: инкремент/декремент без пересборки списка.
-        if active {
-            self.conn.execute(
-                "INSERT INTO reactions(message_id, emoji, count, room_id) VALUES (?1, ?2, 1, ?3)
-                 ON CONFLICT(room_id, message_id, emoji) DO UPDATE SET count = count + 1",
-                params![message_id, emoji, room_id],
-            )?;
-        } else {
-            self.conn.execute(
-                "UPDATE reactions SET count = count - 1
-                 WHERE room_id = ?3 AND message_id = ?1 AND emoji = ?2 AND count > 0",
-                params![message_id, emoji, room_id],
-            )?;
-            self.conn.execute(
-                "DELETE FROM reactions WHERE room_id = ?3 AND message_id = ?1 AND emoji = ?2 AND count <= 0",
-                params![message_id, emoji, room_id],
-            )?;
-        }
-        Ok(())
+        // Уменьшение и удаление нулевой строки — одна транзакция (или
+        // savepoint), чтобы счётчик не остался без строки при сбое.
+        self.in_transaction(|| {
+            if active {
+                self.conn.execute(
+                    "INSERT INTO reactions(message_id, emoji, count, room_id) VALUES (?1, ?2, 1, ?3)
+                     ON CONFLICT(room_id, message_id, emoji) DO UPDATE SET count = count + 1",
+                    params![message_id, emoji, room_id],
+                )?;
+            } else {
+                self.conn.execute(
+                    "UPDATE reactions SET count = count - 1
+                     WHERE room_id = ?3 AND message_id = ?1 AND emoji = ?2 AND count > 0",
+                    params![message_id, emoji, room_id],
+                )?;
+                self.conn.execute(
+                    "DELETE FROM reactions WHERE room_id = ?3 AND message_id = ?1 AND emoji = ?2 AND count <= 0",
+                    params![message_id, emoji, room_id],
+                )?;
+            }
+            Ok(())
+        })
     }
 
     pub fn setting(&self, key: &str) -> Result<Option<String>> {
@@ -3599,5 +3693,390 @@ mod tests {
             .query_row("PRAGMA secure_delete", [], |row| row.get(0))
             .unwrap();
         assert_eq!(enabled, 1);
+    }
+
+    // ── R06: атомарность записи/очистки и исходы WAL ────────────────────
+
+    fn r06_room(id: &str) -> RoomSummary {
+        RoomSummary {
+            id: id.into(),
+            name: format!("Комната {id}"),
+            role: Role::Host,
+            psk: Some(vec![3u8; 32]),
+            last_connected_at_millis: 1,
+            host_address: None,
+            port: 8988,
+            host_signing_key: None,
+        }
+    }
+
+    fn r06_message(id: &str, room_id: &str, text: &str, sent_at: i64) -> ChatMessage {
+        let mut message = ChatMessage::new_text(id, room_id, text, sent_at, true);
+        message.image = Some(vec![0xAA, 0xBB, id.len() as u8, 0xCC]);
+        message.reactions.insert("👍".into(), 2);
+        message.reactions.insert("🔥".into(), 1);
+        message
+    }
+
+    fn r06_reopen(path: &Path, key: Option<[u8; 32]>) -> Store {
+        let mut store = Store::open(path).unwrap();
+        if let Some(key) = key {
+            store.set_at_rest_key(key).unwrap();
+        }
+        store
+    }
+
+    #[test]
+    fn second_row_failure_rolls_back_batch_and_restores_both_rooms() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("r06-batch.sqlite");
+        let key = Some([0x31u8; 32]);
+        let original_r1 = {
+            let store = r06_reopen(&path, key);
+            store.upsert_room(&r06_room("r1")).unwrap();
+            store.upsert_room(&r06_room("r2")).unwrap();
+            let m1 = r06_message("m1", "r1", "старое в комнате 1", 1);
+            let m2 = r06_message("m2", "r2", "старое в комнате 2", 2);
+            store.upsert_messages(&[m1.clone(), m2.clone()]).unwrap();
+            assert_eq!(store.load_messages("r1").unwrap(), vec![m1.clone()]);
+            assert_eq!(store.load_messages("r2").unwrap(), vec![m2.clone()]);
+            (m1, m2)
+        };
+
+        {
+            let store = r06_reopen(&path, key);
+            store
+                .conn
+                .execute_batch(
+                    "CREATE TRIGGER fail_second_row BEFORE INSERT ON messages
+                     WHEN NEW.id = 'new-2'
+                     BEGIN SELECT RAISE(ABORT, 'injected second row failure'); END;",
+                )
+                .unwrap();
+            let new1 = r06_message("new-1", "r1", "новая строка 1", 10);
+            let new2 = r06_message("new-2", "r2", "новая строка 2", 20);
+            let error = store.upsert_messages(&[new1, new2]).unwrap_err();
+            assert!(
+                error.to_string().contains("injected second row failure"),
+                "{error}"
+            );
+            // Даже до повторного открытия первая строка не видна и вложение
+            // new-1 не осталось.
+            assert_eq!(
+                store.load_messages("r1").unwrap(),
+                vec![original_r1.0.clone()]
+            );
+            assert_eq!(store.attachment("r1", "new-1").unwrap(), None);
+        }
+
+        // После повторного открытия обе комнаты содержат исходные данные.
+        let reopened = r06_reopen(&path, key);
+        assert_eq!(reopened.load_messages("r1").unwrap(), vec![original_r1.0]);
+        assert_eq!(reopened.load_messages("r2").unwrap(), vec![original_r1.1]);
+        assert_eq!(reopened.attachment("r1", "new-1").unwrap(), None);
+        assert_eq!(reopened.attachment("r2", "new-2").unwrap(), None);
+    }
+
+    #[test]
+    fn reaction_insert_failure_rolls_back_message_text_attachment_and_reactions() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("r06-reaction.sqlite");
+        let key = Some([0x32u8; 32]);
+        let original = {
+            let store = r06_reopen(&path, key);
+            store.upsert_room(&r06_room("r1")).unwrap();
+            let message = r06_message("m1", "r1", "Старый текст", 1);
+            store.upsert_message(&message).unwrap();
+            message
+        };
+
+        {
+            let store = r06_reopen(&path, key);
+            store
+                .conn
+                .execute_batch(
+                    "CREATE TRIGGER fail_reaction BEFORE INSERT ON reactions
+                     WHEN NEW.message_id = 'm1' AND NEW.emoji = '🔥'
+                     BEGIN SELECT RAISE(ABORT, 'injected reaction failure'); END;",
+                )
+                .unwrap();
+            let mut edited = r06_message("m1", "r1", "Новый текст", 1);
+            edited.image = Some(vec![9, 9, 9, 9, 9]);
+            edited.reactions.insert("😀".into(), 4);
+            let error = store.upsert_message(&edited).unwrap_err();
+            assert!(
+                error.to_string().contains("injected reaction failure"),
+                "{error}"
+            );
+            assert_eq!(store.load_messages("r1").unwrap(), vec![original.clone()]);
+        }
+        // Повторное открытие: текст, вложение и реакции остались прежними.
+        let reopened = r06_reopen(&path, key);
+        assert_eq!(
+            reopened.load_messages("r1").unwrap(),
+            vec![original.clone()]
+        );
+
+        // Новая строка с реакцией, на которой прерывается вставка реакции:
+        // строка и вложение не остаются.
+        {
+            let store = r06_reopen(&path, key);
+            store
+                .conn
+                .execute_batch(
+                    "CREATE TRIGGER fail_new_reaction BEFORE INSERT ON reactions
+                     WHEN NEW.message_id = 'm-new'
+                     BEGIN SELECT RAISE(ABORT, 'injected new reaction failure'); END;",
+                )
+                .unwrap();
+            let new_message = r06_message("m-new", "r1", "Не должна остаться", 5);
+            assert!(store.upsert_message(&new_message).is_err());
+            assert_eq!(store.load_messages("r1").unwrap(), vec![original.clone()]);
+            assert_eq!(store.attachment("r1", "m-new").unwrap(), None);
+        }
+        let reopened = r06_reopen(&path, key);
+        assert_eq!(reopened.load_messages("r1").unwrap(), vec![original]);
+        assert_eq!(reopened.attachment("r1", "m-new").unwrap(), None);
+    }
+
+    #[test]
+    fn commit_failure_rolls_back_and_redelivery_creates_exactly_one_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("r06-commit.sqlite");
+        let key = Some([0x33u8; 32]);
+        {
+            let store = r06_reopen(&path, key);
+            store.upsert_room(&r06_room("r1")).unwrap();
+            // Отложенный FK: ошибка возникает именно на COMMIT, а не на INSERT.
+            store
+                .conn
+                .execute_batch(
+                    "CREATE TABLE commit_probe(
+                         room_id TEXT,
+                         message_id TEXT,
+                         FOREIGN KEY(room_id, message_id)
+                           REFERENCES messages(room_id, id)
+                           DEFERRABLE INITIALLY DEFERRED
+                     );
+                     CREATE TRIGGER fail_on_commit AFTER INSERT ON messages
+                     WHEN NEW.id = 'commit-fail'
+                     BEGIN
+                         INSERT INTO commit_probe VALUES ('missing-room', 'missing-id');
+                     END;",
+                )
+                .unwrap();
+            let doomed = r06_message("commit-fail", "r1", "не сохранять", 1);
+            let error = store.upsert_message(&doomed).unwrap_err();
+            assert!(error.to_string().contains("FOREIGN KEY"), "{error}");
+            assert!(store.load_messages("r1").unwrap().is_empty());
+            assert_eq!(store.attachment("r1", "commit-fail").unwrap(), None);
+        }
+        // После отказа COMMIT записи нет и после повторного открытия.
+        let reopened = r06_reopen(&path, key);
+        assert!(reopened.load_messages("r1").unwrap().is_empty());
+        drop(reopened);
+
+        // Повторная доставка после отката: убираем причину отказа и создаём
+        // ровно одну запись.
+        let store = r06_reopen(&path, key);
+        store
+            .conn
+            .execute_batch("DROP TRIGGER fail_on_commit;")
+            .unwrap();
+        let redelivered = r06_message("commit-fail", "r1", "теперь сохраняется", 1);
+        store.upsert_message(&redelivered).unwrap();
+        assert_eq!(
+            store.load_messages("r1").unwrap(),
+            vec![redelivered.clone()]
+        );
+        // Повторная доставка после успешного COMMIT не добавляет вторую строку.
+        store
+            .upsert_messages(std::slice::from_ref(&redelivered))
+            .unwrap();
+        assert_eq!(store.load_messages("r1").unwrap(), vec![redelivered]);
+    }
+
+    #[test]
+    fn external_transaction_uses_savepoint_and_failure_keeps_outer_changes() {
+        let store = Store::open_in_memory().unwrap();
+        store.upsert_room(&r06_room("r1")).unwrap();
+        store
+            .conn
+            .execute_batch(
+                "CREATE TRIGGER fail_bad BEFORE INSERT ON messages
+                 WHEN NEW.id = 'bad'
+                 BEGIN SELECT RAISE(ABORT, 'injected nested failure'); END;",
+            )
+            .unwrap();
+
+        // Savepoint внутри внешней транзакции: успешная запись откатывается
+        // вместе с внешней транзакцией.
+        store.conn.execute_batch("BEGIN IMMEDIATE").unwrap();
+        store
+            .upsert_message(&r06_message("rolled-back", "r1", "откат", 1))
+            .unwrap();
+        store.conn.execute_batch("ROLLBACK").unwrap();
+        assert!(store.load_messages("r1").unwrap().is_empty());
+
+        // Ошибка вложенного savepoint не ломает внешнюю транзакцию: прежние
+        // и последующие изменения фиксируются, сбойная строка отсутствует.
+        store.conn.execute_batch("BEGIN IMMEDIATE").unwrap();
+        store
+            .upsert_message(&r06_message("good-1", "r1", "до ошибки", 1))
+            .unwrap();
+        assert!(
+            store
+                .upsert_message(&r06_message("bad", "r1", "сбой", 2))
+                .is_err()
+        );
+        store
+            .upsert_message(&r06_message("good-2", "r1", "после ошибки", 3))
+            .unwrap();
+        store.conn.execute_batch("COMMIT").unwrap();
+
+        let loaded: Vec<String> = store
+            .load_messages("r1")
+            .unwrap()
+            .into_iter()
+            .map(|message| message.id)
+            .collect();
+        assert_eq!(loaded, vec!["good-1".to_string(), "good-2".to_string()]);
+    }
+
+    #[test]
+    fn clear_messages_rollback_keeps_everything_and_outcome_is_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("r06-clear-rollback.sqlite");
+        let key = Some([0x34u8; 32]);
+        let (m1, m2) = {
+            let store = r06_reopen(&path, key);
+            store.upsert_room(&r06_room("r1")).unwrap();
+            store.upsert_room(&r06_room("r2")).unwrap();
+            let m1 = r06_message("m1", "r1", "первое", 1);
+            let m2 = r06_message("m2", "r2", "второе", 2);
+            store.upsert_messages(&[m1.clone(), m2.clone()]).unwrap();
+            store
+                .conn
+                .execute_batch(
+                    "CREATE TRIGGER fail_clear BEFORE DELETE ON messages
+                     WHEN OLD.id = 'm2'
+                     BEGIN SELECT RAISE(ABORT, 'injected clear failure'); END;",
+                )
+                .unwrap();
+            let error = store.clear_messages().unwrap_err();
+            assert!(
+                error.to_string().contains("injected clear failure"),
+                "{error}"
+            );
+            (m1, m2)
+        };
+        // Откат: после повторного открытия на месте и сообщения, и вложения,
+        // и реакции, и комнаты.
+        let reopened = r06_reopen(&path, key);
+        assert_eq!(reopened.load_messages("r1").unwrap(), vec![m1]);
+        assert_eq!(reopened.load_messages("r2").unwrap(), vec![m2]);
+        assert!(reopened.attachment("r1", "m1").unwrap().is_some());
+        assert!(reopened.attachment("r2", "m2").unwrap().is_some());
+        assert_eq!(reopened.rooms().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn clear_rooms_rollback_restores_rooms_and_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("r06-clear-rooms.sqlite");
+        let key = Some([0x35u8; 32]);
+        let original = {
+            let store = r06_reopen(&path, key);
+            store.upsert_room(&r06_room("r1")).unwrap();
+            let message = r06_message("m1", "r1", "история комнаты", 1);
+            store.upsert_message(&message).unwrap();
+            store
+                .conn
+                .execute_batch(
+                    "CREATE TRIGGER fail_rooms BEFORE DELETE ON rooms
+                     WHEN OLD.id = 'r1'
+                     BEGIN SELECT RAISE(ABORT, 'injected rooms failure'); END;",
+                )
+                .unwrap();
+            let error = store.clear_rooms().unwrap_err();
+            assert!(
+                error.to_string().contains("injected rooms failure"),
+                "{error}"
+            );
+            message
+        };
+        let reopened = r06_reopen(&path, key);
+        assert_eq!(reopened.rooms().unwrap(), vec![r06_room("r1")]);
+        assert_eq!(
+            reopened.load_messages("r1").unwrap(),
+            vec![original.clone()]
+        );
+        assert!(reopened.attachment("r1", "m1").unwrap().is_some());
+    }
+
+    #[test]
+    fn delete_message_rollback_keeps_text_attachment_and_reactions() {
+        let store = Store::open_in_memory().unwrap();
+        store.upsert_room(&r06_room("r1")).unwrap();
+        let message = r06_message("m1", "r1", "не удалять", 1);
+        store.upsert_message(&message).unwrap();
+        store
+            .conn
+            .execute_batch(
+                "CREATE TRIGGER fail_delete_message BEFORE DELETE ON reactions
+                 WHEN OLD.message_id = 'm1'
+                 BEGIN SELECT RAISE(ABORT, 'injected delete_message failure'); END;",
+            )
+            .unwrap();
+        let error = store.delete_message("r1", "m1").unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("injected delete_message failure"),
+            "{error}"
+        );
+        assert_eq!(store.load_messages("r1").unwrap(), vec![message]);
+        assert!(store.attachment("r1", "m1").unwrap().is_some());
+    }
+
+    #[test]
+    fn cleanup_pending_wal_is_reported_separately_and_retry_succeeds() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("r06-cleanup-pending.sqlite");
+        let key = Some([0x36u8; 32]);
+        let store = r06_reopen(&path, key);
+        store.upsert_room(&r06_room("r1")).unwrap();
+        let message = r06_message("m1", "r1", "удаляемая история", 1);
+        store.upsert_message(&message).unwrap();
+
+        // Отказ ПОСЛЕ commit: удаление уже применено, но очистка WAL/VACUUM
+        // не завершилась и требует повтора.
+        store.fail_next_cleanup.store(true, Ordering::SeqCst);
+        let outcome = store.clear_messages().unwrap();
+        match outcome {
+            CleanupOutcome::CleanupPending(error) => {
+                assert!(
+                    error.to_string().contains("injected cleanup failure"),
+                    "{error}"
+                );
+            }
+            CleanupOutcome::Clean => panic!("ожидался CleanupPending после отказа очистки"),
+        }
+        // Изменение БД уже зафиксировано: логически история удалена.
+        assert!(store.load_messages("r1").unwrap().is_empty());
+        assert_eq!(store.attachment("r1", "m1").unwrap(), None);
+        assert!(store.rooms().unwrap().iter().any(|room| room.id == "r1"));
+
+        // Повтор очистки завершается успешно, следующая очистка снова чистая.
+        store.retry_purge_removed_data().unwrap();
+        assert!(matches!(
+            store.clear_messages().unwrap(),
+            CleanupOutcome::Clean
+        ));
+        drop(store);
+        let reopened = r06_reopen(&path, key);
+        assert!(reopened.load_messages("r1").unwrap().is_empty());
+        assert_eq!(reopened.attachment("r1", "m1").unwrap(), None);
+        assert_eq!(reopened.rooms().unwrap(), vec![r06_room("r1")]);
     }
 }
