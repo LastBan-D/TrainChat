@@ -53,6 +53,13 @@ API 31 and API 36; both completed boot and Package Manager checks.
 - `scripts/verify-android-apk-libs.sh` passed on both existing variants. Each
   APK contains `libtrainchat_app.so` and `libc++_shared.so` for arm64-v8a and
   x86_64; it is now run in CI after the debug and test-key release builds.
+- Android lint and JVM tests reran from the nested `android/` project: 19 unit
+  tests passed; lint produced 0 errors and 9 warnings. Android Rust Clippy
+  passed with `--locked -D warnings` for both ABIs after setting
+  `ANDROID_PLATFORM=android-36` and the matching `ANDROID_JAR`. CI now runs
+  these checks, uploads lint XML, analyzes the nested module in CodeQL, and
+  updates both Gradle roots through Dependabot. CodeQL's actual source list
+  still awaits the first remote workflow run.
 - A03.2 cold-cache attempt: `cargo +1.96 fetch --locked` populated a new,
   previously empty Cargo home. The new target directory then failed while
   downloading Slint's Skia 0.157 prebuilt from GitHub (`curl` Schannel error

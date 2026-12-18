@@ -31,7 +31,7 @@ jobs:
 
       - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4
         with:
-          packages: "platforms;android-37.1 build-tools;37.0.0"
+          packages: "platforms;android-36 build-tools;37.0.0"
 
       - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6
 
@@ -52,9 +52,10 @@ jobs:
           # версии анализатора.
           build-mode: manual
 
-      # autobuild у Android-проекта может потянуть release-задачу, которой
-      # нужен keystore.properties; собираем ровно debug-вариант явно.
+      # Собираем вложенный Rust/Java Android-модуль, а не исторический Kotlin
+      # проект в корне. Release требует подпись; для анализа достаточно debug.
       - name: Build for analysis
+        working-directory: android
         run: bash ./gradlew :app:assembleDebug --no-daemon
 
       - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
