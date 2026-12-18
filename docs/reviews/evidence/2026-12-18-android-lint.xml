@@ -2,24 +2,6 @@
 <issues format="6" by="lint 9.5.3">
 
     <issue
-        id="DiscouragedPrivateApi"
-        severity="Warning"
-        message="Reflective access to descriptor, which is not part of the public SDK and therefore likely to change in future Android releases"
-        category="Correctness"
-        priority="6"
-        summary="Using Discouraged Private API"
-        explanation="Usage of restricted non-SDK interface may throw an exception at runtime. Accessing non-SDK methods or fields through reflection has a high likelihood to break your app between versions, and is being restricted to facilitate future app compatibility."
-        url="https://developer.android.com/preview/restrictions-non-sdk-interfaces"
-        urls="https://developer.android.com/preview/restrictions-non-sdk-interfaces"
-        errorLine1="            Field field = FileDescriptor.class.getDeclaredField(&quot;descriptor&quot;);"
-        errorLine2="                          ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
-        <location
-            file="C:\Dev\TrainChat\android\app\src\main\java\dev\trainchat\app\WifiBridge.java"
-            line="423"
-            column="27"/>
-    </issue>
-
-    <issue
         id="OldTargetApi"
         severity="Warning"
         message="Not targeting the latest versions of Android; compatibility modes apply. Consider testing and updating this version. Consult the `android.os.Build.VERSION_CODES` javadoc for details."

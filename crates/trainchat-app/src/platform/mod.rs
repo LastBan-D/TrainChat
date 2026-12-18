@@ -65,6 +65,17 @@ pub enum MediaScanFailure {
     Failed(String),
 }
 
+/// Результат привязки уже созданного сокета к выбранной сети (R13.2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BindOutcome {
+    /// Сеть не выбрана (десктоп или Wi-Fi не подключён): маршрут по умолчанию.
+    NotRequired,
+    /// Сокет привязан к выбранной Wi-Fi-сети хоста.
+    Bound,
+    /// Сеть выбрана, но привязка не удалась: другой интерфейс использовать нельзя.
+    Failed,
+}
+
 /// Разбирает ответ `MediaStoreBridge.scanVideos` (MEDIA-01).
 ///
 /// Формат: первая строка — заголовок `v1\t<full|partial|none|error>\t<complete>`,
@@ -372,9 +383,11 @@ pub trait Platform: Send + Sync {
     fn disconnect_wifi(&self) {}
 
     /// Привязывает уже созданный сокет к выбранной Wi-Fi-сети (NET-04).
-    /// `true` — привязка не требуется (десктоп) или выполнена успешно.
-    fn bind_socket_to_wifi(&self, _fd: i32) -> bool {
-        true
+    /// Исходы различаются явно (R13.2): без выбранной сети привязка не нужна,
+    /// успешная привязка разрешает маршрут через выбранную сеть, а отказ при
+    /// обязательной сети запрещает незаметный обход через другой интерфейс.
+    fn bind_socket_to_wifi(&self, _fd: i32) -> BindOutcome {
+        BindOutcome::NotRequired
     }
 
     /// IPv4-адреса не-loopback интерфейсов с префиксами; на Android берутся

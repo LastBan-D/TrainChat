@@ -3,8 +3,8 @@
 18.12.2026 · ветка `rust-rewrite` · модуль `android/app` · AGP 9.5.3 · Media3 **1.11.1**
 
 Исходный прогон аудита: `lintDebug` падал с **40 ошибками** и 11
-предупреждениями. После R02 (ветка SSID в `WifiBridge`) и R03 осталось
-**0 ошибок и 9 предупреждений**; `gradlew :app:lintDebug` завершается
+предупреждениями. После R02 (ветка SSID в `WifiBridge`), R03 и R13.2 осталось
+**0 ошибок и 8 предупреждений**; `gradlew :app:lintDebug` завершается
 успешно. Полный XML сохранён в
 [`evidence/2026-12-18-android-lint.xml`](evidence/2026-12-18-android-lint.xml).
 
@@ -58,7 +58,7 @@
 
 | # | Предупреждение | Место | Решение |
 |---|---|---|---|
-| 1 | `DiscouragedPrivateApi` (доступ к `FileDescriptor.descriptor`) | `WifiBridge.java` (`bindSocket`) | **Принято до R13**: привязка сокета по fd через скрытое поле; R13 заменяет/перепроверяет привязку и тестирует маршрут сокета. |
+| 1 | `DiscouragedPrivateApi` (доступ к `FileDescriptor.descriptor`) | `WifiBridge.java` (`bindSocket`) | **Исправлено (R13.2)**: скрытое поле и `bindProcessToNetwork` заменены на `ParcelFileDescriptor.fromFd` (дубликат fd, исходный остаётся у Rust); исходы bind разделены на `BIND_NOT_REQUIRED`/`BIND_BOUND`/`BIND_FAILED`. |
 | 2 | `OldTargetApi` | `android/app/build.gradle.kts:70` | **Принято**: `targetSdk 36` зафиксирован решением D-05; предупреждение информационное (Android 17 ещё не целевой). |
 | 3 | `InflateParams` | `PlayerBridge.java` | **Исправлено**: inflate с non-null parent (`android.R.id.content`). |
 | 4 | `GradleDependency` (доступен compileSdk 37) | `android/app/build.gradle.kts:63` | **Принято**: `compileSdk 36` зафиксирован D-05 вместе с NDK 28.2.13676358 и build-tools 37.0.0. |
@@ -70,4 +70,4 @@
 | 10 | `ClickableViewAccessibility` | `PlayerBridge.java:329` | **Принято до F07**: поверхность видео принимает жесты (тап/двойной тап) через `GestureDetector`; доступная альтернатива двойному тапу и кнопкам проверяется в F07. |
 | 11 | `SetTextI18n` (строка камеры) | `QrScanActivity.java:64` | **Принято до F05**: перенос видимых Java-строк в `values`/`values-en` запланирован в F05. |
 
-Итог: 2 исправлено, 9 принято с привязкой к задачам плана; ошибок lint — 0.
+Итог: 3 исправлено, 8 принято с привязкой к задачам плана; ошибок lint — 0.

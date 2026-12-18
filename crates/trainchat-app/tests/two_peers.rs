@@ -15,7 +15,7 @@ use trainchat_app::engine::{
     SessionHandle, bind_host_listener_with_fallback,
 };
 use trainchat_app::events::{AppEvent, ConnectionStatus, now_millis};
-use trainchat_app::platform::{EventQueue, Platform, PlatformEvent, WifiCredentials};
+use trainchat_app::platform::{BindOutcome, EventQueue, Platform, PlatformEvent, WifiCredentials};
 use trainchat_app::session::{PendingReply, SavedSession};
 use trainchat_app::settings::AppSettings;
 use trainchat_core::crypto::identity::{DeviceSigner, SoftwareIdentity};
@@ -42,6 +42,7 @@ struct TestPlatform {
     events: EventQueue,
     player: Mutex<PlayerState>,
     fail_connect_wifi: AtomicBool,
+    wifi_connected: AtomicBool,
     fail_bind_socket: AtomicBool,
     /// R10: явный адрес привязки хоста и адрес назначения UDP-поиска.
     bind_ip: Mutex<Option<String>>,
@@ -58,8 +59,16 @@ impl TestPlatform {
     }
 
     fn set_wifi_failures(&self, fail: bool) {
+        self.set_wifi_connect_failure(fail);
+        self.set_bind_failure(fail);
+    }
+
+    fn set_wifi_connect_failure(&self, fail: bool) {
         self.fail_connect_wifi
             .store(fail, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn set_bind_failure(&self, fail: bool) {
         self.fail_bind_socket
             .store(fail, std::sync::atomic::Ordering::SeqCst);
     }
@@ -70,6 +79,7 @@ impl TestPlatform {
             data_dir,
             events: EventQueue::default(),
             fail_connect_wifi: AtomicBool::new(false),
+            wifi_connected: AtomicBool::new(false),
             fail_bind_socket: AtomicBool::new(false),
             bind_ip: Mutex::new(None),
             discovery_host: Mutex::new(None),
@@ -109,16 +119,33 @@ impl Platform for TestPlatform {
             .fail_connect_wifi
             .load(std::sync::atomic::Ordering::SeqCst)
         {
+            self.wifi_connected
+                .store(false, std::sync::atomic::Ordering::SeqCst);
             Err("тест: Wi-Fi недоступен".into())
         } else {
+            self.wifi_connected
+                .store(true, std::sync::atomic::Ordering::SeqCst);
             Ok(())
         }
     }
 
-    fn bind_socket_to_wifi(&self, _fd: i32) -> bool {
-        !self
+    fn bind_socket_to_wifi(&self, _fd: i32) -> BindOutcome {
+        // R13.2: без выбранной сети привязка не требуется; отказ учитывается
+        // только когда Wi-Fi хоста действительно подключён.
+        if !self
+            .wifi_connected
+            .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            return BindOutcome::NotRequired;
+        }
+        if self
             .fail_bind_socket
             .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            BindOutcome::Failed
+        } else {
+            BindOutcome::Bound
+        }
     }
 
     fn host_bind_address(&self) -> Option<String> {
@@ -2522,14 +2549,16 @@ fn reaction_author_survives_guest_reconnect() {
 }
 
 #[test]
-fn guest_falls_back_to_plain_tcp_when_wifi_connect_and_bind_fail() {
+fn guest_falls_back_to_plain_tcp_when_wifi_connect_fails() {
     let dir = tempfile::tempdir().unwrap();
     let host_identity: Arc<dyn DeviceSigner> = Arc::new(SoftwareIdentity::generate());
     let guest_identity: Arc<dyn DeviceSigner> = Arc::new(SoftwareIdentity::generate());
     let host_platform = TestPlatform::new(host_identity.clone(), dir.path().join("host"));
     let guest_platform = TestPlatform::new(guest_identity.clone(), dir.path().join("guest"));
-    // NET-02/NET-04 fallback: отказ Wi-Fi и отказ привязки сокета не должны
-    // блокировать обычное TCP-подключение в той же LAN.
+    // NET-02/NET-04 fallback: если Wi-Fi хоста не подключился, сеть не
+    // выбрана (BindOutcome::NotRequired), и обычное TCP-подключение в той же
+    // LAN должно работать. Отказ привязки при подключённой сети — отдельный
+    // случай R13.2: он запрещает обход через другой интерфейс.
     guest_platform.set_wifi_failures(true);
     let host_store = Arc::new(Mutex::new(Store::open_in_memory().unwrap()));
     let guest_store = Arc::new(Mutex::new(Store::open_in_memory().unwrap()));
@@ -2593,6 +2622,64 @@ fn guest_falls_back_to_plain_tcp_when_wifi_connect_and_bind_fail() {
 
     guest_handle.stop();
     host_handle.stop();
+    std::thread::sleep(Duration::from_millis(200));
+}
+
+#[test]
+fn guest_does_not_connect_when_selected_wifi_bind_fails() {
+    let dir = tempfile::tempdir().unwrap();
+    let guest_identity: Arc<dyn DeviceSigner> = Arc::new(SoftwareIdentity::generate());
+    let guest_platform = TestPlatform::new(guest_identity.clone(), dir.path().join("guest"));
+    // Wi-Fi хоста подключается успешно (сеть выбрана), но bind сокета
+    // возвращает Failed: гость обязан остаться на повторе и не пробовать
+    // обычный TCP-маршрут к доступному локальному слушателю.
+    guest_platform.set_bind_failure(true);
+    let psk = [44u8; 32];
+    let room_id = room_id_of_psk(&psk);
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+
+    let engine = NetworkEngine::new().unwrap();
+    let (guest_tx, mut guest_rx) = mpsc::unbounded_channel();
+    let guest_handle = engine.start_guest_with_wifi(
+        GuestConfig {
+            room_id,
+            psk,
+            host_address: "127.0.0.1".into(),
+            port,
+            device_name: "Гость".into(),
+            device_id: "guest-wifi-bind-fail".into(),
+            identity: guest_identity,
+            pinned_host_key: None,
+            platform: guest_platform,
+            store: Arc::new(Mutex::new(Store::open_in_memory().unwrap())),
+            settings: guest_settings(),
+            events: guest_tx,
+            app_backgrounded: Arc::new(AtomicBool::new(false)),
+        },
+        Some(WifiCredentials {
+            ssid: "TrainChat-Test".into(),
+            passphrase: "test-passphrase".into(),
+        }),
+    );
+
+    assert!(
+        wait_for(&mut guest_rx, Duration::from_secs(5), |event| {
+            matches!(event, AppEvent::Status(ConnectionStatus::Reconnecting)).then_some(())
+        })
+        .is_some(),
+        "после BindOutcome::Failed гость должен перейти в повтор, а не подключиться"
+    );
+    assert!(
+        matches!(
+            listener.accept(),
+            Err(ref error) if error.kind() == std::io::ErrorKind::WouldBlock
+        ),
+        "при отказе обязательной привязки нельзя открывать TCP через обычный маршрут"
+    );
+
+    guest_handle.stop();
     std::thread::sleep(Duration::from_millis(200));
 }
 

@@ -17,9 +17,9 @@ use trainchat_core::crypto::identity::{DeviceSigner, PUBLIC_KEY_SIZE, validate_p
 use trainchat_core::error::{Error, Result};
 
 use super::{
-    EventQueue, LocalIfaceAddress, MediaScanFailure, MediaScanResult, Platform, PlatformEvent,
-    WifiCredentials, detect_local_ipv4, jni_call_failed, parse_local_addresses, parse_media_scan,
-    random_hex, select_room_interface,
+    BindOutcome, EventQueue, LocalIfaceAddress, MediaScanFailure, MediaScanResult, Platform,
+    PlatformEvent, WifiCredentials, detect_local_ipv4, jni_call_failed, parse_local_addresses,
+    parse_media_scan, random_hex, select_room_interface,
 };
 
 const BRIDGE: &str = "dev/trainchat/app/NativeBridge";
@@ -165,7 +165,7 @@ impl AndroidJni {
         .unwrap_or(0)
     }
 
-    fn call_bool_int(&self, class: &str, name: &str, sig: &str, value: i32) -> bool {
+    fn call_int_int(&self, class: &str, name: &str, sig: &str, value: i32) -> Option<i32> {
         self.with_env(|env| {
             let result: JValueOwned = call_static_method(
                 env,
@@ -174,9 +174,8 @@ impl AndroidJni {
                 sig,
                 &[JValue::Int(value as jni::sys::jint)],
             )?;
-            result.z()
+            result.i()
         })
-        .unwrap_or(false)
     }
 
     fn call_bool_str2(
@@ -687,8 +686,15 @@ impl Platform for AndroidPlatform {
         self.jni.call_void(WIFI, "disconnectWifi", "()V");
     }
 
-    fn bind_socket_to_wifi(&self, fd: i32) -> bool {
-        self.jni.call_bool_int(WIFI, "bindSocket", "(I)Z", fd)
+    fn bind_socket_to_wifi(&self, fd: i32) -> BindOutcome {
+        // R13.2: WifiBridge.bindSocket больше не смешивает «сеть не выбрана»
+        // и «привязано» в boolean. Ошибка JNI/неизвестный код — Failed, а не
+        // разрешение молча идти маршрутом по умолчанию.
+        match self.jni.call_int_int(WIFI, "bindSocket", "(I)I", fd) {
+            Some(0) => BindOutcome::NotRequired,
+            Some(1) => BindOutcome::Bound,
+            _ => BindOutcome::Failed,
+        }
     }
 
     fn local_addresses(&self) -> Vec<LocalIfaceAddress> {

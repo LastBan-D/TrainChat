@@ -39,7 +39,7 @@ use trainchat_core::sync::{
 };
 
 use crate::events::{AppEvent, ConnectionStatus, HostReady, now_millis, now_nanos};
-use crate::platform::{Platform, WifiCredentials, random_hex};
+use crate::platform::{BindOutcome, Platform, WifiCredentials, random_hex};
 use crate::session::PendingReply;
 use crate::settings::AppSettings;
 
@@ -1210,42 +1210,56 @@ impl NetworkEngine {
                     // (cfg.port/последний подтверждённый); ответ v2 может
                     // аутентифицированно сообщить новый TCP-порт fallback.
                     let target = cfg.platform.discovery_target(host_port);
-                    let found = tokio::select! {
+                    let lookup = tokio::select! {
                         biased;
                         _ = shutdown_rx.changed() => None,
-                        found = find_host_by_udp(
+                        lookup = find_host_by_udp(
                             cfg.platform.as_ref(),
                             &cfg.psk,
                             target,
                             DISCOVERY_TIMEOUT,
-                        ) => found,
+                        ) => Some(lookup),
                     };
                     // R10: выход во время/после UDP-поиска не должен ждать
                     // оставшийся backoff-сон.
                     if *shutdown_rx.borrow() {
                         break;
                     }
-                    if let Some(found) = found {
-                        send_log(
-                            &events,
-                            LogLevel::Info,
-                            &format!("гость: хост найден через UDP на TCP-порту {}", found.port),
-                        );
-                        // Локальный кандидат для повторного connect; в
-                        // SavedSession попадёт только после успешного
-                        // подтверждённого подключения (см. выше).
-                        if found.address != host_address || found.port != host_port {
-                            host_address = found.address;
-                            host_port = found.port;
+                    match lookup {
+                        Some(UdpDiscoveryOutcome::Found(found)) => {
+                            send_log(
+                                &events,
+                                LogLevel::Info,
+                                &format!(
+                                    "гость: хост найден через UDP на TCP-порту {}",
+                                    found.port
+                                ),
+                            );
+                            // Локальный кандидат для повторного connect; в
+                            // SavedSession попадёт только после успешного
+                            // подтверждённого подключения (см. выше).
+                            if found.address != host_address || found.port != host_port {
+                                host_address = found.address;
+                                host_port = found.port;
+                            }
+                            // Хост ответил — пробуем сразу, не дожидаясь backoff.
+                            delay = Duration::from_millis(100);
                         }
-                        // Хост ответил — пробуем сразу, не дожидаясь backoff.
-                        delay = Duration::from_millis(100);
-                    } else {
-                        send_log(
-                            &events,
-                            LogLevel::Info,
-                            "гость: хост не найден через UDP — адрес и порт не изменены",
-                        );
+                        Some(UdpDiscoveryOutcome::BindFailed) => {
+                            send_log(
+                                &events,
+                                LogLevel::Warn,
+                                "гость: UDP-поиск пропущен — не удалось привязать сокет к выбранной Wi-Fi сети",
+                            );
+                        }
+                        Some(UdpDiscoveryOutcome::NotFound) => {
+                            send_log(
+                                &events,
+                                LogLevel::Info,
+                                "гость: хост не найден через UDP — адрес и порт не изменены",
+                            );
+                        }
+                        None => {}
                     }
                 }
                 tokio::select! {
@@ -1799,21 +1813,41 @@ async fn find_host_with_socket(
     }
 }
 
+/// Исход UDP-поиска хоста (R13.2): отказ привязки к обязательной сети
+/// отличается от обычного «хост не ответил» и не приводит к запросу через
+/// другой интерфейс.
+enum UdpDiscoveryOutcome {
+    Found(DiscoveredHost),
+    NotFound,
+    BindFailed,
+}
+
 /// Гость: UDP-поиск хоста с привязкой сокета к выбранной Wi-Fi-сети (NET-04).
 async fn find_host_by_udp(
     platform: &dyn Platform,
     psk: &[u8; 32],
     target: SocketAddr,
     timeout: Duration,
-) -> Option<DiscoveredHost> {
-    let std_socket = std::net::UdpSocket::bind(("0.0.0.0", 0)).ok()?;
-    std_socket.set_nonblocking(true).ok()?;
-    let socket = UdpSocket::from_std(std_socket).ok()?;
-    // Привязка не удалась (hidden API на новом Android) — пробуем поиск
-    // обычным маршрутом: он может уже вести в сеть хоста.
-    let _ = bind_socket_to_network(&socket, platform);
+) -> UdpDiscoveryOutcome {
+    let Ok(std_socket) = std::net::UdpSocket::bind(("0.0.0.0", 0)) else {
+        return UdpDiscoveryOutcome::NotFound;
+    };
+    if std_socket.set_nonblocking(true).is_err() {
+        return UdpDiscoveryOutcome::NotFound;
+    }
+    let Ok(socket) = UdpSocket::from_std(std_socket) else {
+        return UdpDiscoveryOutcome::NotFound;
+    };
+    // R13.2: если сеть хоста обязательна, а привязка не удалась, не шлём
+    // широковещательный запрос через другой интерфейс — поиск пропускается.
+    if bind_socket_to_network(&socket, platform) == BindOutcome::Failed {
+        return UdpDiscoveryOutcome::BindFailed;
+    }
     let _ = socket.set_broadcast(true);
-    find_host_with_socket(socket, psk, target, timeout).await
+    match find_host_with_socket(socket, psk, target, timeout).await {
+        Some(host) => UdpDiscoveryOutcome::Found(host),
+        None => UdpDiscoveryOutcome::NotFound,
+    }
 }
 
 /// Ошибки, которые означают отсутствие сети, а не отсутствие хоста: именно
@@ -2954,16 +2988,22 @@ fn handshake_failure(error: CoreError) -> ConnectFailure {
 }
 
 /// Привязывает сокет (tokio TcpSocket/UdpSocket) к выбранной Wi-Fi-сети.
-/// На десктопе/Windows привязка не требуется — заглушка возвращает true.
+/// Исход различает отсутствие выбранной сети, успешную привязку и отказ
+/// (R13.2): при обязательной сети отказ нельзя игнорировать.
 #[cfg(unix)]
-fn bind_socket_to_network<T: std::os::fd::AsRawFd>(socket: &T, platform: &dyn Platform) -> bool {
+fn bind_socket_to_network<T: std::os::fd::AsRawFd>(
+    socket: &T,
+    platform: &dyn Platform,
+) -> BindOutcome {
     platform.bind_socket_to_wifi(socket.as_raw_fd())
 }
 
 #[cfg(not(unix))]
-fn bind_socket_to_network<T>(_socket: &T, platform: &dyn Platform) -> bool {
-    let _ = platform;
-    true
+fn bind_socket_to_network<T>(_socket: &T, platform: &dyn Platform) -> BindOutcome {
+    // На не-Unix у сокета нет fd, а штатная десктопная платформа возвращает
+    // NotRequired. Вызов оставлен для тестовых платформ, моделирующих отказ
+    // обязательной привязки на любой ОС.
+    platform.bind_socket_to_wifi(-1)
 }
 
 /// Гость: TCP-подключение к хосту с привязкой сокета к выбранной Wi-Fi-сети
@@ -2987,10 +3027,13 @@ async fn connect_tcp(
             .map_err(|error| {
                 ConnectFailure::transient(format!("не удалось создать TCP-сокет: {error}"))
             })?;
-            // Привязка к Wi-Fi сети необязательна для попытки подключения:
-            // при недоступной привязке пробуем обычный маршрут — на устройстве,
-            // уже находящемся в LAN хоста, он может оказаться рабочим.
-            let _ = bind_socket_to_network(&socket, platform);
+            // R13.2: при выбранной (обязательной) Wi-Fi сети отказ привязки
+            // запрещает пробовать обычный маршрут через другой интерфейс.
+            if bind_socket_to_network(&socket, platform) == BindOutcome::Failed {
+                return Err(ConnectFailure::transient(format!(
+                    "не удалось привязать сокет к выбранной Wi-Fi сети для {host}:{port}"
+                )));
+            }
             match socket.connect(address).await {
                 Ok(stream) => return Ok(stream),
                 Err(error) => last_error = Some(error),
@@ -5131,6 +5174,91 @@ mod tests {
         assert!(matches!(
             healthy_rx.recv().await,
             Some(Message::Participants { .. })
+        ));
+    }
+
+    struct R13BindPlatform {
+        outcome: BindOutcome,
+        identity: Arc<dyn DeviceSigner>,
+        events: crate::platform::EventQueue,
+    }
+
+    impl R13BindPlatform {
+        fn new(outcome: BindOutcome) -> Arc<Self> {
+            use trainchat_core::crypto::identity::SoftwareIdentity;
+            Arc::new(Self {
+                outcome,
+                identity: Arc::new(SoftwareIdentity::generate()),
+                events: crate::platform::EventQueue::default(),
+            })
+        }
+    }
+
+    impl Platform for R13BindPlatform {
+        fn data_dir(&self) -> std::path::PathBuf {
+            std::env::temp_dir()
+        }
+        fn device_name(&self) -> String {
+            "R13".into()
+        }
+        fn device_id(&self) -> String {
+            "r13-device".into()
+        }
+        fn identity(&self) -> Arc<dyn DeviceSigner> {
+            self.identity.clone()
+        }
+        fn attachment_key(&self) -> [u8; 32] {
+            [13u8; 32]
+        }
+        fn take_events(&self) -> Vec<crate::platform::PlatformEvent> {
+            self.events.drain()
+        }
+        fn set_foreground_service(&self, _active: bool, _title: &str, _text: &str) {}
+        fn notify_message(&self, _room_id: &str, _action_id: &str, _sender: &str, _text: &str) {}
+        fn copy_text(&self, _text: &str) {}
+        fn bind_socket_to_wifi(&self, _fd: i32) -> BindOutcome {
+            self.outcome
+        }
+    }
+
+    #[tokio::test]
+    async fn r13_required_wifi_bind_failure_blocks_tcp_without_plain_route() {
+        let platform = R13BindPlatform::new(BindOutcome::Failed);
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+
+        let error = connect_tcp(platform.as_ref(), "127.0.0.1", port)
+            .await
+            .expect_err("отказ обязательной привязки должен остановить TCP-попытку");
+        assert!(error.is_transient());
+        assert!(error.message().contains("привязать сокет"));
+        // Ни одна попытка не дошла до обычного TCP-маршрута.
+        assert!(matches!(
+            listener.accept(),
+            Err(ref error) if error.kind() == ErrorKind::WouldBlock
+        ));
+    }
+
+    #[tokio::test]
+    async fn r13_required_wifi_bind_failure_blocks_udp_discovery() {
+        let platform = R13BindPlatform::new(BindOutcome::Failed);
+        let receiver = std::net::UdpSocket::bind(("127.0.0.1", 0)).unwrap();
+        receiver.set_nonblocking(true).unwrap();
+        let target = receiver.local_addr().unwrap();
+
+        let found = find_host_by_udp(
+            platform.as_ref(),
+            &[13u8; 32],
+            target,
+            Duration::from_millis(200),
+        )
+        .await;
+        assert!(matches!(found, UdpDiscoveryOutcome::BindFailed));
+        // Широковещательный запрос не ушёл через другой интерфейс.
+        assert!(matches!(
+            receiver.recv_from(&mut [0u8; 64]),
+            Err(ref error) if error.kind() == ErrorKind::WouldBlock
         ));
     }
 

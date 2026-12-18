@@ -12,9 +12,9 @@ use std::time::Instant;
 use trainchat_core::crypto::identity::DeviceSigner;
 
 use super::{
-    EventQueue, MediaScanFailure, MediaScanResult, PickedVideo, Platform, PlatformEvent,
-    WifiCredentials, default_device_name, load_or_create_file_key, load_or_create_identity,
-    random_hex,
+    BindOutcome, EventQueue, MediaScanFailure, MediaScanResult, PickedVideo, Platform,
+    PlatformEvent, WifiCredentials, default_device_name, load_or_create_file_key,
+    load_or_create_identity, random_hex,
 };
 
 pub struct DesktopPlatform {
@@ -340,7 +340,7 @@ impl Platform for DesktopPlatform {
 
     fn disconnect_wifi(&self) {}
 
-    fn bind_socket_to_wifi(&self, _fd: i32) -> bool {
-        true
+    fn bind_socket_to_wifi(&self, _fd: i32) -> BindOutcome {
+        BindOutcome::NotRequired
     }
 }

@@ -16,10 +16,9 @@ import android.net.wifi.WifiSsid;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.ParcelFileDescriptor;
 import android.util.Log;
 
-import java.io.FileDescriptor;
-import java.lang.reflect.Field;
 import java.net.Inet4Address;
 import java.net.InetAddress;
 import java.net.InterfaceAddress;
@@ -293,7 +292,6 @@ public final class WifiBridge {
                 if (network != null && network.equals(currentNetwork)) {
                     networkAvailable = false;
                     currentNetwork = null;
-                    unbindProcessFromNetwork(manager);
                 }
                 if (!available.get()) {
                     error.compareAndSet("", "сеть точки доступа потеряна");
@@ -367,18 +365,6 @@ public final class WifiBridge {
                 // Колбэк уже снят системой.
             }
         }
-        unbindProcessFromNetwork(manager);
-    }
-
-    private static void unbindProcessFromNetwork(ConnectivityManager manager) {
-        if (manager == null) {
-            return;
-        }
-        try {
-            manager.bindProcessToNetwork(null);
-        } catch (Exception ignored) {
-            // Процесс и так не был привязан (привязка сокетов по fd).
-        }
     }
 
     /** Есть ли сейчас выбранная Wi-Fi-сеть хоста (для диагностики). */
@@ -405,44 +391,48 @@ public final class WifiBridge {
 
     // ── Привязка сокетов Rust к выбранной сети (NET-04) ────────────────
 
+    /** Исходы {@link #bindSocket(int)} для Rust (R13.2). */
+    public static final int BIND_NOT_REQUIRED = 0;
+    public static final int BIND_BOUND = 1;
+    public static final int BIND_FAILED = -1;
+
     /**
      * Привязывает уже созданный в Rust сокет (файловый дескриптор) к текущей
-     * Wi-Fi сети хоста. Если сеть не выбиралась — привязка не нужна (маршрут
-     * по умолчанию), возвращает true.
+     * Wi-Fi сети хоста и возвращает BIND_NOT_REQUIRED, BIND_BOUND или
+     * BIND_FAILED. Если сеть не выбиралась — привязка не нужна (маршрут по
+     * умолчанию); если выбор был, но сеть потеряна до disconnectWifi() или
+     * привязка не удалась — BIND_FAILED, чтобы Rust не обходил сеть.
+     *
+     * Исходный fd принадлежит Rust: {@link ParcelFileDescriptor#fromFd(int)}
+     * создаёт дубликат, bindSocket получает FileDescriptor дубликата, а
+     * try-with-resources закрывает только дубликат. Процесс целиком не
+     * привязывается, поэтому HTTPS и остальные сокеты сохраняют свой маршрут;
+     * после закрытия сокета в Rust его привязка исчезает вместе с ним.
      */
-    public static boolean bindSocket(int fd) {
+    public static int bindSocket(int fd) {
         Network network = currentNetwork;
         if (network == null) {
-            return true;
+            // Сеть ещё выбиралась (callback зарегистрирован), но пропала в
+            // onLost: это отказ обязательной сети, а не «сеть не выбрана».
+            // NotRequired допустим только после disconnectWifi(), который
+            // снимает callback.
+            synchronized (LOCK) {
+                if (networkCallback != null) {
+                    return BIND_FAILED;
+                }
+            }
+            return BIND_NOT_REQUIRED;
         }
         if (fd < 0) {
-            return false;
+            return BIND_FAILED;
         }
-        try {
-            FileDescriptor descriptor = new FileDescriptor();
-            Field field = FileDescriptor.class.getDeclaredField("descriptor");
-            field.setAccessible(true);
-            field.setInt(descriptor, fd);
-            network.bindSocket(descriptor);
-            return true;
+        try (ParcelFileDescriptor duplicate = ParcelFileDescriptor.fromFd(fd)) {
+            network.bindSocket(duplicate.getFileDescriptor());
+            return BIND_BOUND;
         } catch (Exception error) {
-            // FileDescriptor.descriptor — hidden API: на API 31+/targetSdk 36
-            // рефлексия может быть запрещена. Тогда привязываем весь процесс
-            // публичным API (гостевая сессия — единственный трафик через
-            // эту сеть); сброс — в disconnectWifi()/onLost().
-            Log.e(TAG, "bindSocket(fd) failed, fallback to bindProcessToNetwork ("
+            Log.e(TAG, "bindSocket(fd) failed ("
                     + error.getClass().getSimpleName() + ")");
-            ConnectivityManager manager = connectivityManager();
-            if (manager == null) {
-                return false;
-            }
-            try {
-                return manager.bindProcessToNetwork(network);
-            } catch (Exception fallbackError) {
-                Log.e(TAG, "bindProcessToNetwork failed ("
-                        + fallbackError.getClass().getSimpleName() + ")");
-                return false;
-            }
+            return BIND_FAILED;
         }
     }
 
