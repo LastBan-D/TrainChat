@@ -6,7 +6,7 @@
 
 use std::ffi::c_void;
 use std::path::PathBuf;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use jni::JNIEnv;
 use jni::JavaVM;
@@ -337,6 +337,9 @@ pub struct AndroidPlatform {
     identity: Arc<dyn DeviceSigner>,
     attachment_key: [u8; 32],
     events: EventQueue,
+    /// R09: поколение хоста, которому принадлежит текущий reservation AP;
+    /// stop_hotspot_for чужого поколения не освобождает новую сеть.
+    hotspot_owner: Mutex<Option<u64>>,
 }
 
 impl AndroidPlatform {
@@ -401,6 +404,7 @@ impl AndroidPlatform {
             identity,
             attachment_key,
             events,
+            hotspot_owner: Mutex::new(None),
         }))
     }
 }
@@ -552,8 +556,8 @@ impl Platform for AndroidPlatform {
         let ssid = self
             .jni
             .call_string(WIFI, "hotspotSsid", "()Ljava/lang/String;")
-            .map(|value| value.trim().to_string())
-            .filter(|value| !value.is_empty())
+            // R02: пробелы в исходном имени сети — часть SSID, не обрезаем.
+            .filter(|value| !value.trim().is_empty())
             .ok_or_else(|| "точка доступа не сообщила SSID".to_string())?;
         let passphrase = self
             .jni
@@ -565,6 +569,29 @@ impl Platform for AndroidPlatform {
 
     fn stop_hotspot(&self) {
         self.jni.call_void(WIFI, "stopHotspot", "()V");
+    }
+
+    fn start_hotspot_for(&self, generation: u64) -> std::result::Result<WifiCredentials, String> {
+        let result = self.start_hotspot();
+        if result.is_ok() {
+            *self
+                .hotspot_owner
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(generation);
+        }
+        result
+    }
+
+    fn stop_hotspot_for(&self, generation: u64) {
+        let mut owner = self
+            .hotspot_owner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        // Освобождаем reservation только если он принадлежит этому запуску.
+        if *owner == Some(generation) {
+            self.stop_hotspot();
+            *owner = None;
+        }
     }
 
     fn connect_wifi(&self, ssid: &str, passphrase: &str) -> std::result::Result<(), String> {

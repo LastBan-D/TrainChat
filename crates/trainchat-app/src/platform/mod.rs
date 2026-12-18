@@ -351,6 +351,17 @@ pub trait Platform: Send + Sync {
 
     fn stop_hotspot(&self) {}
 
+    /// R09: запуск точки доступа для конкретного поколения хоста. Платформа
+    /// помнит владельца reservation и освобождает его только для этого
+    /// поколения; запоздалый запуск старой сессии не трогает новую сеть.
+    fn start_hotspot_for(&self, _generation: u64) -> std::result::Result<WifiCredentials, String> {
+        self.start_hotspot()
+    }
+
+    fn stop_hotspot_for(&self, _generation: u64) {
+        self.stop_hotspot();
+    }
+
     /// Подключает гостя к Wi-Fi сети хоста по SSID/паролю из QR-кода
     /// (Android `WifiNetworkSpecifier`). Блокирующий вызов.
     fn connect_wifi(&self, _ssid: &str, _passphrase: &str) -> std::result::Result<(), String> {

@@ -7,7 +7,7 @@
 use std::collections::{HashMap, HashSet};
 use std::io::ErrorKind;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
@@ -37,7 +37,7 @@ use trainchat_core::sync::{
     Anchor, MAX_POSITION_MS, PING_INTERVAL_MS, POWER_SAVE_PING_MS, SyncCore, command_action,
 };
 
-use crate::events::{AppEvent, ConnectionStatus, now_millis, now_nanos};
+use crate::events::{AppEvent, ConnectionStatus, HostReady, now_millis, now_nanos};
 use crate::platform::{Platform, WifiCredentials, random_hex};
 use crate::session::PendingReply;
 use crate::settings::AppSettings;
@@ -168,6 +168,9 @@ pub struct GuestConfig {
     pub app_backgrounded: Arc<AtomicBool>,
 }
 
+/// R09: монотонный номер запуска хоста (общий для всех движков процесса).
+static NEXT_HOST_GENERATION: AtomicU64 = AtomicU64::new(1);
+
 #[derive(Clone)]
 pub struct SessionHandle {
     pub room_id: String,
@@ -179,7 +182,12 @@ pub struct SessionHandle {
     /// Фактический порт слушателя хоста (SEC-05a): при fallback на эфемерный
     /// порт именно он нужен вызывающему коду для обновления QR и сохранённой
     /// сессии. У гостя — `None` (слушателя нет, порт — адрес хоста в конфиге).
+    /// R09: у авто-хоста `None`, пока слушатель не привязан (AP/сеть/порт).
     pub bound_port: Arc<RwLock<Option<u16>>>,
+    /// R09: фактический адрес привязанного TCP-слушателя; `None` до готовности.
+    bound_addr: Arc<RwLock<Option<SocketAddr>>>,
+    /// R09: номер запуска хоста (0 у гостя).
+    generation: u64,
     store: Arc<Mutex<Store>>,
     /// Канал решения хоста по текущему запросу на подключение.
     approval: Arc<Mutex<Option<oneshot::Sender<bool>>>>,
@@ -222,12 +230,26 @@ impl SessionHandle {
             .clone()
     }
 
-    /// Фактический порт слушателя хоста (SEC-05a); `None` у гостя.
+    /// Фактический порт слушателя хоста (SEC-05a); `None` у гостя и до
+    /// готовности авто-запуска (R09).
     pub fn bound_port(&self) -> Option<u16> {
         *self
             .bound_port
             .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// R09: фактический локальный адрес привязанного TCP-слушателя.
+    pub fn bound_addr(&self) -> Option<SocketAddr> {
+        *self
+            .bound_addr
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// R09: номер запуска хоста (для сверки события HostReady).
+    pub fn generation(&self) -> u64 {
+        self.generation
     }
 
     /// Сохранённый быстрый ответ для этой комнаты (SEC-05b), если он ещё
@@ -288,11 +310,10 @@ impl NetworkEngine {
         &self.runtime
     }
 
-    /// Запускает хост-сервер на уже привязанном слушателе. Каждый гость живёт
-    /// в отдельной задаче, поэтому accept продолжается, пока подключены
-    /// другие гости; всего одновременно до [`MAX_CONCURRENT_SESSIONS`].
-    /// Фактический порт слушателя доступен через [`SessionHandle::bound_port`]
-    /// (важно после SEC-05a-fallback на эфемерный порт).
+    /// Запускает хост-сервер на уже привязанном слушателе (явный bind,
+    /// интеграционные тесты). R09: для рабочего запуска с AP/выбором сети
+    /// используйте [`Self::start_host_auto`], чтобы listener, фильтр, UDP, QR
+    /// и SavedSession получили один согласованный адрес и порт.
     pub fn start_host(
         &self,
         cfg: HostConfig,
@@ -302,12 +323,45 @@ impl NetworkEngine {
         listener.set_nonblocking(true)?;
         let listener = TcpListener::from_std(listener)?;
         let listener_addr = listener.local_addr()?;
+        let generation = NEXT_HOST_GENERATION.fetch_add(1, Ordering::Relaxed);
+        Ok(self.start_host_session(
+            cfg,
+            generation,
+            Some((listener, listener_addr)),
+            listener_addr.port(),
+            false,
+        ))
+    }
+
+    /// R09: полный запуск хоста: (опционально) AP → выбор адреса после AP →
+    /// TCP bind с fallback порта при занятости → фильтр подсети + UDP-ответчик
+    /// на том же адресе/порте → единое событие [`AppEvent::HostReady`] (или
+    /// [`AppEvent::HostStartFailed`]). До готовности `bound_port`/`bound_addr`
+    /// равны `None`, данные слушателя не публикуются. Отмена закрывает TCP,
+    /// UDP и reservation только этого поколения.
+    pub fn start_host_auto(&self, cfg: HostConfig, preferred_port: u16) -> SessionHandle {
+        let _guard = self.runtime.enter();
+        let generation = NEXT_HOST_GENERATION.fetch_add(1, Ordering::Relaxed);
+        self.start_host_session(cfg, generation, None, preferred_port, true)
+    }
+
+    fn start_host_session(
+        &self,
+        cfg: HostConfig,
+        generation: u64,
+        prebound: Option<(TcpListener, SocketAddr)>,
+        preferred_port: u16,
+        allow_hotspot: bool,
+    ) -> SessionHandle {
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         let outgoing: Arc<RwLock<Option<mpsc::UnboundedSender<Message>>>> =
             Arc::new(RwLock::new(None));
         let media: Arc<Mutex<Option<MediaInfo>>> = Arc::new(Mutex::new(None));
         let peer_id: Arc<RwLock<Option<String>>> = Arc::new(RwLock::new(None));
         let approval = Arc::new(Mutex::new(None));
+        let bound_port = Arc::new(RwLock::new(prebound.as_ref().map(|(_, addr)| addr.port())));
+        let bound_addr = Arc::new(RwLock::new(prebound.as_ref().map(|(_, addr)| *addr)));
+        let stopped = Arc::new(AtomicBool::new(false));
         // Сообщения от UI (чат, медиа, Anchor, Ready) идут в общую очередь
         // хоста, откуда рассылаются всем подключённым гостям.
         let (broadcast_tx, mut broadcast_rx) = mpsc::unbounded_channel::<Message>();
@@ -319,61 +373,173 @@ impl NetworkEngine {
             outgoing: outgoing.clone(),
             media: media.clone(),
             peer_id: peer_id.clone(),
-            bound_port: Arc::new(RwLock::new(Some(listener_addr.port()))),
+            bound_port: bound_port.clone(),
+            bound_addr: bound_addr.clone(),
+            generation,
             store: cfg.store.clone(),
             approval: approval.clone(),
             shutdown: shutdown_tx,
-            stopped: Arc::new(AtomicBool::new(false)),
+            stopped: stopped.clone(),
         };
 
-        let stopped = handle.stopped.clone();
+        let bound_port_task = bound_port.clone();
+        let bound_addr_task = bound_addr.clone();
         self.runtime.spawn(async move {
             let events = cfg.events.clone();
             let mut shutdown_rx = shutdown_rx;
-            // NET-02: по возможности поднимаем локальную точку доступа. Запуск
-            // блокирующий (до 15 с), поэтому в отдельном blocking-потоке; при
-            // отказе (нет разрешения, занято, десктоп) работаем в общей сети.
-            let hotspot_platform = cfg.platform.clone();
-            let hotspot_result =
-                tokio::task::spawn_blocking(move || hotspot_platform.start_hotspot()).await;
-            match hotspot_result {
-                Ok(Ok(credentials)) => {
+            let mut used_fallback_port = false;
+            let (listener, listener_addr, wifi): (
+                TcpListener,
+                SocketAddr,
+                Option<WifiCredentials>,
+            ) = if let Some((listener, addr)) = prebound {
+                (listener, addr, None)
+            } else {
+                // R09: сначала AP, затем выбор интерфейса и bind. Запуск AP
+                // блокирующий (до 15 с), поэтому в отдельном blocking-потоке;
+                // при отказе работаем в общей сети.
+                let wifi = if allow_hotspot {
+                    let hotspot_platform = cfg.platform.clone();
+                    let hotspot_result = tokio::task::spawn_blocking(move || {
+                        hotspot_platform.start_hotspot_for(generation)
+                    })
+                    .await;
+                    if *shutdown_rx.borrow() {
+                        // Отмена во время запуска AP: освобождаем reservation
+                        // только этого поколения (чужая новая сеть не тронется).
+                        cfg.platform.stop_hotspot_for(generation);
+                        return;
+                    }
+                    match hotspot_result {
+                        Ok(Ok(credentials)) => Some(credentials),
+                        Ok(Err(reason)) => {
+                            send_log(
+                                &events,
+                                LogLevel::Info,
+                                &format!(
+                                    "хост: локальная точка доступа недоступна ({reason}) — работаем в общей сети"
+                                ),
+                            );
+                            None
+                        }
+                        Err(error) => {
+                            send_log(
+                                &events,
+                                LogLevel::Warn,
+                                &format!(
+                                    "хост: ошибка запуска точки доступа ({error}) — работаем в общей сети"
+                                ),
+                            );
+                            None
+                        }
+                    }
+                } else {
+                    None
+                };
+                if *shutdown_rx.borrow() {
+                    if wifi.is_some() {
+                        cfg.platform.stop_hotspot_for(generation);
+                    }
+                    return;
+                }
+                // R09: адрес выбираем ПОСЛЕ запуска AP — на Android при
+                // активном hotspot host_bind_address возвращает AP-интерфейс,
+                // иначе Wi-Fi/Ethernet.
+                let bind_address = cfg
+                    .platform
+                    .host_bind_address()
+                    .map(|value| value.trim().to_string())
+                    .filter(|value| !value.is_empty());
+                let bind = match bind_host_listener_at(bind_address.as_deref(), preferred_port) {
+                    Ok(bind) => bind,
+                    Err(error) => {
+                        if wifi.is_some() {
+                            cfg.platform.stop_hotspot_for(generation);
+                        }
+                        send_log(
+                            &events,
+                            LogLevel::Warn,
+                            &format!(
+                                "хост: не удалось занять порт {preferred_port}: {error}"
+                            ),
+                        );
+                        send_event(
+                            &events,
+                            AppEvent::HostStartFailed {
+                                generation,
+                                error: error.to_string(),
+                            },
+                        );
+                        return;
+                    }
+                };
+                if *shutdown_rx.borrow() {
+                    drop(bind.listener);
+                    if wifi.is_some() {
+                        cfg.platform.stop_hotspot_for(generation);
+                    }
+                    return;
+                }
+                let listener = match TcpListener::from_std(bind.listener) {
+                    Ok(listener) => listener,
+                    Err(error) => {
+                        if wifi.is_some() {
+                            cfg.platform.stop_hotspot_for(generation);
+                        }
+                        send_log(
+                            &events,
+                            LogLevel::Warn,
+                            &format!("хост: не удалось подготовить слушатель: {error}"),
+                        );
+                        send_event(
+                            &events,
+                            AppEvent::HostStartFailed {
+                                generation,
+                                error: error.to_string(),
+                            },
+                        );
+                        return;
+                    }
+                };
+                let listener_addr = match listener.local_addr() {
+                    Ok(addr) => addr,
+                    Err(error) => {
+                        if wifi.is_some() {
+                            cfg.platform.stop_hotspot_for(generation);
+                        }
+                        send_event(
+                            &events,
+                            AppEvent::HostStartFailed {
+                                generation,
+                                error: error.to_string(),
+                            },
+                        );
+                        return;
+                    }
+                };
+                used_fallback_port = bind.used_fallback;
+                *bound_port_task
+                    .write()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(bind.port);
+                *bound_addr_task
+                    .write()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(listener_addr);
+                if bind.used_fallback {
                     send_log(
                         &events,
-                        LogLevel::Info,
+                        LogLevel::Warn,
                         &format!(
-                            "хост: точка доступа Wi-Fi запущена (SSID {})",
-                            credentials.ssid
+                            "порт {} занят — комната открыта на порту {}",
+                            bind.preferred_port, bind.port
                         ),
                     );
-                    send_event(&events, AppEvent::HotspotStarted(credentials));
                 }
-                Ok(Err(reason)) => send_log(
-                    &events,
-                    LogLevel::Info,
-                    &format!(
-                        "хост: локальная точка доступа недоступна ({reason}) — работаем в общей сети"
-                    ),
-                ),
-                Err(error) => send_log(
-                    &events,
-                    LogLevel::Warn,
-                    &format!(
-                        "хост: ошибка запуска точки доступа ({error}) — работаем в общей сети"
-                    ),
-                ),
-            }
-            // Сессию могли остановить, пока поднималась точка доступа:
-            // не запускаем discovery/accept и сразу освобождаем reservation.
-            if *shutdown_rx.borrow() {
-                cfg.platform.stop_hotspot();
-                return;
-            }
-            // NET-04: фильтр подсети считаем только после запуска hotspot —
-            // до него на устройстве виден лишь прежний (домашний) wlan-адрес,
-            // и гости из подсети точки доступа (192.168.43.x) были бы отклонены.
+                (listener, listener_addr, wifi)
+            };
+            // NET-04/R09: фильтр подсети, UDP-ответчик и адрес для QR/сессии
+            // считаются от одного и того же фактически привязанного адреса.
+            let publish_address = publish_address_for(listener_addr.ip(), cfg.platform.as_ref());
             let room_filter = room_filter_for_listener(listener_addr.ip(), cfg.platform.as_ref());
-            // NET-03: UDP-ответчик поиска хоста на том же порту, что и TCP.
             let discovery_task = spawn_discovery_responder(
                 listener_addr.ip(),
                 listener_addr.port(),
@@ -382,6 +548,37 @@ impl NetworkEngine {
                 room_filter,
                 shutdown_rx.clone(),
                 events.clone(),
+            );
+            if *shutdown_rx.borrow() {
+                discovery_task.abort();
+                drop(listener);
+                if wifi.is_some() {
+                    cfg.platform.stop_hotspot_for(generation);
+                }
+                return;
+            }
+            if let Some(credentials) = &wifi {
+                send_log(
+                    &events,
+                    LogLevel::Info,
+                    &format!(
+                        "хост: точка доступа Wi-Fi запущена (SSID {})",
+                        credentials.ssid
+                    ),
+                );
+            }
+            // R09: единый результат готовности публикуется только после
+            // успешной привязки TCP и запуска UDP на том же адресе/порте.
+            send_event(
+                &events,
+                AppEvent::HostReady(HostReady {
+                    generation,
+                    address: publish_address,
+                    port: listener_addr.port(),
+                    preferred_port,
+                    used_fallback_port,
+                    wifi: wifi.clone(),
+                }),
             );
             // Авторство реакций переживает переподключения гостей в рамках
             // одной сессии хоста: счётчик в БД, голоса — здесь.
@@ -608,9 +805,13 @@ impl NetworkEngine {
             let _ = tokio::time::timeout(Duration::from_secs(2), drain).await;
             connections.abort_all();
             discovery_task.abort();
-            // Точка доступа принадлежит сессии хоста: при остановке комнаты
-            // освобождаем reservation, иначе система держит её до закрытия приложения.
-            cfg.platform.stop_hotspot();
+            // Точка доступа принадлежит этой сессии хоста: освобождаем
+            // reservation только своего поколения (R09), иначе система держит
+            // её до закрытия приложения, а запоздалый stop старой сессии не
+            // должен гасить новую сеть.
+            if wifi.is_some() {
+                cfg.platform.stop_hotspot_for(generation);
+            }
             *outgoing.write().unwrap_or_else(|p| p.into_inner()) = None;
             let active_preauth = limiter.active_total();
             send_log(
@@ -622,7 +823,7 @@ impl NetworkEngine {
             );
         });
 
-        Ok(handle)
+        handle
     }
 
     /// Запускает гостя: подключение, автопереподключение, чат и синхронизация.
@@ -655,6 +856,8 @@ impl NetworkEngine {
             media,
             peer_id: peer_id.clone(),
             bound_port: Arc::new(RwLock::new(None)),
+            bound_addr: Arc::new(RwLock::new(None)),
+            generation: 0,
             store: cfg.store.clone(),
             approval,
             shutdown: shutdown_tx,
@@ -895,11 +1098,18 @@ pub fn bind_host_listener(
     platform: &dyn Platform,
     port: u16,
 ) -> std::io::Result<std::net::TcpListener> {
-    if let Some(address) = platform
+    let address = platform
         .host_bind_address()
-        .filter(|address| !address.trim().is_empty())
-    {
-        match std::net::TcpListener::bind((address.as_str(), port)) {
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty());
+    bind_tcp_at(address.as_deref(), port)
+}
+
+/// R09: привязывает TCP к выбранному адресу; при ошибке адреса — `0.0.0.0`
+/// на том же порту. Семантика прежней `bind_host_listener`.
+fn bind_tcp_at(address: Option<&str>, port: u16) -> std::io::Result<std::net::TcpListener> {
+    if let Some(address) = address.filter(|value| !value.trim().is_empty()) {
+        match std::net::TcpListener::bind((address, port)) {
             Ok(listener) => return Ok(listener),
             Err(error) => {
                 eprintln!(
@@ -909,6 +1119,29 @@ pub fn bind_host_listener(
         }
     }
     std::net::TcpListener::bind(("0.0.0.0", port))
+}
+
+/// R09: авто-привязка слушателя хоста к выбранному адресу с fallback порта
+/// на эфемерный только при `AddrInUse`.
+fn bind_host_listener_at(
+    address: Option<&str>,
+    preferred_port: u16,
+) -> std::io::Result<HostListenerBind> {
+    bind_host_listener_with(preferred_port, |port| bind_tcp_at(address, port))
+}
+
+/// R09: адрес для QR/SavedSession: конкретный IP привязанного слушателя, либо
+/// (если слушатель на `0.0.0.0`) адрес интерфейса комнаты у платформы.
+fn publish_address_for(listener_ip: IpAddr, platform: &dyn Platform) -> String {
+    if !listener_ip.is_unspecified() {
+        return listener_ip.to_string();
+    }
+    platform
+        .host_bind_address()
+        .or_else(|| platform.local_address())
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .unwrap_or_default()
 }
 
 /// Подсеть комнаты (аналог Kotlin `RoomSubnet`): хост принимает новых
@@ -4828,5 +5061,496 @@ mod tests {
             store.lock().unwrap().load_messages("room-r06").unwrap(),
             vec![message]
         );
+    }
+
+    // ── R09: согласованный запуск хоста (AP → адрес → bind → HostReady) ──
+
+    struct R09State {
+        hotspot_active: bool,
+        active_owner: Option<u64>,
+        fail_hotspot: bool,
+        block_next_start: bool,
+        block_notify: Option<std::sync::mpsc::Sender<u64>>,
+        release: Option<std::sync::mpsc::Receiver<()>>,
+        started: Vec<u64>,
+        stop_calls: Vec<u64>,
+    }
+
+    struct R09Platform {
+        identity: Arc<dyn DeviceSigner>,
+        state: Mutex<R09State>,
+        events: crate::platform::EventQueue,
+    }
+
+    impl R09Platform {
+        fn new() -> Arc<Self> {
+            use trainchat_core::crypto::identity::SoftwareIdentity;
+            Arc::new(Self {
+                identity: Arc::new(SoftwareIdentity::generate()),
+                state: Mutex::new(R09State {
+                    hotspot_active: false,
+                    active_owner: None,
+                    fail_hotspot: false,
+                    block_next_start: false,
+                    block_notify: None,
+                    release: None,
+                    started: Vec::new(),
+                    stop_calls: Vec::new(),
+                }),
+                events: crate::platform::EventQueue::default(),
+            })
+        }
+
+        fn arm_block(&self) -> (std::sync::mpsc::Receiver<u64>, std::sync::mpsc::Sender<()>) {
+            let (notify_tx, notify_rx) = std::sync::mpsc::channel();
+            let (release_tx, release_rx) = std::sync::mpsc::channel();
+            let mut state = self.state.lock().unwrap();
+            state.block_next_start = true;
+            state.block_notify = Some(notify_tx);
+            state.release = Some(release_rx);
+            (notify_rx, release_tx)
+        }
+
+        fn owner(&self) -> Option<u64> {
+            self.state.lock().unwrap().active_owner
+        }
+
+        fn stop_calls(&self) -> Vec<u64> {
+            self.state.lock().unwrap().stop_calls.clone()
+        }
+
+        fn started(&self) -> Vec<u64> {
+            self.state.lock().unwrap().started.clone()
+        }
+    }
+
+    impl Platform for R09Platform {
+        fn data_dir(&self) -> std::path::PathBuf {
+            std::env::temp_dir()
+        }
+        fn device_name(&self) -> String {
+            "R09 Host".into()
+        }
+        fn device_id(&self) -> String {
+            "r09-device".into()
+        }
+        fn identity(&self) -> Arc<dyn DeviceSigner> {
+            self.identity.clone()
+        }
+        fn attachment_key(&self) -> [u8; 32] {
+            [9u8; 32]
+        }
+        fn take_events(&self) -> Vec<crate::platform::PlatformEvent> {
+            self.events.drain()
+        }
+        fn set_foreground_service(&self, _active: bool, _title: &str, _text: &str) {}
+        fn notify_message(&self, _room_id: &str, _action_id: &str, _sender: &str, _text: &str) {}
+        fn copy_text(&self, _text: &str) {}
+
+        fn start_hotspot_for(
+            &self,
+            generation: u64,
+        ) -> std::result::Result<WifiCredentials, String> {
+            let block = {
+                let mut state = self.state.lock().unwrap();
+                state.started.push(generation);
+                let block = state.block_next_start;
+                state.block_next_start = false;
+                block
+            };
+            if block {
+                let notify = self.state.lock().unwrap().block_notify.take();
+                if let Some(sender) = notify {
+                    let _ = sender.send(generation);
+                }
+                let release = self.state.lock().unwrap().release.take();
+                if let Some(receiver) = release {
+                    let _ = receiver.recv_timeout(Duration::from_secs(10));
+                }
+            }
+            let mut state = self.state.lock().unwrap();
+            if state.fail_hotspot {
+                return Err("AP недоступна (тест)".into());
+            }
+            // Запоздалый Ok старого поколения не должен отбирать владение
+            // уже поднятой новой сетью.
+            if state.active_owner.is_none() || state.active_owner == Some(generation) {
+                state.active_owner = Some(generation);
+                state.hotspot_active = true;
+            }
+            Ok(WifiCredentials {
+                ssid: " R09 Spot ".into(),
+                passphrase: "pass phrase".into(),
+            })
+        }
+
+        fn stop_hotspot_for(&self, generation: u64) {
+            let mut state = self.state.lock().unwrap();
+            state.stop_calls.push(generation);
+            if state.active_owner == Some(generation) {
+                state.active_owner = None;
+                state.hotspot_active = false;
+            }
+        }
+
+        fn host_bind_address(&self) -> Option<String> {
+            let state = self.state.lock().unwrap();
+            Some(if state.hotspot_active {
+                "127.0.0.2".into()
+            } else {
+                "127.0.0.1".into()
+            })
+        }
+
+        fn local_address(&self) -> Option<String> {
+            self.host_bind_address()
+        }
+
+        fn local_addresses(&self) -> Vec<crate::platform::LocalIfaceAddress> {
+            use crate::platform::LocalIfaceAddress;
+            let state = self.state.lock().unwrap();
+            let mut entries = vec![LocalIfaceAddress {
+                interface: "wlan0".into(),
+                address: Ipv4Addr::new(127, 0, 0, 1),
+                prefix_length: 8,
+            }];
+            if state.hotspot_active {
+                entries.push(LocalIfaceAddress {
+                    interface: "ap0".into(),
+                    address: Ipv4Addr::new(127, 0, 0, 2),
+                    prefix_length: 8,
+                });
+            }
+            entries
+        }
+    }
+
+    fn r09_config(
+        platform: Arc<R09Platform>,
+        psk: [u8; 32],
+    ) -> (HostConfig, mpsc::UnboundedReceiver<AppEvent>) {
+        use trainchat_core::model::RoomSummary;
+        let (tx, rx) = mpsc::unbounded_channel();
+        let store = Store::open_in_memory().unwrap();
+        store
+            .upsert_room(&RoomSummary {
+                id: "r09-room".into(),
+                name: "Комната R09".into(),
+                role: Role::Host,
+                psk: Some(psk.to_vec()),
+                last_connected_at_millis: 1,
+                host_address: None,
+                port: 0,
+                host_signing_key: None,
+            })
+            .unwrap();
+        let cfg = HostConfig {
+            room_id: "r09-room".into(),
+            psk,
+            device_name: "R09 Host".into(),
+            identity: platform.identity(),
+            platform: platform.clone(),
+            store: Arc::new(Mutex::new(store)),
+            settings: Arc::new(Mutex::new(AppSettings::default())),
+            events: tx,
+        };
+        (cfg, rx)
+    }
+
+    fn r09_wait_ready(
+        engine: &NetworkEngine,
+        rx: &mut mpsc::UnboundedReceiver<AppEvent>,
+    ) -> HostReady {
+        engine.runtime().block_on(async {
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+            loop {
+                let event = tokio::time::timeout_at(deadline, rx.recv())
+                    .await
+                    .expect("таймаут ожидания HostReady")
+                    .expect("канал событий закрыт");
+                if let AppEvent::HostReady(ready) = event {
+                    return ready;
+                }
+            }
+        })
+    }
+
+    fn r09_wait_until(mut condition: impl FnMut() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            if condition() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        panic!("условие не выполнилось за 5 с");
+    }
+
+    fn r09_free_port(address: &str) -> u16 {
+        let listener = std::net::TcpListener::bind((address, 0)).unwrap();
+        listener.local_addr().unwrap().port()
+    }
+
+    fn r09_discovery_probe(address: &str, port: u16, psk: &[u8; 32]) -> DiscoveredHost {
+        let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        let nonce = "0123456789abcdef";
+        let query = build_discovery_query(nonce, psk);
+        socket.send_to(query.as_bytes(), (address, port)).unwrap();
+        let mut buffer = [0u8; 512];
+        let (len, source) = socket.recv_from(&mut buffer).unwrap();
+        let text = std::str::from_utf8(&buffer[..len]).unwrap();
+        parse_discovery_answer(psk, Some(nonce), text, source.ip()).expect("валидный TC2A")
+    }
+
+    #[test]
+    fn r09_auto_host_waits_for_hotspot_ap_and_publishes_one_ready_result() {
+        use trainchat_core::crypto::pairing::PairingPayload;
+
+        let psk = [0x91u8; 32];
+        let platform = R09Platform::new();
+        let (cfg, mut rx) = r09_config(platform.clone(), psk);
+        let engine = NetworkEngine::new().unwrap();
+        let preferred = r09_free_port("127.0.0.2");
+        let handle = engine.start_host_auto(cfg, preferred);
+
+        let ready = r09_wait_ready(&engine, &mut rx);
+        assert_eq!(ready.generation, handle.generation());
+        assert_eq!(platform.started(), vec![handle.generation()]);
+        // AP поднялась до выбора адреса: listener, фильтр/UDP и QR — на AP.
+        assert_eq!(ready.address, "127.0.0.2");
+        assert_eq!(ready.port, preferred);
+        assert!(!ready.used_fallback_port);
+        assert_eq!(handle.bound_port(), Some(preferred));
+        assert_eq!(
+            handle.bound_addr(),
+            Some(std::net::SocketAddr::from(([127, 0, 0, 2], preferred)))
+        );
+        let wifi = ready.wifi.as_ref().expect("AP должна быть в HostReady");
+        assert_eq!(wifi.ssid, " R09 Spot ", "пробелы SSID сохраняются");
+        assert_eq!(wifi.passphrase, "pass phrase");
+
+        // QR, запись комнаты и SavedSession строятся из одного HostReady.
+        let artifacts = crate::host_ready_artifacts(
+            &ready,
+            "r09-room",
+            "Комната R09",
+            psk,
+            "R09 Host",
+            Some(trainchat_core::crypto::identity::SoftwareIdentity::generate().public_key()),
+            1_700_000_000_000,
+        )
+        .unwrap();
+        let payload = PairingPayload::decode(&artifacts.code).unwrap();
+        assert_eq!(payload.port, preferred);
+        assert_eq!(payload.host_address.as_deref(), Some("127.0.0.2"));
+        assert_eq!(payload.wifi_ssid.as_deref(), Some(" R09 Spot "));
+        assert_eq!(payload.wifi_password.as_deref(), Some("pass phrase"));
+        assert_eq!(artifacts.session.port, preferred);
+        assert_eq!(artifacts.session.host_address.as_deref(), Some("127.0.0.2"));
+        assert_eq!(artifacts.room.port, preferred);
+        assert_eq!(artifacts.room.host_address.as_deref(), Some("127.0.0.2"));
+
+        // UDP-discovery отвечает на том же фактическом адресе/порте.
+        let found = r09_discovery_probe(&ready.address, ready.port, &psk);
+        assert_eq!(found.address, "127.0.0.2");
+        assert_eq!(found.name, "R09 Host");
+
+        handle.stop();
+        r09_wait_until(|| platform.owner().is_none());
+        assert!(platform.stop_calls().contains(&handle.generation()));
+    }
+
+    #[test]
+    fn r09_hotspot_failure_falls_back_to_shared_network_consistently() {
+        use trainchat_core::crypto::pairing::PairingPayload;
+
+        let psk = [0x92u8; 32];
+        let platform = R09Platform::new();
+        platform.state.lock().unwrap().fail_hotspot = true;
+        let (cfg, mut rx) = r09_config(platform.clone(), psk);
+        let engine = NetworkEngine::new().unwrap();
+        let preferred = r09_free_port("127.0.0.1");
+        let handle = engine.start_host_auto(cfg, preferred);
+
+        let ready = r09_wait_ready(&engine, &mut rx);
+        assert!(ready.wifi.is_none());
+        assert_eq!(ready.address, "127.0.0.1");
+        assert_eq!(ready.port, preferred);
+        assert_eq!(
+            handle.bound_addr(),
+            Some(std::net::SocketAddr::from(([127, 0, 0, 1], preferred)))
+        );
+        let artifacts = crate::host_ready_artifacts(
+            &ready,
+            "r09-room",
+            "Комната R09",
+            psk,
+            "R09 Host",
+            Some(trainchat_core::crypto::identity::SoftwareIdentity::generate().public_key()),
+            1_700_000_000_000,
+        )
+        .unwrap();
+        let payload = PairingPayload::decode(&artifacts.code).unwrap();
+        assert_eq!(payload.port, preferred);
+        assert_eq!(payload.host_address.as_deref(), Some("127.0.0.1"));
+        assert!(payload.wifi_ssid.is_none());
+        assert_eq!(artifacts.session.port, preferred);
+        assert_eq!(artifacts.session.host_address.as_deref(), Some("127.0.0.1"));
+        assert_eq!(artifacts.room.port, preferred);
+        assert_eq!(artifacts.room.host_address.as_deref(), Some("127.0.0.1"));
+        let found = r09_discovery_probe("127.0.0.1", preferred, &psk);
+        assert_eq!(found.address, "127.0.0.1");
+        handle.stop();
+        // reservation не поднимался — чужой stop не нужен.
+        assert!(platform.stop_calls().is_empty());
+    }
+
+    #[test]
+    fn r09_busy_port_fallback_updates_ready_qr_session_and_discovery() {
+        use trainchat_core::crypto::pairing::PairingPayload;
+
+        let psk = [0x93u8; 32];
+        let occupied = std::net::TcpListener::bind(("0.0.0.0", 0)).unwrap();
+        let preferred = occupied.local_addr().unwrap().port();
+        // На Windows 0.0.0.0 и конкретный адрес могут не конфликтовать —
+        // занимаем и 127.0.0.2, чтобы порт был занят на обеих ветках bind.
+        let _occupied_specific = std::net::TcpListener::bind(("127.0.0.2", preferred)).ok();
+
+        let platform = R09Platform::new();
+        let (cfg, mut rx) = r09_config(platform.clone(), psk);
+        let engine = NetworkEngine::new().unwrap();
+        let handle = engine.start_host_auto(cfg, preferred);
+
+        let ready = r09_wait_ready(&engine, &mut rx);
+        assert!(ready.used_fallback_port);
+        assert_eq!(ready.preferred_port, preferred);
+        assert_ne!(ready.port, preferred);
+        assert_eq!(ready.address, "127.0.0.2");
+        assert_eq!(handle.bound_port(), Some(ready.port));
+        assert_eq!(
+            handle.bound_addr(),
+            Some(std::net::SocketAddr::from(([127, 0, 0, 2], ready.port)))
+        );
+        let artifacts = crate::host_ready_artifacts(
+            &ready,
+            "r09-room",
+            "Комната R09",
+            psk,
+            "R09 Host",
+            Some(trainchat_core::crypto::identity::SoftwareIdentity::generate().public_key()),
+            1_700_000_000_000,
+        )
+        .unwrap();
+        let payload = PairingPayload::decode(&artifacts.code).unwrap();
+        assert_eq!(payload.port, ready.port, "QR обязан нести фактический порт");
+        assert_eq!(payload.host_address.as_deref(), Some("127.0.0.2"));
+        assert_eq!(artifacts.session.port, ready.port);
+        assert_eq!(artifacts.room.port, ready.port);
+        let found = r09_discovery_probe(&ready.address, ready.port, &psk);
+        assert_eq!(found.address, "127.0.0.2");
+        drop(occupied);
+        handle.stop();
+    }
+
+    #[test]
+    fn r09_cancel_during_hotspot_start_releases_own_reservation_and_never_publishes() {
+        let psk = [0x94u8; 32];
+        let platform = R09Platform::new();
+        let (notify, release) = platform.arm_block();
+        let (cfg, mut rx) = r09_config(platform.clone(), psk);
+        let engine = NetworkEngine::new().unwrap();
+        let preferred = r09_free_port("127.0.0.2");
+        let handle = engine.start_host_auto(cfg, preferred);
+        let generation = handle.generation();
+        assert_eq!(
+            notify.recv_timeout(Duration::from_secs(3)).unwrap(),
+            generation
+        );
+        // Пока AP/привязка не готовы, данные слушателя не публикуются.
+        assert_eq!(handle.bound_port(), None);
+        assert_eq!(handle.bound_addr(), None);
+        handle.stop();
+        // Отпускаем «запоздалый callback» AP: задача обязана освободить
+        // reservation своего поколения и не выдать HostReady.
+        release.send(()).unwrap();
+        r09_wait_until(|| platform.stop_calls().contains(&generation));
+        assert_eq!(platform.owner(), None);
+        assert_eq!(platform.stop_calls(), vec![generation]);
+        assert_eq!(handle.bound_port(), None);
+        assert_eq!(handle.bound_addr(), None);
+        let events = engine.runtime().block_on(async {
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            let mut ready_events = Vec::new();
+            while let Ok(event) = rx.try_recv() {
+                if let AppEvent::HostReady(ready) = event {
+                    ready_events.push(ready);
+                }
+            }
+            ready_events
+        });
+        assert!(
+            events.is_empty(),
+            "отменённый запуск не должен публиковать HostReady"
+        );
+    }
+
+    #[test]
+    fn r09_late_old_generation_hotspot_callback_does_not_stop_new_session() {
+        let psk = [0x95u8; 32];
+        let platform = R09Platform::new();
+        let (notify, release) = platform.arm_block();
+        let engine = NetworkEngine::new().unwrap();
+
+        let (cfg1, mut rx1) = r09_config(platform.clone(), psk);
+        let preferred1 = r09_free_port("127.0.0.2");
+        let handle1 = engine.start_host_auto(cfg1, preferred1);
+        let gen1 = handle1.generation();
+        assert_eq!(notify.recv_timeout(Duration::from_secs(3)).unwrap(), gen1);
+        handle1.stop();
+
+        // Новая сессия успевает подняться и получить готовность, пока старый
+        // запуск всё ещё ждёт блокирующий callback AP.
+        let (cfg2, mut rx2) = r09_config(platform.clone(), psk);
+        let preferred2 = r09_free_port("127.0.0.2");
+        let handle2 = engine.start_host_auto(cfg2, preferred2);
+        let gen2 = handle2.generation();
+        assert_ne!(gen1, gen2);
+        let ready2 = r09_wait_ready(&engine, &mut rx2);
+        assert_eq!(ready2.generation, gen2);
+        assert_eq!(platform.owner(), Some(gen2));
+        assert_eq!(
+            handle2.bound_addr(),
+            Some(std::net::SocketAddr::from(([127, 0, 0, 2], preferred2)))
+        );
+
+        // Запоздалый callback старого запуска: его stop не должен погасить
+        // reservation и комнату нового поколения.
+        release.send(()).unwrap();
+        r09_wait_until(|| platform.stop_calls().contains(&gen1));
+        assert_eq!(
+            platform.owner(),
+            Some(gen2),
+            "новая AP должна остаться активной"
+        );
+        assert_eq!(handle2.bound_port(), Some(preferred2));
+        let old_ready = engine.runtime().block_on(async {
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            let mut found = Vec::new();
+            while let Ok(event) = rx1.try_recv() {
+                if let AppEvent::HostReady(ready) = event {
+                    found.push(ready);
+                }
+            }
+            found
+        });
+        assert!(
+            old_ready.is_empty(),
+            "старое поколение не публикует HostReady"
+        );
+        handle2.stop();
+        r09_wait_until(|| platform.owner().is_none());
     }
 }

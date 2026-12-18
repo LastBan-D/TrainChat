@@ -67,6 +67,25 @@ impl ConnectionStatus {
     }
 }
 
+/// R09: единый согласованный результат готовности хоста: один адрес и
+/// фактический порт для TCP-слушателя, фильтра подсети, UDP-ответчика,
+/// QR-кода и SavedSession. Публикуется только после успешной привязки.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HostReady {
+    /// Номер запуска хоста (монотонный); запоздалые события старого запуска
+    /// не должны менять состояние нового.
+    pub generation: u64,
+    /// Адрес для QR/SavedSession (совпадает с адресом привязки слушателя,
+    /// если интерфейс определён).
+    pub address: String,
+    /// Фактический порт слушателя (после fallback при занятом порте).
+    pub port: u16,
+    pub preferred_port: u16,
+    pub used_fallback_port: bool,
+    /// Креды локальной точки доступа, если она поднялась до привязки.
+    pub wifi: Option<WifiCredentials>,
+}
+
 #[derive(Clone, Debug)]
 pub enum AppEvent {
     /// Служебная обёртка: событие движка с поколением сессии. Контроллер
@@ -149,9 +168,14 @@ pub enum AppEvent {
         result: std::result::Result<Vec<u8>, String>,
     },
     Toast(String),
-    /// Точка доступа хоста поднялась (NET-02): креды нужно вписать в QR-код.
-    /// Пароль в `Debug` не печатается (редактированная реализация типа).
-    HotspotStarted(WifiCredentials),
+    /// R09: хост готов — адрес/порт/AP согласованы для listener, фильтра,
+    /// UDP-ответчика, QR и SavedSession.
+    HostReady(HostReady),
+    /// R09: запуск хоста не удался до готовности (bind и т.п.).
+    HostStartFailed {
+        generation: u64,
+        error: String,
+    },
 }
 
 pub fn now_millis() -> i64 {

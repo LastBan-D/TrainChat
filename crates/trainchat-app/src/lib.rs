@@ -39,7 +39,7 @@ use trainchat_core::proto::{
 use trainchat_core::storage::{CleanupOutcome, Store};
 
 use engine::{GuestConfig, HOST_ID, HostConfig, SessionHandle, build_anchor_message};
-use events::{AppEvent, ConnectionStatus, now_millis};
+use events::{AppEvent, ConnectionStatus, HostReady, now_millis};
 use media_util::{
     compress_image_for_chat, format_clock, format_duration, format_relative, make_qr_image,
     make_small_preview, media_info_of_movie,
@@ -1058,6 +1058,63 @@ pub(crate) fn decide_pending_reply(
     }
 }
 
+/// R09: единый набор данных, построенный из HostReady для UI/QR/SavedSession.
+pub(crate) struct HostReadyArtifacts {
+    pub code: String,
+    pub room: RoomSummary,
+    pub session: SavedSession,
+}
+
+/// R09: строит код приглашения, запись комнаты и SavedSession из одного
+/// результата готовности хоста (адрес/фактический порт/AP).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn host_ready_artifacts(
+    ready: &HostReady,
+    room_id: &str,
+    room_name: &str,
+    psk: [u8; PSK_SIZE],
+    device_name: &str,
+    host_signing_key: Option<Vec<u8>>,
+    now_millis: i64,
+) -> std::result::Result<HostReadyArtifacts, String> {
+    let address = ready.address.trim();
+    let host_address = (!address.is_empty()).then(|| address.to_string());
+    let mut payload = PairingPayload::new(ready.port, psk, device_name.to_string())
+        .map_err(|error| error.to_string())?;
+    payload.host_address = host_address.clone();
+    if let Some(wifi) = &ready.wifi {
+        payload.wifi_ssid = Some(wifi.ssid.clone());
+        payload.wifi_password = Some(wifi.passphrase.clone());
+    }
+    payload.host_signing_key = host_signing_key;
+    let code = payload.encode().map_err(|error| error.to_string())?;
+    let room = RoomSummary {
+        id: room_id.to_string(),
+        name: room_name.to_string(),
+        role: Role::Host,
+        psk: Some(psk.to_vec()),
+        last_connected_at_millis: now_millis,
+        host_address: host_address.clone(),
+        port: ready.port,
+        host_signing_key: None,
+    };
+    let session = SavedSession::new(
+        Role::Host,
+        room_id.to_string(),
+        room_name.to_string(),
+        psk.to_vec(),
+        ready.port,
+        host_address,
+        None,
+        now_millis,
+    );
+    Ok(HostReadyArtifacts {
+        code,
+        room,
+        session,
+    })
+}
+
 struct AppController {
     ui: slint::Weak<AppWindow>,
     platform: Arc<dyn Platform>,
@@ -2042,58 +2099,11 @@ impl AppController {
         }
     }
 
-    /// Привязка слушателя комнаты с fallback на эфемерный порт (SEC-05a):
-    /// занятый сохранённый порт не роняет восстановление — QR и сохранённая
-    /// сессия обновятся фактическим портом, гость найдёт хоста по UDP.
-    fn bind_room_listener(&self, preferred_port: u16) -> std::io::Result<engine::HostListenerBind> {
-        let bind = engine::bind_host_listener_with_fallback(&*self.platform, preferred_port)?;
-        if bind.used_fallback {
-            self.log(
-                LogLevel::Warn,
-                &tr!(
-                    "порт {} занят — комната открыта на порту {}",
-                    "port {} is busy — room opened on port {}",
-                    bind.preferred_port,
-                    bind.port
-                ),
-            );
-        }
-        Ok(bind)
-    }
-
     fn restore_host_session(&self, saved: SavedSession) -> bool {
         let psk = saved.to_psk();
-        let bind = match self.bind_room_listener(saved.port) {
-            Ok(bind) => bind,
-            Err(error) => {
-                self.log(
-                    LogLevel::Warn,
-                    &tr!(
-                        "не удалось восстановить комнату на порту {}: {}",
-                        "failed to restore room on port {}: {}",
-                        saved.port,
-                        error
-                    ),
-                );
-                self.clear_saved_session();
-                return false;
-            }
-        };
-        let listener = bind.listener;
-        let actual_port = bind.port;
-        let host_address = self
-            .platform
-            .local_address()
-            .or_else(|| saved.host_address.clone());
-        self.start_host_room(
-            saved.room_id,
-            saved.name,
-            psk,
-            actual_port,
-            None,
-            host_address,
-            listener,
-        );
+        // R09: без ранней привязки — движок поднимет AP/выберет адрес/порт
+        // и опубликует HostReady; QR и SavedSession обновятся от него.
+        self.start_host_room(saved.room_id, saved.name, psk, saved.port);
         let started = self.state.borrow().session.is_some();
         if started {
             self.log(
@@ -2342,7 +2352,6 @@ impl AppController {
     }
 
     fn create_room(&self) {
-        let settings = self.settings_snapshot();
         let Some(ui) = self.ui() else { return };
         let name: String = ui.get_new_room_name().trim().chars().take(32).collect();
         if name.is_empty() {
@@ -2360,82 +2369,25 @@ impl AppController {
             }
         };
         self.stop_session();
-        self.clear_chat_state();
-        {
-            let mut state = self.state.borrow_mut();
-            state.pending_reply = None;
-            state.pending_open_chat = false;
-        }
+        self.clear_saved_session();
+        self.clear_transient_session_state();
         let psk_vec = platform::random_bytes(PSK_SIZE);
         let mut psk = [0u8; PSK_SIZE];
         psk.copy_from_slice(&psk_vec);
-        let bind = match self.bind_room_listener(port) {
-            Ok(bind) => bind,
-            Err(error) => {
-                self.toast(tr!(
-                    "Не удалось занять порт {}: {}",
-                    "Could not bind port {}: {}",
-                    port,
-                    error
-                ));
-                return;
-            }
-        };
-        let listener = bind.listener;
-        let actual_port = bind.port;
         let room_id = room_id_of_psk(&psk);
-        let host_address = self.platform.local_address();
-        let display_name: String = settings.device_name.trim().chars().take(32).collect();
-        let display_name = if display_name.is_empty() {
-            tr!("Хост", "Host").to_string()
-        } else {
-            display_name
-        };
-        let mut payload = match PairingPayload::new(actual_port, psk, display_name.clone()) {
-            Ok(payload) => payload,
-            Err(error) => {
-                self.toast(tr!(
-                    "Ошибка параметров комнаты: {}",
-                    "Room parameters error: {}",
-                    error
-                ));
-                return;
-            }
-        };
-        payload.host_address = host_address.clone();
-        payload.host_signing_key = Some(self.identity.public_key());
-        let code = match payload.encode() {
-            Ok(code) => code,
-            Err(error) => {
-                self.toast(tr!(
-                    "Ошибка кодирования приглашения: {}",
-                    "Invitation encoding error: {}",
-                    error
-                ));
-                return;
-            }
-        };
-        self.start_host_room(
-            room_id,
-            name,
-            psk,
-            actual_port,
-            Some(code),
-            host_address,
-            listener,
-        );
+        // R09: привязка, адрес и QR публикуются только после HostReady.
+        self.start_host_room(room_id, name, psk, port);
     }
 
-    #[allow(clippy::too_many_arguments)]
+    /// R09: запускает хост через единый цикл движка (AP → выбор адреса →
+    /// bind с fallback порта → HostReady). До готовности не публикуем QR,
+    /// адрес, порт и SavedSession — их построит обработчик HostReady.
     fn start_host_room(
         &self,
         room_id: String,
         name: String,
         psk: [u8; PSK_SIZE],
-        port: u16,
-        code: Option<String>,
-        host_address: Option<String>,
-        listener: std::net::TcpListener,
+        preferred_port: u16,
     ) {
         let settings = self.settings_snapshot();
         let display_name: String = settings.device_name.chars().take(32).collect();
@@ -2444,41 +2396,6 @@ impl AppController {
         } else {
             display_name
         };
-        let code = match code {
-            Some(code) => code,
-            None => {
-                let mut payload = match PairingPayload::new(port, psk, display_name.clone()) {
-                    Ok(payload) => payload,
-                    Err(error) => {
-                        self.toast(tr!("Ошибка приглашения: {}", "Invitation error: {}", error));
-                        return;
-                    }
-                };
-                payload.host_address = host_address.clone();
-                payload.host_signing_key = Some(self.identity.public_key());
-                match payload.encode() {
-                    Ok(code) => code,
-                    Err(error) => {
-                        self.toast(tr!("Ошибка приглашения: {}", "Invitation error: {}", error));
-                        return;
-                    }
-                }
-            }
-        };
-        let room = RoomSummary {
-            id: room_id.clone(),
-            name: name.clone(),
-            role: Role::Host,
-            psk: Some(psk.to_vec()),
-            last_connected_at_millis: now_millis(),
-            host_address: host_address.clone(),
-            port,
-            host_signing_key: None,
-        };
-        if let Ok(store) = self.store.lock() {
-            let _ = store.upsert_room(&room);
-        }
-        self.refresh_rooms();
         self.clear_chat_state();
         self.load_room_messages(&room_id);
         let fingerprint: String = psk[..4].iter().map(|byte| format!("{byte:02x}")).collect();
@@ -2501,19 +2418,18 @@ impl AppController {
             state.current_psk = Some(psk.to_vec());
             state.current_host_key = None;
         }
-        let qr = make_qr_image(&code).unwrap_or_default();
         if let Some(ui) = self.ui() {
-            ui.set_room_name(name.clone().into());
-            ui.set_room_code(code.clone().into());
+            ui.set_room_name(name.into());
+            ui.set_room_code("".into());
+            ui.set_qr_image(Image::default());
             ui.set_room_fingerprint(fingerprint.into());
-            ui.set_host_address(host_address.clone().unwrap_or_default().into());
-            ui.set_port(port as i32);
-            ui.set_qr_image(qr);
+            ui.set_host_address("".into());
+            ui.set_port(0);
             ui.set_is_host(true);
             ui.set_local_initial(local_initial.into());
             ui.set_peer_initial("?".into());
             ui.set_connected(false);
-            ui.set_has_room(true);
+            ui.set_has_room(false);
             ui.set_peer_name("".into());
             ui.set_media_warning("".into());
             ui.set_show_code(false);
@@ -2527,17 +2443,13 @@ impl AppController {
                 ui.set_local_media_title("".into());
             }
             ui.set_diag_addresses_text(
-                tr!(
-                    "Сетевых интерфейсов: {}",
-                    "Network interfaces: {}",
-                    if host_address.is_some() { 1 } else { 0 }
-                )
-                .into(),
+                tr!("Сетевых интерфейсов: {}", "Network interfaces: {}", 0).into(),
             );
             ui.set_diag_offset_text(tr!("нет замеров", "no samples yet").into());
             ui.set_diag_samples_text("0".into());
         }
-        self.apply_status(ConnectionStatus::Waiting);
+        // До HostReady показываем ожидание сети/привязки, а не готовую комнату.
+        self.apply_status(ConnectionStatus::Connecting);
         // stop_session освободил плеер; если фильм уже выбран, загружаем его
         // заново, чтобы хост мог сразу запускать синхронизацию.
         if let Some(movie) = &adopted_movie {
@@ -2554,59 +2466,20 @@ impl AppController {
         self.update_current_movie_ui();
         self.refresh_sync_label();
         let cfg = HostConfig {
-            room_id: room_id.clone(),
+            room_id,
             psk,
-            device_name: display_name.clone(),
+            device_name: display_name,
             identity: self.identity.clone(),
             platform: self.platform.clone(),
             store: self.store.clone(),
             settings: self.settings.clone(),
             events: self.new_session_events(),
         };
-        match self.engine.start_host(cfg, listener) {
-            Ok(handle) => {
-                if let Some(media) = adopted_media {
-                    handle.set_media(Some(media));
-                }
-                self.state.borrow_mut().session = Some(handle);
-                self.save_last_session(
-                    Role::Host,
-                    &room_id,
-                    &name,
-                    &psk,
-                    port,
-                    host_address.clone(),
-                    None,
-                );
-                self.platform.set_foreground_service(
-                    true,
-                    tr!("TrainChat: комната открыта", "TrainChat: room is open"),
-                    &tr!(
-                        "«{}» · порт {} · ожидание гостя",
-                        "«{}» · port {} · waiting for a guest",
-                        name,
-                        port
-                    ),
-                );
-                self.log(
-                    LogLevel::Info,
-                    &tr!(
-                        "хост: комната «{}» создана на порту {} (ID {})",
-                        "host: room «{}» created on port {} (ID {})",
-                        name,
-                        port,
-                        room_id
-                    ),
-                );
-            }
-            Err(error) => {
-                self.toast(tr!(
-                    "Не удалось запустить сервер: {}",
-                    "Could not start the server: {}",
-                    error
-                ));
-            }
+        let handle = self.engine.start_host_auto(cfg, preferred_port);
+        if let Some(media) = adopted_media {
+            handle.set_media(Some(media));
         }
+        self.state.borrow_mut().session = Some(handle);
     }
 
     fn join_room(&self) {
@@ -2890,30 +2763,8 @@ impl AppController {
         if room.role == Role::Host {
             self.stop_session();
             self.clear_chat_state();
-            let bind = match self.bind_room_listener(room.port) {
-                Ok(bind) => bind,
-                Err(error) => {
-                    self.toast(tr!(
-                        "Не удалось занять порт {}: {}",
-                        "Could not bind port {}: {}",
-                        room.port,
-                        error
-                    ));
-                    return;
-                }
-            };
-            let listener = bind.listener;
-            let actual_port = bind.port;
-            let host_address = self.platform.local_address();
-            self.start_host_room(
-                room.id.clone(),
-                room.name.clone(),
-                psk,
-                actual_port,
-                None,
-                host_address,
-                listener,
-            );
+            // R09: адрес/порт/QR появятся после HostReady (AP → bind).
+            self.start_host_room(room.id.clone(), room.name.clone(), psk, room.port);
             self.navigate(SCREEN_CREATE);
         } else {
             let Some(host_address) = room.host_address.clone() else {
@@ -4841,63 +4692,47 @@ impl AppController {
                 }
                 self.toast(text);
             }
-            // NET-02: точка доступа поднялась уже после показа QR — переписываем
-            // код с SSID/паролем, чтобы гость мог подключиться одной операцией.
-            AppEvent::HotspotStarted(wifi) => {
-                let ssid = &wifi.ssid;
-                let passphrase = &wifi.passphrase;
-                let (is_host, psk_bytes, device_name) = {
-                    let state = self.state.borrow();
-                    (
-                        state.role == Role::Host,
-                        state.current_psk.clone(),
-                        state.device_name.clone(),
-                    )
-                };
-                if is_host
-                    && let Some(psk_vec) = psk_bytes
-                    && let Ok(psk) = <[u8; PSK_SIZE]>::try_from(psk_vec.as_slice())
-                    && let Some(ui) = self.ui()
-                {
-                    let port_value = ui.get_port();
-                    let port = if (1024..=65535).contains(&port_value) {
-                        port_value as u16
-                    } else {
-                        8988
-                    };
-                    if let Ok(mut payload) = PairingPayload::new(port, psk, device_name.clone()) {
-                        payload.wifi_ssid = Some(ssid.clone());
-                        payload.wifi_password = Some(passphrase.clone());
-                        // Адрес из UI вычислен до старта hotspot и может быть
-                        // прежним wlan-адресом или пустым: после старта берём
-                        // адрес AP-интерфейса у платформы (Android выбирает
-                        // ap/swlan/wlan1 при активном hotspot).
-                        let host_address = self
-                            .platform
-                            .host_bind_address()
-                            .map(|value| value.trim().to_string())
-                            .filter(|value| !value.is_empty())
-                            .unwrap_or_else(|| ui.get_host_address().to_string());
-                        if !host_address.is_empty() {
-                            ui.set_host_address(host_address.clone().into());
-                            payload.host_address = Some(host_address);
-                        }
-                        payload.host_signing_key = Some(self.identity.public_key());
-                        if let Ok(code) = payload.encode() {
-                            let qr = make_qr_image(&code).unwrap_or_default();
-                            ui.set_room_code(code.into());
-                            ui.set_qr_image(qr);
-                            self.log(
-                                LogLevel::Info,
-                                &tr!(
-                                    "хост: QR обновлён с сетью Wi-Fi «{}»",
-                                    "host: QR updated with Wi-Fi network \"{}\"",
-                                    ssid
-                                ),
-                            );
-                        }
-                    }
+            // R09: единый результат готовности хоста (адрес/фактический порт/AP).
+            AppEvent::HostReady(ready) => self.handle_host_ready(ready),
+            AppEvent::HostStartFailed { generation, error } => {
+                let current = self
+                    .state
+                    .borrow()
+                    .session
+                    .as_ref()
+                    .map(SessionHandle::generation);
+                if current != Some(generation) {
+                    return;
                 }
+                self.log(
+                    LogLevel::Warn,
+                    &tr!(
+                        "хост: не удалось запустить комнату: {}",
+                        "host: failed to start the room: {}",
+                        error
+                    ),
+                );
+                self.toast(tr!(
+                    "Не удалось запустить комнату: {}",
+                    "Could not start the room: {}",
+                    error
+                ));
+                self.stop_session();
+                self.reset_room_ui();
+                let was_secure = {
+                    let mut state = self.state.borrow_mut();
+                    state.room_id.clear();
+                    state.role = Role::Guest;
+                    state.pending_reply = None;
+                    state.pending_open_chat = false;
+                    let was_secure = state.secure_screen_active;
+                    state.secure_screen_active = false;
+                    was_secure
+                };
+                if was_secure {
+                    self.platform.set_secure_screen(false);
+                }
+                self.apply_status(ConnectionStatus::Idle);
             }
             AppEvent::Status(status) => {
                 // Статусы завершённой сессии (после stop_session) игнорируем.
@@ -5425,6 +5260,128 @@ impl AppController {
             }
         }
         self.refresh_sync_label();
+    }
+
+    /// R09: применяет единый результат готовности хоста. QR, запись комнаты,
+    /// SavedSession и уведомление строятся из одних `address`/`port`/`wifi`;
+    /// запоздалое поколение (старая сессия) игнорируется.
+    fn handle_host_ready(&self, ready: HostReady) {
+        let (is_current_host, psk_bytes, device_name) = {
+            let state = self.state.borrow();
+            let is_current_host = state.role == Role::Host
+                && state.session.as_ref().is_some_and(|session| {
+                    session.generation() == ready.generation && ready.generation != 0
+                });
+            (
+                is_current_host,
+                state.current_psk.clone(),
+                state.device_name.clone(),
+            )
+        };
+        if !is_current_host {
+            return;
+        }
+        let Some(psk_vec) = psk_bytes else { return };
+        let Ok(psk) = <[u8; PSK_SIZE]>::try_from(psk_vec.as_slice()) else {
+            return;
+        };
+        let room_name = self
+            .ui()
+            .map(|ui| ui.get_room_name().to_string())
+            .unwrap_or_default();
+        let room_id = self.state.borrow().room_id.clone();
+        if room_id.is_empty() {
+            return;
+        }
+        let artifacts = match host_ready_artifacts(
+            &ready,
+            &room_id,
+            &room_name,
+            psk,
+            &device_name,
+            Some(self.identity.public_key()),
+            now_millis(),
+        ) {
+            Ok(artifacts) => artifacts,
+            Err(error) => {
+                self.log(
+                    LogLevel::Warn,
+                    &tr!(
+                        "хост: ошибка приглашения после привязки: {}",
+                        "host: invitation error after binding: {}",
+                        error
+                    ),
+                );
+                self.toast(tr!("Ошибка приглашения: {}", "Invitation error: {}", error));
+                return;
+            }
+        };
+        if let Ok(store) = self.store.lock() {
+            let _ = store.upsert_room(&artifacts.room);
+            artifacts.session.save(&store);
+        }
+        self.refresh_rooms();
+        let qr = make_qr_image(&artifacts.code).unwrap_or_default();
+        let host_address = ready.address.trim().to_string();
+        if let Some(ui) = self.ui() {
+            ui.set_host_address(host_address.clone().into());
+            ui.set_port(ready.port as i32);
+            ui.set_room_code(artifacts.code.into());
+            ui.set_qr_image(qr);
+            ui.set_has_room(true);
+            ui.set_diag_addresses_text(
+                tr!(
+                    "Сетевых интерфейсов: {}",
+                    "Network interfaces: {}",
+                    if host_address.is_empty() { 0 } else { 1 }
+                )
+                .into(),
+            );
+        }
+        self.platform.set_foreground_service(
+            true,
+            tr!("TrainChat: комната открыта", "TrainChat: room is open"),
+            &tr!(
+                "«{}» · порт {} · ожидание гостя",
+                "«{}» · port {} · waiting for a guest",
+                room_name,
+                ready.port
+            ),
+        );
+        if let Some(wifi) = &ready.wifi {
+            self.log(
+                LogLevel::Info,
+                &tr!(
+                    "хост: точка доступа Wi-Fi запущена (SSID {})",
+                    "host: Wi-Fi hotspot started (SSID {})",
+                    wifi.ssid
+                ),
+            );
+            self.log(
+                LogLevel::Info,
+                &tr!(
+                    "хост: QR обновлён с сетью Wi-Fi «{}»",
+                    "host: QR updated with Wi-Fi network \"{}\"",
+                    wifi.ssid
+                ),
+            );
+        }
+        self.log(
+            LogLevel::Info,
+            &tr!(
+                "хост: комната «{}» готова на {}:{} (ID {})",
+                "host: room «{}» ready on {}:{} (ID {})",
+                room_name,
+                if host_address.is_empty() {
+                    "0.0.0.0"
+                } else {
+                    host_address.as_str()
+                },
+                ready.port,
+                room_id
+            ),
+        );
+        self.apply_status(ConnectionStatus::Waiting);
     }
 
     fn platform_event(&self, event: PlatformEvent) {
