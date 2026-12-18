@@ -49,6 +49,16 @@ API 31 and API 36; both completed boot and Package Manager checks.
   `--locked` propagation, ABI output replacement after success, correct debug
   Gradle task, and preservation of existing JNI inputs when native compilation
   fails. The harness is now part of the CI Android job.
+- A03.2 cold-cache attempt: `cargo +1.96 fetch --locked` populated a new,
+  previously empty Cargo home. The new target directory then failed while
+  downloading Slint's Skia 0.157 prebuilt from GitHub (`curl` Schannel error
+  35); its fallback source download from codeload.github.com failed the same
+  way. The first offline attempt also exposed one crate not included by
+  target-filtered fetch. A full `cargo fetch --locked` was started, but the
+  online build still could not obtain the non-Cargo Skia prebuilt. This attempt
+  does not count as a successful cold build. `build-android.sh` now exports
+  `ANDROID_NDK` as well as `ANDROID_NDK_ROOT`/`ANDROID_NDK_HOME`, so Skia's
+  source fallback receives the selected NDK if that path is used later.
 - `:app:testDebugUnitTest`: 19 tests passed (15 HotspotState, 4
   InterceptingPlayer). `:app:lintDebug`: 0 errors, 9 warnings; warning details
   remain in `android/app/build/reports/lint-results-debug.xml`.
@@ -81,9 +91,10 @@ Screens and accessibility-tree captures:
 
 ## Still open
 
-- A03 offline/fresh-target CI equivalence with an actually empty dependency
-  cache. The existing fresh target was offline, but dependencies had been
-  populated earlier; tool-version reporting is now covered by the checker.
+- A03 cold/offline Android build still needs a successful Skia prebuilt fetch
+  in an empty Cargo home, then the offline rebuild and both ABI artifacts.
+  GitHub/codeload download attempts from this Windows environment fail in
+  Schannel before the native build can start.
 - AVD instrumentation, UI journeys, 16-KB image, permission-boundary matrix,
   and two-device/network scenarios.
 - R12 synthetic marker comparison across DiagnosticsLog, ACTION_SEND, and
