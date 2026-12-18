@@ -1152,14 +1152,23 @@ impl Store {
         Ok(self.finish_cleanup())
     }
 
-    /// Очищает список недавних комнат и каскадно связанную с ними историю
-    /// сообщений, реакций и вложений.
+    /// Сбрасывает комнаты и связанные данные: комнаты, историю сообщений,
+    /// реакции и вложения, а также привязанные к комнатам служебные записи
+    /// settings (`pending_reply_v1`, `last_session_v1`, `trusted_guests_v1:*`).
+    /// Несвязанные настройки и медиатека сохраняются. Всё выполняется в одной
+    /// транзакции R06: при ошибке не меняется ничего.
     pub fn clear_rooms(&self) -> Result<CleanupOutcome> {
         self.in_transaction(|| {
             self.conn.execute("DELETE FROM attachments", [])?;
             self.conn.execute("DELETE FROM reactions", [])?;
             self.conn.execute("DELETE FROM messages", [])?;
             self.conn.execute("DELETE FROM rooms", [])?;
+            self.conn.execute(
+                "DELETE FROM settings
+                 WHERE key IN ('pending_reply_v1', 'last_session_v1')
+                    OR key GLOB 'trusted_guests_v1:*'",
+                [],
+            )?;
             Ok(())
         })?;
         Ok(self.finish_cleanup())
@@ -3990,6 +3999,20 @@ mod tests {
             store.upsert_room(&r06_room("r1")).unwrap();
             let message = r06_message("m1", "r1", "история комнаты", 1);
             store.upsert_message(&message).unwrap();
+            // R08: связанные записи, которые сброс комнат обязан удалить.
+            store
+                .set_setting("pending_reply_v1", "pending-marker")
+                .unwrap();
+            store
+                .set_setting("last_session_v1", "session-marker")
+                .unwrap();
+            store
+                .set_setting("trusted_guests_v1:r1", "[\"guest\"]")
+                .unwrap();
+            store
+                .set_setting("trusted_guests_v1:r2", "[\"guest2\"]")
+                .unwrap();
+            store.set_setting("unrelated_setting", "keep-me").unwrap();
             store
                 .conn
                 .execute_batch(
@@ -4012,6 +4035,145 @@ mod tests {
             vec![original.clone()]
         );
         assert!(reopened.attachment("r1", "m1").unwrap().is_some());
+        // Откат затронул и служебные записи settings — они тоже на месте.
+        assert_eq!(
+            reopened.setting("pending_reply_v1").unwrap().as_deref(),
+            Some("pending-marker")
+        );
+        assert_eq!(
+            reopened.setting("last_session_v1").unwrap().as_deref(),
+            Some("session-marker")
+        );
+        assert_eq!(
+            reopened.setting("trusted_guests_v1:r1").unwrap().as_deref(),
+            Some("[\"guest\"]")
+        );
+        assert_eq!(
+            reopened.setting("trusted_guests_v1:r2").unwrap().as_deref(),
+            Some("[\"guest2\"]")
+        );
+        assert_eq!(
+            reopened.setting("unrelated_setting").unwrap().as_deref(),
+            Some("keep-me")
+        );
+    }
+
+    #[test]
+    fn clear_rooms_reset_removes_binding_settings_and_keeps_unrelated() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("r08-reset.sqlite");
+        let key = Some([0x37u8; 32]);
+        let movie = Movie {
+            id: "movie-1".into(),
+            name: "Фильм".into(),
+            path: "/movies/a.mkv".into(),
+            size_bytes: Some(10),
+            duration_ms: Some(1000),
+            sha256: None,
+            added_at_millis: 1,
+            last_played_at_millis: None,
+            played: false,
+        };
+        {
+            let store = r06_reopen(&path, key);
+            store.upsert_room(&r06_room("r1")).unwrap();
+            store.upsert_room(&r06_room("r2")).unwrap();
+            store
+                .upsert_message(&r06_message("m1", "r1", "исчезнет", 1))
+                .unwrap();
+            store.upsert_movie(&movie).unwrap();
+            store
+                .set_setting("pending_reply_v1", "{\"version\":2}")
+                .unwrap();
+            store
+                .set_setting("last_session_v1", "{\"version\":1}")
+                .unwrap();
+            store
+                .set_setting("trusted_guests_v1:r1", "[\"a\"]")
+                .unwrap();
+            store
+                .set_setting("trusted_guests_v1:r2", "[\"b\"]")
+                .unwrap();
+            store
+                .set_setting("trusted_guests_v1x:keep", "not-matched")
+                .unwrap();
+            store.set_setting("language", "en").unwrap();
+            store.set_setting("device_id", "device-1").unwrap();
+
+            assert!(matches!(
+                store.clear_rooms().unwrap(),
+                CleanupOutcome::Clean
+            ));
+        }
+        let reopened = r06_reopen(&path, key);
+        assert!(reopened.rooms().unwrap().is_empty());
+        assert!(reopened.load_messages("r1").unwrap().is_empty());
+        for removed in [
+            "pending_reply_v1",
+            "last_session_v1",
+            "trusted_guests_v1:r1",
+            "trusted_guests_v1:r2",
+        ] {
+            assert_eq!(
+                reopened.setting(removed).unwrap(),
+                None,
+                "{removed} должно быть удалено сбросом комнат"
+            );
+        }
+        // Несвязанные настройки и медиатека переживают сброс.
+        assert_eq!(
+            reopened
+                .setting("trusted_guests_v1x:keep")
+                .unwrap()
+                .as_deref(),
+            Some("not-matched")
+        );
+        assert_eq!(reopened.setting("language").unwrap().as_deref(), Some("en"));
+        assert_eq!(
+            reopened.setting("device_id").unwrap().as_deref(),
+            Some("device-1")
+        );
+        assert_eq!(reopened.movies().unwrap().len(), 1);
+        assert_eq!(reopened.movies().unwrap()[0].id, "movie-1");
+    }
+
+    #[test]
+    fn clear_messages_keeps_trust_session_and_pending_reply() {
+        let store = Store::open_in_memory().unwrap();
+        store.upsert_room(&r06_room("r1")).unwrap();
+        store
+            .upsert_message(&r06_message("m1", "r1", "история", 1))
+            .unwrap();
+        store
+            .set_setting("pending_reply_v1", "pending-reply-keep")
+            .unwrap();
+        store
+            .set_setting("last_session_v1", "session-keep")
+            .unwrap();
+        store
+            .set_setting("trusted_guests_v1:r1", "[\"trusted\"]")
+            .unwrap();
+
+        assert!(matches!(
+            store.clear_messages().unwrap(),
+            CleanupOutcome::Clean
+        ));
+        // Удаление только истории сообщений не отзывает доверие и не рвёт
+        // сохранённую сессию/ожидающий ответ (в отличие от сброса комнат).
+        assert!(store.load_messages("r1").unwrap().is_empty());
+        assert_eq!(store.rooms().unwrap(), vec![r06_room("r1")]);
+        assert_eq!(
+            store.setting("pending_reply_v1").unwrap().as_deref(),
+            Some("pending-reply-keep")
+        );
+        assert_eq!(
+            store.setting("last_session_v1").unwrap().as_deref(),
+            Some("session-keep")
+        );
+        assert_eq!(
+            store.setting("trusted_guests_v1:r1").unwrap().as_deref(),
+            Some("[\"trusted\"]")
+        );
     }
 
     #[test]

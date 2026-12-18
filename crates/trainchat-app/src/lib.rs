@@ -2000,19 +2000,18 @@ impl AppController {
         }
     }
 
-    fn forget_trusted_guests(&self) {
-        let room_ids: Vec<String> = self
-            .state
-            .borrow()
-            .rooms
-            .iter()
-            .map(|room| room.id.clone())
-            .collect();
+    /// R08: явный выход/отключение очищает незавершённый быстрый ответ
+    /// (RAM и `pending_reply_v1` на диске) и уведомления/действия уведомлений,
+    /// но сохраняет историю комнат, недавние комнаты и доверие гостей
+    /// (в отличие от сброса комнат).
+    fn clear_transient_session_state(&self) {
         if let Ok(store) = self.store.lock() {
-            for room_id in room_ids {
-                let _ = store.set_setting(&Self::trusted_guests_key(&room_id), "[]");
-            }
+            PendingReply::clear(&store);
         }
+        self.platform.cancel_chat_notification();
+        let mut state = self.state.borrow_mut();
+        state.pending_reply = None;
+        state.pending_open_chat = false;
     }
 
     /// Восстанавливает последнюю активную комнату (в пределах TTL). Для
@@ -2320,6 +2319,7 @@ impl AppController {
         );
         self.stop_session();
         self.clear_saved_session();
+        self.clear_transient_session_state();
         self.clear_chat_state();
         self.reset_room_ui();
         let was_secure = {
@@ -2328,8 +2328,6 @@ impl AppController {
             state.room_id.clear();
             state.nav_stack.clear();
             state.screen = SCREEN_HOME;
-            state.pending_reply = None;
-            state.pending_open_chat = false;
             let was_secure = state.secure_screen_active;
             state.secure_screen_active = false;
             was_secure
@@ -5648,11 +5646,11 @@ impl AppController {
                 let screen = self.state.borrow().screen;
                 if is_root_tab(screen) {
                     // Перед выходом останавливаем сессию и освобождаем плеер,
-                    // чтобы звук не продолжал играть в фоне.
+                    // чтобы звук не продолжал играть в фоне. R08: явный выход
+                    // также очищает незавершённый ответ и уведомления.
                     self.stop_session();
                     self.clear_saved_session();
-                    self.state.borrow_mut().pending_reply = None;
-                    self.state.borrow_mut().pending_open_chat = false;
+                    self.clear_transient_session_state();
                     self.platform.exit_app();
                 } else {
                     self.go_back();
@@ -5971,12 +5969,47 @@ impl AppController {
                         ));
                     }
                     Ok(outcome) => {
-                        self.forget_trusted_guests();
-                        self.clear_saved_session();
-                        {
+                        // R08: сброс всех комнат. Сначала инвалидируем активные
+                        // операции (сессия/декодирование/уведомления), затем
+                        // обновляем UI. Транзакция R06 уже удалила комнаты,
+                        // историю, доверие, SavedSession и pending_reply_v1;
+                        // при ошибке (Err) сюда не попадаем и тост не врём.
+                        let had_session = self.state.borrow().session.is_some();
+                        if had_session {
+                            self.stop_session();
+                        } else {
+                            self.session_epoch.fetch_add(1, Ordering::SeqCst);
+                        }
+                        self.clear_chat_state();
+                        self.platform.cancel_chat_notification();
+                        self.reset_room_ui();
+                        let (was_secure, go_home) = {
                             let mut state = self.state.borrow_mut();
+                            let room_screen = matches!(
+                                state.screen,
+                                SCREEN_CREATE | SCREEN_JOIN | SCREEN_CHAT | SCREEN_PLAYER
+                            );
+                            state.role = Role::Guest;
+                            state.room_id.clear();
                             state.pending_reply = None;
                             state.pending_open_chat = false;
+                            state.nav_stack.clear();
+                            let go_home = had_session || room_screen;
+                            if go_home {
+                                state.screen = SCREEN_HOME;
+                            }
+                            let was_secure = state.secure_screen_active;
+                            state.secure_screen_active = false;
+                            (was_secure, go_home)
+                        };
+                        if was_secure {
+                            self.platform.set_secure_screen(false);
+                        }
+                        self.apply_status(ConnectionStatus::Idle);
+                        if let Some(ui) = self.ui()
+                            && go_home
+                        {
+                            ui.set_screen(SCREEN_HOME);
                         }
                         self.refresh_rooms();
                         if let CleanupOutcome::CleanupPending(error) = outcome {
@@ -6759,13 +6792,13 @@ mod tests {
     use super::events::ConnectionStatus;
     use super::platform::{MediaAccess, PickedVideo};
     use super::{
-        APP_VERSION, ChatMessage, HOST_ID, HostMediaPlan, MessageStatus, PendingReply,
-        PreviewCache, Role, Store, UpdateCheckError, UpdateCheckOutcome, chat_at_bottom,
-        chat_date_label, chat_show_date_label, classify_latest_release, extract_json_string_field,
-        failed_resend_allowed, is_legacy_pairing_code, media_info_of_movie, next_session_boundary,
-        parse_app_version, parse_latest_release, parse_release_http_response, plan_host_media,
-        plan_media_scan, resume_position_restorable, resume_setting_key, resume_value_to_store,
-        should_autoscroll,
+        APP_VERSION, ChatMessage, CleanupOutcome, HOST_ID, HostMediaPlan, MessageStatus,
+        PendingReply, PreviewCache, Role, SavedSession, Store, UpdateCheckError,
+        UpdateCheckOutcome, chat_at_bottom, chat_date_label, chat_show_date_label,
+        classify_latest_release, extract_json_string_field, failed_resend_allowed,
+        is_legacy_pairing_code, media_info_of_movie, next_session_boundary, parse_app_version,
+        parse_latest_release, parse_release_http_response, plan_host_media, plan_media_scan,
+        resume_position_restorable, resume_setting_key, resume_value_to_store, should_autoscroll,
     };
     use trainchat_core::model::Movie;
     use trainchat_core::proto::MediaInfo;
@@ -7273,5 +7306,135 @@ mod tests {
         // Подтверждение исходного действия удаляет только её.
         PendingReply::clear_if_action(&store, "room-a", "n-1", now + 4);
         assert!(PendingReply::load(&store, now + 5).is_none());
+    }
+
+    // ── R08: сброс комнат, явный выход и поздние события ────────────────
+
+    #[test]
+    fn r08_reset_clears_saved_session_pending_reply_and_trust_before_old_action() {
+        use super::{PendingReplyDecision, decide_pending_reply};
+        use crate::session::{PendingReplyLoad, SAVED_SESSION_KEY};
+        use trainchat_core::crypto::pairing::PSK_SIZE;
+        use trainchat_core::crypto::room_id::room_id_of_psk;
+        use trainchat_core::model::RoomSummary;
+
+        let store = Store::open_in_memory().unwrap();
+        let psk = [9u8; PSK_SIZE];
+        let room_id = room_id_of_psk(&psk);
+        let now = 1_700_000_000_000;
+        store
+            .upsert_room(&RoomSummary {
+                id: room_id.clone(),
+                name: "Комната".into(),
+                role: Role::Host,
+                psk: Some(psk.to_vec()),
+                last_connected_at_millis: 1,
+                host_address: None,
+                port: 8988,
+                host_signing_key: None,
+            })
+            .unwrap();
+        let reply = r07_reply(&room_id, "n-old", "старый ответ", now);
+        assert!(reply.save(&store));
+        SavedSession::new(
+            Role::Host,
+            room_id.clone(),
+            "Комната".into(),
+            psk.to_vec(),
+            8988,
+            None,
+            None,
+            now,
+        )
+        .save(&store);
+        store
+            .set_setting(&format!("trusted_guests_v1:{room_id}"), "[\"guest\"]")
+            .unwrap();
+        store.set_setting("unrelated_setting", "keep").unwrap();
+
+        assert!(matches!(
+            store.clear_rooms().unwrap(),
+            CleanupOutcome::Clean
+        ));
+
+        // После сброса и «перезапуска»: ни сессии, ни ответа, ни доверия.
+        assert!(SavedSession::load(&store, now + 1).is_none());
+        assert!(PendingReply::load(&store, now + 1).is_none());
+        assert_eq!(
+            PendingReply::load_checked(&store, now + 1),
+            PendingReplyLoad::Missing
+        );
+        assert_eq!(store.setting(SAVED_SESSION_KEY).unwrap().as_deref(), None);
+        assert_eq!(
+            store
+                .setting(&format!("trusted_guests_v1:{room_id}"))
+                .unwrap(),
+            None
+        );
+        // Старый Intent после сброса не находит привязанного ответа.
+        assert_eq!(
+            decide_pending_reply(None, &store, &room_id, now + 2),
+            PendingReplyDecision::None
+        );
+        // Несвязанная настройка сохранена.
+        assert_eq!(
+            store.setting("unrelated_setting").unwrap().as_deref(),
+            Some("keep")
+        );
+    }
+
+    #[test]
+    fn r08_explicit_exit_keeps_history_and_trust_but_clears_pending_reply() {
+        let store = Store::open_in_memory().unwrap();
+        let now = 1_700_000_000_000;
+        let room_id = "room-exit";
+        store
+            .upsert_room(&trainchat_core::model::RoomSummary {
+                id: room_id.into(),
+                name: "Комната".into(),
+                role: Role::Host,
+                psk: Some(vec![4u8; 32]),
+                last_connected_at_millis: 1,
+                host_address: None,
+                port: 8988,
+                host_signing_key: None,
+            })
+            .unwrap();
+        let message = ChatMessage::new_text("m1", room_id, "история", 1, true);
+        store.upsert_message(&message).unwrap();
+        let reply = r07_reply(room_id, "n-exit", "неотправленный", now);
+        assert!(reply.save(&store));
+        store
+            .set_setting(&format!("trusted_guests_v1:{room_id}"), "[\"trusted\"]")
+            .unwrap();
+        SavedSession::new(
+            Role::Host,
+            room_id.into(),
+            "Комната".into(),
+            vec![4u8; 32],
+            8988,
+            None,
+            None,
+            now,
+        )
+        .save(&store);
+
+        // R08: явный выход делает clear_transient_session_state() —
+        // PendingReply::clear + SavedSession::clear, но НЕ clear_rooms.
+        PendingReply::clear(&store);
+        SavedSession::clear(&store);
+
+        assert!(PendingReply::load(&store, now + 1).is_none());
+        assert!(SavedSession::load(&store, now + 1).is_none());
+        // История сообщений, комнаты и доверие сохранены.
+        assert_eq!(store.load_messages(room_id).unwrap(), vec![message]);
+        assert_eq!(store.rooms().unwrap().len(), 1);
+        assert_eq!(
+            store
+                .setting(&format!("trusted_guests_v1:{room_id}"))
+                .unwrap()
+                .as_deref(),
+            Some("[\"trusted\"]")
+        );
     }
 }
