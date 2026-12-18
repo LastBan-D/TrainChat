@@ -48,7 +48,11 @@ API 31 and API 36; both completed boot and Package Manager checks.
   verifies invalid/extra arguments make no changes, no-argument debug mode,
   `--locked` propagation, ABI output replacement after success, correct debug
   Gradle task, and preservation of existing JNI inputs when native compilation
-  fails. The harness is now part of the CI Android job.
+  fails after creating the first ABI output. The harness is now part of the CI
+  Android job.
+- `scripts/verify-android-apk-libs.sh` passed on both existing variants. Each
+  APK contains `libtrainchat_app.so` and `libc++_shared.so` for arm64-v8a and
+  x86_64; it is now run in CI after the debug and test-key release builds.
 - A03.2 cold-cache attempt: `cargo +1.96 fetch --locked` populated a new,
   previously empty Cargo home. The new target directory then failed while
   downloading Slint's Skia 0.157 prebuilt from GitHub (`curl` Schannel error

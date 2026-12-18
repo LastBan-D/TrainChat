@@ -154,6 +154,9 @@ jobs:
       - name: Build debug APK
         run: bash scripts/build-android.sh debug
 
+      - name: Verify debug APK ABI libraries
+        run: bash scripts/verify-android-apk-libs.sh android/app/build/outputs/apk/debug/app-debug.apk
+
       # SHA-256 публикуется вместе с APK: по нему проверяют артефакт релиза.
       - name: Compute APK SHA-256
         run: |

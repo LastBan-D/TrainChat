@@ -20,9 +20,6 @@ set -euo pipefail
 args="$*"
 printf '%s\n' "$args" >> "${CARGO_CALLS:?}"
 [[ "$args" == *' --locked '* ]] || { echo 'cargo invocation is missing --locked' >&2; exit 81; }
-if [[ "${FAKE_CARGO_FAIL:-0}" == 1 ]]; then
-    exit 82
-fi
 out=''
 previous=''
 for arg in "$@"; do
@@ -30,8 +27,12 @@ for arg in "$@"; do
     previous="$arg"
 done
 [[ -n "$out" ]] || { echo 'cargo invocation has no output directory' >&2; exit 83; }
-mkdir -p "$out/arm64-v8a" "$out/x86_64"
+mkdir -p "$out/arm64-v8a"
 printf 'arm64\n' > "$out/arm64-v8a/libtrainchat_app.so"
+if [[ "${FAKE_CARGO_FAIL_AFTER_ABI:-0}" == 1 ]]; then
+    exit 82
+fi
+mkdir -p "$out/x86_64"
 printf 'x86_64\n' > "$out/x86_64/libtrainchat_app.so"
 STUB
 chmod +x "$home/.cargo/bin/cargo"
@@ -83,9 +84,9 @@ grep -q 'assembleDebug' "$GRADLE_CALLS"
 [[ "$(wc -l < "$CARGO_CALLS")" -eq 1 ]]
 
 before="$(find "$fixture/android/app/src/main/jniLibs" -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum)"
-export FAKE_CARGO_FAIL=1
+export FAKE_CARGO_FAIL_AFTER_ABI=1
 expect_exit 82 bash "$fixture/scripts/build-android.sh" release
-unset FAKE_CARGO_FAIL
+unset FAKE_CARGO_FAIL_AFTER_ABI
 after="$(find "$fixture/android/app/src/main/jniLibs" -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum)"
 [[ "$before" == "$after" ]] || {
     echo 'failed native build changed JNI inputs' >&2

@@ -167,6 +167,9 @@ jobs:
           bash .github/scripts/verify-release-apk-rust.sh android/app/build/outputs/apk/release/app-release.apk \
             --version-code "$version_code" --version-name "$version_name" --cn "TrainChat CI"
 
+      - name: Verify release APK ABI libraries
+        run: bash scripts/verify-android-apk-libs.sh android/app/build/outputs/apk/release/app-release.apk
+
   # Автоматическая проверка production-подписи опубликованного Rust-APK.
   # Отпечаток сертификата публичный (не секрет); ключ в CI не передаётся.
   # RUST_PRODUCTION_CERT_SHA256 — Repository variable: при первом релизе 3.0.0
