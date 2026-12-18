@@ -4488,19 +4488,7 @@ impl AppController {
     /// PLAT-04: текст журнала одной строкой на запись. Адреса уже замаскированы
     /// `DiagnosticsLog` (`redact_addresses` при записи).
     fn diagnostics_text(&self) -> String {
-        self.diagnostics
-            .entries()
-            .iter()
-            .map(|entry| {
-                format!(
-                    "[{}] {} {}",
-                    format_clock(entry.timestamp_millis),
-                    entry.level.as_str(),
-                    entry.message
-                )
-            })
-            .collect::<Vec<_>>()
-            .join("\n")
+        format_diagnostics_text(&self.diagnostics.entries())
     }
 
     /// PLAT-04: «Поделиться журналом» — Android ACTION_SEND chooser; на
@@ -6116,6 +6104,21 @@ impl AppController {
     }
 }
 
+fn format_diagnostics_text(entries: &[trainchat_core::diagnostics::LogEntry]) -> String {
+    entries
+        .iter()
+        .map(|entry| {
+            format!(
+                "[{}] {} {}",
+                format_clock(entry.timestamp_millis),
+                entry.level.as_str(),
+                entry.message
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 fn register_callbacks(ui: &AppWindow) {
     ui.on_tick(|| {
         with_app(|app| app.tick());
@@ -6816,11 +6819,11 @@ mod tests {
         PendingReply, PreviewCache, Role, SavedSession, Store, UpdateCheckError,
         UpdateCheckOutcome, begin_update_check, chat_at_bottom, chat_date_label,
         chat_show_date_label, classify_latest_release, failed_resend_allowed,
-        is_legacy_pairing_code, media_info_of_movie, next_session_boundary, parse_app_version,
-        parse_latest_release, parse_release_fetch_result, parse_release_http_response,
-        plan_host_media, plan_media_scan, resume_position_restorable, resume_setting_key,
-        resume_value_to_store, room_endpoint_for_history_update, safe_error_code,
-        should_autoscroll,
+        format_diagnostics_text, is_legacy_pairing_code, media_info_of_movie,
+        next_session_boundary, parse_app_version, parse_latest_release, parse_release_fetch_result,
+        parse_release_http_response, plan_host_media, plan_media_scan, resume_position_restorable,
+        resume_setting_key, resume_value_to_store, room_endpoint_for_history_update,
+        safe_error_code, should_autoscroll,
     };
     use trainchat_core::model::Movie;
     use trainchat_core::proto::MediaInfo;
@@ -6831,6 +6834,50 @@ mod tests {
         assert_eq!(safe_error_code(&marker), "operation_failed");
         let protocol_error = trainchat_core::Error::protocol(marker);
         assert_eq!(safe_error_code(&protocol_error), "protocol_error");
+    }
+
+    #[test]
+    fn diagnostics_export_redacts_synthetic_private_markers_before_sharing() {
+        let log = trainchat_core::diagnostics::DiagnosticsLog::new(16);
+        for marker in [
+            "NAME_SYNTHETIC_9f7d",
+            "NETWORK_SYNTHETIC_9f7d",
+            "MESSAGE_SYNTHETIC_9f7d",
+            "192.0.2.41:8988",
+            "QR_SYNTHETIC_9f7d",
+            "PSK_SYNTHETIC_9f7d",
+            "PASSWORD_SYNTHETIC_9f7d",
+            "JAVA_EXCEPTION_SYNTHETIC_9f7d",
+        ] {
+            let safe = safe_error_code(&marker.to_string());
+            log.add(
+                trainchat_core::diagnostics::LogLevel::Warn,
+                &format!("operation: {safe}"),
+            );
+        }
+        log.add(
+            trainchat_core::diagnostics::LogLevel::Info,
+            "peer 192.0.2.41:8988",
+        );
+
+        let entries = log.entries();
+        let export = format_diagnostics_text(&entries);
+        assert_eq!(entries.len(), 9);
+        assert_eq!(export.lines().count(), 9);
+        assert!(export.contains("[redacted]:8988"));
+        assert_eq!(export.matches("operation: operation_failed").count(), 8);
+        for marker in [
+            "NAME_SYNTHETIC_9f7d",
+            "NETWORK_SYNTHETIC_9f7d",
+            "MESSAGE_SYNTHETIC_9f7d",
+            "192.0.2.41",
+            "QR_SYNTHETIC_9f7d",
+            "PSK_SYNTHETIC_9f7d",
+            "PASSWORD_SYNTHETIC_9f7d",
+            "JAVA_EXCEPTION_SYNTHETIC_9f7d",
+        ] {
+            assert!(!export.contains(marker), "private marker leaked: {marker}");
+        }
     }
 
     fn picked(name: &str, path: &str, size: Option<i64>, duration: Option<i64>) -> PickedVideo {

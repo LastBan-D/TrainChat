@@ -588,12 +588,7 @@ public final class NativeBridge {
         Runnable show = () -> {
             Context context = activity != null ? activity : appContext();
             if (context == null) return;
-            Intent send = new Intent(Intent.ACTION_SEND);
-            send.setType("text/plain");
-            if (title != null && !title.isEmpty()) {
-                send.putExtra(Intent.EXTRA_SUBJECT, title);
-            }
-            send.putExtra(Intent.EXTRA_TEXT, text == null ? "" : text);
+            Intent send = createShareIntent(title, text);
             Intent chooser = Intent.createChooser(send, title);
             if (activity == null) {
                 chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
@@ -610,6 +605,16 @@ public final class NativeBridge {
         } else {
             MAIN.post(show);
         }
+    }
+
+    static Intent createShareIntent(String title, String text) {
+        Intent send = new Intent(Intent.ACTION_SEND);
+        send.setType("text/plain");
+        if (title != null && !title.isEmpty()) {
+            send.putExtra(Intent.EXTRA_SUBJECT, title);
+        }
+        send.putExtra(Intent.EXTRA_TEXT, text == null ? "" : text);
+        return send;
     }
 
     /** PLAT-04: алиас shareText для журнала диагностики. */
