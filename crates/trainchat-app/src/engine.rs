@@ -480,6 +480,31 @@ impl NetworkEngine {
                     }
                     return;
                 }
+                // R09/R10: сокет из bind_host_listener_with_fallback создан
+                // через std::net::TcpListener и по умолчанию блокирующий.
+                // Tokio TcpListener::from_std (как и в start_host) требует
+                // nonblocking: иначе первый же accept в select! навсегда
+                // занимает worker и останавливает реактор/таймеры всего
+                // runtime (гость не получает ответ рукопожатия, JoinSet не
+                // будится).
+                if let Err(error) = bind.listener.set_nonblocking(true) {
+                    if wifi.is_some() {
+                        cfg.platform.stop_hotspot_for(generation);
+                    }
+                    send_log(
+                        &events,
+                        LogLevel::Warn,
+                        &format!("хост: не удалось перевести слушатель в неблокирующий режим: {error}"),
+                    );
+                    send_event(
+                        &events,
+                        AppEvent::HostStartFailed {
+                            generation,
+                            error: error.to_string(),
+                        },
+                    );
+                    return;
+                }
                 let listener = match TcpListener::from_std(bind.listener) {
                     Ok(listener) => listener,
                     Err(error) => {
@@ -542,6 +567,7 @@ impl NetworkEngine {
             let room_filter = room_filter_for_listener(listener_addr.ip(), cfg.platform.as_ref());
             let discovery_task = spawn_discovery_responder(
                 listener_addr.ip(),
+                preferred_port,
                 listener_addr.port(),
                 cfg.psk,
                 cfg.device_name.clone(),
@@ -905,8 +931,11 @@ impl NetworkEngine {
             }
             // Голоса по реакциям живут дольше одного TCP-соединения гостя.
             let reaction_authors: ReactionAuthors = Arc::new(Mutex::new(HashMap::new()));
-            // Текущий адрес хоста: после UDP-поиска (NET-03) может измениться.
+            // Текущий адрес хоста: после UDP-поиска (NET-03/R10) может измениться.
             let mut host_address = cfg.host_address.clone();
+            // R10: текущий известный TCP-порт (из QR/SavedSession); после
+            // аутентифицированного discovery-ответа v2 может обновиться.
+            let mut host_port = cfg.port;
             // Счётчик только для статуса UI: 0 — первое подключение.
             let mut attempt: u32 = 0;
             // Счётчик ошибок для backoff 1/2/4/8 и повтора поиска раз в 3.
@@ -929,7 +958,7 @@ impl NetworkEngine {
                 let connected = tokio::select! {
                     biased;
                     _ = shutdown_rx.changed() => None,
-                    result = guest_connect_once(&cfg, &host_address) => Some(result),
+                    result = guest_connect_once(&cfg, &host_address, host_port) => Some(result),
                 };
                 let Some(connected) = connected else {
                     break;
@@ -937,6 +966,10 @@ impl NetworkEngine {
                 match connected {
                     Ok((stream, host)) => {
                         let host_name = host.name.clone();
+                        // R10: ключ хоста уже проверен (pinned_host_key в
+                        // guest_connect_once) — только теперь сохраняем
+                        // фактический адрес/порт в SavedSession и комнате.
+                        persist_confirmed_guest_endpoint(&cfg, &host_address, host_port);
                         *peer_id.write().unwrap_or_else(|p| p.into_inner()) =
                             Some(HOST_ID.to_string());
                         send_log(
@@ -1025,7 +1058,10 @@ impl NetworkEngine {
                         LogLevel::Info,
                         "гость: повтор поиска хоста через UDP после 3 ошибок подключения",
                     );
-                    let target = cfg.platform.discovery_target(cfg.port);
+                    // R10: UDP-поиск идёт на стабильный известный порт
+                    // (cfg.port/последний подтверждённый); ответ v2 может
+                    // аутентифицированно сообщить новый TCP-порт fallback.
+                    let target = cfg.platform.discovery_target(host_port);
                     let found = tokio::select! {
                         biased;
                         _ = shutdown_rx.changed() => None,
@@ -1036,20 +1072,35 @@ impl NetworkEngine {
                             DISCOVERY_TIMEOUT,
                         ) => found,
                     };
+                    // R10: выход во время/после UDP-поиска не должен ждать
+                    // оставшийся backoff-сон.
+                    if *shutdown_rx.borrow() {
+                        break;
+                    }
                     if let Some(found) = found {
                         send_log(
                             &events,
                             LogLevel::Info,
                             &format!(
-                                "гость: хост найден через UDP: {} ({})",
-                                found.address, found.name
+                                "гость: хост найден через UDP: {}:{} ({})",
+                                found.address, found.port, found.name
                             ),
                         );
-                        if found.address != host_address {
+                        // Локальный кандидат для повторного connect; в
+                        // SavedSession попадёт только после успешного
+                        // подтверждённого подключения (см. выше).
+                        if found.address != host_address || found.port != host_port {
                             host_address = found.address;
+                            host_port = found.port;
                         }
                         // Хост ответил — пробуем сразу, не дожидаясь backoff.
                         delay = Duration::from_millis(100);
+                    } else {
+                        send_log(
+                            &events,
+                            LogLevel::Info,
+                            "гость: хост не найден через UDP — адрес и порт не изменены",
+                        );
                     }
                 }
                 tokio::select! {
@@ -1070,6 +1121,33 @@ impl NetworkEngine {
         });
 
         handle
+    }
+}
+
+/// R10: фиксирует ПОДТВЕРЖДЁННЫЙ (ключ хоста уже проверен в рукопожатии)
+/// адрес/порт гостевой сессии в SavedSession и записи комнаты. Кандидаты из
+/// UDP-поиска до успешного подключения сюда не попадают.
+fn persist_confirmed_guest_endpoint(cfg: &GuestConfig, host_address: &str, host_port: u16) {
+    let Ok(store) = cfg.store.lock() else {
+        return;
+    };
+    let now = now_millis();
+    let _ = crate::session::SavedSession::update_endpoint(
+        &store,
+        &cfg.room_id,
+        host_address,
+        host_port,
+        now,
+    );
+    if let Ok(rooms) = store.rooms()
+        && let Some(mut room) = rooms
+            .into_iter()
+            .find(|room| room.id == cfg.room_id && room.role == Role::Guest)
+        && (room.host_address.as_deref() != Some(host_address) || room.port != host_port)
+    {
+        room.host_address = Some(host_address.to_string());
+        room.port = host_port;
+        let _ = store.upsert_room(&room);
     }
 }
 
@@ -1248,27 +1326,35 @@ const DISCOVERY_MAX_PACKET: usize = 512;
 /// Как часто гость повторяет запрос с новым nonce, пока не истёк общий таймаут.
 const DISCOVERY_RESEND_INTERVAL: Duration = Duration::from_secs(1);
 
-/// Найденный через UDP хост (адрес и имя из подписанного HMAC ответа).
+/// Найденный через UDP хост (адрес, имя и TCP-порт из подписанного HMAC ответа).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DiscoveredHost {
     pub address: String,
     pub name: String,
+    /// R10: фактический TCP-порт хоста. Для legacy-ответа v1 без поля порта
+    /// равен известному гостю порту запроса.
+    pub port: u16,
 }
 
-/// Формат UDP-пакетов поиска хоста (NET-03, совместим с Kotlin
-/// `UdpDiscovery.kt`; аддитивно к протоколу v1). Пакеты — UTF-8 строки:
+/// Формат UDP-пакетов поиска хоста (NET-03/R10). Пакеты — UTF-8 строки:
 ///
 /// * запрос гостя:  `TC2Q|<nonce>|<hmac>`
 ///   `nonce` — 8 случайных байт в hex (16 символов),
 ///   `hmac = HMAC-SHA256(PSK, "TC2Q|<nonce>")` в hex (64 символа);
-/// * ответ хоста:   `TC2A|<nonce>|<name>|<address>|<hmac>`
-///   `name` — имя хоста (до 32 символов, `|` заменён пробелом),
-///   `address` — IPv4 хоста в десятичной записи,
-///   `hmac = HMAC-SHA256(PSK, "TC2A|<nonce>|<name>|<address>")` в hex.
+/// * legacy-ответ v1 (когда TCP-порт совпадает с известным UDP-портом):
+///   `TC2A|<nonce>|<name>|<address>|<hmac>`
+///   `hmac = HMAC-SHA256(PSK, "TC2A|<nonce>|<name>|<address>")`;
+/// * ответ v2 (занятый порт → TCP fallback): `TC2A|2|<nonce>|<name>|<address>|<tcp_port>|<hmac>`
+///   `hmac = HMAC-SHA256(PSK, "TC2A|2|<nonce>|<name>|<address>|<tcp_port>")`.
+///   `tcp_port` — фактический порт TCP-слушателя, аутентифицированный тем же
+///   HMAC(PSK); версии кроме 2 отклоняются.
 ///
-/// Гость проверяет nonce, HMAC и что `<address>` совпадает с IP-адресом
-/// источника UDP-ответа: привязать MAC-адрес к сокету на Android нельзя,
-/// поэтому привязываемся к IP ответа и дополнительно проверяем HMAC(PSK).
+/// UDP-ответчик хоста слушает стабильный предпочитаемый порт (порт из QR/
+/// SavedSession), даже если TCP ушёл на эфемерный fallback-порт.
+///
+/// Гость проверяет nonce, HMAC, диапазон порта и что `<address>` совпадает с
+/// IP-адресом источника UDP-ответа: привязать MAC-адрес к сокету на Android
+/// нельзя, поэтому привязываемся к IP ответа и дополнительно проверяем HMAC(PSK).
 fn discovery_hmac_hex(psk: &[u8], data: &str) -> String {
     hmac_sha256(psk, data.as_bytes())
         .iter()
@@ -1320,38 +1406,80 @@ pub(crate) fn build_discovery_answer(psk: &[u8], nonce: &str, name: &str, addres
     format!("{DISCOVERY_ANSWER_PREFIX}|{nonce}|{safe_name}|{address}|{mac}")
 }
 
-/// Проверяет ответ хоста: nonce, HMAC и совпадение `<address>` с IP
-/// источника пакета (как Kotlin `parseAnswer`: привязка к адресу ответа).
+/// R10: аутентифицированный ответ v2 с фактическим TCP-портом хоста.
+pub(crate) fn build_discovery_answer_v2(
+    psk: &[u8],
+    nonce: &str,
+    name: &str,
+    address: &str,
+    tcp_port: u16,
+) -> String {
+    let safe_name: String = name.replace('|', " ").chars().take(32).collect();
+    let mac = discovery_hmac_hex(
+        psk,
+        &format!("{DISCOVERY_ANSWER_PREFIX}|2|{nonce}|{safe_name}|{address}|{tcp_port}"),
+    );
+    format!("{DISCOVERY_ANSWER_PREFIX}|2|{nonce}|{safe_name}|{address}|{tcp_port}|{mac}")
+}
+
+/// Проверяет ответ хоста: nonce, HMAC, версию/порт и совпадение `<address>` с
+/// IP источника пакета. `known_port` — порт, на который гость отправлял
+/// запрос: используется как TCP-порт для legacy-ответа v1 без поля порта.
 pub(crate) fn parse_discovery_answer(
     psk: &[u8],
     expected_nonce: Option<&str>,
     text: &str,
     source: IpAddr,
+    known_port: u16,
 ) -> Option<DiscoveredHost> {
     let expected_nonce = expected_nonce?;
     let parts: Vec<&str> = text.split('|').collect();
-    if parts.len() != 5 || parts[0] != DISCOVERY_ANSWER_PREFIX {
+    if parts.first() != Some(&DISCOVERY_ANSWER_PREFIX) {
         return None;
     }
-    let nonce = parts[1];
+    let (nonce, name_part, address, port, mac, mac_payload) = match parts.as_slice() {
+        [_, nonce, name, address, mac] => (
+            *nonce,
+            *name,
+            *address,
+            known_port,
+            *mac,
+            format!("{DISCOVERY_ANSWER_PREFIX}|{nonce}|{name}|{address}"),
+        ),
+        [_, version, nonce, name, address, port_text, mac] => {
+            if *version != "2" {
+                // Неподдерживаемая (будущая) версия ответа отклоняется.
+                return None;
+            }
+            let port = port_text.parse::<u16>().ok()?;
+            if !(1024..=65535).contains(&port) {
+                return None;
+            }
+            (
+                *nonce,
+                *name,
+                *address,
+                port,
+                *mac,
+                format!("{DISCOVERY_ANSWER_PREFIX}|2|{nonce}|{name}|{address}|{port}"),
+            )
+        }
+        _ => return None,
+    };
     if nonce != expected_nonce {
         return None;
     }
-    let name: String = parts[2].chars().take(32).collect();
-    let address = parts[3];
     if address != source.to_string() {
         return None;
     }
-    let expected = discovery_hmac_hex(
-        psk,
-        &format!("{DISCOVERY_ANSWER_PREFIX}|{nonce}|{name}|{address}"),
-    );
-    if !discovery_constant_time_eq(&expected, parts[4]) {
+    let expected = discovery_hmac_hex(psk, &mac_payload);
+    if !discovery_constant_time_eq(&expected, mac) {
         return None;
     }
     Some(DiscoveredHost {
         address: address.to_string(),
-        name,
+        name: name_part.chars().take(32).collect(),
+        port,
     })
 }
 
@@ -1373,9 +1501,13 @@ async fn respond_discovery_on_socket(
     psk: [u8; 32],
     host_name: String,
     filter: RoomFilter,
+    tcp_port: u16,
     mut shutdown_rx: watch::Receiver<bool>,
 ) {
-    let bound_ip = socket.local_addr().ok().map(|address| address.ip());
+    let local_addr = socket.local_addr().ok();
+    let bound_ip = local_addr.map(|address| address.ip());
+    let udp_port = local_addr.map(|address| address.port()).unwrap_or(0);
+    let legacy_compatible = tcp_port == udp_port;
     let mut buffer = [0u8; DISCOVERY_MAX_PACKET];
     loop {
         tokio::select! {
@@ -1409,19 +1541,35 @@ async fn respond_discovery_on_socket(
                 let Some(answer_ip) = answer_ip else {
                     continue;
                 };
-                let answer =
-                    build_discovery_answer(&psk, &nonce, &host_name, &answer_ip.to_string());
+                let answer = if legacy_compatible {
+                    // Порт не менялся: старый формат v1 понимают и прежние
+                    // клиенты; новый гость возьмёт известный ему порт запроса.
+                    build_discovery_answer(&psk, &nonce, &host_name, &answer_ip.to_string())
+                } else {
+                    // R10: занятый порт → в подписанный ответ v2 кладём
+                    // фактический TCP-порт fallback-слушателя.
+                    build_discovery_answer_v2(
+                        &psk,
+                        &nonce,
+                        &host_name,
+                        &answer_ip.to_string(),
+                        tcp_port,
+                    )
+                };
                 let _ = socket.send_to(answer.as_bytes(), source).await;
             }
         }
     }
 }
 
-/// Запускает UDP-ответчик хоста на адресе слушателя (если он unspecified —
-/// на `0.0.0.0`). Ошибка bind не ломает комнату: TCP продолжает работать.
+/// Запускает UDP-ответчик хоста (R10): стабильный UDP-порт `udp_port` (порт
+/// из QR/SavedSession, даже если TCP ушёл на fallback `tcp_port`). Ошибка bind
+/// не ломает комнату: TCP продолжает работать.
+#[allow(clippy::too_many_arguments)]
 fn spawn_discovery_responder(
     bind_ip: IpAddr,
-    port: u16,
+    udp_port: u16,
+    tcp_port: u16,
     psk: [u8; 32],
     host_name: String,
     filter: RoomFilter,
@@ -1434,7 +1582,7 @@ fn spawn_discovery_responder(
         } else {
             IpAddr::V4(Ipv4Addr::UNSPECIFIED)
         };
-        let bind_addr = SocketAddr::new(bind_ip, port);
+        let bind_addr = SocketAddr::new(bind_ip, udp_port);
         let socket = match UdpSocket::bind(bind_addr).await {
             Ok(socket) => socket,
             Err(error) => {
@@ -1450,9 +1598,9 @@ fn spawn_discovery_responder(
         send_log(
             &events,
             LogLevel::Info,
-            &format!("хост: UDP-поиск хоста запущен на {bind_addr}"),
+            &format!("хост: UDP-поиск хоста запущен на {bind_addr} (TCP-порт {tcp_port})"),
         );
-        respond_discovery_on_socket(socket, psk, host_name, filter, shutdown_rx).await;
+        respond_discovery_on_socket(socket, psk, host_name, filter, tcp_port, shutdown_rx).await;
     })
 }
 
@@ -1484,8 +1632,13 @@ async fn find_host_with_socket(
             match timeout(remaining, socket.recv_from(&mut buffer)).await {
                 Ok(Ok((len, source))) => {
                     if let Ok(text) = std::str::from_utf8(&buffer[..len])
-                        && let Some(found) =
-                            parse_discovery_answer(psk, Some(&nonce), text, source.ip())
+                        && let Some(found) = parse_discovery_answer(
+                            psk,
+                            Some(&nonce),
+                            text,
+                            source.ip(),
+                            target.port(),
+                        )
                     {
                         return Some(found);
                     }
@@ -2572,8 +2725,9 @@ async fn connect_tcp(
 async fn guest_connect_once(
     cfg: &GuestConfig,
     host_address: &str,
+    host_port: u16,
 ) -> std::result::Result<(SecureStream<TcpStream>, HostInfo), ConnectFailure> {
-    let stream = connect_tcp(cfg.platform.as_ref(), host_address, cfg.port).await?;
+    let stream = connect_tcp(cfg.platform.as_ref(), host_address, host_port).await?;
     let _ = stream.set_nodelay(true);
 
     let mut secure = timeout(
@@ -4846,10 +5000,12 @@ mod tests {
             Some(nonce),
             &answer,
             IpAddr::V4(Ipv4Addr::new(192, 168, 43, 1)),
+            8988,
         )
         .expect("валидный ответ");
         assert_eq!(found.address, "192.168.43.1");
         assert_eq!(found.name, "Хост");
+        assert_eq!(found.port, 8988, "legacy-ответ сохраняет известный порт");
         // Чужой nonce (replay старого ответа) отклоняется.
         assert_eq!(
             parse_discovery_answer(
@@ -4857,6 +5013,7 @@ mod tests {
                 Some("fedcba9876543210"),
                 &answer,
                 IpAddr::V4(Ipv4Addr::new(192, 168, 43, 1)),
+                8988,
             ),
             None
         );
@@ -4867,6 +5024,7 @@ mod tests {
                 Some(nonce),
                 &answer,
                 IpAddr::V4(Ipv4Addr::new(192, 168, 43, 9)),
+                8988,
             ),
             None
         );
@@ -4877,6 +5035,7 @@ mod tests {
                 Some(nonce),
                 &answer,
                 IpAddr::V4(Ipv4Addr::new(192, 168, 43, 1)),
+                8988,
             ),
             None
         );
@@ -4887,9 +5046,127 @@ mod tests {
                 Some(nonce),
                 &tampered,
                 IpAddr::V4(Ipv4Addr::new(192, 168, 43, 2)),
+                8988,
             ),
             None
         );
+    }
+
+    // ── R10: версия ответа discovery, аутентифицированный TCP-порт ──────
+
+    #[test]
+    fn r10_discovery_format_reference_vectors_v1_v2_and_unsupported_version() {
+        let psk = [0x11u8; 32];
+        let nonce = "0123456789abcdef";
+        let source = IpAddr::V4(Ipv4Addr::new(192, 168, 43, 1));
+
+        // Эталон запроса: префикс и HMAC(PSK, "TC2Q|<nonce>") фиксированы.
+        let query = build_discovery_query(nonce, &psk);
+        assert_eq!(
+            query,
+            format!(
+                "TC2Q|{nonce}|{}",
+                discovery_hmac_hex(&psk, &format!("TC2Q|{nonce}"))
+            )
+        );
+        assert_eq!(parse_discovery_query(&query, &psk).as_deref(), Some(nonce));
+
+        // Legacy v1 (порт не менялся): 5 полей, порт — известный гостю.
+        let legacy = build_discovery_answer(&psk, nonce, "Хост", "192.168.43.1");
+        assert_eq!(legacy.split('|').count(), 5);
+        let parsed = parse_discovery_answer(&psk, Some(nonce), &legacy, source, 47632).unwrap();
+        assert_eq!(
+            parsed,
+            DiscoveredHost {
+                address: "192.168.43.1".into(),
+                name: "Хост".into(),
+                port: 47632,
+            }
+        );
+
+        // v2 с фактическим TCP-портом после fallback: 7 полей с версией 2.
+        let v2 = build_discovery_answer_v2(&psk, nonce, "Хост", "192.168.43.1", 51234);
+        assert_eq!(
+            v2,
+            format!(
+                "TC2A|2|{nonce}|Хост|192.168.43.1|51234|{}",
+                discovery_hmac_hex(&psk, &format!("TC2A|2|{nonce}|Хост|192.168.43.1|51234"))
+            )
+        );
+        let parsed = parse_discovery_answer(&psk, Some(nonce), &v2, source, 8988).unwrap();
+        assert_eq!(
+            parsed,
+            DiscoveredHost {
+                address: "192.168.43.1".into(),
+                name: "Хост".into(),
+                port: 51234,
+            }
+        );
+
+        // Подмена порта ломает HMAC(PSK) — новый порт не принимается.
+        let tampered_port = v2.replace("51234", "51235");
+        assert_eq!(
+            parse_discovery_answer(&psk, Some(nonce), &tampered_port, source, 8988),
+            None
+        );
+        // Некорректный/неподдерживаемый порт в v2.
+        for bad_port in ["0", "80", "65536", "abc", ""] {
+            let bad = build_discovery_answer_v2(&psk, nonce, "Хост", "192.168.43.1", 51234)
+                .replace("51234", bad_port);
+            assert_eq!(
+                parse_discovery_answer(&psk, Some(nonce), &bad, source, 8988),
+                None,
+                "порт {bad_port}"
+            );
+        }
+        // Неподдерживаемая версия ответа (3) отклоняется, а не читается как v2.
+        let future = format!(
+            "TC2A|3|{nonce}|Хост|192.168.43.1|51234|{}",
+            discovery_hmac_hex(&psk, &format!("TC2A|3|{nonce}|Хост|192.168.43.1|51234"))
+        );
+        assert_eq!(
+            parse_discovery_answer(&psk, Some(nonce), &future, source, 8988),
+            None
+        );
+        assert_eq!(
+            parse_discovery_answer(&psk, Some(nonce), "TC2A|2|too|short", source, 8988),
+            None
+        );
+        // v2 с чужим nonce/источником/PSK отклоняется так же, как v1.
+        assert_eq!(
+            parse_discovery_answer(&psk, Some("fedcba9876543210"), &v2, source, 8988),
+            None
+        );
+        assert_eq!(
+            parse_discovery_answer(
+                &psk,
+                Some(nonce),
+                &v2,
+                IpAddr::V4(Ipv4Addr::new(192, 168, 43, 9)),
+                8988
+            ),
+            None
+        );
+        assert_eq!(
+            parse_discovery_answer(&[0x22u8; 32], Some(nonce), &v2, source, 8988),
+            None
+        );
+    }
+
+    #[test]
+    fn r10_unreachable_discovery_returns_none_without_endpoint() {
+        // Свободный UDP-порт без ответчика: поиск истекает и возвращает None,
+        // не предлагая никакого нового адреса/порта.
+        let free = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let closed_port = free.local_addr().unwrap().port();
+        drop(free);
+        let engine = NetworkEngine::new().unwrap();
+        let target = SocketAddr::from(([127, 0, 0, 1], closed_port));
+        let found = engine.runtime().block_on(async move {
+            let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+            find_host_with_socket(socket, &[0x33u8; 32], target, Duration::from_millis(150)).await
+        });
+        assert_eq!(found, None);
     }
 
     // ── R06: dedup и ack только после согласованной записи в БД ─────────
@@ -5302,7 +5579,7 @@ mod tests {
         let mut buffer = [0u8; 512];
         let (len, source) = socket.recv_from(&mut buffer).unwrap();
         let text = std::str::from_utf8(&buffer[..len]).unwrap();
-        parse_discovery_answer(psk, Some(nonce), text, source.ip()).expect("валидный TC2A")
+        parse_discovery_answer(psk, Some(nonce), text, source.ip(), port).expect("валидный TC2A")
     }
 
     #[test]
@@ -5449,8 +5726,11 @@ mod tests {
         assert_eq!(payload.host_address.as_deref(), Some("127.0.0.2"));
         assert_eq!(artifacts.session.port, ready.port);
         assert_eq!(artifacts.room.port, ready.port);
-        let found = r09_discovery_probe(&ready.address, ready.port, &psk);
+        // R10: UDP-ответчик слушает стабильный предпочитаемый порт (старый),
+        // а v2-ответ сообщает фактический fallback-порт TCP.
+        let found = r09_discovery_probe(&ready.address, preferred, &psk);
         assert_eq!(found.address, "127.0.0.2");
+        assert_eq!(found.port, ready.port);
         drop(occupied);
         handle.stop();
     }

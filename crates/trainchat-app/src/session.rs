@@ -138,6 +138,36 @@ impl SavedSession {
         self.port = port;
         self
     }
+
+    /// R10: обновляет адрес/порт сохранённой гостевой сессии только после
+    /// ПОДТВЕРЖДЁННОГО подключения (ключ хоста проверен в рукопожатии).
+    /// Неподтверждённые discovery-кандидаты сюда не попадают. Метка
+    /// `saved_at_millis` не продлевается. `true` — запись относилась к этой
+    /// комнате и теперь актуальна.
+    pub fn update_endpoint(
+        store: &Store,
+        room_id: &str,
+        host_address: &str,
+        port: u16,
+        now_millis: i64,
+    ) -> bool {
+        let Some(mut saved) = Self::load(store, now_millis) else {
+            return false;
+        };
+        if saved.room_id != room_id || saved.role != Role::Guest {
+            return false;
+        }
+        if saved.host_address.as_deref() == Some(host_address) && saved.port == port {
+            return true;
+        }
+        if !validate_manual_host(host_address) || !(1024..=65535).contains(&port) {
+            return false;
+        }
+        saved.host_address = Some(host_address.to_string());
+        saved.port = port;
+        saved.save(store);
+        true
+    }
 }
 
 /// Быстрый ответ из уведомления, дождавшийся восстановления соединения
@@ -481,6 +511,55 @@ mod tests {
         // Подтверждённое действие очищается, и только оно.
         PendingReply::clear_if_action(&store, "room-1", "n-new", now + 60);
         assert!(PendingReply::load(&store, now + 70).is_none());
+    }
+
+    #[test]
+    fn saved_session_update_endpoint_only_for_confirmed_matching_guest_and_keeps_ttl() {
+        let store = Store::open_in_memory().unwrap();
+        let now = 1_700_000_000_000;
+        let saved = sample(Role::Guest, now);
+        saved.save(&store);
+        assert!(SavedSession::update_endpoint(
+            &store,
+            &saved.room_id,
+            "127.0.0.1",
+            51234,
+            now + 1_000
+        ));
+        let updated = SavedSession::load(&store, now + 2_000).unwrap();
+        assert_eq!(updated.host_address.as_deref(), Some("127.0.0.1"));
+        assert_eq!(updated.port, 51234);
+        assert_eq!(
+            updated.saved_at_millis, now,
+            "обновление endpoint не должно продлевать TTL"
+        );
+        // Чужая комната не меняется.
+        assert!(!SavedSession::update_endpoint(
+            &store,
+            "другая-комната",
+            "127.0.0.1",
+            40000,
+            now + 3_000
+        ));
+        assert_eq!(SavedSession::load(&store, now + 4_000).unwrap().port, 51234);
+        // Некорректный адрес/порт отклоняются.
+        assert!(!SavedSession::update_endpoint(
+            &store,
+            &saved.room_id,
+            "bad host",
+            80,
+            now + 5_000
+        ));
+        // Хост-сессия не обновляется как гостевая.
+        let host = sample(Role::Host, now);
+        host.save(&store);
+        assert!(!SavedSession::update_endpoint(
+            &store,
+            &host.room_id,
+            "127.0.0.1",
+            50000,
+            now + 6_000
+        ));
     }
 
     #[test]

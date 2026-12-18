@@ -16,7 +16,7 @@ use trainchat_app::engine::{
 };
 use trainchat_app::events::{AppEvent, ConnectionStatus, now_millis};
 use trainchat_app::platform::{EventQueue, Platform, PlatformEvent, WifiCredentials};
-use trainchat_app::session::PendingReply;
+use trainchat_app::session::{PendingReply, SavedSession};
 use trainchat_app::settings::AppSettings;
 use trainchat_core::crypto::identity::{DeviceSigner, SoftwareIdentity};
 use trainchat_core::crypto::pairing::PairingPayload;
@@ -43,9 +43,20 @@ struct TestPlatform {
     player: Mutex<PlayerState>,
     fail_connect_wifi: AtomicBool,
     fail_bind_socket: AtomicBool,
+    /// R10: явный адрес привязки хоста и адрес назначения UDP-поиска.
+    bind_ip: Mutex<Option<String>>,
+    discovery_host: Mutex<Option<std::net::IpAddr>>,
 }
 
 impl TestPlatform {
+    fn set_bind_ip(&self, ip: &str) {
+        *self.bind_ip.lock().unwrap() = Some(ip.to_string());
+    }
+
+    fn set_discovery_host(&self, ip: std::net::IpAddr) {
+        *self.discovery_host.lock().unwrap() = Some(ip);
+    }
+
     fn set_wifi_failures(&self, fail: bool) {
         self.fail_connect_wifi
             .store(fail, std::sync::atomic::Ordering::SeqCst);
@@ -60,6 +71,8 @@ impl TestPlatform {
             events: EventQueue::default(),
             fail_connect_wifi: AtomicBool::new(false),
             fail_bind_socket: AtomicBool::new(false),
+            bind_ip: Mutex::new(None),
+            discovery_host: Mutex::new(None),
             player: Mutex::new(PlayerState {
                 speed: 1.0,
                 duration_ms: 0,
@@ -106,6 +119,20 @@ impl Platform for TestPlatform {
         !self
             .fail_bind_socket
             .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn host_bind_address(&self) -> Option<String> {
+        if let Some(ip) = self.bind_ip.lock().unwrap().clone() {
+            return Some(ip);
+        }
+        self.local_address()
+    }
+
+    fn discovery_target(&self, port: u16) -> std::net::SocketAddr {
+        if let Some(ip) = *self.discovery_host.lock().unwrap() {
+            return std::net::SocketAddr::new(ip, port);
+        }
+        std::net::SocketAddr::from(([255, 255, 255, 255], port))
     }
 
     fn player_load(&self, path: &str) {
@@ -2716,4 +2743,401 @@ fn pending_reply_survives_store_reopen_and_handle_clears_it_after_send() {
 
     guest_handle.stop();
     std::thread::sleep(Duration::from_millis(200));
+}
+
+// ── R10: занятый порт, стабильный UDP-поиск и подтверждённый endpoint ────
+
+struct OccupiedTcpPort {
+    port: u16,
+    stop: Arc<AtomicBool>,
+    handles: Vec<std::thread::JoinHandle<()>>,
+}
+
+impl OccupiedTcpPort {
+    fn new() -> Self {
+        Self::bind_on(0)
+    }
+
+    fn at(port: u16) -> Self {
+        Self::bind_on(port)
+    }
+
+    fn bind_on(port: u16) -> Self {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            match std::net::TcpListener::bind(("0.0.0.0", port)) {
+                Ok(wildcard) => {
+                    let chosen = wildcard.local_addr().unwrap().port();
+                    let mut listeners = vec![wildcard];
+                    // На Windows 0.0.0.0 и 127.0.0.1 могут не конфликтовать —
+                    // занимаем обе ветки, чтобы порт был точно занят.
+                    if let Ok(specific) = std::net::TcpListener::bind(("127.0.0.1", chosen)) {
+                        listeners.push(specific);
+                    }
+                    let stop = Arc::new(AtomicBool::new(false));
+                    let mut handles = Vec::new();
+                    for listener in listeners {
+                        listener.set_nonblocking(true).unwrap();
+                        let stop = stop.clone();
+                        handles.push(std::thread::spawn(move || {
+                            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                                match listener.accept() {
+                                    // Быстрый обрыв: рукопожатие гостя падает
+                                    // сразу, без 10-секундного таймаута.
+                                    Ok((stream, _)) => drop(stream),
+                                    Err(_) => std::thread::sleep(Duration::from_millis(5)),
+                                }
+                            }
+                        }));
+                    }
+                    return Self {
+                        port: chosen,
+                        stop,
+                        handles,
+                    };
+                }
+                Err(_) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                Err(error) => panic!("не удалось занять тестовый порт {port}: {error}"),
+            }
+        }
+    }
+}
+
+impl Drop for OccupiedTcpPort {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        for handle in self.handles.drain(..) {
+            let _ = handle.join();
+        }
+    }
+}
+
+fn r10_guest_settings() -> Arc<Mutex<AppSettings>> {
+    guest_settings()
+}
+
+#[test]
+fn r10_busy_port_discovery_with_old_port_updates_guest_and_saved_session_twice() {
+    use trainchat_core::model::RoomSummary;
+
+    let dir = tempfile::tempdir().unwrap();
+    let host_identity: Arc<dyn DeviceSigner> = Arc::new(SoftwareIdentity::generate());
+    let guest_identity: Arc<dyn DeviceSigner> = Arc::new(SoftwareIdentity::generate());
+    let host_platform = TestPlatform::new(host_identity.clone(), dir.path().join("host"));
+    host_platform.set_bind_ip("127.0.0.1");
+    let guest_platform = TestPlatform::new(guest_identity.clone(), dir.path().join("guest"));
+    guest_platform.set_discovery_host(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST));
+    let psk = [0x6au8; 32];
+    let room_id = room_id_of_psk(&psk);
+    let now = now_millis();
+
+    // Восстановление №1: предпочитаемый порт P1 занят чужим TCP-листенером.
+    let occupied1 = OccupiedTcpPort::new();
+    let p1 = occupied1.port;
+    let host_store = Arc::new(Mutex::new(Store::open_in_memory().unwrap()));
+    host_store
+        .lock()
+        .unwrap()
+        .upsert_room(&RoomSummary {
+            id: room_id.clone(),
+            name: "Комната".into(),
+            role: Role::Host,
+            psk: Some(psk.to_vec()),
+            last_connected_at_millis: now,
+            host_address: Some("127.0.0.1".into()),
+            port: p1,
+            host_signing_key: None,
+        })
+        .unwrap();
+    let guest_store = Arc::new(Mutex::new(Store::open_in_memory().unwrap()));
+    {
+        let store = guest_store.lock().unwrap();
+        store
+            .upsert_room(&RoomSummary {
+                id: room_id.clone(),
+                name: "Комната".into(),
+                role: Role::Guest,
+                psk: Some(psk.to_vec()),
+                last_connected_at_millis: now,
+                host_address: Some("127.0.0.1".into()),
+                port: p1,
+                host_signing_key: Some(host_identity.public_key()),
+            })
+            .unwrap();
+        SavedSession::new(
+            Role::Guest,
+            room_id.clone(),
+            "Комната".into(),
+            psk.to_vec(),
+            p1,
+            Some("127.0.0.1".into()),
+            Some(host_identity.public_key()),
+            now,
+        )
+        .save(&store);
+    }
+
+    let engine = NetworkEngine::new().unwrap();
+    let (host_tx, mut host_rx) = mpsc::unbounded_channel();
+    let host_handle = engine.start_host_auto(
+        HostConfig {
+            room_id: room_id.clone(),
+            psk,
+            device_name: "Хост R10".into(),
+            identity: host_identity.clone(),
+            platform: host_platform.clone(),
+            store: host_store.clone(),
+            settings: Arc::new(Mutex::new(AppSettings::default())),
+            events: host_tx,
+        },
+        p1,
+    );
+    let host_ready = wait_for(&mut host_rx, Duration::from_secs(5), |event| match event {
+        AppEvent::HostReady(ready) => Some(ready.clone()),
+        _ => None,
+    })
+    .expect("хост не опубликовал HostReady");
+    let p2 = host_ready.port;
+    assert_ne!(p2, p1, "занятый порт обязан уйти в fallback");
+    assert!(host_ready.used_fallback_port);
+    assert_eq!(host_ready.address, "127.0.0.1");
+
+    let (guest_tx, mut guest_rx) = mpsc::unbounded_channel();
+    let guest_handle = engine.start_guest(GuestConfig {
+        room_id: room_id.clone(),
+        psk,
+        host_address: "127.0.0.1".into(),
+        port: p1, // гость знает только старый порт P1
+        device_name: "Гость R10".into(),
+        device_id: "guest-r10".into(),
+        identity: guest_identity.clone(),
+        pinned_host_key: Some(host_identity.public_key()),
+        platform: guest_platform.clone(),
+        store: guest_store.clone(),
+        settings: r10_guest_settings(),
+        events: guest_tx,
+        app_backgrounded: Arc::new(AtomicBool::new(false)),
+    });
+
+    // Гость нашёл хост через UDP на P1, подключился к P2 и ждёт approve.
+    let join_name = next_join_request(&mut host_rx);
+    assert_eq!(join_name, "Гость R10");
+    // До подтверждения (Welcome с проверенным ключом хоста ещё не получен)
+    // новый порт НЕ сохраняется в SavedSession и комнате.
+    {
+        let store = guest_store.lock().unwrap();
+        assert_eq!(
+            SavedSession::load(&store, now_millis() + 1_000)
+                .unwrap()
+                .port,
+            p1,
+            "неподтверждённый discovery-порт не должен сохраняться"
+        );
+        let room = store
+            .rooms()
+            .unwrap()
+            .into_iter()
+            .find(|room| room.id == room_id)
+            .unwrap();
+        assert_eq!(room.port, p1);
+    }
+    assert!(host_handle.resolve_join(true));
+    assert!(
+        wait_for(&mut guest_rx, Duration::from_secs(8), |event| {
+            matches!(event, AppEvent::PeerJoined { name, .. } if name == "Хост R10").then_some(())
+        })
+        .is_some(),
+        "гость не подключился к fallback-порту через discovery"
+    );
+    {
+        let store = guest_store.lock().unwrap();
+        let saved = SavedSession::load(&store, now_millis() + 1_000).unwrap();
+        assert_eq!(
+            saved.port, p2,
+            "SavedSession обязан получить P2 после подключения"
+        );
+        assert_eq!(saved.host_address.as_deref(), Some("127.0.0.1"));
+        let room = store
+            .rooms()
+            .unwrap()
+            .into_iter()
+            .find(|room| room.id == room_id)
+            .unwrap();
+        assert_eq!(room.port, p2);
+        assert_eq!(room.host_address.as_deref(), Some("127.0.0.1"));
+    }
+    // Успешный обмен сообщениями на fallback-порту.
+    let (chat, _) = trainchat_app::engine::build_image_messages(
+        &*guest_identity,
+        "guest-r10",
+        &guest_identity.public_key(),
+        "r10-msg-1",
+        "привет через discovery",
+        now_millis(),
+        None,
+        None,
+    )
+    .unwrap();
+    assert!(guest_handle.send(chat));
+    assert!(
+        wait_for(&mut host_rx, Duration::from_secs(5), |event| match event {
+            AppEvent::MessageUpsert { message } if message.id == "r10-msg-1" => Some(()),
+            _ => None,
+        })
+        .is_some(),
+        "хост не получил сообщение гостя на fallback-порту"
+    );
+
+    guest_handle.stop();
+    host_handle.stop();
+    drop(occupied1);
+    std::thread::sleep(Duration::from_millis(300));
+
+    // Восстановление №2: гость знает уже P2 (из SavedSession), а P2 снова
+    // занят → хост уходит на P3; discovery на P2 обязан сообщить P3.
+    let occupied2 = OccupiedTcpPort::at(p2);
+    let (host_tx2, mut host_rx2) = mpsc::unbounded_channel();
+    let host_handle2 = engine.start_host_auto(
+        HostConfig {
+            room_id: room_id.clone(),
+            psk,
+            device_name: "Хост R10".into(),
+            identity: host_identity.clone(),
+            platform: host_platform.clone(),
+            store: host_store.clone(),
+            settings: Arc::new(Mutex::new(AppSettings::default())),
+            events: host_tx2,
+        },
+        p2,
+    );
+    let host_ready2 = wait_for(&mut host_rx2, Duration::from_secs(5), |event| match event {
+        AppEvent::HostReady(ready) => Some(ready.clone()),
+        _ => None,
+    })
+    .expect("второй хост не опубликовал HostReady");
+    let p3 = host_ready2.port;
+    assert_ne!(p3, p2, "второй занятый порт тоже обязан уйти в fallback");
+    assert!(host_ready2.used_fallback_port);
+
+    let saved_port = {
+        let store = guest_store.lock().unwrap();
+        SavedSession::load(&store, now_millis() + 1_000)
+            .unwrap()
+            .port
+    };
+    assert_eq!(
+        saved_port, p2,
+        "перед вторым восстановлением гость знает P2"
+    );
+    let (guest_tx2, mut guest_rx2) = mpsc::unbounded_channel();
+    let guest_handle2 = engine.start_guest(GuestConfig {
+        room_id: room_id.clone(),
+        psk,
+        host_address: "127.0.0.1".into(),
+        port: saved_port,
+        device_name: "Гость R10".into(),
+        device_id: "guest-r10".into(),
+        identity: guest_identity.clone(),
+        pinned_host_key: Some(host_identity.public_key()),
+        platform: guest_platform.clone(),
+        store: guest_store.clone(),
+        settings: r10_guest_settings(),
+        events: guest_tx2,
+        app_backgrounded: Arc::new(AtomicBool::new(false)),
+    });
+    let join_name2 = next_join_request(&mut host_rx2);
+    assert_eq!(join_name2, "Гость R10");
+    // И снова до подтверждения порт P2 не заменяется на P3.
+    {
+        let store = guest_store.lock().unwrap();
+        assert_eq!(
+            SavedSession::load(&store, now_millis() + 1_000)
+                .unwrap()
+                .port,
+            p2
+        );
+    }
+    assert!(host_handle2.resolve_join(true));
+    assert!(
+        wait_for(&mut guest_rx2, Duration::from_secs(8), |event| {
+            matches!(event, AppEvent::PeerJoined { name, .. } if name == "Хост R10").then_some(())
+        })
+        .is_some(),
+        "гость не подключился ко второму fallback-порту"
+    );
+    {
+        let store = guest_store.lock().unwrap();
+        let saved = SavedSession::load(&store, now_millis() + 1_000).unwrap();
+        assert_eq!(saved.port, p3, "SavedSession обязан получить P3");
+        assert_eq!(saved.host_address.as_deref(), Some("127.0.0.1"));
+        let room = store
+            .rooms()
+            .unwrap()
+            .into_iter()
+            .find(|room| room.id == room_id)
+            .unwrap();
+        assert_eq!(room.port, p3);
+    }
+    guest_handle2.stop();
+    host_handle2.stop();
+    drop(occupied2);
+    std::thread::sleep(Duration::from_millis(200));
+}
+
+#[test]
+fn r10_guest_stops_promptly_while_waiting_for_discovery() {
+    let dir = tempfile::tempdir().unwrap();
+    let identity: Arc<dyn DeviceSigner> = Arc::new(SoftwareIdentity::generate());
+    let platform = TestPlatform::new(identity.clone(), dir.path().join("guest"));
+    platform.set_discovery_host(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST));
+    let closed = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let closed_port = closed.local_addr().unwrap().port();
+    drop(closed);
+    let store = Arc::new(Mutex::new(Store::open_in_memory().unwrap()));
+    let engine = NetworkEngine::new().unwrap();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let handle = engine.start_guest(GuestConfig {
+        room_id: room_id_of_psk(&[0x6bu8; 32]),
+        psk: [0x6bu8; 32],
+        host_address: "127.0.0.1".into(),
+        port: closed_port,
+        device_name: "Гость".into(),
+        device_id: "guest-stop".into(),
+        identity,
+        pinned_host_key: None,
+        platform,
+        store,
+        settings: guest_settings(),
+        events: tx,
+        app_backgrounded: Arc::new(AtomicBool::new(false)),
+    });
+    assert!(
+        wait_for(&mut rx, Duration::from_secs(10), |event| match event {
+            AppEvent::Log { message, .. } if message.contains("повтор поиска хоста через UDP") =>
+            {
+                Some(())
+            }
+            _ => None,
+        })
+        .is_some(),
+        "гость не дошёл до UDP-поиска"
+    );
+    let started = Instant::now();
+    handle.stop();
+    assert!(
+        wait_for(&mut rx, Duration::from_secs(1), |event| match event {
+            AppEvent::Log { message, .. } if message.contains("гость: остановлено") =>
+                Some(()),
+            _ => None,
+        })
+        .is_some(),
+        "stop() должен прервать поиск/сон без ожидания backoff"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "остановка заняла {:?}",
+        started.elapsed()
+    );
 }
