@@ -1,16 +1,16 @@
 # Матрица переноса тестов TrainChat
 
-Срез `51d491d` · [план A06](../rust-rewrite-migration-plan.md). У 75 наборов JVM указано число выполненных тестов из XML `:app:testDebugUnitTest`. Суммарно 513, пропусков и падений нет. В первых пяти строках указано число аннотаций `@Test` для Android, эти 16 тестов на устройстве не запускались. Три файла поддерживают окружение.
+Срез `51d491d` · [план A06](../rust-rewrite-migration-plan.md). У 75 наборов JVM указано число выполненных тестов из XML `:app:testDebugUnitTest`. Суммарно 513, пропусков и падений нет. В пяти строках androidTest указано число аннотаций `@Test` для Android, эти 16 тестов в AVD не запускались. Три файла поддерживают окружение.
 
-Последняя колонка пока открыта. Указанный ID задаёт место переноса. Для закрытия вписать конкретные тесты Rust/Android и ссылку на результат или основание исключения по D-03/D-04. Разделить строку, если методы проверяют разные сценарии. Для legacy-истории проверить отказ от импорта и сохранность данных 2.x. Перед удалением старого дерева заменить относительные ссылки на ссылки на этот SHA.
+Последнюю колонку заполняет агент по автоматическим результатам. Указанный ID задаёт место переноса. Для закрытия вписать конкретные тесты Rust/Android и ссылку на результат или основание исключения по D-03/D-04. Разделить строку, если методы проверяют разные сценарии. Для legacy-истории проверить отказ от импорта и сохранность данных 2.x. Перед удалением старого дерева заменить относительные ссылки на ссылки на этот SHA.
 
 | Файл Kotlin | Тестов | Куда переносить | Эквивалент и доказательство |
 |---|---:|---|---|
-| [MainActivitySmokeTest](../../app/src/androidTest/java/dev/trainchat/MainActivitySmokeTest.kt) | 8 на устройстве | B02, B05, B06 | — |
-| [MultiRoomHistoryTest](../../app/src/androidTest/java/dev/trainchat/data/MultiRoomHistoryTest.kt) | 3 на устройстве | C01, D07–D09 | — |
-| [ReleasedHistoryMigrationTest](../../app/src/androidTest/java/dev/trainchat/data/ReleasedHistoryMigrationTest.kt) | 2 на устройстве | C01–C04, C07 | — |
-| [MediaLibraryStoreStrictModeTest](../../app/src/androidTest/java/dev/trainchat/media/MediaLibraryStoreStrictModeTest.kt) | 1 на устройстве | E01–E03 | — |
-| [PlaybackControllerReleaseTest](../../app/src/androidTest/java/dev/trainchat/media/PlaybackControllerReleaseTest.kt) | 2 на устройстве | E04, E05, E09 | — |
+| [MainActivitySmokeTest](../../app/src/androidTest/java/dev/trainchat/MainActivitySmokeTest.kt) | 8 в AVD | B02, B05, B06 | — |
+| [MultiRoomHistoryTest](../../app/src/androidTest/java/dev/trainchat/data/MultiRoomHistoryTest.kt) | 3 в AVD | C01, D07–D09 | — |
+| [ReleasedHistoryMigrationTest](../../app/src/androidTest/java/dev/trainchat/data/ReleasedHistoryMigrationTest.kt) | 2 в AVD | C01–C04, C07 | — |
+| [MediaLibraryStoreStrictModeTest](../../app/src/androidTest/java/dev/trainchat/media/MediaLibraryStoreStrictModeTest.kt) | 1 в AVD | E01–E03 | — |
+| [PlaybackControllerReleaseTest](../../app/src/androidTest/java/dev/trainchat/media/PlaybackControllerReleaseTest.kt) | 2 в AVD | E04, E05, E09 | — |
 | [TestTrainChatApplication](../../app/src/test/java/dev/trainchat/TestTrainChatApplication.kt) | фикстура | B01, B04 | — |
 | [ChatImageStorageTest](../../app/src/test/java/dev/trainchat/chat/ChatImageStorageTest.kt) | 2 | C01, D07–D09 | — |
 | [ChatRepositoryTest](../../app/src/test/java/dev/trainchat/chat/ChatRepositoryTest.kt) | 72 | C01, D07–D09 | — |
