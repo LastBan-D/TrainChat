@@ -52,7 +52,7 @@ bash scripts/build-android.sh debug
 - Для сборки APK нужны JDK 21, NDK `28.2.13676358`, platform `android-36`,
   build-tools `37.0.0`, `cargo-ndk` и таргеты
   `aarch64-linux-android`/`x86_64-linux-android` (подробности — в
-  `docs/rust-rewrite-migration-plan.md`, задачи CI-01/CI-05/CI-08).
+  `docs/rust-rewrite-migration-plan.md`, раздел 1 и этап A).
 - Готовый APK — в `android/app/build/outputs/apk/`; те же шаги выполняет
   `.github/workflows/rust-ci.yml`.
 
