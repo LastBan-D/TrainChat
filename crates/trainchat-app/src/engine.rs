@@ -4642,16 +4642,27 @@ impl ChatReceiver {
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             for id in ids {
-                // Сообщение может быть ещё не сохранено движком (например,
-                // отправлено через SessionHandle). Тогда применяем ack как есть:
-                // адресат уже проверен подписью поля `to`.
-                if let Some(message) = store.message(&self.room_id, &id).ok().flatten() {
-                    if !message.is_mine || message.is_system || message.deleted {
-                        continue;
+                // R27.3: различаем «сообщение ещё не сохранено» (Ok(None))
+                // и ошибку чтения БД (Err). Ошибка не должна применяться
+                // как подтверждение и менять статус/уведомления.
+                match store.message_meta(&self.room_id, &id) {
+                    Ok(Some(meta)) => {
+                        if !meta.is_mine || meta.is_system || meta.deleted {
+                            continue;
+                        }
+                        // Повторный delivered-ack из старой сессии не должен
+                        // откатывать уже прочитанное сообщение.
+                        if !read && meta.status == MessageStatus::Read {
+                            continue;
+                        }
                     }
-                    // Повторный delivered-ack из старой сессии не должен
-                    // откатывать уже прочитанное сообщение.
-                    if !read && message.status == MessageStatus::Read {
+                    Ok(None) => {
+                        // Сообщение может быть ещё не сохранено движком (например,
+                        // отправлено через SessionHandle). Тогда применяем ack как есть:
+                        // адресат уже проверен подписью поля `to`.
+                    }
+                    Err(_) => {
+                        self.log(LogLevel::Warn, "чат: ошибка чтения сообщения для ack");
                         continue;
                     }
                 }
@@ -4692,15 +4703,25 @@ impl ChatReceiver {
             self.log(LogLevel::Warn, "чат: подпись правки не сошлась");
             return false;
         }
-        let target = {
-            let Ok(store) = self.store.lock() else {
+        // R27.1/R27.3: для проверки авторства достаточно метаданных; ошибка
+        // чтения явно отличается от отсутствующего сообщения.
+        let meta_result = match self.store.lock() {
+            Ok(store) => store.message_meta(&self.room_id, &id),
+            Err(_) => {
+                self.log(LogLevel::Warn, "чат: хранилище недоступно для правки");
                 return false;
-            };
-            store.message(&self.room_id, &id).ok().flatten()
+            }
         };
-        let Some(target) = target else {
-            self.log(LogLevel::Warn, "чат: правка несуществующего сообщения");
-            return false;
+        let target = match meta_result {
+            Ok(Some(meta)) => meta,
+            Ok(None) => {
+                self.log(LogLevel::Warn, "чат: правка несуществующего сообщения");
+                return false;
+            }
+            Err(_) => {
+                self.log(LogLevel::Warn, "чат: ошибка чтения сообщения для правки");
+                return false;
+            }
         };
         let author = sender_id.as_deref();
         let key_matches =
@@ -4715,8 +4736,13 @@ impl ChatReceiver {
             return false;
         }
         let at = crate::events::now_millis();
-        if let Ok(store) = self.store.lock() {
-            let _ = store.edit_message(&self.room_id, &id, &text, at);
+        let stored = match self.store.lock() {
+            Ok(store) => store.edit_message(&self.room_id, &id, &text, at).is_ok(),
+            Err(_) => false,
+        };
+        if !stored {
+            self.log(LogLevel::Warn, "чат: не удалось сохранить правку сообщения");
+            return false;
         }
         send_event(
             &self.events,
@@ -4746,14 +4772,20 @@ impl ChatReceiver {
             self.log(LogLevel::Warn, "чат: подпись удаления не сошлась");
             return false;
         }
-        let target = {
-            let Ok(store) = self.store.lock() else {
+        let meta_result = match self.store.lock() {
+            Ok(store) => store.message_meta(&self.room_id, &id),
+            Err(_) => {
+                self.log(LogLevel::Warn, "чат: хранилище недоступно для удаления");
                 return false;
-            };
-            store.message(&self.room_id, &id).ok().flatten()
+            }
         };
-        let Some(target) = target else {
-            return false;
+        let target = match meta_result {
+            Ok(Some(meta)) => meta,
+            Ok(None) => return false,
+            Err(_) => {
+                self.log(LogLevel::Warn, "чат: ошибка чтения сообщения для удаления");
+                return false;
+            }
         };
         let author = sender_id.as_deref();
         let key_matches =
@@ -4766,8 +4798,13 @@ impl ChatReceiver {
             self.log(LogLevel::Warn, "чат: попытка удалить чужое сообщение");
             return false;
         }
-        if let Ok(store) = self.store.lock() {
-            let _ = store.delete_message(&self.room_id, &id);
+        let deleted = match self.store.lock() {
+            Ok(store) => store.delete_message(&self.room_id, &id).is_ok(),
+            Err(_) => false,
+        };
+        if !deleted {
+            self.log(LogLevel::Warn, "чат: не удалось удалить сообщение");
+            return false;
         }
         send_event(&self.events, AppEvent::MessageDeleted { id });
         true
@@ -4794,16 +4831,19 @@ impl ChatReceiver {
             self.log(LogLevel::Warn, "чат: подпись реакции не сошлась");
             return false;
         }
-        let exists = {
-            let Ok(store) = self.store.lock() else {
+        let exists = match self.store.lock() {
+            Ok(store) => match store.message_meta(&self.room_id, &message_id) {
+                Ok(Some(meta)) => !meta.is_system && !meta.deleted,
+                Ok(None) => false,
+                Err(_) => {
+                    self.log(LogLevel::Warn, "чат: ошибка чтения сообщения для реакции");
+                    return false;
+                }
+            },
+            Err(_) => {
+                self.log(LogLevel::Warn, "чат: хранилище недоступно для реакции");
                 return false;
-            };
-            store
-                .message(&self.room_id, &message_id)
-                .ok()
-                .flatten()
-                .map(|message| !message.is_system && !message.deleted)
-                .unwrap_or(false)
+            }
         };
         if !exists {
             return false;
@@ -4817,19 +4857,32 @@ impl ChatReceiver {
         // нужен, чтобы переподключение под тем же device_id с другим ключом не
         // позволяло снять чужой голос. Повтор уже учтённого голоса (например,
         // реплей кадра) не увеличивает счётчик второй раз.
-        let inserted = self
+        let author = (reactor.clone(), reactor_key);
+        let already_recorded = self
             .reaction_authors
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(&(message_id.clone(), emoji.clone()))
+            .is_some_and(|authors| authors.contains(&author));
+        if already_recorded {
+            return true;
+        }
+        let stored = match self.store.lock() {
+            Ok(store) => store
+                .set_reaction(&self.room_id, &message_id, &emoji, &reactor, true)
+                .is_ok(),
+            Err(_) => false,
+        };
+        if !stored {
+            self.log(LogLevel::Warn, "чат: не удалось сохранить реакцию");
+            return false;
+        }
+        self.reaction_authors
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .entry((message_id.clone(), emoji.clone()))
             .or_default()
-            .insert((reactor.clone(), reactor_key));
-        if !inserted {
-            return true;
-        }
-        if let Ok(store) = self.store.lock() {
-            let _ = store.set_reaction(&self.room_id, &message_id, &emoji, &reactor, true);
-        }
+            .insert(author);
         send_event(
             &self.events,
             AppEvent::ReactionAdded {
@@ -4870,21 +4923,27 @@ impl ChatReceiver {
             return false;
         };
         let author = (reactor.clone(), reactor_key);
-        let key = (message_id.clone(), emoji.clone());
-        let exists = {
-            let Ok(store) = self.store.lock() else {
+        let exists = match self.store.lock() {
+            Ok(store) => match store.message_meta(&self.room_id, &message_id) {
+                Ok(Some(meta)) => !meta.is_system && !meta.deleted,
+                Ok(None) => false,
+                Err(_) => {
+                    self.log(
+                        LogLevel::Warn,
+                        "чат: ошибка чтения сообщения для снятия реакции",
+                    );
+                    return false;
+                }
+            },
+            Err(_) => {
+                self.log(LogLevel::Warn, "чат: хранилище недоступно для реакции");
                 return false;
-            };
-            store
-                .message(&self.room_id, &message_id)
-                .ok()
-                .flatten()
-                .map(|message| !message.is_system && !message.deleted)
-                .unwrap_or(false)
+            }
         };
         if !exists {
             return false;
         }
+        let key = (message_id.clone(), emoji.clone());
         // Подпись `reaction_remove_payload` детерминирована, поэтому дедуп по
         // кадру сломал бы повторное «поставил → снял → поставил → снял».
         // Повтор кадра безопасен сам по себе: после первого снятия author
@@ -4899,8 +4958,15 @@ impl ChatReceiver {
             self.log(LogLevel::Warn, "чат: попытка снять чужую реакцию");
             return false;
         }
-        if let Ok(store) = self.store.lock() {
-            let _ = store.set_reaction(&self.room_id, &message_id, &emoji, &reactor, false);
+        let stored = match self.store.lock() {
+            Ok(store) => store
+                .set_reaction(&self.room_id, &message_id, &emoji, &reactor, false)
+                .is_ok(),
+            Err(_) => false,
+        };
+        if !stored {
+            self.log(LogLevel::Warn, "чат: не удалось снять реакцию");
+            return false;
         }
         {
             let mut authors = self
@@ -6718,5 +6784,549 @@ mod tests {
         assert!(r11_chunk(&mut next, &next_peer, "after-drop", 0, 2, &[1]));
         assert_eq!(next.pending.len(), 1);
         assert_eq!(next.assembler.pending_bytes(), 1);
+    }
+
+    // ── R27: точечное чтение сообщения и Ok(None)/Err в обработчиках ─────
+
+    fn r27_receiver(
+        path: &std::path::Path,
+    ) -> (
+        ChatReceiver,
+        mpsc::UnboundedReceiver<AppEvent>,
+        Arc<Mutex<Store>>,
+        trainchat_core::crypto::identity::SoftwareIdentity,
+    ) {
+        use trainchat_core::crypto::identity::SoftwareIdentity;
+        use trainchat_core::model::RoomSummary;
+
+        let mut store = Store::open(path).unwrap();
+        store.set_at_rest_key([7u8; 32]).unwrap();
+        store
+            .upsert_room(&RoomSummary {
+                id: "room-r27".into(),
+                name: "R27".into(),
+                role: Role::Host,
+                psk: Some(vec![5u8; 32]),
+                last_connected_at_millis: 1,
+                host_address: None,
+                port: 8988,
+                host_signing_key: None,
+            })
+            .unwrap();
+        let store = Arc::new(Mutex::new(store));
+        let identity: Arc<dyn DeviceSigner> = Arc::new(SoftwareIdentity::generate());
+        let peer = SoftwareIdentity::generate();
+        let (tx, rx) = mpsc::unbounded_channel::<AppEvent>();
+        let receiver = ChatReceiver::new(
+            "room-r27".into(),
+            HOST_ID.into(),
+            "Хост".into(),
+            identity,
+            "guest".into(),
+            "Гость".into(),
+            peer.public_key(),
+            store.clone(),
+            tx,
+            Arc::new(Mutex::new(HashMap::new())),
+        );
+        (receiver, rx, store, peer)
+    }
+
+    fn r27_incoming(
+        id: &str,
+        peer: &trainchat_core::crypto::identity::SoftwareIdentity,
+    ) -> ChatMessage {
+        let mut message = ChatMessage::new_text(id, "room-r27", "входящее", 10, false);
+        message.status = MessageStatus::Delivered;
+        message.sender_id = Some("guest".into());
+        message.sender_name = Some("Гость".into());
+        message.sender_key = Some(peer.public_key());
+        message
+    }
+
+    fn r27_events(rx: &mut mpsc::UnboundedReceiver<AppEvent>) -> Vec<AppEvent> {
+        let mut out = Vec::new();
+        while let Ok(event) = rx.try_recv() {
+            if matches!(event, AppEvent::Log { .. }) {
+                continue;
+            }
+            out.push(event);
+        }
+        out
+    }
+
+    fn r27_sign(
+        peer: &trainchat_core::crypto::identity::SoftwareIdentity,
+        payload: &[u8],
+    ) -> Bytes {
+        signing::sign(peer, payload).unwrap()
+    }
+
+    #[test]
+    fn r27_ack_uses_message_metadata_and_distinguishes_missing_and_read_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("r27-ack.sqlite");
+        let (mut recv, mut events, store, peer) = r27_receiver(&path);
+        {
+            let store = store.lock().unwrap();
+            let own = ChatMessage::new_text("m-own", "room-r27", "своё", 1, true);
+            store.upsert_message(&own).unwrap();
+            let mut read = ChatMessage::new_text("m-read", "room-r27", "прочитано", 2, true);
+            read.status = MessageStatus::Read;
+            store.upsert_message(&read).unwrap();
+            let mut deleted = ChatMessage::new_text("m-deleted", "room-r27", "", 3, true);
+            deleted.deleted = true;
+            store.upsert_message(&deleted).unwrap();
+            let other = r27_incoming("m-other", &peer);
+            store.upsert_message(&other).unwrap();
+            // Повреждённая соседняя строка не мешает ack здоровых сообщений.
+            let corrupt = ChatMessage::new_text("m-corrupt", "room-r27", "x", 4, false);
+            store.upsert_message(&corrupt).unwrap();
+        }
+        {
+            let raw = rusqlite::Connection::open(&path).unwrap();
+            raw.execute(
+                "UPDATE messages SET text = 'tcenc:v1:broken' WHERE room_id = 'room-r27' AND id = 'm-corrupt'",
+                [],
+            )
+            .unwrap();
+        }
+        let ids: Vec<String> = ["m-own", "m-missing", "m-read", "m-deleted", "m-other"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        let payload = signing::ack_payload(&ids, false, Some("guest"), Some(HOST_ID));
+        let sig = r27_sign(&peer, &payload);
+        assert!(recv.handle_ack(
+            ids,
+            false,
+            Some("guest".into()),
+            Some(Bytes(peer.public_key())),
+            Some(HOST_ID.into()),
+            Some(sig),
+        ));
+        let events_out = r27_events(&mut events);
+        assert_eq!(events_out.len(), 1);
+        match &events_out[0] {
+            AppEvent::Ack { ids, read } => {
+                assert!(!read);
+                assert_eq!(ids, &vec!["m-own".to_string(), "m-missing".to_string()]);
+            }
+            other => panic!("unexpected event: {other:?}"),
+        }
+
+        // Ошибка чтения БД: ack не применяется и событие не отправляется.
+        {
+            let raw = rusqlite::Connection::open(&path).unwrap();
+            raw.execute_batch("ALTER TABLE messages RENAME TO messages_r27_bak;")
+                .unwrap();
+        }
+        let ids = vec!["m-own".to_string()];
+        let payload = signing::ack_payload(&ids, false, Some("guest"), Some(HOST_ID));
+        let sig = r27_sign(&peer, &payload);
+        assert!(recv.handle_ack(
+            ids,
+            false,
+            Some("guest".into()),
+            Some(Bytes(peer.public_key())),
+            Some(HOST_ID.into()),
+            Some(sig),
+        ));
+        assert!(r27_events(&mut events).is_empty());
+        {
+            let raw = rusqlite::Connection::open(&path).unwrap();
+            raw.execute_batch("ALTER TABLE messages_r27_bak RENAME TO messages;")
+                .unwrap();
+        }
+        assert_eq!(
+            store
+                .lock()
+                .unwrap()
+                .message("room-r27", "m-own")
+                .unwrap()
+                .unwrap()
+                .status,
+            MessageStatus::Sending
+        );
+    }
+
+    #[test]
+    fn r27_edit_and_delete_distinguish_missing_read_error_and_write_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("r27-edit-delete.sqlite");
+        let (mut recv, mut events, store, peer) = r27_receiver(&path);
+        for id in ["m-edit", "m-del", "m-del2"] {
+            store
+                .lock()
+                .unwrap()
+                .upsert_message(&r27_incoming(id, &peer))
+                .unwrap();
+        }
+
+        // Успешная правка.
+        let payload = signing::edit_payload("m-edit", "новый", Some("guest"));
+        let sig = r27_sign(&peer, &payload);
+        assert!(recv.handle_edit(
+            "m-edit".into(),
+            "новый".into(),
+            Some("guest".into()),
+            Some(Bytes(peer.public_key())),
+            Some(sig),
+        ));
+        let out = r27_events(&mut events);
+        assert!(
+            matches!(&out[0], AppEvent::MessageEdited { id, text, .. } if id == "m-edit" && text == "новый")
+        );
+        assert_eq!(
+            store
+                .lock()
+                .unwrap()
+                .message("room-r27", "m-edit")
+                .unwrap()
+                .unwrap()
+                .text,
+            "новый"
+        );
+
+        // Отсутствующее сообщение (Ok(None)).
+        let payload = signing::edit_payload("absent", "x", Some("guest"));
+        let sig = r27_sign(&peer, &payload);
+        assert!(!recv.handle_edit(
+            "absent".into(),
+            "x".into(),
+            Some("guest".into()),
+            Some(Bytes(peer.public_key())),
+            Some(sig),
+        ));
+        assert!(r27_events(&mut events).is_empty());
+
+        // Ошибка записи правки: откат, без события, повтор после лечения.
+        {
+            let raw = rusqlite::Connection::open(&path).unwrap();
+            raw.execute_batch(
+                "CREATE TRIGGER fail_edit BEFORE UPDATE ON messages
+                 WHEN OLD.id = 'm-edit'
+                 BEGIN SELECT RAISE(ABORT, 'injected edit failure'); END;",
+            )
+            .unwrap();
+        }
+        let payload = signing::edit_payload("m-edit", "отказ", Some("guest"));
+        let sig = r27_sign(&peer, &payload);
+        assert!(!recv.handle_edit(
+            "m-edit".into(),
+            "отказ".into(),
+            Some("guest".into()),
+            Some(Bytes(peer.public_key())),
+            Some(sig),
+        ));
+        assert!(r27_events(&mut events).is_empty());
+        assert_eq!(
+            store
+                .lock()
+                .unwrap()
+                .message("room-r27", "m-edit")
+                .unwrap()
+                .unwrap()
+                .text,
+            "новый"
+        );
+        {
+            let raw = rusqlite::Connection::open(&path).unwrap();
+            raw.execute_batch("DROP TRIGGER fail_edit;").unwrap();
+        }
+        let payload = signing::edit_payload("m-edit", "после лечения", Some("guest"));
+        let sig = r27_sign(&peer, &payload);
+        assert!(recv.handle_edit(
+            "m-edit".into(),
+            "после лечения".into(),
+            Some("guest".into()),
+            Some(Bytes(peer.public_key())),
+            Some(sig),
+        ));
+        assert!(matches!(
+            r27_events(&mut events).as_slice(),
+            [AppEvent::MessageEdited { .. }]
+        ));
+
+        // Ошибка чтения правки и удаления: false, без событий.
+        {
+            let raw = rusqlite::Connection::open(&path).unwrap();
+            raw.execute_batch("ALTER TABLE messages RENAME TO messages_r27_bak;")
+                .unwrap();
+        }
+        let payload = signing::edit_payload("m-edit", "при ошибке чтения", Some("guest"));
+        let sig = r27_sign(&peer, &payload);
+        assert!(!recv.handle_edit(
+            "m-edit".into(),
+            "при ошибке чтения".into(),
+            Some("guest".into()),
+            Some(Bytes(peer.public_key())),
+            Some(sig),
+        ));
+        let payload = signing::delete_payload("m-del", Some("guest"));
+        let sig = r27_sign(&peer, &payload);
+        assert!(!recv.handle_delete(
+            "m-del".into(),
+            Some("guest".into()),
+            Some(Bytes(peer.public_key())),
+            Some(sig),
+        ));
+        assert!(r27_events(&mut events).is_empty());
+        {
+            let raw = rusqlite::Connection::open(&path).unwrap();
+            raw.execute_batch("ALTER TABLE messages_r27_bak RENAME TO messages;")
+                .unwrap();
+        }
+
+        // Успешное удаление и отсутствующее сообщение.
+        let payload = signing::delete_payload("m-del", Some("guest"));
+        let sig = r27_sign(&peer, &payload);
+        assert!(recv.handle_delete(
+            "m-del".into(),
+            Some("guest".into()),
+            Some(Bytes(peer.public_key())),
+            Some(sig),
+        ));
+        assert!(matches!(
+            r27_events(&mut events).as_slice(),
+            [AppEvent::MessageDeleted { id }] if id == "m-del"
+        ));
+        assert!(
+            store
+                .lock()
+                .unwrap()
+                .message("room-r27", "m-del")
+                .unwrap()
+                .unwrap()
+                .deleted
+        );
+        let payload = signing::delete_payload("absent", Some("guest"));
+        let sig = r27_sign(&peer, &payload);
+        assert!(!recv.handle_delete(
+            "absent".into(),
+            Some("guest".into()),
+            Some(Bytes(peer.public_key())),
+            Some(sig),
+        ));
+        assert!(r27_events(&mut events).is_empty());
+
+        // Ошибка записи удаления: запись цела, события нет, повтор успешен.
+        {
+            let raw = rusqlite::Connection::open(&path).unwrap();
+            raw.execute_batch(
+                "CREATE TRIGGER fail_delete BEFORE UPDATE ON messages
+                 WHEN OLD.id = 'm-del2'
+                 BEGIN SELECT RAISE(ABORT, 'injected delete failure'); END;",
+            )
+            .unwrap();
+        }
+        let payload = signing::delete_payload("m-del2", Some("guest"));
+        let sig = r27_sign(&peer, &payload);
+        assert!(!recv.handle_delete(
+            "m-del2".into(),
+            Some("guest".into()),
+            Some(Bytes(peer.public_key())),
+            Some(sig),
+        ));
+        assert!(r27_events(&mut events).is_empty());
+        assert!(
+            !store
+                .lock()
+                .unwrap()
+                .message("room-r27", "m-del2")
+                .unwrap()
+                .unwrap()
+                .deleted
+        );
+        {
+            let raw = rusqlite::Connection::open(&path).unwrap();
+            raw.execute_batch("DROP TRIGGER fail_delete;").unwrap();
+        }
+        let payload = signing::delete_payload("m-del2", Some("guest"));
+        let sig = r27_sign(&peer, &payload);
+        assert!(recv.handle_delete(
+            "m-del2".into(),
+            Some("guest".into()),
+            Some(Bytes(peer.public_key())),
+            Some(sig),
+        ));
+        assert!(matches!(
+            r27_events(&mut events).as_slice(),
+            [AppEvent::MessageDeleted { id }] if id == "m-del2"
+        ));
+        assert!(
+            store
+                .lock()
+                .unwrap()
+                .message("room-r27", "m-del2")
+                .unwrap()
+                .unwrap()
+                .deleted
+        );
+    }
+
+    #[test]
+    fn r27_reactions_distinguish_missing_read_error_and_write_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("r27-reactions.sqlite");
+        let (mut recv, mut events, store, peer) = r27_receiver(&path);
+        for id in ["m-react", "m-react2"] {
+            store
+                .lock()
+                .unwrap()
+                .upsert_message(&r27_incoming(id, &peer))
+                .unwrap();
+        }
+        let add = |recv: &mut ChatReceiver, peer: &_, id: &str, emoji: &str| {
+            let payload = signing::reaction_payload(id, emoji, Some("guest"));
+            let sig = r27_sign(peer, &payload);
+            recv.handle_reaction(
+                id.into(),
+                emoji.into(),
+                Some("guest".into()),
+                Some(Bytes(peer.public_key())),
+                Some(sig),
+            )
+        };
+        let remove = |recv: &mut ChatReceiver, peer: &_, id: &str, emoji: &str| {
+            let payload = signing::reaction_remove_payload(id, emoji);
+            let sig = r27_sign(peer, &payload);
+            recv.handle_reaction_remove(
+                id.into(),
+                emoji.into(),
+                Some("guest".into()),
+                Some(Bytes(peer.public_key())),
+                Some(sig),
+            )
+        };
+
+        // Успешная реакция и повтор кадра без второго события/счётчика.
+        assert!(add(&mut recv, &peer, "m-react", "ok"));
+        assert!(matches!(
+            r27_events(&mut events).as_slice(),
+            [AppEvent::ReactionAdded { id, emoji }] if id == "m-react" && emoji == "ok"
+        ));
+        assert_eq!(
+            store
+                .lock()
+                .unwrap()
+                .message("room-r27", "m-react")
+                .unwrap()
+                .unwrap()
+                .reactions["ok"],
+            1
+        );
+        assert!(add(&mut recv, &peer, "m-react", "ok"));
+        assert!(r27_events(&mut events).is_empty());
+        assert_eq!(
+            store
+                .lock()
+                .unwrap()
+                .message("room-r27", "m-react")
+                .unwrap()
+                .unwrap()
+                .reactions["ok"],
+            1
+        );
+
+        // Отсутствующее сообщение.
+        assert!(!add(&mut recv, &peer, "absent", "ok"));
+        assert!(r27_events(&mut events).is_empty());
+
+        // Ошибка записи реакции: событие не отправляется, авторство не
+        // фиксируется, повтор после лечения проходит.
+        {
+            let raw = rusqlite::Connection::open(&path).unwrap();
+            raw.execute_batch(
+                "CREATE TRIGGER fail_reaction BEFORE INSERT ON reactions
+                 WHEN NEW.message_id = 'm-react2'
+                 BEGIN SELECT RAISE(ABORT, 'injected reaction failure'); END;",
+            )
+            .unwrap();
+        }
+        assert!(!add(&mut recv, &peer, "m-react2", "ok"));
+        assert!(r27_events(&mut events).is_empty());
+        assert!(
+            store
+                .lock()
+                .unwrap()
+                .message("room-r27", "m-react2")
+                .unwrap()
+                .unwrap()
+                .reactions
+                .is_empty()
+        );
+        {
+            let raw = rusqlite::Connection::open(&path).unwrap();
+            raw.execute_batch("DROP TRIGGER fail_reaction;").unwrap();
+        }
+        assert!(add(&mut recv, &peer, "m-react2", "ok"));
+        assert!(matches!(
+            r27_events(&mut events).as_slice(),
+            [AppEvent::ReactionAdded { id, emoji }] if id == "m-react2" && emoji == "ok"
+        ));
+
+        // Ошибка чтения: false, без событий.
+        {
+            let raw = rusqlite::Connection::open(&path).unwrap();
+            raw.execute_batch("ALTER TABLE messages RENAME TO messages_r27_bak;")
+                .unwrap();
+        }
+        assert!(!add(&mut recv, &peer, "m-react", "new"));
+        assert!(!remove(&mut recv, &peer, "m-react", "ok"));
+        assert!(r27_events(&mut events).is_empty());
+        {
+            let raw = rusqlite::Connection::open(&path).unwrap();
+            raw.execute_batch("ALTER TABLE messages_r27_bak RENAME TO messages;")
+                .unwrap();
+        }
+
+        // Ошибка записи снятия реакции: событие не отправляется, авторство
+        // сохраняется; повтор после лечения снимает реакцию.
+        {
+            let raw = rusqlite::Connection::open(&path).unwrap();
+            raw.execute_batch(
+                "CREATE TRIGGER fail_reaction_remove BEFORE UPDATE ON reactions
+                 WHEN OLD.message_id = 'm-react' AND OLD.emoji = 'ok'
+                 BEGIN SELECT RAISE(ABORT, 'injected reaction remove failure'); END;",
+            )
+            .unwrap();
+        }
+        assert!(!remove(&mut recv, &peer, "m-react", "ok"));
+        assert!(r27_events(&mut events).is_empty());
+        assert_eq!(
+            store
+                .lock()
+                .unwrap()
+                .message("room-r27", "m-react")
+                .unwrap()
+                .unwrap()
+                .reactions["ok"],
+            1
+        );
+        {
+            let raw = rusqlite::Connection::open(&path).unwrap();
+            raw.execute_batch("DROP TRIGGER fail_reaction_remove;")
+                .unwrap();
+        }
+        assert!(remove(&mut recv, &peer, "m-react", "ok"));
+        assert!(matches!(
+            r27_events(&mut events).as_slice(),
+            [AppEvent::ReactionRemoved(id, emoji, reactor)] if id == "m-react" && emoji == "ok" && reactor == "guest"
+        ));
+        assert!(
+            store
+                .lock()
+                .unwrap()
+                .message("room-r27", "m-react")
+                .unwrap()
+                .unwrap()
+                .reactions
+                .is_empty()
+        );
+
+        // Повтор снятия без авторства отклоняется.
+        assert!(!remove(&mut recv, &peer, "m-react", "ok"));
+        assert!(r27_events(&mut events).is_empty());
     }
 }

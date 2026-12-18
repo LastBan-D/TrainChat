@@ -60,6 +60,18 @@ pub enum CleanupOutcome {
     CleanupPending(Error),
 }
 
+/// R27: метаданные сообщения для проверки авторства/статуса без чтения
+/// текста, вложения и реакций.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MessageMeta {
+    pub is_mine: bool,
+    pub is_system: bool,
+    pub deleted: bool,
+    pub status: MessageStatus,
+    pub sender_id: Option<String>,
+    pub sender_key: Option<Vec<u8>>,
+}
+
 const SCHEMA: &str = "
 PRAGMA secure_delete = ON;
 PRAGMA foreign_keys = ON;
@@ -1384,9 +1396,127 @@ impl Store {
         Ok(out)
     }
 
+    /// R27.1: точечное чтение одного сообщения по составному ключу
+    /// `(room_id, id)`: не читает и не расшифровывает остальные строки
+    /// комнаты, вложения других сообщений и их реакции.
     pub fn message(&self, room_id: &str, id: &str) -> Result<Option<ChatMessage>> {
-        let mut all = self.load_messages(room_id)?;
-        Ok(all.drain(..).find(|message| message.id == id))
+        let row = self
+            .conn
+            .query_row(
+                "SELECT m.id, m.room_id, m.text, m.sent_at_millis, m.is_mine, m.status,
+                        m.reply_to, a.data, m.sender_id, m.sender_name, m.sender_key,
+                        m.is_system, m.edited_at_millis, m.deleted
+                 FROM messages m
+                 LEFT JOIN attachments a ON a.id = m.id AND a.room_id = m.room_id
+                 WHERE m.room_id = ?1 AND m.id = ?2",
+                params![room_id, id],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, i64>(3)?,
+                        row.get::<_, i64>(4)?,
+                        row.get::<_, String>(5)?,
+                        row.get::<_, Option<String>>(6)?,
+                        row.get::<_, Option<Vec<u8>>>(7)?,
+                        row.get::<_, Option<String>>(8)?,
+                        row.get::<_, Option<String>>(9)?,
+                        row.get::<_, Option<Vec<u8>>>(10)?,
+                        row.get::<_, i64>(11)?,
+                        row.get::<_, Option<i64>>(12)?,
+                        row.get::<_, i64>(13)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((
+            row_id,
+            row_room_id,
+            raw_text,
+            sent_at_millis,
+            is_mine,
+            status,
+            reply_to_raw,
+            raw_image,
+            sender_id,
+            sender_name_raw,
+            sender_key,
+            is_system,
+            edited_at_millis,
+            deleted,
+        )) = row
+        else {
+            return Ok(None);
+        };
+        let scoped = message_aad_id(&row_room_id, &row_id);
+        let text = self.open_text("messages", "text", &scoped, &raw_text)?;
+        let reply_to =
+            self.open_opt_text("messages", "reply_to", &scoped, reply_to_raw.as_deref())?;
+        let sender_name = self.open_opt_text(
+            "messages",
+            "sender_name",
+            &scoped,
+            sender_name_raw.as_deref(),
+        )?;
+        let image = raw_image
+            .as_deref()
+            .and_then(|raw| self.open_blob(&scoped, raw).ok());
+        let mut reactions = std::collections::BTreeMap::new();
+        {
+            let mut stmt = self.conn.prepare(
+                "SELECT emoji, count FROM reactions WHERE room_id = ?1 AND message_id = ?2",
+            )?;
+            let rows = stmt.query_map(params![room_id, id], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+            })?;
+            for row in rows {
+                let (emoji, count) = row?;
+                reactions.insert(emoji, count.max(0) as u32);
+            }
+        }
+        Ok(Some(ChatMessage {
+            id: row_id,
+            room_id: row_room_id,
+            text,
+            sent_at_millis,
+            is_mine: is_mine != 0,
+            status: MessageStatus::parse(&status).unwrap_or(MessageStatus::Sent),
+            reply_to,
+            image,
+            sender_id,
+            sender_name,
+            sender_key,
+            is_system: is_system != 0,
+            reactions,
+            edited_at_millis,
+            deleted: deleted != 0,
+        }))
+    }
+
+    /// R27.1/R27.3: только метаданные для проверки авторства, статуса,
+    /// удалённости и системности — без чтения и расшифровки текста,
+    /// вложений и реакций.
+    pub fn message_meta(&self, room_id: &str, id: &str) -> Result<Option<MessageMeta>> {
+        self.conn
+            .query_row(
+                "SELECT is_mine, is_system, deleted, status, sender_id, sender_key
+                 FROM messages WHERE room_id = ?1 AND id = ?2",
+                params![room_id, id],
+                |row| {
+                    let status: String = row.get(3)?;
+                    Ok(MessageMeta {
+                        is_mine: row.get::<_, i64>(0)? != 0,
+                        is_system: row.get::<_, i64>(1)? != 0,
+                        deleted: row.get::<_, i64>(2)? != 0,
+                        status: MessageStatus::parse(&status).unwrap_or(MessageStatus::Sent),
+                        sender_id: row.get(4)?,
+                        sender_key: row.get(5)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(Into::into)
     }
 
     pub fn set_message_status(&self, room_id: &str, id: &str, status: MessageStatus) -> Result<()> {
@@ -2192,6 +2322,214 @@ mod tests {
         assert_eq!(store.attachment("room1", "same").unwrap(), None);
         store.delete_room("room1").unwrap();
         assert_eq!(store.load_messages("room2").unwrap(), vec![b]);
+    }
+
+    #[test]
+    fn message_point_lookup_uses_composite_key_and_keeps_content() {
+        let mut store = Store::open_in_memory().unwrap();
+        store.set_at_rest_key([7; 32]).unwrap();
+        store.upsert_room(&room()).unwrap();
+        for index in 0..40 {
+            let mut background = ChatMessage::new_text(
+                format!("bg-{index}"),
+                "room1",
+                format!("background {index}"),
+                index,
+                true,
+            );
+            background.image = Some(vec![index as u8; 8]);
+            store.upsert_message(&background).unwrap();
+        }
+        let mut target = ChatMessage::new_text("target", "room1", "искомое", 100, true);
+        target.reply_to = Some("bg-0".into());
+        target.sender_name = Some("Я".into());
+        target.sender_key = Some(vec![5, 6, 7]);
+        target.image = Some(vec![9, 8, 7, 6]);
+        target.reactions.insert("ok".into(), 2);
+        store.upsert_message(&target).unwrap();
+
+        let query = "SELECT m.id, m.room_id, m.text, m.sent_at_millis, m.is_mine, m.status,
+                            m.reply_to, a.data, m.sender_id, m.sender_name, m.sender_key,
+                            m.is_system, m.edited_at_millis, m.deleted
+                     FROM messages m
+                     LEFT JOIN attachments a ON a.id = m.id AND a.room_id = m.room_id
+                     WHERE m.room_id = ?1 AND m.id = ?2";
+        let plan: Vec<String> = store
+            .conn
+            .prepare(&format!("EXPLAIN QUERY PLAN {query}"))
+            .unwrap()
+            .query_map(params!["room1", "target"], |row| row.get::<_, String>(3))
+            .unwrap()
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .unwrap();
+        let plan_text = plan.join("\n");
+        assert!(
+            plan_text
+                .contains("SEARCH m USING INDEX sqlite_autoindex_messages_1 (room_id=? AND id=?)"),
+            "message lookup must use composite PK: {plan_text}"
+        );
+        assert!(
+            plan_text.contains(
+                "SEARCH a USING INDEX sqlite_autoindex_attachments_1 (room_id=? AND id=?)"
+            ),
+            "attachment lookup must use composite PK without table scan: {plan_text}"
+        );
+
+        let meta_plan: String = store
+            .conn
+            .query_row(
+                "EXPLAIN QUERY PLAN SELECT is_mine, is_system, deleted, status, sender_id, sender_key
+                 FROM messages WHERE room_id = ?1 AND id = ?2",
+                params!["room1", "target"],
+                |row| row.get::<_, String>(3),
+            )
+            .unwrap();
+        assert!(
+            meta_plan.contains(
+                "SEARCH messages USING INDEX sqlite_autoindex_messages_1 (room_id=? AND id=?)"
+            ),
+            "metadata lookup must use composite PK: {meta_plan}"
+        );
+
+        // Вложение другого сообщения повреждено: точечное чтение target
+        // не должно зависеть от всей истории комнаты.
+        store
+            .conn
+            .execute(
+                "UPDATE attachments SET data = X'00' WHERE room_id = 'room1' AND id = 'bg-0'",
+                [],
+            )
+            .unwrap();
+        assert_eq!(
+            store.message("room1", "target").unwrap(),
+            Some(target.clone())
+        );
+        assert_eq!(
+            store.message_meta("room1", "target").unwrap(),
+            Some(MessageMeta {
+                is_mine: true,
+                is_system: false,
+                deleted: false,
+                status: target.status,
+                sender_id: target.sender_id.clone(),
+                sender_key: target.sender_key.clone(),
+            })
+        );
+        // Повреждённое вложение самого выбранного сообщения сохраняет
+        // прежнее поведение: сообщение читается без фото (ошибки нет).
+        store
+            .conn
+            .execute(
+                "UPDATE attachments SET data = X'00' WHERE room_id = 'room1' AND id = 'target'",
+                [],
+            )
+            .unwrap();
+        let without_image = store.message("room1", "target").unwrap().unwrap();
+        assert_eq!(without_image.image, None);
+        assert_eq!(without_image.text, "искомое");
+        assert_eq!(without_image.reactions.get("ok"), Some(&2));
+    }
+
+    #[test]
+    fn message_lookup_isolates_corrupted_row_missing_and_other_room() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("r27.db");
+        let mut store = Store::open(&path).unwrap();
+        store.set_at_rest_key([7; 32]).unwrap();
+        for room_id in ["room1", "room2"] {
+            store
+                .upsert_room(&RoomSummary {
+                    id: room_id.into(),
+                    ..room()
+                })
+                .unwrap();
+        }
+        let mut healthy = ChatMessage::new_text("healthy", "room1", "здоровое", 10, false);
+        healthy.image = Some(vec![1, 2, 3, 4]);
+        healthy.reactions.insert("ok".into(), 1);
+        healthy.sender_id = Some("guest".into());
+        healthy.sender_key = Some(vec![1, 2]);
+        let corrupt = ChatMessage::new_text("corrupt", "room1", "испорченное", 11, false);
+        let other = ChatMessage::new_text("shared", "room2", "другая комната", 12, false);
+        let same_id_room1 = ChatMessage::new_text("shared", "room1", "первая комната", 13, true);
+        for message in [&healthy, &corrupt, &other, &same_id_room1] {
+            store.upsert_message(message).unwrap();
+        }
+        {
+            let raw = Connection::open(&path).unwrap();
+            raw.execute(
+                "UPDATE messages SET text = 'tcenc:v1:broken' WHERE room_id = 'room1' AND id = 'corrupt'",
+                [],
+            )
+            .unwrap();
+        }
+
+        let loaded = store.message("room1", "healthy").unwrap().unwrap();
+        assert_eq!(loaded, healthy);
+        assert!(store.message("room1", "corrupt").is_err());
+        assert_eq!(store.message("room1", "absent").unwrap(), None);
+        assert_eq!(
+            store.message("room2", "shared").unwrap(),
+            Some(other.clone())
+        );
+        assert_eq!(
+            store.message("room1", "shared").unwrap().unwrap().text,
+            "первая комната"
+        );
+
+        // Метаданные выбранной строки читаются без расшифровки текста;
+        // отсутствие записи отличается от ошибки выбранной строки.
+        assert_eq!(
+            store
+                .message_meta("room1", "healthy")
+                .unwrap()
+                .map(|m| m.sender_id),
+            Some(Some("guest".into()))
+        );
+        assert!(store.message_meta("room1", "corrupt").unwrap().is_some());
+        assert_eq!(store.message_meta("room1", "absent").unwrap(), None);
+
+        // Повторное открытие сохраняет те же результаты.
+        drop(store);
+        let mut reopened = Store::open(&path).unwrap();
+        reopened.set_at_rest_key([7; 32]).unwrap();
+        assert_eq!(reopened.message("room1", "healthy").unwrap(), Some(healthy));
+        assert!(reopened.message("room1", "corrupt").is_err());
+        assert_eq!(reopened.message("room1", "absent").unwrap(), None);
+        assert_eq!(reopened.message("room2", "shared").unwrap(), Some(other));
+    }
+
+    #[test]
+    fn message_lookup_reads_deleted_row_and_legacy_migrated_schema() {
+        let mut store = Store::open_in_memory().unwrap();
+        store.set_at_rest_key([7; 32]).unwrap();
+        store.upsert_room(&room()).unwrap();
+        let mut deleted = ChatMessage::new_text("gone", "room1", "до удаления", 1, true);
+        deleted.image = Some(vec![1, 2]);
+        deleted.reactions.insert("ok".into(), 1);
+        store.upsert_message(&deleted).unwrap();
+        store.delete_message("room1", "gone").unwrap();
+        let loaded = store.message("room1", "gone").unwrap().unwrap();
+        assert!(loaded.deleted);
+        assert_eq!(loaded.text, "");
+        assert_eq!(loaded.image, None);
+        assert!(loaded.reactions.is_empty());
+        assert_eq!(store.message("room1", "never-existed").unwrap(), None);
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("golden-r27.sqlite");
+        create_golden_old_010_db(&path);
+        let mut migrated = Store::open(&path).unwrap();
+        migrated.set_at_rest_key(GOLDEN_KEY).unwrap();
+        let first = migrated
+            .message(GOLDEN_HOST_ROOM_ID, GOLDEN_MSG1_ID)
+            .unwrap()
+            .expect("golden message 1");
+        assert_eq!(first, golden_message_1());
+        assert_eq!(
+            migrated.message(GOLDEN_HOST_ROOM_ID, "missing").unwrap(),
+            None
+        );
     }
 
     #[test]
