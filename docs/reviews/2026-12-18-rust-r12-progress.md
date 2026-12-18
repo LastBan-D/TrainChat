@@ -47,9 +47,13 @@
 - Формирование `ACTION_SEND` вынесено в `NativeBridge.createShareIntent`.
   Instrumentation-тест сверяет action, MIME type, subject и точное содержимое
   `EXTRA_TEXT` с безопасным тестовым экспортом.
+- Синтетический Java exception marker проверен на каждом AVD: `lastKeyError`
+  содержит только статическую операцию и класс исключения; отфильтрованный
+  `logcat -s TrainChatKeystore:E` содержит безопасную категорию, но не маркер.
 - `:app:connectedDebugAndroidTest` прошёл на API 31, API 36 и API 36 с 16 KB
-  страницей: 3 теста на каждом AVD, 0 failures/errors (JUnit XML в локальном
+  страницей: 4 теста на каждом AVD, всего 12 тестов и 0 failures/errors (JUnit XML в локальном
   `android/app/build/outputs/androidTest-results/connected/debug`).
-- Это проверяет цепочку безопасного кодирования событий и передачу подготовленного
-  экспорта в Intent, но не полный запуск пользовательского ACTION_SEND chooser и
-  не отсутствие маркеров в runtime logcat. Эти проверки остаются открытыми.
+- Это проверяет безопасное кодирование Rust-событий в экспорт, передачу текста
+  в Intent и redaction Java exception в runtime logcat. Полный запуск chooser,
+  проверка фактического получателя и единая сквозная сверка всего runtime журнала
+  остаются открытыми.

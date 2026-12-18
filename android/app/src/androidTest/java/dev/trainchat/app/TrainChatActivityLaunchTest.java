@@ -3,10 +3,13 @@ package dev.trainchat.app;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertTrue;
 
 import android.app.Instrumentation;
 import android.content.Context;
 import android.content.Intent;
+import android.os.ParcelFileDescriptor;
+import android.app.UiAutomation;
 
 import androidx.test.core.app.ActivityScenario;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
@@ -14,6 +17,11 @@ import androidx.test.platform.app.InstrumentationRegistry;
 
 import org.junit.Test;
 import org.junit.runner.RunWith;
+
+import java.lang.reflect.Method;
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
 
 @RunWith(AndroidJUnit4.class)
 public final class TrainChatActivityLaunchTest {
@@ -67,5 +75,33 @@ public final class TrainChatActivityLaunchTest {
                 instrumentation.waitForIdleSync();
             }
         }
+    }
+
+    @Test
+    public void javaExceptionMarkerDoesNotReachKeyErrorOrLogcat() throws Exception {
+        String marker = "JAVA_EXCEPTION_SYNTHETIC_9f7d";
+        Method rememberKeyError = NativeBridge.class.getDeclaredMethod(
+                "rememberKeyError", String.class, Throwable.class);
+        rememberKeyError.setAccessible(true);
+        rememberKeyError.invoke(
+                null, "synthetic operation", new IllegalArgumentException(marker));
+
+        String lastError = NativeBridge.lastKeyError();
+        assertEquals("synthetic operation:IllegalArgumentException", lastError);
+        assertFalse(lastError.contains(marker));
+
+        UiAutomation automation = InstrumentationRegistry.getInstrumentation().getUiAutomation();
+        ParcelFileDescriptor output = automation.executeShellCommand(
+                "logcat -d -t 2000 -s TrainChatKeystore:E");
+        StringBuilder logcat = new StringBuilder();
+        try (BufferedReader reader = new BufferedReader(new InputStreamReader(
+                new ParcelFileDescriptor.AutoCloseInputStream(output), StandardCharsets.UTF_8))) {
+            String line;
+            while ((line = reader.readLine()) != null) {
+                logcat.append(line).append('\n');
+            }
+        }
+        assertFalse(logcat.toString().contains(marker));
+        assertTrue(logcat.toString().contains("synthetic operation:IllegalArgumentException"));
     }
 }

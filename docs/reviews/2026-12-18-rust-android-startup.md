@@ -73,10 +73,10 @@ API 31 and API 36; both completed boot and Package Manager checks.
 - `:app:testDebugUnitTest`: 19 tests passed (15 HotspotState, 4
   InterceptingPlayer). `:app:lintDebug`: 0 errors, 9 warnings; warning details
   remain in `android/app/build/reports/lint-results-debug.xml`.
-- Updated Android instrumentation suite: 3 tests per AVD passed on API 31,
+- Updated Android instrumentation suite: 4 tests per AVD passed on API 31,
   API 36 and API 36/16 KB. It now re-creates/closes `TrainChatActivity` three
   times in a row, exercising class re-registration and foreground lifecycle JNI
-  callbacks. The JUnit checker reported 9 tests, 0 failures/errors.
+  callbacks. The JUnit checker reported 12 tests, 0 failures/errors.
 - `cargo +1.96 fmt --all -- --check`, `cargo +1.96 test --locked --workspace`
   (77 app + 24 integration + 112 core),
   `cargo +1.96 clippy --locked --workspace --all-targets -- -D warnings`, and
@@ -118,4 +118,5 @@ Screens and accessibility-tree captures:
   `docs/reviews/2026-12-18-rust-r12-progress.md`.
 - R13 worker-thread calls for every bridge and recovery after a JNI error.
   Repeated Activity creation/close lifecycle has now passed the instrumentation
-  suite described above.
+  suite described above. A Java exception marker was also verified absent from
+  both the stored key-error summary and filtered `TrainChatKeystore` logcat.
