@@ -18,19 +18,22 @@ python ../tools/check_android_test_results.py app/build/outputs/androidTest-resu
 
 Собрался `android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk`;
 instrumentation manifest targetPackage и проверка target context указывают на
-`dev.trainchat.app`. На каждом устройстве выполнился один тест, без ошибок и
-пропусков:
+`dev.trainchat.app`. На каждом устройстве выполнились три теста, без ошибок и
+пропусков. Набор проверяет старт Activity, передачу подготовленного текста в
+ACTION_SEND и три последовательных цикла создания/закрытия Activity:
 
 | AVD | API / page size | Тесты | Итог |
 |---|---:|---:|---|
-| `TC_RUST_API31_20261218` | 31 / 4 KB | 1 | passed |
-| `TC_RUST_API36_20261218` | 36 / 4 KB | 1 | passed |
-| `TC_RUST_API36_16K_20261218` | 36 / 16 KB | 1 | passed |
+| `TC_RUST_API31_20261218` | 31 / 4 KB | 3 | passed |
+| `TC_RUST_API36_20261218` | 36 / 4 KB | 3 | passed |
+| `TC_RUST_API36_16K_20261218` | 36 / 16 KB | 3 | passed |
 
 XML-отчёты и logcat сохранены Gradle в
 `android/app/build/outputs/androidTest-results/connected/debug/` локально.
 Физические устройства и полное UI/API покрытие остаются в B02–B09; B01
-подтверждает старт NativeActivity и корректную пару APK/test APK на AVD.
+подтверждает старт NativeActivity, передачу очищенного экспорта в ACTION_SEND,
+повторный Activity lifecycle и корректную пару APK/test APK на AVD. Вызовы
+Java bridge методов непосредственно из worker-потока остаются открытой частью R13.
 
 Дополнительно API 31: `pm list instrumentation` вывела
 `dev.trainchat.app.test/androidx.test.runner.AndroidJUnitRunner`

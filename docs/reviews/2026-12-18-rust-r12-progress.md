@@ -48,7 +48,7 @@
   Instrumentation-тест сверяет action, MIME type, subject и точное содержимое
   `EXTRA_TEXT` с безопасным тестовым экспортом.
 - `:app:connectedDebugAndroidTest` прошёл на API 31, API 36 и API 36 с 16 KB
-  страницей: 2 теста на каждом AVD, 0 failures/errors (JUnit XML в локальном
+  страницей: 3 теста на каждом AVD, 0 failures/errors (JUnit XML в локальном
   `android/app/build/outputs/androidTest-results/connected/debug`).
 - Это проверяет цепочку безопасного кодирования событий и передачу подготовленного
   экспорта в Intent, но не полный запуск пользовательского ACTION_SEND chooser и

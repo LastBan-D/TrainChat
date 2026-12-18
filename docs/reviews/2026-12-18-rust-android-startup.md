@@ -73,6 +73,10 @@ API 31 and API 36; both completed boot and Package Manager checks.
 - `:app:testDebugUnitTest`: 19 tests passed (15 HotspotState, 4
   InterceptingPlayer). `:app:lintDebug`: 0 errors, 9 warnings; warning details
   remain in `android/app/build/reports/lint-results-debug.xml`.
+- Updated Android instrumentation suite: 3 tests per AVD passed on API 31,
+  API 36 and API 36/16 KB. It now re-creates/closes `TrainChatActivity` three
+  times in a row, exercising class re-registration and foreground lifecycle JNI
+  callbacks. The JUnit checker reported 9 tests, 0 failures/errors.
 - `cargo +1.96 fmt --all -- --check`, `cargo +1.96 test --locked --workspace`
   (77 app + 24 integration + 112 core),
   `cargo +1.96 clippy --locked --workspace --all-targets -- -D warnings`, and
@@ -108,8 +112,10 @@ Screens and accessibility-tree captures:
   Schannel before the native build can start.
 - AVD instrumentation, UI journeys, 16-KB image, permission-boundary matrix,
   and two-device/network scenarios.
-- R12 synthetic marker comparison across DiagnosticsLog, ACTION_SEND, and
-  logcat. The live diagnostics screen and share button render, but no synthetic
-  private-field marker was injected in this run.
-- R13 worker-thread calls for every bridge, recover-after-JNI-error, and
-  repeated Activity lifecycle.
+- R12 runtime logcat comparison and a test receiver through the actual chooser;
+  sanitized event formatting and `ACTION_SEND` payload construction now have
+  unit/instrumentation coverage documented in
+  `docs/reviews/2026-12-18-rust-r12-progress.md`.
+- R13 worker-thread calls for every bridge and recovery after a JNI error.
+  Repeated Activity creation/close lifecycle has now passed the instrumentation
+  suite described above.

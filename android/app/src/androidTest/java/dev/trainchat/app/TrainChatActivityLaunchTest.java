@@ -50,4 +50,22 @@ public final class TrainChatActivityLaunchTest {
         assertFalse(shared.contains("operation_failed_PRIVATE"));
         assertFalse(shared.contains("192.0.2.41"));
     }
+
+    @Test
+    public void repeatedActivityCreationReinitializesRustBridgeSafely() {
+        Instrumentation instrumentation = InstrumentationRegistry.getInstrumentation();
+        for (int attempt = 0; attempt < 3; attempt++) {
+            ActivityScenario<TrainChatActivity> scenario =
+                    ActivityScenario.launch(TrainChatActivity.class);
+            try {
+                scenario.onActivity(activity -> {
+                    assertEquals("dev.trainchat.app", activity.getPackageName());
+                    assertFalse(activity.isFinishing());
+                });
+            } finally {
+                scenario.close();
+                instrumentation.waitForIdleSync();
+            }
+        }
+    }
 }
