@@ -7,17 +7,17 @@
 Выпуск делается из проверенного коммита `master` после принятия PR: тег
 ставится на этот коммит, отдельная релизная ветка не создаётся.
 
-## Состояние на 16.12.2026
+## Состояние выпуска
+
+- **Последний опубликованный релиз — 2.4.1 (`versionCode 37`).** Тег
+  `v2.4.1` указывает на `6aa610a4059c8bb5866b94ab2dd2dd6e214d2953`.
+  [GitHub Release 2.4.1](https://github.com/LastBan-D/TrainChat/releases/tag/v2.4.1)
 
 - **2.4.0 опубликован:** тег `v2.4.0` на `e0f7b676372311be53feb57d53056a632c7b01e5`,
   GitHub Release: https://github.com/LastBan-D/TrainChat/releases/tag/v2.4.0.
   Тег и Release неизменяемы; исправления выпускаются новым патчем.
-- **Следующий кандидат — 2.4.1 (`versionCode 37`):** исправления аудита
-  16.12.2026 (pinning ключа хоста из истории комнат, порядок
-  `Welcome`/`RoomParticipants`, гонка `SecureChannel.send/close`, маскирование
-  IPv6 в диагностике, отключён `profileable` в release, локализация
-  уведомлений/сервиса/системных событий, Keystore вне Main, CI/lockfile).
-  До отдельного прохождения gate и публикации 2.4.1 последним релизом остаётся 2.4.0.
+- **Следующий локальный кандидат — 2.4.2 (`versionCode 38`).** Условия
+  приёмки и открытые сценарии указаны в [PLAN.md](PLAN.md).
 - Решением владельца от 16.12.2026 ручная матрица U/C/P/M/N/L исключена из
   релизного gate: приёмка выполняется автономно автоматическими тестами,
   instrumentation на AVD API 31/36, process-death/release smoke, hosted CI и
@@ -50,9 +50,10 @@
 
 ## 1. Проверки до тега
 
-PR в `master` должен пройти обязательные hosted-проверки
-(`build`, `instrumentation (31)`, `instrumentation (36)`,
-`dependency-review`) на том же SHA, который будет тегироваться. Результат
+PR в `master` должен пройти проверки сборки, instrumentation и `dependency-review`.
+Зафиксировать SHA PR и ссылки на результаты. Отдельно сохранить успешные
+`build`, `instrumentation (31)` и `instrumentation (36)` для финального merge-коммита
+`master`, на который будет указывать тег. Результат
 CodeQL записывается отдельно: внешний блокер Kotlin 2.5.0
 (github/codeql#23167) не отменяет обязательные проверки.
 
@@ -82,7 +83,7 @@ python -m unittest discover -s tools
 
 ```powershell
 & "$env:ProgramFiles\Git\bin\bash.exe" .github/scripts/verify-release-apk.sh app/build/outputs/apk/release/app-release.apk `
-  --version-code 37 --version-name 2.4.1 `
+  --version-code 38 --version-name 2.4.2 `
   --cert-sha256 57924ea72ad0e2a935d0d7928acc9275f1c3e767f8c0600db5e0418ff1cb7d9d
 ```
 
@@ -97,22 +98,47 @@ python -m unittest discover -s tools
 
 - Подготовить `docs/releases/<версия>.md`, запись в `CHANGELOG.md`, статус в
   `PLAN.md`/`README.md` до тега. Повторить проверки для итогового коммита.
-- Скопировать APK в `dist/TrainChat-<версия>-release.apk`, поставить тег на
-  проверенный merge-коммит `master` и отправить только тег. `master` не
-  переписывать.
+- На двух чистых англоязычных AVD API 31/36 применить production APK к данным,
+  созданным предыдущим подписанным APK. Повторить с другим первым обновляемым
+  участником. Скрипт пишет результаты и SHA-256 обоих APK. Дополнить ими
+  результаты остальных строк матрицы из плана.
 
 ```powershell
-# $sha — merge-коммит master, принятый через PR и проверенный в CI на этом же SHA.
-Copy-Item app\build\outputs\apk\release\app-release.apk dist\TrainChat-<версия>-release.apk
-git fetch origin
-git tag v<версия> $sha
-git push origin v<версия>
+python tools/release_acceptance.py --host $hostSerial --guest $guestSerial `
+  --baseline dist/TrainChat-2.4.1-release.apk `
+  --candidate app/build/outputs/apk/release/app-release.apk `
+  --candidate-code 38 --first guest --output dist/2.4.2-upgrade-guest.json
 ```
 
-- GitHub Release: приложить APK из `dist/`, тело — из `docs/releases/<версия>.md`.
+- После прохождения gate создать манифест из чистой копии уже проверенного
+  merge-коммита `master`. Проверьте, что SHA-256 APK совпадает в JSON
+  приёмки и в манифесте. Поместить однострочный JSON в сообщение
+  аннотированного тега. Сохранить копию манифеста в архиве.
+
+```powershell
+$versionName = '2.4.2'
+$versionCode = 38
+$certificate = '57924ea72ad0e2a935d0d7928acc9275f1c3e767f8c0600db5e0418ff1cb7d9d'
+$apk = 'app/build/outputs/apk/release/app-release.apk'
+$manifest = python tools/release_manifest.py create --apk $apk `
+  --aab app/build/outputs/bundle/release/app-release.aab `
+  --mapping app/build/outputs/mapping/release/mapping.txt `
+  --version $versionName --version-code $versionCode --certificate $certificate
+if ($LASTEXITCODE -ne 0) { throw 'Не удалось создать манифест' }
+Set-Content -LiteralPath dist/accepted-release.json -Value $manifest -Encoding Ascii
+git tag -a "v$versionName" -F dist/accepted-release.json
+if ($LASTEXITCODE -ne 0) { throw 'Не удалось создать тег' }
+python tools/release_manifest.py verify-tag --apk $apk `
+  --version $versionName --version-code $versionCode --certificate $certificate
+if ($LASTEXITCODE -ne 0) { throw 'Тег и APK не прошли сверку' }
+```
+
+- Для публикации отправить этот тег и приложить
+  принятый APK под именем `TrainChat-<версия>-release.apk`. Для описания
+  GitHub Release использовать `docs/releases/<версия>.md`.
   Workflow `verify-tag.yml` на `release: published` скачивает опубликованный
-  APK и автоматически проверяет production-сертификат (`CN=TrainChat`,
-  SHA-256) и версию.
+  APK, сверяет размер и SHA-256 с манифестом аннотированного тега и проверяет
+  production-сертификат, версию, пакет, SDK и утверждённый список разрешений.
 - Локальный архив: подписанный APK/AAB, R8 mapping, аудит/evidence,
   Data Safety draft и APK предыдущего релиза для проверки обновления. Ключи,
   `keystore.properties` и пароли в архив не включаются.
