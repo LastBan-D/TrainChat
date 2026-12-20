@@ -4,7 +4,11 @@
 - **Local candidate: 2.4.2 (`versionCode 38`), status HOLD.** Artifact provenance verification is implemented and checked locally (R8-02). Release still requires production acceptance against the full R8-01 matrix and final SHA verification in hosted CI. Publication is deferred by the owner's decision. [Release readiness review, 2026-12-20](docs/reviews/2026-12-20-release-readiness.md)
 - **Acceptance is automated.** The owner's decision of 2026-12-16 remains in effect. Record automated results and coverage boundaries for every matrix row. Google Play publication requires a separate decision.
 
-Sections 1–12 describe the 2.4.0 history and the accepted scope. Release facts are in the [2.4.0 notes](docs/releases/2.4.0.md); previous plan versions are available with `git log -- PLAN.md`.
+## Where to start
+
+- [2.4.2 release gate](#13-release-gate-for-the-next-kotlin-patch) tracks the signed APK acceptance matrix and final CI checks.
+- [Documentation and GitHub follow-up](#17-documentation-and-github-follow-up) tracks the English documentation rollout and public repository presentation.
+- [2.4.0 baseline](#1-baseline) starts the historical plan and acceptance record. See also the [2.4.0 release notes](docs/releases/2.4.0.md).
 
 ---
 
@@ -421,16 +425,27 @@ R6 final APK/AAB → matrix → tag → GitHub Release → verification
 ## 13. Release gate for the next Kotlin patch
 
 Stage 8 covers work after 2.4.1. Priorities and rationale are in the [review report](docs/reviews/2026-12-20-release-readiness.md#priority-notes).
+
 | ID | P | Work | Completion criterion | Status |
 |---|---|---|---|---|
 | R8-01 | P1 | Automate acceptance of the final signed APK (F01) | Report U/C/P/M/N/L with debug/production separated, including data upgrade, mixed pair with 2.4.1, active session after kill, and scenarios on two AVDs. | Open. On API 31/36 confirmed upgrade 2.4.1→2.4.2 in both roles, text, chat recovery after process death, clean install, and initial candidate connectivity. Full matrix and 2.3.3 migration are incomplete. See report. |
 | R8-02 | P1 | Link final SHA and accepted artifact to publication (F02) | Record PR and `master` checks with their SHAs. Before tagging, automated tests confirm verification checks SHA-256, package, SDK, permissions, and certificate and rejects mismatches. | Implementation and local checks complete; hosted CI confirmation on the final SHA remains required before tagging. Manifest and published verification procedure are in [RELEASE.md](RELEASE.md). |
-| R8-03 | P2 | Preserve distinct library entries and temporarily unavailable URIs (F03) | Different videos with the same name and size remain separate. A confirmed duplicate is merged into one entry. A temporary provider error preserves the entry and metadata. | Open |
-| R8-04 | P2 | Bind notification actions to the originating room (F04) | N-01 automated test confirms quick reply goes to the current room and stale actions are safely ended after a room or process change. | Open |
+| R8-03 | P2 | Preserve distinct library entries and temporarily unavailable URIs (F03) | Different videos with the same name and size remain separate. A confirmed duplicate is merged into one entry. A temporary provider error preserves the entry and metadata. | Implementation and focused Robolectric tests complete locally; candidate/AVD acceptance remains open. |
+| R8-04 | P2 | Bind notification actions to the originating room (F04) | N-01 verifies that a valid quick reply reaches the room that created the notification. After a room or process change, a stale reply is rejected without sending to another room. | Room and process token binding implemented; focused local tests pass. Two-client N-01 acceptance remains open. |
 | R8-05 | P2 | Restore Kotlin analysis in CI (F05) | CI has a successful Kotlin static-analysis report on the chosen toolchain, or records an agreed alternative result on the same SHA. | Open |
 | R8-06 | P2 | Measure opening and writing large histories (F06) | L-01 records session duration, peak memory, and rereading history with photos. Record storage budget and decision if exceeded. History is preserved during migration. | Open |
-| R8-07 | P3 | Complete localization of fallback labels (F07) | EN test checks notification participant label and video name when metadata is missing. RU/EN parity passes. | Open |
+| R8-07 | P3 | Complete localization of fallback labels (F07) | EN test checks notification participant label and video name when metadata is missing. RU/EN parity passes. | Closed locally: English Robolectric test and `check_locales.py` passed. |
 | R8-08 | P3 | Reconcile release checklist and evidence (F08) | `PLAN.md`, `RELEASE.md`, and release notes identify the actual release, its artifacts, and corresponding checks. Each archive item has a version and SHA. | Plan status updated |
+
+### Local review evidence
+
+- The reviewed working tree on `248811d` included uncommitted media-library changes. All 516 JVM/Robolectric and 18 Python tests passed. The debug build, lint, ktlint, and detekt passed. JaCoCo line coverage was 27.68% against a 27% threshold, and lint reported 51 warnings and zero errors. These results cover the local debug path.
+- **R8-03 follow-up.** Fixed refresh ordering so a complete scan removes stale MediaStore entries before adding found videos and applying the 100-entry cap. A regression test fills the library with 100 stale entries and verifies a newly found video appears after one refresh. Focused Robolectric test passed. [Refresh logic](app/src/main/java/dev/trainchat/media/MediaStoreScanner.kt) · [Library cap](app/src/main/java/dev/trainchat/media/MediaLibraryStore.kt) · [Test](app/src/test/java/dev/trainchat/media/MediaLibraryStoreTest.kt)
+- **R8-04 follow-up.** Notification actions now carry the originating room and a process token; the receiver and chat repository reject replies from a different room or a previous process. Local tests cover context propagation and stale-room rejection. Two-client N-01 acceptance remains open. [Reply receiver](app/src/main/java/dev/trainchat/notify/ReplyReceiver.kt) · [Notification dispatch](app/src/main/java/dev/trainchat/di/AppGraph.kt)
+- **R8-07 follow-up.** Missing peer and video names now use RU/EN string resources. The English Robolectric test checks both fallback values, and `tools/check_locales.py` passes resource parity. [Notification fallback](app/src/main/java/dev/trainchat/notify/ChatNotificationCoordinator.kt) · [Video fallback](app/src/main/java/dev/trainchat/media/MediaStoreScanner.kt) · [Test](app/src/test/java/dev/trainchat/notify/FallbackLocalizationTest.kt)
+- **Playback benchmark.** The historical two-emulator runs recorded a p95 playback difference of 19–67 ms across four runs on API 36. The result describes that benchmark setup. [Playback report](docs/reviews/playback-2026-12-14-final/README.md#results)
+
+### Candidate acceptance status
 
 The latest partial production run of 2.4.2 on signed APK SHA-256 `3a7c614ce5e77c4404f4cc11170447915c0311b6cfd6e3c236fc20f001bd719b` confirmed camera denial followed by code entry, successful connection/approval, and message exchange on API 31/36. The started L-01 run was stopped at the owner's request after 241 seconds, before the first control exchange; its measurements do not count for L-01. R8-01 remains a blocker; publication is prohibited until the checklist below is complete.
 
@@ -484,3 +499,25 @@ The task is done when:
 - Do not publish an APK with a reduced matrix.
 - Do not put secrets/passwords in reports or logs.
 - Do not treat passing unit tests as proof of release readiness.
+
+## 17. Documentation and GitHub follow-up
+
+### Audit snapshot
+
+The review covered 42 Markdown files in the `release/2.4.1` working tree at `248811d`. The plan, README, changelog, contributor and setup guides, release and security instructions, and GitHub templates were in English. The remaining two lines with Cyrillic in Markdown quote app UI strings or source code. Four archived playback `analysis.txt` files and the README home screenshot also contain Russian. Preserve the original recorded evidence and use English screenshots for the public README. [Archived playback evidence](docs/reviews/2026-12-14-evidence/README.md) · [Current home screenshot](docs/screenshots/home.png)
+
+GitHub still uses `master` as the default branch. At the time of the review, the public README, plan, and templates on `master` were still in Russian. The About description was also in Russian. The repository topics fit the project, the website link leads to Latest Releases, and the published 2.4.1 release already has English notes and an attached APK. [Repository page](https://github.com/LastBan-D/TrainChat) · [Public plan](https://github.com/LastBan-D/TrainChat/blob/master/PLAN.md) · [Release 2.4.1](https://github.com/LastBan-D/TrainChat/releases/tag/v2.4.1)
+
+### Fix before merging the English documentation
+
+- [x] **Repair both issue templates.** Restored separate `about` and `title` keys and validated both YAML front matter blocks locally. [Bug report](.github/ISSUE_TEMPLATE/bug_report.md) · [Feature request](.github/ISSUE_TEMPLATE/feature_request.md)
+- [ ] Confirm both English templates appear in GitHub's issue chooser on the default branch after the documentation branch is merged.
+- [x] **Resolve PR #12 branch conflicts.** Merged `master` into `release/2.4.1` at `a4a552c` and pushed the resolved README, PLAN, CHANGELOG, post-release audit, and 2.4.1 evidence to the PR branch. Published 2.4.1 release facts and evidence from `master` are preserved. [PR #12](https://github.com/LastBan-D/TrainChat/pull/12) · [Release notes on master](https://github.com/LastBan-D/TrainChat/blob/master/docs/releases/2.4.1.md)\n- [ ] **Update PR #12 metadata.** Replace the Russian template body with an English summary and give the PR a descriptive English title. This still needs an authenticated GitHub edit.
+- [x] **Copyedit the translated review against its source.** Corrected the permission, candidate manifest, and instrumentation terminology; removed the stray line and clarified which branch had unpublished 2.4.1 documents at review time. [Release readiness review](docs/reviews/2026-12-20-release-readiness.md)
+
+### Update the public repository presentation
+
+- [ ] **Update GitHub About.** The repository copy now reads “Watch local videos in sync and chat offline over Wi-Fi on Android.” The live repository setting is still pending. [Repository page](https://github.com/LastBan-D/TrainChat#about) · [About copy in the repository](docs/github-about.md)
+- [x] **Simplify the README.** Replaced the 2.3.3 and 2.4.0 details with a short link to the current release, kept one installation flow, and put the Android 12+ and same-file requirements next to the download link. [README](README.md) · [Changelog](CHANGELOG.md)
+- [x] Capture English UI and player/chat screenshots. Added an English home capture and an English API 36 player capture with the Chat panel. The player screenshot shows the disconnected state and is not synchronization acceptance evidence. A connected two-client capture remains desirable for release evidence.
+- [ ] **Verify the result on the default branch.** Check the public README, plan, contributing and security pages, issue and PR templates, and release links. Open Latest Releases and confirm that visitors can find the signed APK and the current compatibility notes. [Latest Releases](https://github.com/LastBan-D/TrainChat/releases/latest)

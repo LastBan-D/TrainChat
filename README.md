@@ -5,7 +5,7 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-yellow)](LICENSE)
 [![Android API 31+](https://img.shields.io/badge/API-31%2B-brightgreen)](#compatibility)
 
-TrainChat synchronizes local video playback on two phones and provides chat **without internet access** over local Wi-Fi. Android 12 or later and the same video file stored on **both** devices are required; video is not sent over the network.
+TrainChat synchronizes local video playback on two phones and provides chat **without internet access** over local Wi-Fi. **Android 12 or later** and the same video file stored on **both** devices are required; video is not sent over the network.
 
 **[Download the APK](https://github.com/LastBan-D/TrainChat/releases/latest)** — open the latest release page on your phone.
 
@@ -17,11 +17,11 @@ TrainChat synchronizes local video playback on two phones and provides chat **wi
 
 ## Screenshots
 
-Captured on an API 36 emulator.
+Captured with the English app locale on an API 36 debug AVD. The player screenshot shows the Chat panel while no room is connected; it is a UI illustration, not synchronization acceptance evidence.
 
-| Home | Room |
+| Home | Player and chat |
 |---|---|
-| ![Home](docs/screenshots/home.png) | ![Room](docs/screenshots/rooms.png) |
+| ![Home](docs/screenshots/home-en.png) | ![Player with chat panel](docs/screenshots/player-chat-en.png) |
 
 | Library | Settings |
 |---|---|
@@ -57,28 +57,9 @@ The application supports Russian and English. Russian remains the default and fa
 - Automatic discovery on a shared network is incompatible between versions 2.3.2 and 2.3.3. Update both devices; entering the host address manually works.
 - Protocol 2.4 is incompatible with the published 2.3.3 release. Both devices must be updated for a 2.4 room.
 
-## Published release
+## Current release: 2.4.1
 
-### 2.3.3
-
-- The library deduplicates one file available through different URIs (by `sha256`, otherwise by name and size).
-- “Recent rooms” keeps a separate row for each room with a short key.
-- Chat opens at the latest message. When disconnected, the player chat panel shows “No connection” and disables sending.
-- Room lists and the latest session are stored by a background IO actor; each room's message history is stored in a separate encrypted file.
-- UDP host discovery is authenticated with HMAC and bound to the response address.
-- The QR screen blocks screenshots; the room code is copied to the sensitive clipboard and cleared automatically.
-- The R8 release with resource shrinking is about 8.3 MB.
-- Release instrumentation runs on API 31 and 36 AVDs. This does not confirm compatibility with every intermediate API or OEM.
-
-**Incompatibility:** automatic discovery on a shared network does not work between 2.3.2 and 2.3.3; update both devices. Manual address entry works. A 2.3.2 guest must be approved again when reconnecting (2.3.3 uses an installation secret). Room history from 2.3.2 is preserved after updating.
-
-## Release 2.4.0
-
-Release 2.4.0 (`versionCode 36`, published 2026-12-16) includes per-room message history, an English interface selectable through Android settings, manual GitHub version checks, and local diagnostics without telemetry. Each room's history is encrypted and kept until the user explicitly clears it. Details and limitations are in the [release notes](docs/releases/2.4.0.md) and [plan audit](docs/reviews/2026-12-15-full-plan-audit.md).
-
-Protocol v4 adds signatures for messages, edits, deletions, reactions, and photo chunks. Both participants need a v4 build to connect with v4. Update both devices; installing over 2.3.3 preserves room history. The previous version's history file is migrated into the room store when that room is first opened. Version 2.3.1 files without a room identifier are not migrated automatically, to avoid showing messages in the wrong room.
-
-See [CHANGELOG.md](CHANGELOG.md) for earlier versions.
+The latest published version is [TrainChat 2.4.1](https://github.com/LastBan-D/TrainChat/releases/tag/v2.4.1). Both phones must use a compatible 2.4.x build. Release history and older version details are in the [changelog](CHANGELOG.md); technical changes and migration notes are in the [release notes](https://github.com/LastBan-D/TrainChat/releases/tag/v2.4.1).
 
 ## Limitations
 
