@@ -10,14 +10,18 @@ class ReplyReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent) {
         val text = notificationReplyText(intent) ?: return
+        val roomId = intent.getStringExtra(ChatNotifier.EXTRA_ROOM_ID)?.takeIf(String::isNotBlank) ?: return
+        val processToken = intent.getStringExtra(ChatNotifier.EXTRA_PROCESS_TOKEN)?.takeIf(String::isNotBlank) ?: return
 
         // Держим процесс живым, пока сообщение реально не ушло: иначе система
         // может убить его сразу после возврата из onReceive, и ответ потеряется.
         val pending = goAsync()
         dispatchNotificationReply(
             context = context,
+            roomId = roomId,
+            processToken = processToken,
             text = text,
-            send = NotificationActionGateway::sendReply,
+            send = { sourceRoom, token, reply, result -> NotificationActionGateway.sendReply(sourceRoom, token, reply, result) },
             finish = pending::finish,
         )
     }
@@ -31,12 +35,14 @@ internal fun notificationReplyText(intent: Intent): String? {
 /** Android-independent reply completion seam for delivery and retry behavior. */
 internal fun dispatchNotificationReply(
     context: Context,
+    roomId: String,
+    processToken: String,
     text: String,
-    send: (String, (Boolean) -> Unit) -> Unit,
+    send: (String, String, String, (Boolean) -> Unit) -> Unit,
     finish: () -> Unit,
 ) {
     try {
-        send(text) { delivered ->
+        send(roomId, processToken, text) { delivered ->
             // При ошибке уведомление оставляем: пользователь должен видеть,
             // что ответ не доставлен, и повторить.
             if (delivered) ChatNotifier.cancel(context)

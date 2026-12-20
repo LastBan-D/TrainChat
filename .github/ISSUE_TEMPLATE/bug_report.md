@@ -1,6 +1,7 @@
 ---
 name: Defect message
-about: Incorrect application behaviortitle: "[bug] "
+about: Incorrect application behavior
+title: "[bug] "
 labels: bug
 assignees: ""
 ---

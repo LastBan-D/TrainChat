@@ -1,6 +1,7 @@
 ---
 name: Feature proposal
-about: Idea for a new functionality or improvement of an existing onetitle: "[feature] "
+about: Idea for a new functionality or improvement of an existing one
+title: "[feature] "
 labels: enhancement
 assignees: ""
 ---

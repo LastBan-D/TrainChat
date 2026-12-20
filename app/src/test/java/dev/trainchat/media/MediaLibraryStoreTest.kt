@@ -16,7 +16,7 @@ import org.robolectric.annotation.Config
 
 /**
  * Регрессия прогона 12.12: один файл, доступный по MediaStore- и
- * DocumentsProvider-URI, должен давать одну запись библиотеки.
+ * DocumentsProvider-URI, объединяются только после подтверждения SHA-256.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -42,10 +42,10 @@ class MediaLibraryStoreTest {
     @Test
     fun `same file via two uris becomes one record`() {
         MediaLibraryStore.add(
-            LibraryMovie(uri = mediaUri, name = "big_test.mp4", sizeBytes = 157_286_400L),
+            LibraryMovie(uri = mediaUri, name = "big_test.mp4", sizeBytes = 157_286_400L, sha256 = "same"),
         )
         MediaLibraryStore.add(
-            LibraryMovie(uri = documentUri, name = "big_test.mp4", sizeBytes = 157_286_400L),
+            LibraryMovie(uri = documentUri, name = "big_test.mp4", sizeBytes = 157_286_400L, sha256 = "same"),
         )
 
         val movies = MediaLibraryStore.movies.value
@@ -56,7 +56,7 @@ class MediaLibraryStoreTest {
     }
 
     @Test
-    fun `repeated scan does not grow the list`() {
+    fun `different files with same name and size stay separate across scans`() {
         repeat(3) {
             MediaLibraryStore.addAll(
                 listOf(
@@ -66,7 +66,8 @@ class MediaLibraryStoreTest {
             )
         }
 
-        assertEquals(1, MediaLibraryStore.movies.value.size)
+        assertEquals(2, MediaLibraryStore.movies.value.size)
+        assertEquals(setOf(mediaUri, documentUri), MediaLibraryStore.movies.value.map { it.uri }.toSet())
     }
 
     @Test
@@ -108,12 +109,67 @@ class MediaLibraryStoreTest {
     }
 
     @Test
+    fun `same name and size without hashes is not proof of duplicate`() {
+        MediaLibraryStore.add(LibraryMovie(uri = mediaUri, name = "film.mp4", sizeBytes = 10L))
+        MediaLibraryStore.add(LibraryMovie(uri = documentUri, name = "film.mp4", sizeBytes = 10L))
+
+        assertEquals(2, MediaLibraryStore.movies.value.size)
+    }
+
+    @Test
+    fun `temporary scan failure does not mark existing media entries stale`() {
+        val stale = MediaStoreScanner.staleMediaStoreUris(
+            existing = listOf(mediaUri, documentUri),
+            found = emptyList(),
+            scanComplete = false,
+        )
+
+        assertTrue(stale.isEmpty())
+    }
+
+    @Test
+    fun `complete scan prunes only missing MediaStore entries`() {
+        val stale = MediaStoreScanner.staleMediaStoreUris(
+            existing = listOf(mediaUri, documentUri),
+            found = emptyList(),
+            scanComplete = true,
+        )
+
+        assertEquals(listOf(mediaUri), stale)
+    }
+
+    @Test
+    fun `full refresh adds found videos after pruning stale entries`() {
+        val staleEntries = (0 until 100).map { index ->
+            "content://media/external/video/media/$index"
+        }
+        MediaLibraryStore.addAll(
+            staleEntries.map { uri -> LibraryMovie(uri = uri, name = "deleted.mp4") },
+        )
+        val newlyFound = LibraryMovie(
+            uri = "content://media/external/video/media/200",
+            name = "new.mp4",
+            addedAt = Long.MAX_VALUE,
+        )
+
+        val stale = MediaStoreScanner.staleMediaStoreUris(
+            existing = MediaLibraryStore.movies.value.map { it.uri },
+            found = listOf(newlyFound.uri),
+            scanComplete = true,
+        )
+        MediaLibraryStore.reconcileScan(listOf(newlyFound), stale.toSet())
+
+        assertEquals(listOf(newlyFound), MediaLibraryStore.movies.value)
+    }
+
+    @Test
     fun `upsertInfo merges by content when uri differs`() {
         MediaLibraryStore.add(
             LibraryMovie(
                 uri = mediaUri,
                 name = "big_test.mp4",
                 sizeBytes = 157_286_400L,
+                sha256 = "abc",
                 lastPlayedAt = 42L,
             ),
         )
@@ -143,7 +199,7 @@ class MediaLibraryStoreTest {
     }
 
     @Test
-    fun `legacy duplicates are collapsed on init`() {
+    fun `legacy entries with matching metadata are retained on init`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val json = """[
             {"uri":"$mediaUri","name":"test.mp4","sizeBytes":1000,"addedAt":1},
@@ -155,8 +211,8 @@ class MediaLibraryStoreTest {
         MediaLibraryStore.resetForTests()
         MediaLibraryStore.init(context)
 
-        assertEquals(1, MediaLibraryStore.movies.value.size)
-        assertEquals(mediaUri, MediaLibraryStore.movies.value.single().uri)
+        assertEquals(2, MediaLibraryStore.movies.value.size)
+        assertEquals(setOf(mediaUri, documentUri), MediaLibraryStore.movies.value.map { it.uri }.toSet())
     }
 
     @Test

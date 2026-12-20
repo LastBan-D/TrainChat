@@ -69,27 +69,30 @@ branches - `~/Documents/TrainChat-old-branches-2.4.1.bundle`), completely cleare
 - Backup of candidate notes and old copy `HistoryRecoveryTest.kt` —
 `~/Documents/TrainChat-2.4.1-cleanup-backup.zip`.
 ## Checks 2.4.1
+
 | Check | Result |
 |---|---|
 | JVM/Robolectric | 513 tests, 0 failures/errors/skipped |
 | JaCoCo | 27.70% line coverage (CI gate 27%) |
-| Python tools | 16/16; locale parity and prohibition of hardcoded UI strings |
-| lint/ktlint/detekt | successful |
-| `assembleDebug`, `assembleRelease`, `bundleRelease` | successfully; release is signed with a production certificate |
-| `verify-release-apk.sh` (2.4.1/37) | successful: v3, CN=TrainChat, SHA-256 certificate matched, not debuggable, not profileable, allowBackup=false, 16 permissions without `WAKE_LOCK` |
-| `jarsigner -verify` AAB | exit 0 |
-| `bundletool validate` AAB | exit 0 |
-| Instrumentation on AVD API 31/36 | running hosted CI on PR (emulators were not launched locally in this session) |
-| Hosted CI | the result is recorded on PR; CodeQL - external limitation of Kotlin 2.5.0 |
-Artifacts 2.4.1 from the tested assembly (not published, no tag set):
-- APK: SHA-256 `7e714878fcdae4484f45699599c748c01f597bff235842fb7afe0983ebfb9791`,
-6,855,851 bytes;
-- AAB: SHA-256 `b3b735fb2760fde233247655ef9841a31796c63e176b9fe1839bcf4f6fe76726`,
-9 114 639 bytes.
-## Restrictions
-- 2.4.1 not published; `v2.4.0` remains the latest GitHub Release until
-separate gate pass.
-- Physical/OEM devices, real Wi-Fi/hotspot, QR camera, TalkBack and
-full manual matrix have not been tested; these are the documented limits of
-automatic acceptance.
-- CodeQL does not parse Kotlin 2.5.0 (external blocker).
+| Python tools | 16/16; locale parity and no hard-coded Russian UI strings |
+| lint / ktlint / detekt | passed |
+| `assembleDebug`, `assembleRelease`, `bundleRelease` | passed; release signed with production certificate |
+| `verify-release-apk.sh` (2.4.1/37) | passed: v3, CN=TrainChat, certificate SHA-256 matched, not debuggable/profileable, allowBackup=false, 16 permissions without `WAKE_LOCK` |
+| `jarsigner -verify` AAB / `bundletool validate` | passed |
+| Instrumentation on API 31/36 | hosted CI on PR #8 and master passed (16/16 per API, plus baseline profile, benchmark and release smoke) |
+| Hosted CI | PR #8 (`81c38f2`) and master (`6aa610a`, run #43): CI Success; CodeQL externally blocked by Kotlin 2.5.0 (`github/codeql#23167`) |
+| Release tag verification | tag push `v2.4.1` (#2) and `release: published` (#3) passed, including production APK certificate check |
+
+## Publication 2.4.1 (2026-12-16)
+
+- Tag `v2.4.1` points to PR #8 merge commit `6aa610a4059c8bb5866b94ab2dd2dd6e214d2953` on `master`.
+- [GitHub Release](https://github.com/LastBan-D/TrainChat/releases/tag/v2.4.1) is published and marked Latest, with `TrainChat-2.4.1-release.apk` attached.
+- Published APK SHA-256: `4fb6ca9c5260cf90efef0e60be66915568533babaae506ad2e6c74b9c2477008` (6,855,851 bytes). The downloaded release APK matched and passed `verify-release-apk.sh`.
+- AAB SHA-256: `e69e9ddfe0766cce05e410e3aeb74e13a5b542c329c3648451051c1db3d39f63` (9,114,636 bytes); signature and bundle validation passed.
+- Installed over 2.3.3 on API 31 and API 36 AVDs: `versionCode=37`, `versionName=2.4.1`, launch status `ok`; process-death smoke passed.
+- Final archive: `dist/TrainChat-2.4.1-release-archive.zip`.
+
+## Limitations
+
+- Physical/OEM devices, real Wi-Fi/hotspot, QR camera, TalkBack and the full manual matrix were not checked; these are documented boundaries of automated acceptance.
+- CodeQL does not analyze Kotlin 2.5.0 (external blocker).

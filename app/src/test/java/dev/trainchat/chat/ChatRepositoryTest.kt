@@ -34,6 +34,20 @@ import org.junit.Test
 class ChatRepositoryTest {
 
     @Test
+    fun `notification reply for another room is rejected`() = runTest {
+        val transport = FakeTransport()
+        val repository = ChatRepository(transport = transport, scope = backgroundScope)
+        repository.start()
+        repository.switchRoom("room-current")
+        runCurrent()
+
+        val result = repository.sendInRoom("room-old", "stale reply")
+
+        assertEquals(null, result)
+        assertTrue(transport.sent.isEmpty())
+    }
+
+    @Test
     fun `production readiness stays false until a room has been selected`() = runTest {
         var expectedRoom: String? = null
         val repository = ChatRepository(

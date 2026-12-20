@@ -16,6 +16,7 @@ class ChatNotificationCoordinator(
     private val repository: ChatNotificationState,
     private val scope: CoroutineScope,
     private val peerName: () -> String? = { null },
+    private val processToken: String,
 ) {
 
     @Volatile
@@ -35,7 +36,9 @@ class ChatNotificationCoordinator(
                     ChatNotifier.show(
                         context,
                         messages,
-                        peerName = peerName() ?: "Собеседник",
+                        peerName = resolvePeerName(context, peerName()),
+                        roomId = repository.currentRoomId,
+                        processToken = processToken,
                     )
                 }
             }
@@ -53,3 +56,6 @@ class ChatNotificationCoordinator(
         if (visible) ChatNotifier.cancel(context)
     }
 }
+
+internal fun resolvePeerName(context: Context, name: String?): String = name?.takeIf(String::isNotBlank)
+    ?: context.getString(dev.trainchat.R.string.common_peer)

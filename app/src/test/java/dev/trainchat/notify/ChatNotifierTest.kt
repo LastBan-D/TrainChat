@@ -32,7 +32,7 @@ class ChatNotifierTest {
 
     @Test
     fun `message notification is private and has a remote reply action`() {
-        ChatNotifier.show(context, listOf(message("hello", mine = false)), "Гость")
+        ChatNotifier.show(context, listOf(message("hello", mine = false)), "Гость", roomId = "room-1", processToken = "process-1")
 
         val notification = shadowOf(manager).getAllNotifications().single()
         assertEquals(NotificationChannels.MESSAGES, notification.channelId)
@@ -40,11 +40,27 @@ class ChatNotifierTest {
         assertEquals(1, notification.actions.size)
         assertEquals(context.getString(dev.trainchat.R.string.common_reply), notification.actions.single().title)
         assertNotNull(notification.actions.single().remoteInputs?.singleOrNull())
+        assertEquals(
+            "room-1",
+            shadowOf(notification.actions.single().actionIntent).savedIntent.getStringExtra(ChatNotifier.EXTRA_ROOM_ID),
+        )
+        assertEquals(
+            "process-1",
+            shadowOf(notification.actions.single().actionIntent).savedIntent.getStringExtra(ChatNotifier.EXTRA_PROCESS_TOKEN),
+        )
+    }
+
+    @Test
+    fun `notification without room has no quick reply action`() {
+        ChatNotifier.show(context, listOf(message("hello", mine = false)), "Гость", roomId = null, processToken = "process-1")
+
+        val notification = shadowOf(manager).getAllNotifications().single()
+        assertEquals(0, notification.actions?.size ?: 0)
     }
 
     @Test
     fun `hidden notification text does not include message body`() {
-        ChatNotifier.show(context, listOf(message("secret body", mine = false)), "Гость")
+        ChatNotifier.show(context, listOf(message("secret body", mine = false)), "Гость", roomId = "room-1", processToken = "process-1")
 
         val notification = shadowOf(manager).getAllNotifications().single()
         assertEquals("Гость", notification.extras.getCharSequence(NotificationCompat.EXTRA_TITLE))
@@ -57,7 +73,7 @@ class ChatNotifierTest {
 
     @Test
     fun `cancel removes the notification`() {
-        ChatNotifier.show(context, listOf(message("hello", mine = false)), "Гость")
+        ChatNotifier.show(context, listOf(message("hello", mine = false)), "Гость", roomId = "room-1", processToken = "process-1")
         ChatNotifier.cancel(context)
 
         assertTrue(shadowOf(manager).getAllNotifications().isEmpty())
