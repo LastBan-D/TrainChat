@@ -25,29 +25,22 @@ if [ "$1" = "36" ]; then
     --project-prop=android.testInstrumentationRunnerArguments.androidx.benchmark.suppressErrors=EMULATOR
   test -f baselineprofile/build/outputs/androidTest-results/connected/benchmarkRelease/test-result-exit-code.txt
   test "$(cat baselineprofile/build/outputs/androidTest-results/connected/benchmarkRelease/test-result-exit-code.txt)" = "0"
-
-  # Release verification on its own does not prove that the minified APK
-  # installs and launches. Use a throwaway key and smoke it on API 36.
-  ci_key_password="$(openssl rand -hex 32)"
-  keytool -genkeypair -keystore "$RUNNER_TEMP/ci-smoke-release.jks" -alias ci \
-    -keyalg RSA -keysize 2048 -validity 1 \
-    -storepass "$ci_key_password" -keypass "$ci_key_password" \
-    -dname "CN=TrainChat CI" -noprompt
-  printf 'storeFile=%s/ci-smoke-release.jks\nstorePassword=%s\nkeyAlias=ci\nkeyPassword=%s\n' \
-    "$RUNNER_TEMP" "$ci_key_password" "$ci_key_password" > "$RUNNER_TEMP/ci-smoke-keystore.properties"
-  unset ci_key_password
-  TRAINCHAT_KEYSTORE_PROPERTIES="$RUNNER_TEMP/ci-smoke-keystore.properties" \
-    bash ./gradlew :app:assembleRelease --no-daemon
-  version_code=$(sed -n 's/^[[:space:]]*versionCode = \([0-9][0-9]*\).*/\1/p' app/build.gradle.kts | head -1)
-  version_name=$(sed -n 's/^[[:space:]]*versionName = "\([^"]*\)".*/\1/p' app/build.gradle.kts | head -1)
-  bash .github/scripts/verify-release-apk.sh app/build/outputs/apk/release/app-release.apk \
-    --version-code "$version_code" --version-name "$version_name" --cn "TrainChat CI"
-  adb install -r app/build/outputs/apk/release/app-release.apk
-  adb shell am force-stop dev.trainchat
-  adb shell am start -W -n dev.trainchat/dev.trainchat.MainActivity | grep -q 'Status: ok'
-  for attempt in $(seq 1 20); do
-    if adb shell pidof dev.trainchat >/dev/null; then break; fi
-    sleep 1
-  done
-  adb shell pidof dev.trainchat >/dev/null
 fi
+
+# Keep the CI-signed minified APK smoke distinct from production upgrade acceptance.
+ci_key_password="$(openssl rand -hex 32)"
+keytool -genkeypair -keystore "$RUNNER_TEMP/ci-smoke-release.jks" -alias ci \
+  -keyalg RSA -keysize 2048 -validity 1 \
+  -storepass "$ci_key_password" -keypass "$ci_key_password" \
+  -dname "CN=TrainChat CI" -noprompt
+printf 'storeFile=%s/ci-smoke-release.jks\nstorePassword=%s\nkeyAlias=ci\nkeyPassword=%s\n' \
+  "$RUNNER_TEMP" "$ci_key_password" "$ci_key_password" > "$RUNNER_TEMP/ci-smoke-keystore.properties"
+unset ci_key_password
+TRAINCHAT_KEYSTORE_PROPERTIES="$RUNNER_TEMP/ci-smoke-keystore.properties" \
+  bash ./gradlew :app:assembleRelease --no-daemon
+version_code=$(sed -n 's/^[[:space:]]*versionCode = \([0-9][0-9]*\).*/\1/p' app/build.gradle.kts | head -1)
+version_name=$(sed -n 's/^[[:space:]]*versionName = "\([^"]*\)".*/\1/p' app/build.gradle.kts | head -1)
+bash .github/scripts/verify-release-apk.sh app/build/outputs/apk/release/app-release.apk \
+  --version-code "$version_code" --version-name "$version_name" --cn "TrainChat CI"
+adb install -r app/build/outputs/apk/release/app-release.apk
+python3 tools/process_death_smoke.py --serial "$ANDROID_SERIAL" --package dev.trainchat

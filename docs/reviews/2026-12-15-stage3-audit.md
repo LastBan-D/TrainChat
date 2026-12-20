@@ -1,62 +1,44 @@
-# Аудит закрытия этапа 3 — 15.12.2026
-
-## Итог
-
-**Этап 3 закрыт.** Матрица ручной приёмки выполнена на подписанном APK 2.4.0 (`versionCode 36`) в AVD API 31 и API 36. Общая Wi‑Fi-сеть между эмуляторами проверена; отдельно проверены hotspot-сценарии, вход по коду, восстановления, фоновые уведомления и поведение после отказа в разрешениях.
-
-Проверки QR камерой не выполнялись; альтернативный ручной ввод кода прошёл. Весь объём приёмки ограничен AVD API 31/36.
-
-## APK и исходники
-
-| Поле | Результат |
+# Stage 3 closing audit - 12/15/2026
+## Result
+**Stage 3 is closed.** The manual acceptance matrix was made on a signed APK 2.4.0 (`versionCode 36`) in AVD API 31 and API 36. General The Wi‑Fi network between the emulators has been checked; hotspot scenarios, code login, recovery, background notifications and behavior after permission denial were separately checked.
+QR camera checks were not performed; alternative manual code entry passed. The entire scope of acceptance is limited to AVD API 31/36.
+## APK and sources
+| Field | Result |
 |---|---|
 | APK | `app/build/outputs/apk/release/app-release.apk` |
-| Версия | 2.4.0 / 36, minSdk 31 |
+| Version | 2.4.0 / 36, minSdk 31 |
 | SHA-256 APK | `44b0369fe393050e747f8f0bc7bec313eaaa5a638e485ae6f28aabdf592ac67` |
-| Сертификат SHA-256 | `57924ea72ad0e2a935d0d7928acc9275f1c3e767f8c0600db5e0418ff1cb7d9d` (TrainChat, v3) |
-| Исходный снимок | [source-manifest.sha256](evidence/2026-12-15-stage3/source-manifest.sha256), 232 файла; SHA-256 манифеста `21d92d37dcc2e99e3090d51ad2cb702d2afd779c64a957e60a9f437b8a01aa51` |
+| SHA-256 Certificate | `57924ea72ad0e2a935d0d7928acc9275f1c3e767f8c0600db5e0418ff1cb7d9d` (TrainChat, v3) |
+| Original photo | [source-manifest.sha256](evidence/2026-12-15-stage3/source-manifest.sha256), 232 files; SHA-256 manifest `21d92d37dcc2e99e3090d51ad2cb702d2afd779c64a957e60a9f437b8a01aa51` |
 
-Финальная сборка прошла `:app:assembleRelease`, проверку подписи v3 и проверку package/version/minSdk. Кандидат не публиковался, тег и GitHub Release не создавались. Перед финальной сборкой исправлена отмена входящего уведомления: сообщения помечаются прочитанными, только когда Chat находится в RESUMED. Раннее создание MediaSession сохранено в `PlaybackService`.
-
-## Среда
-
-| AVD | Роль | API / модель | Топология |
+The final build passed `:app:assembleRelease`, v3 signature verification, and package/version/minSdk verification. The candidate was not published, the tag and GitHub Release were not created. Fixed incoming notification cancellation before the final build: messages are marked read only when Chat is in RESUMED. Early MediaSession creation saved in `PlaybackService`.
+## Environment
+| AVD | Role | API/model | Topology |
 |---|---|---|---|
-| `emulator-5558` | ведущий | 31 / `emulator64_x86_64_arm64` | общая эмулируемая Wi‑Fi-сеть и hotspot |
-| `emulator-5556` | гость | 36 / `sdk_gphone64_x86_64` | общая эмулируемая Wi‑Fi-сеть и hotspot |
-
-## Матрица приёмки
-
-| ID | Результат и доказательство |
+| `emulator-5558` | presenter | 31/`emulator64_x86_64_arm64` | shared emulated Wi‑Fi network and hotspot |
+| `emulator-5556` | guest | 36 / `sdk_gphone64_x86_64` | common emulated Wi‑Fi network and hotspot |
+## Acceptance matrix
+| ID | Result and proof |
 |---|---|
-| U-01 | 2.3.3 обновлён поверх до APK 44b на API 31/36 по общей Wi‑Fi-сети. Текст, системное фото и ❤️ сохранились по одному экземпляру; параметры смещения звука `144 мс` и `−84 мс`, недавняя комната и возврат в комнату сохранились; ошибка чтения истории не появилась. |
-| U-02 | На одном APK 44b пара 2.4.0 обменялась контрольным текстом без дублей. Пара 2.3.3/2.4.0 показала управляемое «Код комнаты не распознан» на несовместимом коде; приложение осталось работоспособным. Повторная пара 2.4.0 подключилась и обменялась данными. |
-| U-03 | Чистая установка и вход в работающую комнату пройдены в матрице AVD; итоговый APK также установлен и запускался на обеих версиях Android. |
-| C-01 | На APK 44b неверный ручной код дал «Код комнаты не распознан»; повтор с кодом ведущего подключил гостя. Ведущий увидел подключённого гостя. |
-| C-02 | API 36: отказ Nearby devices показал ручной ввод кода и адреса; разрешение выдано в системных настройках, повторный вход прошёл. Отказ камеры также оставил ручной путь доступным. |
-| C-03 | На APK 44b ведущий отклонил approval; гость получил явную ошибку, повторил вход, ведущий разрешил его, подключение завершилось. Таймаут и повторный запрос approval также проверены в матрице. |
-| C-04 | На APK 44b Wi‑Fi отключался и включался. Гость подтвердил повторное подключение в списке недавних комнат; обе стороны вернулись в чат, контрольное сообщение присутствовало один раз. Восстановление требует подтверждения пользователем. |
-| P-01 | Старт/пауза, seek `+10`, landscape-поворот и fullscreen прошли. Команда seek дошла на гостя; зафиксирован краткий сдвиг около секунды. |
-| P-02 | Разные файлы дали состояние «Разные файлы»; выбор одинакового файла на обеих AVD восстановил «Синхронно». |
-| M-01 | Текст, системное фото, реакция, цитируемый ответ, правка, удаление отдельного сообщения и возврат в плеер проверены в матрице. На APK 44b дополнительно подтверждены текст и reply на обеих сторонах; Photo/reaction подтверждены U-01. Правка и удаление проверены на предыдущем кандидате с тем же UI; финальная правка ChatScreen ограничена lifecycle-моментом markRead. |
-| N-01 | API 36: разрешение уведомлений, media controls, play/pause с lock screen и быстрый ответ прошли. После lifecycle-исправления входящее уведомление при фоне осталось видимым; нажатие открыло Chat один раз и очистило уведомление. |
-| L-01 | Две AVD провели в комнате 20 мин 24 с; 20 контрольных сообщений доставлены по одному разу, процессы оставались живы, `ANR/FATAL` в выбранных фильтрах logcat не найдено. PSS вырос примерно на 1,2 MB у ведущего и 3,6 MB у гостя; отдельный профайлер утечек не использовался. |
+| U-01 | 2.3.3 updated to APK 44b on API 31/36 over a shared Wi‑Fi network. Text, system photo and ❤️ are preserved in one copy; audio offset parameters `144 ms` and `−84 ms`, recent room, and room return are preserved; no history read error occurred. |
+| U-02 | On one APK 44b, the 2.4.0 pair exchanged control text without duplicates. The 2.3.3/2.4.0 pair showed a controlled "Room code not recognized" on an incompatible code; the application remained functional. The 2.4.0 re-pair connected and exchanged data. |
+| U-03 | Clean install and live room entry completed in AVD Matrix; The resulting APK was also installed and ran on both versions of Android. |
+| C-01 | On APK 44b, an incorrect manual code gave "Room code not recognized"; repeat with the host code connected the guest. The presenter saw the connected guest. |
+| C-02 | API 36: Nearby devices failure indicated manual entry of code and address; permission was granted in the system settings, re-entry was successful. The camera failure also left the manual route available. |
+| C-03 | On APK 44b, the presenter rejected approval; the guest received an obvious error, repeated the login, the host allowed it, and the connection was completed. Timeout and repeated approval request are also checked in the matrix. |
+| C-04 | On APK 44b Wi‑Fi was turned off and on. The guest confirmed reconnection in the list of recent rooms; both parties returned to the chat, the control message was present once. Restoration requires user confirmation. |
+| P-01 | Start/pause, seek `+10`, landscape-rotate and fullscreen passed. The seek command reached the guest; a brief shift of about a second was recorded. |
+| P-02 | Miscellaneous files gave the status "Miscellaneous files"; selecting the same file on both AVDs restored “Synchronously”. |
+| M-01 | Text, system photo, reaction, quoted answer, edit, delete individual message and return to player are checked in the matrix. On APK 44b, text and reply are additionally confirmed on both sides; Photo/reaction confirmed by U-01. Editing and deleting were tested on the previous candidate with the same UI; final editing of ChatScreen is limited to the lifecycle moment of markRead. |
+| N-01 | API 36: Allowing notifications, media controls, play/pause with lock screen and quick response are gone. After the lifecycle fix, the incoming notification remained visible in the background; pressing opened Chat once and cleared the notification. |
+| L-01 | The two AVDs spent 20 min 24 s in the room; 20 control messages were delivered once, processes remained alive, `ANR/FATAL` was not found in the selected logcat filters. PSS increased by approximately 1.2 MB for the host and 3.6 MB for the guest; A separate leak profiler was not used. |
+### R3-03 - background and notifications
+After early initialization, the MediaSession SystemUI showed the player card with controls; lock screen play/pause controlled playback. Quick reply created one entry. On APK 44b, the transition to Chat by incoming notification was confirmed after the fix markRead.
+### R3-04 - process death and clean launch
+Kill on Chat, Player and Join restored the expected route/session; there was no empty chat and eternal Sending. U-03 confirmed a clean installation and a working room.
+### R3-05 - limited access to the media library auditor
 
-### R3-03 — фон и уведомления
-
-После ранней инициализации MediaSession SystemUI показывал карточку плеера с управлением; lock screen play/pause управлял воспроизведением. Quick reply создал одну запись. На APK 44b подтверждён переход в Chat по входящему уведомлению после исправления markRead.
-
-### R3-04 — process death и чистый запуск
-
-Kill на Chat, Player и Join восстанавливал ожидаемый маршрут/сессию; пустого чата и вечного Sending не было. U-03 подтвердил чистую установку и работающую комнату.
-
-### R3-05 — ограниченный доступ к медиатеке
-
-На API 36 проверены partial access, отзыв, сообщение о потере доступа, повторный системный запрос, настройки и повторный выбор видео через picker.
-
-## Вывод аудитора
-
-- **R3-01…R3-05 закрыты** по указанной матрице AVD.
-- Проверка не доказывает поведение на других Android-реализациях; для этапа 3 они не требовались.
-- Release gate и публикация относятся к этапу 6 и остаются отдельными задачами плана.
-- `git diff --check` выполнен; автоматический Gradle test suite в рамках этого финального аудита повторно не запускался.
+- **R3-01…R3-05 are closed** according to the specified matrix AVD.
+- The check does not prove behavior on other Android implementations; they were not required for Stage 3.
+- Release gate and publication belong to Stage 6 and remain separate tasks in the plan.
+- `git diff --check` completed; The automatic Gradle test suite was not re-run as part of this final audit.

@@ -1,127 +1,111 @@
-# Этап 0: выполнение оставшихся задач — 14.12.2026
+# Stage 0: completion of remaining tasks - 12/14/2026
+Continuation of [stage 0 audit](2026-12-14-stage0-audit.md). All changes are made by
+in the working tree of the `plan/2.4-acceptance` branch on top of `49e9580`. Publication
+2.4.0 was not carried out.
+## What has been done
+### R0-03. Media-FGS and player notification
+- Added `service/PlaybackService` (`MediaSessionService`,
+`foregroundServiceType="mediaPlayback"`, `exported=false`) with
+`DefaultMediaNotificationProvider`, channel `playback`
+(`IMPORTANCE_LOW`, `VISIBILITY_PRIVATE`) and the Stop button.
+- `PlaybackNotification` has been removed from the composition `PlayerScreen`: notification and
+foreground mode no longer disappear when switching to chat/settings.
+- `PlaybackController.mediaSession` creates `MediaSession` with `sessionActivity`
+on `MainActivity`, play/pause/stop buttons and generation counter after
+`release()`. `PlaybackController.release()` releases `MediaSession` and
+`ExoPlayer` (recall safe), `PlaybackService.onDestroy`
+calls it, Stop in the notification stops the service.
+- Audio focus and `AUDIO_BECOMING_NOISY` are stored in `PlaybackController.get`.
+- `ChatSyncService` no longer declares the extra type `mediaPlayback`.
+### R0-04. Global “background pause”
+- Added `di/BackgroundPauseController` to `ProcessLifecycleOwner`:
+`ON_STOP` → pause when the setting is enabled and the player is present,
+`ON_START` → reset `backgroundPaused`; the decision was made into a pure function `decideBackgroundPause`.
+- Observer was removed from `PlayerScreen` (previously it was tied to
+`NavBackStackEntry` and paused when going to chat).
+- `AppGraph.setAppVisible` is no longer resets `backgroundPaused` by
+`onPause` Activity.
+- Explicit play from the curtain/lockscreen in the background removes the background pause for the guest.
+- Added dependency `androidx.lifecycle:lifecycle-process`; lock file and
+verification-metadata updated with regular Gradle tasks.
+### R0-05. Process death and session recovery
 
-Продолжение [аудита этапа 0](2026-12-14-stage0-audit.md). Все изменения сделаны
-в рабочем дереве ветки `plan/2.4-acceptance` поверх `49e9580`. Публикация
-2.4.0 не выполнялась.
-
-## Что сделано
-
-### R0-03. Media-FGS и уведомление плеера
-
-- Добавлен `service/PlaybackService` (`MediaSessionService`,
-  `foregroundServiceType="mediaPlayback"`, `exported=false`) с
-  `DefaultMediaNotificationProvider`, каналом `playback`
-  (`IMPORTANCE_LOW`, `VISIBILITY_PRIVATE`) и кнопкой Stop.
-- `PlaybackNotification` удалён из композиции `PlayerScreen`: уведомление и
-  foreground-режим больше не исчезают при переходе в чат/настройки.
-- `PlaybackController.mediaSession` создаёт `MediaSession` с `sessionActivity`
-  на `MainActivity`, кнопками play/pause/stop и generation-счётчиком после
-  `release()`. `PlaybackController.release()` освобождает `MediaSession` и
-  `ExoPlayer` (повторный вызов безопасен), `PlaybackService.onDestroy`
-  вызывает его, Stop в уведомлении останавливает сервис.
-- Audio focus и `AUDIO_BECOMING_NOISY` сохранены в `PlaybackController.get`.
-- `ChatSyncService` больше не объявляет лишний тип `mediaPlayback`.
-
-### R0-04. Глобальная «пауза в фоне»
-
-- Добавлен `di/BackgroundPauseController` на `ProcessLifecycleOwner`:
-  `ON_STOP` → пауза при включённой настройке и наличии плеера,
-  `ON_START` → сброс `backgroundPaused`; решение вынесено в чистую функцию
-  `decideBackgroundPause`.
-- Observer удалён из `PlayerScreen` (раньше был привязан к
-  `NavBackStackEntry` и ставил паузу при переходе в чат).
-- `AppGraph.setAppVisible` больше не сбрасывает `backgroundPaused` по
-  `onPause` Activity.
-- Явный play из шторки/локскрина в фоне снимает фоновую паузу у гостя.
-- Добавлена зависимость `androidx.lifecycle:lifecycle-process`; lock-файл и
-  verification-metadata обновлены штатными Gradle-задачами.
-
-### R0-05. Process death и восстановление сессии
-
-- `LastSession` получил поле `stage` (`hosting`/`connected`, default
-  `connected`) с обратной совместимостью JSON; `RoomHistoryRepository`
-  публикует `loaded`.
-- `MainActivity` потребляет `EXTRA_OPEN_CHAT` один раз (`removeExtra`) и
-  вызывает `setIntent` в `onNewIntent`.
-- `AppGraph`: одноразовый `consumeOpenChat`, отложенное открытие чата
-  `pendingOpenChat`, `isChatSessionReady()` (комната + загруженная история),
-  `hasSavedSession()` через `isSavedSessionUsable`.
-- `SessionRestorePolicy` и `AppNavHost`: защищённые маршруты `chat/watch/join/
-  create` после kill без сохранённой сессии уводят на Home; при сохранённой
-  сессии выполняется восстановление, уведомление не открывает пустой чат,
-  ожидается загрузка истории; неудачное восстановление снимает мёртвый
-  Chat/Player.
-- `rememberSaveable`: черновик, id ответа/редактирования, photoRoom в
-  `ChatScreen`; черновик в `ChatDock`; `chatState`, `controlsVisible`,
-  `fullscreen` в `PlayerScreen`; поля Join и `lastPayload` (encode-строка);
-  поиск/вид в `LibraryScreen`.
-
-### R0-06. Целостность чата и управляющих сообщений
-
-- **Фото:** `ChatMessage.senderKey`; `ImageChunkAssembler` хранит
-  `(senderId, senderKey)`, не перезаписывает pending другим автором/ключом,
-  отклоняет чанк с чужим/пустым автором или ключом; `ChatInbox` отклоняет
-  повторный заголовок существующего сообщения с другим `senderId`/`senderKey`
-  и проверяет автора/ключ перед `replaceImage`.
-- **Ack:** `ChatAck` получил `senderId/senderKey/to/signature`; подпись
-  `MessageSigner.ackPayload`; авто-ack и `markRead` подписываются; хост
-  проверяет и ретранслирует только подписанный ack; гость проверяет подпись
-  и пин ключа; `ChatInbox.onAck` принимает только `to == localId` от
-  непустого `senderId` и не понижает `Read`.
-- **Ready/Media:** `ReadyState` на хосте меняет только запись своей сессии;
-  гостевой `MediaUpdate` не ретранслируется другим как медиа хоста;
-  неизвестные сообщения гостя не попадают в общий поток.
-- **Playback:** `PlaybackCommand` подписывается (`senderId/senderKey/
-  signature`), хост принимает только подписанную команду от сессии и не
-  ретранслирует её; `positionMs` команд и якорей ограничен `0…7 суток`,
-  `targetFor` защищён от переполнения, `SyncCoordinator` клампит seek и
-  публикацию.
-- **Hello/replay:** `SecureChannel` вычисляет SHA-256 channel binding из
-  эфемерных ключей; `MessageSession` включает binding в proof `Hello`,
-  проверяет его и отклоняет повторный `Hello` после Ready.
-- **Host key pinning:** QR v5 содержит ключ подписи хоста
-  (`PairingPayload.hostSigningKey`), гость строго сверяет его с ключом
-  `Hello`; для legacy QR без ключа действует TOFU-пин в `SettingsStore` по
-  roomId. QR v4/v3 продолжают читаться.
-- `SECURITY.md` и `CHANGELOG.md` обновлены.
-
-### R0-07. CI и release-артефакт
-
-- Все action в `ci.yml`, `codeql.yml`, `dependency-review.yml` закреплены
-  полным SHA с комментарием версии; `actions/dependency-review-action@v5`
-  заменён на существующий тег v5.0.1 (прежний `@v5` не существовал).
-- В CI добавлена явная проверка JDK 21 (`java -version`).
-- Проверка release APK вынесена в `.github/scripts/verify-release-apk.sh`
-  (подпись v3, CN, SHA-256 сертификата, versionCode/versionName, minSdk 31,
-  debuggable=false, allowBackup=false, 16 разрешений без WAKE_LOCK, размер и
-  SHA-256 APK); шаг CI вызывает скрипт, `RELEASE.md` обновлён.
-- Скрипт проверен локально на `dist/TrainChat-2.4.0-release.apk`.
-
-## Новые/обновлённые тесты
-
+- `LastSession` received field `stage` (`hosting`/`connected`, default
+`connected`) with JSON backwards compatibility; `RoomHistoryRepository`
+publishes `loaded`.
+- `MainActivity` consumes `EXTRA_OPEN_CHAT` once (`removeExtra`) and
+calls `setIntent` in `onNewIntent`.
+- `AppGraph`: one-time `consumeOpenChat`, delayed opening of chat
+`pendingOpenChat`, `isChatSessionReady()` (room + loaded history),
+`hasSavedSession()` via `isSavedSessionUsable`.
+- `SessionRestorePolicy` and `AppNavHost`: protected routes `chat/watch/join/
+create` after kill without a saved session go to Home; when a saved
+session is restored, the notification does not open an empty chat,
+is waiting for the history to load; unsuccessful recovery removes dead
+Chat/Player.
+- `rememberSaveable`: draft, reply/edit id, photoRoom in
+`ChatScreen`; draft in `ChatDock`; `chatState`, `controlsVisible`,
+`fullscreen` to `PlayerScreen`; fields Join and `lastPayload` (encode string);
+search/view in `LibraryScreen`.
+### R0-06. Integrity of chat and control messages
+- **Photo:** `ChatMessage.senderKey`; `ImageChunkAssembler` stores
+`(senderId, senderKey)`, does not overwrite pending with another author/key,
+rejects a chunk with a foreign/empty author or key; `ChatInbox` rejects
+re-heading an existing message with another `senderId`/`senderKey`
+and checks the author/key before `replaceImage`.
+- **Ack:** `ChatAck` received `senderId/senderKey/to/signature`; signature
+`MessageSigner.ackPayload`; auto-ack and `markRead` are signed; host
+checks and relays only signed ack; the guest checks the signature
+and the key PIN; `ChatInbox.onAck` only accepts `to == localId` from
+of a non-empty `senderId` and does not downgrade `Read`.
+- **Ready/Media:** `ReadyState` on the host changes only its session record;
+guest `MediaUpdate` is not relayed to others as host media;
+unknown guest messages do not fall into the general stream.
+- **Playback:** `PlaybackCommand` is signed (`senderId/senderKey/
+signature`), the host accepts only the signed command from the session and does not
+  relay it; `positionMs` commands and anchors are limited to `0…7 days`,
+`targetFor` is overflow protected, `SyncCoordinator` clamps seek and
+publish.
+- **Hello/replay:** `SecureChannel` calculates SHA-256 channel binding from
+ephemeral keys; `MessageSession` includes binding in proof `Hello`,
+checks it and rejects repeated `Hello` after Ready.
+- **Host key pinning:** QR v5 contains the host signature key
+(`PairingPayload.hostSigningKey`), the guest strictly checks it with key
+`Hello`; for legacy QR without a key, the TOFU pin in `SettingsStore` by
+roomId is valid. QR v4/v3 continue to be read.
+- `SECURITY.md` and `CHANGELOG.md` updated.
+### R0-07. CI and release artifact
+- All actions in `ci.yml`, `codeql.yml`, `dependency-review.yml` are assigned with
+full SHA with a version comment; `actions/dependency-review-action@v5`
+replaced with the existing v5.0.1 tag (the previous `@v5` did not exist).
+- Explicit verification of JDK 21 (`java -version`) has been added to CI.
+- Release APK verification has been moved to `.github/scripts/verify-release-apk.sh`
+(signed v3, CN, SHA-256 certificate, versionCode/versionName, minSdk 31,
+debuggable=false, allowBackup=false, 16 permissions without WAKE_LOCK, size and
+SHA-256 APK); CI step calls script, `RELEASE.md` updated.
+- Script tested locally on `dist/TrainChat-2.4.0-release.apk`.
+## New/updated tests
 - `BackgroundPausePolicyTest`, `PlaybackControllerTest`,
-  `SessionRestorePolicyTest` (включая JSON-совместимость `LastSession`).
-- `NotificationChannelsTest`: канал `playback` (`LOW`, `PRIVATE`).
-- `ManifestContractTest`: `PlaybackService` не экспортирован и имеет тип
-  `mediaPlayback`.
-- `PairingPayloadTest`: v5 с ключом хоста, невалидный ключ, чтение v4.
-- `SecureChannelTest`: channel binding совпадает у сторон и уникален для
-  рукопожатия.
-- `MessageSessionTest`: привязка proof к транскрипту, повторный Hello,
-  совпадение/несовпадение закреплённого ключа хоста.
-- `ChatRepositoryTest`: чужой заголовок/ключ не перехватывает pending-фото,
-  ack не тому адресату игнорируется, `Read` не понижается.
-- `SyncEngineTest`: якоря/команды с `positionMs` вне диапазона игнорируются.
-- `SwitchableTransportTest`: хост принимает только подписанные
-  `PlaybackCommand`/`ChatAck` от проверенного участника, команды не
-  ретранслируются другим гостям.
-
-## Статус
-
-Этап 0 закрыт 14.12.2026 коммитом `f9e032d5d9fb11f89e6fd620ee3b28b9fd94f743`.
-Из `PLAN.md` удалены задачи и условия, требовавшие действий человека:
-R0-08 (физические устройства), офлайн-копии/восстановление ключа, отдельное
-подтверждение матрицы владельцем, согласие владельца по модели угроз,
-решение GitHub-only/Play и двухтелефонные проверки. Дальше по плану —
-этап 1 «Стабилизация»; публикация 2.4.0 по-прежнему требует прохождения
-этапов 1–3 и релизного gate.
+`SessionRestorePolicyTest` (including JSON compatibility `LastSession`).
+- `NotificationChannelsTest`: channel `playback` (`LOW`, `PRIVATE`).
+- `ManifestContractTest`: `PlaybackService` is not exported and has the type
+`mediaPlayback`.
+- `PairingPayloadTest`: v5 with host key, invalid key, reading v4.
+- `SecureChannelTest`: channel binding matches between the parties and unique to the
+handshake.
+- `MessageSessionTest`: proof binding to the transcript, repeated Hello,
+match/mismatch of the assigned host key.
+- `ChatRepositoryTest`: someone else's title/key does not intercept the pending photo,
+ack to the wrong recipient is ignored, `Read` does not goes down.
+- `SyncEngineTest`: anchors/commands with `positionMs` out of range are ignored.
+- `SwitchableTransportTest`: host only accepts signed
+`PlaybackCommand`/`ChatAck` from a verified participant, commands not
+rebroadcast to other guests.
+## Status
+Stage 0 closed on 12/14/2026 by commit `f9e032d5d9fb11f89e6fd620ee3b28b9fd94f743`.
+Tasks and conditions that required action were removed from `PLAN.md` person:
+R0-08 (physical devices), offline copies/key recovery, separate
+owner matrix confirmation, owner consent by threat model,
+GitHub-only/Play solution and two-phone checks. Next according to the plan -
+stage 1 “Stabilization”; publishing 2.4.0 still requires passing
+stages 1–3 and the release gate.

@@ -33,6 +33,7 @@ class ChatNotificationCoordinatorTest {
             repository = source,
             scope = backgroundScope,
             peerName = { "Гость" },
+            processToken = "process-1",
         )
         coordinator.start()
         coordinator.setAppVisible(false)
@@ -63,5 +64,6 @@ class ChatNotificationCoordinatorTest {
     private class FakeChatNotificationState : ChatNotificationState {
         override val messages = MutableStateFlow<List<ChatMessage>>(emptyList())
         override val unread = MutableStateFlow(1)
+        override val currentRoomId = "room-1"
     }
 }

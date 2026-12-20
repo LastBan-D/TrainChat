@@ -1,61 +1,49 @@
-# Этап 1. Исходное состояние и подпись — 14.12.2026
-
-Проверка выполнена на рабочем дереве `C:\Dev\TrainChat`, Windows, JBR 25.0.4.1.
-Пароли и файлы хранилища в отчёт не включены. Локальные журналы попытки:
+# Stage 1. Initial state and signature - 12/14/2026
+Check performed on the working tree `C:\Dev\TrainChat`, Windows, JBR 25.0.4.1.
+Passwords and storage files are not included in the report. Local attempt logs:
 `C:\Temp\tc-release-240\stage1\2026-12-14-01`.
-
-## Исходное состояние
-
-| Параметр | Значение |
+## Initial state
+| Parameter | Value |
 |---|---|
-| Ветка | `plan/2.4-stage2` |
+| Branch | `plan/2.4-stage2` |
 | HEAD | `db4d650986d1c209e8210b615da7c5499506a9c3` |
-| Upstream по локальному tracking ref | `origin/plan/2.4-stage2`, без расхождений (fetch не выполнялся) |
-| `git diff --check` | без ошибок |
-| Подключённые эмуляторы | `emulator-5554`, `emulator-5556` |
-
-Незакоммиченные изменения на момент снимка (до добавления этого отчёта): 9 файлов, +236/−612.
-
-| Файл | Содержание |
+| Upstream by local tracking ref | `origin/plan/2.4-stage2`, no discrepancies (fetch was not executed) |
+| `git diff --check` | no errors |
+| Connected emulators | `emulator-5554`, `emulator-5556` |
+Uncommitted changes at the time of snapshot (before adding this report): 9 files, +236/−612.
+| File | Contents |
 |---|---|
-| `app/src/main/java/dev/trainchat/ui/player/PlayerTopBar.kt` | параметр `mediaMismatch`; при подключении и разных файлах показывается «Разные файлы» вместо статуса синхронизации |
-| `app/src/main/java/dev/trainchat/ui/screens/PlayerScreen.kt` | передача `mediaMismatch` в верхнюю панель |
-| `app/src/main/res/values/strings.xml` | строка `player_sync_media_mismatch` |
-| `app/src/test/java/dev/trainchat/connect/ConnectionManagerTest.kt` | тест первой подписанной реплики после `Welcome` переносит `switchRoom` до подключения; тест позднего завершения старой попытки дополнительно проверяет observer, sync и чат |
-| `PLAN.md` | план заменён на финальный сценарий выпуска 2.4.0 |
-| `README.md`, `docs/releases/2.4.0.md` | физическая матрица заменена на приёмку на эмуляторах |
-| `RELEASE.md` | раздел «Два устройства» заменён на «Два эмулятора» |
-| `docs/github-about.md` | состояние карточки репозитория после PR #4 |
-
-Правки просмотрены до включения в работу: изменения плеера показывают фактическое
-различие файлов, тесты покрывают первую подписанную реплику и позднее завершение
-старой попытки, документация приведена к эмуляторному стенду.
-
-## Контрольный APK 2.3.3
-
-| Параметр | Значение |
+| `app/src/main/java/dev/trainchat/ui/player/PlayerTopBar.kt` | parameter `mediaMismatch`; when connecting and different files, “Miscellaneous files” is shown instead of the synchronization status |
+| `app/src/main/java/dev/trainchat/ui/screens/PlayerScreen.kt` | transfer `mediaMismatch` to the top panel |
+| `app/src/main/res/values/strings.xml` | line `player_sync_media_mismatch` |
+| `app/src/test/java/dev/trainchat/connect/ConnectionManagerTest.kt` | the test of the first signed replica after `Welcome` carries `switchRoom` before connecting; old attempt late completion test additionally checks observer, sync and chat |
+| `PLAN.md` | plan replaced with final scenario for release 2.4.0 |
+| `README.md`, `docs/releases/2.4.0.md` | the physical matrix has been replaced by acceptance on emulators |
+| `RELEASE.md` | the “Two devices” section has been replaced with “Two emulators” |
+| `docs/github-about.md` | state of the repository card after PR #4 |
+Edits reviewed before inclusion in the work: player changes show actual
+differences in files, tests cover the first signed replica and late completion of the
+old attempt, documentation is provided to the emulator stand.
+## Control APK 2.3.3
+| Parameter | Value |
 |---|---|
-| Путь | `dist/TrainChat-2.3.3-release.apk` |
-| Размер | 8 299 511 байт |
+| Path | `dist/TrainChat-2.3.3-release.apk` |
+| Size | 8,299,511 bytes |
 | SHA-256 | `D577A6BA28AEDBE1EE4AE98A9ECCC3E516AAF2E647D1130BF84F4369711BAB84` |
-| Ожидание плана | `d577a6ba28aedbe1ee4ae98a9eccc3e516aaf2e647d1130bf84f4369711bab84` |
-| Результат | совпадает |
-
-## Подпись
-
-- `keystore.properties` восстановлен в корне из внешней резервной копии и остаётся
-  вне git (`keystore.properties` и `*.jks` в `.gitignore`).
-- JKS в рабочем дереве побайтно совпадает с резервной копией.
+| Waiting for the plan | `d577a6ba28aedbe1ee4ae98a9eccc3e516aaf2e647d1130bf84f4369711bab84` |
+| Result | matches |
+## Signature
+- `keystore.properties` is restored to root from an external backup and remains
+outside of git (`keystore.properties` and `*.jks` in `.gitignore`).
+- JKS in the working tree, byte byte matches the backup copy.
 - `keytool -list -v -alias trainchat`: `PrivateKeyEntry`.
-- SHA-256 сертификата из `keytool`: `57924EA72AD0E2A935D0D7928ACC9275F1C3E767F8C0600DB5E0418FF1CB7D9D`.
-- `apksigner verify --print-certs` для 2.3.3: тот же отпечаток, подпись v3.
-- `gradlew :app:signingReport`: вариант release использует `trainchat-release.jks`, алиас `trainchat`, SHA-256 сертификата совпадает.
-- Проверка закрытого ключа через `keytool -certreq`: код 0; временный CSR удалён.
+- SHA-256 certificate from `keytool`: `57924EA72AD0E2A935D0D7928ACC9275F1C3E767F8C0600DB5E0418FF1CB7D9D`.
+- `apksigner verify --print-certs` for 2.3.3: that same fingerprint, signature v3.
+- `gradlew :app:signingReport`: release option uses `trainchat-release.jks`, alias `trainchat`, certificate SHA-256 matches.
+- Private key verification via `keytool -certreq`: code 0; temporary CSR deleted.
+## Stage result
 
-## Итог этапа
-
-- [x] Записан базовый SHA и состав локальных изменений.
-- [x] SHA-256 контрольного APK 2.3.3 совпал с ожидаемым.
-- [x] Доступ к прежнему ключу подтверждён, отпечаток сертификата совпадает с APK.
-
-Этап 1 завершён. Следующий шаг — подготовка эмуляторного стенда (этап 2).
+- [x] The base SHA and the composition of local changes were recorded.
+- [x] SHA-256 of the control APK 2.3.3 coincided with the expected one.
+- [x] Access to the previous key was confirmed, the certificate fingerprint matches the APK.
+Stage 1 is completed. The next step is preparing the emulator stand (stage 2).

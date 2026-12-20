@@ -30,6 +30,7 @@ import dev.trainchat.proto.MediaUpdate
 import dev.trainchat.service.ChatSyncService
 import dev.trainchat.sync.SyncEngine
 import dev.trainchat.util.bestEffort
+import java.util.UUID
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -49,6 +50,7 @@ import kotlinx.coroutines.launch
 object AppGraph {
 
     private var initialized = false
+    private val notificationProcessToken = UUID.randomUUID().toString()
 
     val isInitialized: Boolean get() = initialized
 
@@ -185,6 +187,7 @@ object AppGraph {
             repository = chat,
             scope = scope,
             peerName = { connection.peer.value?.name },
+            processToken = notificationProcessToken,
         )
         notifications.start()
         NotificationActionGateway.register(
@@ -296,8 +299,8 @@ object AppGraph {
     }
 
     /** Быстрый ответ из уведомления. */
-    fun sendFromNotification(text: String, onResult: (Boolean) -> Unit = {}) {
-        if (!initialized) {
+    fun sendFromNotification(roomId: String, processToken: String, text: String, onResult: (Boolean) -> Unit = {}) {
+        if (!initialized || processToken != notificationProcessToken) {
             onResult(false)
             return
         }
@@ -306,7 +309,7 @@ object AppGraph {
             // Отправку не отменяем: отмена посреди записи кадра могла бы
             // сдвинуть счётчик шифрования и порвать канал. Ждём только
             // результат, а сама отправка доживает в фоне.
-            val sending = scope.async { chat.send(text) }
+            val sending = scope.async { chat.sendInRoom(roomId, text) }
             val sent = kotlinx.coroutines.withTimeoutOrNull(8_000L) {
                 runCatching { sending.await() }.getOrNull()
             }

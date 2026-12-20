@@ -38,10 +38,9 @@ data class LibraryMovie(
  * Один файл может быть доступен по нескольким URI (MediaStore
  * `content://media/...` и DocumentsProvider
  * `content://com.android.providers.media.documents/...`). Запись
- * идентифицируется содержимым, а не URI:
- * 1. `sha256`, если он уже посчитан;
- * 2. иначе пара (имя без регистра, размер);
- * 3. иначе URI (для записей без метаданных).
+ * идентифицируется URI. Разные URI объединяются только при совпадении
+ * вычисленного SHA-256: имя и размер недостаточны, поскольку разные файлы
+ * могут иметь одинаковые метаданные.
  * При слиянии приоритет у MediaStore-URI: он читается по обычному
  * runtime-разрешению и не зависит от выданного SAF-гранта.
  */
@@ -119,7 +118,7 @@ object MediaLibraryStore {
         val stored = raw?.let {
             runCatching { json.decodeFromString<List<LibraryMovie>>(it) }.getOrDefault(emptyList())
         } ?: emptyList()
-        // Одноразовая чистка уже сохранённых дублей (разные URI одного файла).
+        // Сливаем только записи с подтверждённым одинаковым содержимым.
         val deduped = stored.fold(emptyList<LibraryMovie>()) { acc, movie -> mergeInto(acc, movie) }
         val ordered = deduped.sortedByDescending { it.lastPlayedAt ?: it.addedAt }.take(MAX_ITEMS)
         _movies.value = ordered
@@ -147,6 +146,15 @@ object MediaLibraryStore {
         if (movies.isEmpty()) return
         var merged = _movies.value
         movies.forEach { merged = mergeInto(merged, it) }
+        _movies.value = merged
+            .sortedByDescending { it.lastPlayedAt ?: it.addedAt }
+            .take(MAX_ITEMS)
+        persist()
+    }
+
+    internal fun reconcileScan(found: List<LibraryMovie>, staleUris: Set<String>) {
+        var merged = _movies.value.filterNot { it.uri in staleUris }
+        found.forEach { merged = mergeInto(merged, it) }
         _movies.value = merged
             .sortedByDescending { it.lastPlayedAt ?: it.addedAt }
             .take(MAX_ITEMS)
@@ -208,42 +216,25 @@ object MediaLibraryStore {
         persist()
     }
 
-    /** Ключ содержимого: sha256 → (имя, размер) → URI. */
+    /** Ключ подтверждённого содержимого; без SHA записи различаются по URI. */
     @VisibleForTesting
     internal fun identityOf(movie: LibraryMovie): String {
         val sha = movie.sha256?.trim()?.lowercase(Locale.ROOT)
         if (!sha.isNullOrEmpty()) return "sha:$sha"
-        val size = movie.sizeBytes
-        if (size != null && size > 0) return "file:${normalizedName(movie.name)}|$size"
         return "uri:${movie.uri}"
     }
-
-    private fun normalizedName(name: String): String = name.trim().lowercase(Locale.ROOT)
 
     private fun shaOrNull(movie: LibraryMovie): String? = movie.sha256?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() }
 
     /**
-     * Две записи описывают один файл, если совпал хотя бы один известный
-     * признак содержимого. Если у обеих есть sha256 и они разные — это
-     * разные файлы, даже при одинаковом имени и размере.
+     * Разные URI описывают один файл только при совпадении SHA-256.
+     * Имя и размер служат подсказками, но не подтверждают идентичность.
      */
     private fun canMerge(a: LibraryMovie, b: LibraryMovie): Boolean {
         if (a.uri == b.uri) return true
         val shaA = shaOrNull(a)
         val shaB = shaOrNull(b)
-        if (shaA != null && shaB != null) return shaA == shaB
-        if (shaA != null || shaB != null) {
-            // Один хеш известен, второй нет: сверяем по имени+размеру; при
-            // совпадении это почти наверняка тот же файл (разные URI).
-            return sameNameAndSize(a, b)
-        }
-        return sameNameAndSize(a, b)
-    }
-
-    private fun sameNameAndSize(a: LibraryMovie, b: LibraryMovie): Boolean {
-        if (a.sizeBytes == null || b.sizeBytes == null) return false
-        if (a.sizeBytes <= 0 || a.sizeBytes != b.sizeBytes) return false
-        return normalizedName(a.name) == normalizedName(b.name)
+        return shaA != null && shaA == shaB
     }
 
     private fun mergeInto(list: List<LibraryMovie>, incoming: LibraryMovie): List<LibraryMovie> {

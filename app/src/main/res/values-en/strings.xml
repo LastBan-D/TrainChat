@@ -10,6 +10,7 @@
     <string name="common_message">Message</string>
     <string name="common_no_messages">No messages yet</string>
     <string name="common_peer">Peer</string>
+    <string name="common_video_name">Video</string>
     <string name="common_peer_name">Peer: %1$s</string>
     <string name="common_choose_movie">Select a movie</string>
     <string name="common_photo">Photo</string>

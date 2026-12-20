@@ -12,6 +12,7 @@
     <string name="common_message">Сообщение</string>
     <string name="common_no_messages">Пока нет сообщений</string>
     <string name="common_peer">Собеседник</string>
+    <string name="common_video_name">Видео</string>
     <string name="common_peer_name">Собеседник: %1$s</string>
     <string name="common_choose_movie">Выберите фильм</string>
     <string name="common_photo">Фото</string>

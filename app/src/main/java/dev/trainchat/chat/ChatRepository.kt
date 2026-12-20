@@ -229,6 +229,7 @@ class ChatRepository(
 
     /** Текущая комната истории; null — комната ещё не выбрана. */
     val historyRoom: StateFlow<String?> get() = history.room
+    override val currentRoomId: String? get() = history.room.value
     private val roomId: String? get() = history.room.value
     private val historyGeneration: Int get() = history.generation
     private val signingDispatcher: CoroutineDispatcher =
@@ -286,8 +287,13 @@ class ChatRepository(
     }
 
     /** @return отправленное сообщение с итоговым статусом либо null для пустой/слишком длинной строки. */
-    suspend fun send(text: String, replyTo: String? = null): ChatMessage? {
+    suspend fun send(text: String, replyTo: String? = null): ChatMessage? = sendInRoom(null, text, replyTo)
+
+    suspend fun sendInRoom(expectedRoomId: String, text: String): ChatMessage? = sendInRoom(expectedRoomId, text, null)
+
+    private suspend fun sendInRoom(expectedRoomId: String?, text: String, replyTo: String?): ChatMessage? {
         val session = captureSession() ?: return null
+        if (expectedRoomId != null && session.roomId != expectedRoomId) return null
         val body = text.trim()
         if (body.isEmpty() || body.length > MAX_TEXT_CHARS) return null
 

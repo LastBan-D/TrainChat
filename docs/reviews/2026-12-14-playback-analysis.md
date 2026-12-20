@@ -1,132 +1,101 @@
-# Синхронизация плееров: разбор трасс от 14.12.2026
-
-Отчёт по пункту P1 «Синхронизация плееров» из плана 14.12 (выполненное
-зафиксировано в истории git, продолжение — [единый план, раздел G1](../../PLAN.md)):
-пересчёт сохранённых трасс, проверка записанных метрик и поиск причины расхождения по
-плану на передачу (там же). Новых замеров на устройстве здесь нет.
-
-## Что пересчитано
-
-Исходные данные — две трассы, снятые на эмуляторах (хост `host_api31`, гость `guest_api36`)
-до исправления порядка подписок `59d541c`:
-
-- [2026-12-14-playback.tsv](2026-12-14-playback.tsv) — обычный режим;
-- [2026-12-14-playback-power-saving.tsv](2026-12-14-playback-power-saving.tsv) — энергосбережение.
-
-Пересчёт выполняет `tools/playback_trace.py` с методикой из плана:
-
-- отсчёт гостя сопоставляется с ближайшим отсчётом хоста, предел 75 мс;
-- позиция хоста приводится к моменту отсчёта гостя с учётом скорости;
-- исключаются первые 4 с после старта, окно перемотки ±(1…3) с, буферизация
-  (`player_state = 2`), отсчёты без воспроизведения и без соединения.
-
-## Результаты
-
-| Прогон | Отсчётов в стабильной выборке | p50, мс | p95, мс | max, мс | На паузе | Записано ранее |
+# Synchronization of players: analysis of traces from 12/14/2026
+Report on item P1 “Synchronization of players” from plan 14.12 (completed by
+recorded in git history, continuation - [single plan, section G1](../../PLAN.md)):
+recalculation saved traces, checking the recorded metrics and searching for the reason for the discrepancy in the
+transmission plan (ibid.). There are no new measurements on the device here.
+## What is recalculated
+Initial data - two traces taken on emulators (host `host_api31`, guest `guest_api36`)
+before correcting the order of subscriptions `59d541c`:
+- [2026-12-14-playback.tsv](2026-12-14-playback.tsv) - normal mode;
+- [2026-12-14-playback-power-saving.tsv](2026-12-14-playback-power-saving.tsv) - energy saving.
+Recalculation is performed by `tools/playback_trace.py` with the method from the plan:
+- the guest’s count is compared with the nearest host’s count, limit 75 ms;
+- the host’s position is reduced to the moment of the guest’s count taking into account speed;
+- the first 4 s after start are excluded, rewind window ±(1...3) s, buffering
+(`player_state = 2`), samples without playback and without connection.
+## Results
+| Run | Counts in a stable sample | p50, ms | p95, ms | max, ms | On pause | Previously recorded |
 |---|---|---|---|---|---|---|
-| обычный режим | 134 | 137 | **250** | 258 | −11 | 253 по 93 точкам, пауза 16 |
-| энергосбережение | 129 | 274 | **396** | 427 | 0 | 301 по 92 точкам |
-
-Число отсчётов и p95 обычного режима воспроизводятся в пределах 3 мс. Для режима
-энергосбережения пересчёт даёт заметно больше записанного (396 против 301), поэтому
-старые значения 253/301 нельзя считать воспроизводимыми: скрипт сбора трасс в
-репозитории не сохранён, а правила сопоставления отсчётов в нём неизвестны. Дальше
-опорными считаются значения из таблицы — их можно повторить командой:
+| normal mode | 134 | 137 | **250** | 258 | −11 | 253 at 93 points, pause 16 |
+| energy saving | 129 | 274 | **396** | 427 | 0 | 301 by 92 points |
+The number of samples and p95 of the normal mode are reproduced within 3 ms. For the
+energy saving mode, the recalculation gives noticeably more than what was recorded (396 versus 301), so the
+old values ​​253/301 cannot be considered reproducible: the trace collection script in the
+repository is not saved, and the rules for comparing samples in it are unknown. Next,
+values ​​from the table are considered reference values ​​- they can be repeated with the command:
 
 ```powershell
 python tools/playback_trace.py docs/reviews/2026-12-14-playback.tsv
 python tools/playback_trace.py docs/reviews/2026-12-14-playback-power-saving.tsv
 ```
 
-## Что показывает трасса
-
-### Догон после перемотки идёт рывками
-
-Записанное ранее «устойчивое возвращение в пределы 100 мс примерно через 1,03 с» не
-подтверждается. В обычном режиме перемотка выполнена на 14,11 с, дальше:
-
-| Момент, с | Гость − хост, мс |
+## What the trace shows
+### The catch-up after rewinding occurs in jerks
+The previously recorded “stable return to within 100 ms in approximately 1.03 s” is not confirmed. In normal mode, rewind is performed at 14.11 s, then:
+| Moment, with | Guest - host, ms |
 |---|---|
-| 14,48 | −124 |
-| 15,19 | −97 |
-| 16,21 | +43 |
-| 16,31 | +64 |
-| 17,24 | +161 |
-| 18,05 | +144 |
-| 19,08 | +99 |
-| 19,29 | +98 |
-
-То есть в допуск 100 мс гость попадает на 1,08 с после перемотки, но это не устойчивое
-возвращение: он проскакивает ноль и уходит вперёд на 141–161 мс, остаётся там больше
-двух секунд и возвращается в допуск только к 19 с (около 4,9 с после перемотки).
-Анализатор считает восстановление отдельно от стабильного p95. Окно начинается
-с перемотки и заканчивается перед следующим событием сценария. Серия длится
-минимум 1 с в допуске ±100 мс, разрыв между соседними отсчётами не превышает
-250 мс. Устойчивая серия доходит до конца окна с тем же пределом разрыва.
-
-| Режим | Первая серия | Устойчивая серия до паузы |
+| 14.48 | −124 |
+| 15.19 | −97 |
+| 16.21 | +43 |
+| 16.31 | +64 |
+| 17.24 | +161 |
+| 18.05 | +144 |
+| 19.08 | +99 |
+| 19.29 | +98 |
+That is, the guest gets into the 100 ms tolerance at 1.08 s after rewinding, but this is not a stable
+return: he skips zero and goes ahead by 141–161 ms, remains there for more than
+two seconds and returns to the tolerance only at 19 s (about 4.9 s after rewind).
+The analyzer considers recovery separately from stable p95. The window starts
+with rewind and ends before the next script event. The series lasts
+minimum 1 s within a tolerance of ±100 ms, the gap between adjacent samples does not exceed
+250 ms. The stable series reaches the end of the window with the same gap limit.
+| Mode | First episode | Sustained series until pause |
 |---|---:|---:|
-| Обычный | 1,08 с | 5,67 с |
-| Энергосбережение | 1,51 с | Не подтверждена |
-
-В энергосбережении к паузе расхождение вырастает до 427 мс. Стабильный p95
-по тем же трассам остаётся 250 и 396 мс. Регрессии расчёта проверяются командой
+| Regular | 1.08 sec | 5.67 s |
+| Energy saving | 1.51 sec | Not confirmed |
+In energy saving by pause, the discrepancy grows to 427 ms. Stable p95
+along the same routes remains at 250 and 396 ms. Calculation regressions are checked by the command
 `python -B -m unittest discover -s tools -p test_playback_trace.py`.
-
-Это согласуется с политикой подстройки, действовавшей на момент замера: `DriftController`
-закрывает ошибку скоростью не быстрее 50 мс/с и включает перемотку только с 300 мс,
-поэтому исходные 150–430 мс после старта, перемотки и переподключения остаются вне
-допуска секундами.
-
-### Медиачасы эмуляторов идут с разной скоростью
-
-Позиция `currentPosition` растёт по медиачасам устройства, а не по часам телефона.
-В трассах скорость хода нестабильна (линейная регрессия позиции по времени трассы):
-
-| Отрезок | Обычный режим: хост / гость | Энергосбережение: хост / гость |
+This is consistent with the adjustment policy in effect at the time of measurement: `DriftController`
+closes the error at a speed of no faster than 50 ms/s and turns on rewinding only from 300 ms,
+therefore, the initial 150–430 ms after start, rewind and reconnection remain out of tolerance in seconds.
+### Emulator media clocks run at different speeds
+Position `currentPosition` grows according to the device's media clock, and not according to the phone's clock.
+In tracks, the travel speed is unstable (linear regression of position on track time):
+| Segment | Normal Mode: Host/Guest | Energy Saving: Host/Guest |
 |---|---|---|
-| 2–13 с | 0,999 / 0,988 | 0,990 / 0,979 |
-| 15–21 с | 0,968 / 0,985 | 0,936 / 1,034 |
+| 2–13 s | 0.999 / 0.988 | 0.990 / 0.979 |
+| 15–21 s | 0.968 / 0.985 | 0.936 / 1.034 |
+The speed discrepancy varies from second to second by 1–7%. With a difference of 3%, the positions of
+diverge by 30 ms per second even without synchronization errors, and with 7% - by 70 ms.
+The anchor describes “at the moment of `hostTimeNanos` we were on `positionMs`”, and the guest
+extrapolates the position from its clock, that is, it assumes that the host’s media clock go
+1:1 with phone clock. On these emulators, the assumption is not fulfilled: the guest either
+does not catch up with the host, or overtakes it - exactly the fluctuation −124 → +161 ms from the table above.
+There is no separate calibration file for the traces, so it cannot be said that the part p95 -
+is a property of the application, not the stand. Until the speed of the media clock is measured and taken into account, the criterion “p95 ≤ 100 ms” cannot be measured correctly on emulators.
+## What has been changed
 
-Расхождение скоростей меняется от секунды к секунде на 1–7 %. При разнице 3 % позиции
-расходятся на 30 мс за секунду даже без ошибок синхронизации, а при 7 % — на 70 мс.
-Якорь описывает «в момент `hostTimeNanos` мы были на `positionMs`», и гость
-экстраполирует позицию по своим часам, то есть предполагает, что медиачасы хоста идут
-1:1 с часами телефона. На этих эмуляторах предположение не выполняется: гость либо
-не догоняет хост, либо перегоняет его — ровно колебание −124 → +161 мс из таблицы выше.
-
-Отдельного файла калибровки к трассам нет, поэтому нельзя утверждать, что часть p95 —
-это свойство приложения, а не стенда. Пока скорость хода медиачасов не измерена и не
-учтена, критерий «p95 ≤ 100 мс» на эмуляторах измерить корректно нельзя.
-
-## Что изменено
-
-Порог мгновенной перемотки в `DriftController` снижен с 300 до 120 мс
-(`app/src/main/java/dev/trainchat/sync/SyncMath.kt`). Обоснование — из трассы: ошибки
-после старта, перемотки и переподключения лежат в диапазоне 150–430 мс, а подстройка
-скоростью закрывает не больше 50 мс/с. Перемотка на 0,12–0,3 с выглядит как пропуск
-нескольких кадров и заканчивает догон за один цикл. Мелкие расхождения 40–120 мс
-по-прежнему выравниваются скоростью.
-
-Регрессионные тесты:
-
-- `guest closes a quarter-second start offset in one tick` — падает на старом пороге 300 мс;
-- `guest smooths a small offset with speed` — защищает от перемотки на мелких ошибках.
-
-Проверено локально: 410 модульных тестов, lint, ktlint, detekt и `assembleDebug` зелёные.
-
-Изменение поведения требует повторного замера. Приёмка P1 остаётся открытой до прогона
-на устройствах со стабильными медиачасами.
-
-## Что делать на следующем замере
-
-1. Сначала калибровка: для каждого устройства записать, сколько миллисекунд фильма
-   проходит за секунду его часов при `speed = 1.0` (позиция против `elapsedRealtimeNanos`).
-   Данные калибровки сохранять рядом с трассой.
-2. Считать ошибку на общей медиашкале с поправкой на измеренную скорость хода, иначе
-   разница часов стенда попадёт в p95.
-3. Повторить оба режима (обычный и энергосбережение) на одном и том же видео и
-   сохранить исходные трассы. Для ответа на вопрос «сколько длится неустойчивость»
-   записывать и время первой серии в допуске, и первую устойчивую серию не короче 1 с.
-4. Если после калибровки p95 остаётся выше 100 мс, смотреть на догон после старта и
-   перемотки: это единственный участок, где ошибка стабильно больше 100 мс.
+The instant rewind threshold in `DriftController` has been reduced from 300 to 120 ms
+(`app/src/main/java/dev/trainchat/sync/SyncMath.kt`). The rationale is from the trace: errors
+after start, rewind and reconnection are in the range of 150–430 ms, and the adjustment
+speed closes no more than 50 ms/s. Rewinding by 0.12–0.3 s looks like skipping
+several frames and ends the catch-up in one cycle. Small discrepancies of 40–120 ms
+are still leveled out by speed.
+Regression tests:
+- `guest closes a quarter-second start offset in one tick` - falls at the old threshold of 300 ms;
+- `guest smooths a small offset with speed` - protects against rewind on minor errors.
+Tested locally: 410 unit tests, lint, ktlint, detekt and `assembleDebug` green.
+Changing behavior requires re-measurement. Reception P1 remains open until the run
+on devices with stable media clocks.
+## What to do at the next measurement
+1. Calibration first: for each device, record how many milliseconds of film
+passes in a second of his watch at `speed = 1.0` (position against `elapsedRealtimeNanos`).
+Save calibration data next to the track.
+2. Read the error on the general media scale adjusted for the measured speed, otherwise
+the stand clock difference will fall into p95.
+3. Repeat both modes (normal and energy saving) on ​​the same video and
+save the original traces. To answer the question “how long does instability last”
+, record both the time of the first series in the tolerance and the first stable series not shorter than 1 s.
+4. If after calibration p95 remains above 100 ms, look at the catch-up after start and
+rewind: this is the only section where the error is consistently greater than 100 ms.

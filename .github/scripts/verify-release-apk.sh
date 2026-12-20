@@ -2,7 +2,7 @@
 # Проверка release APK до публикации.
 # Использование:
 #   verify-release-apk.sh <apk> [--version-code N] [--version-name X.Y.Z]
-#                         [--cert-sha256 HEX] [--cn NAME]
+#                         [--cert-sha256 HEX] [--apk-sha256 HEX] [--cn NAME]
 # Без --cert-sha256 проверяется только наличие подписи и CN; для реального
 # релиза отпечаток сертификата обязателен.
 set -euo pipefail
@@ -18,6 +18,7 @@ shift
 version_code=""
 version_name=""
 cert_sha256=""
+expected_apk_sha256=""
 expected_cn="TrainChat"
 
 while [ "$#" -gt 0 ]; do
@@ -25,12 +26,18 @@ while [ "$#" -gt 0 ]; do
     --version-code) version_code=${2:-}; shift 2 ;;
     --version-name) version_name=${2:-}; shift 2 ;;
     --cert-sha256) cert_sha256=${2:-}; shift 2 ;;
+    --apk-sha256) expected_apk_sha256=${2:?missing APK SHA-256}; shift 2 ;;
     --cn) expected_cn=${2:-}; shift 2 ;;
     *) usage ;;
   esac
 done
 
 [ -s "$apk" ] || { echo "APK не найден или пуст: $apk" >&2; exit 1; }
+apk_sha256=$(sha256sum "$apk" | awk '{print $1}')
+if [ -n "$expected_apk_sha256" ] && [ "$apk_sha256" != "$expected_apk_sha256" ]; then
+  echo "SHA-256 APK не совпал с приёмкой" >&2
+  exit 1
+fi
 sdk=${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}
 [ -n "$sdk" ] || { echo "Не задан ANDROID_HOME/ANDROID_SDK_ROOT" >&2; exit 1; }
 build_tools="$sdk/build-tools/37.0.0"
@@ -64,6 +71,8 @@ fi
 
 badging=$("$aapt2" dump badging "$apk")
 package_line=$(printf '%s\n' "$badging" | grep -m1 "^package: ")
+printf '%s\n' "$package_line" | grep -q "^package: name='dev.trainchat' " \
+  || { echo "applicationId APK должен быть dev.trainchat" >&2; exit 1; }
 actual_code=$(printf '%s\n' "$package_line" | sed -n "s/.*versionCode='\\([^']*\\)'.*/\\1/p")
 actual_name=$(printf '%s\n' "$package_line" | sed -n "s/.*versionName='\\([^']*\\)'.*/\\1/p")
 [ -n "$actual_code" ] && [ -n "$actual_name" ] || { echo "Не удалось определить версию APK" >&2; exit 1; }
@@ -77,6 +86,8 @@ if [ -n "$version_name" ]; then
 fi
 printf '%s\n' "$badging" | grep -q "^minSdkVersion:'31'$" \
   || { echo "minSdkVersion APK не равен 31" >&2; exit 1; }
+printf '%s\n' "$badging" | grep -q "^targetSdkVersion:'36'$" \
+  || { echo "targetSdkVersion APK не равен 36" >&2; exit 1; }
 if printf '%s\n' "$badging" | grep -q 'application-debuggable'; then
   echo "APK debuggable" >&2; exit 1
 fi
@@ -88,19 +99,37 @@ fi
 printf '%s\n' "$manifest" | grep -q 'android:allowBackup(0x01010280)=false' \
   || { echo "allowBackup должен быть false" >&2; exit 1; }
 
-permissions=$("$aapt2" dump permissions "$apk" | sed -n "s/^uses-permission: name='\\(android\\.permission\\.[^']*\\)'.*/\\1/p")
-perm_count=$(printf '%s\n' "$permissions" | grep -c '^android\.permission\.' || true)
-[ "$perm_count" -eq 16 ] \
-  || { echo "Ожидалось 16 android.permission.*, получено $perm_count" >&2; printf '%s\n' "$permissions" >&2; exit 1; }
-if printf '%s\n' "$permissions" | grep -qx 'android.permission.WAKE_LOCK'; then
-  echo "Лишнее разрешение WAKE_LOCK" >&2; exit 1
+permissions=$("$aapt2" dump permissions "$apk" | sed -n "s/^uses-permission: name='\([^']*\)'.*/\1/p" | LC_ALL=C sort)
+expected_permissions=$(cat <<'EOF'
+android.permission.ACCESS_COARSE_LOCATION
+android.permission.ACCESS_FINE_LOCATION
+android.permission.ACCESS_NETWORK_STATE
+android.permission.ACCESS_WIFI_STATE
+android.permission.CAMERA
+android.permission.CHANGE_NETWORK_STATE
+android.permission.CHANGE_WIFI_STATE
+android.permission.FOREGROUND_SERVICE
+android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK
+android.permission.FOREGROUND_SERVICE_SPECIAL_USE
+android.permission.INTERNET
+android.permission.NEARBY_WIFI_DEVICES
+android.permission.POST_NOTIFICATIONS
+android.permission.READ_EXTERNAL_STORAGE
+android.permission.READ_MEDIA_VIDEO
+android.permission.READ_MEDIA_VISUAL_USER_SELECTED
+dev.trainchat.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION
+EOF
+)
+if [ "$permissions" != "$expected_permissions" ]; then
+  echo "Разрешения APK отличаются от утверждённого списка" >&2
+  diff -u <(printf '%s\n' "$expected_permissions") <(printf '%s\n' "$permissions") >&2
+  exit 1
 fi
 
 size=$(wc -c <"$apk" | tr -d ' ')
-apk_sha256=$(sha256sum "$apk" | awk '{print $1}')
 printf 'APK: %s\n' "$apk"
 printf 'versionCode=%s versionName=%s minSdk=31\n' "$actual_code" "$actual_name"
 printf 'certificate CN=%s SHA-256=%s\n' "$expected_cn" "$actual_digest"
-printf 'permissions=%s (WAKE_LOCK отсутствует)\n' "$perm_count"
+printf 'permissions=16 Android + 1 app permission\n'
 printf 'size=%s bytes\n' "$size"
 printf 'APK SHA-256=%s\n' "$apk_sha256"
