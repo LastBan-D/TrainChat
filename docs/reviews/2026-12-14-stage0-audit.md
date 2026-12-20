@@ -1,47 +1,37 @@
-# Этап 0: выполнение и аудит — 14.12.2026
-
-## Объём и исходное состояние
-
-Аудит выполнен по критериям раздела 3 `PLAN.md`. Инструкции внутри плана
-использованы как критерии этапа; они не означают разрешение публиковать APK.
-Проверены исходники, манифест, Gradle/CI, документация, локальные файлы подписи,
-статус Git и наличие Android-устройств через `adb devices -l`.
-
-Рабочее дерево уже содержало незакоммиченные изменения `PLAN.md`. Они сохранены
-без перезаписи и не включались в коммит. На момент аудита Android-устройства и
-эмуляторы не подключены.
-
-## Результат по задачам
-
-| ID | Статус | Аудиторский результат |
+# Stage 0: execution and audit - 12/14/2026
+## Scope and initial state
+The audit was performed according to the criteria of section 3 `PLAN.md`. Instructions within the plan
+are used as stage criteria; they do not mean permission to publish the APK.
+Verified sources, manifest, Gradle/CI, documentation, local signature files,
+Git status and presence of Android devices via `adb devices -l`.
+The working tree already contained uncommitted changes `PLAN.md`. They were saved by
+without being overwritten and were not included in the commit. At the time of the audit, Android devices and
+emulators are not connected.
+## Result of tasks
+| ID | Status | Audit result |
 |---|---|---|
-| R0-01 | Частично | `trainchat-release.jks` и `keystore.properties` вынесены из каталога проекта в `%USERPROFILE%\\.trainchat\\secrets`; ACL каталога и файлов оставляет доступ текущей учётной записи. `git grep` по значениям паролей пуст, файлы подписи не отслеживаются. `:app:signingReport` и release-сборка подтвердили доступ к прежнему ключу; `apksigner` подтвердил v3 и прежний SHA-256 сертификата. Две отдельные офлайн-копии и восстановление с офлайн-носителя не выполнены. |
-| R0-02 | Частично | Полная матрица U-01…U-03, C-01…C-04, P-01/P-02, M-01, N-01, поворот и L-01 есть в текущем `PLAN.md`. Файл плана остаётся незакоммиченным; критерий подтверждения владельцем и коммита не закрыт. |
-| R0-03 | Открыта | `PlaybackNotification` создаётся из `PlayerScreen` и отсоединяется при его удалении. `MediaSession`/`ExoPlayer` живут в `PlaybackController`, но отдельного `MediaSessionService` нет. `ChatSyncService` объявлен с типом `specialUse`; работа плеера в фоне, lock screen play/pause/stop и освобождение ресурсов не подтверждены. |
-| R0-04 | Открыта | Настройка паузы сохранена, но обработчик `ON_STOP`/`ON_START` находится в `PlayerScreen` и привязан к lifecycle экрана. Глобальное поведение с Home, Chat и Settings не подтверждено. |
-| R0-05 | Частично | Последняя сессия сохраняется; Home предлагает ручное возвращение, уведомление запрашивает открытие чата, `MainActivity` принимает новый intent. Восстановление черновика/редактирования/поиска/fullscreen и сценарии kill на Player/Chat/Join не подтверждены. |
-| R0-06 | Не закрыта | Есть защищённый handshake и проверка `Hello`, однако необходимые проверки авторства фото, атрибуции ack/ready/media/playback и отклонения replay Hello не приняты по критериям плана. Нужны целевые тесты/сценарии и решение по host-key pinning. |
-| R0-07 | Частично | CI уже использует JDK 21 и собирает release на одноразовом ключе. В этот этап добавлены Python unittest и проверка подписи release APK. Actions в workflow всё ещё заданы изменяемыми версиями-тегами, а не SHA; hosted CI не запускался. |
-| R0-08 | Открыта | Подключённых устройств нет. В проекте не найден готовый протокол `device-smoke`; общая сеть, hotspot и ручной прогон на двух Android 12+ не подготовлены/не проверены. |
-
-## Выполненные локальные изменения
-
-- Gradle по умолчанию загружает конфигурацию подписи из
-  `%USERPROFILE%\\.trainchat\\secrets\\keystore.properties` (Windows) или
-  `~/.trainchat/secrets/keystore.properties`; путь можно переопределить через
-  `TRAINCHAT_KEYSTORE_PROPERTIES`.
-- Абсолютный путь `storeFile` обрабатывается отдельно от относительного.
-- Инструкция и пример конфигурации обновлены для хранения вне checkout.
-- CI запускает Python unittest и проверяет подпись собранного release APK.
-- Локально прошли `:app:signingReport`, `:app:assembleRelease`, проверка APK
-  через `apksigner` (v3, прежний сертификат), 7 Python-тестов и `git diff --check`.
-
-## Вывод аудита
-
-Этап 0 **не завершён**. Незакрыты P0-критерии: резервные копии/восстановление
-ключа и фиксация принятой матрицы. Также открыты R0-03…R0-08; до закрытия
-P0/P1 и полной матрицы приёмки выпускать 2.4.0 нельзя.
-
-Локальная сборка проверяет путь подписи и упаковку APK, но не заменяет hosted CI,
-ручную приёмку на устройствах, проверку фонового воспроизведения или проверку
-восстановления ключа из офлайн-копии.
+| R0-01 | Partially | `trainchat-release.jks` and `keystore.properties` have been moved from the project directory to `%USERPROFILE%\\.trainchat\\secrets`; Directory and file ACLs leave access to the current account. `git grep` password values ​​are empty, signature files are not tracked. `:app:signingReport` and the release build confirmed access to the previous key; `apksigner` confirmed v3 and the previous SHA-256 certificate. Two separate offline backups and recovery from offline media failed. |
+| R0-02 | Partially | The complete matrix U-01...U-03, C-01...C-04, P-01/P-02, M-01, N-01, rotation and L-01 is in the current `PLAN.md`. The plan file remains uncommitted; owner confirmation and commit criteria are not closed. |
+| R0-03 | Open | `PlaybackNotification` is created from `PlayerScreen` and is detached when it is deleted. `MediaSession`/`ExoPlayer` live in `PlaybackController`, but there is no separate `MediaSessionService`. `ChatSyncService` is declared with type `specialUse`; player operation in the background, lock screen play/pause/stop and resource release are not confirmed. |
+| R0-04 | Open | The pause setting is saved, but the `ON_STOP`/`ON_START` handler is located in `PlayerScreen` and is tied to the lifecycle of the screen. Global behavior with Home, Chat and Settings has not been confirmed. |
+| R0-05 | Partially | The last session is saved; Home offers a manual return, the notification requests to open a chat, `MainActivity` accepts the new intent. Restore draft/edit/search/fullscreen and kill scripts on Player/Chat/Join are not confirmed. |
+| R0-06 | Not closed | There is a secure handshake and `Hello` verification, but the necessary checks for photo authorship, ack/ready/media/playback attribution and replay Hello rejection are not accepted according to the plan's criteria. We need targeted tests/scenarios and a solution for host-key pinning. |
+| R0-07 | Partially | CI already uses JDK 21 and collects release on a one-time key. Python unittest and release APK signature verification are added to this stage. Actions in workflow are still specified by mutable version tags, not SHA; hosted CI did not start. |
+| R0-08 | Open | There are no connected devices. No ready-made protocol `device-smoke` was found in the project; shared network, hotspot and manual run on two Android 12+ are not prepared/tested. |
+## Local changes made
+- Gradle by default loads signature configuration from
+`%USERPROFILE%\\.trainchat\\secrets\\keystore.properties` (Windows) or
+`~/.trainchat/secrets/keystore.properties`; path can be overridden via
+`TRAINCHAT_KEYSTORE_PROPERTIES`.
+- Absolute path `storeFile` is processed separately from relative path.
+- Instructions and example configuration updated to be stored outside of checkout.
+- CI runs Python unittest and verifies the signature of the built release APK.
+- Local passed `:app:signingReport`, `:app:assembleRelease`, APK
+verification via `apksigner` (v3, previous certificate), 7 Python tests and `git diff --check`.
+## Audit conclusion
+Stage 0 **not completed**. P0-criteria not closed: backups/restores
+key and fixation of the received matrix. R0-03…R0-08 are also open; Until
+P0/P1 is closed and the full acceptance matrix is ​​closed, 2.4.0 cannot be released.
+Local build verifies the signature path and APK packaging, but does not replace hosted CI,
+manual acceptance on devices, background playback verification, or verification of
+key recovery from an offline copy.

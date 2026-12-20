@@ -1,37 +1,26 @@
 ---
-name: Сообщение о дефекте
-about: Неправильное поведение приложения
-title: "[bug] "
+name: Defect message
+about: Incorrect application behaviortitle: "[bug] "
 labels: bug
 assignees: ""
 ---
 
-## Описание
-
-Что происходит не так и при каких условиях.
-
-## Ожидаемое поведение
-
-Что должно было произойти.
-
-## Шаги для воспроизведения
-
+## Description
+What goes wrong and under what conditions.
+## Expected behavior
+What was supposed to happen.
+## Steps to reproduce
 1.
 2.
 3.
 
-## Устройство и версия
-
-- Устройство / эмулятор:
-- Версия Android (API уровень):
-- Версия приложения (из настроек):
-- Режим подключения: hotspot / общая сеть (роутер) / ручной адрес
-
-## Логи и скриншоты
-
-Если есть — `adb logcat`, скриншот, описание сценария (один телефон, два
-телефона, эмуляторы).
-
-## Дополнительно
-
-Возможные причины, ссылки на related issues.
+## Device and version
+- Device/emulator:
+- Android version (API level):
+- Application version (from settings):
+- Connection mode: hotspot / shared network (router) / manual address
+## Logs and screenshots
+If there is - `adb logcat`, screenshot, description of the scenario (one phone, two
+phone, emulators).
+## Additional
+Possible reasons, links to related issues.

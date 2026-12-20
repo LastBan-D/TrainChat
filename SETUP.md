@@ -1,10 +1,10 @@
-# Окружение разработки
+# Development environment
 
-Установлено на этом ПК 7 декабря 2026.
+Installed on this PC on 2026-12-07.
 
-## Что и где
+## Components and locations
 
-| Компонент | Путь / версия |
+| Component | Path / version |
 |---|---|
 | Android Studio | `C:\Android\android-studio` (Rabbit 2, 2026.2.2 Patch 3) |
 | JDK (JBR) | `C:\Android\android-studio\jbr` — OpenJDK 25.0.4.1 |
@@ -13,11 +13,11 @@
 | Android Platform | `C:\Android\Sdk\platforms\android-37.1` |
 | Build-Tools | `C:\Android\Sdk\build-tools\37.0.0` |
 | Command-line tools | `C:\Android\Sdk\cmdline-tools\latest` |
-| Gradle | `C:\Android\gradle-9.9.3` + wrapper 9.9.3 в проекте |
-| Проект | `C:\Dev\TrainChat` |
+| Gradle | `C:\Android\gradle-9.9.3` + project wrapper 9.9.3 |
+| Project | `C:\Dev\TrainChat` |
 | Git | `C:\Program Files\Git` (2.56) |
 
-## Переменные окружения (уровень пользователя)
+## User environment variables
 
 ```
 JAVA_HOME         = C:\Android\android-studio\jbr
@@ -29,60 +29,49 @@ Path += C:\Android\android-studio\bin
 Path += C:\Android\gradle-9.9.3\bin
 ```
 
-Новые терминалы подхватят PATH автоматически. В текущей сессии OpenCode
-переменные выставляются вручную:
+New terminals pick up PATH automatically. In the current OpenCode session, set the variables manually:
 
 ```powershell
 $env:JAVA_HOME = "C:\Android\android-studio\jbr"
 $env:ANDROID_HOME = "C:\Android\Sdk"
 ```
 
-## Частые команды
+## Common commands
 
 ```powershell
-# Собрать debug APK
+# Build a debug APK
 cd C:\Dev\TrainChat
 .\gradlew.bat :app:assembleDebug
 # APK: app\build\outputs\apk\debug\app-debug.apk
 
-# Тесты и lint
+# Tests and lint
 .\gradlew.bat :app:testDebugUnitTest --rerun-tasks
 .\gradlew.bat :app:lintDebug --rerun-tasks
 
-# Release APK (секреты в %USERPROFILE%\.trainchat\secrets\)
+# Release APK (secrets in %USERPROFILE%\.trainchat\secrets\)
 .\gradlew.bat :app:assembleRelease
 # APK: app\build\outputs\apk\release\app-release.apk
 
-# Установить на подключённый телефон
+# Install on a connected phone
 adb install -r app\build\outputs\apk\debug\app-debug.apk
 
-# Список подключённых устройств
+# List connected devices
 adb devices -l
 
-# Логи приложения
+# App logs
 adb logcat --pid=$(adb shell pidof -s dev.trainchat)
 
-# Запустить Android Studio
+# Launch Android Studio
 C:\Android\android-studio\bin\studio64.exe
 ```
 
-## Release-подпись
+## Release signing
 
-Gradle читает `%USERPROFILE%\.trainchat\secrets\keystore.properties`
-по умолчанию. Хранилище JKS и этот файл держите вне каталога проекта;
-ограничьте ACL каталога своей учётной записью и храните офлайн-копии отдельно.
-Скопируйте `keystore.properties.example` в защищённый каталог, укажите
-абсолютный путь к JKS в `storeFile` и заполните значения. Для другого
-расположения задайте `TRAINCHAT_KEYSTORE_PROPERTIES` с путём к properties-файлу.
+By default, Gradle reads `%USERPROFILE%\.trainchat\secrets\keystore.properties`. Keep the JKS keystore and this file outside the project directory; restrict the directory ACL to your account and store offline copies separately. Copy `keystore.properties.example` to the protected directory, set the absolute JKS path in `storeFile`, and fill in the values. To use another location, set `TRAINCHAT_KEYSTORE_PROPERTIES` to the properties file path.
 
-## Заметки
+## Notes
 
-- `winget` в системе отсутствует (Windows 11 IoT LTSC), поэтому всё ставилось
-  прямыми архивами: Android Studio zip, cmdline-tools, platform-tools, Gradle.
-- Для прогона E2E нужны два эмулятора: включите AMD SVM в BIOS,
-  Windows Hypervisor Platform и установите Emulator 36.5+. На двух
-  эмуляторах API 36 отработаны полные прогоны 2.3.2 и 2.3.3.
-- Физические телефоны: 2.3.1 проверена на Samsung SM-A566B и Xiaomi
-  2412DPC0AG (локальная сеть, без интернета), кроме сценария 5
-  (отключение из шторки у гостя).
-- `local.properties` содержит `sdk.dir=C:\Android\Sdk` и не коммитится.
+- `winget` is unavailable on this system (Windows 11 IoT LTSC), so components were installed from direct archives: Android Studio zip, cmdline-tools, platform-tools, and Gradle.
+- E2E runs require two emulators: enable AMD SVM in BIOS, Windows Hypervisor Platform, and install Emulator 36.5+. Full 2.3.2 and 2.3.3 runs passed on two API 36 emulators.
+- Physical phones: 2.3.1 was checked on Samsung SM-A566B and Xiaomi 2412DPC0AG (local network, no internet), except scenario 5 (guest disconnect from the notification shade).
+- `local.properties` contains `sdk.dir=C:\Android\Sdk` and is not committed.

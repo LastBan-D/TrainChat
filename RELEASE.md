@@ -1,61 +1,32 @@
-# Порядок выпуска TrainChat
+# TrainChat release procedure
 
-Условия выпуска описаны в [PLAN.md](PLAN.md); актуальный статус — в начале
-плана. Здесь — рабочий чек-лист. Команды — PowerShell, из корня репозитория;
-в PowerShell 5.1 `&&` не работает, задачи Gradle запускаются по одной.
+Release conditions are described in [PLAN.md](PLAN.md); the current status is at the beginning of the plan. This file is the working checklist. Commands use PowerShell from the repository root; `&&` does not work in PowerShell 5.1, so run Gradle tasks one at a time.
 
-Выпуск делается из проверенного коммита `master` после принятия PR: тег
-ставится на этот коммит, отдельная релизная ветка не создаётся.
+Release from a verified `master` commit after the PR is accepted. Put the tag on that commit; do not create a separate release branch.
 
-## Состояние выпуска
+## Release status
 
-- **Последний опубликованный релиз — 2.4.1 (`versionCode 37`).** Тег
-  `v2.4.1` указывает на `6aa610a4059c8bb5866b94ab2dd2dd6e214d2953`.
-  [GitHub Release 2.4.1](https://github.com/LastBan-D/TrainChat/releases/tag/v2.4.1)
+- **Latest published release: 2.4.1 (`versionCode 37`).** Tag `v2.4.1` points to `6aa610a4059c8bb5866b94ab2dd2dd6e214d2953`. [GitHub Release 2.4.1](https://github.com/LastBan-D/TrainChat/releases/tag/v2.4.1)
+- **2.4.0 was published:** tag `v2.4.0` at `e0f7b676372311be53feb57d53056a632c7b01e5`, [GitHub Release](https://github.com/LastBan-D/TrainChat/releases/tag/v2.4.0). Tags and Releases are immutable; fixes ship as a new patch.
+- **Next local candidate: 2.4.2 (`versionCode 38`).** Acceptance conditions and open scenarios are in [PLAN.md](PLAN.md).
+- By the owner's decision on 2026-12-16, the manual U/C/P/M/N/L matrix was removed from the release gate. Acceptance uses autonomous automated tests, instrumentation on API 31/36 AVDs, process-death/release smoke, hosted CI, and verification of the published APK. Automation limits (physical devices/OEMs, real Wi-Fi/hotspot, QR camera, TalkBack, CodeQL) are recorded in the report and are not represented as manual checks.
+- Submitting an AAB to Google Play was outside the scope of release 2.4.0 and requires a separate decision; the AAB is included in the local Release archive.
 
-- **2.4.0 опубликован:** тег `v2.4.0` на `e0f7b676372311be53feb57d53056a632c7b01e5`,
-  GitHub Release: https://github.com/LastBan-D/TrainChat/releases/tag/v2.4.0.
-  Тег и Release неизменяемы; исправления выпускаются новым патчем.
-- **Следующий локальный кандидат — 2.4.2 (`versionCode 38`).** Условия
-  приёмки и открытые сценарии указаны в [PLAN.md](PLAN.md).
-- Решением владельца от 16.12.2026 ручная матрица U/C/P/M/N/L исключена из
-  релизного gate: приёмка выполняется автономно автоматическими тестами,
-  instrumentation на AVD API 31/36, process-death/release smoke, hosted CI и
-  проверкой опубликованного APK. Ограничения автоматизации (физические
-  устройства/OEM, реальный Wi-Fi/hotspot, QR-камера, TalkBack, CodeQL)
-  фиксируются в отчёте, а не выдаются за ручную проверку.
-- Отправка AAB в Google Play в объём выпуска 2.4.0 не входила и требует
-  отдельного решения; AAB включается в локальный архив Release.
+## 0. Preparation
 
-## 0. Подготовка
-
-- `keystore.properties` и `trainchat-release.jks` лежат вне каталога проекта,
-  в `%USERPROFILE%\.trainchat\secrets\` (Windows) или
-  `~/.trainchat/secrets/`. ACL каталога ограничен владельцем. Не вводить
-  пароль в командную строку, git, логи или отчёт.
-- Версия в `app/build.gradle.kts` (`versionCode`/`versionName`) поднята
-  отдельным коммитом до сборки; тег `v<версия>` ставится только на
-  проверенный merge-коммит `master`.
-- Рабочее дерево чистое: `git status --short`.
-- Зависимости зафиксированы в `app/gradle.lockfile`,
-  `baselineprofile/gradle.lockfile` и `settings-gradle.lockfile`;
-  контрольные суммы артефактов — в `gradle/verification-metadata.xml`.
-  При изменении зависимостей обновить файлы в том же коммите:
+- Keep `keystore.properties` and `trainchat-release.jks` outside the project, in `%USERPROFILE%\.trainchat\secrets\` (Windows) or `~/.trainchat/secrets/`. Restrict the directory ACL to its owner. Do not enter the password in a command line, git, logs, or a report.
+- Raise the version in `app/build.gradle.kts` (`versionCode`/`versionName`) in a separate commit before the build. Tag `v<version>` only on a verified `master` merge commit.
+- The working tree is clean: `git status --short`.
+- Dependencies are locked in `app/gradle.lockfile`, `baselineprofile/gradle.lockfile`, and `settings-gradle.lockfile`; artifact checksums are in `gradle/verification-metadata.xml`. When dependencies change, update the files in the same commit:
   `.\gradlew.bat :app:dependencies --write-locks`,
   `.\gradlew.bat :baselineprofile:dependencies --write-locks`,
-  `.\gradlew.bat --write-locks help` и
+  `.\gradlew.bat --write-locks help`, and
   `.\gradlew.bat --write-verification-metadata sha256 help`.
-  `verify-metadata=true`, `verify-signatures=false`; подписи зависимостей —
-  отдельная задача.
+  `verify-metadata=true`, `verify-signatures=false`; dependency signatures are a separate task.
 
-## 1. Проверки до тега
+## 1. Checks before tagging
 
-PR в `master` должен пройти проверки сборки, instrumentation и `dependency-review`.
-Зафиксировать SHA PR и ссылки на результаты. Отдельно сохранить успешные
-`build`, `instrumentation (31)` и `instrumentation (36)` для финального merge-коммита
-`master`, на который будет указывать тег. Результат
-CodeQL записывается отдельно: внешний блокер Kotlin 2.5.0
-(github/codeql#23167) не отменяет обязательные проверки.
+The PR to `master` must pass build, instrumentation, and `dependency-review`. Record the PR SHA and result links. Separately retain successful `build`, `instrumentation (31)`, and `instrumentation (36)` results for the final `master` merge commit that the tag will reference. Record CodeQL separately: the external Kotlin 2.5.0 blocker (github/codeql#23167) does not cancel required checks.
 
 ```powershell
 .\gradlew.bat :app:createDebugUnitTestCoverageReport
@@ -70,16 +41,13 @@ python -m unittest discover -s tools
 .\gradlew.bat :app:bundleRelease
 ```
 
-Проверить:
+Check the following:
 
-- тесты и Python: 0 failures/errors, число не меньше зафиксированного в плане;
-- lint: 0 errors; ktlint/detekt без новых нарушений;
-- locale parity и отсутствие захардкоженных русских UI-строк (`check_locales.py`);
-- instrumentation на API 31 и API 36, process-death smoke, release smoke и
-  обновление поверх предыдущего релиза — в CI и/или локально на AVD;
-- APK проверяется скриптом (v3, `CN=TrainChat` и SHA-256 сертификата,
-  `versionCode`/`versionName`, `minSdk=31`, не debuggable, не profileable,
-  `allowBackup=false`, ровно 16 разрешений без `WAKE_LOCK`, SHA-256 и размер):
+- tests and Python: 0 failures/errors, with counts at least as high as those recorded in the plan;
+- lint: 0 errors; no new ktlint/detekt findings;
+- locale parity and no hard-coded Russian UI strings (`check_locales.py`);
+- instrumentation on API 31 and API 36, process-death smoke, release smoke, and upgrade over the previous release — in CI and/or locally on AVDs;
+- verify the APK with the script (v3, `CN=TrainChat` and certificate SHA-256, `versionCode`/`versionName`, `minSdk=31`, not debuggable, not profileable, `allowBackup=false`, exactly 16 permissions without `WAKE_LOCK`, SHA-256 and size):
 
 ```powershell
 & "$env:ProgramFiles\Git\bin\bash.exe" .github/scripts/verify-release-apk.sh app/build/outputs/apk/release/app-release.apk `
@@ -87,21 +55,13 @@ python -m unittest discover -s tools
   --cert-sha256 57924ea72ad0e2a935d0d7928acc9275f1c3e767f8c0600db5e0418ff1cb7d9d
 ```
 
-- AAB собран для `dev.trainchat`, проверенной версии, подписан тем же
-  production-сертификатом, проходит `jarsigner -verify` и
-  `bundletool validate`; SHA-256 и размер записать в отчёт. Отдельно
-  сохранить `app/build/outputs/mapping/release/mapping.txt`.
-- Data Safety draft обновляется по фактическому dependency graph и сетевым
-  потокам; это материал подготовки, не отправка формы Play Console.
+- The AAB is for `dev.trainchat` and the verified version, signed with the same production certificate, passes `jarsigner -verify` and `bundletool validate`. Record its SHA-256 and size in the report. Also retain `app/build/outputs/mapping/release/mapping.txt`.
+- Update the Data Safety draft from the actual dependency graph and network flows. It is preparation material, not a Play Console submission.
 
-## 2. Публикация
+## 2. Publication
 
-- Подготовить `docs/releases/<версия>.md`, запись в `CHANGELOG.md`, статус в
-  `PLAN.md`/`README.md` до тега. Повторить проверки для итогового коммита.
-- На двух чистых англоязычных AVD API 31/36 применить production APK к данным,
-  созданным предыдущим подписанным APK. Повторить с другим первым обновляемым
-  участником. Скрипт пишет результаты и SHA-256 обоих APK. Дополнить ими
-  результаты остальных строк матрицы из плана.
+- Before tagging, prepare `docs/releases/<version>.md`, a `CHANGELOG.md` entry, and the status in `PLAN.md`/`README.md`. Repeat checks on the final commit.
+- On two clean API 31/36 English-language AVDs, apply the production APK to data created by the previous signed APK. Repeat with the other participant updated first. The script records results and SHA-256 for both APKs. Add these to the results for the plan's other matrix rows.
 
 ```powershell
 python tools/release_acceptance.py --host $hostSerial --guest $guestSerial `
@@ -110,10 +70,7 @@ python tools/release_acceptance.py --host $hostSerial --guest $guestSerial `
   --candidate-code 38 --first guest --output dist/2.4.2-upgrade-guest.json
 ```
 
-- После прохождения gate создать манифест из чистой копии уже проверенного
-  merge-коммита `master`. Проверьте, что SHA-256 APK совпадает в JSON
-  приёмки и в манифесте. Поместить однострочный JSON в сообщение
-  аннотированного тега. Сохранить копию манифеста в архиве.
+- After the gate passes, create a manifest from a clean copy of the verified `master` merge commit. Check that the APK SHA-256 matches in the acceptance JSON and manifest. Put the one-line JSON in the annotated tag message and save a copy in the archive.
 
 ```powershell
 $versionName = '2.4.2'
@@ -124,30 +81,21 @@ $manifest = python tools/release_manifest.py create --apk $apk `
   --aab app/build/outputs/bundle/release/app-release.aab `
   --mapping app/build/outputs/mapping/release/mapping.txt `
   --version $versionName --version-code $versionCode --certificate $certificate
-if ($LASTEXITCODE -ne 0) { throw 'Не удалось создать манифест' }
+if ($LASTEXITCODE -ne 0) { throw 'Failed to create manifest' }
 Set-Content -LiteralPath dist/accepted-release.json -Value $manifest -Encoding Ascii
 git tag -a "v$versionName" -F dist/accepted-release.json
-if ($LASTEXITCODE -ne 0) { throw 'Не удалось создать тег' }
+if ($LASTEXITCODE -ne 0) { throw 'Failed to create tag' }
 python tools/release_manifest.py verify-tag --apk $apk `
   --version $versionName --version-code $versionCode --certificate $certificate
-if ($LASTEXITCODE -ne 0) { throw 'Тег и APK не прошли сверку' }
+if ($LASTEXITCODE -ne 0) { throw 'Tag and APK verification failed' }
 ```
 
-- Для публикации отправить этот тег и приложить
-  принятый APK под именем `TrainChat-<версия>-release.apk`. Для описания
-  GitHub Release использовать `docs/releases/<версия>.md`.
-  Workflow `verify-tag.yml` на `release: published` скачивает опубликованный
-  APK, сверяет размер и SHA-256 с манифестом аннотированного тега и проверяет
-  production-сертификат, версию, пакет, SDK и утверждённый список разрешений.
-- Локальный архив: подписанный APK/AAB, R8 mapping, аудит/evidence,
-  Data Safety draft и APK предыдущего релиза для проверки обновления. Ключи,
-  `keystore.properties` и пароли в архив не включаются.
-- Google Play не отправлять без отдельного решения.
-- Отметить факт публикации в плане после проверки скачанного из GitHub Release
-  APK (SHA-256, установка поверх предыдущей версии, запуск, smoke).
+- Push the tag and attach the accepted APK as `TrainChat-<version>-release.apk`. Use `docs/releases/<version>.md` for the GitHub Release description. On `release: published`, workflow `verify-tag.yml` downloads the published APK, compares its size and SHA-256 with the annotated tag manifest, and checks the production certificate, version, package, SDK, and approved permission list.
+- Local archive: signed APK/AAB, R8 mapping, audit/evidence, Data Safety draft, and the previous release APK for upgrade checks. Do not include keys, `keystore.properties`, or passwords.
+- Do not submit to Google Play without a separate decision.
+- Record publication in the plan after checking the APK downloaded from GitHub Release (SHA-256, installation over the previous version, launch, and smoke check).
 
-## 3. Откат
+## 3. Rollback
 
-- До тега: `git revert` проблемного коммита, пересборка и повторный прогон.
-- После тега: новый патч-релиз с новым `versionCode`; тег не переставлять,
-  историю не переписывать.
+- Before tagging: `git revert` the problematic commit, rebuild, and rerun checks.
+- After tagging: issue a new patch release with a new `versionCode`; do not move the tag or rewrite history.
