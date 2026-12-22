@@ -35,27 +35,22 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6
 
-      # BLOCKED (решение владельца от 13.12.2026, перепроверено 13.12.2026):
-      # CodeQL пока не поддерживает Kotlin 2.5.0. Стабильный CLI 2.27.6
-      # (24.11.2026, дефолт codeql-action) принимает < 2.4.30, поддержка 2.5.0
-      # откачена 08.12.2026 (github/codeql#23402, issue #23167). Kotlin не
-      # откатываем; обязательные проверки не отключаем.
-      # Повторная проверка: supported-languages показывает Kotlin >= 2.5.0 И в
-      # java/ql/lib/CHANGELOG.md (именно там публикуются версии Kotlin, а не в
-      # changelog CLI) появилась запись о поддержке 2.5.0 в релизе CLI выше
-      # 2.27.6.
+      # Kotlin 2.4.21 stays within the pinned extractor's supported <2.4.30
+      # range. The manual uncached build below ensures Kotlin sources are
+      # present in the database; a successful hosted analyze on the final SHA
+      # remains the release evidence.
       - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
         with:
           languages: java-kotlin
-          # Без manual явный Gradle-шаг ниже не считается traced-сборкой
-          # экстрактора, и Kotlin .kt не обработается даже на совместимой
-          # версии анализатора.
+          # Manual mode is required so the Gradle step below is traced for
+          # Kotlin extraction instead of using the default autobuild.
           build-mode: manual
 
-      # autobuild у Android-проекта может потянуть release-задачу, которой
-      # нужен keystore.properties; собираем ровно debug-вариант явно.
+      # Autobuild can pick release tasks that need keystore.properties; build
+      # only debug explicitly. --no-build-cache keeps the traced compilation
+      # from being skipped by a cache-restored task.
       - name: Build for analysis
-        run: bash ./gradlew :app:assembleDebug --no-daemon
+        run: bash ./gradlew :app:assembleDebug --no-daemon --no-build-cache
 
       - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
         with:

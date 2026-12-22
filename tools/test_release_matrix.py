@@ -1,0 +1,816 @@
+import copy
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+from types import SimpleNamespace
+import unittest
+
+from release_matrix import Evidence, ROLES, ROWS, attach_upgrades, combine_runs, measure_storage
+from release_report import validate_storage
+from release_report import PUBLISHED_BASELINES, load_policy, validate_report, validate_upgrade_runs
+
+
+class ReleaseMatrixTest(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.directory = Path(directory.name)
+        self.policy = load_policy()
+        self.apk = self.directory / "candidate.apk"
+        self.apk.write_bytes(b"candidate")
+        self.devices = (SimpleNamespace(api=31, serial="emulator-5584"),
+                        SimpleNamespace(api=36, serial="emulator-5586"))
+        self.roles = {"host": {"serial": "emulator-5584", "api": 31},
+                      "guest": {"serial": "emulator-5586", "api": 36}}
+        self.evidence = Evidence(self.directory / "matrix.json", self.apk, self.devices, 38)
+        self.app = {"bytes": 100, "sha256": "a" * 64}
+        self.tests = {"bytes": 200, "sha256": "b" * 64}
+
+    def write_json(self, name, data):
+        path = self.directory / name
+        path.write_text(json.dumps(data), encoding="utf-8")
+        return path
+
+    def storage(self, *, api_by_role=None, mutate=None):
+        api_by_role = api_by_role or {"host": 31, "guest": 36}
+        history = self.policy["history_storage"]
+        results = {}
+        for role in ROLES:
+            workloads = []
+            for count in (1000, 2500, 5000):
+                phase = {"outcome": "completed", "elapsed_ms": 1000.0,
+                         "initial_pss_kib": 100_000, "sampled_peak_pss_kib": 110_000,
+                         "sample_count": 10}
+                workload = {
+                    "message_count": count, "photo_count": count // 10,
+                    "encrypted_bytes": 10 * 1024 * 1024,
+                    "open": dict(phase), "write": dict(phase), "read": dict(phase),
+                    "messages_verified": True, "photos_verified": True,
+                    "within_storage_budget": True,
+                }
+                workloads.append(workload)
+            results[role] = {"api": api_by_role[role], "workloads": workloads,
+                             "migration": self.migration()}
+        data = {"type": "debug instrumentation", "test": "dev.trainchat.data.LargeHistoryMeasurementTest",
+                "app": dict(self.app), "tests": dict(self.tests),
+                "results": results, "comparison_budget_mib": int(history["file_mib"])}
+        if mutate:
+            mutate(data)
+        return data
+
+    def migration(self):
+        entries = []
+        for fmt in ("2.3.3-single-file", "2.4.1-per-room"):
+            entries.append({
+                "format": fmt, "message_count": 5000, "photo_count": 500,
+                "source_bytes": 10 * 1024 * 1024, "encrypted_bytes": 10 * 1024 * 1024,
+                "migration": {"outcome": "completed", "elapsed_ms": 1000.0,
+                              "initial_pss_kib": 100_000, "sampled_peak_pss_kib": 110_000,
+                              "sample_count": 10},
+                "source_removed": True, "messages_verified": True, "photos_verified": True,
+                "verify_error": None,
+            })
+        return entries
+
+    def qr(self):
+        return {"type": "debug instrumentation", "test": "dev.trainchat.PairingQrAcceptanceTest",
+                "app": dict(self.app), "tests": dict(self.tests),
+                "results": {role: {"api": self.roles[role]["api"], "test": "dev.trainchat.PairingQrAcceptanceTest",
+                                   "render_and_decode": "passed", "round_trip": True,
+                                   "payload_sha256": "c" * 64}
+                            for role in ROLES}}
+
+    def notification_fixture(self):
+        return {"type": "debug instrumentation",
+                "test": "dev.trainchat.notify.NotificationStaleReplyTest",
+                "app": dict(self.app), "tests": dict(self.tests),
+                "results": {role: {"api": self.roles[role]["api"],
+                                   "test": "dev.trainchat.notify.NotificationStaleReplyTest",
+                                   "previous_pid": 101, "current_pid": 202, "notification_rendered": True,
+                                   "stale_room_rejected": True,
+                                   "stale_process_rejected": True,
+                                   "missing_context_rejected": True,
+                                   "valid_context_dispatched": True}
+                            for role in ROLES}}
+
+    def soak(self):
+        samples = []
+        exchanges = []
+        for index, role in enumerate(ROLES):
+            pid = 100 + index
+            for moment in range(0, 1801, 300):
+                samples.append({"elapsed_s": float(moment), "role": role, "pid": pid,
+                                "pss_kib": 1000 + moment})
+        for round_number in range(6):
+            for role, other, offset in (("host", "guest", 10), ("guest", "host", 11)):
+                exchanges.append({
+                    "from": role, "to": other,
+                    "marker": f"soak-{role}-{round_number:03}",
+                    "elapsed_s": float(offset + 300 * round_number), "delivered": True,
+                })
+        return {
+            "duration_s": 1801.0, "samples": samples, "exchanges": exchanges,
+            "peak_pss_kib": {"host": 2800, "guest": 2800},
+            "crash_or_anr": False, "crash_anr_checked_roles": list(ROLES),
+            "photo_reopened_on_both_devices": True,
+            "restored_pids": {"host": 501, "guest": 502},
+            "restore_to_photo_ms": {"host": 1000, "guest": 1100},
+        }
+
+    def row_checks(self, row):
+        if row == "U-03":
+            return {"text_bidirectional": True}
+        if row == "C-01":
+            return {"invalid_code_rejected": True, "retry_joined": True, "qr_fixture": self.qr()}
+        if row == "C-02":
+            return {"wifi_denial_ui": True, "camera_denied": True, "retry_joined": True}
+        if row == "C-03":
+            return {"approval_dismissed": True, "approval_timeout_observed_s": 50.0,
+                    "automatic_retry_observed": True, "retry_joined": True}
+        if row == "C-04":
+            return {"disconnection_observed": True, "offline_message_enqueued": True,
+                    "queued_offline_delivered_once": True,
+                    "bidirectional_recovery_without_visible_duplicates": True,
+                    "playback_resynchronized": True}
+        if row == "P-01":
+            return {"play_on_both_media_sessions": True, "play_pause_both_media_sessions": True,
+                    "video_position_advances": True, "player_replacement_verified": True,
+                     "replacement_frame_markers": {role: ["trainchat_video_frame_1", "trainchat_video_frame_2"] for role in ("host", "guest")},
+                    "player_process_death_recovered": True, "restored_player_media_verified": True,
+                    "fullscreen_survived_rotation": True,
+                    "seek_position_ms": {"host": 5000, "guest": 5200},
+            "player_process_death_pids": {"host": {"before": 101, "after": 201},
+                                          "guest": {"before": 102, "after": 202}}}
+        if row == "P-02":
+            return {"different_files_visible": True, "local_controls_isolated": True,
+                    "remote_commands_ignored": True, "matched_file_in_sync": True}
+        if row == "M-01":
+            return {"edit": True, "reaction": True, "reply": True, "delete": True, "photo": True,
+                    "returned_to_video": True, "chat_process_death_recovered": True,
+                    "chat_process_death_pids": {"host": {"before": 101, "after": 201},
+                                                "guest": {"before": 102, "after": 202}}}
+        if row == "N-01":
+            return {"keyguard_with_notification": True, "quick_reply_reached_room": True,
+                    "notification_opened_chat": True, "stale_room_reply_rejected": True,
+                    "stale_process_reply_rejected": True,
+                    "new_reply_after_stale_actions": True,
+                    "system_media_dispatch_under_keyguard": True,
+                    "signed_stale_action_limit": "SystemUI may remove stale actions; debug fixture verifies rejection",
+                    "stale_action_fixture": self.notification_fixture()}
+        if row == "L-01":
+            return {**self.soak(), "large_history": self.storage()}
+        raise KeyError(row)
+
+    def upgrade(self, role, **updates):
+        legacy = role == "legacy"
+        baseline = PUBLISHED_BASELINES["233" if legacy else "241"]
+        candidate = self.evidence.report["candidate"]
+        all_items = ["text", "photos", "reactions", "settings", "recent rooms"]
+        candidate_identity = {"installed_code": 38, "installed_sha256": candidate["sha256"]}
+        baseline_identity = {"installed_code": baseline["version_code"], "installed_sha256": baseline["sha256"]}
+        identities = {name: dict(candidate_identity) for name in ("host", "guest")}
+        phases = {
+            "reopen": {"roles": {name: {**identities[name], "data_items": list(all_items)} for name in ("host", "guest")}},
+            "restart": {"roles": {name: {**identities[name], "data_items": list(all_items)} for name in ("host", "guest")}},
+        }
+        if not legacy:
+            mixed_roles = {name: dict(candidate_identity if name == role else baseline_identity)
+                           for name in ("host", "guest")}
+            exchanges = []
+            for sender, receiver in (("host", "guest"), ("guest", "host")):
+                exchanges.append({
+                    "from": sender, "to": receiver, "marker": f"acceptance-mixed-{sender}",
+                    "delivered": True,
+                    "sender_code": mixed_roles[sender]["installed_code"],
+                    "sender_sha256": mixed_roles[sender]["installed_sha256"],
+                    "receiver_code": mixed_roles[receiver]["installed_code"],
+                    "receiver_sha256": mixed_roles[receiver]["installed_sha256"],
+                })
+            phases["mixed"] = {"roles": mixed_roles, "exchanges": exchanges}
+        report = {
+            "schema": 1,
+            "first_upgrade": None if legacy else role,
+            "legacy_233": legacy,
+            "candidate": copy.deepcopy(candidate),
+            "candidate_code": 38,
+            "baseline": {"bytes": baseline["bytes"], "sha256": baseline["sha256"]},
+            "baseline_code": baseline["version_code"],
+            "devices": copy.deepcopy(self.roles),
+            "result": "passed",
+            "preserved_data": list(all_items),
+            "phases": phases,
+        }
+        report.update(updates)
+        return self.write_json(f"{role}-{len(list(self.directory.glob(role + '*.json')))}.json", report)
+
+    def fill_all_rows(self):
+        attach_upgrades(self.evidence, [self.upgrade(role) for role in ("host", "guest", "legacy")])
+        for row in ROWS:
+            if row in ("U-01", "U-02"):
+                continue
+            self.evidence.row(row, f"expected {row}", lambda checks, row=row: checks.update(self.row_checks(row)))
+
+    def input_report(self, name, *, rows=None, l01_checks=None, **top_updates):
+        report = {
+            "schema": 3,
+            "candidate": copy.deepcopy(self.evidence.report["candidate"]),
+            "version_code": 38,
+            "scope": "fixture",
+            "started_at": "2026-12-21T10:00:00+00:00",
+            "roles": copy.deepcopy(self.roles),
+            "rows": {row: {"result": "incomplete", "reason": "Scenario not run", "checks": {}}
+                     for row in ROWS},
+            "result": "incomplete",
+        }
+        if rows:
+            report["rows"].update(rows)
+        if l01_checks is not None:
+            report["rows"]["L-01"]["checks"] = l01_checks
+        report.update(top_updates)
+        return self.write_json(name, report)
+
+    def passing_row(self, row, checks=None):
+        return {"result": "passed", "expected": f"expected {row}", "source": "fixture.json",
+                "checks": checks if checks is not None else self.row_checks(row)}
+
+    def test_valid_direct_report_passes_all_rows(self):
+        self.fill_all_rows()
+        self.evidence.finish()
+        report = json.loads(self.evidence.path.read_text(encoding="utf-8"))
+        self.assertEqual("passed", report["result"])
+        validate_report(report, candidate=report["candidate"], version_code=38,
+                        policy=self.policy, require_complete=True)
+        self.assertEqual(3, report["schema"])
+        self.assertEqual(set(ROLES), set(report["roles"]))
+
+    def test_valid_soak_and_storage_combine_only_completes_l01(self):
+        soak_checks = self.soak()
+        storage_checks = {"large_history": self.storage()}
+        soak_report = self.input_report("soak.json", l01_checks=soak_checks)
+        storage_report = self.input_report(
+            "storage.json",
+            rows={"L-01": {"result": "passed", "expected": "storage", "source": "storage.json",
+                           "checks": storage_checks}},
+        )
+        summary = Evidence(self.directory / "summary.json", self.apk, (), 38)
+        combine_runs(summary, [soak_report, storage_report])
+        summary.finish()
+        report = json.loads(summary.path.read_text(encoding="utf-8"))
+        self.assertEqual("passed", report["rows"]["L-01"]["result"])
+        self.assertEqual("incomplete", report["result"])
+        self.assertEqual("storage.json", report["rows"]["L-01"]["checks"]["storage_source"])
+        self.assertEqual("soak.json", report["rows"]["L-01"]["checks"]["soak_source"])
+        validate_report(report, candidate=report["candidate"], version_code=38, policy=self.policy)
+
+    def test_storage_with_oom_fails_l01_direct_and_combined(self):
+        def oom(data):
+            data["results"]["guest"]["workloads"][2]["read"]["outcome"] = "out_of_memory"
+        checks = {**self.soak(), "large_history": self.storage(mutate=oom)}
+        self.evidence.row("L-01", "soak and storage", lambda target: target.update(checks))
+        self.assertEqual("failed", self.evidence.report["rows"]["L-01"]["result"])
+        self.assertIn("out_of_memory", self.evidence.report["rows"]["L-01"]["error"])
+        self.assertEqual("out_of_memory",
+                         self.evidence.report["rows"]["L-01"]["checks"]["large_history"]
+                         ["results"]["guest"]["workloads"][2]["read"]["outcome"])
+        storage_report = self.input_report(
+            "storage-oom.json",
+            rows={"L-01": {"result": "passed", "expected": "storage", "source": "storage.json",
+                           "checks": {"large_history": self.storage(mutate=oom)}}},
+        )
+        soak_report = self.input_report("soak-ok.json", l01_checks=self.soak())
+        summary = Evidence(self.directory / "summary.json", self.apk, (), 38)
+        combine_runs(summary, [soak_report, storage_report])
+        summary.finish()
+        report = json.loads(summary.path.read_text(encoding="utf-8"))
+        self.assertEqual("failed", report["rows"]["L-01"]["result"])
+        self.assertIn("out_of_memory", report["rows"]["L-01"]["error"])
+        self.assertEqual("out_of_memory",
+                         report["rows"]["L-01"]["checks"]["large_history"]["results"]["guest"]
+                         ["workloads"][2]["read"]["outcome"])
+
+    def test_short_or_missing_soak_keeps_l01_open(self):
+        storage_report = self.input_report(
+            "storage.json",
+            rows={"L-01": {"result": "passed", "expected": "storage", "source": "storage.json",
+                           "checks": {"large_history": self.storage()}}},
+        )
+        summary = Evidence(self.directory / "summary.json", self.apk, (), 38)
+        combine_runs(summary, [storage_report])
+        self.assertEqual("incomplete", summary.report["rows"]["L-01"]["result"])
+        self.assertIn("soak", summary.report["rows"]["L-01"]["reason"])
+        short = self.soak()
+        short["duration_s"] = 1799
+        short_report = self.input_report("soak-short.json", l01_checks=short)
+        summary2 = Evidence(self.directory / "summary2.json", self.apk, (), 38)
+        combine_runs(summary2, [special := short_report, storage_report])
+        self.assertEqual("failed", summary2.report["rows"]["L-01"]["result"])
+        self.assertIn("1800", summary2.report["rows"]["L-01"]["error"])
+
+    def test_missing_or_failed_qr_blocks_c01_and_preserves_room_code_checks(self):
+        base = {"invalid_code_rejected": True, "retry_joined": True}
+        self.evidence.row("C-01", "room code and QR", lambda target: target.update(base))
+        self.assertEqual("failed", self.evidence.report["rows"]["C-01"]["result"])
+        self.assertTrue(self.evidence.report["rows"]["C-01"]["checks"]["invalid_code_rejected"])
+        failed_qr = self.qr()
+        failed_qr["results"]["guest"]["render_and_decode"] = "failed"
+        self.evidence.row("C-01", "room code and QR",
+                          lambda target: target.update({**base, "qr_fixture": failed_qr}))
+        self.assertEqual("failed", self.evidence.report["rows"]["C-01"]["result"])
+        self.assertTrue(self.evidence.report["rows"]["C-01"]["checks"]["retry_joined"])
+
+    def test_structural_errors_reject_passed_reports(self):
+        checks = self.row_checks("P-02")
+        checks.pop("matched_file_in_sync")
+        report = json.loads(self.evidence.path.read_text(encoding="utf-8"))
+        report["rows"]["P-02"] = self.passing_row("P-02", checks)
+        with self.assertRaisesRegex(ValueError, "P-02.*matched_file_in_sync"):
+            validate_report(report, policy=self.policy)
+        report["rows"]["P-02"] = self.passing_row("P-02")
+        report["roles"]["guest"]["api"] = 31
+        with self.assertRaisesRegex(ValueError, "API 31 and one API 36"):
+            validate_report(report, policy=self.policy)
+        report["roles"]["guest"]["api"] = 36
+        report["candidate"] = {"bytes": 1, "sha256": "0" * 64}
+        with self.assertRaisesRegex(ValueError, "candidate.*does not match"):
+            validate_report(report, candidate=self.evidence.report["candidate"], policy=self.policy)
+
+    def test_candidate_version_source_and_schema_failures(self):
+        report = json.loads(self.evidence.path.read_text(encoding="utf-8"))
+        report["rows"]["P-02"] = self.passing_row("P-02")
+        validate_report(report, policy=self.policy)
+        for update, pattern in (
+            ({"schema": 1}, "schema"),
+            ({"schema": 2}, "schema"),
+            ({"schema": 99}, "schema"),
+            ({"source_commit": "not-a-commit"}, "source_commit"),
+            ({"started_at": "bad"}, "started_at"),
+            ({"scope": ""}, "scope"),
+        ):
+            broken = copy.deepcopy(report)
+            broken.update(update)
+            with self.subTest(update=update):
+                with self.assertRaisesRegex(ValueError, pattern):
+                    validate_report(broken, policy=self.policy)
+        broken = copy.deepcopy(report)
+        broken["version_code"] = 37
+        with self.assertRaisesRegex(ValueError, "version_code"):
+            validate_report(broken, version_code=38, policy=self.policy)
+        broken = copy.deepcopy(report)
+        broken["source_commit"] = "a" * 40
+        with self.assertRaisesRegex(ValueError, "source_commit"):
+            validate_report(broken, expected_source_commit="b" * 40, policy=self.policy)
+
+    def test_storage_validation_rejects_timeout_read_missing_and_budgets(self):
+        cases = []
+        def timeout(data):
+            data["results"]["host"]["workloads"][0]["write"]["outcome"] = "timeout"
+        cases.append((timeout, "outcome"))
+        def not_run(data):
+            data["results"]["host"]["workloads"][0]["read"]["outcome"] = "not_run"
+        cases.append((not_run, "outcome"))
+        def slow(data):
+            data["results"]["host"]["workloads"][2]["read"]["elapsed_ms"] = 40001
+        cases.append((slow, "over 40"))
+        def pss(data):
+            data["results"]["guest"]["workloads"][1]["write"]["sampled_peak_pss_kib"] = 400_000
+        cases.append((pss, "PSS"))
+        def big(data):
+            data["results"]["guest"]["workloads"][2]["encrypted_bytes"] = 65 * 1024 * 1024
+        cases.append((big, "64"))
+        def no_verify(data):
+            data["results"]["host"]["workloads"][0]["photos_verified"] = False
+        cases.append((no_verify, "photos"))
+        def wrong_count(data):
+            data["results"]["host"]["workloads"][1]["photo_count"] = 249
+        cases.append((wrong_count, "photo_count"))
+        for mutate, pattern in cases:
+            row = {"result": "passed", "expected": "L-01", "source": "fixture.json",
+                   "checks": {**self.soak(), "large_history": self.storage(mutate=mutate)}}
+            with self.subTest(pattern=pattern):
+                with self.assertRaisesRegex(ValueError, pattern):
+                    validate_report({**json.loads(self.evidence.path.read_text(encoding="utf-8")),
+                                     "rows": {**{r: {"result": "incomplete"} for r in ROWS},
+                                              "L-01": row}}, policy=self.policy)
+
+    def test_soak_validation_rejects_incomplete_or_inconsistent_evidence(self):
+        def mutate(change):
+            checks = self.soak()
+            change(checks)
+            row = {"result": "passed", "expected": "L-01", "source": "fixture.json",
+                   "checks": {**checks, "large_history": self.storage()}}
+            return row
+        cases = []
+        def burst(checks):
+            for index, item in enumerate(checks["exchanges"]):
+                item["elapsed_s"] = 10.0 + index * 0.1
+        def early_samples(checks):
+            checks["samples"] = [item for item in checks["samples"] if item["elapsed_s"] <= 300]
+        def missing_crash_coverage(checks):
+            checks["crash_anr_checked_roles"] = ["host"]
+        def missing_restore_timing(checks):
+            checks.pop("restore_to_photo_ms")
+        def non_monotonic_samples(checks):
+            checks["samples"][3]["elapsed_s"] = 0.0
+        cases.append((mutate(lambda c: c["samples"][1].update(pid=999)), "PID changed"))
+        cases.append((mutate(lambda c: c.pop("restored_pids")), "restored PIDs"))
+        cases.append((mutate(lambda c: c["restored_pids"].update(host=100)), "not restarted"))
+        def duplicate_exchanges(checks):
+            first = copy.deepcopy(checks["exchanges"][0])
+            checks["exchanges"] = [first, copy.deepcopy(first)] + copy.deepcopy(checks["exchanges"][2:])
+        cases.append((mutate(duplicate_exchanges), "duplicate"))
+        def host_only(checks):
+            checks["exchanges"] = [item for item in checks["exchanges"] if item["from"] == "host"]
+        cases.append((mutate(host_only), "guest-to-host"))
+        cases.append((mutate(lambda c: c.update(peak_pss_kib={"host": 1, "guest": 1})), "peak PSS"))
+        cases.append((mutate(lambda c: c.update(crash_or_anr=True)), "crash_or_anr"))
+        cases.append((mutate(lambda c: c.update(samples=[])), "PSS samples"))
+        cases.append((mutate(burst), "distributed|stop before"))
+        cases.append((mutate(early_samples), "PSS samples stop|gap"))
+        cases.append((mutate(missing_crash_coverage), "crash/ANR"))
+        cases.append((mutate(missing_restore_timing), "restore_to_photo_ms"))
+        cases.append((mutate(non_monotonic_samples), "monotonic|strictly increasing"))
+        base = json.loads(self.evidence.path.read_text(encoding="utf-8"))
+        for row, pattern in cases:
+            with self.subTest(pattern=pattern):
+                with self.assertRaisesRegex(ValueError, pattern):
+                    validate_report({**base, "rows": {"L-01": row}}, policy=self.policy)
+
+    def test_upgrade_report_baseline_identity_and_preservation(self):
+        host = self.upgrade("host")
+        guest = self.upgrade("guest")
+        legacy = self.upgrade("legacy")
+        attach_upgrades(self.evidence, [host, guest])
+        self.assertEqual("incomplete", self.evidence.report["rows"]["U-01"]["result"])
+        self.assertEqual("passed", self.evidence.report["rows"]["U-02"]["result"])
+        for bad in (
+            {"baseline": {"bytes": 6855851, "sha256": "d" * 64}},
+            {"baseline_code": 38},
+        ):
+            with self.assertRaises(RuntimeError):
+                attach_upgrades(Evidence(self.directory / "b.json", self.apk, self.devices, 38),
+                                [self.upgrade("host", **bad)] if "baseline" in bad
+                                else [self.write_json("bad-code.json", {**json.loads(host.read_text()),
+                                                                       **bad})])
+        text_only = self.upgrade("legacy", preserved_data=["text"])
+        evidence2 = Evidence(self.directory / "c.json", self.apk, self.devices, 38)
+        attach_upgrades(evidence2, [host, guest, text_only])
+        self.assertEqual("failed", evidence2.report["rows"]["U-01"]["result"])
+        self.assertEqual("passed", evidence2.report["rows"]["U-02"]["result"])
+
+    def test_upgrade_phases_require_per_role_evidence_and_identities(self):
+        host = json.loads(self.upgrade("host").read_text(encoding="utf-8"))
+
+        def check(candidate):
+            validate_upgrade_runs({"host": candidate}, self.roles, required_keys=("host",),
+                                  full_data=True, policy=self.policy)
+
+        check(host)
+
+        def missing_phase(data):
+            data["phases"].pop("restart")
+        broken = copy.deepcopy(host)
+        missing_phase(broken)
+        with self.assertRaisesRegex(ValueError, "missing required phases.*restart"):
+            check(broken)
+
+        broken = copy.deepcopy(host)
+        broken["phases"]["reopen"]["roles"]["guest"]["data_items"].remove("photos")
+        with self.assertRaisesRegex(ValueError, "missing preserved data evidence for photos"):
+            check(broken)
+
+        broken = copy.deepcopy(host)
+        broken["phases"]["mixed"]["roles"]["host"]["installed_sha256"] = "0" * 64
+        with self.assertRaisesRegex(ValueError, "does not match an expected artifact"):
+            check(broken)
+
+        broken = copy.deepcopy(host)
+        broken["phases"]["mixed"]["exchanges"][0]["delivered"] = False
+        with self.assertRaisesRegex(ValueError, "confirmed delivered"):
+            check(broken)
+
+        broken = copy.deepcopy(host)
+        broken["phases"]["reopen"]["roles"].pop("guest")
+        with self.assertRaisesRegex(ValueError, "phase roles must contain exactly host and guest"):
+            check(broken)
+
+        broken = copy.deepcopy(host)
+        broken["phases"]["mixed"]["roles"]["guest"] = copy.deepcopy(broken["phases"]["mixed"]["roles"]["host"])
+        with self.assertRaisesRegex(ValueError, "one baseline and one candidate"):
+            check(broken)
+
+    def test_combined_rerun_supersedes_failure_and_archives_it(self):
+        failed = {"result": "failed", "expected": "expected P-02", "source": "first.json",
+                  "error": "old failure", "checks": {}}
+        first = self.input_report("first.json", rows={"P-02": failed})
+        second = self.input_report("second.json", rows={"P-02": self.passing_row("P-02")})
+        summary = Evidence(self.directory / "summary.json", self.apk, (), 38)
+        combine_runs(summary, [first, second])
+        row = summary.report["rows"]["P-02"]
+        self.assertEqual("passed", row["result"])
+        self.assertEqual("second.json", row["source"])
+        self.assertEqual("old failure", row["superseded"][0]["error"])
+        # A later partial record cannot supply missing passing assertions.
+        partial = dict(self.passing_row("P-02"))
+        partial["checks"] = {}
+        third = self.input_report("third.json", rows={"P-02": {"result": "incomplete", "checks": {}}})
+        summary2 = Evidence(self.directory / "summary2.json", self.apk, (), 38)
+        combine_runs(summary2, [first, third])
+        self.assertEqual("failed", summary2.report["rows"]["P-02"]["result"])
+        self.assertEqual("first.json", summary2.report["rows"]["P-02"]["source"])
+
+    def test_combine_rejects_wrong_candidate_roles_and_malformed_input(self):
+        soak = self.input_report("soak.json", l01_checks=self.soak())
+        storage = self.input_report(
+            "storage.json",
+            rows={"L-01": {"result": "passed", "expected": "L-01", "source": "storage.json",
+                           "checks": {"large_history": self.storage()}}},
+        )
+        for patch, pattern in (
+            ({"candidate": {"bytes": 1, "sha256": "0" * 64}}, "candidate"),
+            ({"version_code": 37}, "version_code"),
+            ({"roles": {"host": {"serial": "a", "api": 31}, "guest": {"serial": "b", "api": 31}}},
+             "API 31 and one API 36"),
+        ):
+            bad = self.input_report("bad.json", l01_checks=self.soak(), **patch)
+            summary = Evidence(self.directory / "s.json", self.apk, (), 38)
+            with self.subTest(pattern=pattern):
+                with self.assertRaisesRegex(ValueError, pattern):
+                    combine_runs(summary, [bad])
+        with self.assertRaises(ValueError):
+            combine_runs(Evidence(self.directory / "s2.json", self.apk, (), 38),
+                         [self.write_json("broken.json", "not json")])
+
+    def test_storage_contract_requires_open_verification_and_fixture_test(self):
+        base = json.loads(self.evidence.path.read_text(encoding="utf-8"))
+        for mutate, pattern in (
+            (lambda data: data["results"]["host"]["workloads"][0].pop("open"), "open"),
+            (lambda data: data["results"]["host"]["workloads"][0].pop("messages_verified"), "messages"),
+            (lambda data: data["results"]["guest"]["workloads"][2].update(within_storage_budget=False),
+             "within_storage_budget"),
+            (lambda data: data.pop("test"), "unexpected instrumentation test"),
+            (lambda data: data.update(test="OtherTest"), "unexpected instrumentation test"),
+        ):
+            storage = self.storage()
+            mutate(storage)
+            row = {"result": "passed", "expected": "L-01", "source": "fixture.json",
+                   "checks": {**self.soak(), "large_history": storage}}
+            with self.subTest(pattern=pattern):
+                with self.assertRaisesRegex(ValueError, pattern):
+                    validate_report({**base, "rows": {"L-01": row}}, policy=self.policy)
+
+    def test_qr_and_notification_fixtures_require_matching_identity(self):
+        base = json.loads(self.evidence.path.read_text(encoding="utf-8"))
+        qr = self.qr()
+        qr["results"]["guest"]["payload_sha256"] = "d" * 64
+        c01 = self.row_checks("C-01") | {"qr_fixture": qr}
+        with self.assertRaisesRegex(ValueError, "differs between roles"):
+            validate_report({**base, "rows": {"C-01": self.passing_row("C-01", c01)}}, policy=self.policy)
+        qr = self.qr()
+        qr["results"]["host"].pop("test")
+        c01 = self.row_checks("C-01") | {"qr_fixture": qr}
+        with self.assertRaisesRegex(ValueError, "unexpected instrumentation test"):
+            validate_report({**base, "rows": {"C-01": self.passing_row("C-01", c01)}}, policy=self.policy)
+
+        checks = self.row_checks("N-01")
+        checks.pop("stale_action_fixture")
+        with self.assertRaisesRegex(ValueError, "stale-action debug fixture"):
+            validate_report({**base, "rows": {"N-01": self.passing_row("N-01", checks)}}, policy=self.policy)
+        checks = self.row_checks("N-01")
+        checks["stale_action_fixture"]["results"]["guest"]["stale_process_rejected"] = False
+        with self.assertRaisesRegex(ValueError, "stale_process_rejected"):
+            validate_report({**base, "rows": {"N-01": self.passing_row("N-01", checks)}}, policy=self.policy)
+
+    def test_process_death_and_recovery_fields_are_required(self):
+        base = json.loads(self.evidence.path.read_text(encoding="utf-8"))
+        for row, mutate, pattern in (
+            ("C-04", lambda c: c.pop("offline_message_enqueued"), "offline_message_enqueued"),
+            ("P-01", lambda c: c.pop("player_process_death_pids"), "player_process_death_pids"),
+            ("P-01", lambda c: c["player_process_death_pids"]["host"].update(after=101), "did not change"),
+            ("M-01", lambda c: c.pop("chat_process_death_pids"), "chat_process_death_pids"),
+        ):
+            checks = self.row_checks(row)
+            mutate(checks)
+            with self.subTest(row=row, pattern=pattern):
+                with self.assertRaisesRegex(ValueError, pattern):
+                    validate_report({**base, "rows": {row: self.passing_row(row, checks)}}, policy=self.policy)
+
+    def test_float_schema_is_rejected(self):
+        base = json.loads(self.evidence.path.read_text(encoding="utf-8"))
+        base["schema"] = 2.0
+        with self.assertRaisesRegex(ValueError, "schema"):
+            validate_report(base, policy=self.policy)
+
+    def test_combine_component_reruns_keep_failures_and_latest_data(self):
+        def oom(data):
+            data["results"]["guest"]["workloads"][2]["read"]["outcome"] = "out_of_memory"
+        valid_storage = self.input_report(
+            "storage-valid.json",
+            rows={"L-01": {"result": "passed", "expected": "L-01", "source": "storage-valid.json",
+                           "checks": {"large_history": self.storage()}}},
+        )
+        failed_storage = self.input_report(
+            "storage-failed.json",
+            rows={"L-01": {"result": "passed", "expected": "L-01", "source": "storage-failed.json",
+                           "checks": {"large_history": self.storage(mutate=oom)}}},
+        )
+        soak = self.input_report("soak.json", l01_checks=self.soak())
+        summary = Evidence(self.directory / "summary-a.json", self.apk, (), 38)
+        combine_runs(summary, [valid_storage, failed_storage, soak])
+        summary.finish()
+        l01 = summary.report["rows"]["L-01"]
+        self.assertEqual("failed", l01["result"])
+        self.assertEqual("out_of_memory",
+                         l01["checks"]["large_history"]["results"]["guest"]["workloads"][2]["read"]["outcome"])
+        self.assertIn("out_of_memory", l01["error"])
+
+        summary2 = Evidence(self.directory / "summary-b.json", self.apk, (), 38)
+        combine_runs(summary2, [failed_storage, valid_storage, soak])
+        summary2.finish()
+        l01 = summary2.report["rows"]["L-01"]
+        self.assertEqual("passed", l01["result"])
+        self.assertIn("out_of_memory", l01["checks"]["superseded_storage_failures"][0]["error"])
+        self.assertEqual("storage-valid.json", l01["checks"]["storage_source"])
+
+    def test_combine_rejects_role_swap_source_commit_and_missing_provenance(self):
+        soak = self.input_report("soak.json", l01_checks=self.soak())
+        swapped_roles = {"host": {"serial": "emulator-5586", "api": 36},
+                         "guest": {"serial": "emulator-5584", "api": 31}}
+        swapped_storage = self.input_report(
+            "storage-swapped.json", roles=swapped_roles,
+            rows={"L-01": {"result": "passed", "expected": "L-01", "source": "storage.json",
+                           "checks": {"large_history": self.storage(api_by_role={"host": 36, "guest": 31})}}},
+        )
+        with self.assertRaisesRegex(ValueError, "role host API"):
+            combine_runs(Evidence(self.directory / "s.json", self.apk, (), 38), [soak, swapped_storage])
+
+        with_commit = self.input_report("soak-commit.json", l01_checks=self.soak(),
+                                        source_commit="a" * 40)
+        with self.assertRaisesRegex(ValueError, "source_commit"):
+            combine_runs(Evidence(self.directory / "s2.json", self.apk, (), 38),
+                         [with_commit], source_commit="b" * 40)
+
+        passed = {"result": "passed", "source": "missing.json", "checks": self.row_checks("P-02")}
+        missing_expected = self.input_report("missing-expected.json", rows={"P-02": passed})
+        with self.assertRaisesRegex(ValueError, "expected behavior"):
+            combine_runs(Evidence(self.directory / "s3.json", self.apk, (), 38), [missing_expected])
+
+    def test_upgrade_roles_and_baseline_type_are_strict(self):
+        swapped = {"host": {"serial": "emulator-5584", "api": 36},
+                   "guest": {"serial": "emulator-5586", "api": 31}}
+        with self.assertRaisesRegex(RuntimeError, "API does not match"):
+            attach_upgrades(self.evidence, [self.upgrade("host", devices=swapped)])
+        with self.assertRaisesRegex(RuntimeError, "baseline version code"):
+            attach_upgrades(Evidence(self.directory / "d.json", self.apk, self.devices, 38),
+                            [self.upgrade("host", baseline_code=37.0)])
+
+    def test_measure_storage_requires_both_measurements_and_matches_validator(self):
+        app = self.directory / "debug-app.apk"
+        tests = self.directory / "debug-tests.apk"
+        app.write_bytes(b"debug app")
+        tests.write_bytes(b"debug tests")
+        expected = self.storage()
+
+        class FakeDevice:
+            def __init__(self, api, serial, *, include_migration=True):
+                self.api = api
+                self.serial = serial
+                self.include_migration = include_migration
+                self.installed = []
+
+            def install(self, path, upgrade=False):
+                self.installed.append((Path(path), upgrade))
+
+            def shell(self, *args, **kwargs):
+                if args[0] != "am":
+                    return ""
+                role = "host" if self.api == 31 else "guest"
+                lines = [
+                    "INSTRUMENTATION_STATUS: trainchat_l01_history="
+                    + json.dumps(expected["results"][role]["workloads"]),
+                ]
+                if self.include_migration:
+                    lines.append("INSTRUMENTATION_STATUS: trainchat_l01_migration="
+                                 + json.dumps(expected["results"][role]["migration"]))
+                lines.append("OK (2 tests)")
+                return "\n".join(lines)
+
+        devices = (FakeDevice(31, "emulator-31"), FakeDevice(36, "emulator-36"))
+        report = measure_storage(devices, app, tests, self.policy)
+        validate_storage(report, self.roles, self.policy)
+        self.assertEqual("Retain current format for the measured workloads", report["storage_decision"])
+        self.assertEqual(3, len(report["results"]["host"]["workloads"]))
+        self.assertEqual(2, len(report["results"]["host"]["migration"]))
+        self.assertTrue(all(upgrade for device in devices for _, upgrade in device.installed))
+
+        broken = (FakeDevice(31, "emulator-31", include_migration=False), FakeDevice(36, "emulator-36"))
+        with self.assertRaisesRegex(RuntimeError, "both history measurements"):
+            measure_storage(broken, app, tests, self.policy)
+
+    def test_combined_cli_exit_zero_for_complete_same_candidate_report(self):
+        rows = {row: self.passing_row(row) for row in ROWS if row not in ("U-01", "U-02")}
+        input_path = self.input_report("complete-input.json", rows=rows)
+        upgrades = [self.upgrade(role) for role in ("host", "guest", "legacy")]
+        output = self.directory / "complete-output.json"
+        result = subprocess.run(
+            [sys.executable, str(Path(__file__).with_name("release_matrix.py")),
+             "--candidate", str(self.apk), "--candidate-code", "38",
+             "--output", str(output), "--combine", str(input_path),
+             "--upgrade-evidence", *map(str, upgrades)],
+            capture_output=True, text=True)
+        self.assertEqual(0, result.returncode, result.stderr)
+        report = json.loads(output.read_text(encoding="utf-8"))
+        self.assertEqual("passed", report["result"])
+        self.assertTrue(all(report["rows"][row]["result"] == "passed" for row in ROWS))
+        validate_report(report, candidate=self.evidence.report["candidate"], version_code=38,
+                        policy=self.policy, require_complete=True)
+
+    def test_combined_cli_exit_matches_incomplete_or_passed_result(self):
+        storage_report = self.input_report(
+            "storage.json",
+            rows={"L-01": {"result": "passed", "expected": "L-01", "source": "storage.json",
+                           "checks": {"large_history": self.storage()}}},
+        )
+        soak_report = self.input_report("soak.json", l01_checks=self.soak())
+        output = self.directory / "out.json"
+        command = [sys.executable, str(Path(__file__).with_name("release_matrix.py")),
+                   "--candidate", str(self.apk), "--candidate-code", "38",
+                   "--output", str(output), "--combine", str(soak_report), str(storage_report)]
+        result = subprocess.run(command, capture_output=True, text=True)
+        self.assertEqual(1, result.returncode)
+        report = json.loads(output.read_text(encoding="utf-8"))
+        self.assertEqual("passed", report["rows"]["L-01"]["result"])
+        self.assertEqual("incomplete", report["result"])
+
+
+    def test_migration_validation_rejects_failed_missing_and_over_budget(self):
+        base = json.loads(self.evidence.path.read_text(encoding="utf-8"))
+        cases = []
+        def mutate(change):
+            storage = self.storage()
+            change(storage)
+            row = {"result": "passed", "expected": "L-01", "source": "fixture.json",
+                   "checks": {**self.soak(), "large_history": storage}}
+            return {**base, "rows": {"L-01": row}}
+
+        cases.append((lambda d: d["results"]["host"].pop("migration"), "migration evidence"))
+        cases.append((lambda d: d["results"]["host"]["migration"][0]["migration"].update(outcome="out_of_memory"),
+                      "migration.outcome"))
+        cases.append((lambda d: d["results"]["guest"]["migration"][1]["migration"].update(elapsed_ms=60001.0),
+                      "migration took"))
+        cases.append((lambda d: d["results"]["guest"]["migration"][0]["migration"].update(sampled_peak_pss_kib=300000),
+                      "migration peak PSS"))
+        cases.append((lambda d: d["results"]["host"]["migration"][0].update(messages_verified=False),
+                      "migrated messages"))
+        cases.append((lambda d: d["results"]["guest"]["migration"][1].update(photos_verified=False),
+                      "migrated photos"))
+        cases.append((lambda d: d["results"]["host"]["migration"][0].update(source_removed=False),
+                      "legacy source"))
+        cases.append((lambda d: d["results"]["host"]["migration"].pop(), "migration workloads"))
+        cases.append((lambda d: d["results"]["host"]["migration"][0].update(format="2.4.1-per-room"),
+                      "duplicate migration"))
+        cases.append((lambda d: d["results"]["host"]["migration"][0].update(verify_error="boom"),
+                      "verification"))
+        for change, pattern in cases:
+            with self.subTest(pattern=pattern):
+                with self.assertRaisesRegex(ValueError, pattern):
+                    validate_report(mutate(change), policy=self.policy)
+
+    def test_failed_l01_row_keeps_failed_verdict_until_clean_rerun(self):
+        failed_report = self.input_report(
+            "failed-row.json",
+            rows={"L-01": {"result": "failed", "expected": "L-01", "source": "failed-row.json",
+                           "error": "run failed", "checks": {"large_history": self.storage()}}},
+        )
+        summary = Evidence(self.directory / "failed-summary.json", self.apk, (), 38)
+        combine_runs(summary, [failed_report])
+        self.assertEqual("failed", summary.report["rows"]["L-01"]["result"])
+        self.assertIn("run failed", summary.report["rows"]["L-01"]["error"])
+
+        empty_failed = self.input_report(
+            "empty-failed.json",
+            rows={"L-01": {"result": "failed", "expected": "L-01", "source": "empty-failed.json",
+                           "error": "runner crashed", "checks": {}}},
+        )
+        summary_empty = Evidence(self.directory / "empty-summary.json", self.apk, (), 38)
+        combine_runs(summary_empty, [empty_failed])
+        self.assertEqual("failed", summary_empty.report["rows"]["L-01"]["result"])
+        self.assertIn("runner crashed", summary_empty.report["rows"]["L-01"]["error"])
+
+        passing_storage = self.input_report(
+            "clean-storage.json",
+            rows={"L-01": {"result": "passed", "expected": "L-01", "source": "clean-storage.json",
+                           "checks": {"large_history": self.storage()}}},
+        )
+        soak = self.input_report("soak.json", l01_checks=self.soak())
+        summary2 = Evidence(self.directory / "clean-summary.json", self.apk, (), 38)
+        combine_runs(summary2, [failed_report, passing_storage, soak])
+        summary2.finish()
+        l01 = summary2.report["rows"]["L-01"]
+        self.assertEqual("passed", l01["result"])
+        self.assertIn("run failed", l01["checks"]["superseded_storage_failures"][0]["error"])
+        self.assertEqual("clean-storage.json", l01["checks"]["storage_source"])
+
+if __name__ == "__main__":
+    unittest.main()

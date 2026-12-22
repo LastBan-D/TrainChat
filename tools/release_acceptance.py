@@ -3,6 +3,7 @@
 
 import argparse
 import json
+import os
 from pathlib import Path
 import re
 import shlex
@@ -13,7 +14,7 @@ import xml.etree.ElementTree as ET
 from release_manifest import artifact
 
 PACKAGE = "dev.trainchat"
-WINDOW = "/sdcard/trainchat-release-acceptance.xml"
+WINDOW = f"/sdcard/trainchat-release-acceptance-{os.getpid()}.xml"
 
 
 class Device:
@@ -26,34 +27,48 @@ class Device:
             raise RuntimeError(f"{serial}: wait for the emulator to finish booting")
         self.api = int(self.shell("getprop", "ro.build.version.sdk"))
 
-    def run(self, *args, optional=False):
+    def run(self, *args, optional=False, timeout=45):
         result = subprocess.run(self.command + list(args), capture_output=True, text=True,
-                                encoding="utf-8", timeout=45)
+                                encoding="utf-8", timeout=timeout)
         if result.returncode and not optional:
             raise RuntimeError(f"{self.serial}: adb {args[0]} failed ({result.returncode})")
         return result.stdout.strip()
 
-    def shell(self, *args, optional=False):
-        return self.run("shell", *args, optional=optional)
+    def shell(self, *args, optional=False, timeout=45):
+        return self.run("shell", *args, optional=optional, timeout=timeout)
 
-    def window(self):
+    def window(self, *, compressed=True):
+        options = ("--compressed",) if compressed else ()
         for _ in range(3):
-            self.shell("uiautomator", "dump", "--compressed", WINDOW, optional=True)
+            self.shell("uiautomator", "dump", *options, WINDOW, optional=True)
             try:
                 xml = self.shell("cat", WINDOW, optional=True)
                 if xml.startswith("<?xml"):
-                    return list(ET.fromstring(xml).iter("node"))
+                    try:
+                        return list(ET.fromstring(xml).iter("node"))
+                    except ET.ParseError:
+                        pass
             finally:
                 self.shell("rm", "-f", WINDOW, optional=True)
         raise RuntimeError(f"{self.serial}: could not inspect UI")
 
     def find(self, match, label, *, attempts=8, scroll=False):
         for _ in range(attempts):
-            for node in self.window():
+            nodes = self.window()
+            for node in nodes:
                 if match(node):
                     return node
-            if scroll:
-                self.shell("input", "swipe", "550", "1860", "550", "740", "350")
+            if scroll and nodes:
+                current = self.window() if self.hide_keyboard() else nodes
+                areas = [self.bounds(node) for node in current if node.get("scrollable") == "true"]
+                left, top, right, bottom = max(areas, key=lambda area: area[3] - area[1],
+                                               default=self.bounds(current[0]))
+                x = str((left + right) // 2)
+                height = bottom - top
+                start, end = top + height * 4 // 5, top + height * 2 // 5
+                if scroll == "older":
+                    start, end = end, start
+                self.shell("input", "swipe", x, str(start), x, str(end), "350")
             else:
                 time.sleep(0.5)
         raise RuntimeError(f"{self.serial}: missing {label}")
@@ -63,17 +78,34 @@ class Device:
                          "/".join(labels), **options)
 
     def tap(self, node):
-        left, top, right, bottom = map(int, re.findall(r"-?\d+", node.get("bounds")))
+        left, top, right, bottom = self.bounds(node)
         self.shell("input", "tap", str((left + right) // 2), str((top + bottom) // 2))
+
+    @staticmethod
+    def bounds(node):
+        return tuple(map(int, re.findall(r"-?\d+", node.get("bounds"))))
 
     def click(self, *labels, **options):
         self.tap(self.label(*labels, **options))
+
+    def key(self, code):
+        self.shell("input", "keyevent", str(code))
+
+    def hide_keyboard(self):
+        shown = "mInputShown=true" in self.shell("dumpsys", "input_method")
+        if shown:
+            self.key(4)
+        return shown
+
+    def has_label(self, *labels):
+        return any(node.get("text") in labels or node.get("content-desc") in labels
+                   for node in self.window())
 
     def enter(self, value):
         self.shell("input text " + shlex.quote(value))
 
     def enter_room_code(self, code):
-        self.click("Room code", scroll=True)
+        self.click("Room code", "Код комнаты", scroll=True)
         self.find(lambda node: node.get("class") == "android.widget.EditText" and node.get("focused") == "true",
                   "focused room code input", attempts=3)
         for _ in range(3):
@@ -104,6 +136,9 @@ class Device:
     def seed_permissions(self):
         permissions = (["ACCESS_COARSE_LOCATION", "ACCESS_FINE_LOCATION"] if self.api == 31
                        else ["NEARBY_WIFI_DEVICES", "POST_NOTIFICATIONS"])
+        self.grant(*permissions)
+
+    def grant(self, *permissions):
         for permission in permissions:
             self.shell("pm", "grant", PACKAGE, f"android.permission.{permission}")
 
@@ -112,38 +147,100 @@ class Device:
         if not re.search(rf"\bversionCode={expected}\b", packages):
             raise RuntimeError(f"{self.serial}: expected installed versionCode {expected}")
 
+    def installed_sha256(self, expected):
+        paths = self.shell("pm", "path", PACKAGE).splitlines()
+        if len(paths) != 1 or not paths[0].startswith("package:"):
+            raise RuntimeError(f"{self.serial}: expected one installed release APK")
+        path = paths[0].removeprefix("package:")
+        result = self.shell("sha256sum " + shlex.quote(path))
+        if not result.startswith(f"{expected} "):
+            raise RuntimeError(f"{self.serial}: installed APK SHA-256 mismatch")
+
     def composer(self):
         return self.find(lambda node: node.get("class") == "android.widget.EditText", "chat composer")
 
 
+def seed_media(device, path, folder):
+    if not path.is_file():
+        raise RuntimeError("Missing media fixture")
+    if not re.fullmatch(r"[a-zA-Z0-9_.-]+", path.name):
+        raise RuntimeError("Fixture name may contain only ASCII letters, digits, underscores, dots and hyphens")
+    remote = f"/sdcard/{folder}/{path.name}"
+    device.shell("mkdir", "-p", f"/sdcard/{folder}")
+    device.run("push", str(path.resolve()), remote)
+    device.shell("am", "broadcast", "-a", "android.intent.action.MEDIA_SCANNER_SCAN_FILE",
+                 "-d", f"file://{remote}")
+
+
+def send_photo(sender, recipient, caption, fixture):
+    sender.tap(sender.composer())
+    sender.enter(caption)
+    sender.hide_keyboard()
+    sender.click("Attach photo", "📎")
+    node = sender.find(lambda node: fixture.name in " ".join(node.attrib.values())
+                       or fixture.stem in " ".join(node.attrib.values())
+                       or node.get("class") == "android.widget.ImageView"
+                       and any(marker in node.get("resource-id", "")
+                               for marker in ("icon_thumbnail", "image_thumbnail", "photo_thumbnail")),
+                       "photo fixture", attempts=10)
+    sender.tap(node)
+    if sender.has_label("Add", "Done"):
+        sender.click("Add", "Done")
+    recipient.hide_keyboard()
+    recipient.label("Photo", "Фото")
+    recipient.label(caption, scroll=True)
+
+
 def chat(host, guest):
-    host.click("Open room", scroll=True)
-    host.click("Chat", scroll=True)
-    guest.click("Chat", scroll=True)
+    host.click("Open room", "Открыть комнату", scroll=True)
+    host.click("Chat", "Чат", scroll=True)
+    guest.click("Chat", "Чат", scroll=True)
 
 
 def exchange(sender, recipient, message):
     sender.tap(sender.composer())
     sender.enter(message)
-    sender.click("Send message")
+    sender.click("Send message", "→")
+    sender.hide_keyboard()
     recipient.label(message)
 
 
-def connect(host, guest):
-    host.click("Rooms")
-    host.click("Create a room")
-    host.click("Use a shared network")
-    host.click("Show code", scroll=True)
-    code = host.find(lambda node: bool(re.fullmatch(r"5\|[A-Za-z0-9+/=_|\-]{50,450}",
+def create_room(host, *, code_prefix="5"):
+    host.click("Rooms", "Комнаты")
+    host.click("Create a room", "Создать комнату")
+    host.click("Use a shared network", "Использовать общую сеть")
+    if code_prefix == "5":
+        host.label("QR code for connection", scroll=True)
+    host.click("Show code", "Показать код", scroll=True)
+    code = host.find(lambda node: bool(re.fullmatch(rf"{code_prefix}\|[A-Za-z0-9+/=_|\-]{{50,450}}",
                                                     node.get("text", ""))),
                      "room code", scroll=True).get("text")
-    host.click("Hide code")
-    guest.click("Rooms")
-    guest.click("Join")
-    guest.click("Don’t allow", "Don't allow")
+    host.click("Hide code", "Скрыть код")
+    return code
+
+
+def open_join(guest):
+    guest.click("Rooms", "Комнаты")
+    guest.click("Join", "Присоединиться")
+    if guest.has_label("Don’t allow", "Don't allow", "Не разрешать"):
+        guest.click("Don’t allow", "Don't allow", "Не разрешать")
+        return True
+    return False
+
+
+def request_join(guest, code, *, retry=False):
+    if retry and guest.has_label("Try again", "Повторить"):
+        guest.click("Try again", "Повторить")
+        return
     guest.enter_room_code(code)
-    guest.click("Connect using code", scroll=True)
-    host.click("Approve")
+    guest.click("Connect using code", "Подключиться по коду", scroll=True)
+
+
+def connect(host, guest, *, legacy=False):
+    code = create_room(host, code_prefix="4" if legacy else "5")
+    open_join(guest)
+    request_join(guest, code)
+    host.click("Approve", "Пустить")
     chat(host, guest)
 
 
@@ -172,6 +269,59 @@ def restore(host, guest, *, restart_host):
     raise RuntimeError("Restored guest never reached the connected room")
 
 
+def notification_preference(device):
+    return device.find(
+        lambda node: node.get("checkable") == "true" and any(
+            child.get("text") in ("Text in notifications", "Текст в уведомлениях") for child in node.iter()
+        ),
+        "text-in-notifications switch", scroll=True,
+    )
+
+
+def seed_upgrade_data(host, guest, photo):
+    for device in (host, guest):
+        seed_media(device, photo, "DCIM")
+        device.click("Settings", "Настройки")
+        switch = notification_preference(device)
+        if switch.get("checked") != "true":
+            device.tap(switch)
+            if notification_preference(device).get("checked") != "true":
+                raise RuntimeError(f"{device.serial}: preference did not turn on")
+
+
+def check_upgraded_data(device, role):
+    device.launch()
+    device.click("Settings")
+    if notification_preference(device).get("checked") != "true":
+        raise RuntimeError(f"{device.serial}: installed version lost the notification preference")
+    device.click("Rooms")
+    device.label("Recent rooms", scroll=True)
+    role_label = "You were the host" if role == "host" else "You were a guest"
+    device.find(lambda node: node.get("text", "").startswith(role_label), "saved room role", scroll=True)
+    device.key(4)
+    device.label("Return to room")
+    return ["settings", "recent rooms"]
+
+
+def check_history(host, guest, photo):
+    preserved = {}
+    for role, device in zip(("host", "guest"), (host, guest), strict=True):
+        verified = set()
+        for marker, direction in (("acceptance-before-upgrade-host", "older"),
+                                  ("acceptance-before-upgrade-guest", True)):
+            device.label(marker, scroll=direction)
+            if sum(node.get("text") == marker for node in device.window()) != 1:
+                raise RuntimeError(f"{device.serial}: duplicate {marker}")
+        verified.add("text")
+        if photo:
+            device.label("acceptance-upgrade-photo", scroll=True)
+            device.label("Photo")
+            device.find(lambda node: "\U0001F44D" in node.get("text", ""), "persisted reaction", scroll=True)
+            verified.update(("photos", "reactions"))
+        preserved[role] = verified
+    return preserved
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--adb", default="adb")
@@ -181,61 +331,170 @@ def main():
     parser.add_argument("--candidate", type=Path, required=True)
     parser.add_argument("--baseline-code", type=int, default=37)
     parser.add_argument("--candidate-code", type=int, required=True)
-    parser.add_argument("--first", choices=("host", "guest"), required=True)
+    parser.add_argument("--first", choices=("host", "guest"))
+    parser.add_argument("--legacy", action="store_true", help="upgrade both 2.3.3 peers together")
+    parser.add_argument("--photo", type=Path, help="seed and verify photo, reaction, settings and recent rooms")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     if args.host == args.guest or args.candidate_code <= args.baseline_code:
         parser.error("expected two distinct emulators and a higher candidate versionCode")
+    if args.legacy == bool(args.first):
+        parser.error("choose --first host/guest for compatible builds or --legacy for 2.3.3")
     host, guest = (Device(args.adb, serial) for serial in (args.host, args.guest))
     if {host.api, guest.api} != {31, 36}:
         parser.error("expected one API 31 emulator and one API 36 emulator")
     for device in (host, guest):
         if device.shell("pm", "path", PACKAGE, optional=True):
             parser.error(f"{device.serial} already contains {PACKAGE}; use a fresh emulator")
-    report = {"baseline": artifact(args.baseline), "candidate": artifact(args.candidate),
+    report = {"schema": 1, "baseline": artifact(args.baseline), "candidate": artifact(args.candidate),
               "devices": {"host": {"serial": host.serial, "api": host.api},
                           "guest": {"serial": guest.serial, "api": guest.api}},
-              "first_upgrade": args.first, "checks": [], "result": "failed"}
+              "first_upgrade": args.first, "legacy_233": args.legacy,
+              "candidate_code": args.candidate_code, "baseline_code": args.baseline_code,
+              "preserved_data": [], "checks": [], "phases": {}, "result": "failed"}
 
     def passed(check):
         report["checks"].append(check)
         print(check, flush=True)
 
+    def installed(device, code, artifact_record):
+        device.version_code(code)
+        device.installed_sha256(artifact_record["sha256"])
+        return {"installed_code": code, "installed_sha256": artifact_record["sha256"]}
+
+    def record_phase(name, identities, *, data_items=None, exchanges=None):
+        roles = {}
+        for role in ("host", "guest"):
+            roles[role] = dict(identities[role])
+            roles[role]["data_items"] = sorted((data_items or {}).get(role, set()))
+        phase = {"roles": roles}
+        if exchanges is not None:
+            phase["exchanges"] = exchanges
+        report["phases"][name] = phase
+
+    def mixed_exchanges(identities):
+        recorded = []
+        for sender_role, sender, recipient_role, recipient, marker in (
+            ("host", host, "guest", guest, "acceptance-mixed-host"),
+            ("guest", guest, "host", host, "acceptance-mixed-guest"),
+        ):
+            exchange(sender, recipient, marker)
+            recorded.append({
+                "from": sender_role, "to": recipient_role, "marker": marker, "delivered": True,
+                "sender_code": identities[sender_role]["installed_code"],
+                "sender_sha256": identities[sender_role]["installed_sha256"],
+                "receiver_code": identities[recipient_role]["installed_code"],
+                "receiver_sha256": identities[recipient_role]["installed_sha256"],
+            })
+        return recorded
+
+    device_checks = {"host": set(), "guest": set()}
+
+    def record_preserved(history_checks):
+        for role in ("host", "guest"):
+            device_checks[role].update(history_checks.get(role, set()))
+        available = device_checks["host"] & device_checks["guest"]
+        report["preserved_data"] = [kind for kind in data_kinds(True) if kind in available]
+        report["per_device_checks"] = {role: sorted(device_checks[role]) for role in ("host", "guest")}
+
     try:
         for device in (host, guest):
             device.install(args.baseline)
             device.version_code(args.baseline_code)
+            device.installed_sha256(report["baseline"]["sha256"])
             device.seed_permissions()
             device.launch()
-            device.label("Watch together")
-        connect(host, guest)
+            device.label("Watch together", "Смотреть вместе")
+        if args.photo:
+            seed_upgrade_data(host, guest, args.photo)
+        connect(host, guest, legacy=args.legacy)
         exchange(host, guest, "acceptance-before-upgrade-host")
         exchange(guest, host, "acceptance-before-upgrade-guest")
+        if args.photo:
+            send_photo(host, guest, "acceptance-upgrade-photo", args.photo)
+            guest.click("acceptance-upgrade-photo")
+            guest.click("👍")
+            host.find(lambda node: "👍" in node.get("text", ""), "baseline reaction")
         # Force-stop bypasses Activity pause, so wait for both stores' normal debounce.
         time.sleep(5)
         passed("baseline: room created, camera denied, code accepted, approval and text in both directions")
+        if args.legacy:
+            for role, device in (("host", host), ("guest", guest)):
+                device.stop()
+                device.install(args.candidate, upgrade=True)
+                installed(device, args.candidate_code, report["candidate"])
+                if args.photo:
+                    device_checks[role].update(check_upgraded_data(device, role))
+            restore(host, guest, restart_host=True)
+            record_preserved(check_history(host, guest, args.photo))
+            exchange(host, guest, "acceptance-after-legacy-migration")
+            identities = {role: installed(device, args.candidate_code, report["candidate"])
+                          for role, device in (("host", host), ("guest", guest))}
+            record_phase("reopen", identities, data_items=device_checks)
+            time.sleep(5)
+            host.stop()
+            guest.stop()
+            restore(host, guest, restart_host=True)
+            record_preserved(check_history(host, guest, args.photo))
+            identities = {role: installed(device, args.candidate_code, report["candidate"])
+                          for role, device in (("host", host), ("guest", guest))}
+            record_phase("restart", identities, data_items=device_checks)
+            passed("signed 2.3.3 migration: restored the original room and exchanged new text")
+            report["result"] = "passed"
+            return
         if args.first == "host":
             guest.stop()
             host.install(args.candidate, upgrade=True)
             host.version_code(args.candidate_code)
+            host.installed_sha256(report["candidate"]["sha256"])
+            if args.photo:
+                device_checks["host"].update(check_upgraded_data(host, "host"))
             restore(host, guest, restart_host=True)
+            upgraded, other = host, guest
+            other_role = "guest"
         else:
             guest.install(args.candidate, upgrade=True)
             guest.version_code(args.candidate_code)
+            guest.installed_sha256(report["candidate"]["sha256"])
+            if args.photo:
+                device_checks["guest"].update(check_upgraded_data(guest, "guest"))
             restore(host, guest, restart_host=False)
-        for device in (host, guest):
-            device.label("acceptance-before-upgrade-host")
-            device.label("acceptance-before-upgrade-guest")
-        exchange(host, guest, "acceptance-mixed-host")
-        exchange(guest, host, "acceptance-mixed-guest")
+            upgraded, other = guest, host
+            other_role = "host"
+        # Assert installed identities at exchange time on both mixed-version peers.
+        mixed_identities = {
+            "host": installed(host, args.candidate_code if upgraded is host else args.baseline_code,
+                              report["candidate"] if upgraded is host else report["baseline"]),
+            "guest": installed(guest, args.candidate_code if upgraded is guest else args.baseline_code,
+                               report["candidate"] if upgraded is guest else report["baseline"]),
+        }
+        record_preserved(check_history(host, guest, args.photo))
+        mixed = mixed_exchanges(mixed_identities)
+        record_phase("mixed", mixed_identities, exchanges=mixed)
         passed("signed upgrade: previous chat restored and mixed versions exchanged text in both directions")
         time.sleep(5)
         host.stop()
         guest.stop()
-        other = guest if args.first == "host" else host
+        # A mixed-phase check alone leaves the second upgraded device unverified.
         other.install(args.candidate, upgrade=True)
-        other.version_code(args.candidate_code)
+        installed(other, args.candidate_code, report["candidate"])
+        if args.photo:
+            device_checks[other_role].update(check_upgraded_data(other, other_role))
         restore(host, guest, restart_host=True)
+        for role, device in (("host", host), ("guest", guest)):
+            installed(device, args.candidate_code, report["candidate"])
+        record_preserved(check_history(host, guest, args.photo))
+        identities = {role: installed(device, args.candidate_code, report["candidate"])
+                      for role, device in (("host", host), ("guest", guest))}
+        record_phase("reopen", identities, data_items=device_checks)
+        time.sleep(5)
+        host.stop()
+        guest.stop()
+        restore(host, guest, restart_host=True)
+        record_preserved(check_history(host, guest, args.photo))
+        identities = {role: installed(device, args.candidate_code, report["candidate"])
+                      for role, device in (("host", host), ("guest", guest))}
+        record_phase("restart", identities, data_items=device_checks)
         for device in (host, guest):
             device.label("acceptance-mixed-host")
             device.label("acceptance-mixed-guest")
@@ -247,6 +506,10 @@ def main():
         raise SystemExit(report["error"])
     finally:
         args.output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+
+
+def data_kinds(photo):
+    return ["text", "photos", "reactions", "settings", "recent rooms"] if photo else ["text"]
 
 
 if __name__ == "__main__":

@@ -6,6 +6,15 @@ set -euo pipefail
 bash ./gradlew :app:createDebugAndroidTestCoverageReport --no-daemon --no-configuration-cache
 test -f app/build/outputs/androidTest-results/connected/debug/test-result-exit-code.txt
 test "$(cat app/build/outputs/androidTest-results/connected/debug/test-result-exit-code.txt)" = "0"
+# Android instrumentation reports measurements in status bundles, but the
+# Gradle task's exit code alone does not enforce storage/time/migration limits.
+l01_dir="app/build/outputs/acceptance"
+mkdir -p "$l01_dir"
+l01_log="$l01_dir/l01-api-$1-instrumentation.txt"
+adb shell am instrument -w -r -e class dev.trainchat.data.LargeHistoryMeasurementTest \
+  dev.trainchat.debug.test/androidx.test.runner.AndroidJUnitRunner > "$l01_log" 2>&1
+python3 tools/check_l01_instrumentation.py --log "$l01_log" --api "$1" \
+  --output "$l01_dir/l01-api-$1.json"
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 python3 tools/process_death_smoke.py --serial "$ANDROID_SERIAL"
 if [ "$1" = "36" ]; then

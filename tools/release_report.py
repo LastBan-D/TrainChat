@@ -1,0 +1,858 @@
+#!/usr/bin/env python3
+"""Shared validation for TrainChat acceptance reports (schema 2)."""
+
+from __future__ import annotations
+
+from datetime import datetime
+import json
+from pathlib import Path
+import re
+
+REPORT_SCHEMA = 3
+UPGRADE_SCHEMA = 1
+ROLES = ("host", "guest")
+ROWS = ("U-01", "U-02", "U-03", "C-01", "C-02", "C-03", "C-04",
+        "P-01", "P-02", "M-01", "N-01", "L-01")
+PUBLISHED_BASELINES = {
+    "241": {
+        "bytes": 6855851,
+        "sha256": "4fb6ca9c5260cf90efef0e60be66915568533babaae506ad2e6c74b9c2477008",
+        "version_code": 37,
+    },
+    "233": {
+        "bytes": 8299511,
+        "sha256": "d577a6ba28aedbe1ee4ae98a9eccc3e516aaf2e647d1130bf84f4369711bab84",
+        "version_code": 35,
+    },
+}
+DEFAULT_POLICY = Path(__file__).with_name("acceptance_policy.json")
+SHA256_RE = re.compile(r"[0-9a-f]{64}")
+COMMIT_RE = re.compile(r"[0-9a-f]{7,40}")
+MESSAGES_VERIFIED = "messages_verified"
+PHOTOS_VERIFIED = "photos_verified"
+
+
+class ReportError(ValueError):
+    """A report or its evidence does not satisfy the acceptance contract."""
+
+
+def fail(message: str):
+    raise ReportError(message)
+
+
+def load_policy(path: Path | str | None = None) -> dict:
+    policy_path = Path(path) if path is not None else DEFAULT_POLICY
+    try:
+        policy = json.loads(policy_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        fail(f"invalid acceptance policy: {error}")
+    if not isinstance(policy, dict) or type(policy.get("schema")) is not int or policy["schema"] != 1:
+        fail("unsupported acceptance policy schema")
+    history = policy.get("history_storage")
+    soak = policy.get("soak")
+    if not isinstance(history, dict) or not isinstance(soak, dict):
+        fail("acceptance policy is missing history_storage or soak")
+    if history.get("message_counts") != [1000, 2500, 5000] or any(
+            type(item) is not int for item in history["message_counts"]):
+        fail("acceptance policy must define workloads 1000, 2500 and 5000")
+    photos_per_message = history.get("photos_per_message")
+    if type(photos_per_message) is not int or photos_per_message <= 0:
+        fail("acceptance policy has invalid photos_per_message")
+    for key in ("write_seconds", "read_seconds"):
+        limits = history.get(key)
+        if not isinstance(limits, dict) or set(limits) != {"1000", "2500", "5000"}:
+            fail(f"acceptance policy is missing {key} limits")
+        if any(not positive_number(limits[size]) for size in ("1000", "2500", "5000")):
+            fail(f"acceptance policy has invalid {key} values")
+    for key in ("open_seconds", "pss_delta_mib", "file_mib"):
+        if not positive_number(history.get(key)):
+            fail(f"acceptance policy has invalid {key}")
+    migration = history.get("migration")
+    if not isinstance(migration, dict):
+        fail("acceptance policy is missing history_storage.migration")
+    counts = migration.get("message_counts")
+    if (not isinstance(counts, list) or not counts
+            or any(type(item) is not int or item <= 0 for item in counts)
+            or len(set(counts)) != len(counts)):
+        fail("acceptance policy has invalid migration message_counts")
+    formats = migration.get("formats")
+    if (not isinstance(formats, list) or not formats
+            or any(not isinstance(item, str) or not item for item in formats)
+            or len(set(formats)) != len(formats)):
+        fail("acceptance policy has invalid migration formats")
+    for key in ("seconds", "pss_delta_mib"):
+        if not positive_number(migration.get(key)):
+            fail(f"acceptance policy has invalid migration {key}")
+    if type(history.get("adb_watchdog_seconds")) is not int or history["adb_watchdog_seconds"] <= 0:
+        fail("acceptance policy has invalid adb_watchdog_seconds")
+    if not positive_number(soak.get("minimum_seconds")) or not positive_number(soak.get("minimum_exchanges")):
+        fail("acceptance policy has invalid soak limits")
+    for key in ("sample_interval_seconds", "sample_tolerance_seconds",
+                "exchange_interval_seconds", "exchange_tolerance_seconds"):
+        if not positive_number(soak.get(key)):
+            fail(f"acceptance policy has invalid soak {key}")
+    return policy
+
+
+def positive_number(value) -> bool:
+    return type(value) in (int, float) and value > 0
+
+
+def non_negative_number(value) -> bool:
+    return type(value) in (int, float) and value >= 0
+
+
+def require_artifact(record, label: str):
+    if not isinstance(record, dict):
+        fail(f"{label}: missing artifact record")
+    if set(record) != {"bytes", "sha256"}:
+        fail(f"{label}: artifact must contain only bytes and sha256")
+    if type(record.get("bytes")) is not int or record["bytes"] <= 0:
+        fail(f"{label}: artifact bytes must be a positive integer")
+    if not isinstance(record.get("sha256"), str) or not SHA256_RE.fullmatch(record["sha256"]):
+        fail(f"{label}: artifact sha256 must be lowercase SHA-256")
+
+
+def require_roles(roles, expected_apis=None):
+    if not isinstance(roles, dict) or set(roles) != set(ROLES):
+        fail("report roles must contain exactly host and guest")
+    apis = []
+    serials = []
+    for role in ROLES:
+        device = roles[role]
+        if not isinstance(device, dict):
+            fail(f"role {role}: missing device record")
+        if type(device.get("api")) is not int or device["api"] not in (31, 36):
+            fail(f"role {role}: API must be 31 or 36")
+        if not isinstance(device.get("serial"), str) or not device["serial"].strip():
+            fail(f"role {role}: serial must be a non-empty string")
+        apis.append(device["api"])
+        serials.append(device["serial"])
+    if sorted(apis) != [31, 36]:
+        fail("roles must cover one API 31 and one API 36 device")
+    if len(set(serials)) != 2:
+        fail("roles must use distinct device serials")
+    if expected_apis is not None and sorted(expected_apis) != sorted(apis):
+        fail("roles do not match the expected API coverage")
+
+
+def require_artifacts_match(actual, expected, label: str):
+    require_artifact(actual, label)
+    require_artifact(expected, f"expected {label}")
+    if actual != expected:
+        fail(f"{label}: artifact identity does not match the expected bytes/SHA-256")
+
+
+def _require_role_apis(roles, expected_roles, label):
+    for role in ROLES:
+        if roles[role]["api"] != expected_roles[role]["api"]:
+            fail(f"{label}: role {role} API does not match the report roles")
+
+
+def validate_storage(storage: dict, roles: dict, policy: dict):
+    if not isinstance(storage, dict):
+        fail("large-history storage evidence is missing")
+    if storage.get("type") != "debug instrumentation":
+        fail("large-history storage must come from debug instrumentation")
+    if storage.get("test") != "dev.trainchat.data.LargeHistoryMeasurementTest":
+        fail("large-history storage names an unexpected instrumentation test")
+    require_artifact(storage.get("app"), "large-history debug app")
+    require_artifact(storage.get("tests"), "large-history debug test APK")
+    results = storage.get("results")
+    if not isinstance(results, dict) or set(results) != set(ROLES):
+        fail("large-history results must contain exactly host and guest")
+    history = policy["history_storage"]
+    for role in ROLES:
+        validate_storage_role(results[role], role, roles[role]["api"], history)
+
+
+def validate_storage_role(entry: dict, role: str, expected_api: int, history: dict):
+    """Validate one API's raw instrumentation payload against the shared L-01 policy."""
+    if not isinstance(entry, dict):
+        fail(f"large-history role {role}: missing result")
+    if type(entry.get("api")) is not int or entry["api"] != expected_api:
+        fail(f"large-history role {role}: API does not match report roles")
+    expected_counts = history["message_counts"]
+    limit_bytes = history["file_mib"] * 1024 ** 2
+    pss_delta_kib = history["pss_delta_mib"] * 1024
+    workloads = entry.get("workloads")
+    if not isinstance(workloads, list) or len(workloads) != len(expected_counts):
+        fail(f"large-history role {role}: expected {len(expected_counts)} workloads")
+    if [w.get("message_count") if isinstance(w, dict) else None for w in workloads] != expected_counts or any(
+            type(w.get("message_count")) is not int for w in workloads):
+        fail(f"large-history role {role}: workload message counts must be {expected_counts}")
+    for workload in workloads:
+        count = workload["message_count"]
+        label = f"large-history {role} {count}"
+        photo_count = workload.get("photo_count")
+        if type(photo_count) is not int or photo_count != count // history["photos_per_message"]:
+            fail(f"{label}: photo_count must be {count // history['photos_per_message']}")
+        encrypted_bytes = workload.get("encrypted_bytes")
+        if type(encrypted_bytes) is not int or encrypted_bytes <= 0:
+            fail(f"{label}: encrypted_bytes must be a positive integer")
+        if encrypted_bytes > limit_bytes:
+            fail(f"{label}: encrypted file exceeds {history['file_mib']} MiB")
+        if workload.get("within_storage_budget") is not True:
+            fail(f"{label}: within_storage_budget is not true")
+        open_limit = float(history["open_seconds"])
+        write_limit, read_limit = float(history["write_seconds"][str(count)]), float(history["read_seconds"][str(count)])
+        for phase, seconds_limit in (("open", open_limit), ("write", write_limit), ("read", read_limit)):
+            observation = workload.get(phase)
+            if not isinstance(observation, dict):
+                fail(f"{label}: missing {phase} observation")
+            if observation.get("outcome") != "completed":
+                fail(f"{label}: {phase}.outcome is {observation.get('outcome')!r}")
+            elapsed_ms = observation.get("elapsed_ms")
+            if not positive_number(elapsed_ms):
+                fail(f"{label}: {phase}.elapsed_ms must be positive")
+            if elapsed_ms > seconds_limit * 1000:
+                fail(f"{label}: {phase} took {elapsed_ms:.1f} ms, over {seconds_limit:.0f} s")
+            initial_pss = observation.get("initial_pss_kib")
+            peak_pss = observation.get("sampled_peak_pss_kib")
+            sample_count = observation.get("sample_count")
+            if type(initial_pss) is not int or initial_pss <= 0:
+                fail(f"{label}: {phase}.initial_pss_kib must be positive")
+            if type(peak_pss) is not int or peak_pss <= 0:
+                fail(f"{label}: {phase}.sampled_peak_pss_kib must be positive")
+            if peak_pss < initial_pss:
+                fail(f"{label}: {phase} sampled peak PSS is below initial PSS")
+            if peak_pss - initial_pss > pss_delta_kib:
+                fail(f"{label}: {phase} peak PSS exceeded initial by "
+                     f"{(peak_pss - initial_pss) / 1024:.1f} MiB, over {history['pss_delta_mib']} MiB")
+            if type(sample_count) is not int or sample_count <= 0:
+                fail(f"{label}: {phase}.sample_count must be positive")
+        read_observation = workload.get("read", {})
+        if workload.get(MESSAGES_VERIFIED) is not True and read_observation.get(MESSAGES_VERIFIED) is not True:
+            fail(f"{label}: reopened messages were not verified")
+        if workload.get(PHOTOS_VERIFIED) is not True and read_observation.get(PHOTOS_VERIFIED) is not True:
+            fail(f"{label}: reopened photos were not verified")
+    validate_migration(entry.get("migration"), role, history)
+
+
+def validate_migration(migration, role: str, history: dict):
+    if not isinstance(migration, list):
+        fail(f"large-history role {role}: migration evidence is missing")
+    policy = history["migration"]
+    expected_formats = policy["formats"]
+    expected_counts = policy["message_counts"]
+    if len(migration) != len(expected_formats) * len(expected_counts):
+        fail(f"large-history role {role}: expected {len(expected_formats) * len(expected_counts)} migration workloads")
+    seen = set()
+    limit_bytes = history["file_mib"] * 1024 ** 2
+    pss_delta_kib = policy["pss_delta_mib"] * 1024
+    for workload in migration:
+        if not isinstance(workload, dict):
+            fail(f"large-history role {role}: migration workload must be an object")
+        fmt = workload.get("format")
+        count = workload.get("message_count")
+        if fmt not in expected_formats or type(count) is not int or count not in expected_counts:
+            fail(f"large-history role {role}: unexpected migration workload {fmt!r}/{count!r}")
+        if (fmt, count) in seen:
+            fail(f"large-history role {role}: duplicate migration workload {fmt}/{count}")
+        seen.add((fmt, count))
+        label = f"large-history {role} migration {fmt} {count}"
+        photo_count = workload.get("photo_count")
+        if type(photo_count) is not int or photo_count != count // history["photos_per_message"]:
+            fail(f"{label}: photo_count must be {count // history['photos_per_message']}")
+        source_bytes = workload.get("source_bytes")
+        encrypted_bytes = workload.get("encrypted_bytes")
+        for name, value in (("source_bytes", source_bytes), ("encrypted_bytes", encrypted_bytes)):
+            if type(value) is not int or value <= 0:
+                fail(f"{label}: {name} must be a positive integer")
+            if value > limit_bytes:
+                fail(f"{label}: {name} exceeds {history['file_mib']} MiB")
+        observation = workload.get("migration")
+        if not isinstance(observation, dict):
+            fail(f"{label}: missing migration observation")
+        if observation.get("outcome") != "completed":
+            fail(f"{label}: migration.outcome is {observation.get('outcome')!r}")
+        elapsed_ms = observation.get("elapsed_ms")
+        if not positive_number(elapsed_ms):
+            fail(f"{label}: migration.elapsed_ms must be positive")
+        if elapsed_ms > float(policy["seconds"]) * 1000:
+            fail(f"{label}: migration took {elapsed_ms:.1f} ms, over {policy['seconds']:.0f} s")
+        initial_pss = observation.get("initial_pss_kib")
+        peak_pss = observation.get("sampled_peak_pss_kib")
+        sample_count = observation.get("sample_count")
+        if type(initial_pss) is not int or initial_pss <= 0:
+            fail(f"{label}: migration.initial_pss_kib must be positive")
+        if type(peak_pss) is not int or peak_pss <= 0:
+            fail(f"{label}: migration.sampled_peak_pss_kib must be positive")
+        if peak_pss < initial_pss:
+            fail(f"{label}: migration sampled peak PSS is below initial PSS")
+        if peak_pss - initial_pss > pss_delta_kib:
+            fail(f"{label}: migration peak PSS exceeded initial by "
+                 f"{(peak_pss - initial_pss) / 1024:.1f} MiB, over {policy['pss_delta_mib']} MiB")
+        if type(sample_count) is not int or sample_count <= 0:
+            fail(f"{label}: migration.sample_count must be positive")
+        if workload.get("source_removed") is not True:
+            fail(f"{label}: legacy source was not removed after migration")
+        if workload.get(MESSAGES_VERIFIED) is not True:
+            fail(f"{label}: migrated messages were not verified")
+        if workload.get(PHOTOS_VERIFIED) is not True:
+            fail(f"{label}: migrated photos were not verified")
+        if workload.get("verify_error") not in (None, ""):
+            fail(f"{label}: migrated verification reported an error")
+    expected = {(fmt, count) for fmt in expected_formats for count in expected_counts}
+    if seen != expected:
+        fail(f"large-history role {role}: missing migration workloads {sorted(expected - seen)}")
+
+
+def validate_soak_checks(checks: dict, roles: dict, policy: dict):
+    if not isinstance(checks, dict):
+        fail("L-01 soak evidence is missing")
+    soak = policy["soak"]
+    duration = checks.get("duration_s")
+    if not positive_number(duration) or duration < soak["minimum_seconds"]:
+        fail(f"L-01 soak duration must be at least {soak['minimum_seconds']} seconds")
+    exchange_tolerance = float(soak["exchange_tolerance_seconds"])
+    exchange_interval = float(soak["exchange_interval_seconds"])
+    exchanges = checks.get("exchanges")
+    if not isinstance(exchanges, list) or len(exchanges) < soak["minimum_exchanges"]:
+        fail(f"L-01 soak requires at least {soak['minimum_exchanges']} timed exchanges")
+    markers = []
+    by_direction = {("host", "guest"): [], ("guest", "host"): []}
+    previous_exchange_time = -1.0
+    for exchange in exchanges:
+        if not isinstance(exchange, dict):
+            fail("L-01 soak exchanges must be objects with role, marker and elapsed_s")
+        marker = exchange.get("marker")
+        if not isinstance(marker, str) or not marker:
+            fail("L-01 soak exchanges must contain non-empty markers")
+        if marker in markers:
+            fail("L-01 soak exchanges contain duplicate markers")
+        markers.append(marker)
+        sender, receiver = exchange.get("from"), exchange.get("to")
+        if sender not in ROLES or receiver not in ROLES or sender == receiver:
+            fail("L-01 soak exchange has invalid sender/receiver roles")
+        if exchange.get("delivered") is not True:
+            fail(f"L-01 soak exchange {marker} was not confirmed delivered")
+        moment = exchange.get("elapsed_s")
+        if not non_negative_number(moment) or moment > duration + exchange_tolerance:
+            fail("L-01 soak exchange elapsed_s must be within the session")
+        if moment < previous_exchange_time:
+            fail("L-01 soak exchange elapsed_s values must be monotonic")
+        previous_exchange_time = moment
+        by_direction[(sender, receiver)].append(moment)
+    if not by_direction[("host", "guest")]:
+        fail("L-01 soak has no host-to-guest exchange")
+    if not by_direction[("guest", "host")]:
+        fail("L-01 soak has no guest-to-host exchange")
+    max_exchange_gap = exchange_interval + exchange_tolerance
+    for direction, moments in by_direction.items():
+        label = f"{direction[0]}->{direction[1]}"
+        if moments[0] > max_exchange_gap:
+            fail(f"L-01 soak {label} exchanges start too late ({moments[0]:.1f}s)")
+        if moments[-1] < duration - max_exchange_gap:
+            fail(f"L-01 soak {label} exchanges stop before the end of the session ({moments[-1]:.1f}s of {duration:.1f}s)")
+        for earlier, later in zip(moments, moments[1:]):
+            if later - earlier > max_exchange_gap:
+                fail(f"L-01 soak {label} exchanges are not distributed: gap {later - earlier:.1f}s exceeds {max_exchange_gap:.0f}s")
+    samples = checks.get("samples")
+    if not isinstance(samples, list) or not samples:
+        fail("L-01 soak has no PSS samples")
+    pids = {}
+    pss_by_role = {role: [] for role in ROLES}
+    sample_times = {role: [] for role in ROLES}
+    for sample in samples:
+        if not isinstance(sample, dict):
+            fail("L-01 soak sample must be an object")
+        role = sample.get("role")
+        if role not in ROLES:
+            fail("L-01 soak sample has an unknown role")
+        for key in ("pid", "pss_kib"):
+            if type(sample.get(key)) is not int or sample[key] <= 0:
+                fail(f"L-01 soak sample {role}.{key} must be positive")
+        if not non_negative_number(sample.get("elapsed_s")):
+            fail("L-01 soak sample elapsed_s must be non-negative")
+        pids.setdefault(role, sample["pid"])
+        if pids[role] != sample["pid"]:
+            fail(f"L-01 soak PID changed for {role}")
+        pss_by_role[role].append(sample["pss_kib"])
+        sample_times[role].append(float(sample["elapsed_s"]))
+    if set(pids) != set(ROLES):
+        fail("L-01 soak samples must cover host and guest")
+    sample_tolerance = float(soak["sample_tolerance_seconds"])
+    sample_gap_limit = float(soak["sample_interval_seconds"]) + sample_tolerance
+    for role in ROLES:
+        moments = sample_times[role]
+        if moments[0] > sample_tolerance:
+            fail(f"L-01 soak {role} PSS samples start too late ({moments[0]:.1f}s)")
+        if moments[-1] < duration - sample_tolerance:
+            fail(f"L-01 soak {role} PSS samples stop before the end of the session ({moments[-1]:.1f}s of {duration:.1f}s)")
+        if any(later <= earlier for earlier, later in zip(moments, moments[1:])):
+            fail(f"L-01 soak {role} PSS sample times must be strictly increasing")
+        for earlier, later in zip(moments, moments[1:]):
+            if later - earlier > sample_gap_limit:
+                fail(f"L-01 soak {role} PSS sample gap {later - earlier:.1f}s exceeds {sample_gap_limit:.0f}s")
+    checked_roles = checks.get("crash_anr_checked_roles")
+    if (not isinstance(checked_roles, list) or any(role not in ROLES for role in checked_roles)
+            or set(checked_roles) != set(ROLES)):
+        fail("L-01 soak crash/ANR checks must cover host and guest")
+    peaks = checks.get("peak_pss_kib")
+    if not isinstance(peaks, dict) or set(peaks) != set(ROLES):
+        fail("L-01 soak peak_pss_kib must cover host and guest")
+    for role in ROLES:
+        if type(peaks[role]) is not int or peaks[role] <= 0:
+            fail(f"L-01 soak peak PSS for {role} must be positive")
+        if peaks[role] != max(pss_by_role[role]):
+            fail(f"L-01 soak peak PSS for {role} does not match samples")
+    if checks.get("crash_or_anr") is not False:
+        fail("L-01 soak crash_or_anr must be false")
+    if checks.get("photo_reopened_on_both_devices") is not True:
+        fail("L-01 soak did not verify photo recovery on both devices")
+    restored = checks.get("restored_pids")
+    if not isinstance(restored, dict) or set(restored) != set(ROLES):
+        fail("L-01 soak is missing restored PIDs after process restart")
+    for role in ROLES:
+        if type(restored[role]) is not int or restored[role] <= 0:
+            fail(f"L-01 soak restored PID for {role} must be positive")
+        if restored[role] == pids[role]:
+            fail(f"L-01 soak process for {role} was not restarted")
+    timings = checks.get("restore_to_photo_ms")
+    if not isinstance(timings, dict) or set(timings) != set(ROLES):
+        fail("L-01 restore_to_photo_ms must cover host and guest")
+    if any(not positive_number(timings[role]) for role in ROLES):
+        fail("L-01 restore_to_photo_ms values must be positive")
+
+
+def validate_qr_fixture(qr: dict, roles: dict):
+    if not isinstance(qr, dict):
+        fail("C-01 is missing QR fixture evidence")
+    if qr.get("type") != "debug instrumentation":
+        fail("C-01 QR fixture must come from debug instrumentation")
+    if qr.get("test") != "dev.trainchat.PairingQrAcceptanceTest":
+        fail("C-01 QR fixture names an unexpected instrumentation test")
+    require_artifact(qr.get("app"), "QR debug app")
+    require_artifact(qr.get("tests"), "QR debug test APK")
+    results = qr.get("results")
+    if not isinstance(results, dict) or set(results) != set(ROLES):
+        fail("C-01 QR fixture must contain exactly host and guest")
+    hashes = []
+    for role in ROLES:
+        entry = results[role]
+        if not isinstance(entry, dict):
+            fail(f"C-01 QR fixture role {role}: missing result")
+        if type(entry.get("api")) is not int or entry["api"] != roles[role]["api"]:
+            fail(f"C-01 QR fixture role {role}: API does not match report roles")
+        if entry.get("test") != "dev.trainchat.PairingQrAcceptanceTest":
+            fail(f"C-01 QR fixture role {role}: unexpected instrumentation test")
+        if entry.get("render_and_decode") != "passed":
+            fail(f"C-01 QR fixture role {role}: render and decode did not pass")
+        if entry.get("round_trip") is not True:
+            fail(f"C-01 QR fixture role {role}: round trip was not verified")
+        payload_hash = entry.get("payload_sha256")
+        if not isinstance(payload_hash, str) or not SHA256_RE.fullmatch(payload_hash):
+            fail(f"C-01 QR fixture role {role}: payload identity is missing")
+        hashes.append(payload_hash)
+    if len(set(hashes)) != 1:
+        fail("C-01 QR fixture payload differs between roles")
+
+
+def validate_notification_fixture(fixture: dict, roles: dict):
+    if not isinstance(fixture, dict):
+        fail("N-01 is missing stale-action debug fixture evidence")
+    if fixture.get("type") != "debug instrumentation":
+        fail("N-01 stale-action fixture must come from debug instrumentation")
+    if fixture.get("test") != "dev.trainchat.notify.NotificationStaleReplyTest":
+        fail("N-01 stale-action fixture names an unexpected instrumentation test")
+    require_artifact(fixture.get("app"), "N-01 debug app")
+    require_artifact(fixture.get("tests"), "N-01 debug test APK")
+    results = fixture.get("results")
+    if not isinstance(results, dict) or set(results) != set(ROLES):
+        fail("N-01 stale-action fixture must contain exactly host and guest")
+    for role in ROLES:
+        entry = results[role]
+        if not isinstance(entry, dict):
+            fail(f"N-01 stale-action fixture role {role}: missing result")
+        if type(entry.get("api")) is not int or entry["api"] != roles[role]["api"]:
+            fail(f"N-01 stale-action fixture role {role}: API does not match report roles")
+        if entry.get("test") != "dev.trainchat.notify.NotificationStaleReplyTest":
+            fail(f"N-01 stale-action fixture role {role}: unexpected instrumentation test")
+        previous_pid, current_pid = entry.get("previous_pid"), entry.get("current_pid")
+        if (type(previous_pid) is not int or type(current_pid) is not int
+                or min(previous_pid, current_pid) <= 0 or previous_pid == current_pid):
+            fail(f"N-01 stale-action fixture role {role}: process restart was not verified")
+        for key in ("notification_rendered", "stale_room_rejected", "stale_process_rejected",
+                    "missing_context_rejected", "valid_context_dispatched"):
+            if entry.get(key) is not True:
+                fail(f"N-01 stale-action fixture role {role}: {key} is not true")
+
+
+def validate_upgrade_identity(record, label, allowed):
+    if not isinstance(record, dict):
+        fail(f"{label}: missing installed identity")
+    code = record.get("installed_code")
+    sha = record.get("installed_sha256")
+    if type(code) is not int or code <= 0:
+        fail(f"{label}: installed_code must be a positive integer")
+    if not isinstance(sha, str) or not SHA256_RE.fullmatch(sha):
+        fail(f"{label}: installed_sha256 must be a lowercase SHA-256")
+    if allowed.get(code) != sha:
+        fail(f"{label}: installed identity {code}/{sha} does not match an expected artifact")
+
+
+def validate_upgrade_phase_roles(phase, label, allowed, candidate, required_data, check_data):
+    roles = phase.get("roles")
+    if not isinstance(roles, dict) or set(roles) != set(ROLES):
+        fail(f"{label}: phase roles must contain exactly host and guest")
+    for role in ROLES:
+        record = roles[role]
+        validate_upgrade_identity(record, f"{label} {role}", allowed)
+        if candidate is not None:
+            code, sha = record.get("installed_code"), record.get("installed_sha256")
+            if code != candidate[0] or sha != candidate[1]:
+                fail(f"{label} {role}: role is not on the candidate build at this phase")
+        if check_data:
+            items = record.get("data_items")
+            if not isinstance(items, list) or any(not isinstance(item, str) for item in items):
+                fail(f"{label} {role}: data_items must be a list of verified objects")
+            missing = sorted(set(required_data) - set(items))
+            if missing:
+                fail(f"{label} {role}: missing preserved data evidence for {', '.join(missing)}")
+
+
+def validate_upgrade_phases(run, label, required_keys, required_data):
+    if run.get("schema") != UPGRADE_SCHEMA:
+        fail(f"{label}: unsupported upgrade report schema {run.get('schema')!r}")
+    baseline = run["baseline"]
+    candidate_artifact = run.get("candidate")
+    require_artifact(candidate_artifact, f"{label} candidate")
+    candidate_code = run.get("candidate_code")
+    baseline_code = run["baseline_code"]
+    if type(candidate_code) is not int or candidate_code <= baseline_code:
+        fail(f"{label}: candidate_code must be newer than baseline_code")
+    candidate_sha = candidate_artifact["sha256"]
+    baseline_sha = baseline["sha256"]
+    allowed = {baseline_code: baseline_sha, candidate_code: candidate_sha}
+    candidate = (candidate_code, candidate_sha)
+    phases = run.get("phases")
+    if not isinstance(phases, dict) or not phases:
+        fail(f"{label}: phases with per-role observations are missing")
+    if any(not isinstance(name, str) or not name for name in phases):
+        fail(f"{label}: phase names must be non-empty strings")
+    legacy = run.get("legacy_233") is True
+    required_phases = {"reopen", "restart"}
+    if not legacy:
+        required_phases.add("mixed")
+    missing_phases = sorted(required_phases - set(phases))
+    if missing_phases:
+        fail(f"{label}: missing required phases: {', '.join(missing_phases)}")
+    for phase_name in ("reopen", "restart"):
+        if phase_name not in phases:
+            continue
+        phase = phases[phase_name]
+        if not isinstance(phase, dict):
+            fail(f"{label} {phase_name}: phase record must be an object")
+        validate_upgrade_phase_roles(phase, f"{label} {phase_name}", allowed, candidate,
+                                     required_data, check_data=True)
+    if "mixed" in phases:
+        mixed = phases["mixed"]
+        if not isinstance(mixed, dict):
+            fail(f"{label} mixed: phase record must be an object")
+        validate_upgrade_phase_roles(mixed, f"{label} mixed", allowed, None,
+                                     required_data, check_data=False)
+        mixed_roles = mixed["roles"]
+        codes = {mixed_roles[role]["installed_code"] for role in ROLES}
+        if codes != {baseline_code, candidate_code}:
+            fail(f"{label} mixed: phases must record one baseline and one candidate peer")
+        exchanges = mixed.get("exchanges")
+        if not isinstance(exchanges, list) or len(exchanges) < 2:
+            fail(f"{label} mixed: missing mixed-version exchange observations")
+        directions = set()
+        markers = set()
+        for exchange in exchanges:
+            if not isinstance(exchange, dict):
+                fail(f"{label} mixed: exchange observations must be objects")
+            sender, receiver = exchange.get("from"), exchange.get("to")
+            if sender not in ROLES or receiver not in ROLES or sender == receiver:
+                fail(f"{label} mixed: exchange has invalid roles")
+            marker = exchange.get("marker")
+            if not isinstance(marker, str) or not marker.strip():
+                fail(f"{label} mixed: exchange marker is missing")
+            if marker in markers:
+                fail(f"{label} mixed: duplicate exchange marker {marker}")
+            markers.add(marker)
+            if exchange.get("delivered") is not True:
+                fail(f"{label} mixed: marker {marker} was not confirmed delivered")
+            sender_identity = {
+                "installed_code": exchange.get("sender_code"),
+                "installed_sha256": exchange.get("sender_sha256"),
+            }
+            receiver_identity = {
+                "installed_code": exchange.get("receiver_code"),
+                "installed_sha256": exchange.get("receiver_sha256"),
+            }
+            validate_upgrade_identity(sender_identity, f"{label} mixed {marker} sender", allowed)
+            validate_upgrade_identity(receiver_identity, f"{label} mixed {marker} receiver", allowed)
+            for role, identity in ((sender, sender_identity), (receiver, receiver_identity)):
+                observed = mixed_roles[role]
+                if (identity["installed_code"] != observed.get("installed_code") or
+                        identity["installed_sha256"] != observed.get("installed_sha256")):
+                    fail(f"{label} mixed {marker}: {role} identity differs from its phase observation")
+            directions.add((sender, receiver))
+        if directions != {("host", "guest"), ("guest", "host")}:
+            fail(f"{label} mixed: exchanges must cover both directions")
+
+
+def validate_upgrade_runs(upgrade_runs: dict, roles: dict, *, required_keys, full_data: bool, policy: dict | None = None):
+    if not isinstance(upgrade_runs, dict) or set(upgrade_runs) != set(required_keys):
+        fail(f"upgrade evidence must contain exactly {', '.join(required_keys)}")
+    required = {"text", "photos", "reactions", "settings", "recent rooms"} if full_data else {"text"}
+    for key in required_keys:
+        run = upgrade_runs[key]
+        if not isinstance(run, dict):
+            fail(f"upgrade run {key}: missing record")
+        if run.get("result") != "passed":
+            fail(f"upgrade run {key}: result is not passed")
+        baseline = run.get("baseline")
+        baseline_code = run.get("baseline_code")
+        if key == "legacy":
+            expected = PUBLISHED_BASELINES["233"]
+        else:
+            expected = PUBLISHED_BASELINES["241"]
+        require_artifact(baseline, f"upgrade run {key} baseline")
+        if type(baseline_code) is not int or baseline_code != expected["version_code"]:
+            fail(f"upgrade run {key}: unexpected baseline version code")
+        if baseline != {"bytes": expected["bytes"], "sha256": expected["sha256"]}:
+            fail(f"upgrade run {key}: baseline APK does not match the published release")
+        preserved = run.get("preserved_data")
+        if not isinstance(preserved, list) or any(not isinstance(item, str) for item in preserved):
+            fail(f"upgrade run {key}: preserved_data must be a list of strings")
+        if not required.issubset(set(preserved)):
+            fail(f"upgrade run {key}: missing preserved data {sorted(required - set(preserved))}")
+        run_devices = run.get("roles") if run.get("roles") is not None else run.get("devices")
+        if run_devices is None:
+            fail(f"upgrade run {key}: roles are missing")
+        require_roles(run_devices)
+        _require_role_apis(run_devices, roles, f"upgrade run {key}")
+        validate_upgrade_phases(run, f"upgrade run {key}", required_keys, required)
+
+
+def required_boolean_checks(checks: dict, row: str, names):
+    for name in names:
+        if checks.get(name) is not True:
+            fail(f"{row}: required check {name} is not true")
+
+
+def validate_process_death_pids(checks: dict, row: str, name: str):
+    pids = checks.get(name)
+    if not isinstance(pids, dict) or set(pids) != set(ROLES):
+        fail(f"{row}: {name} must record host and guest process restarts")
+    for role in ROLES:
+        record = pids[role]
+        if not isinstance(record, dict) or set(record) != {"before", "after"}:
+            fail(f"{row}: {name}.{role} must contain before and after PIDs")
+        before, after = record.get("before"), record.get("after")
+        if type(before) is not int or before <= 0 or type(after) is not int or after <= 0:
+            fail(f"{row}: {name}.{role} PIDs must be positive integers")
+        if before == after:
+            fail(f"{row}: {name}.{role} process PID did not change")
+
+
+def validate_row_checks(row: str, record: dict, roles: dict, policy: dict):
+    if not isinstance(record, dict):
+        fail(f"{row}: row entry must be an object")
+    checks = record.get("checks")
+    if not isinstance(checks, dict):
+        fail(f"{row}: checks must be an object")
+    if row == "U-01":
+        validate_upgrade_runs(checks.get("upgrade_runs"), roles,
+                              required_keys=("host", "guest", "legacy"), full_data=True)
+    elif row == "U-02":
+        validate_upgrade_runs(checks.get("upgrade_runs"), roles,
+                              required_keys=("host", "guest"), full_data=False)
+    elif row == "U-03":
+        required_boolean_checks(checks, row, ("text_bidirectional",))
+    elif row == "C-01":
+        required_boolean_checks(checks, row, ("invalid_code_rejected", "retry_joined"))
+        validate_qr_fixture(checks.get("qr_fixture"), roles)
+    elif row == "C-02":
+        required_boolean_checks(checks, row, ("wifi_denial_ui", "camera_denied", "retry_joined"))
+    elif row == "C-03":
+        required_boolean_checks(checks, row, ("approval_dismissed", "automatic_retry_observed", "retry_joined"))
+        timeout = checks.get("approval_timeout_observed_s")
+        if not positive_number(timeout) or timeout < 45:
+            fail("C-03: approval timeout was not observed")
+    elif row == "C-04":
+        required_boolean_checks(checks, row, (
+            "disconnection_observed",
+            "offline_message_enqueued",
+            "queued_offline_delivered_once",
+            "bidirectional_recovery_without_visible_duplicates",
+            "playback_resynchronized",
+        ))
+    elif row == "P-01":
+        frames = checks.get("replacement_frame_markers")
+        if not isinstance(frames, dict) or set(frames) != set(ROLES):
+            fail("P-01: missing replacement frame observations")
+        for role in ROLES:
+            markers = frames[role]
+            if (not isinstance(markers, list) or len(markers) != 2 or
+                    any(not isinstance(marker, str) or not re.fullmatch(r"trainchat_video_frame_\d+", marker)
+                        for marker in markers) or markers[0] == markers[1]):
+                fail(f"P-01: {role} did not render frames on two replacement players")
+        required_boolean_checks(checks, row, (
+            "play_on_both_media_sessions",
+            "play_pause_both_media_sessions",
+            "fullscreen_survived_rotation",
+            "video_position_advances",
+            "player_replacement_verified",
+            "player_process_death_recovered",
+            "restored_player_media_verified",
+        ))
+        seek = checks.get("seek_position_ms")
+        if not isinstance(seek, dict) or set(seek) != set(ROLES) or any(
+                not positive_number(seek[role]) for role in ROLES):
+            fail("P-01: seek positions on both devices are missing")
+        validate_process_death_pids(checks, row, "player_process_death_pids")
+    elif row == "P-02":
+        required_boolean_checks(checks, row, (
+            "different_files_visible",
+            "local_controls_isolated",
+            "remote_commands_ignored",
+            "matched_file_in_sync",
+        ))
+    elif row == "M-01":
+        required_boolean_checks(checks, row, (
+            "edit", "reaction", "reply", "delete", "photo",
+            "returned_to_video", "chat_process_death_recovered",
+        ))
+        validate_process_death_pids(checks, row, "chat_process_death_pids")
+    elif row == "N-01":
+        required_boolean_checks(checks, row, (
+            "keyguard_with_notification",
+            "quick_reply_reached_room",
+            "notification_opened_chat",
+            "stale_room_reply_rejected",
+            "stale_process_reply_rejected",
+            "new_reply_after_stale_actions",
+            "system_media_dispatch_under_keyguard",
+        ))
+        limit = checks.get("signed_stale_action_limit")
+        if not isinstance(limit, str) or not limit.strip():
+            fail("N-01: signed UI stale-action limitation is not recorded")
+        validate_notification_fixture(checks.get("stale_action_fixture"), roles)
+    elif row == "L-01":
+        validate_storage(checks.get("large_history"), roles, policy)
+        validate_soak_checks(checks, roles, policy)
+    else:
+        fail(f"unknown acceptance row {row}")
+
+
+def validate_report_header(report: dict, *, candidate=None, version_code=None,
+                           expected_source_commit=None):
+    if not isinstance(report, dict):
+        fail("acceptance report must be a JSON object")
+    if type(report.get("schema")) is not int or report.get("schema") != REPORT_SCHEMA:
+        fail(f"unsupported acceptance report schema {report.get('schema')!r}; "
+             f"schema {REPORT_SCHEMA} is required")
+    require_artifact(report.get("candidate"), "report candidate")
+    if candidate is not None:
+        require_artifacts_match(report["candidate"], candidate, "report candidate")
+    if type(report.get("version_code")) is not int or report["version_code"] <= 0:
+        fail("report version_code must be a positive integer")
+    if version_code is not None and report["version_code"] != version_code:
+        fail("report version_code does not match the candidate")
+    commit = report.get("source_commit")
+    if commit is not None:
+        if not isinstance(commit, str) or not COMMIT_RE.fullmatch(commit):
+            fail("report source_commit must be a hexadecimal commit SHA")
+        if expected_source_commit is not None and commit != expected_source_commit:
+            fail("report source_commit differs from the verified build source")
+    elif expected_source_commit is not None:
+        fail("report is missing source_commit")
+    started = report.get("started_at")
+    if not isinstance(started, str) or not started:
+        fail("report started_at timestamp is missing")
+    try:
+        parsed_started = datetime.fromisoformat(started)
+    except ValueError:
+        fail("report started_at is not a valid ISO-8601 timestamp")
+    if parsed_started.tzinfo is None:
+        fail("report started_at must include a timezone offset")
+    scope = report.get("scope")
+    if not isinstance(scope, str) or not scope.strip():
+        fail("report scope is missing")
+    require_roles(report.get("roles"))
+    rows = report.get("rows")
+    if not isinstance(rows, dict):
+        fail("report rows must be an object")
+    unknown = set(rows) - set(ROWS)
+    if unknown:
+        fail(f"report contains unknown rows: {sorted(unknown)}")
+
+
+def validate_report(report: dict, *, candidate=None, version_code=None,
+                    expected_source_commit=None, policy: dict | None = None,
+                    require_complete: bool = False, skip_rows=()):
+    policy = policy or load_policy()
+    validate_report_header(report, candidate=candidate, version_code=version_code,
+                           expected_source_commit=expected_source_commit)
+    rows = report["rows"]
+    overall = report.get("result")
+    if overall not in ("passed", "failed", "incomplete"):
+        fail("report result must be passed, failed or incomplete")
+    for row_id in ROWS:
+        if row_id not in rows:
+            continue
+        row = rows[row_id]
+        if not isinstance(row, dict):
+            fail(f"{row_id}: row entry must be an object")
+        result = row.get("result")
+        if result not in ("passed", "failed", "incomplete", "pending", "running"):
+            fail(f"{row_id}: invalid row result {result!r}")
+        if not isinstance(row.get("checks", {}), dict):
+            fail(f"{row_id}: checks must be an object")
+        if result == "passed":
+            if not isinstance(row.get("expected"), str) or not row["expected"].strip():
+                fail(f"{row_id}: passed row must record its expected behavior")
+            if not isinstance(row.get("source"), str) or not row["source"].strip():
+                fail(f"{row_id}: passed row must record its evidence source")
+            if row_id in skip_rows:
+                continue
+            try:
+                validate_row_checks(row_id, row, report["roles"], policy)
+            except ReportError as error:
+                fail(f"{row_id}: marked passed but {error}")
+        elif result == "failed":
+            if not isinstance(row.get("error"), str) or not row["error"].strip():
+                fail(f"{row_id}: failed row must record its failure reason")
+        elif result in ("pending", "running"):
+            if require_complete:
+                fail(f"{row_id}: row is still {result}")
+    if overall == "passed":
+        if report.get("error"):
+            fail("report with an error cannot have overall result passed")
+        if set(rows) != set(ROWS):
+            fail("report with missing rows cannot have overall result passed")
+        not_passed = [row_id for row_id in ROWS if rows[row_id].get("result") != "passed"]
+        if not_passed:
+            fail(f"report result is passed while rows are not passed: {', '.join(not_passed)}")
+    debug_identities = []
+    if rows.get("C-01", {}).get("result") == "passed" and "C-01" not in skip_rows:
+        qr = rows["C-01"]["checks"].get("qr_fixture", {})
+        debug_identities.extend((("C-01 debug app", qr.get("app")), ("C-01 debug tests", qr.get("tests"))))
+    if rows.get("N-01", {}).get("result") == "passed" and "N-01" not in skip_rows:
+        fixture = rows["N-01"]["checks"].get("stale_action_fixture", {})
+        debug_identities.extend((("N-01 debug app", fixture.get("app")),
+                                 ("N-01 debug tests", fixture.get("tests"))))
+    if rows.get("L-01", {}).get("result") == "passed" and "L-01" not in skip_rows:
+        storage = rows["L-01"]["checks"].get("large_history", {})
+        debug_identities.extend((("L-01 debug app", storage.get("app")),
+                                 ("L-01 debug tests", storage.get("tests"))))
+    top_debug = report.get("debug_artifacts")
+    if top_debug is not None:
+        if not isinstance(top_debug, dict) or set(top_debug) != {"app", "tests"}:
+            fail("debug_artifacts must contain app and tests artifacts")
+        require_artifact(top_debug["app"], "debug_artifacts.app")
+        require_artifact(top_debug["tests"], "debug_artifacts.tests")
+        debug_identities.extend((("debug_artifacts.app", top_debug["app"]),
+                                 ("debug_artifacts.tests", top_debug["tests"])))
+    for kind in ("app", "tests"):
+        matching = [record for label, record in debug_identities if label.endswith(kind)]
+        if matching and any(record != matching[0] for record in matching[1:]):
+            fail(f"debug artifact identity mismatch for {kind}")
+    if require_complete and overall != "passed":
+        fail(f"acceptance report is {overall}, not passed")
+    return report

@@ -16,11 +16,12 @@ class LocaleValidationTest(unittest.TestCase):
             (source / "Ui.kt").write_text(
                 'builder.setContentText("Новое сообщение")\n'
                 '// .setLabel("Ответить") — комментарий не считается\n'
-                'SystemEventKind.Join -> "$actor joined"\n',
+                'SystemEventKind.Join -> "$actor joined"\n'
+                'ClipData.newPlainText("Код комнаты", text)\n',
                 encoding="utf-8",
             )
             errors = find_hardcoded_ui_strings(source)
-            self.assertEqual(["hardcoded UI string: Ui.kt:1"], errors)
+            self.assertEqual(["hardcoded UI string: Ui.kt:1", "hardcoded UI string: Ui.kt:4"], errors)
 
     def test_project_english_resources_match_russian_keys_and_placeholders(self):
         root = Path(__file__).resolve().parents[1]
@@ -35,13 +36,20 @@ class LocaleValidationTest(unittest.TestCase):
             default = Path(temporary) / "default.xml"
             english = Path(temporary) / "english.xml"
             default.write_text(
-                '<resources><string name="known">Hello %1$s</string><string name="missing">Value</string></resources>',
+                '<resources><string name="known">Hello %1$s</string><string name="missing">Value</string>'
+                '<string name="size">%1$.1f GB</string></resources>',
                 encoding="utf-8",
             )
             english.write_text(
-                '<resources><string name="known">Hello %1$d</string></resources>',
+                '<resources><string name="known">Hello %1$d</string><string name="size">%1$.1f MB</string></resources>',
                 encoding="utf-8",
             )
             errors = validate_locales(default, english)
             self.assertIn("format placeholders differ: known", errors)
             self.assertIn("missing string resource: missing", errors)
+            self.assertNotIn("format placeholders differ: size", errors)
+            english.write_text(
+                '<resources><string name="size">%1$.0f MB</string></resources>',
+                encoding="utf-8",
+            )
+            self.assertIn("format placeholders differ: size", validate_locales(default, english))

@@ -1,0 +1,1311 @@
+#!/usr/bin/env python3
+"""Run signed release scenarios on two clean English-language Android emulators."""
+
+import argparse
+from datetime import datetime
+import hashlib
+import json
+from pathlib import Path
+import re
+import shlex
+import subprocess
+import sys
+import time
+
+from release_acceptance import (
+    Device, PACKAGE, chat, create_room, exchange, open_join, request_join, restore, seed_media, send_photo,
+)
+from release_manifest import artifact
+from release_report import (
+    PUBLISHED_BASELINES, REPORT_SCHEMA, ROLES, ROWS, ReportError, load_policy, require_artifact,
+    require_roles, validate_report, validate_report_header, validate_row_checks, validate_soak_checks,
+    validate_storage,
+)
+
+UI_ERRORS = (RuntimeError, subprocess.TimeoutExpired, OSError)
+FIXTURE_ERRORS = UI_ERRORS + (ValueError, KeyError, TypeError, ReportError)
+HISTORY_TEST = "dev.trainchat.data.LargeHistoryMeasurementTest"
+QR_TEST = "dev.trainchat.PairingQrAcceptanceTest"
+NOTIFICATION_STALE_TEST = "dev.trainchat.notify.NotificationStaleReplyTest"
+HISTORY_RUNNER = "dev.trainchat.debug.test/androidx.test.runner.AndroidJUnitRunner"
+
+
+class Evidence:
+    def __init__(self, path, apk, devices, version_code, *, source_commit=None, policy_path=None,
+                 scope="Signed and debug acceptance evidence for one candidate"):
+        self.path = path
+        self.policy = load_policy(policy_path)
+        self.report = {
+            "schema": REPORT_SCHEMA,
+            "candidate": artifact(apk),
+            "version_code": version_code,
+            "scope": scope,
+            "coverage_limits": [
+                "Room-code UI over emulated Wi-Fi. Physical hotspot, QR camera and OEM behavior are outside this run.",
+                "PSS is sampled. Reported peaks can miss allocations between samples.",
+            ],
+            "roles": ({role: {"serial": device.serial, "api": device.api}
+                       for role, device in zip(ROLES, devices, strict=True)} if devices else {}),
+            "started_at": datetime.now().astimezone().isoformat(),
+            "rows": {row: {"result": "pending", "checks": {}} for row in ROWS},
+            "result": "incomplete",
+        }
+        if source_commit is not None:
+            self.report["source_commit"] = source_commit
+        self.write()
+
+    def write(self):
+        temporary = self.path.with_suffix(self.path.suffix + ".tmp")
+        temporary.write_text(json.dumps(self.report, indent=2) + "\n", encoding="utf-8")
+        temporary.replace(self.path)
+
+    def row(self, row, expected, check, *, source=None, defer=False):
+        result = self.report["rows"][row]
+        result.update(result="running", expected=expected, source=source or self.path.name)
+        result.pop("error", None)
+        result.pop("reason", None)
+        self.write()
+        print(f"{row}: {expected}", flush=True)
+        try:
+            check(result["checks"])
+            if defer:
+                result["result"] = "incomplete"
+                result["reason"] = "Waiting for the remaining required evidence"
+            else:
+                validate_row_checks(row, result, self.report["roles"], self.policy)
+        except UI_ERRORS + (ReportError, ValueError, KeyError, TypeError) as error:
+            result.update(result="failed", error=str(error))
+            print(f"{row}: {error}", file=sys.stderr, flush=True)
+        else:
+            if not defer:
+                result["result"] = "passed"
+        finally:
+            self.write()
+        return result["result"] in ("passed", "incomplete") if defer else result["result"] == "passed"
+
+    def complete(self, row, *, extra_checks=None, source=None):
+        result = self.report["rows"][row]
+        if result.get("result") == "failed":
+            return False
+        if extra_checks:
+            result.setdefault("checks", {}).update(extra_checks)
+        if source:
+            result["source"] = source
+        result.setdefault("source", self.path.name)
+        try:
+            validate_row_checks(row, result, self.report["roles"], self.policy)
+        except UI_ERRORS + (ReportError, ValueError, KeyError, TypeError) as error:
+            result.update(result="failed", error=str(error))
+            print(f"{row}: {error}", file=sys.stderr, flush=True)
+        else:
+            result["result"] = "passed"
+            result.pop("reason", None)
+            result.pop("error", None)
+        self.write()
+        return result["result"] == "passed"
+
+    def finish(self, error=None):
+        for row_id, row in self.report["rows"].items():
+            if row["result"] == "passed":
+                try:
+                    validate_row_checks(row_id, row, self.report["roles"], self.policy)
+                except (ReportError, ValueError, KeyError, TypeError) as failure:
+                    row.update(result="failed", error=f"passed checks rejected: {failure}")
+            elif row["result"] in ("pending", "running"):
+                row.update(result="incomplete", reason=error or "Scenario not run")
+        failed = any(row["result"] == "failed" for row in self.report["rows"].values())
+        self.report["result"] = ("passed" if not error and not failed and all(
+            row["result"] == "passed" for row in self.report["rows"].values()
+        ) else "failed" if error or failed else "incomplete")
+        if error:
+            self.report["error"] = error
+        self.write()
+
+
+def require(condition, reason):
+    if not condition:
+        raise RuntimeError(reason)
+
+
+def require_public_baseline(artifact_record, version_code, legacy):
+    expected = PUBLISHED_BASELINES["233" if legacy else "241"]
+    require_artifact(artifact_record, "upgrade baseline")
+    require(type(version_code) is int and version_code == expected["version_code"],
+            f"unexpected baseline version code {version_code}")
+    require(artifact_record == {"bytes": expected["bytes"], "sha256": expected["sha256"]},
+            "upgrade baseline APK does not match the published release")
+
+
+def attach_upgrades(evidence, paths):
+    if not paths:
+        return
+    statuses = {}
+    for path in paths:
+        report = json.loads(path.read_text(encoding="utf-8"))
+        require(isinstance(report, dict), f"{path.name}: upgrade report must be an object")
+        require_artifact(report.get("candidate"), f"{path.name}: candidate")
+        require(report["candidate"] == evidence.report["candidate"],
+                f"{path.name}: upgrade report uses a different candidate")
+        require(type(report.get("candidate_code")) is int
+                and report["candidate_code"] == evidence.report["version_code"],
+                f"{path.name}: upgrade report uses a different candidate version code")
+        require(type(report.get("legacy_233")) is bool, f"{path.name}: legacy_233 flag is missing")
+        legacy = report["legacy_233"]
+        key = "legacy" if legacy else report.get("first_upgrade")
+        require(key in ("host", "guest", "legacy") and key not in statuses,
+                f"{path.name}: unexpected or duplicate upgrade evidence")
+        if not legacy:
+            require(report.get("first_upgrade") == key, f"{path.name}: invalid first_upgrade")
+        require_public_baseline(report.get("baseline"), report.get("baseline_code"), legacy)
+        devices = report.get("devices")
+        require_roles(devices)
+        if evidence.report.get("roles"):
+            require_roles(evidence.report["roles"])
+            for role in ROLES:
+                require(devices[role]["api"] == evidence.report["roles"][role]["api"],
+                        f"{path.name}: upgrade role {role} API does not match matrix roles")
+        require(report.get("result") == "passed", f"{path.name}: upgrade run did not pass")
+        preserved = report.get("preserved_data")
+        require(isinstance(preserved, list) and all(isinstance(item, str) for item in preserved),
+                f"{path.name}: preserved_data is missing")
+        statuses[key] = {"file": path.name, "baseline": report["baseline"],
+                         "baseline_code": report["baseline_code"],
+                         "roles": devices, "result": report["result"],
+                         "preserved_data": preserved, "schema": report.get("schema"),
+                         "candidate": report.get("candidate"),
+                         "candidate_code": report.get("candidate_code"),
+                         "phases": report.get("phases"),
+                         "legacy_233": report.get("legacy_233"),
+                         "first_upgrade": report.get("first_upgrade")}
+    for row, expected, keys in (
+        ("U-01", "Preserve texts, photos, reactions, settings and recent rooms in all upgrades",
+         ("host", "guest", "legacy")),
+        ("U-02", "Exchange text with 2.4.1 whichever role upgrades first", ("host", "guest")),
+    ):
+        coverage = {key: statuses[key] for key in keys if key in statuses}
+        missing = [key for key in keys if key not in coverage]
+        result = evidence.report["rows"][row]
+        result.update(
+            expected=expected,
+            source=",".join(run["file"] for run in coverage.values()) or evidence.path.name,
+            checks={"upgrade_runs": coverage},
+        )
+        result.pop("error", None)
+        result.pop("reason", None)
+        if missing:
+            result.update(result="incomplete",
+                          reason=f"Missing upgrade evidence for: {', '.join(missing)}")
+        else:
+            try:
+                validate_row_checks(row, result, evidence.report["roles"], evidence.policy)
+            except FIXTURE_ERRORS as error:
+                result.update(result="failed", error=str(error))
+                print(f"{row}: {error}", file=sys.stderr, flush=True)
+            else:
+                result.update(result="passed")
+        evidence.write()
+
+
+def combine_runs(evidence, paths, source_commit=None):
+    summary_roles = evidence.report["roles"]
+    report_policy = evidence.policy
+    attempts = {"soak": [], "storage": []}
+    component_errors = {}
+    combined_rows = {}
+    row_archives = {}
+    for path in paths:
+        run = json.loads(path.read_text(encoding="utf-8"))
+        validate_report(
+            run,
+            candidate=evidence.report["candidate"],
+            version_code=evidence.report["version_code"],
+            expected_source_commit=source_commit,
+            policy=report_policy,
+            skip_rows=("L-01",),
+        )
+        require_roles(run["roles"], expected_apis=[31, 36])
+        if not summary_roles:
+            evidence.report["roles"].update(json.loads(json.dumps(run["roles"])))
+            summary_roles = evidence.report["roles"]
+        else:
+            for role in ROLES:
+                if run["roles"][role]["api"] != summary_roles[role]["api"]:
+                    raise ReportError(f"{path.name}: role {role} API does not match the combined report roles")
+        for row_id in ROWS:
+            if row_id not in run["rows"] or row_id in ("U-01", "U-02", "L-01"):
+                continue
+            result = run["rows"][row_id]
+            copied = {**result, "source": path.name, "roles": run["roles"],
+                      "candidate": run["candidate"], "started_at": run.get("started_at")}
+            previous = combined_rows.get(row_id)
+            if previous is None:
+                combined_rows[row_id] = copied
+            elif copied["result"] == "passed":
+                if previous["result"] != "passed" or previous["source"] != path.name:
+                    superseded = list(row_archives.get(row_id, []))
+                    superseded.append({key: previous.get(key) for key in
+                                       ("result", "source", "error", "reason", "started_at")})
+                    copied["superseded"] = superseded
+                    row_archives[row_id] = superseded
+                combined_rows[row_id] = copied
+            elif copied["result"] == "failed":
+                superseded = list(row_archives.get(row_id, []))
+                superseded.append({key: previous.get(key) for key in
+                                   ("result", "source", "error", "reason", "started_at")})
+                copied["superseded"] = superseded
+                row_archives[row_id] = superseded
+                combined_rows[row_id] = copied
+            else:
+                # A later partial record must not erase a completed pass or failure.
+                previous.setdefault("later_partial", []).append({
+                    "source": path.name, "result": copied["result"],
+                    "reason": copied.get("reason"), "started_at": copied.get("started_at"),
+                })
+        l01_row = run["rows"].get("L-01")
+        if not isinstance(l01_row, dict):
+            continue
+        checks = l01_row.get("checks")
+        if not isinstance(checks, dict):
+            continue
+
+        def record_attempt(kind, data, error=None):
+            stored_data = data if isinstance(data, dict) else {"invalid_evidence": data}
+            if attempts[kind] and attempts[kind][-1].get("error"):
+                attempts[kind][-1] = {**attempts[kind][-1], "superseded": True}
+            attempts[kind].append({
+                "data": stored_data,
+                "source": path.name,
+                "roles": run["roles"],
+                "started_at": run.get("started_at"),
+                "result": "failed" if error else "passed",
+                "error": error,
+            })
+            if error is None:
+                component_errors.pop(kind, None)
+            else:
+                component_errors[kind] = f"{path.name}: {error}"
+
+        row_failed = l01_row.get("result") == "failed"
+        row_error = l01_row.get("error") if row_failed else None
+        storage_present = "large_history" in checks
+        soak_keys = ("duration_s", "samples", "exchanges", "peak_pss_kib", "crash_or_anr",
+                     "crash_anr_checked_roles", "photo_reopened_on_both_devices",
+                     "restored_pids", "restore_to_photo_ms")
+        soak_present = any(key in checks for key in ("duration_s", "samples", "exchanges",
+                                                      "photo_reopened_on_both_devices"))
+        if storage_present:
+            storage = checks["large_history"]
+            try:
+                validate_storage(storage, run["roles"], report_policy)
+            except FIXTURE_ERRORS as error:
+                suffix = f"; {row_error}" if row_failed else ""
+                record_attempt("storage", storage, f"{error}{suffix}")
+            else:
+                record_attempt("storage", storage, row_error if row_failed else None)
+        elif row_failed and not soak_present:
+            data = {"debug_error": checks["debug_error"]} if "debug_error" in checks else {}
+            record_attempt("storage", data, row_error or "L-01 row failed")
+        if soak_present:
+            soak_checks = {key: checks[key] for key in soak_keys if key in checks}
+            try:
+                validate_soak_checks(soak_checks, run["roles"], report_policy)
+            except FIXTURE_ERRORS as error:
+                suffix = f"; {row_error}" if row_failed else ""
+                record_attempt("soak", soak_checks, f"{error}{suffix}")
+            else:
+                record_attempt("soak", soak_checks, row_error if row_failed else None)
+    for row_id, row in combined_rows.items():
+        evidence.report["rows"][row_id] = row
+    l01 = evidence.report["rows"]["L-01"]
+    l01["expected"] = ("30-minute signed session with bidirectional delivery, PSS and photo recovery; "
+                       "debug storage workloads within the acceptance policy")
+    l01_checks = l01["checks"]
+    latest = {}
+    for kind in ("storage", "soak"):
+        if not attempts[kind]:
+            continue
+        latest[kind] = attempts[kind][-1]
+        record = latest[kind]
+        if kind == "storage":
+            l01_checks["large_history"] = {**record["data"], "roles": record["roles"]}
+            l01_checks["storage_source"] = record["source"]
+        else:
+            l01_checks.update(record["data"])
+            l01_checks["soak_source"] = record["source"]
+            l01_checks["soak_roles"] = record["roles"]
+        failures = [item for item in attempts[kind] if item.get("error")]
+        if failures:
+            l01_checks[f"superseded_{kind}_failures"] = [
+                {key: item.get(key) for key in ("source", "error", "started_at")}
+                for item in failures
+            ]
+        if len(attempts[kind]) > 1:
+            l01_checks[f"superseded_{kind}_attempts"] = [
+                {key: item.get(key) for key in ("source", "result", "error", "started_at")}
+                for item in attempts[kind][:-1]
+            ]
+    if component_errors:
+        l01.update(result="failed", error="; ".join(sorted(component_errors.values())))
+    elif latest.get("storage", {}).get("result") == "passed" and latest.get("soak", {}).get("result") == "passed":
+        try:
+            validate_row_checks("L-01", l01, summary_roles, report_policy)
+        except FIXTURE_ERRORS as error:
+            l01.update(result="failed", error=str(error))
+        else:
+            l01.update(result="passed", source=f"{latest['soak']['source']}+{latest['storage']['source']}")
+            l01.pop("error", None)
+            l01.pop("reason", None)
+    else:
+        missing = [name for name in ("soak", "storage") if name not in latest]
+        l01.update(result="incomplete",
+                   reason=f"Missing validated L-01 components: {', '.join(missing)}")
+
+def assert_message_once(device, message):
+    matches = [node for node in device.window() if node.get("text") == message]
+    require(len(matches) == 1, f"{device.serial}: expected exactly one visible {message}")
+
+
+def wait_until(description, condition, timeout=30):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if result := condition():
+            return result
+        time.sleep(0.5)
+    raise RuntimeError(description)
+
+
+def approved_socket_peers(host, port):
+    peers = set()
+    for line in host.shell("ss", "-tn").splitlines():
+        fields = line.split()
+        if len(fields) == 5 and fields[0] == "ESTAB" and fields[3].endswith(f":{port}"):
+            peers.add(fields[4])
+    return peers
+
+
+def check_reconnect(host, guest, checks, video=None):
+    offline = ("Communication lost. Messages will be sent after recovery.", "No connection to the room.")
+    exchange(host, guest, "before-network-loss")
+    playback_active = False
+    if video is not None:
+        for device in (host, guest):
+            ensure_chat_composer(device)
+        if (state := media_state(host)) is None or state[0] != 3:
+            show_player_controls(host)
+            if host.has_label("Play"):
+                host.click("Play")
+        for device in (host, guest):
+            wait_until(f"{device.serial}: media session did not start before disconnect",
+                       lambda: (state := media_state(device)) and state[0] == 3, timeout=30)
+        playback_active = True
+    guest.shell("svc", "wifi", "disable")
+    marker = "offline-queued-marker"
+    try:
+        guest.label(*offline, attempts=18)
+        checks["disconnection_observed"] = True
+        guest.tap(guest.composer())
+        guest.enter(marker)
+        guest.click("Send message", "→")
+        guest.hide_keyboard()
+        guest.label(marker, scroll=True)
+        checks["offline_message_enqueued"] = True
+        if playback_active:
+            host.shell("cmd", "media_session", "dispatch", "pause")
+            wait_until("Host MediaSession did not pause while guest was offline",
+                       lambda: (state := media_state(host)) and state[0] == 2, timeout=20)
+    finally:
+        guest.shell("svc", "wifi", "enable")
+    for device in (guest, host):
+        wait_until(f"{device.serial}: chat did not reconnect",
+                   lambda: not device.has_label(*offline), timeout=70)
+    wait_until("Host did not receive the queued offline message",
+               lambda: host.has_label(marker), timeout=30)
+    assert_message_once(host, marker)
+    checks["queued_offline_delivered_once"] = True
+    if playback_active:
+        wait_until("Guest did not adopt the host pause after reconnect",
+                   lambda: (state := media_state(guest)) and state[0] == 2, timeout=30)
+        host.shell("cmd", "media_session", "dispatch", "play")
+        for device in (host, guest):
+            wait_until(f"{device.serial}: MediaSession did not resume after reconnect",
+                       lambda: (state := media_state(device)) and state[0] == 3, timeout=30)
+        first_positions = {role: media_state(device)[1]
+                           for role, device in zip(ROLES, (host, guest), strict=True)}
+        wait_until("Player positions did not converge after reconnect",
+                   lambda: abs(media_state(host)[1] - media_state(guest)[1]) <= 8_000
+                   and media_state(host)[1] > first_positions["host"] + 500,
+                   timeout=40)
+        checks["playback_resynchronized"] = True
+    guest.label("before-network-loss", scroll="older")
+    assert_message_once(guest, "before-network-loss")
+    if not guest.has_label(marker):
+        guest.label(marker, scroll=True)
+    assert_message_once(guest, marker)
+    exchange(guest, host, "after-network-loss")
+    exchange(host, guest, "after-network-loss-return")
+    assert_message_once(host, "after-network-loss")
+    assert_message_once(guest, "after-network-loss-return")
+    checks["bidirectional_recovery_without_visible_duplicates"] = True
+
+
+def ensure_chat_composer(device):
+    if any(node.get("class") == "android.widget.EditText" for node in device.window()):
+        return
+    for label in ("Open full chat", "Open chat", "Chat", "Чат"):
+        if device.has_label(label):
+            device.click(label)
+            try:
+                device.find(lambda node: node.get("class") == "android.widget.EditText",
+                            "chat composer", attempts=2)
+                return
+            except RuntimeError:
+                continue
+    device.find(lambda node: node.get("class") == "android.widget.EditText", "chat composer")
+
+
+def clear_composer(device):
+    device.tap(device.composer())
+    device.shell("input", "keycombination", "113", "29")
+    device.key(67)
+
+
+def check_chat(host, guest, photo, checks):
+    exchange(host, guest, "matrix-original")
+    host.click("matrix-original")
+    host.click("Edit")
+    clear_composer(host)
+    host.enter("matrix-edited")
+    host.click("Save change", "✓")
+    guest.label("matrix-edited")
+    checks["edit"] = True
+    guest.click("matrix-edited")
+    guest.click("👍")
+    host.find(lambda node: "👍" in node.get("text", ""), "reaction on host")
+    checks["reaction"] = True
+    guest.click("matrix-edited")
+    guest.click("Reply")
+    guest.label("Answer")
+    exchange(guest, host, "matrix-reply")
+    checks["reply"] = True
+    exchange(host, guest, "matrix-delete")
+    host.click("matrix-delete")
+    host.click("Delete")
+    host.label("Delete message?")
+    host.click("Delete")
+    wait_until("Deleted message still visible on guest", lambda: not guest.has_label("matrix-delete"))
+    guest.label("matrix-reply")
+    checks["delete"] = True
+    send_photo(host, guest, "matrix-photo", photo)
+    checks["photo"] = True
+
+
+def check_chat_from_player(host, guest, photo, checks):
+    for device in (host, guest):
+        if not device.has_label("Open full chat", "Open chat"):
+            device.click("Chat")
+        device.click("Open full chat", "Open chat")
+    check_chat(host, guest, photo, checks)
+    for device in (host, guest):
+        device.click("Back")
+        device.label("Play", "Pause")
+    checks["returned_to_video"] = True
+    # Reopen active Chat and force-stop both processes; restore the original session.
+    for device in (host, guest):
+        ensure_chat_composer(device)
+    before = {role: pss(device)["pid"] for role, device in zip(ROLES, (host, guest), strict=True)}
+    for device in (host, guest):
+        device.stop()
+    restore(host, guest, restart_host=True)
+    after = {role: pss(device)["pid"] for role, device in zip(ROLES, (host, guest), strict=True)}
+    require(all(before[role] != after[role] for role in ROLES),
+            "M-01 process restart did not change both PIDs")
+    checks["chat_process_death_pids"] = {
+        role: {"before": before[role], "after": after[role]} for role in ROLES
+    }
+    for device in (host, guest):
+        ensure_chat_composer(device)
+        device.label("matrix-reply", scroll=True)
+    checks["chat_process_death_recovered"] = True
+
+
+def return_to_player(device):
+    for _ in range(5):
+        if device.has_label("Play", "Pause"):
+            return
+        if device.has_label("Watch", "Open player"):
+            device.click("Watch", "Open player")
+            continue
+        if device.has_label("Back"):
+            device.click("Back")
+            continue
+        break
+    device.label("Play", "Pause")
+
+
+def media_state(device):
+    sessions = device.shell("dumpsys", "media_session")
+    for session in re.split(r"\n(?=\s+(?:[^:\n]+) (?:[^:\n]+) \(userId=)", sessions):
+        if f"package={PACKAGE}" not in session:
+            continue
+        match = re.search(r"PlaybackState \{state=(?:[A-Z_]+\()?(\d+)\)?, position=(-?\d+)", session)
+        if match:
+            return tuple(map(int, match.groups()))
+    return None
+
+
+def select_movie(device, video):
+    device.grant("READ_EXTERNAL_STORAGE" if device.api == 31 else "READ_MEDIA_VIDEO")
+    device.click("Open library")
+    if not device.has_label(video.name, video.stem):
+        device.click("Scan")
+    device.click(video.name, video.stem, attempts=15)
+    device.label("Play", "Pause")
+
+
+def check_player(host, guest, video, checks):
+    for device in (host, guest):
+        device.click("Back")
+        device.click("Watch", "Open player")
+        select_movie(device, video)
+    for device in (host, guest):
+        device.find(lambda node: node.get("text", "").startswith("In sync"),
+                    "shared video ready to synchronize", attempts=18)
+    verify_player_controls(host, guest, checks)
+    verify_player_replacement(host, guest, checks)
+
+
+def verify_player_controls(host, guest, checks):
+    if (initial := media_state(host)) is None or initial[0] != 3:
+        show_player_controls(host)
+        host.click("Play")
+    for device in (host, guest):
+        wait_until("MediaSession did not start playback",
+                   lambda: (state := media_state(device)) and state[0] == 3)
+    first_positions = {role: media_state(device)[1]
+                       for role, device in zip(ROLES, (host, guest), strict=True)}
+    wait_until("MediaSession position did not advance during playback",
+               lambda: all(media_state(device)[1] > first_positions[role] + 500
+                           for role, device in zip(ROLES, (host, guest), strict=True)), timeout=20)
+    checks["video_position_advances"] = True
+    checks["play_on_both_media_sessions"] = True
+    host.shell("cmd", "media_session", "dispatch", "pause")
+    for device in (host, guest):
+        wait_until("MediaSession did not pause",
+                   lambda: (state := media_state(device)) and state[0] == 2)
+    checks["play_pause_both_media_sessions"] = True
+    show_player_controls(host)
+    initial = media_state(host)[1]
+    host.click("+10")
+    for device in (host, guest):
+        wait_until("MediaSession position did not advance after seek",
+                   lambda: (state := media_state(device)) and state[1] > initial + 5000)
+    checks["seek_position_ms"] = {role: media_state(device)[1]
+                                  for role, device in zip(ROLES, (host, guest), strict=True)}
+    host.click("More")
+    host.click("Full screen")
+    host.shell("wm", "user-rotation", "lock", "1")
+    try:
+        host.label("Play")
+        wait_until("Player did not rotate to landscape",
+                   lambda: "mRotation=ROTATION_90" in host.shell("dumpsys", "window", "displays"))
+        host.click("More")
+        host.label("Exit full screen")
+        host.click("Exit full screen")
+        checks["fullscreen_survived_rotation"] = True
+    finally:
+        host.shell("wm", "user-rotation", "free")
+
+
+def video_frame_marker(device):
+    return next((node.get("resource-id") for node in device.window(compressed=False)
+                 if node.get("resource-id", "").startswith("trainchat_video_frame_")), None)
+
+
+def verify_player_replacement(host, guest, checks):
+    markers = {}
+    rendered = {role: [] for role in ROLES}
+    for device in (host, guest):
+        wait_until("Player has not rendered video", lambda: video_frame_marker(device))
+        markers[device.serial] = video_frame_marker(device)
+    for attempt in range(2):
+        for role, device in zip(ROLES, (host, guest), strict=True):
+            show_player_controls(device)
+            device.shell("cmd", "media_session", "dispatch", "stop")
+            time.sleep(1)
+            show_player_controls(device)
+            device.click("Play", attempts=15, scroll=True)
+            wait_until(f"{device.serial}: replacement player did not start after stop",
+                       lambda: (state := media_state(device)) and state[0] == 3, timeout=30)
+            wait_until(f"{device.serial}: replacement player did not render a frame",
+                       lambda: (marker := video_frame_marker(device)) and marker != markers[device.serial])
+            markers[device.serial] = video_frame_marker(device)
+            rendered[role].append(markers[device.serial])
+        start_positions = {role: media_state(device)[1]
+                           for role, device in zip(ROLES, (host, guest), strict=True)}
+        wait_until(f"Replacement player did not advance on attempt {attempt + 1}",
+                   lambda: all(media_state(device)[1] > start_positions[role] + 500
+                               for role, device in zip(ROLES, (host, guest), strict=True)), timeout=20)
+    checks["player_replacement_verified"] = True
+    checks["replacement_frame_markers"] = rendered
+
+
+def check_mismatch(host, guest, matched, different, checks):
+    show_player_controls(host)
+    if (state := media_state(host)) is None or state[0] != 3:
+        host.click("Play")
+        wait_until("Host did not start playback before mismatch",
+                   lambda: (state := media_state(host)) and state[0] == 3, timeout=20)
+    show_player_controls(guest)
+    guest.click("More")
+    guest.click("Open library")
+    if not guest.has_label(different.name, different.stem):
+        guest.click("Scan")
+    guest.click(different.name, different.stem)
+    for device in (host, guest):
+        device.label("Different files")
+    checks["different_files_visible"] = True
+    host_position = media_state(host)[1]
+    wait_until("Host playback froze while guest had a different file",
+               lambda: (state := media_state(host)) and state[0] == 3
+               and media_state(host)[1] > host_position + 500, timeout=20)
+    show_player_controls(guest)
+    guest.shell("cmd", "media_session", "dispatch", "pause")
+    wait_until("Guest local pause was not applied in mismatch",
+               lambda: (state := media_state(guest)) and state[0] == 2, timeout=20)
+    host.shell("cmd", "media_session", "dispatch", "play")
+    time.sleep(2)
+    require((state := media_state(guest)) is not None and state[0] == 2,
+            "Guest state changed while files did not match")
+    guest.shell("cmd", "media_session", "dispatch", "play")
+    wait_until("Guest local play was not applied in mismatch",
+               lambda: (state := media_state(guest)) and state[0] == 3, timeout=20)
+    host.shell("cmd", "media_session", "dispatch", "pause")
+    time.sleep(2)
+    require((state := media_state(guest)) is not None and state[0] == 3,
+            "Host pause leaked to a guest with a different file")
+    checks["local_controls_isolated"] = True
+    checks["remote_commands_ignored"] = True
+    guest.click("More")
+    guest.click("Open library")
+    guest.click(matched.name, matched.stem)
+    for device in (host, guest):
+        device.find(lambda node: node.get("text", "").startswith("In sync"),
+                    "shared file in sync", attempts=18)
+    host.shell("cmd", "media_session", "dispatch", "play")
+    for device in (host, guest):
+        wait_until("Matched pair did not resume shared playback",
+                   lambda: (state := media_state(device)) and state[0] == 3, timeout=30)
+    wait_until("Matched pair positions did not reconverge",
+               lambda: abs(media_state(host)[1] - media_state(guest)[1]) <= 8_000, timeout=40)
+    checks["matched_file_in_sync"] = True
+
+
+def show_player_controls(device):
+    if device.has_label("More"):
+        return
+    left, top, right, bottom = map(int, re.findall(r"-?\d+", device.window()[0].get("bounds")))
+    device.shell("input", "tap", str((left + right) // 2), str(top + (bottom - top) // 4))
+    device.label("More")
+
+
+def check_player_relaunch(host, guest, devices, checks):
+    before = {role: pss(device)["pid"] for role, device in zip(ROLES, devices, strict=True)}
+    for device in devices:
+        device.label("Play", "Pause")
+        device.stop()
+    restore(host, guest, restart_host=True)
+    after = {role: pss(device)["pid"] for role, device in zip(ROLES, devices, strict=True)}
+    require(all(before[role] != after[role] for role in ROLES),
+            "P-01 process restart did not change both PIDs")
+    checks["player_process_death_pids"] = {
+        role: {"before": before[role], "after": after[role]} for role in ROLES
+    }
+    for device in devices:
+        return_to_player(device)
+    if (state := media_state(host)) is None or state[0] != 3:
+        show_player_controls(host)
+        if host.has_label("Play"):
+            host.click("Play")
+    for device in devices:
+        wait_until(f"{device.serial}: player did not resume after process death",
+                   lambda: (state := media_state(device)) and state[0] == 3, timeout=40)
+    positions = {role: media_state(device)[1] for role, device in zip(ROLES, devices, strict=True)}
+    wait_until("restored player position did not advance",
+               lambda: all(media_state(device)[1] > positions[role] + 500
+                           for role, device in zip(ROLES, devices, strict=True)), timeout=25)
+    checks["restored_player_media_verified"] = True
+    checks["player_process_death_recovered"] = True
+
+
+def keyguard_showing(device):
+    return bool(re.search(r"(?:mKeyguardShowing|isStatusBarKeyguard|mShowingLockscreen|mIsShowing)=true"
+                          r"|^\s+showing=true\b", device.shell("dumpsys", "window", "policy"), re.M))
+
+
+def keyguard(device):
+    device.key("KEYCODE_SLEEP")
+    time.sleep(1)
+    device.key("KEYCODE_WAKEUP")
+    wait_until("Keyguard did not appear", lambda: keyguard_showing(device))
+
+
+def check_background_playback(host, checks):
+    show_player_controls(host)
+    host.click("Play")
+    wait_until("Player did not start before locking",
+               lambda: (state := media_state(host)) and state[0] == 3)
+    disabled = host.shell("locksettings", "get-disabled") == "true"
+    try:
+        if disabled:
+            host.shell("locksettings", "set-disabled", "false")
+        keyguard(host)
+        host.shell("cmd", "media_session", "dispatch", "pause")
+        wait_until("System media pause was not applied under keyguard",
+                   lambda: (state := media_state(host)) and state[0] == 2)
+        host.shell("cmd", "media_session", "dispatch", "play")
+        wait_until("System media play was not applied under keyguard",
+                   lambda: (state := media_state(host)) and state[0] == 3)
+        host.shell("cmd", "media_session", "dispatch", "pause")
+        checks["system_media_dispatch_under_keyguard"] = True
+    finally:
+        host.shell("wm", "dismiss-keyguard")
+        if disabled:
+            host.shell("locksettings", "set-disabled", "true")
+
+
+def check_notification_debug(devices, app, tests, policy):
+    payload = {"type": "debug instrumentation", "test": NOTIFICATION_STALE_TEST,
+               "app": artifact(app), "tests": artifact(tests), "results": {}}
+    for role, device in zip(ROLES, devices, strict=True):
+        device.install(app, upgrade=True)
+        device.install(tests, upgrade=True)
+        captured = device.shell("am", "instrument", "-w", "-r", "-e", "replyPhase", "capture", "-e", "class",
+                                NOTIFICATION_STALE_TEST + "#capturePreviousProcess", HISTORY_RUNNER)
+        require("OK (1 test)" in captured, f"{device.serial}: failed to capture process context")
+        device.shell("am", "force-stop", "dev.trainchat.debug")
+        output = device.shell("am", "instrument", "-w", "-r", "-e", "replyPhase", "verify", "-e", "class",
+                              NOTIFICATION_STALE_TEST + "#staleRoomAndProcessActionsAreRejectedAndNewReplyStillWorks",
+                              HISTORY_RUNNER, timeout=int(policy["history_storage"]["adb_watchdog_seconds"]))
+        encoded = re.search(r"^INSTRUMENTATION_STATUS: trainchat_notification_stale=(.+)$", output, re.M)
+        require("OK (1 test)" in output and encoded is not None,
+                f"{device.serial}: notification stale-action fixture failed")
+        result = json.loads(encoded[1])
+        require(all(result.get(key) is True for key in (
+            "notification_rendered", "stale_room_rejected", "stale_process_rejected",
+            "missing_context_rejected", "valid_context_dispatched",
+        )), f"{device.serial}: stale-action fixture did not pass every check")
+        payload["results"][role] = {"api": device.api, "test": NOTIFICATION_STALE_TEST, **result}
+    return payload
+
+
+def check_notifications(host, guest, checks, stale_fixture=None):
+    guest.key(3)
+    try:
+        wait_until("Guest activity did not leave the foreground", lambda: not re.search(
+            r"(?:topResumedActivity|mResumedActivity).*dev\.trainchat",
+            guest.shell("dumpsys", "activity", "activities")))
+        time.sleep(1)
+        check_notification_actions(host, guest, checks, stale_fixture)
+    finally:
+        guest.shell("cmd", "statusbar", "collapse")
+        guest.launch()
+
+
+def check_notification_actions(host, guest, checks, stale_fixture=None):
+    send_marker = "matrix-notification"
+    host.tap(host.composer())
+    host.enter(send_marker)
+    host.click("Send message")
+    wait_until("No message notification posted",
+               lambda: re.search(r"NotificationRecord.*pkg=dev\.trainchat.*id=1001",
+                                 guest.shell("dumpsys", "notification")))
+    disabled = guest.shell("locksettings", "get-disabled") == "true"
+    try:
+        if disabled:
+            guest.shell("locksettings", "set-disabled", "false")
+        keyguard(guest)
+        checks["keyguard_with_notification"] = True
+    finally:
+        guest.shell("wm", "dismiss-keyguard")
+        if disabled:
+            guest.shell("locksettings", "set-disabled", "true")
+    wait_until("Guest keyguard did not dismiss", lambda: not keyguard_showing(guest))
+    guest.shell("cmd", "statusbar", "expand-notifications")
+    guest.click("Reply", attempts=15, scroll=True)
+    editor = guest.find(lambda node: node.get("class") == "android.widget.EditText",
+                        "notification reply editor")
+    guest.tap(editor)
+    guest.enter("matrix-quick-reply")
+    guest.tap(guest.find(lambda node: node.get("resource-id", "").endswith("/remote_input_send"),
+                         "SystemUI send button"))
+    host.label("matrix-quick-reply")
+    assert_message_once(host, "matrix-quick-reply")
+    checks["quick_reply_reached_room"] = True
+    # A new notification is needed after SystemUI handles the previous reply.
+    host.tap(host.composer())
+    host.enter("matrix-notification-open")
+    host.click("Send message")
+    guest.shell("cmd", "statusbar", "expand-notifications")
+    guest.click("New message", attempts=15, scroll=True)
+    guest.label("matrix-notification-open")
+    checks["notification_opened_chat"] = True
+    checks["signed_stale_action_limit"] = (
+        "SystemUI may remove stale actions; receiver/gateway rejection is verified by debug instrumentation"
+    )
+    if stale_fixture is None:
+        raise RuntimeError("notification stale-action debug evidence is missing")
+    results = stale_fixture.get("results", {})
+    require(all(results.get(role, {}).get("stale_room_rejected") is True for role in ROLES),
+            "stale room quick reply was not rejected on both devices")
+    require(all(results.get(role, {}).get("stale_process_rejected") is True for role in ROLES),
+            "stale process quick reply was not rejected on both devices")
+    checks["stale_room_reply_rejected"] = True
+    checks["stale_process_reply_rejected"] = True
+    # A fresh valid notification and reply must continue to work after the stale checks.
+    guest.key(3)
+    wait_until("Guest activity did not leave the foreground again", lambda: not re.search(
+        r"(?:topResumedActivity|mResumedActivity).*dev\.trainchat",
+        guest.shell("dumpsys", "activity", "activities")))
+    host.tap(host.composer())
+    host.enter("matrix-notification-after-stale")
+    host.click("Send message")
+    wait_until("No second message notification posted",
+               lambda: re.search(r"NotificationRecord.*pkg=dev\.trainchat.*id=1001",
+                                 guest.shell("dumpsys", "notification")))
+    guest.shell("cmd", "statusbar", "expand-notifications")
+    guest.click("Reply", attempts=15, scroll=True)
+    editor = guest.find(lambda node: node.get("class") == "android.widget.EditText",
+                        "second notification reply editor")
+    guest.tap(editor)
+    guest.enter("matrix-quick-reply-after-stale")
+    guest.tap(guest.find(lambda node: node.get("resource-id", "").endswith("/remote_input_send"),
+                         "SystemUI send button"))
+    host.label("matrix-quick-reply-after-stale")
+    assert_message_once(host, "matrix-quick-reply-after-stale")
+    checks["new_reply_after_stale_actions"] = True
+
+
+def pss(device):
+    pid = device.shell("pidof", PACKAGE)
+    require(pid.isdecimal(), f"{device.serial}: missing app process")
+    result = device.shell("dumpsys", "meminfo", pid)
+    total = re.search(r"TOTAL PSS:\s+(\d+)", result) or re.search(r"^\s*TOTAL\s+(\d+)", result, re.M)
+    require(total is not None, f"{device.serial}: missing TOTAL PSS")
+    return {"pid": int(pid), "pss_kib": int(total[1])}
+
+
+def check_no_crash(device, start):
+    log = device.shell(f"logcat -b events -d -T {shlex.quote(start)} -s am_anr am_crash")
+    require(not any(re.search(r"\bdev\.trainchat(?=[,\]\s]|$)", line) for line in log.splitlines()),
+            f"{device.serial}: app crash or ANR during L-01")
+
+
+def measure_storage(devices, app, tests, policy):
+    history_policy = policy["history_storage"]
+    watchdog = int(history_policy["adb_watchdog_seconds"])
+    report = {"type": "debug instrumentation", "test": HISTORY_TEST,
+              "app": artifact(app), "tests": artifact(tests),
+              "comparison_budget_mib": int(history_policy["file_mib"]),
+              "policy": history_policy, "results": {}}
+    for role, device in zip(ROLES, devices, strict=True):
+        device.install(app, upgrade=True)
+        device.install(tests, upgrade=True)
+        output = device.shell("am", "instrument", "-w", "-r", "-e", "class", HISTORY_TEST,
+                              HISTORY_RUNNER, timeout=watchdog)
+        encoded = re.search(r"^INSTRUMENTATION_STATUS: trainchat_l01_history=(.+)$", output, re.M)
+        migrated = re.search(r"^INSTRUMENTATION_STATUS: trainchat_l01_migration=(.+)$", output, re.M)
+        require(re.search(r"OK \(\d+ tests?\)", output) and encoded is not None and migrated is not None,
+                f"{device.serial}: {HISTORY_TEST} did not complete both history measurements")
+        samples = json.loads(encoded[1])
+        migrations = json.loads(migrated[1])
+        require(isinstance(samples, list) and isinstance(migrations, list),
+                f"{device.serial}: history measurement payload is malformed")
+        require([sample.get("message_count") for sample in samples] == [1000, 2500, 5000],
+                f"{device.serial}: missing history workload")
+        for sample in samples:
+            sample["within_storage_budget"] = sample.get("encrypted_bytes", 0) <= history_policy["file_mib"] * 1024**2
+        report["results"][role] = {"api": device.api, "workloads": samples, "migration": migrations}
+    report["storage_decision"] = (
+        "Retain current format for the measured workloads"
+        if all(sample["within_storage_budget"] and sample.get("read", {}).get("outcome") == "completed"
+               and sample.get("write", {}).get("outcome") == "completed"
+               and sample.get("open", {}).get("outcome") == "completed"
+               and sample.get("messages_verified") is True and sample.get("photos_verified") is True
+               for role in report["results"].values() for sample in role["workloads"])
+        and all(item.get("migration", {}).get("outcome") == "completed"
+                and item.get("source_removed") is True and item.get("messages_verified") is True
+                and item.get("photos_verified") is True and item.get("verify_error") in (None, "")
+                for role in report["results"].values() for item in role["migration"])
+        else "A new format needs a migration that preserves user history"
+    )
+    return report
+
+
+def check_qr_fixture(devices, app, tests, policy):
+    payload = {"type": "debug instrumentation", "test": QR_TEST,
+               "app": artifact(app), "tests": artifact(tests), "results": {}}
+    for role, device in zip(ROLES, devices, strict=True):
+        device.install(app, upgrade=True)
+        device.install(tests, upgrade=True)
+        output = device.shell("am", "instrument", "-w", "-r", "-e", "class", QR_TEST, HISTORY_RUNNER,
+                              timeout=int(policy["history_storage"]["adb_watchdog_seconds"]))
+        encoded = re.search(r"^INSTRUMENTATION_STATUS: trainchat_qr_payload=(.*)$", output, re.M)
+        decoded = re.search(r"^INSTRUMENTATION_STATUS: trainchat_qr_decoded=(.*)$", output, re.M)
+        require("OK (1 test)" in output and encoded is not None and decoded is not None,
+                f"{device.serial}: QR UI round trip failed")
+        require(encoded[1].strip() and encoded[1] == decoded[1],
+                f"{device.serial}: decoded QR payload differs from the rendered payload")
+        payload_sha = hashlib.sha256(encoded[1].encode("utf-8")).hexdigest()
+        payload["results"][role] = {"api": device.api, "test": QR_TEST,
+                                    "render_and_decode": "passed", "round_trip": True,
+                                    "payload_sha256": payload_sha}
+    return payload
+
+
+def soak(devices, photo, seconds, every, output, checks):
+    host, guest = devices
+    checks.update(samples=[], exchanges=[])
+    starts = [device.shell("date", "+%m-%d\\ %H:%M:%S.000") for device in devices]
+    start = time.monotonic()
+    pids = {}
+    round_number = 0
+    while True:
+        for role, device in zip(ROLES, devices, strict=True):
+            sample = pss(device)
+            require(pids.setdefault(role, sample["pid"]) == sample["pid"],
+                    f"{role}: app process changed during L-01")
+            checks["samples"].append({"elapsed_s": round(time.monotonic() - start, 2),
+                                      "role": role, **sample})
+        for role, sender, recipient_role, recipient in (
+            ("host", host, "guest", guest),
+            ("guest", guest, "host", host),
+        ):
+            marker = f"soak-{role}-{round_number:03}"
+            exchange(sender, recipient, marker)
+            assert_message_once(recipient, marker)
+            checks["exchanges"].append({
+                "from": role, "to": recipient_role, "marker": marker, "delivered": True,
+                "elapsed_s": round(time.monotonic() - start, 2),
+            })
+        output.write()
+        if time.monotonic() >= start + seconds:
+            break
+        round_number += 1
+        time.sleep(max(0, min(start + round_number * every, start + seconds) - time.monotonic()))
+    checks["duration_s"] = round(time.monotonic() - start, 2)
+    checks["peak_pss_kib"] = {
+        role: max(sample["pss_kib"] for sample in checks["samples"] if sample["role"] == role)
+        for role in ROLES
+    }
+    for device, timestamp in zip(devices, starts, strict=True):
+        check_no_crash(device, timestamp)
+    checks["crash_or_anr"] = False
+    checks["crash_anr_checked_roles"] = list(ROLES)
+    output.write()
+    finish_soak_history(devices, photo, checks)
+    require(seconds >= 1800 and checks["duration_s"] >= 1800, "L-01 requires at least 1800 seconds")
+
+
+def finish_soak_history(devices, photo, checks, *, already_sent=False):
+    host, guest = devices
+    caption = "soak-history-photo"
+    original_pids = {}
+    for role in ROLES:
+        role_samples = [sample for sample in checks.get("samples", [])
+                        if isinstance(sample, dict) and sample.get("role") == role
+                        and type(sample.get("pid")) is int]
+        if role_samples:
+            original_pids[role] = role_samples[-1]["pid"]
+    if not already_sent:
+        send_photo(host, guest, caption, photo)
+    # Black-box persistence check. Exact encrypted I/O is measured separately under instrumentation.
+    time.sleep(5)
+    for device in devices:
+        device.stop()
+    opened = time.monotonic()
+    restore(host, guest, restart_host=True)
+    restored_pids = {
+        role: pss(device)["pid"] for role, device in zip(ROLES, devices, strict=True)
+    }
+    require(original_pids and all(restored_pids[role] != original_pids[role] for role in ROLES),
+            "L-01 restart did not change both process PIDs")
+    checks["restored_pids"] = restored_pids
+    for role, device in zip(ROLES, devices, strict=True):
+        device.label("Photo")
+        device.label(caption, scroll=True)
+        assert_message_once(device, caption)
+        checks.setdefault("restore_to_photo_ms", {})[role] = round((time.monotonic() - opened) * 1000)
+    checks["photo_reopened_on_both_devices"] = True
+
+
+def start_candidate(args, devices, evidence):
+    host, guest = devices
+    for device in devices:
+        device.install(args.candidate)
+        device.version_code(args.candidate_code)
+        device.installed_sha256(evidence.report["candidate"]["sha256"])
+        if device is host:
+            device.seed_permissions()
+        elif device.api >= 33:
+            device.grant("POST_NOTIFICATIONS")
+        device.shell("input", "keyevent", "KEYCODE_WAKEUP")
+        device.shell("wm", "dismiss-keyguard")
+        if args.photo:
+            seed_media(device, args.photo, "DCIM")
+        if args.video:
+            seed_media(device, args.video, "Movies")
+        if args.different_video and device is guest:
+            seed_media(device, args.different_video, "Movies")
+        device.launch()
+        device.label("Watch together")
+
+    code = create_room(host)
+
+    def permissions(checks):
+        guest.click("Rooms")
+        guest.click("Join")
+        guest.click("Don’t allow", "Don't allow")
+        guest.label("Requires Wi-Fi access")
+        checks["wifi_denial_ui"] = True
+        guest.click("Allow")
+        guest.click("Allow", "While using the app", "While using the app only")
+        guest.click("Don’t allow", "Don't allow")
+        guest.label("Need access to camera", scroll=True)
+        checks["camera_denied"] = True
+
+    if not evidence.row("C-02", "Deny Wi-Fi, grant on retry, deny camera and join by code",
+                        permissions, defer=True):
+        guest.seed_permissions()
+        guest.stop()
+        guest.launch()
+        open_join(guest)
+
+    def invalid_code(checks):
+        request_join(guest, "not-a-room")
+        guest.label("Room code not recognized", scroll=True)
+        checks["invalid_code_rejected"] = True
+
+    evidence.row("C-01", "Reject an invalid room code and join the same room on retry",
+                 invalid_code, defer=True)
+
+    def approval(checks):
+        request_join(guest, code)
+        host.label("Approve")
+        host.key(4)
+        guest.label("The host rejected the connection", attempts=20)
+        checks["approval_dismissed"] = True
+        guest.stop()
+        guest.launch()
+        guest.label("Watch together")
+        open_join(guest)
+        checks["join_process_death_reopened_home"] = True
+        request_join(guest, code)
+        host.label("Approve")
+        port = int(code.split("|", 2)[1])
+        pending = approved_socket_peers(host, port)
+        require(len(pending) == 1, "Expected one guest socket waiting for approval")
+        started = time.monotonic()
+        wait_until("Guest did not retry after approval timeout",
+                   lambda: approved_socket_peers(host, port) - pending, timeout=85)
+        elapsed = round(time.monotonic() - started, 2)
+        require(elapsed >= 45, "Approval exited before its timeout")
+        checks["approval_timeout_observed_s"] = elapsed
+        host.label("Approve", attempts=12)
+        checks["automatic_retry_observed"] = True
+
+    evidence.row("C-03", "Dismiss and time out approval before a successful retry", approval, defer=True)
+
+    def enter_room(checks):
+        if not host.has_label("Approve"):
+            request_join(guest, code, retry=True)
+        host.click("Approve")
+        chat(host, guest)
+        for role, sender, recipient in (("host", host, guest), ("guest", guest, host)):
+            exchange(sender, recipient, f"clean-{role}")
+        checks["text_bidirectional"] = True
+
+    connected = evidence.row("U-03", "Clean install, create/join and bidirectional text", enter_room)
+    if connected:
+        for row in ("C-01", "C-02", "C-03"):
+            evidence.complete(row, extra_checks={"retry_joined": True})
+    else:
+        for row in ("C-01", "C-02", "C-03"):
+            if evidence.report["rows"][row]["result"] != "failed":
+                evidence.report["rows"][row].update(
+                    result="failed", error="Successful retry was not observed")
+        evidence.write()
+    return connected
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--adb", default="adb")
+    parser.add_argument("--host")
+    parser.add_argument("--guest")
+    parser.add_argument("--candidate", type=Path, required=True)
+    parser.add_argument("--candidate-code", type=int, required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--photo", type=Path)
+    parser.add_argument("--video", type=Path)
+    parser.add_argument("--different-video", type=Path)
+    parser.add_argument("--skip-soak", action="store_true", help="diagnostic run; L-01 remains incomplete")
+    parser.add_argument("--history-app", type=Path)
+    parser.add_argument("--history-tests", type=Path)
+    parser.add_argument("--history-storage-budget-mib", type=int)
+    parser.add_argument("--policy", type=Path)
+    parser.add_argument("--source-commit")
+    parser.add_argument("--upgrade-evidence", type=Path, nargs="+", default=[])
+    parser.add_argument("--combine", type=Path, nargs="+", help="combine matrix reports for the same candidate")
+    parser.add_argument("--soak-seconds", type=int, default=1800)
+    parser.add_argument("--exchange-every", type=int, default=300)
+    args = parser.parse_args()
+    policy = load_policy(args.policy)
+    if (args.history_storage_budget_mib is not None and
+            args.history_storage_budget_mib != int(policy["history_storage"]["file_mib"])):
+        parser.error("history storage budget must be recorded in acceptance_policy.json")
+    if args.combine:
+        report = Evidence(args.output, args.candidate, (), args.candidate_code,
+                          source_commit=args.source_commit, policy_path=args.policy)
+        try:
+            combine_runs(report, args.combine, source_commit=args.source_commit)
+            attach_upgrades(report, args.upgrade_evidence)
+            report.finish()
+            validate_report(
+                report.report,
+                candidate=report.report["candidate"],
+                version_code=args.candidate_code,
+                expected_source_commit=args.source_commit,
+                policy=policy,
+            )
+        except FIXTURE_ERRORS as error:
+            print(str(error), file=sys.stderr)
+            report.finish(str(error))
+            return 1
+        return 0 if report.report["result"] == "passed" else 1
+    if not args.host or not args.guest:
+        parser.error("supply --host and --guest for AVD runs")
+    if args.host == args.guest or min(args.soak_seconds, args.exchange_every) <= 0:
+        parser.error("expected distinct emulators and positive soak intervals")
+    if bool(args.history_app) != bool(args.history_tests):
+        parser.error("supply both debug history APKs")
+    if args.different_video and (not args.video or args.different_video.name == args.video.name
+                                 or artifact(args.video)["sha256"] == artifact(args.different_video)["sha256"]):
+        parser.error("different-video must differ in name and content from video")
+    devices = tuple(Device(args.adb, serial) for serial in (args.host, args.guest))
+    if {device.api for device in devices} != {31, 36}:
+        parser.error("expected one API 31 emulator and one API 36 emulator")
+    for device in devices:
+        if device.shell("pm", "path", PACKAGE, optional=True):
+            parser.error(f"{device.serial} already contains {PACKAGE}; use a fresh emulator")
+    report = Evidence(args.output, args.candidate, devices, args.candidate_code,
+                      source_commit=args.source_commit, policy_path=args.policy)
+    error = None
+    try:
+        attach_upgrades(report, args.upgrade_evidence)
+        storage = None
+        if args.history_app:
+            try:
+                storage = measure_storage(devices, args.history_app, args.history_tests, policy)
+                report.report["rows"]["L-01"]["checks"]["large_history"] = storage
+            except FIXTURE_ERRORS as failure:
+                report.report["rows"]["L-01"]["checks"]["debug_error"] = str(failure)
+                print(str(failure), file=sys.stderr)
+            report.write()
+            try:
+                qr = check_qr_fixture(devices, args.history_app, args.history_tests, policy)
+                report.report["rows"]["C-01"]["checks"]["qr_fixture"] = qr
+            except FIXTURE_ERRORS as failure:
+                report.report["rows"]["C-01"]["checks"]["qr_fixture_error"] = str(failure)
+                print(str(failure), file=sys.stderr)
+            try:
+                notification_fixture = check_notification_debug(devices, args.history_app, args.history_tests, policy)
+                report.report["rows"]["N-01"]["checks"]["stale_action_fixture"] = notification_fixture
+            except FIXTURE_ERRORS as failure:
+                report.report["rows"]["N-01"]["checks"]["stale_action_fixture_error"] = str(failure)
+                print(str(failure), file=sys.stderr)
+            report.write()
+        if start_candidate(args, devices, report):
+            host, guest = devices
+            if args.photo and not args.skip_soak:
+                def long_session(checks):
+                    require(storage is not None, "L-01 is missing the large-history measurements")
+                    validate_storage(storage, report.report["roles"], report.policy)
+                    soak(devices, args.photo, args.soak_seconds, args.exchange_every, report, checks)
+                    validate_soak_checks(checks, report.report["roles"], report.policy)
+                    checks["storage_source"] = report.path.name
+                    checks["soak_source"] = report.path.name
+
+                report.row("L-01", "30-minute session, periodic delivery, peak PSS and photo after relaunch",
+                           long_session)
+            n01_started = report.row("N-01", "Receive under keyguard, quick reply and open Chat via notification",
+                                     lambda checks: check_notifications(
+                                         host, guest, checks,
+                                         report.report["rows"]["N-01"]["checks"].get("stale_action_fixture"),
+                                     ), defer=True)
+            started = False
+            if args.video:
+                started = report.row("P-01", "Two-client play, pause, seek, fullscreen and rotation",
+                                     lambda checks: check_player(host, guest, args.video, checks), defer=True)
+                if started and n01_started:
+                    result = report.report["rows"]["N-01"]
+                    report.row("N-01", result["expected"] + " and system media controls under keyguard",
+                               lambda checks: check_background_playback(host, checks))
+                elif n01_started:
+                    result = report.report["rows"]["N-01"]
+                    result.update(result="incomplete",
+                                  reason="System media controls under keyguard require a successful P-01 player scenario")
+                    report.write()
+                if started and args.different_video:
+                    report.row("P-02", "Observe file mismatch and recover with a shared video",
+                               lambda checks: check_mismatch(host, guest, args.video, args.different_video, checks))
+            elif n01_started:
+                result = report.report["rows"]["N-01"]
+                result.update(result="incomplete",
+                              reason="System media controls under keyguard require --video")
+                report.write()
+            if args.video:
+                reconnected = report.row(
+                    "C-04", "Guest Wi-Fi loss, queued chat and playback recovery without duplicates",
+                    lambda checks: check_reconnect(host, guest, checks, args.video),
+                )
+            else:
+                result = report.report["rows"]["C-04"]
+                result.update(expected="Guest Wi-Fi loss, queued chat and playback recovery without duplicates",
+                              source=report.path.name, result="running", checks={})
+                report.write()
+                try:
+                    check_reconnect(host, guest, result["checks"], None)
+                except FIXTURE_ERRORS as failure:
+                    result.update(result="failed", error=str(failure))
+                    print(f"C-04: {failure}", file=sys.stderr, flush=True)
+                else:
+                    result.update(result="incomplete", reason="Playback recovery check requires --video")
+                report.write()
+                reconnected = result.get("result") == "passed"
+            if reconnected:
+                for device in (host, guest):
+                    if device.has_label("Back"):
+                        device.click("Back")
+            else:
+                for device in devices:
+                    device.stop()
+                restore(host, guest, restart_host=True)
+            if started and args.photo:
+                report.row("M-01", "Reply, react, edit, delete, send a photo and return to video",
+                           lambda checks: check_chat_from_player(host, guest, args.photo, checks))
+            if started:
+                for device in (host, guest):
+                    return_to_player(device)
+                result = report.report["rows"]["P-01"]
+                report.row("P-01", result["expected"] + " and relaunch after player process death",
+                           lambda checks: check_player_relaunch(host, guest, devices, checks))
+    except (*FIXTURE_ERRORS, KeyboardInterrupt) as failure:
+        error = str(failure) or "Interrupted"
+        print(error, file=sys.stderr)
+    finally:
+        report.finish(error)
+    return 0 if report.report["result"] == "passed" else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

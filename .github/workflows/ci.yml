@@ -169,6 +169,7 @@ jobs:
           name: instrumentation-results-${{ matrix.api-level }}-${{ github.run_attempt }}
           path: |
             app/build/outputs/androidTest-results/**
+            app/build/outputs/acceptance/**
             baselineprofile/build/outputs/androidTest-results/**
             baselineprofile/build/outputs/connected_android_test_additional_output/**
             baselineprofile/build/reports/androidTests/**

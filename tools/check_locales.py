@@ -7,7 +7,7 @@ import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-PLACEHOLDER = re.compile(r"%(?:\d+\$)?[sd]")
+PLACEHOLDER = re.compile(r"%%|%(?:\d+\$)?(?:\.\d+)?[sdf]")
 CYRILLIC_STRING = r'"[^"\n]*[А-Яа-яЁё][^"\n]*"'
 HARDCODED_UI_PATTERNS = (
     # Android UI/notification APIs that must take strings from resources.
@@ -18,6 +18,7 @@ HARDCODED_UI_PATTERNS = (
     re.compile(r"NotificationChannel\(\s*[^,\n]+,\s*" + CYRILLIC_STRING),
     re.compile(r"SystemEventKind\.\w+\s*->\s*" + CYRILLIC_STRING),
     re.compile(r"setFailure\([^)\n]*" + CYRILLIC_STRING),
+    re.compile(r"ClipData\.newPlainText\(\s*" + CYRILLIC_STRING),
 )
 
 

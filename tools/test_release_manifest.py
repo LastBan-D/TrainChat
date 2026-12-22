@@ -1,3 +1,5 @@
+import copy
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -9,55 +11,514 @@ import unittest
 import zipfile
 
 from release_manifest import R8_MAPPING
+from release_report import PUBLISHED_BASELINES
 
 
-MANIFEST = Path(__file__).with_name("release_manifest.py").resolve()
+TOOLS = Path(__file__).resolve().parent
+MANIFEST = TOOLS / "release_manifest.py"
+BUILD_RECORD = TOOLS / "release_build_record.py"
+
+
+def artifact_bytes(data: bytes):
+    return {"bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
 
 
 class PublicationManifestTest(unittest.TestCase):
-    def test_annotated_tag_binds_candidate_bytes_and_source(self):
-        with tempfile.TemporaryDirectory() as temp:
-            repo = Path(temp)
+    def make_repo(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        repo = Path(directory.name)
+        self.git_repo = repo
 
-            def git(*args):
-                return subprocess.check_output(["git", *args], cwd=repo, text=True).strip()
+        def git(*args):
+            return subprocess.check_output(["git", *args], cwd=repo, text=True).strip()
 
-            git("init", "-q")
-            git("config", "user.email", "release-test@example.invalid")
-            git("config", "user.name", "Release test")
-            (repo / "apk").write_bytes(b"apk")
-            (repo / "mapping").write_bytes(b"mapping")
-            with zipfile.ZipFile(repo / "aab", "w") as bundle:
-                bundle.writestr(R8_MAPPING, b"mapping")
-            git("add", ".")
-            git("commit", "-qm", "Candidate")
-            common = ["--apk", "apk", "--version", "2.4.2", "--version-code", "38",
-                      "--certificate", "a" * 64]
+        git("init", "-q")
+        git("config", "user.email", "release-test@example.invalid")
+        git("config", "user.name", "Release test")
+        (repo / ".gitignore").write_text("/dist/\n*.apk\n*.aab\n*.log\nmapping.txt\n", encoding="utf-8")
+        (repo / "app").mkdir()
+        (repo / "app" / "build.gradle.kts").write_text(
+            'android { defaultConfig { versionCode = 38\n versionName = "2.4.2" } }\n',
+            encoding="utf-8",
+        )
+        apk = repo / "app-release.apk"
+        apk.write_bytes(b"apk")
+        aab = repo / "app-release.aab"
+        with zipfile.ZipFile(aab, "w") as bundle:
+            bundle.writestr(R8_MAPPING, b"mapping")
+        mapping = repo / "mapping.txt"
+        mapping.write_bytes(b"mapping")
+        debug_app = repo / "app-debug.apk"
+        debug_app.write_bytes(b"debug-app")
+        debug_tests = repo / "app-debug-androidTest.apk"
+        debug_tests.write_bytes(b"debug-tests")
+        git("add", ".")
+        git("commit", "-qm", "Candidate")
+        commit = git("rev-parse", "HEAD")
+        dist = repo / "dist"
+        dist.mkdir()
+        record = dist / "build.json"
+        (dist / "gradle.log").write_text("BUILD SUCCESSFUL\n", encoding="utf-8")
+        before = subprocess.run(
+            [sys.executable, str(BUILD_RECORD), "before", "--output", str(record),
+             "--version", "2.4.2", "--version-code", "38", "--certificate", "a" * 64,
+              "--build-log", "dist/gradle.log"], cwd=repo, capture_output=True, text=True)
+        self.assertEqual(before.returncode, 0, before.stderr)
+        for path in (apk, aab, mapping, debug_app, debug_tests, dist / "gradle.log"):
+            path.write_bytes(path.read_bytes())
+        finish = subprocess.run(
+            [sys.executable, str(BUILD_RECORD), "finish", "--record", str(record),
+             "--apk", str(apk), "--aab", str(aab), "--mapping", str(mapping),
+             "--debug-app", str(debug_app), "--debug-tests", str(debug_tests)],
+            cwd=repo, capture_output=True, text=True)
+        self.assertEqual(finish.returncode, 0, finish.stderr)
+        completed = json.loads(record.read_text(encoding="utf-8"))
+        completed["build_mode"] = "isolated-gradle"
+        record.write_text(json.dumps(completed), encoding="utf-8")
+        report = self.valid_report(artifact_bytes(b"apk"), artifact_bytes(b"debug-app"),
+                                   artifact_bytes(b"debug-tests"), commit)
+        acceptance = dist / "acceptance.json"
+        acceptance.write_text(json.dumps(report), encoding="utf-8")
+        return repo, commit, apk, aab, mapping, record, acceptance
 
-            def command(mode, *extra):
-                return subprocess.run([sys.executable, str(MANIFEST), mode, *common, *extra],
-                                      cwd=repo, capture_output=True, text=True)
+    def valid_report(self, candidate, debug_app, debug_tests, commit):
+        roles = {"host": {"serial": "emulator-31", "api": 31},
+                 "guest": {"serial": "emulator-36", "api": 36}}
+        api_by_role = {"host": 31, "guest": 36}
+        phase = {"outcome": "completed", "elapsed_ms": 1000.0,
+                 "initial_pss_kib": 100000, "sampled_peak_pss_kib": 110000, "sample_count": 10}
+        migration = [
+            {"format": fmt, "message_count": 5000, "photo_count": 500,
+             "source_bytes": 1024 * 1024, "encrypted_bytes": 1024 * 1024,
+             "migration": dict(phase, elapsed_ms=1000.0), "source_removed": True,
+             "messages_verified": True, "photos_verified": True, "verify_error": None}
+            for fmt in ("2.3.3-single-file", "2.4.1-per-room")
+        ]
+        storage = {
+            "type": "debug instrumentation", "test": "dev.trainchat.data.LargeHistoryMeasurementTest",
+            "app": debug_app, "tests": debug_tests,
+            "results": {role: {"api": api_by_role[role], "workloads": [
+                {"message_count": count, "photo_count": count // 10,
+                 "encrypted_bytes": 1024 * 1024, "open": dict(phase), "write": dict(phase),
+                 "read": dict(phase), "messages_verified": True, "photos_verified": True,
+                 "within_storage_budget": True}
+                for count in (1000, 2500, 5000)], "migration": copy.deepcopy(migration)}
+                for role in ("host", "guest")},
+        }
+        samples = []
+        exchanges = []
+        for index, role in enumerate(("host", "guest")):
+            for moment in range(0, 1801, 300):
+                samples.append({"elapsed_s": float(moment), "role": role, "pid": 100 + index,
+                                "pss_kib": 1000 + moment})
+        for round_number in range(6):
+            for role, other, offset in (("host", "guest", 10), ("guest", "host", 11)):
+                exchanges.append({
+                    "from": role, "to": other, "marker": f"soak-{role}-{round_number:03}",
+                    "elapsed_s": float(offset + 300 * round_number), "delivered": True,
+                })
+        soak = {
+            "duration_s": 1801.0, "samples": samples, "exchanges": exchanges,
+            "peak_pss_kib": {"host": 2800, "guest": 2800}, "crash_or_anr": False,
+            "crash_anr_checked_roles": ["host", "guest"],
+            "photo_reopened_on_both_devices": True,
+            "restored_pids": {"host": 501, "guest": 502},
+            "restore_to_photo_ms": {"host": 1000, "guest": 1100},
+        }
+        all_items = ["text", "photos", "reactions", "settings", "recent rooms"]
+        candidate_identity = {"installed_code": 38, "installed_sha256": candidate["sha256"]}
 
-            result = command("create", "--aab", "aab", "--mapping", "mapping")
-            self.assertEqual(result.returncode, 0, result.stderr)
-            manifest = json.loads(result.stdout)
-            self.assertEqual(manifest["source_commit"], git("rev-parse", "HEAD"))
-            git("tag", "v2.4.2")
-            self.assertNotEqual(command("verify-tag").returncode, 0)
-            git("tag", "-d", "v2.4.2")
-            git("tag", "-a", "v2.4.2", "-m", result.stdout.strip())
-            verified = command("verify-tag")
-            self.assertEqual(verified.returncode, 0, verified.stderr)
-            self.assertEqual(verified.stdout.strip(), manifest["artifacts"]["apk"]["sha256"])
-            (repo / "apk").write_bytes(b"bad")
-            self.assertIn("SHA-256 differs", command("verify-tag").stderr)
-            self.assertNotEqual(command("create", "--aab", "aab", "--mapping", "mapping").returncode, 0)
-            git("commit", "-qam", "Different candidate")
-            self.assertIn("annotated tag for this checkout", command("verify-tag").stderr)
-            (repo / "mapping").write_bytes(b"wrong mapping")
-            git("commit", "-qam", "Mismatched mapping fixture")
-            mismatched = command("create", "--aab", "aab", "--mapping", "mapping")
-            self.assertIn("Mapping differs", mismatched.stderr)
+        def upgrade_run(role):
+            legacy = role == "legacy"
+            baseline = PUBLISHED_BASELINES["233" if legacy else "241"]
+            baseline_identity = {"installed_code": baseline["version_code"],
+                                 "installed_sha256": baseline["sha256"]}
+            identities = {name: dict(candidate_identity) for name in ("host", "guest")}
+            phases = {
+                "reopen": {"roles": {name: {**identities[name], "data_items": list(all_items)}
+                                     for name in ("host", "guest")}},
+                "restart": {"roles": {name: {**identities[name], "data_items": list(all_items)}
+                                      for name in ("host", "guest")}},
+            }
+            if not legacy:
+                mixed_roles = {name: dict(candidate_identity if name == role else baseline_identity)
+                               for name in ("host", "guest")}
+                mixed_exchanges = []
+                for sender, receiver in (("host", "guest"), ("guest", "host")):
+                    mixed_exchanges.append({
+                        "from": sender, "to": receiver, "marker": f"acceptance-mixed-{sender}",
+                        "delivered": True,
+                        "sender_code": mixed_roles[sender]["installed_code"],
+                        "sender_sha256": mixed_roles[sender]["installed_sha256"],
+                        "receiver_code": mixed_roles[receiver]["installed_code"],
+                        "receiver_sha256": mixed_roles[receiver]["installed_sha256"],
+                    })
+                phases["mixed"] = {"roles": mixed_roles, "exchanges": mixed_exchanges}
+            return {
+                "schema": 1, "result": "passed", "preserved_data": list(all_items),
+                "roles": copy.deepcopy(roles), "candidate": copy.deepcopy(candidate),
+                "candidate_code": 38,
+                "baseline": {k: baseline[k] for k in ("bytes", "sha256")},
+                "baseline_code": baseline["version_code"],
+                "first_upgrade": None if legacy else role,
+                "legacy_233": legacy, "phases": phases,
+            }
+        upgrades = {role: upgrade_run(role) for role in ("host", "guest", "legacy")}
+        qr = {"type": "debug instrumentation", "test": "dev.trainchat.PairingQrAcceptanceTest",
+              "app": debug_app, "tests": debug_tests,
+              "results": {role: {"api": api_by_role[role], "test": "dev.trainchat.PairingQrAcceptanceTest",
+                                 "render_and_decode": "passed",
+                                 "round_trip": True, "payload_sha256": "c" * 64}
+                          for role in ("host", "guest")}}
+        notification = {"type": "debug instrumentation",
+                        "test": "dev.trainchat.notify.NotificationStaleReplyTest",
+                        "app": debug_app, "tests": debug_tests,
+                        "results": {role: {"api": api_by_role[role],
+                                           "test": "dev.trainchat.notify.NotificationStaleReplyTest",
+                                           "previous_pid": 101, "current_pid": 202, "notification_rendered": True, "stale_room_rejected": True,
+                                           "stale_process_rejected": True, "missing_context_rejected": True,
+                                           "valid_context_dispatched": True}
+                                    for role in ("host", "guest")}}
+        pids = {"host": {"before": 101, "after": 201}, "guest": {"before": 102, "after": 202}}
+        checks = {
+            "U-01": {"upgrade_runs": upgrades},
+            "U-02": {"upgrade_runs": {key: upgrades[key] for key in ("host", "guest")}},
+            "U-03": {"text_bidirectional": True},
+            "C-01": {"invalid_code_rejected": True, "retry_joined": True, "qr_fixture": qr},
+            "C-02": {"wifi_denial_ui": True, "camera_denied": True, "retry_joined": True},
+            "C-03": {"approval_dismissed": True, "approval_timeout_observed_s": 50.0,
+                     "automatic_retry_observed": True, "retry_joined": True},
+            "C-04": {"disconnection_observed": True, "offline_message_enqueued": True,
+                     "queued_offline_delivered_once": True,
+                     "bidirectional_recovery_without_visible_duplicates": True,
+                     "playback_resynchronized": True},
+            "P-01": {"play_on_both_media_sessions": True, "play_pause_both_media_sessions": True,
+                     "video_position_advances": True, "player_replacement_verified": True,
+                     "replacement_frame_markers": {role: ["trainchat_video_frame_1", "trainchat_video_frame_2"] for role in ("host", "guest")},
+                     "player_process_death_recovered": True, "restored_player_media_verified": True,
+                    "fullscreen_survived_rotation": True,
+                     "seek_position_ms": {"host": 5000, "guest": 5200},
+                     "player_process_death_pids": pids},
+            "P-02": {"different_files_visible": True, "local_controls_isolated": True,
+                     "remote_commands_ignored": True, "matched_file_in_sync": True},
+            "M-01": {"edit": True, "reaction": True, "reply": True, "delete": True, "photo": True,
+                     "returned_to_video": True, "chat_process_death_recovered": True,
+                     "chat_process_death_pids": pids},
+            "N-01": {"keyguard_with_notification": True, "quick_reply_reached_room": True,
+                     "notification_opened_chat": True, "stale_room_reply_rejected": True,
+                     "stale_process_reply_rejected": True, "new_reply_after_stale_actions": True,
+                     "system_media_dispatch_under_keyguard": True,
+                     "signed_stale_action_limit": "SystemUI may remove stale actions; debug fixture verifies rejection",
+                     "stale_action_fixture": notification},
+            "L-01": {**soak, "large_history": storage},
+        }
+        return {
+            "schema": 3, "candidate": candidate, "version_code": 38, "source_commit": commit,
+            "scope": "manifest test", "started_at": "2026-12-21T10:00:00+00:00", "roles": roles,
+            "rows": {row: {"result": "passed", "expected": f"expected {row}",
+                           "source": "acceptance.json", "checks": checks[row]} for row in checks},
+            "result": "passed",
+        }
+
+    def command(self, repo, *args):
+        return subprocess.run([sys.executable, str(MANIFEST), *args], cwd=repo,
+                              capture_output=True, text=True)
+
+    def create_args(self, apk, aab, mapping, record, acceptance):
+        return ["create", "--apk", str(apk), "--aab", str(aab), "--mapping", str(mapping),
+                "--build-record", str(record), "--acceptance", str(acceptance),
+                "--version", "2.4.2", "--version-code", "38", "--certificate", "a" * 64]
+
+    def test_annotated_tag_binds_candidate_build_record_and_acceptance(self):
+        repo, commit, apk, aab, mapping, record, acceptance = self.make_repo()
+        first = self.command(repo, *self.create_args(apk, aab, mapping, record, acceptance))
+        self.assertEqual(first.returncode, 0, first.stderr)
+        manifest = json.loads(first.stdout)
+        self.assertEqual(manifest["source_commit"], commit)
+        self.assertEqual(manifest["artifacts"]["apk"], artifact_bytes(b"apk"))
+        self.assertEqual(manifest["build_record"], artifact_bytes(record.read_bytes()))
+        self.assertEqual(manifest["acceptance"], artifact_bytes(acceptance.read_bytes()))
+        second = self.command(repo, *self.create_args(apk, aab, mapping, record, acceptance))
+        self.assertEqual(first.stdout, second.stdout)
+        git = lambda *args: subprocess.check_output(["git", *args], cwd=repo, text=True).strip()
+        git("tag", "v2.4.2")
+        verify_args = ["verify-tag", "--apk", str(apk), "--version", "2.4.2",
+                       "--version-code", "38", "--certificate", "a" * 64]
+        self.assertNotEqual(self.command(repo, *verify_args).returncode, 0)
+        git("tag", "-d", "v2.4.2")
+        git("tag", "-a", "v2.4.2", "-m", first.stdout.strip())
+        verified = self.command(repo, *verify_args)
+        self.assertEqual(verified.returncode, 0, verified.stderr)
+        self.assertEqual(verified.stdout.strip(), manifest["artifacts"]["apk"]["sha256"])
+        git("tag", "-d", "v2.4.2")
+        incomplete = dict(manifest)
+        incomplete.pop("acceptance")
+        git("tag", "-a", "v2.4.2", "-m", json.dumps(incomplete, separators=(",", ":")))
+        missing_evidence = self.command(repo, *verify_args)
+        self.assertNotEqual(missing_evidence.returncode, 0)
+        self.assertIn("evidence record: acceptance", missing_evidence.stderr)
+        git("tag", "-d", "v2.4.2")
+        git("tag", "-a", "v2.4.2", "-m", first.stdout.strip())
+        apk.write_bytes(b"APK")  # same length, different bytes
+        self.assertIn("SHA-256 differs", self.command(repo, *verify_args).stderr)
+        self.assertNotEqual(self.command(repo, *self.create_args(apk, aab, mapping, record, acceptance)).returncode, 0)
+        git("commit", "-q", "--allow-empty", "-m", "Different candidate")
+        self.assertIn("annotated tag for this checkout", self.command(repo, *verify_args).stderr)
+
+    def test_isolated_build_records_fixture_artifacts_and_rejects_reused_output(self):
+        repo = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, repo, True)
+
+        def git(*args):
+            return subprocess.check_output(["git", *args], cwd=repo, text=True).strip()
+
+        git("init", "-q")
+        git("config", "user.email", "release-test@example.invalid")
+        git("config", "user.name", "Release test")
+        (repo / ".gitignore").write_text("/dist/\n", encoding="utf-8")
+        (repo / "app").mkdir()
+        (repo / "app" / "build.gradle.kts").write_text(
+            'android { defaultConfig { versionCode = 38\n versionName = "2.4.2" } }\n',
+            encoding="utf-8",
+        )
+        fixtures = repo / "fixtures"
+        fixtures.mkdir()
+        (fixtures / "app-release.apk").write_bytes(b"apk-fixture")
+        with zipfile.ZipFile(fixtures / "app-release.aab", "w") as bundle:
+            bundle.writestr(R8_MAPPING, b"mapping-fixture")
+        (fixtures / "mapping.txt").write_bytes(b"mapping-fixture")
+        (fixtures / "app-debug.apk").write_bytes(b"debug-app-fixture")
+        (fixtures / "app-debug-androidTest.apk").write_bytes(b"debug-tests-fixture")
+        fake_gradle = repo / "fake_gradle.py"
+        fake_gradle.write_text(
+            "import os, pathlib, shutil, sys\n"
+            "out = pathlib.Path(os.environ['TRAINCHAT_BUILD_OUTPUT']) / 'app' / 'outputs'\n"
+            "items = {\n"
+            "  'apk/release/app-release.apk': 'app-release.apk',\n"
+            "  'bundle/release/app-release.aab': 'app-release.aab',\n"
+            "  'mapping/release/mapping.txt': 'mapping.txt',\n"
+            "  'apk/debug/app-debug.apk': 'app-debug.apk',\n"
+            "  'apk/androidTest/debug/app-debug-androidTest.apk': 'app-debug-androidTest.apk',\n"
+            "}\n"
+            "for target, source in items.items():\n"
+            "    destination = out / target\n"
+            "    destination.parent.mkdir(parents=True, exist_ok=True)\n"
+            "    shutil.copyfile(pathlib.Path('fixtures') / source, destination)\n"
+            "print('BUILD SUCCESSFUL')\n",
+            encoding="utf-8",
+        )
+        unix = repo / "gradlew"
+        unix.write_text(f'#!/bin/sh\nexec "{sys.executable}" fake_gradle.py "$@"\n', encoding="utf-8")
+        unix.chmod(0o755)
+        windows = repo / "gradlew.bat"
+        windows.write_text(f'@echo off\r\n"{sys.executable}" fake_gradle.py %*\r\n', encoding="utf-8")
+        git("add", ".")
+        git("commit", "-qm", "Candidate with isolated build fixture")
+        commit = git("rev-parse", "HEAD")
+        record = repo / "dist" / "build.json"
+        build_args = [sys.executable, str(BUILD_RECORD), "build", "--output", str(record),
+                      "--version", "2.4.2", "--version-code", "38", "--certificate", "a" * 64]
+        built = subprocess.run(build_args, cwd=repo, capture_output=True, text=True)
+        self.assertEqual(built.returncode, 0, built.stderr)
+        completed = json.loads(record.read_text(encoding="utf-8"))
+        self.assertEqual("isolated-gradle", completed["build_mode"])
+        self.assertEqual(commit, completed["source_commit"])
+        self.assertEqual(artifact_bytes(b"apk-fixture"), completed["artifacts"]["apk"])
+        self.assertEqual(artifact_bytes(b"mapping-fixture"), completed["artifacts"]["mapping"])
+        self.assertEqual(artifact_bytes(b"debug-app-fixture"), completed["artifacts"]["debug_app"])
+        self.assertEqual(artifact_bytes(b"debug-tests-fixture"), completed["artifacts"]["debug_tests"])
+        outputs = repo / "dist" / "build-outputs" / "app" / "outputs"
+        for relative, data in (
+            ("apk/release/app-release.apk", b"apk-fixture"),
+            ("bundle/release/app-release.aab", (fixtures / "app-release.aab").read_bytes()),
+            ("mapping/release/mapping.txt", b"mapping-fixture"),
+            ("apk/debug/app-debug.apk", b"debug-app-fixture"),
+            ("apk/androidTest/debug/app-debug-androidTest.apk", b"debug-tests-fixture"),
+        ):
+            self.assertEqual(data, (outputs / relative).read_bytes())
+        receipt = self.valid_report(artifact_bytes(b"apk-fixture"), artifact_bytes(b"debug-app-fixture"),
+                                    artifact_bytes(b"debug-tests-fixture"), commit)
+        acceptance = repo / "dist" / "acceptance.json"
+        acceptance.write_text(json.dumps(receipt), encoding="utf-8")
+        created = self.command(
+            repo, "create", "--apk", str(outputs / "apk/release/app-release.apk"),
+            "--aab", str(outputs / "bundle/release/app-release.aab"),
+            "--mapping", str(outputs / "mapping/release/mapping.txt"),
+            "--build-record", str(record), "--acceptance", str(acceptance),
+            "--version", "2.4.2", "--version-code", "38", "--certificate", "a" * 64,
+        )
+        self.assertEqual(created.returncode, 0, created.stderr)
+        manifest = json.loads(created.stdout)
+        self.assertEqual(commit, manifest["source_commit"])
+        original_record = record.read_bytes()
+        reused = subprocess.run(build_args, cwd=repo, capture_output=True, text=True)
+        self.assertNotEqual(reused.returncode, 0)
+        self.assertEqual(original_record, record.read_bytes())
+
+    def test_rejects_manually_finished_build_record(self):
+        repo, _, apk, aab, mapping, record, acceptance = self.make_repo()
+        completed = json.loads(record.read_text(encoding="utf-8"))
+        completed.pop("build_mode")
+        record.write_text(json.dumps(completed), encoding="utf-8")
+        result = self.command(repo, *self.create_args(apk, aab, mapping, record, acceptance))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("requires an isolated Gradle build record", result.stderr)
+
+    def test_rejects_incomplete_wrong_and_tampered_evidence(self):
+        repo, commit, apk, aab, mapping, record, acceptance = self.make_repo()
+        base_args = self.create_args(apk, aab, mapping, record, acceptance)
+
+        def expect_rejected(args, pattern):
+            result = self.command(repo, *args)
+            self.assertNotEqual(result.returncode, 0, result.stdout)
+            self.assertRegex(result.stderr, pattern)
+
+        expect_rejected(["create", "--apk", str(apk), "--version", "2.4.2",
+                         "--version-code", "38", "--certificate", "a" * 64], "requires")
+        bad_record = repo / "dist" / "bad-build.json"
+        bad_record.write_text("{not json", encoding="utf-8")
+        expect_rejected(self.create_args(apk, aab, mapping, bad_record, acceptance),
+                        "Could not read build record")
+        bad_record.write_text(json.dumps({"schema": 99}), encoding="utf-8")
+        expect_rejected(self.create_args(apk, aab, mapping, bad_record, acceptance),
+                        "schema|missing")
+        original_record = json.loads(record.read_text(encoding="utf-8"))
+        for patch, pattern in (
+            ({"source_commit": "0" * 40}, "source_commit"),
+            ({"version": "2.4.3"}, "version"),
+            ({"certificate_sha256": "b" * 64}, "certificate"),
+        ):
+            broken = copy.deepcopy(original_record)
+            broken.update(patch)
+            bad_record.write_text(json.dumps(broken), encoding="utf-8")
+            expect_rejected(self.create_args(apk, aab, mapping, bad_record, acceptance), pattern)
+        mixed = copy.deepcopy(original_record)
+        mixed["artifacts"]["aab"]["sha256"] = "d" * 64
+        bad_record.write_text(json.dumps(mixed), encoding="utf-8")
+        expect_rejected(self.create_args(apk, aab, mapping, bad_record, acceptance),
+                        "Build record artifact mismatch: aab")
+        bad_acceptance = repo / "dist" / "bad-acceptance.json"
+        bad_acceptance.write_text("{bad", encoding="utf-8")
+        expect_rejected(self.create_args(apk, aab, mapping, record, bad_acceptance),
+                        "Could not read acceptance")
+        report = json.loads(acceptance.read_text(encoding="utf-8"))
+        for mutate, pattern in (
+            (lambda r: r["rows"]["P-02"].update(result="failed", error="failed"), "not passed"),
+            (lambda r: r["rows"]["P-02"]["checks"].pop("matched_file_in_sync"), "P-02"),
+            (lambda r: r.update(result="passed", rows={**{k: v for k, v in r["rows"].items() if k != "P-02"},
+                                                       "P-02": {"result": "failed", "error": "x"}}), "not passed|failed"),
+            (lambda r: r["rows"]["C-01"]["checks"]["qr_fixture"]["results"]["guest"].update(
+                render_and_decode="failed"), "QR"),
+            (lambda r: r["rows"]["C-01"]["checks"]["qr_fixture"].update(
+                app={"bytes": 1, "sha256": "e" * 64}), "debug artifact identity"),
+            (lambda r: r.update(version_code=37), "version_code"),
+            (lambda r: r.update(schema=1), "schema"),
+            (lambda r: r.update(schema=2), "schema"),
+            (lambda r: r["rows"]["L-01"]["checks"]["exchanges"][0].update(delivered=False), "delivered"),
+            (lambda r: r["rows"]["L-01"]["checks"]["exchanges"].clear(), "timed exchanges"),
+            (lambda r: r["rows"]["U-01"]["checks"]["upgrade_runs"]["host"]["phases"].pop("restart"),
+                         "missing required phases"),
+            (lambda r: r["rows"]["U-01"]["checks"]["upgrade_runs"]["guest"]["phases"]["reopen"]
+             ["roles"]["guest"]["data_items"].remove("photos"), "missing preserved data evidence"),
+        ):
+            broken_report = copy.deepcopy(report)
+            mutate(broken_report)
+            bad_acceptance.write_text(json.dumps(broken_report), encoding="utf-8")
+            expect_rejected(self.create_args(apk, aab, mapping, record, bad_acceptance), pattern)
+        # Changed bytes with equal size are rejected through the recorded artifact.
+        apk.write_bytes(b"apx")
+        expect_rejected(base_args, "artifact mismatch: apk")
+        apk.write_bytes(b"apk")
+        # Mismatched external mapping versus embedded R8 mapping.
+        mapping.write_bytes(b"mappinG")
+        expect_rejected(base_args, "artifact mismatch: mapping")
+        mapping.write_bytes(b"mapping")
+        # A dirty worktree blocks manifest creation.
+        (repo / "dirty.txt").write_text("x", encoding="utf-8")
+        expect_rejected(base_args, "clean checkout")
+        (repo / "dirty.txt").unlink()
+        # Missing debug artifact identity in the build record is rejected for matrix evidence.
+        no_debug = copy.deepcopy(original_record)
+        no_debug["artifacts"].pop("debug_app")
+        no_debug["artifacts"].pop("debug_tests")
+        bad_record.write_text(json.dumps(no_debug), encoding="utf-8")
+        expect_rejected(self.create_args(apk, aab, mapping, bad_record, acceptance),
+                        "Build record mismatch|missing|debug artifact")
+        incomplete = copy.deepcopy(original_record)
+        incomplete.pop("finished_at")
+        bad_record.write_text(json.dumps(incomplete), encoding="utf-8")
+        expect_rejected(self.create_args(apk, aab, mapping, bad_record, acceptance), "finished_at")
+        broken_storage = copy.deepcopy(report)
+        broken_storage["rows"]["L-01"]["checks"]["large_history"]["results"]["host"].pop("migration")
+        bad_acceptance.write_text(json.dumps(broken_storage), encoding="utf-8")
+        expect_rejected(self.create_args(apk, aab, mapping, record, bad_acceptance), "migration evidence")
+        # Copied debug fixtures with a different identity fail the same commit binding.
+        wrong_debug = copy.deepcopy(report)
+        for fixture in (
+            wrong_debug["rows"]["C-01"]["checks"]["qr_fixture"],
+            wrong_debug["rows"]["N-01"]["checks"]["stale_action_fixture"],
+            wrong_debug["rows"]["L-01"]["checks"]["large_history"],
+        ):
+            fixture["app"] = {"bytes": 999, "sha256": "f" * 64}
+        bad_acceptance.write_text(json.dumps(wrong_debug), encoding="utf-8")
+        expect_rejected(self.create_args(apk, aab, mapping, record, bad_acceptance),
+                        "Debug artifact identity differs")
+
+    def test_build_record_requires_clean_checkout_and_unchanged_source(self):
+        repo = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, repo, True)
+        git = lambda *args: subprocess.check_output(["git", *args], cwd=repo, text=True).strip()
+        git("init", "-q")
+        git("config", "user.email", "release-test@example.invalid")
+        git("config", "user.name", "Release test")
+        (repo / ".gitignore").write_text("/dist/\n", encoding="utf-8")
+        (repo / "app").mkdir()
+        (repo / "app" / "build.gradle.kts").write_text(
+            'versionCode = 38\nversionName = "2.4.2"\n', encoding="utf-8")
+        git("add", ".")
+        git("commit", "-qm", "Initial")
+        record = repo / "dist" / "build.json"
+        record.parent.mkdir()
+        before_args = [sys.executable, str(BUILD_RECORD), "before", "--output", str(record),
+                       "--version", "2.4.2", "--version-code", "38", "--certificate", "a" * 64,
+                        "--build-log", "dist/gradle.log"]
+        (repo / "dirty.txt").write_text("x", encoding="utf-8")
+        dirty = subprocess.run(before_args, cwd=repo, capture_output=True, text=True)
+        self.assertNotEqual(dirty.returncode, 0)
+        self.assertIn("clean worktree", dirty.stderr)
+        (repo / "dirty.txt").unlink()
+        started = subprocess.run(before_args, cwd=repo, capture_output=True, text=True)
+        self.assertEqual(started.returncode, 0, started.stderr)
+        apk = repo / "dist" / "apk"
+        aab = repo / "dist" / "aab"
+        mapping = repo / "dist" / "mapping"
+        apk.write_bytes(b"apk")
+        aab.write_bytes(b"aab")
+        mapping.write_bytes(b"mapping")
+        (repo / "dist" / "gradle.log").write_text("BUILD SUCCESSFUL in 1s\n", encoding="utf-8")
+        finish_args = [sys.executable, str(BUILD_RECORD), "finish", "--record", str(record),
+                       "--apk", str(apk), "--aab", str(aab), "--mapping", str(mapping)]
+        (repo / "after-build.txt").write_text("changed", encoding="utf-8")
+        dirty_after = subprocess.run(finish_args, cwd=repo, capture_output=True, text=True)
+        self.assertNotEqual(dirty_after.returncode, 0)
+        self.assertIn("clean worktree", dirty_after.stderr)
+        (repo / "after-build.txt").unlink()
+        os.utime(apk, (1, 1))
+        stale = subprocess.run(finish_args, cwd=repo, capture_output=True, text=True)
+        self.assertNotEqual(stale.returncode, 0)
+        self.assertIn("predates the build record", stale.stderr)
+        apk.write_bytes(b"apk")
+        finished = subprocess.run(finish_args, cwd=repo, capture_output=True, text=True)
+        self.assertEqual(finished.returncode, 0, finished.stderr)
+        completed_record = json.loads(record.read_text(encoding="utf-8"))
+        self.assertEqual(completed_record["build_log_artifact"], artifact_bytes((repo / "dist" / "gradle.log").read_bytes()))
+        (repo / "source.txt").write_text("new commit", encoding="utf-8")
+        git("add", "source.txt")
+        git("commit", "-qm", "Source changed")
+        moved = subprocess.run(finish_args, cwd=repo, capture_output=True, text=True)
+        self.assertNotEqual(moved.returncode, 0)
+        self.assertIn("source commit changed", moved.stderr)
 
 
 class ApkVerifierTest(unittest.TestCase):
