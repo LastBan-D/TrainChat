@@ -289,8 +289,24 @@ def seed_upgrade_data(host, guest, photo):
                 raise RuntimeError(f"{device.serial}: preference did not turn on")
 
 
+def ensure_home(device):
+    # am start keeps the current Compose route when MainActivity is already on top,
+    # so leave Chat/Create/Join explicitly before looking for root tabs.
+    for _ in range(6):
+        if device.has_label("Settings"):
+            return
+        if device.has_label("Back"):
+            device.click("Back")
+        else:
+            device.key(4)
+        time.sleep(0.5)
+    if not device.has_label("Settings"):
+        raise RuntimeError(f"{device.serial}: could not return to Home")
+
+
 def check_upgraded_data(device, role):
     device.launch()
+    ensure_home(device)
     device.click("Settings")
     if notification_preference(device).get("checked") != "true":
         raise RuntimeError(f"{device.serial}: installed version lost the notification preference")
