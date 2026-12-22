@@ -425,6 +425,9 @@ def check_reconnect(host, guest, checks, video=None):
     exchange(host, guest, "before-network-loss")
     playback_active = False
     if video is not None:
+        for device in (host, guest):
+            if media_state(device) is None:
+                return_to_player(device)
         if (state := media_state(host)) is None or state[0] != 3:
             dispatch_media(host, "play")
         for device in (host, guest):
@@ -606,6 +609,8 @@ def dispatch_media(device, command):
 
 def select_movie(device, video):
     device.grant("READ_EXTERNAL_STORAGE" if device.api == 31 else "READ_MEDIA_VIDEO")
+    # A previous row can leave the player open; the library entry lives in Chat.
+    ensure_chat_composer(device)
     device.click("Open library")
     if not device.has_label(video.name, video.stem):
         device.click("Scan")
