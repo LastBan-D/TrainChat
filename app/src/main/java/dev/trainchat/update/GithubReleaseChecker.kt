@@ -89,7 +89,10 @@ object GithubReleaseChecker {
 
     private fun parseVersion(value: String): Version? {
         val match = versionPattern.matchEntire(value) ?: return null
-        return Version(match.groupValues[1].toInt(), match.groupValues[2].toInt(), match.groupValues[3].toInt())
+        val major = match.groupValues[1].toIntOrNull() ?: return null
+        val minor = match.groupValues[2].toIntOrNull() ?: return null
+        val patch = match.groupValues[3].toIntOrNull() ?: return null
+        return Version(major, minor, patch)
     }
 
     private data class Version(val major: Int, val minor: Int, val patch: Int) : Comparable<Version> {
