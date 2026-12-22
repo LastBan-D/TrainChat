@@ -1,7 +1,7 @@
 import unittest
 from unittest import mock
 
-from release_acceptance import ensure_home
+from release_acceptance import ensure_home, pss
 
 
 class FakeDevice:
@@ -46,6 +46,11 @@ class ReleaseAcceptanceTest(unittest.TestCase):
         with mock.patch("release_acceptance.time.sleep"), \
                 self.assertRaisesRegex(RuntimeError, "could not return to Home"):
             ensure_home(device)
+
+    def test_pss_parses_pid_and_total(self):
+        device = FakeDevice(["Home"])
+        device.shell = lambda *args: "4242" if args[0] == "pidof" else "  TOTAL PSS:   12345  TOTAL RSS: 1"
+        self.assertEqual(pss(device), {"pid": 4242, "pss_kib": 12345})
 
 
 if __name__ == "__main__":

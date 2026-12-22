@@ -289,6 +289,17 @@ def seed_upgrade_data(host, guest, photo):
                 raise RuntimeError(f"{device.serial}: preference did not turn on")
 
 
+def pss(device):
+    pid = device.shell("pidof", PACKAGE)
+    if not pid.isdecimal():
+        raise RuntimeError(f"{device.serial}: missing app process")
+    result = device.shell("dumpsys", "meminfo", pid)
+    total = re.search(r"TOTAL PSS:\s+(\d+)", result) or re.search(r"^\s*TOTAL\s+(\d+)", result, re.M)
+    if total is None:
+        raise RuntimeError(f"{device.serial}: missing TOTAL PSS")
+    return {"pid": int(pid), "pss_kib": int(total[1])}
+
+
 def ensure_home(device):
     # am start keeps the current Compose route when MainActivity is already on top,
     # so leave Chat/Create/Join explicitly before looking for root tabs.
