@@ -404,11 +404,11 @@ def approved_socket_peers(host, port):
 
 def check_reconnect(host, guest, checks, video=None):
     offline = ("Communication lost. Messages will be sent after recovery.", "No connection to the room.")
+    for device in (host, guest):
+        ensure_chat_composer(device)
     exchange(host, guest, "before-network-loss")
     playback_active = False
     if video is not None:
-        for device in (host, guest):
-            ensure_chat_composer(device)
         if (state := media_state(host)) is None or state[0] != 3:
             show_player_controls(host)
             if host.has_label("Play"):
@@ -588,8 +588,7 @@ def select_movie(device, video):
 
 def check_player(host, guest, video, checks):
     for device in (host, guest):
-        device.click("Back")
-        device.click("Watch", "Open player")
+        return_to_player(device)
         select_movie(device, video)
     for device in (host, guest):
         device.find(lambda node: node.get("text", "").startswith("In sync"),
@@ -1419,6 +1418,8 @@ def main():
                     device.stop()
                 restore(host, guest, restart_host=True)
             if started and args.photo:
+                for device in (host, guest):
+                    return_to_player(device)
                 report.row("M-01", "Reply, react, edit, delete, send a photo and return to video",
                            lambda checks: check_chat_from_player(host, guest, args.photo, checks))
             if started:

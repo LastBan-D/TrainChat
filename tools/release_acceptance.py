@@ -81,6 +81,11 @@ class Device:
         left, top, right, bottom = self.bounds(node)
         self.shell("input", "tap", str((left + right) // 2), str((top + bottom) // 2))
 
+    def long_press(self, node, duration_ms=800):
+        left, top, right, bottom = self.bounds(node)
+        x, y = str((left + right) // 2), str((top + bottom) // 2)
+        self.shell("input", "swipe", x, y, x, y, str(duration_ms))
+
     @staticmethod
     def bounds(node):
         return tuple(map(int, re.findall(r"-?\d+", node.get("bounds"))))
@@ -105,7 +110,11 @@ class Device:
         self.shell("input text " + shlex.quote(value))
 
     def enter_room_code(self, code):
-        self.click("Room code", "Код комнаты", scroll=True)
+        try:
+            self.click("Room code", "Код комнаты", scroll=True, attempts=2)
+        except RuntimeError:
+            self.click("Other connection methods", "Другие способы подключения", scroll=True)
+            self.click("Room code", "Код комнаты", scroll=True)
         self.find(lambda node: node.get("class") == "android.widget.EditText" and node.get("focused") == "true",
                   "focused room code input", attempts=3)
         for _ in range(3):
@@ -222,10 +231,20 @@ def create_room(host, *, code_prefix="5"):
 def open_join(guest):
     guest.click("Rooms", "Комнаты")
     guest.click("Join", "Присоединиться")
-    if guest.has_label("Don’t allow", "Don't allow", "Не разрешать"):
-        guest.click("Don’t allow", "Don't allow", "Не разрешать")
-        return True
-    return False
+    denied = False
+    deadline = time.monotonic() + 4
+    while time.monotonic() < deadline:
+        if guest.has_label("Don’t allow", "Don't allow", "Не разрешать"):
+            guest.click("Don’t allow", "Don't allow", "Не разрешать")
+            denied = True
+            time.sleep(0.5)
+            break
+        if guest.has_label("Room code", "Код комнаты", "Other connection methods",
+                           "Другие способы подключения", "Hide additional methods",
+                           "Скрыть дополнительные способы"):
+            break
+        time.sleep(0.25)
+    return denied
 
 
 def request_join(guest, code, *, retry=False):
@@ -269,12 +288,12 @@ def restore(host, guest, *, restart_host):
     raise RuntimeError("Restored guest never reached the connected room")
 
 
-def notification_preference(device):
+def preference_switch(device, *labels):
     return device.find(
         lambda node: node.get("checkable") == "true" and any(
-            child.get("text") in ("Text in notifications", "Текст в уведомлениях") for child in node.iter()
+            child.get("text") in labels for child in node.iter()
         ),
-        "text-in-notifications switch", scroll=True,
+        "/".join(labels) + " switch", scroll=True,
     )
 
 
@@ -282,10 +301,10 @@ def seed_upgrade_data(host, guest, photo):
     for device in (host, guest):
         seed_media(device, photo, "DCIM")
         device.click("Settings", "Настройки")
-        switch = notification_preference(device)
+        switch = preference_switch(device, "Pause in the background", "Пауза в фоне")
         if switch.get("checked") != "true":
             device.tap(switch)
-            if notification_preference(device).get("checked") != "true":
+            if preference_switch(device, "Pause in the background", "Пауза в фоне").get("checked") != "true":
                 raise RuntimeError(f"{device.serial}: preference did not turn on")
 
 
@@ -319,8 +338,8 @@ def check_upgraded_data(device, role):
     device.launch()
     ensure_home(device)
     device.click("Settings")
-    if notification_preference(device).get("checked") != "true":
-        raise RuntimeError(f"{device.serial}: installed version lost the notification preference")
+    if preference_switch(device, "Pause in the background").get("checked") != "true":
+        raise RuntimeError(f"{device.serial}: installed version lost the pause-in-background preference")
     device.click("Rooms")
     device.label("Recent rooms", scroll=True)
     role_label = "You were the host" if role == "host" else "You were a guest"
@@ -330,7 +349,7 @@ def check_upgraded_data(device, role):
     return {
         "settings_reopened": True,
         "rooms_reopened": True,
-        "setting": "text_in_notifications=true",
+        "setting": "pause_in_background=true",
         "recent_room": role_label,
     }
 
@@ -510,6 +529,8 @@ def main():
         if args.photo:
             send_photo(host, guest, "acceptance-upgrade-photo", args.photo)
             guest.click("acceptance-upgrade-photo")
+            if not guest.has_label("👍"):
+                guest.long_press(guest.label("acceptance-upgrade-photo"))
             guest.click("👍")
             host.find(lambda node: "👍" in node.get("text", ""), "baseline reaction")
         # Force-stop bypasses Activity pause, so wait for both stores' normal debounce.
