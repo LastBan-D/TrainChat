@@ -574,6 +574,10 @@ def return_to_player(device):
         if device.has_label("Watch", "Open player"):
             device.click("Watch", "Open player")
             continue
+        if video_frame_marker(device):
+            # The player is already open with auto-hidden controls.
+            show_player_controls(device)
+            continue
         if device.has_label("Back"):
             device.click("Back")
             continue
@@ -734,9 +738,15 @@ def verify_player_replacement(host, guest, checks):
                 device.click("Play", attempts=2)
             wait_until(f"{role}: no active media session for Stop", lambda: active_media_session(device))
             dispatch_media(device, "stop")
-            wait_until(f"{role}: Stop did not release its media session", lambda: not active_media_session(device))
+            # The stopped app keeps its media button session; the replacement
+            # is observable as a new first-frame marker from the rebound player.
+            wait_until(f"{role}: Stop did not stop playback",
+                       lambda: (state := media_state(device)) is None or state[0] != 3, timeout=20)
             show_player_controls(device)
-            device.click("Play", attempts=15, scroll=True)
+            if (state := media_state(device)) is None or state[0] != 3:
+                if not device.has_label("Play", "Pause"):
+                    return_to_player(device)
+                device.click("Play", attempts=15, scroll=True)
             wait_until(f"{device.serial}: replacement player did not start after stop",
                        lambda: (state := media_state(device)) and state[0] == 3, timeout=30)
             wait_until(f"{device.serial}: replacement player did not render a frame",
