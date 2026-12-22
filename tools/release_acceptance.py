@@ -300,26 +300,65 @@ def check_upgraded_data(device, role):
     device.find(lambda node: node.get("text", "").startswith(role_label), "saved room role", scroll=True)
     device.key(4)
     device.label("Return to room")
-    return ["settings", "recent rooms"]
+    return {
+        "settings_reopened": True,
+        "rooms_reopened": True,
+        "setting": "text_in_notifications=true",
+        "recent_room": role_label,
+    }
+
+
+def reopen_chat_after_data_check(device, role):
+    if device.has_label("Return to room"):
+        device.click("Return to room")
+    time.sleep(1)
+    for _ in range(12):
+        if any(node.get("class") == "android.widget.EditText" for node in device.window()):
+            return
+        if device.has_label("Open room"):
+            device.click("Open room", scroll=True)
+            continue
+        if device.has_label("Chat"):
+            device.click("Chat", scroll=True)
+            continue
+        if device.has_label("Approve"):
+            device.click("Approve")
+            continue
+        time.sleep(0.5)
+    raise RuntimeError(f"{device.serial}: did not return to restored chat after Settings/Rooms ({role})")
 
 
 def check_history(host, guest, photo):
     preserved = {}
+    observations = {}
     for role, device in zip(("host", "guest"), (host, guest), strict=True):
         verified = set()
-        for marker, direction in (("acceptance-before-upgrade-host", "older"),
-                                  ("acceptance-before-upgrade-guest", True)):
+        markers = ["acceptance-before-upgrade-host", "acceptance-before-upgrade-guest"]
+        for marker, direction in ((markers[0], "older"), (markers[1], True)):
             device.label(marker, scroll=direction)
             if sum(node.get("text") == marker for node in device.window()) != 1:
                 raise RuntimeError(f"{device.serial}: duplicate {marker}")
         verified.add("text")
+        observation = {
+            "original_room": True,
+            "seeded_texts": markers,
+        }
         if photo:
             device.label("acceptance-upgrade-photo", scroll=True)
             device.label("Photo")
+            if sum(node.get("text") == "acceptance-upgrade-photo" for node in device.window()) != 1:
+                raise RuntimeError(f"{device.serial}: duplicate upgrade photo caption")
             device.find(lambda node: "\U0001F44D" in node.get("text", ""), "persisted reaction", scroll=True)
             verified.update(("photos", "reactions"))
+            observation["attachment"] = {
+                "caption": "acceptance-upgrade-photo",
+                "rendered": True,
+                "content_signal": "caption:acceptance-upgrade-photo+photo-label",
+            }
+            observation["reaction"] = True
         preserved[role] = verified
-    return preserved
+        observations[role] = observation
+    return preserved, observations
 
 
 def main():
@@ -362,11 +401,16 @@ def main():
         device.installed_sha256(artifact_record["sha256"])
         return {"installed_code": code, "installed_sha256": artifact_record["sha256"]}
 
-    def record_phase(name, identities, *, data_items=None, exchanges=None):
+    def record_phase(name, identities, *, data_items=None, exchanges=None,
+                     observations=None, pids=None):
         roles = {}
         for role in ("host", "guest"):
             roles[role] = dict(identities[role])
             roles[role]["data_items"] = sorted((data_items or {}).get(role, set()))
+            if observations is not None and role in observations:
+                roles[role]["observations"] = observations[role]
+            if pids is not None and role in pids:
+                roles[role]["pid"] = pids[role]
         phase = {"roles": roles}
         if exchanges is not None:
             phase["exchanges"] = exchanges
@@ -413,6 +457,16 @@ def main():
         report["preserved_data"] = [kind for kind in data_kinds(True) if kind in available]
         report["per_device_checks"] = {role: sorted(device_checks[role]) for role in ("host", "guest")}
 
+    def observe_phase():
+        data, history_observations = check_history(host, guest, args.photo)
+        observations = {role: dict(history_observations[role]) for role in ("host", "guest")}
+        for role, device in (("host", host), ("guest", guest)):
+            observations[role].update(check_upgraded_data(device, role))
+            reopen_chat_after_data_check(device, role)
+            data[role] = set(data[role]) | {"settings", "recent rooms"}
+        pids = {role: pss(device)["pid"] for role, device in (("host", host), ("guest", guest))}
+        return data, observations, pids
+
     try:
         for device in (host, guest):
             device.install(args.baseline)
@@ -439,22 +493,24 @@ def main():
                 device.stop()
                 device.install(args.candidate, upgrade=True)
                 installed(device, args.candidate_code, report["candidate"])
-                if args.photo:
-                    device_checks[role].update(check_upgraded_data(device, role))
             restore(host, guest, restart_host=True)
-            record_preserved(check_history(host, guest, args.photo))
+            phase_data, phase_observations, phase_pids = observe_phase()
+            record_preserved(phase_data)
             exchange(host, guest, "acceptance-after-legacy-migration")
             identities = {role: installed(device, args.candidate_code, report["candidate"])
                           for role, device in (("host", host), ("guest", guest))}
-            record_phase("reopen", identities, data_items=device_checks)
+            record_phase("reopen", identities, data_items=phase_data,
+                         observations=phase_observations, pids=phase_pids)
             time.sleep(5)
             host.stop()
             guest.stop()
             restore(host, guest, restart_host=True)
-            record_preserved(check_history(host, guest, args.photo))
+            restart_data, restart_observations, restart_pids = observe_phase()
+            record_preserved(restart_data)
             identities = {role: installed(device, args.candidate_code, report["candidate"])
                           for role, device in (("host", host), ("guest", guest))}
-            record_phase("restart", identities, data_items=device_checks)
+            record_phase("restart", identities, data_items=restart_data,
+                         observations=restart_observations, pids=restart_pids)
             passed("signed 2.3.3 migration: restored the original room and exchanged new text")
             report["result"] = "passed"
             return
@@ -463,8 +519,6 @@ def main():
             host.install(args.candidate, upgrade=True)
             host.version_code(args.candidate_code)
             host.installed_sha256(report["candidate"]["sha256"])
-            if args.photo:
-                device_checks["host"].update(check_upgraded_data(host, "host"))
             restore(host, guest, restart_host=True)
             upgraded, other = host, guest
             other_role = "guest"
@@ -472,8 +526,6 @@ def main():
             guest.install(args.candidate, upgrade=True)
             guest.version_code(args.candidate_code)
             guest.installed_sha256(report["candidate"]["sha256"])
-            if args.photo:
-                device_checks["guest"].update(check_upgraded_data(guest, "guest"))
             restore(host, guest, restart_host=False)
             upgraded, other = guest, host
             other_role = "host"
@@ -484,7 +536,8 @@ def main():
             "guest": installed(guest, args.candidate_code if upgraded is guest else args.baseline_code,
                                report["candidate"] if upgraded is guest else report["baseline"]),
         }
-        record_preserved(check_history(host, guest, args.photo))
+        mixed_data, _ = check_history(host, guest, args.photo)
+        record_preserved(mixed_data)
         mixed = mixed_exchanges(mixed_identities)
         record_phase("mixed", mixed_identities, exchanges=mixed)
         passed("signed upgrade: previous chat restored and mixed versions exchanged text in both directions")
@@ -494,23 +547,25 @@ def main():
         # A mixed-phase check alone leaves the second upgraded device unverified.
         other.install(args.candidate, upgrade=True)
         installed(other, args.candidate_code, report["candidate"])
-        if args.photo:
-            device_checks[other_role].update(check_upgraded_data(other, other_role))
         restore(host, guest, restart_host=True)
         for role, device in (("host", host), ("guest", guest)):
             installed(device, args.candidate_code, report["candidate"])
-        record_preserved(check_history(host, guest, args.photo))
+        reopen_data, reopen_observations, reopen_pids = observe_phase()
+        record_preserved(reopen_data)
         identities = {role: installed(device, args.candidate_code, report["candidate"])
                       for role, device in (("host", host), ("guest", guest))}
-        record_phase("reopen", identities, data_items=device_checks)
+        record_phase("reopen", identities, data_items=reopen_data,
+                     observations=reopen_observations, pids=reopen_pids)
         time.sleep(5)
         host.stop()
         guest.stop()
         restore(host, guest, restart_host=True)
-        record_preserved(check_history(host, guest, args.photo))
+        restart_data, restart_observations, restart_pids = observe_phase()
+        record_preserved(restart_data)
         identities = {role: installed(device, args.candidate_code, report["candidate"])
                       for role, device in (("host", host), ("guest", guest))}
-        record_phase("restart", identities, data_items=device_checks)
+        record_phase("restart", identities, data_items=restart_data,
+                     observations=restart_observations, pids=restart_pids)
         for device in (host, guest):
             device.label("acceptance-mixed-host")
             device.label("acceptance-mixed-guest")

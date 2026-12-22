@@ -117,6 +117,11 @@ class ReleaseMatrixTest(unittest.TestCase):
             "photo_reopened_on_both_devices": True,
             "restored_pids": {"host": 501, "guest": 502},
             "restore_to_photo_ms": {"host": 1000, "guest": 1100},
+            "photo_phase": "post_soak", "crash_anr_checked_after_restart": True,
+            "photo_content_signal": {role: {"caption": "soak-history-photo", "label": "Photo"}
+                                     for role in ROLES},
+            "restart_samples": {role: {"pid": 501 + index, "pss_kib": 1200}
+                                for index, role in enumerate(ROLES)},
         }
 
     def row_checks(self, row):
@@ -128,12 +133,21 @@ class ReleaseMatrixTest(unittest.TestCase):
             return {"wifi_denial_ui": True, "camera_denied": True, "retry_joined": True}
         if row == "C-03":
             return {"approval_dismissed": True, "approval_timeout_observed_s": 50.0,
-                    "automatic_retry_observed": True, "retry_joined": True}
+                    "automatic_retry_observed": True, "retry_joined": True,
+                    "join_process_death_reopened_home": True,
+                    "approval_attempts": [{"attempt": 1, "outcome": "dismissed"},
+                                          {"attempt": 2, "outcome": "timeout"},
+                                          {"attempt": 3, "outcome": "approved"}],
+                    "join_relaunch_pids": {"before": 701, "after": 702},
+                    "safe_landing": "home"}
         if row == "C-04":
             return {"disconnection_observed": True, "offline_message_enqueued": True,
                     "queued_offline_delivered_once": True,
                     "bidirectional_recovery_without_visible_duplicates": True,
-                    "playback_resynchronized": True}
+                    "playback_resynchronized": True,
+                    "same_room_after_reconnect": True,
+                    "automatic_reconnect_observed": True,
+                    "room_identity_sha256": "e" * 64}
         if row == "P-01":
             return {"play_on_both_media_sessions": True, "play_pause_both_media_sessions": True,
                     "video_position_advances": True, "player_replacement_verified": True,
@@ -141,11 +155,26 @@ class ReleaseMatrixTest(unittest.TestCase):
                     "player_process_death_recovered": True, "restored_player_media_verified": True,
                     "fullscreen_survived_rotation": True,
                     "seek_position_ms": {"host": 5000, "guest": 5200},
+                    "control_observations": {
+                        "play": {"before": {"host": 2, "guest": 2}, "after": {"host": 3, "guest": 3}},
+                        "pause": {"before": {"host": 3, "guest": 3}, "after": {"host": 2, "guest": 2}},
+                        "seek": {"before": {"host": 1000, "guest": 1000},
+                                 "after": {"host": 5000, "guest": 5200}},
+                    },
+                    "guest_command_outside_player": True,
+                    "player_restart_screen": "player", "chat_restart_screen": "chat",
             "player_process_death_pids": {"host": {"before": 101, "after": 201},
                                           "guest": {"before": 102, "after": 202}}}
         if row == "P-02":
             return {"different_files_visible": True, "local_controls_isolated": True,
-                    "remote_commands_ignored": True, "matched_file_in_sync": True}
+                    "remote_commands_ignored": True, "matched_file_in_sync": True,
+                    "fresh_anchor_after_match": True, "sync_interval_observed_s": 2.0,
+                    "command_observations": {
+                        "host_command": {"before": {"host": 3, "guest": 3},
+                                         "after": {"host": 2, "guest": 3}},
+                        "guest_command": {"before": {"host": 3, "guest": 3},
+                                          "after": {"host": 3, "guest": 2}},
+                    }}
         if row == "M-01":
             return {"edit": True, "reaction": True, "reply": True, "delete": True, "photo": True,
                     "returned_to_video": True, "chat_process_death_recovered": True,
@@ -157,6 +186,8 @@ class ReleaseMatrixTest(unittest.TestCase):
                     "stale_process_reply_rejected": True,
                     "new_reply_after_stale_actions": True,
                     "system_media_dispatch_under_keyguard": True,
+                    "media_controls_both_roles": True,
+                    "media_seek_positions": {"host": 5000, "guest": 5200},
                     "signed_stale_action_limit": "SystemUI may remove stale actions; debug fixture verifies rejection",
                     "stale_action_fixture": self.notification_fixture()}
         if row == "L-01":
@@ -171,9 +202,24 @@ class ReleaseMatrixTest(unittest.TestCase):
         candidate_identity = {"installed_code": 38, "installed_sha256": candidate["sha256"]}
         baseline_identity = {"installed_code": baseline["version_code"], "installed_sha256": baseline["sha256"]}
         identities = {name: dict(candidate_identity) for name in ("host", "guest")}
+        observations = {
+            "original_room": True,
+            "seeded_texts": ["acceptance-before-upgrade-host", "acceptance-before-upgrade-guest"],
+            "attachment": {"caption": "acceptance-upgrade-photo", "rendered": True,
+                           "content_signal": "caption:acceptance-upgrade-photo+photo-label"},
+            "reaction": True, "setting": "text_in_notifications=true",
+            "recent_room": "You were the host",
+            "settings_reopened": True, "rooms_reopened": True,
+        }
         phases = {
-            "reopen": {"roles": {name: {**identities[name], "data_items": list(all_items)} for name in ("host", "guest")}},
-            "restart": {"roles": {name: {**identities[name], "data_items": list(all_items)} for name in ("host", "guest")}},
+            "reopen": {"roles": {
+                name: {**identities[name], "data_items": list(all_items),
+                       "pid": 301 + index, "observations": copy.deepcopy(observations)}
+                for index, name in enumerate(("host", "guest"))}},
+            "restart": {"roles": {
+                name: {**identities[name], "data_items": list(all_items),
+                       "pid": 401 + index, "observations": copy.deepcopy(observations)}
+                for index, name in enumerate(("host", "guest"))}},
         }
         if not legacy:
             mixed_roles = {name: dict(candidate_identity if name == role else baseline_identity)

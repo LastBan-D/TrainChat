@@ -414,6 +414,29 @@ def validate_soak_checks(checks: dict, roles: dict, policy: dict):
         fail("L-01 restore_to_photo_ms must cover host and guest")
     if any(not positive_number(timings[role]) for role in ROLES):
         fail("L-01 restore_to_photo_ms values must be positive")
+    if checks.get("photo_phase") not in ("pre_soak", "post_soak"):
+        fail("L-01 photo phase must be recorded as pre_soak or post_soak")
+    if checks.get("crash_anr_checked_after_restart") is not True:
+        fail("L-01 crash/ANR coverage after the restart observation window is missing")
+    signals = checks.get("photo_content_signal")
+    if not isinstance(signals, dict) or set(signals) != set(ROLES):
+        fail("L-01 photo_content_signal must cover host and guest")
+    for role in ROLES:
+        signal = signals[role]
+        if (not isinstance(signal, dict) or not isinstance(signal.get("caption"), str) or
+                not signal["caption"].strip() or not isinstance(signal.get("label"), str) or
+                not signal["label"].strip()):
+            fail(f"L-01 photo content-specific signal for {role} is missing")
+    restart_samples = checks.get("restart_samples")
+    if not isinstance(restart_samples, dict) or set(restart_samples) != set(ROLES):
+        fail("L-01 restart_samples must cover host and guest")
+    for role in ROLES:
+        sample = restart_samples[role]
+        if (not isinstance(sample, dict) or type(sample.get("pid")) is not int or
+                type(sample.get("pss_kib")) is not int or sample["pid"] <= 0 or sample["pss_kib"] <= 0):
+            fail(f"L-01 restart sample for {role} is invalid")
+        if sample["pid"] != restored[role]:
+            fail(f"L-01 restart sample PID for {role} differs from the restored process")
 
 
 def validate_qr_fixture(qr: dict, roles: dict):
@@ -492,7 +515,8 @@ def validate_upgrade_identity(record, label, allowed):
         fail(f"{label}: installed identity {code}/{sha} does not match an expected artifact")
 
 
-def validate_upgrade_phase_roles(phase, label, allowed, candidate, required_data, check_data):
+def validate_upgrade_phase_roles(phase, label, allowed, candidate, required_data, check_data,
+                                 check_observations=False):
     roles = phase.get("roles")
     if not isinstance(roles, dict) or set(roles) != set(ROLES):
         fail(f"{label}: phase roles must contain exactly host and guest")
@@ -510,6 +534,36 @@ def validate_upgrade_phase_roles(phase, label, allowed, candidate, required_data
             missing = sorted(set(required_data) - set(items))
             if missing:
                 fail(f"{label} {role}: missing preserved data evidence for {', '.join(missing)}")
+        if check_observations:
+            pid = record.get("pid")
+            if type(pid) is not int or pid <= 0:
+                fail(f"{label} {role}: pid must be a positive integer")
+            observations = record.get("observations")
+            if not isinstance(observations, dict):
+                fail(f"{label} {role}: independent phase observations are missing")
+            if observations.get("original_room") is not True:
+                fail(f"{label} {role}: original room identity was not observed")
+            seeded = observations.get("seeded_texts")
+            if (not isinstance(seeded, list) or len(seeded) != 2 or
+                    any(not isinstance(text, str) or not text.strip() for text in seeded) or
+                    len(set(seeded)) != 2):
+                fail(f"{label} {role}: two unique seeded texts were not observed")
+            attachment = observations.get("attachment")
+            if (not isinstance(attachment, dict) or attachment.get("rendered") is not True or
+                    not isinstance(attachment.get("caption"), str) or not attachment["caption"].strip() or
+                    not isinstance(attachment.get("content_signal"), str) or
+                    not attachment["content_signal"].strip()):
+                fail(f"{label} {role}: rendered attachment content and caption were not observed")
+            if observations.get("reaction") is not True:
+                fail(f"{label} {role}: expected reaction was not observed")
+            if not isinstance(observations.get("setting"), str) or not observations["setting"].strip():
+                fail(f"{label} {role}: non-default setting was not observed")
+            if not isinstance(observations.get("recent_room"), str) or not observations["recent_room"].strip():
+                fail(f"{label} {role}: original recent room was not observed")
+            if observations.get("settings_reopened") is not True:
+                fail(f"{label} {role}: Settings was not reopened in this phase")
+            if observations.get("rooms_reopened") is not True:
+                fail(f"{label} {role}: Rooms was not reopened in this phase")
 
 
 def validate_upgrade_phases(run, label, required_keys, required_data, *, expected_first=None):
@@ -551,6 +605,7 @@ def validate_upgrade_phases(run, label, required_keys, required_data, *, expecte
     missing_phases = sorted(required_phases - set(phases))
     if missing_phases:
         fail(f"{label}: missing required phases: {', '.join(missing_phases)}")
+    full_evidence = "photos" in required_data
     for phase_name in ("reopen", "restart"):
         if phase_name not in phases:
             continue
@@ -558,7 +613,17 @@ def validate_upgrade_phases(run, label, required_keys, required_data, *, expecte
         if not isinstance(phase, dict):
             fail(f"{label} {phase_name}: phase record must be an object")
         validate_upgrade_phase_roles(phase, f"{label} {phase_name}", allowed, candidate,
-                                     required_data, check_data=True)
+                                     required_data, check_data=True,
+                                     check_observations=full_evidence)
+    if full_evidence and "reopen" in phases and "restart" in phases:
+        reopen_roles = phases["reopen"].get("roles") if isinstance(phases["reopen"], dict) else None
+        restart_roles = phases["restart"].get("roles") if isinstance(phases["restart"], dict) else None
+        if isinstance(reopen_roles, dict) and isinstance(restart_roles, dict):
+            for role in ROLES:
+                reopen_pid = reopen_roles.get(role, {}).get("pid") if isinstance(reopen_roles.get(role), dict) else None
+                restart_pid = restart_roles.get(role, {}).get("pid") if isinstance(restart_roles.get(role), dict) else None
+                if type(reopen_pid) is int and type(restart_pid) is int and reopen_pid == restart_pid:
+                    fail(f"{label} restart {role}: process PID did not change after restart")
     if "mixed" in phases:
         mixed = phases["mixed"]
         if not isinstance(mixed, dict):
@@ -698,10 +763,40 @@ def validate_row_checks(row: str, record: dict, roles: dict, policy: dict):
     elif row == "C-02":
         required_boolean_checks(checks, row, ("wifi_denial_ui", "camera_denied", "retry_joined"))
     elif row == "C-03":
-        required_boolean_checks(checks, row, ("approval_dismissed", "automatic_retry_observed", "retry_joined"))
+        required_boolean_checks(checks, row, (
+            "approval_dismissed",
+            "automatic_retry_observed",
+            "retry_joined",
+            "join_process_death_reopened_home",
+        ))
         timeout = checks.get("approval_timeout_observed_s")
         if not positive_number(timeout) or timeout < 45:
             fail("C-03: approval timeout was not observed")
+        attempts = checks.get("approval_attempts")
+        if not isinstance(attempts, list) or len(attempts) < 3:
+            fail("C-03: distinct approval attempts are missing")
+        attempt_ids, outcomes = set(), set()
+        for attempt in attempts:
+            if not isinstance(attempt, dict) or type(attempt.get("attempt")) is not int:
+                fail("C-03: approval attempt must record an integer attempt id")
+            if attempt["attempt"] <= 0 or attempt["attempt"] in attempt_ids:
+                fail("C-03: approval attempt ids must be distinct positive integers")
+            attempt_ids.add(attempt["attempt"])
+            outcome = attempt.get("outcome")
+            if outcome not in ("dismissed", "timeout", "approved"):
+                fail("C-03: approval attempt outcome is invalid")
+            outcomes.add(outcome)
+        if outcomes != {"dismissed", "timeout", "approved"}:
+            fail("C-03: approval attempts must cover dismissal, timeout and approval")
+        pids = checks.get("join_relaunch_pids")
+        if not isinstance(pids, dict) or set(pids) != {"before", "after"}:
+            fail("C-03: Join relaunch before/after PIDs are missing")
+        if (type(pids["before"]) is not int or type(pids["after"]) is not int or
+                pids["before"] <= 0 or pids["after"] <= 0 or pids["before"] == pids["after"]):
+            fail("C-03: Join process PID did not change")
+        landing = checks.get("safe_landing")
+        if not isinstance(landing, str) or not landing.strip():
+            fail("C-03: safe landing observation is missing")
     elif row == "C-04":
         required_boolean_checks(checks, row, (
             "disconnection_observed",
@@ -709,7 +804,12 @@ def validate_row_checks(row: str, record: dict, roles: dict, policy: dict):
             "queued_offline_delivered_once",
             "bidirectional_recovery_without_visible_duplicates",
             "playback_resynchronized",
+            "same_room_after_reconnect",
+            "automatic_reconnect_observed",
         ))
+        identity = checks.get("room_identity_sha256")
+        if not isinstance(identity, str) or not SHA256_RE.fullmatch(identity):
+            fail("C-04: room identity hash is missing")
     elif row == "P-01":
         frames = checks.get("replacement_frame_markers")
         if not isinstance(frames, dict) or set(frames) != set(ROLES):
@@ -728,7 +828,30 @@ def validate_row_checks(row: str, record: dict, roles: dict, policy: dict):
             "player_replacement_verified",
             "player_process_death_recovered",
             "restored_player_media_verified",
+            "guest_command_outside_player",
         ))
+        controls = checks.get("control_observations")
+        if not isinstance(controls, dict):
+            fail("P-01: before/after control observations are missing")
+        for action in ("play", "pause", "seek"):
+            observation = controls.get(action)
+            if not isinstance(observation, dict):
+                fail(f"P-01: {action} observation is missing")
+            for moment in ("before", "after"):
+                values = observation.get(moment)
+                if not isinstance(values, dict) or set(values) != set(ROLES) or any(
+                        not non_negative_number(values[role]) for role in ROLES):
+                    fail(f"P-01: {action} {moment} observations must cover both roles")
+        if any(controls["play"]["after"][role] != 3 for role in ROLES):
+            fail("P-01: both roles were not observed playing")
+        if any(controls["pause"]["after"][role] != 2 for role in ROLES):
+            fail("P-01: both roles were not observed paused")
+        if any(controls["seek"]["after"][role] <= controls["seek"]["before"][role] for role in ROLES):
+            fail("P-01: seek position did not advance on both roles")
+        if checks.get("player_restart_screen") != "player":
+            fail("P-01: player process restart active-screen evidence is missing")
+        if checks.get("chat_restart_screen") != "chat":
+            fail("P-01: chat process restart active-screen evidence is missing")
         seek = checks.get("seek_position_ms")
         if not isinstance(seek, dict) or set(seek) != set(ROLES) or any(
                 not positive_number(seek[role]) for role in ROLES):
@@ -740,7 +863,22 @@ def validate_row_checks(row: str, record: dict, roles: dict, policy: dict):
             "local_controls_isolated",
             "remote_commands_ignored",
             "matched_file_in_sync",
+            "fresh_anchor_after_match",
         ))
+        commands = checks.get("command_observations")
+        if not isinstance(commands, dict):
+            fail("P-02: command observations are missing")
+        for name in ("host_command", "guest_command"):
+            observation = commands.get(name)
+            if not isinstance(observation, dict):
+                fail(f"P-02: {name} observations are missing")
+            for moment in ("before", "after"):
+                values = observation.get(moment)
+                if not isinstance(values, dict) or set(values) != set(ROLES) or any(
+                        not non_negative_number(values[role]) for role in ROLES):
+                    fail(f"P-02: {name} {moment} must record both peers")
+        if not positive_number(checks.get("sync_interval_observed_s")):
+            fail("P-02: full sync interval observation is missing")
     elif row == "M-01":
         required_boolean_checks(checks, row, (
             "edit", "reaction", "reply", "delete", "photo",
@@ -756,7 +894,12 @@ def validate_row_checks(row: str, record: dict, roles: dict, policy: dict):
             "stale_process_reply_rejected",
             "new_reply_after_stale_actions",
             "system_media_dispatch_under_keyguard",
+            "media_controls_both_roles",
         ))
+        seek = checks.get("media_seek_positions")
+        if not isinstance(seek, dict) or set(seek) != set(ROLES) or any(
+                not positive_number(seek[role]) for role in ROLES):
+            fail("N-01: media seek positions on both roles are missing")
         limit = checks.get("signed_stale_action_limit")
         if not isinstance(limit, str) or not limit.strip():
             fail("N-01: signed UI stale-action limitation is not recorded")
