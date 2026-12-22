@@ -11,11 +11,13 @@ test "$(cat app/build/outputs/androidTest-results/connected/debug/test-result-ex
 l01_dir="app/build/outputs/acceptance"
 mkdir -p "$l01_dir"
 l01_log="$l01_dir/l01-api-$1-instrumentation.txt"
+# The connected Gradle task uninstalls its APKs before returning.
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 adb shell am instrument -w -r -e class dev.trainchat.data.LargeHistoryMeasurementTest \
   dev.trainchat.debug.test/androidx.test.runner.AndroidJUnitRunner > "$l01_log" 2>&1
 python3 tools/check_l01_instrumentation.py --log "$l01_log" --api "$1" \
   --output "$l01_dir/l01-api-$1.json"
-adb install -r app/build/outputs/apk/debug/app-debug.apk
 python3 tools/process_death_smoke.py --serial "$ANDROID_SERIAL"
 if [ "$1" = "36" ]; then
   bash ./gradlew :app:generateBaselineProfile --no-daemon --no-configuration-cache
