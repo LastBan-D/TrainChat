@@ -2,9 +2,7 @@
 
 ## Reporting vulnerabilities
 
-The repository is public. For a private report, use **Security → Report a vulnerability** if the option is available, or contact the owner through the contact details on their profile. Availability of the private form depends on repository settings. [LastBan-D](https://github.com/LastBan-D)
-
-Do not publish details before discussing the issue and releasing a fix.
+TrainChat 2.4.2 is the final planned update. Active development ends with this release, and there is no scheduled response or patch timeline. Contact the [repository owner](https://github.com/LastBan-D) privately if they list a contact method. Keep sensitive details out of public issues.
 
 Include in the report:
 
@@ -32,12 +30,6 @@ Include in the report:
 - QR v5 contains the host's public signing key. The guest checks that the key from `Hello` matches the QR key (stage 0, R0-06). For older QR codes without a key, TOFU pins the host key to the room. The `Hello` signature is bound to the handshake transcript (`SecureChannel` channel binding), so a recorded `Hello` from another session or a repeated `Hello` after Ready is rejected.
 - `ChatAck`, `PlaybackCommand`, `MediaUpdate`, and `ReadyState` are attributed: acknowledgements and playback commands are signed with the installation key and checked against the session key; a read receipt is accepted only from its `to` recipient and cannot downgrade `Read`; guest `MediaUpdate` messages are not relayed as host media; command and anchor `positionMs` values are limited to 0…7 days.
 - A photo is bound to its author and header key. A message with an existing ID cannot be restarted by a different `senderId`/`senderKey`; pending assembly and chunks from another author/key are rejected.
-
-## Response times
-
-- Acknowledge receipt within **7 days**.
-- Assess the issue and agree on a remediation plan, usually within the following 7–14 days.
-- Critical vulnerabilities (access to another person's data without the key) are prioritized for the next patch release.
 
 ## What is not a vulnerability
 

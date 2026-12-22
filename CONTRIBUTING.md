@@ -1,6 +1,6 @@
 # Contributing to TrainChat
 
-Thanks for your interest in the project. These are the short guidelines for contributors.
+TrainChat 2.4.2 is the final planned update. Active development and routine fixes end with this release. These instructions support reproducing builds and verification results.
 
 ## Environment
 

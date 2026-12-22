@@ -1,6 +1,6 @@
 # Google Play Data safety — 2.4.2 preparation evidence
 
-**Status:** implementation evidence for candidate `2.4.2` (`versionCode 38`) on HOLD. This is not a completed Play Console form or a privacy-policy approval. The [2.4.0 draft](data-safety-2.4.0.md) remains historical evidence. Play publication is deferred.
+Historical preparation for a possible Play data safety declaration. TrainChat 2.4.2 (38) is distributed through GitHub Releases.
 
 ## Current local artifacts and retention paths (inspected from implemented data flows)
 
@@ -11,9 +11,9 @@
 | Legacy chat snapshots before migration | App-private `files/history.enc` (2.3.3/2.4.0 single-file) and `files/chat-history/history-<sha256(roomId)>.enc` (2.4.1 per-room) | Source stays intact on failed/interrupted migration; removed only after staged bounded migration verifies and atomically commits. Explicit clear removes remaining legacy chat artifacts. |
 | Atomic-write scratch files | `.tmp`, `.tmp.write`, `.bak` sidecars beside the target under `files/` | Removed on successful commit/rollback or unreferenced cleanup; interrupted staging directories are removed on failure/retry. |
 | Recent rooms / last session | App-private encrypted `files/room_history.enc` (Keystore key) | Retained until the user clears recent rooms/history or clears app storage; `RoomHistoryRepository.clearAsync()`. |
-| Library records | App-private SharedPreferences `trainchat_library` key `movies_json` (URI, name, duration/size, timestamps, content revision, SHA-256, `accessLost`) | Retained up to 100 entries until removed/evicted; grant ownership follows the entry and persisted SAF read grants are released when a retained entry is removed or evicted. |
+| Library records | App-private SharedPreferences `trainchat_library` key `movies_json` (URI, name, duration/size, timestamps, content revision, SHA-256, `accessLost`) | Retained up to 100 entries until removed/evicted; persisted document grants are released after both the library and the active selection let them go. |
 | Settings and installation identity | App-private SharedPreferences `trainchat` (playback/notification/power settings, last selected movie URI/name, install device id/token material, host pin per room) | Retained until the user clears app storage. |
-| Selected video | Device-local URI; no copy into TrainChat | Persisted SAF read grant belongs to the library entry; revoked/lost access is reflected on the library row and a new picker grant can restore it. |
+| Selected video | Device-local URI; no copy into TrainChat | The selection retains its persisted SAF grant while the player uses it. A new picker grant can restore lost access. |
 | Diagnostic log | In-memory bounded log; shared only by explicit system share action | Not uploaded in background; sensitive network labels are masked. |
 
 ## Data flows

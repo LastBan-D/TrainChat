@@ -11,7 +11,7 @@
 | Emulator | 36.5+ with API 31 and 36 system images for instrumentation |
 | Python | 3.11 or later for repository checks and release tooling |
 
-Install Android Platform Tools for `adb`. Android Studio or the Android SDK command-line tools can install the SDK components.
+Install Android Platform Tools for `adb`. Android Studio or the Android SDK command-line tools can install the SDK components. On Windows, use Git Bash for the APK verifier and FFmpeg with ffprobe, the libx264 encoder and AAC support for synthetic media fixtures.
 
 ## Windows environment
 
@@ -63,9 +63,9 @@ adb logcat --pid=$(adb shell pidof -s dev.trainchat.debug)
 
 ```powershell
 New-Item -ItemType Directory -Force -Path dist | Out-Null
-$photo = (Resolve-Path .\fixtures\acceptance-photo.png).Path
-$video = (Resolve-Path .\fixtures\shared-video.mp4).Path
-$differentVideo = (Resolve-Path .\fixtures\different-video.mp4).Path
+$photo = (Resolve-Path .\dist\fixtures\acceptance-photo.png).Path
+$video = (Resolve-Path .\dist\fixtures\shared-video.mp4).Path
+$differentVideo = (Resolve-Path .\dist\fixtures\different-video.mp4).Path
 ```
 
 - Prepare the signed baseline APKs and keep the JSON from each run in `dist`. The [release procedure](RELEASE.md#2-publication) lists the expected APK names, upgrade orders and matrix command. Acceptance thresholds live in [`tools/acceptance_policy.json`](tools/acceptance_policy.json); the final clean-commit build record is created with `tools/release_build_record.py build` and validated together with the matrix by `tools/release_manifest.py create`.

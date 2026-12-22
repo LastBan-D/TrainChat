@@ -10,7 +10,7 @@ Release from a verified `master` commit after the PR is accepted. Put the tag on
 - **2.4.0 was published:** tag `v2.4.0` at `e0f7b676372311be53feb57d53056a632c7b01e5`, [GitHub Release](https://github.com/LastBan-D/TrainChat/releases/tag/v2.4.0). Tags and Releases are immutable; fixes ship as a new patch.
 - **Candidate 2.4.2 (versionCode 38) is on HOLD.** Review the verified baseline and open release evidence in the [follow-up review](docs/reviews/2026-12-22-follow-up-review.md) and [implementation plan](PLAN.md#5-release-decision-and-handoff).
 - Acceptance uses automation under the owner's decision of 2026-12-16. For 2.4.2, record automated results or verified equivalents for every open U/C/P/M/N/L row in [PLAN.md](PLAN.md#5-release-decision-and-handoff). Record debug instrumentation, CI smoke, and production APK results separately. The candidate report records limits for physical devices, real Wi-Fi and hotspots, QR cameras, and TalkBack.
-- Submitting an AAB to Google Play was outside the scope of release 2.4.0 and requires a separate decision; the AAB is included in the local Release archive.
+- Distribute the APK through GitHub Releases. Retain the AAB and mapping in the local release archive.
 
 ## 0. Preparation
 
@@ -59,7 +59,7 @@ Check the following:
 - instrumentation on API 31 and API 36, process-death smoke, release smoke, and upgrade over the previous release — in CI and/or locally on AVDs;
 - the debug storage/migration instrumentation (`LargeHistoryMeasurementTest`) reports both status payloads (`trainchat_l01_history` and `trainchat_l01_migration`) for each API and passes `tools/acceptance_policy.json`;
 - record the build record file from the clean checkout; release artifacts and debug fixtures must come from that identical source commit. The pre-tag manifest command recomputes the acceptance verdict and rejects mismatched source, version, certificate, APK/AAB/mapping bytes or debug artifact identities;
-- verify the APK with the script (v3, `CN=TrainChat` and certificate SHA-256, `versionCode`/`versionName`, `minSdk=31`, not debuggable, not profileable, `allowBackup=false`, exactly 16 permissions without `WAKE_LOCK`, SHA-256 and size):
+- verify the APK with the script (v3, `CN=TrainChat` and certificate SHA-256, `versionCode`/`versionName`, `minSdk=31`, not debuggable, not profileable, `allowBackup=false`, targetSdk 36, 16 Android permissions and one app signature permission, SHA-256 and size):
 
 ```powershell
 & "$env:ProgramFiles\Git\bin\bash.exe" .github/scripts/verify-release-apk.sh $buildOutputs/apk/release/app-release.apk `

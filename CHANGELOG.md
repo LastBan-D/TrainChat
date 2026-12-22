@@ -4,16 +4,15 @@ Entries from 2.3.2 onward are added after checks on two emulators (physical devi
 
 ## 2.4.2 — bounded history and release hardening (candidate, on HOLD)
 
-Candidate `2.4.2` (`versionCode 38`) is **not published**. The current review records local debug results. Final clean-commit signed acceptance, the signed L-01 soak, hosted CI and Kotlin analysis remain open. See [release notes](docs/releases/2.4.2.md) and the [plan gate](PLAN.md#5-release-decision-and-handoff).
+TrainChat 2.4.2 (38) is the final planned bug-fix update. Active development ends with this release. See the [release notes](docs/releases/2.4.2.md) and [acceptance plan](PLAN.md#5-release-decision-and-handoff).
 
 - Bounded encrypted per-room history: manifest, immutable encrypted chunks and content-addressed encrypted photo attachments; 50-message initial page and on-demand older pages in Chat and the Player chat dock with scroll preservation; incremental record commits for edits, deletes, reactions and read state; bounded decoded-photo cache.
 - Streaming migration for 2.3.3/2.4.0 single-file and 2.4.1 per-room snapshots with staging, per-record/per-attachment verification and atomic commit; source files stay intact on migration failure and retry safely.
 - Accepted chat messages are durably stored in an encrypted per-room pending file when history is unreadable; retry merges by message identity, rejects unsent/unacknowledged messages when the pending write fails, and clear removes pending and staging files.
-- Library refresh invalidates stale fingerprints on content revision changes and revalidates bytes on selection when the revision is unknown.
+- Library refresh revalidates video fingerprints. Selected and retained documents keep their read grants. Malformed GitHub version numbers display an invalid-response status.
 - Player reattaches its view and remote anchor collection after system Stop; sync commands and anchors are gated by media match while local playback remains usable.
 - Notification quick replies are bound to the originating room and process; stale or contextless actions are rejected while new replies still work. Missing participant/video names use RU/EN resources.
-- Acceptance tooling validates schema 3 reports uniformly for direct, combined and pre-tag paths: per-phase/per-role upgrade identities and data items, timed distributed soak exchanges and PSS/PID cadence coverage, QR/stale-reply debug fixtures, L-01 storage numbers (including legacy migration) against `tools/acceptance_policy.json`, plus `release_build_record.py` isolated build/before/finish and mandatory build-record/acceptance inputs to `release_manifest.py create`.
-- Local checks on the uncommitted working tree: 581 JVM/Robolectric tests in 82 suites, JaCoCo 34.77%, 49 Python tests, locale check, lint 0 errors (58 warnings / 5 hints, unchanged), ktlint/detekt, and `OK (28 tests)` debug instrumentation on API 31 and API 36 plus policy-checked L-01 storage/migration and stale-notification fixtures. A clean snapshot (`c3aeb3d`) built and verified with the production certificate (`178ce4b9…` APK SHA-256) as diagnostic evidence only; full signed acceptance matrix/soak, hosted CI and hosted Kotlin CodeQL remain open. Kotlin is pinned to 2.4.21 for CodeQL extractor compatibility.
+- Acceptance tooling validates schema 4 reports uniformly for direct, combined and pre-tag paths: per-phase/per-role upgrade identities and data items, timed distributed soak exchanges and PSS/PID cadence coverage, QR/stale-reply debug fixtures, L-01 storage numbers (including legacy migration) against `tools/acceptance_policy.json`, plus `release_build_record.py` isolated build/before/finish and mandatory build-record/acceptance inputs to `release_manifest.py create`.
 
 ## 2.4.1 — audit fixes (published)
 

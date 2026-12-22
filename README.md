@@ -57,11 +57,11 @@ TrainChat supports Russian and English, with Russian as the fallback. On Android
 - Automatic discovery on a shared network is incompatible between versions 2.3.2 and 2.3.3. Update both devices; entering the host address manually works.
 - Protocol 2.4 is incompatible with the published 2.3.3 release. Both devices must be updated for a 2.4 room.
 
-## Current release: 2.4.1 (2.4.2 candidate on HOLD)
+## Release and maintenance
 
-The latest published version is [TrainChat 2.4.1](https://github.com/LastBan-D/TrainChat/releases/tag/v2.4.1). Both phones must use a compatible 2.4.x build. Release history and older version details are in the [changelog](CHANGELOG.md); technical changes and migration notes are in the [2.4.1 release notes](https://github.com/LastBan-D/TrainChat/releases/tag/v2.4.1).
+TrainChat 2.4.2 (38) is the final planned bug-fix update. Active development ends with this release. Users should expect no further routine fixes. GitHub Releases is the sole distribution channel. See the [2.4.2 release notes](docs/releases/2.4.2.md) for fixes, compatibility and verification status.
 
-Candidate 2.4.2 (`versionCode 38`) is on HOLD pending final signed acceptance and CI. [Follow-up review](docs/reviews/2026-12-22-follow-up-review.md) · [2.4.2 notes](docs/releases/2.4.2.md)
+To update from 2.4.1, install the signed APK from the [latest GitHub release](https://github.com/LastBan-D/TrainChat/releases/latest) over the existing installation. Android verifies the shared signing certificate. Use compatible 2.4.x versions and the same local video on both devices.
 
 ## Limitations
 
