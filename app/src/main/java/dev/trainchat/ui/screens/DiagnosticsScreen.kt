@@ -31,9 +31,11 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import dev.trainchat.R
+import dev.trainchat.data.SettingsStore
 import dev.trainchat.di.AppGraph
 import dev.trainchat.diag.DiagnosticsLog
 import dev.trainchat.net.LocalAddresses
+import dev.trainchat.ui.components.connectionPresentation
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -51,6 +53,8 @@ fun DiagnosticsScreen(onBack: () -> Unit) {
 
     var offsetMs by remember { mutableStateOf<Long?>(null) }
     var samples by remember { mutableStateOf(0) }
+    val clockOffset = offsetMs?.let { stringResource(R.string.format_milliseconds, it) }
+        ?: stringResource(R.string.diag_no_samples)
 
     LaunchedEffect(Unit) {
         while (true) {
@@ -91,7 +95,7 @@ fun DiagnosticsScreen(onBack: () -> Unit) {
 
             InfoCard(
                 rows = listOf(
-                    stringResource(R.string.diag_row_connection) to status.name,
+                    stringResource(R.string.diag_row_connection) to connectionPresentation(status).title,
                     stringResource(R.string.diag_row_peer) to if (status == dev.trainchat.connect.ConnectionStatus.Connected) {
                         stringResource(R.string.diag_peer_connected)
                     } else {
@@ -105,11 +109,14 @@ fun DiagnosticsScreen(onBack: () -> Unit) {
 
             InfoCard(
                 rows = listOf(
-                    stringResource(R.string.diag_row_clock_offset) to (offsetMs?.let { "$it мс" } ?: stringResource(R.string.diag_no_samples)),
+                    stringResource(R.string.diag_row_clock_offset) to clockOffset,
                     stringResource(R.string.diag_row_samples) to samples.toString(),
                     stringResource(R.string.diag_row_messages) to messages.size.toString(),
                     stringResource(R.string.diag_row_unread) to unread.toString(),
-                    stringResource(R.string.diag_row_audio_offset) to "${dev.trainchat.data.SettingsStore.audioOffsetMs} мс",
+                    stringResource(R.string.diag_row_audio_offset) to stringResource(
+                        R.string.format_milliseconds,
+                        SettingsStore.audioOffsetMs,
+                    ),
                 ),
             )
 

@@ -130,6 +130,13 @@ class SyncEngine(
         localChangeAtNanos = Long.MIN_VALUE
     }
 
+    /** Drop a stale anchor after media/room/player changes until a fresh one arrives. */
+    fun invalidateRemoteAnchor() {
+        _remoteAnchor.value = null
+        anchorReceivedAtNanos = Long.MIN_VALUE
+        localChangeAtNanos = Long.MIN_VALUE
+    }
+
     /** Хост: сообщить всем текущую позицию. */
     suspend fun publish(positionMs: Long, playing: Boolean) {
         if (!isHost()) return

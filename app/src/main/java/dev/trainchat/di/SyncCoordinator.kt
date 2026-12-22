@@ -6,9 +6,11 @@ import dev.trainchat.connect.ConnectionManager
 import dev.trainchat.connect.ConnectionStatus
 import dev.trainchat.data.SettingsStore
 import dev.trainchat.diag.DiagnosticsLog
+import dev.trainchat.media.MovieSelectionStore
 import dev.trainchat.media.PlaybackController
 import dev.trainchat.media.RemoteControlGuard
 import dev.trainchat.proto.PlaybackAction
+import dev.trainchat.proto.mediaSyncAllowed
 import dev.trainchat.sync.MAX_POSITION_MS
 import dev.trainchat.sync.SyncEngine
 import dev.trainchat.util.bestEffort
@@ -23,9 +25,59 @@ internal class SyncCoordinator(
     private val connection: ConnectionManager,
     private val sync: SyncEngine,
 ) {
+    @Volatile
+    private var activePlayer: ExoPlayer? = null
+
+    @Volatile
+    private var lastSyncAllowed: Boolean? = null
+
+    private fun preparedForCurrent(player: ExoPlayer): Boolean = PlaybackController.isPreparedFor(
+        player,
+        MovieSelectionStore.uri.value?.toString(),
+        MovieSelectionStore.contentGeneration.value,
+    )
+
+    private fun mediaAllowed(peerId: String? = null, player: ExoPlayer? = PlaybackController.peek()): Boolean {
+        if (player == null || !preparedForCurrent(player)) return false
+        val remote = if (connection.isHost) {
+            peerId?.let(connection::mediaForPeer)
+        } else {
+            connection.peer.value?.media
+        }
+        return mediaSyncAllowed(MovieSelectionStore.info.value, remote)
+    }
+
+    private fun restoreNormalSpeed(player: ExoPlayer?) {
+        if (player == null || connection.isHost) return
+        if (player.playbackParameters.speed != 1f) player.setPlaybackSpeed(1f)
+    }
+
+    private fun onMediaContextChanged() {
+        sync.invalidateRemoteAnchor()
+        restoreNormalSpeed(PlaybackController.peek())
+    }
+
     // Ошибка единичной команды плеера сохраняет наблюдение за последующими командами.
     @Suppress("TooGenericExceptionCaught")
     fun start() {
+        scope.launch {
+            MovieSelectionStore.info.collect {
+                val allowed = mediaAllowed()
+                if (lastSyncAllowed != allowed || !allowed) onMediaContextChanged()
+                lastSyncAllowed = allowed
+            }
+        }
+        scope.launch {
+            connection.peer.collect {
+                val allowed = mediaAllowed()
+                if (lastSyncAllowed != allowed || !allowed) onMediaContextChanged()
+                lastSyncAllowed = allowed
+            }
+        }
+        scope.launch { MovieSelectionStore.uri.collect { onMediaContextChanged() } }
+        scope.launch { MovieSelectionStore.contentRevision.collect { onMediaContextChanged() } }
+        scope.launch { MovieSelectionStore.contentGeneration.collect { onMediaContextChanged() } }
+        scope.launch { PlaybackController.preparedContent.collect { onMediaContextChanged() } }
         // Позднее подключение: пока не пришёл первый Pong, смещение часов
         // неизвестно и якорь идущего хоста не превращается в позицию. Сразу
         // пересчитываем после первого Pong, не дожидаясь следующего якоря —
@@ -45,6 +97,16 @@ internal class SyncCoordinator(
         scope.launch {
             sync.commands.collect { command ->
                 val player = PlaybackController.peek() ?: return@collect
+                val allowed = if (connection.isHost) {
+                    command.senderId?.let { mediaAllowed(it, player) } == true
+                } else {
+                    mediaAllowed(player = player)
+                }
+                if (!allowed) {
+                    sync.invalidateRemoteAnchor()
+                    restoreNormalSpeed(player)
+                    return@collect
+                }
                 val safePosition = command.positionMs.coerceIn(0L, MAX_POSITION_MS)
                 RemoteControlGuard.markRemoteChange(safePosition)
 
@@ -86,6 +148,16 @@ internal class SyncCoordinator(
      * логику, поэтому повторной/противоречивой перемотки не возникает.
      */
     suspend fun applyRemoteState(player: ExoPlayer) {
+        if (activePlayer !== player) {
+            val changed = activePlayer != null
+            activePlayer = player
+            if (changed) sync.invalidateRemoteAnchor()
+        }
+        if (!mediaAllowed(player = player)) {
+            sync.invalidateRemoteAnchor()
+            restoreNormalSpeed(player)
+            return
+        }
         if (connection.isHost || sync.backgroundPaused || !sync.anchorIsFresh()) return
         val anchor = sync.remoteAnchor.value ?: return
 
@@ -154,11 +226,15 @@ internal class SyncCoordinator(
                     }
 
                     if (connection.isHost) {
-                        bestEffort {
-                            sync.publish(
-                                positionMs = player.currentPosition.coerceIn(0L, MAX_POSITION_MS),
-                                playing = playbackIntent(player),
-                            )
+                        if (mediaAllowed(player = player)) {
+                            bestEffort {
+                                sync.publish(
+                                    positionMs = player.currentPosition.coerceIn(0L, MAX_POSITION_MS),
+                                    playing = playbackIntent(player),
+                                )
+                            }
+                        } else {
+                            sync.invalidateRemoteAnchor()
                         }
                     } else {
                         applyRemoteState(player)

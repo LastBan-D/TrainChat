@@ -5,6 +5,7 @@ import dev.trainchat.proto.ChatDelete
 import dev.trainchat.proto.ChatEdit
 import dev.trainchat.proto.ChatImageChunk
 import dev.trainchat.proto.ChatMessageWire
+import dev.trainchat.proto.MediaInfo
 import dev.trainchat.proto.Message
 import dev.trainchat.proto.MessageSession
 import dev.trainchat.proto.Participant
@@ -33,6 +34,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -50,8 +52,9 @@ class SwitchableTransport(private val scope: CoroutineScope) : RoomTransport {
         val atMillis: Long = System.currentTimeMillis(),
     )
 
-    private val _incoming = MutableSharedFlow<Message>(extraBufferCapacity = 256)
-    override val incoming: Flow<Message> = _incoming.asSharedFlow()
+    private val _incoming = MutableSharedFlow<RoomIncomingEvent>(extraBufferCapacity = 256)
+    override val incomingEvents: Flow<RoomIncomingEvent> = _incoming.asSharedFlow()
+    override val incoming: Flow<Message> = incomingEvents.map { it.message }
 
     private val _participants = MutableStateFlow<List<Participant>>(emptyList())
     val participants: StateFlow<List<Participant>> = _participants.asStateFlow()
@@ -213,7 +216,7 @@ class SwitchableTransport(private val scope: CoroutineScope) : RoomTransport {
             atMillis = System.currentTimeMillis(),
         )
         scope.launch {
-            _incoming.emit(event)
+            emitIncoming(event)
             bestEffort { sendToPeers(event, router.broadcast(roster.snapshot())) }
         }
     }
@@ -267,19 +270,23 @@ class SwitchableTransport(private val scope: CoroutineScope) : RoomTransport {
     }
 
     private suspend fun handle(peer: TransportPeer, message: Message) {
+        // A room switch can happen while a frame waits in the inbound channel.
+        // Keep the room used for signature verification on the emitted event so
+        // ChatInbox can discard it after a later room switch.
+        val verifiedRoom = roomId
         if (!hostMode) {
             if (message is RoomParticipants) {
                 _participants.value = message.participants
                 return
             }
-            val accepted = verifier.verifyFromHost(message, roomId, roster.snapshot().firstOrNull()?.info) ?: return
-            _incoming.emit(accepted)
+            val accepted = verifier.verifyFromHost(message, verifiedRoom, roster.snapshot().firstOrNull()?.info) ?: return
+            emitIncoming(accepted, verifiedRoom)
             return
         }
 
         when (message) {
             is ChatMessageWire -> {
-                val accepted = verifier.verifyFromPeer(peer, message, roomId)
+                val accepted = verifier.verifyFromPeer(peer, message, verifiedRoom)
                 if (!accepted) return
                 // Идентичность всегда берём из аутентифицированной сессии:
                 // подставленный гостем senderId иначе выдал бы его за другого.
@@ -288,58 +295,58 @@ class SwitchableTransport(private val scope: CoroutineScope) : RoomTransport {
                     senderName = peer.info.name,
                     senderKey = peer.info.signingKey.takeIf { it.isNotBlank() },
                 )
-                _incoming.emit(enriched)
+                emitIncoming(enriched, verifiedRoom)
                 relay(peer, enriched)
             }
 
             is ChatEdit -> {
-                val accepted = verifier.verifyFromPeer(peer, message, roomId)
+                val accepted = verifier.verifyFromPeer(peer, message, verifiedRoom)
                 if (!accepted) return
                 val enriched = message.copy(
                     senderId = peer.info.id,
                     senderKey = peer.info.signingKey.takeIf { it.isNotBlank() },
                 )
-                _incoming.emit(enriched)
+                emitIncoming(enriched, verifiedRoom)
                 relay(peer, enriched)
             }
 
             is ChatDelete -> {
-                val accepted = verifier.verifyFromPeer(peer, message, roomId)
+                val accepted = verifier.verifyFromPeer(peer, message, verifiedRoom)
                 if (!accepted) return
                 val enriched = message.copy(
                     senderId = peer.info.id,
                     senderKey = peer.info.signingKey.takeIf { it.isNotBlank() },
                 )
-                _incoming.emit(enriched)
+                emitIncoming(enriched, verifiedRoom)
                 relay(peer, enriched)
             }
 
             is Typing -> {
                 val enriched = message.copy(senderId = peer.info.id, senderName = peer.info.name)
-                _incoming.emit(enriched)
+                emitIncoming(enriched, verifiedRoom)
                 relay(peer, enriched)
             }
 
             is Reaction -> {
-                val accepted = verifier.verifyFromPeer(peer, message, roomId)
+                val accepted = verifier.verifyFromPeer(peer, message, verifiedRoom)
                 if (!accepted) return
                 val enriched = message.copy(
                     senderId = peer.info.id,
                     senderName = peer.info.name,
                     senderKey = peer.info.signingKey.takeIf { it.isNotBlank() },
                 )
-                _incoming.emit(enriched)
+                emitIncoming(enriched, verifiedRoom)
                 relay(peer, enriched)
             }
 
             is ChatAck -> {
-                val accepted = verifier.verifyFromPeer(peer, message, roomId)
+                val accepted = verifier.verifyFromPeer(peer, message, verifiedRoom)
                 if (!accepted) return
                 val enriched = message.copy(
                     senderId = peer.info.id,
                     senderKey = peer.info.signingKey.takeIf { it.isNotBlank() },
                 )
-                _incoming.emit(enriched)
+                emitIncoming(enriched, verifiedRoom)
                 relay(peer, enriched)
             }
 
@@ -347,13 +354,13 @@ class SwitchableTransport(private val scope: CoroutineScope) : RoomTransport {
                 // Заголовок фото уже ушёл всем; без ретрансляции чанков
                 // второй гость получал карточку без картинки. Автора берём
                 // из сессии, чтобы чанк нельзя было подмешать в чужое фото.
-                val accepted = verifier.verifyFromPeer(peer, message, roomId)
+                val accepted = verifier.verifyFromPeer(peer, message, verifiedRoom)
                 if (!accepted) return
                 val enriched = message.copy(
                     senderId = peer.info.id,
                     senderKey = peer.info.signingKey.takeIf { it.isNotBlank() },
                 )
-                _incoming.emit(enriched)
+                emitIncoming(enriched, verifiedRoom)
                 relay(peer, enriched)
             }
 
@@ -377,13 +384,13 @@ class SwitchableTransport(private val scope: CoroutineScope) : RoomTransport {
             }
 
             is PlaybackCommand -> {
-                val accepted = verifier.verifyFromPeer(peer, message, roomId)
+                val accepted = verifier.verifyFromPeer(peer, message, verifiedRoom)
                 if (!accepted) return
                 val enriched = message.copy(
                     senderId = peer.info.id,
                     senderKey = peer.info.signingKey.takeIf { it.isNotBlank() },
                 )
-                _incoming.emit(enriched)
+                emitIncoming(enriched, verifiedRoom)
             }
 
             // Якоря публикует только хост; входящий от гостя игнорируем.
@@ -393,6 +400,13 @@ class SwitchableTransport(private val scope: CoroutineScope) : RoomTransport {
             else -> Unit
         }
     }
+
+    private suspend fun emitIncoming(message: Message, forRoom: String = roomId) {
+        _incoming.emit(RoomIncomingEvent(forRoom.takeIf { it.isNotBlank() }, message))
+    }
+
+    /** Authenticated peer media is needed to gate host commands per sender. */
+    fun mediaForPeer(peerId: String): MediaInfo? = roster.snapshot().firstOrNull { it.info.id == peerId }?.info?.media
 
     private suspend fun relay(origin: TransportPeer, message: Message) {
         sendToPeers(message, router.relay(roster.snapshot(), origin))

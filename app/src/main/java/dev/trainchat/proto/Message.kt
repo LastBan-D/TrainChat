@@ -53,9 +53,11 @@ data class SystemEvent(
 ) : Message()
 
 /**
- * Идентичность локального фильма. SHA-256 может быть null, пока файл ещё
- * не прохеширован; для предупреждения достаточно размера/длительности.
+ * Идентичность локального фильма. Размер и имя помогают показать расхождение,
+ * но только совпавший SHA-256 даёт достаточно данных для удалённого управления.
  */
+enum class MediaCompatibility { Match, Mismatch, InsufficientMetadata }
+
 @Serializable
 data class MediaInfo(
     val name: String? = null,
@@ -63,15 +65,33 @@ data class MediaInfo(
     val durationMs: Long? = null,
     val sha256: String? = null,
 ) {
-    /** @return true — похоже на тот же файл; false — есть уверенное расхождение. */
-    fun sameAs(other: MediaInfo): Boolean {
-        if (sha256 != null && other.sha256 != null) return sha256 == other.sha256
-        if (sizeBytes != null && other.sizeBytes != null && sizeBytes != other.sizeBytes) return false
-        if (durationMs != null && other.durationMs != null && durationMs != other.durationMs) return false
-        if (sizeBytes != null && other.sizeBytes != null) return true
-        return name != null && name == other.name
+    /** Metadata can reject a mismatch; only equal content hashes confirm a match. */
+    fun compatibilityWith(other: MediaInfo): MediaCompatibility {
+        if (sha256 != null && other.sha256 != null) {
+            return if (sha256 == other.sha256) MediaCompatibility.Match else MediaCompatibility.Mismatch
+        }
+        if (name != null && other.name != null && name != other.name) return MediaCompatibility.Mismatch
+        if (sizeBytes != null && other.sizeBytes != null && sizeBytes != other.sizeBytes) {
+            return MediaCompatibility.Mismatch
+        }
+        if (durationMs != null && other.durationMs != null && durationMs != other.durationMs) {
+            return MediaCompatibility.Mismatch
+        }
+        return MediaCompatibility.InsufficientMetadata
     }
+
+    /** @return true — похоже на тот же файл; false — уверенное расхождение или нехватка данных. */
+    fun sameAs(other: MediaInfo): Boolean = compatibilityWith(other) == MediaCompatibility.Match
 }
+
+/** One decision shared by UI status and actual playback synchronization. */
+fun mediaCompatibility(local: MediaInfo?, remote: MediaInfo?): MediaCompatibility = if (local == null || remote == null) {
+    MediaCompatibility.InsufficientMetadata
+} else {
+    local.compatibilityWith(remote)
+}
+
+fun mediaSyncAllowed(local: MediaInfo?, remote: MediaInfo?): Boolean = mediaCompatibility(local, remote) == MediaCompatibility.Match
 
 /**
  * Сообщения протокола. Кодируются в CBOR (компактный бинарный формат),

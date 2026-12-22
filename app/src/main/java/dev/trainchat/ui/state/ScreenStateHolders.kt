@@ -38,10 +38,25 @@ class LibraryStateHolder(
     private val releaseMovieGrant: (String) -> Unit,
     private val onEnsureMovieSha: (Uri) -> Unit,
     private val onSelectPickedMovie: (Uri) -> Unit,
+    private val onSelectLibraryMovie: (Uri, String?, dev.trainchat.proto.MediaInfo?, String?) -> Unit = { _, _, _, _ -> },
+    private val onSyncSelectedMovie: (Uri, String?, dev.trainchat.proto.MediaInfo?, String?) -> Unit = { _, _, _, _ -> },
 ) {
     fun releaseMovieGrantUnlessSelected(uri: String) = releaseMovieGrant(uri)
     fun ensureMovieSha(uri: Uri) = onEnsureMovieSha(uri)
     fun selectPickedMovie(uri: Uri) = onSelectPickedMovie(uri)
+    fun selectLibraryMovie(
+        uri: Uri,
+        name: String?,
+        info: dev.trainchat.proto.MediaInfo?,
+        contentRevision: String?,
+    ) = onSelectLibraryMovie(uri, name, info, contentRevision)
+
+    fun syncSelectedMovie(
+        uri: Uri,
+        name: String?,
+        info: dev.trainchat.proto.MediaInfo?,
+        contentRevision: String?,
+    ) = onSyncSelectedMovie(uri, name, info, contentRevision)
 }
 
 /** Узкий UI-адаптер: все данные чата и соединения приходят из composition root. */
@@ -55,6 +70,8 @@ class ChatStateStore(
     val peerTyping get() = repository.peerTyping
     val historyIssue get() = repository.historyIssue
     val historyRoom get() = repository.historyRoom
+    val hasOlder get() = repository.hasOlder
+    val loadingOlder get() = repository.loadingOlder
     val peer get() = connection.peer
     val participants get() = connection.participants
     val connectionStatus get() = connection.status
@@ -62,6 +79,7 @@ class ChatStateStore(
     val deliveryResult get() = transport.deliveryResult
 
     fun isReady(): Boolean = historyRoom.value != null && repository.isChatReady()
+    suspend fun loadOlder(): Boolean = repository.loadOlder()
     fun closeRoom() = connection.closeRoom()
 }
 
@@ -75,6 +93,7 @@ class PlayerStateHolder(
     val selectedUri get() = MovieSelectionStore.uri
     val selectedName get() = MovieSelectionStore.name
     val selectedMedia get() = MovieSelectionStore.info
+    val contentGeneration get() = MovieSelectionStore.contentGeneration
     val playerGeneration get() = PlaybackController.generation
     val keepScreenOn get() = SettingsStore.keepScreenOnInPlayer
 

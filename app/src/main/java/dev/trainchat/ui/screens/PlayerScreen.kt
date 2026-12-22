@@ -83,6 +83,7 @@ fun PlayerScreen(
     val uri by state.selectedUri.collectAsState()
     val movieName by state.selectedName.collectAsState()
     val unread by state.chat.unread.collectAsState()
+    val contentGeneration by state.contentGeneration.collectAsState()
     val historyVisible = canShowChatHistory(state.chat.repository)
     val storedMessages by state.chat.messages.collectAsState()
     val messages = if (historyVisible) storedMessages else emptyList()
@@ -90,9 +91,12 @@ fun PlayerScreen(
     val connectionStatus by state.connection.status.collectAsState()
     val participants by state.connection.participants.collectAsState()
     val localMedia by state.selectedMedia.collectAsState()
-    val mediaMismatch = localMedia != null &&
-        peer?.media != null &&
-        !localMedia!!.sameAs(peer!!.media!!)
+    val mediaCompatibility = dev.trainchat.proto.mediaCompatibility(localMedia, peer?.media)
+    val mediaMismatch = when (mediaCompatibility) {
+        dev.trainchat.proto.MediaCompatibility.Mismatch -> true
+        dev.trainchat.proto.MediaCompatibility.InsufficientMetadata -> localMedia != null && peer?.media != null
+        dev.trainchat.proto.MediaCompatibility.Match -> false
+    }
     val mismatchLabel = if (mediaMismatch) {
         val namedPeer = peer?.media?.name?.takeIf { it.isNotBlank() }
         if (namedPeer != null) {
@@ -163,7 +167,7 @@ fun PlayerScreen(
         }
     }
 
-    PlaybackSyncBridge(player, playbackTicker, state.connection, sync) { playerError = playerFileErrorText }
+    PlaybackSyncBridge(player, playbackTicker) { playerError = playerFileErrorText }
 
     DisposableEffect(isPlaying) {
         view.keepScreenOn = isPlaying && state.keepScreenOn
@@ -176,10 +180,12 @@ fun PlayerScreen(
     // Тик позиции живёт в rememberPlaybackTicker(player) выше: корень
     // не читает позицию, чтобы бегущие секунды не инвалидировали весь экран.
 
-    LaunchedEffect(uri, player) {
+    LaunchedEffect(uri, contentGeneration, player) {
         val selected = uri ?: return@LaunchedEffect
         playerError = null
-        val freshMedia = player.currentMediaItem?.localConfiguration?.uri != selected
+        val uriString = selected.toString()
+        val bound = dev.trainchat.media.PlaybackController.isPreparedFor(player, uriString, contentGeneration)
+        val freshMedia = !bound || player.currentMediaItem?.localConfiguration?.uri != selected
         if (freshMedia) {
             val title = state.selectedName.value?.takeIf { it.isNotBlank() }
             player.setMediaItem(
@@ -189,6 +195,7 @@ fun PlayerScreen(
                     .build(),
             )
             player.prepare()
+            dev.trainchat.media.PlaybackController.markPrepared(player, uriString, contentGeneration)
         }
         state.markPlayed(selected)
 
@@ -214,7 +221,7 @@ fun PlayerScreen(
         }
     }
 
-    LaunchedEffect(sync) {
+    LaunchedEffect(sync, player) {
         sync.remoteAnchor.collect { anchor ->
             if (anchor != null) state.applyRemoteState(player)
         }
@@ -318,6 +325,7 @@ fun PlayerScreen(
             }
             VideoArea(
                 player = player,
+                playerGeneration = playerGeneration.toLong(),
                 uri = uri,
                 mismatchLabel = mismatchLabel,
                 playerError = playerError,

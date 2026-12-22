@@ -37,6 +37,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -390,8 +391,9 @@ private fun HistoryRow(entry: RoomHistoryEntry, roomKey: String?, onClick: () ->
                 )
                 val role = if (entry.wasHost) stringResource(R.string.rooms_was_host) else stringResource(R.string.rooms_was_guest)
                 val roomLabel = if (roomKey != null) stringResource(R.string.rooms_key_label, roomKey) else ""
+                val lastConnected = formatRelativeTime(LocalResources.current, entry.lastConnectedAt)
                 Text(
-                    text = stringResource(R.string.rooms_history_meta, role, roomLabel, formatRelativeTime(entry.lastConnectedAt)),
+                    text = stringResource(R.string.rooms_history_meta, role, roomLabel, lastConnected),
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

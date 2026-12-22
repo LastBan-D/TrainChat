@@ -9,9 +9,10 @@ import androidx.core.app.RemoteInput
 class ReplyReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent) {
+        val target = notificationReplyTarget(intent) ?: return
         val text = notificationReplyText(intent) ?: return
-        val roomId = intent.getStringExtra(ChatNotifier.EXTRA_ROOM_ID)?.takeIf(String::isNotBlank) ?: return
-        val processToken = intent.getStringExtra(ChatNotifier.EXTRA_PROCESS_TOKEN)?.takeIf(String::isNotBlank) ?: return
+        val roomId = target.roomId
+        val processToken = target.processToken
 
         // Держим процесс живым, пока сообщение реально не ушло: иначе система
         // может убить его сразу после возврата из onReceive, и ответ потеряется.
@@ -22,9 +23,17 @@ class ReplyReceiver : BroadcastReceiver() {
             processToken = processToken,
             text = text,
             send = { sourceRoom, token, reply, result -> NotificationActionGateway.sendReply(sourceRoom, token, reply, result) },
-            finish = pending::finish,
+            finish = { pending?.finish() },
         )
     }
+}
+
+internal data class NotificationReplyTarget(val roomId: String, val processToken: String)
+
+internal fun notificationReplyTarget(intent: Intent): NotificationReplyTarget? {
+    val roomId = intent.getStringExtra(ChatNotifier.EXTRA_ROOM_ID)?.takeIf(String::isNotBlank) ?: return null
+    val processToken = intent.getStringExtra(ChatNotifier.EXTRA_PROCESS_TOKEN)?.takeIf(String::isNotBlank) ?: return null
+    return NotificationReplyTarget(roomId, processToken)
 }
 
 internal fun notificationReplyText(intent: Intent): String? {

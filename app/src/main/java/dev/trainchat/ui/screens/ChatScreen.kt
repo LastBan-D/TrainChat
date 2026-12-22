@@ -92,6 +92,9 @@ fun ChatScreen(
     val participants by state.participants.collectAsState()
     val connectionState by state.connectionStatus.collectAsState()
     val deliveryIssue by state.deliveryIssue.collectAsState()
+    val hasOlder by repository.hasOlder.collectAsState()
+    val loadingOlder by repository.loadingOlder.collectAsState()
+    val olderHistoryIssue by repository.olderHistoryIssue.collectAsState()
 
     val historyRoom by repository.historyRoom.collectAsState()
     // В Bundle сохраняем только строки/идентификаторы: ChatMessage содержит
@@ -120,6 +123,23 @@ fun ChatScreen(
     val deleteFailedText = stringResource(R.string.chat_delete_failed)
     val reactionFailedText = stringResource(R.string.chat_reaction_failed)
     val photoFailedText = stringResource(R.string.chat_photo_failed)
+    val sendFailedText = stringResource(R.string.chat_send_failed)
+    val loadOlderText = stringResource(R.string.chat_load_older)
+    val loadingOlderText = stringResource(R.string.chat_loading_older)
+    val olderHistoryErrorText = stringResource(R.string.chat_older_history_error)
+    fun requestOlder() {
+        if ((!hasOlder && !olderHistoryIssue) || loadingOlder) return
+        scope.launch {
+            val beforeSize = repository.messages.value.size
+            val anchorIndex = listState.firstVisibleItemIndex
+            val anchorOffset = listState.firstVisibleItemScrollOffset
+            val loaded = if (olderHistoryIssue) repository.retryOlder() else repository.loadOlder()
+            if (loaded) {
+                val added = (repository.messages.value.size - beforeSize).coerceAtLeast(0)
+                if (added > 0) listState.scrollToItem(anchorIndex + added, anchorOffset)
+            }
+        }
+    }
     val chatActionsLabel = stringResource(R.string.common_message_actions)
     val attachmentLabel = stringResource(R.string.common_message_attachment)
     val sendLabel = stringResource(R.string.common_send_message)
@@ -196,6 +216,13 @@ fun ChatScreen(
         runCatching { listState.animateScrollToItem(messages.lastIndex) }
     }
 
+    val canLoadOlder = hasOlder && !loadingOlder
+    LaunchedEffect(listState.firstVisibleItemIndex, canLoadOlder, initialScrollDone) {
+        if (initialScrollDone && canLoadOlder && listState.firstVisibleItemIndex <= 1) {
+            requestOlder()
+        }
+    }
+
     val photoPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.PickVisualMedia(),
     ) { uri ->
@@ -213,14 +240,18 @@ fun ChatScreen(
                 if (encoded != null && photoRoom == repository.historyRoom.value && repository.isChatReady()) {
                     val caption = draft
                     val replyId = replyToId
-                    draft = ""
-                    replyToId = null
-                    followBottom = true
-                    if (repository.sendImage(encoded, caption = caption, replyTo = replyId) == null) {
-                        snackbarHostState.showSnackbar(photoFailedText)
+                    val sent = repository.sendImage(encoded, caption = caption, replyTo = replyId)
+                    if (sent == null) {
+                        snackbarHostState.showSnackbar(sendFailedText)
+                    } else {
+                        if (draft == caption) draft = ""
+                        if (replyToId == replyId) replyToId = null
+                        followBottom = true
                     }
                 } else if (encoded == null) {
                     snackbarHostState.showSnackbar(photoFailedText)
+                } else if (photoRoom == repository.historyRoom.value) {
+                    snackbarHostState.showSnackbar(sendFailedText)
                 }
             }
         }
@@ -353,24 +384,34 @@ fun ChatScreen(
                             val text = draft
                             val replyId = replyToId
                             val editingMessage = editing
-                            draft = ""
-                            replyToId = null
-                            editingId = null
-                            followBottom = true
 
                             scope.launch {
                                 try {
                                     if (editingMessage != null) {
-                                        if (!repository.edit(editingMessage.id, text)) {
+                                        val edited = repository.edit(editingMessage.id, text)
+                                        if (edited) {
+                                            if (draft == text) draft = ""
+                                            if (editingId == editingMessage.id) editingId = null
+                                        } else {
                                             val result = snackbarHostState.showSnackbar(editFailedText, retryActionText)
                                             if (result == androidx.compose.material3.SnackbarResult.ActionPerformed &&
-                                                !repository.edit(editingMessage.id, text)
+                                                repository.edit(editingMessage.id, text)
                                             ) {
+                                                if (draft == text) draft = ""
+                                                if (editingId == editingMessage.id) editingId = null
+                                            } else if (result == androidx.compose.material3.SnackbarResult.ActionPerformed) {
                                                 snackbarHostState.showSnackbar(editFailedText)
                                             }
                                         }
                                     } else {
-                                        repository.send(text, replyTo = replyId)
+                                        val sent = repository.send(text, replyTo = replyId)
+                                        if (sent == null) {
+                                            snackbarHostState.showSnackbar(sendFailedText)
+                                        } else {
+                                            if (draft == text) draft = ""
+                                            if (replyToId == replyId) replyToId = null
+                                            followBottom = true
+                                        }
                                     }
                                 } finally {
                                     submitInFlight = false
@@ -450,6 +491,37 @@ fun ChatScreen(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                     contentPadding = PaddingValues(vertical = 12.dp),
                 ) {
+                    if (hasOlder || loadingOlder || olderHistoryIssue) {
+                        item(key = "older-history") {
+                            Box(
+                                modifier = Modifier.fillMaxWidth(),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                if (loadingOlder) {
+                                    Text(
+                                        text = loadingOlderText,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                } else if (olderHistoryIssue) {
+                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                        Text(
+                                            text = olderHistoryErrorText,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.error,
+                                        )
+                                        TextButton(onClick = ::requestOlder) {
+                                            Text(retryActionText)
+                                        }
+                                    }
+                                } else {
+                                    TextButton(onClick = ::requestOlder) {
+                                        Text(loadOlderText)
+                                    }
+                                }
+                            }
+                        }
+                    }
                     itemsIndexed(messages, key = { _, message -> message.id }) { index, message ->
                         val previous = messages.getOrNull(index - 1)
                         if (previous == null || !sameDay(previous.sentAtMillis, message.sentAtMillis)) {

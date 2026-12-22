@@ -15,6 +15,7 @@ import android.view.WindowManager
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.platform.LocalContext
+import dev.trainchat.R
 
 /**
  * Код комнаты содержит PSK. Копируем его как sensitive-клип и сами чистим
@@ -22,7 +23,7 @@ import androidx.compose.ui.platform.LocalContext
  */
 fun copySensitiveClipboard(context: Context, text: String, clearAfterMs: Long = 60_000) {
     val manager = context.getSystemService(ClipboardManager::class.java) ?: return
-    val clip = ClipData.newPlainText("Код комнаты", text)
+    val clip = ClipData.newPlainText(context.getString(R.string.join_room_code_label), text)
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
         clip.description.extras = PersistableBundle().apply {
             putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)

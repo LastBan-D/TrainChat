@@ -39,6 +39,8 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 
 /**
@@ -50,7 +52,7 @@ import kotlinx.coroutines.launch
 object AppGraph {
 
     private var initialized = false
-    private val notificationProcessToken = UUID.randomUUID().toString()
+    internal val notificationProcessToken = UUID.randomUUID().toString()
 
     val isInitialized: Boolean get() = initialized
 
@@ -181,6 +183,12 @@ object AppGraph {
             signCommand = { syncSigning.sign(it) },
         )
         syncCoordinator = SyncCoordinator(scope, connection, sync).also { it.start() }
+        scope.launch {
+            PlaybackController.player.collectLatest { player ->
+                if (player == null) return@collectLatest
+                dev.trainchat.ui.player.bindPlaybackSyncEvents(player, scope, connection, sync)
+            }
+        }
 
         notifications = ChatNotificationCoordinator(
             context = appContext,
@@ -197,9 +205,20 @@ object AppGraph {
 
         // Смена фильма должна сразу обновлять данные у собеседника: иначе
         // предупреждение «Файлы отличаются» остаётся от старого выбора.
+        // A replacement at the same URI waits until the player has prepared the new
+        // verified content generation before the room sees a matching fingerprint.
         scope.launch {
-            MovieSelectionStore.info.collect { info ->
-                if (connection.status.value == ConnectionStatus.Connected) {
+            kotlinx.coroutines.flow.combine(
+                MovieSelectionStore.info,
+                MovieSelectionStore.uri,
+                MovieSelectionStore.contentGeneration,
+                PlaybackController.preparedContent,
+            ) { info, uri, generation, _ -> Triple(info, uri, generation) }.collect { (info, uri, generation) ->
+                val player = PlaybackController.peek()
+                val readyToAdvertise = player == null ||
+                    uri == null ||
+                    PlaybackController.isPreparedFor(player, uri.toString(), generation)
+                if (readyToAdvertise && connection.status.value == ConnectionStatus.Connected) {
                     bestEffort { transport.send(MediaUpdate(media = info)) }
                 }
             }
@@ -283,6 +302,26 @@ object AppGraph {
         movieSelection.selectPickedMovie(uri)
     }
 
+    fun selectLibraryMovie(
+        uri: android.net.Uri,
+        name: String?,
+        info: dev.trainchat.proto.MediaInfo?,
+        contentRevision: String?,
+    ) {
+        if (!initialized) return
+        movieSelection.selectLibraryMovie(uri, name, info, contentRevision)
+    }
+
+    fun syncSelectedMovie(
+        uri: android.net.Uri,
+        name: String?,
+        info: dev.trainchat.proto.MediaInfo?,
+        contentRevision: String?,
+    ) {
+        if (!initialized) return
+        movieSelection.syncSelectedMovie(uri, name, info, contentRevision)
+    }
+
     fun releaseMovieGrantUnlessSelected(uri: String) {
         if (!initialized) return
         movieSelection.releaseGrantUnlessSelected(uri)
@@ -300,7 +339,13 @@ object AppGraph {
 
     /** Быстрый ответ из уведомления. */
     fun sendFromNotification(roomId: String, processToken: String, text: String, onResult: (Boolean) -> Unit = {}) {
-        if (!initialized || processToken != notificationProcessToken) {
+        if (!initialized ||
+            !dev.trainchat.notify.NotificationReplyContext.isCurrentProcess(
+                processToken,
+                notificationProcessToken,
+            ) ||
+            roomId.isBlank()
+        ) {
             onResult(false)
             return
         }

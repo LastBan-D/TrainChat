@@ -122,6 +122,8 @@ fun AppNavHost() {
             releaseMovieGrant = AppGraph::releaseMovieGrantUnlessSelected,
             onEnsureMovieSha = AppGraph::ensureMovieSha,
             onSelectPickedMovie = AppGraph::selectPickedMovie,
+            onSelectLibraryMovie = AppGraph::selectLibraryMovie,
+            onSyncSelectedMovie = AppGraph::syncSelectedMovie,
         )
     }
     val settingsState = remember { SettingsStateHolder(AppGraph.connection, AppGraph.chat) }

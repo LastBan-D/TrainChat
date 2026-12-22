@@ -41,6 +41,28 @@ object PlaybackController {
     /** Меняется после [release], чтобы UI пересоздал привязанный к плееру экран. */
     val generation: StateFlow<Int> = _generation.asStateFlow()
 
+    private val _player = MutableStateFlow<ExoPlayer?>(null)
+
+    /** Текущий активный плеер; null после освобождения сервисом или SystemUI Stop. */
+    val player: StateFlow<ExoPlayer?> = _player.asStateFlow()
+
+    /** Content generation bound to the prepared media item of the active player. */
+    private val _preparedContent = MutableStateFlow<PreparedContent?>(null)
+    val preparedContent: StateFlow<PreparedContent?> = _preparedContent.asStateFlow()
+
+    data class PreparedContent(val uri: String, val contentGeneration: Long)
+
+    fun markPrepared(player: ExoPlayer, uri: String, contentGeneration: Long) {
+        synchronized(this) {
+            if (instance === player) _preparedContent.value = PreparedContent(uri, contentGeneration)
+        }
+    }
+
+    fun isPreparedFor(player: ExoPlayer?, uri: String?, contentGeneration: Long): Boolean {
+        if (player == null || uri == null) return false
+        return peek() === player && _preparedContent.value == PreparedContent(uri, contentGeneration)
+    }
+
     fun get(context: Context): ExoPlayer = synchronized(this) {
         instance ?: ExoPlayer.Builder(context.applicationContext)
             // Звонок или системное уведомление со звуком должны ставить фильм
@@ -57,7 +79,11 @@ object PlaybackController {
             )
             .setHandleAudioBecomingNoisy(true)
             .build()
-            .also { instance = it }
+            .also {
+                instance = it
+                _preparedContent.value = null
+                _player.value = it
+            }
     }
 
     /** Медиа-сессия для уведомления, шторки и экрана блокировки. */
@@ -110,6 +136,8 @@ object PlaybackController {
             session = null
             oldPlayer = instance
             instance = null
+            _preparedContent.value = null
+            _player.value = null
             _generation.value += 1
         }
         runCatching { oldSession?.release() }

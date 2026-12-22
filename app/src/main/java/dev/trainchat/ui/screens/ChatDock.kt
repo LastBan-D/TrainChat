@@ -80,6 +80,8 @@ internal fun ChatDock(
     var draft by rememberSaveable { mutableStateOf("") }
     var lastRoom by rememberSaveable { mutableStateOf<String?>(null) }
     var dragTotal by remember { mutableFloatStateOf(0f) }
+    var sendFailed by remember { mutableStateOf(false) }
+    val sendFailedText = stringResource(R.string.chat_send_failed)
 
     LaunchedEffect(historyRoom) {
         val room = historyRoom ?: return@LaunchedEffect
@@ -88,6 +90,26 @@ internal fun ChatDock(
     }
     val scope = rememberCoroutineScope()
     val photoLabel = stringResource(R.string.common_photo)
+    val hasOlder by repository.hasOlder.collectAsState()
+    val loadingOlder by repository.loadingOlder.collectAsState()
+    val olderHistoryIssue by repository.olderHistoryIssue.collectAsState()
+    val loadOlderText = stringResource(R.string.chat_load_older)
+    val loadingOlderText = stringResource(R.string.chat_loading_older)
+    val olderHistoryErrorText = stringResource(R.string.chat_older_history_error)
+    val retryOlderText = stringResource(R.string.common_retry)
+    fun requestOlder() {
+        if ((!hasOlder && !olderHistoryIssue) || loadingOlder) return
+        scope.launch {
+            val beforeSize = repository.messages.value.size
+            val anchorIndex = listState.firstVisibleItemIndex
+            val anchorOffset = listState.firstVisibleItemScrollOffset
+            val loaded = if (olderHistoryIssue) repository.retryOlder() else repository.loadOlder()
+            if (loaded) {
+                val added = (repository.messages.value.size - beforeSize).coerceAtLeast(0)
+                if (added > 0) listState.scrollToItem(anchorIndex + added, anchorOffset)
+            }
+        }
+    }
 
     // Как в ChatScreen: следуем за новыми сообщениями, пока пользователь не
     // отлистал вверх. Иначе док дёргал список вниз при каждом сообщении.
@@ -182,6 +204,37 @@ internal fun ChatDock(
                     contentPadding = androidx.compose.foundation.layout.PaddingValues(12.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
+                    if (hasOlder || loadingOlder || olderHistoryIssue) {
+                        item(key = "dock-older-history") {
+                            Box(
+                                modifier = Modifier.fillMaxWidth(),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                if (loadingOlder) {
+                                    Text(
+                                        text = loadingOlderText,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                } else if (olderHistoryIssue) {
+                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                        Text(
+                                            text = olderHistoryErrorText,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.error,
+                                        )
+                                        TextButton(onClick = ::requestOlder) {
+                                            Text(retryOlderText, style = MaterialTheme.typography.labelSmall)
+                                        }
+                                    }
+                                } else {
+                                    TextButton(onClick = ::requestOlder) {
+                                        Text(loadOlderText, style = MaterialTheme.typography.labelSmall)
+                                    }
+                                }
+                            }
+                        }
+                    }
                     items(messages, key = { it.id }) { message ->
                         if (message.isSystem) {
                             Text(
@@ -251,6 +304,14 @@ internal fun ChatDock(
                         )
                     }
                 }
+                if (sendFailed) {
+                    Text(
+                        text = sendFailedText,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -259,7 +320,10 @@ internal fun ChatDock(
                 ) {
                     ChatComposer(
                         draft = draft,
-                        onDraftChange = { draft = it },
+                        onDraftChange = {
+                            draft = it
+                            if (sendFailed) sendFailed = false
+                        },
                         modifier = Modifier.weight(1f),
                         placeholder = stringResource(if (connected) R.string.common_message else R.string.common_no_connection),
                         compact = true,
@@ -268,9 +332,16 @@ internal fun ChatDock(
                         onClick = {
                             val text = draft
                             if (text.isNotBlank() && connected) {
-                                draft = ""
-                                followBottom = true
-                                scope.launch { repository.send(text) }
+                                sendFailed = false
+                                scope.launch {
+                                    val sent = repository.send(text)
+                                    if (sent == null) {
+                                        sendFailed = true
+                                    } else {
+                                        if (draft == text) draft = ""
+                                        followBottom = true
+                                    }
+                                }
                             }
                         },
                         enabled = draft.isNotBlank() && connected,

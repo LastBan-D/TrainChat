@@ -26,7 +26,9 @@ internal class GuestConnector(
         fun onClosed(reason: CloseReason)
         fun closeChannel()
         fun fail(error: Throwable)
-        suspend fun onConnected(link: Link): CloseReason?
+
+        /** Opens and runs the authenticated session; invokes [onEstablished] once the session is usable. */
+        suspend fun onConnected(link: Link, onEstablished: () -> Unit): CloseReason?
     }
 
     // Цикл повторов сохраняет порядок работы с сетью и состояние попытки.
@@ -118,8 +120,9 @@ internal class GuestConnector(
 
                 try {
                     val link = openLink(target, payload.port, network)
-                    failures = 0
-                    val closeReason = lifecycle.onConnected(link)
+                    // Recoverable failures are counted until a session actually succeeds;
+                    // opening TCP or starting a handshake is not yet a usable session.
+                    val closeReason = lifecycle.onConnected(link) { failures = 0 }
                     // Пока шёл handshake, пользователь мог закрыть комнату
                     // или начать новую: старая попытка не имеет права
                     // менять статус и запускать переподключение.

@@ -169,6 +169,9 @@ class ConnectionManager(
     val isHost: Boolean
         get() = roleOfSession == Role.HOST
 
+    /** Media advertised by the authenticated host-side peer with this id. */
+    fun mediaForPeer(peerId: String): MediaInfo? = transport.mediaForPeer(peerId)
+
     val localParticipantId: String
         get() = localDeviceId
 
@@ -257,11 +260,11 @@ class ConnectionManager(
 
                     override fun fail(error: Throwable) = this@ConnectionManager.fail(error)
 
-                    override suspend fun onConnected(link: Link): CloseReason? {
+                    override suspend fun onConnected(link: Link, onEstablished: () -> Unit): CloseReason? {
                         val psk = payload.psk()
-                        return finishConnection(link, psk, Role.GUEST, attemptGeneration) {
+                        return finishConnection(link, psk, Role.GUEST, attemptGeneration, {
                             isCurrent() && roleOfSession == Role.GUEST
-                        }
+                        }, onEstablished)
                     }
                 },
             )
@@ -496,6 +499,7 @@ class ConnectionManager(
         role: Role,
         attemptGeneration: Int,
         isStillWanted: () -> Boolean = { true },
+        onEstablished: () -> Unit = {},
     ): CloseReason? {
         var established: Established? = null
         var liveness: Job? = null
@@ -530,6 +534,7 @@ class ConnectionManager(
                 }
             }
             _status.value = ConnectionStatus.Connected
+            onEstablished()
             if (isStillWanted()) saveSession(role, stage = "connected")
             DiagnosticsLog.add("соединение установлено")
 

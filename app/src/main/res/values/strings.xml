@@ -13,6 +13,14 @@
     <string name="common_no_messages">Пока нет сообщений</string>
     <string name="common_peer">Собеседник</string>
     <string name="common_video_name">Видео</string>
+    <string name="format_kilobytes">%1$d КБ</string>
+    <string name="format_megabytes">%1$.0f МБ</string>
+    <string name="format_gigabytes">%1$.1f ГБ</string>
+    <string name="format_milliseconds">%1$d мс</string>
+    <string name="format_just_now">только что</string>
+    <string name="format_minutes_ago">%1$d мин назад</string>
+    <string name="format_hours_ago">%1$d ч назад</string>
+    <string name="format_days_ago">%1$d дн назад</string>
     <string name="common_peer_name">Собеседник: %1$s</string>
     <string name="common_choose_movie">Выберите фильм</string>
     <string name="common_photo">Фото</string>
@@ -326,6 +334,7 @@
     <string name="chat_history_read_error">Не удалось прочитать историю чата</string>
     <string name="chat_history_save_error">История чата не сохранена</string>
     <string name="chat_history_clear_error">Не удалось очистить историю чата</string>
+    <string name="chat_send_failed">Не удалось сохранить сообщение. Черновик оставлен.</string>
     <string name="rooms_history_read_error">Не удалось прочитать историю комнат</string>
     <string name="rooms_history_save_error">История комнат не сохранена</string>
     <string name="rooms_history_clear_error">Не удалось очистить историю комнат</string>
@@ -371,4 +380,7 @@
     <string name="connection_join_rejected_by_host">Ведущий отклонил подключение</string>
     <string name="connection_room_closed_by_host">Ведущий закрыл комнату</string>
     <string name="connection_wifi_give_up">Не удалось подключиться к сети комнаты. Проверьте, что точка доступа хоста рядом</string>
+    <string name="chat_load_older">Загрузить более ранние</string>
+    <string name="chat_loading_older">Загрузка…</string>
+    <string name="chat_older_history_error">Не удалось загрузить ранние сообщения</string>
 </resources>

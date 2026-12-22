@@ -11,6 +11,14 @@
     <string name="common_no_messages">No messages yet</string>
     <string name="common_peer">Peer</string>
     <string name="common_video_name">Video</string>
+    <string name="format_kilobytes">%1$d KB</string>
+    <string name="format_megabytes">%1$.0f MB</string>
+    <string name="format_gigabytes">%1$.1f GB</string>
+    <string name="format_milliseconds">%1$d ms</string>
+    <string name="format_just_now">just now</string>
+    <string name="format_minutes_ago">%1$d min ago</string>
+    <string name="format_hours_ago">%1$d hr ago</string>
+    <string name="format_days_ago">%1$d d ago</string>
     <string name="common_peer_name">Peer: %1$s</string>
     <string name="common_choose_movie">Select a movie</string>
     <string name="common_photo">Photo</string>
@@ -300,6 +308,7 @@
     <string name="chat_history_read_error">Failed to read chat history</string>
     <string name="chat_history_save_error">Chat history not saved</string>
     <string name="chat_history_clear_error">Failed to clear chat history</string>
+    <string name="chat_send_failed">Could not save the message. Your draft was kept.</string>
     <string name="rooms_history_read_error">Failed to read room history</string>
     <string name="rooms_history_save_error">Room history not saved</string>
     <string name="rooms_history_clear_error">Failed to clear room history</string>
@@ -343,4 +352,7 @@
     <string name="connection_join_rejected_by_host">The host rejected the connection</string>
     <string name="connection_room_closed_by_host">The host closed the room</string>
     <string name="connection_wifi_give_up">Could not connect to the room\'s network. Check that the host\'s hotspot is nearby</string>
+    <string name="chat_load_older">Load older messages</string>
+    <string name="chat_loading_older">Loading…</string>
+    <string name="chat_older_history_error">Could not load older messages</string>
 </resources>

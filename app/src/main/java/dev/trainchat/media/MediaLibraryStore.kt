@@ -29,6 +29,10 @@ data class LibraryMovie(
     val addedAt: Long = 0L,
     val lastPlayedAt: Long? = null,
     val sha256: String? = null,
+    /** Provider revision/modification marker captured at scan time; null means revalidate bytes. */
+    val contentRevision: String? = null,
+    /** A retained SAF entry whose persisted read grant is no longer held by the app. */
+    val accessLost: Boolean = false,
 )
 
 /**
@@ -121,9 +125,93 @@ object MediaLibraryStore {
         // Сливаем только записи с подтверждённым одинаковым содержимым.
         val deduped = stored.fold(emptyList<LibraryMovie>()) { acc, movie -> mergeInto(acc, movie) }
         val ordered = deduped.sortedByDescending { it.lastPlayedAt ?: it.addedAt }.take(MAX_ITEMS)
+        val dropped = stored.map { it.uri }.toSet() - ordered.map { it.uri }.toSet()
         _movies.value = ordered
         _loaded.value = true
+        releaseGrantsForRemoved(dropped)
+        refreshAccessState()
         if (ordered != stored) persist()
+    }
+
+    /** A durable non-MediaStore entry needs its own persisted read grant. */
+    private fun isSafUri(uri: String): Boolean = uri.startsWith("content://") && !isMediaStoreUri(uri)
+
+    private fun persistedReadUris(): Set<String>? = runCatching {
+        appContext.contentResolver.persistedUriPermissions
+            .filter { it.isReadPermission }
+            .mapTo(mutableSetOf()) { it.uri.toString() }
+    }.getOrNull()
+
+    fun hasPersistedAccess(uri: String): Boolean {
+        if (!isSafUri(uri)) return true
+        if (!initialized) return true
+        return persistedReadUris()?.contains(uri) == true
+    }
+
+    /** Reflects lost or newly granted persisted SAF permissions in retained library entries. */
+    fun refreshAccessState() {
+        if (!initialized) return
+        val granted = persistedReadUris() ?: return
+        var changed = false
+        val updated = _movies.value.map { movie ->
+            if (!isSafUri(movie.uri)) {
+                movie
+            } else {
+                val lost = movie.uri !in granted
+                if (lost == movie.accessLost) {
+                    movie
+                } else {
+                    changed = true
+                    movie.copy(accessLost = lost)
+                }
+            }
+        }
+        if (changed) {
+            _movies.value = updated
+            persist()
+        }
+    }
+
+    fun markAccessLost(uri: String?) {
+        if (uri == null) return
+        var changed = false
+        val updated = _movies.value.map { movie ->
+            if (movie.uri == uri && !movie.accessLost) {
+                changed = true
+                movie.copy(accessLost = true)
+            } else {
+                movie
+            }
+        }
+        if (changed) {
+            _movies.value = updated
+            persist()
+        }
+    }
+
+    private fun releaseGrantsForRemoved(uris: Collection<String>) {
+        if (!initialized || uris.isEmpty()) return
+        val resolver = appContext.contentResolver
+        uris.filter(::isSafUri).forEach { uri ->
+            runCatching {
+                resolver.releasePersistableUriPermission(
+                    Uri.parse(uri),
+                    android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                )
+            }
+        }
+    }
+
+    /** Single ownership point: any dropped entry loses the app-owned persisted grant. */
+    private fun commitMovies(movies: List<LibraryMovie>) {
+        val previous = _movies.value.map { it.uri }.toSet()
+        val next = movies
+            .sortedByDescending { it.lastPlayedAt ?: it.addedAt }
+            .take(MAX_ITEMS)
+        val retained = next.map { it.uri }.toSet()
+        _movies.value = next
+        persist()
+        releaseGrantsForRemoved(previous - retained)
     }
 
     /**
@@ -136,49 +224,51 @@ object MediaLibraryStore {
         val normalized = movie.copy(
             addedAt = if (movie.addedAt > 0) movie.addedAt else System.currentTimeMillis(),
         )
-        _movies.value = mergeInto(_movies.value, normalized)
-            .sortedByDescending { it.lastPlayedAt ?: it.addedAt }
-            .take(MAX_ITEMS)
-        persist()
+        commitMovies(mergeInto(_movies.value, normalized))
     }
 
     fun addAll(movies: List<LibraryMovie>) {
         if (movies.isEmpty()) return
         var merged = _movies.value
         movies.forEach { merged = mergeInto(merged, it) }
-        _movies.value = merged
-            .sortedByDescending { it.lastPlayedAt ?: it.addedAt }
-            .take(MAX_ITEMS)
-        persist()
+        commitMovies(merged)
     }
 
     internal fun reconcileScan(found: List<LibraryMovie>, staleUris: Set<String>) {
         var merged = _movies.value.filterNot { it.uri in staleUris }
         found.forEach { merged = mergeInto(merged, it) }
-        _movies.value = merged
-            .sortedByDescending { it.lastPlayedAt ?: it.addedAt }
-            .take(MAX_ITEMS)
-        persist()
+        commitMovies(merged)
+        refreshAccessState()
     }
 
     fun markPlayed(uri: Uri, atMillis: Long = System.currentTimeMillis()) {
         val key = uri.toString()
-        _movies.value = _movies.value.map {
+        val updated = _movies.value.map {
             if (it.uri == key) it.copy(lastPlayedAt = atMillis) else it
         }.sortedByDescending { it.lastPlayedAt ?: it.addedAt }
-        persist()
+        commitMovies(updated)
     }
 
     fun remove(uri: Uri) {
         val key = uri.toString()
-        _movies.value = _movies.value.filterNot { it.uri == key }
-        persist()
+        commitMovies(_movies.value.filterNot { it.uri == key })
     }
 
-    fun upsertInfo(uri: Uri, name: String?, info: MediaInfo?, discardCachedHash: Boolean = false) {
+    fun upsertInfo(
+        uri: Uri,
+        name: String?,
+        info: MediaInfo?,
+        discardCachedHash: Boolean = false,
+        contentRevision: String? = null,
+    ) {
         val key = uri.toString()
         val existing = _movies.value.firstOrNull { it.uri == key }
         val newSha = info?.sha256?.trim()?.lowercase(Locale.ROOT)
+        val revision = contentRevision ?: existing?.contentRevision
+        val revisionChanged = contentRevision != null &&
+            existing?.contentRevision != null &&
+            existing.contentRevision != contentRevision
+        val discard = discardCachedHash || revisionChanged
         // Тот же файл уже может быть в списке под другим URI: не затираем
         // его хорошее имя именем-заглушкой из пути документа.
         val knownName = existing?.name ?: _movies.value.firstOrNull {
@@ -186,8 +276,7 @@ object MediaLibraryStore {
                 !newSha.isBlank() &&
                 it.sha256?.trim()?.lowercase(Locale.ROOT) == newSha
         }?.name
-        val addedAt = existing?.addedAt?.takeIf { it > 0 && !discardCachedHash }
-            ?: System.currentTimeMillis()
+        val addedAt = existing?.addedAt?.takeIf { it > 0 } ?: System.currentTimeMillis()
         val incoming = LibraryMovie(
             uri = key,
             // null/пусто — имя неизвестно (сбой probe): не затираем прежнее
@@ -195,25 +284,24 @@ object MediaLibraryStore {
             name = name?.takeIf { it.isNotBlank() }
                 ?: knownName
                 ?: uri.lastPathSegment
-                ?: "Фильм",
+                ?: appContext.getString(dev.trainchat.R.string.common_video_name),
             durationMs = info?.durationMs ?: existing?.durationMs,
             sizeBytes = info?.sizeBytes ?: existing?.sizeBytes,
             addedAt = addedAt,
             lastPlayedAt = existing?.lastPlayedAt,
-            sha256 = info?.sha256 ?: existing?.sha256?.takeUnless { discardCachedHash },
+            sha256 = info?.sha256 ?: existing?.sha256?.takeUnless { discard },
+            contentRevision = revision,
+            accessLost = if (isSafUri(key)) !hasPersistedAccess(key) && (existing?.accessLost ?: false) else false,
         )
-        val movies = if (discardCachedHash || (newSha != null && existing?.sha256 != newSha)) {
+        val movies = if (discard || (newSha != null && existing?.sha256 != newSha)) {
             _movies.value.filterNot { it.uri == key }
         } else {
             _movies.value
         }
         // При подтверждённой смене содержимого нет оснований склеивать его
         // с прежней записью только по совпадению имени и размера.
-        val updated = if (discardCachedHash) movies + incoming else mergeInto(movies, incoming)
-        _movies.value = updated
-            .sortedByDescending { it.lastPlayedAt ?: it.addedAt }
-            .take(MAX_ITEMS)
-        persist()
+        val updated = if (discard) movies + incoming else mergeInto(movies, incoming)
+        commitMovies(updated)
     }
 
     /** Ключ подтверждённого содержимого; без SHA записи различаются по URI. */
@@ -237,16 +325,55 @@ object MediaLibraryStore {
         return shaA != null && shaA == shaB
     }
 
+    private fun contentChanged(old: LibraryMovie, incoming: LibraryMovie): Boolean {
+        if (old.uri != incoming.uri) return false
+        val revisionChanged = old.contentRevision != null &&
+            incoming.contentRevision != null &&
+            old.contentRevision != incoming.contentRevision
+        val sizeChanged = old.sizeBytes != null &&
+            incoming.sizeBytes != null &&
+            old.sizeBytes != incoming.sizeBytes
+        val durationChanged = old.durationMs != null &&
+            incoming.durationMs != null &&
+            old.durationMs != incoming.durationMs
+        val metadataUnknown = old.contentRevision == null || incoming.contentRevision == null
+        return revisionChanged || sizeChanged || (metadataUnknown && durationChanged)
+    }
+
     private fun mergeInto(list: List<LibraryMovie>, incoming: LibraryMovie): List<LibraryMovie> {
-        val matches = list.filter { canMerge(it, incoming) }
-        if (matches.isEmpty()) return list + incoming
+        val previous = list.firstOrNull { it.uri == incoming.uri }
+        val changed = previous != null && contentChanged(previous, incoming)
+        val base = if (changed) {
+            list.map { item ->
+                if (item.uri == incoming.uri) {
+                    item.copy(
+                        sha256 = null,
+                        contentRevision = incoming.contentRevision,
+                        sizeBytes = incoming.sizeBytes ?: item.sizeBytes,
+                        durationMs = incoming.durationMs ?: item.durationMs,
+                    )
+                } else {
+                    item
+                }
+            }
+        } else {
+            list
+        }
+        val matches = base.filter { canMerge(it, incoming) }
+        if (matches.isEmpty()) return base + incoming
         // Сначала старые записи (их URI предпочтительнее), затем новая.
         val merged = matches.fold(incoming) { acc, old -> mergePair(old, acc) }
-        return list.filterNot { canMerge(it, incoming) } + merged
+        return base.filterNot { canMerge(it, incoming) } + merged
     }
 
     private fun mergePair(old: LibraryMovie, new: LibraryMovie): LibraryMovie {
+        val sameUri = old.uri == new.uri
+        val keepOldHash = !sameUri ||
+            old.contentRevision == null ||
+            new.contentRevision == null ||
+            old.contentRevision == new.contentRevision
         val sha = when {
+            !keepOldHash -> null
             shaOrNull(old) != null && shaOrNull(new) != null -> shaOrNull(old)
             else -> shaOrNull(new) ?: shaOrNull(old)
         }
@@ -256,14 +383,22 @@ object MediaLibraryStore {
             else -> new.addedAt
         }
         val lastPlayedAt = listOfNotNull(old.lastPlayedAt, new.lastPlayedAt).maxOrNull()
+        val uri = preferredUri(old.uri, new.uri)
+        val revision = if (uri == old.uri) old.contentRevision else new.contentRevision
         return LibraryMovie(
-            uri = preferredUri(old.uri, new.uri),
+            uri = uri,
             name = new.name.takeIf { it.isNotBlank() } ?: old.name,
             durationMs = new.durationMs ?: old.durationMs,
             sizeBytes = new.sizeBytes ?: old.sizeBytes,
             addedAt = addedAt,
             lastPlayedAt = lastPlayedAt,
             sha256 = sha,
+            contentRevision = revision,
+            accessLost = when (uri) {
+                old.uri -> old.accessLost
+                new.uri -> new.accessLost
+                else -> false
+            },
         )
     }
 
