@@ -100,7 +100,7 @@ object AppGraph {
         val appContext = context.applicationContext
         this.appContext = appContext
         SettingsStore.init(appContext)
-        MediaLibraryStore.initAsync(appContext)
+        MediaLibraryStore.initAsync(appContext, SettingsStore.movieUri)
         // Keystore + файл истории комнат читаются в IO-акторе, не на Main.
         RoomHistoryRepository.initAsync(appContext)
         // Одна упавшая корутина не должна молча уносить приложение:

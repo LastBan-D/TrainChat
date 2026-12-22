@@ -3,6 +3,7 @@ package dev.trainchat.media
 import android.content.ContentProvider
 import android.content.ContentValues
 import android.content.Context
+import android.content.Intent
 import android.content.pm.ProviderInfo
 import android.database.MatrixCursor
 import android.net.Uri
@@ -61,6 +62,46 @@ class MediaLibraryStoreTest {
         // Предпочитаем MediaStore-URI: он читается без SAF-гранта.
         assertEquals(mediaUri, movies.single().uri)
         assertEquals(157_286_400L, movies.single().sizeBytes)
+    }
+
+    @Test
+    fun `selected document grant survives deduplication until the selection changes`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val uri = Uri.parse(documentUri)
+        context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        MediaLibraryStore.add(LibraryMovie(uri = documentUri, name = "fixture.mp4", sha256 = "same"))
+        MediaLibraryStore.setSelectedGrant(documentUri)
+
+        MediaLibraryStore.add(LibraryMovie(uri = mediaUri, name = "fixture.mp4", sha256 = "same"))
+        assertEquals(mediaUri, MediaLibraryStore.movies.value.single().uri)
+        assertTrue(MediaLibraryStore.hasPersistedAccess(documentUri))
+
+        MediaLibraryStore.setSelectedGrant(mediaUri)
+        assertFalse(MediaLibraryStore.hasPersistedAccess(documentUri))
+    }
+
+    @Test
+    fun `evicted document is retained if it is selected again during a picker probe`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        context.contentResolver.takePersistableUriPermission(Uri.parse(documentUri), Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        MediaLibraryStore.add(LibraryMovie(uri = documentUri, name = "fixture.mp4", addedAt = 1))
+        MediaLibraryStore.setSelectedGrant(documentUri)
+
+        val replacements = (1..100).map {
+            LibraryMovie(uri = "content://media/external/video/media/$it", name = "$it.mp4", addedAt = 2)
+        }
+        MediaLibraryStore.addAll(replacements)
+        assertTrue(MediaLibraryStore.movies.value.none { it.uri == documentUri })
+        assertTrue(MediaLibraryStore.hasPersistedAccess(documentUri))
+
+        MediaLibraryStore.retainProbeGrant(documentUri)
+        MediaLibraryStore.setSelectedGrant(mediaUri)
+        MediaLibraryStore.setSelectedGrant(documentUri)
+        MediaLibraryStore.releaseProbeGrant(documentUri)
+        assertTrue(MediaLibraryStore.hasPersistedAccess(documentUri))
+
+        MediaLibraryStore.setSelectedGrant(null)
+        assertFalse(MediaLibraryStore.hasPersistedAccess(documentUri))
     }
 
     @Test

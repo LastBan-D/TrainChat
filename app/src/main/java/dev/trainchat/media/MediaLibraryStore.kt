@@ -70,6 +70,9 @@ object MediaLibraryStore {
     private val _movies = MutableStateFlow<List<LibraryMovie>>(emptyList())
     val movies: StateFlow<List<LibraryMovie>> = _movies.asStateFlow()
 
+    private var selectedGrantUri: String? = null
+    private val probingGrantUris = mutableMapOf<String, Int>()
+
     fun init(context: Context) {
         if (initialized) return
         initialized = true
@@ -79,10 +82,11 @@ object MediaLibraryStore {
     }
 
     /** Production-вход: чтение SharedPreferences и JSON идёт только на IO. */
-    fun initAsync(context: Context) {
+    fun initAsync(context: Context, restoredSelection: String? = null) {
         if (initialized) return
-        initialized = true
         appContext = context.applicationContext
+        selectedGrantUri = restoredSelection
+        initialized = true
         ensurePersistWorker()
         ioScope.launch {
             loadFromPreferences()
@@ -98,6 +102,8 @@ object MediaLibraryStore {
         persistQueue = Channel(Channel.CONFLATED)
         persistJob = null
         initialized = false
+        selectedGrantUri = null
+        probingGrantUris.clear()
         _loaded.value = false
         _movies.value = emptyList()
     }
@@ -116,6 +122,7 @@ object MediaLibraryStore {
         }
     }
 
+    @Synchronized
     private fun loadFromPreferences() {
         val raw = appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .getString(KEY, null)
@@ -128,7 +135,7 @@ object MediaLibraryStore {
         val dropped = stored.map { it.uri }.toSet() - ordered.map { it.uri }.toSet()
         _movies.value = ordered
         _loaded.value = true
-        releaseGrantsForRemoved(dropped)
+        dropped.forEach(::releaseUnownedGrant)
         refreshAccessState()
         if (ordered != stored) persist()
     }
@@ -149,6 +156,7 @@ object MediaLibraryStore {
     }
 
     /** Reflects lost or newly granted persisted SAF permissions in retained library entries. */
+    @Synchronized
     fun refreshAccessState() {
         if (!initialized) return
         val granted = persistedReadUris() ?: return
@@ -172,6 +180,7 @@ object MediaLibraryStore {
         }
     }
 
+    @Synchronized
     fun markAccessLost(uri: String?) {
         if (uri == null) return
         var changed = false
@@ -193,20 +202,39 @@ object MediaLibraryStore {
         old.contentRevision != incoming.contentRevision ||
         old.sizeBytes != incoming.sizeBytes
 
-    private fun releaseGrantsForRemoved(uris: Collection<String>) {
-        if (!initialized || uris.isEmpty()) return
-        val resolver = appContext.contentResolver
-        uris.filter(::isSafUri).forEach { uri ->
-            runCatching {
-                resolver.releasePersistableUriPermission(
-                    uri.toUri(),
-                    android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION,
-                )
-            }
+    @Synchronized
+    internal fun setSelectedGrant(uri: String?) {
+        val previous = selectedGrantUri
+        selectedGrantUri = uri
+        if (previous != null) releaseUnownedGrant(previous)
+    }
+
+    @Synchronized
+    internal fun retainProbeGrant(uri: String) {
+        probingGrantUris[uri] = (probingGrantUris[uri] ?: 0) + 1
+    }
+
+    @Synchronized
+    internal fun releaseProbeGrant(uri: String) {
+        val remaining = probingGrantUris.getValue(uri) - 1
+        if (remaining > 0) probingGrantUris[uri] = remaining else probingGrantUris.remove(uri)
+        releaseUnownedGrant(uri)
+    }
+
+    // Called with the store monitor held so re-selection and library mutations
+    // cannot acquire ownership between the check and Android's release call.
+    private fun releaseUnownedGrant(uri: String) {
+        if (!initialized || !isSafUri(uri)) return
+        if (uri == selectedGrantUri || uri in probingGrantUris || _movies.value.any { it.uri == uri }) return
+        releasePersistableUriGrant(uri) { target, flags ->
+            appContext.contentResolver.releasePersistableUriPermission(
+                target,
+                flags,
+            )
         }
     }
 
-    /** Single ownership point: any dropped entry loses the app-owned persisted grant. */
+    /** A dropped entry releases its grant after the last selection or probe lets it go. */
     private fun commitMovies(movies: List<LibraryMovie>) {
         val previousMovies = _movies.value
         val previous = previousMovies.map { it.uri }.toSet()
@@ -224,7 +252,7 @@ object MediaLibraryStore {
         (previous - retained).forEach { ThumbnailLoader.invalidate(it.toUri()) }
         _movies.value = next
         persist()
-        releaseGrantsForRemoved(previous - retained)
+        (previous - retained).forEach(::releaseUnownedGrant)
     }
 
     /**
@@ -233,6 +261,7 @@ object MediaLibraryStore {
      * тестами и остаётся частью API хранилища.
      */
     @VisibleForTesting
+    @Synchronized
     internal fun add(movie: LibraryMovie) {
         val normalized = movie.copy(
             addedAt = if (movie.addedAt > 0) movie.addedAt else System.currentTimeMillis(),
@@ -240,6 +269,7 @@ object MediaLibraryStore {
         commitMovies(mergeInto(_movies.value, normalized))
     }
 
+    @Synchronized
     fun addAll(movies: List<LibraryMovie>) {
         if (movies.isEmpty()) return
         var merged = _movies.value
@@ -247,6 +277,7 @@ object MediaLibraryStore {
         commitMovies(merged)
     }
 
+    @Synchronized
     internal fun reconcileScan(found: List<LibraryMovie>, staleUris: Set<String>) {
         var merged = _movies.value.filterNot { it.uri in staleUris }
         found.forEach { merged = mergeInto(merged, it) }
@@ -254,6 +285,7 @@ object MediaLibraryStore {
         refreshAccessState()
     }
 
+    @Synchronized
     fun markPlayed(uri: Uri, atMillis: Long = System.currentTimeMillis()) {
         val key = uri.toString()
         val updated = _movies.value.map {
@@ -262,11 +294,13 @@ object MediaLibraryStore {
         commitMovies(updated)
     }
 
+    @Synchronized
     fun remove(uri: Uri) {
         val key = uri.toString()
         commitMovies(_movies.value.filterNot { it.uri == key })
     }
 
+    @Synchronized
     fun upsertInfo(
         uri: Uri,
         name: String?,
@@ -431,3 +465,12 @@ object MediaLibraryStore {
 }
 
 fun LibraryMovie.asUri(): Uri = uri.toUri()
+
+internal fun releasePersistableUriGrant(uri: String?, release: (Uri, Int) -> Unit) {
+    if (uri == null) return
+    try {
+        release(uri.toUri(), android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    } catch (_: Exception) {
+        // Android may already have revoked the picker grant.
+    }
+}

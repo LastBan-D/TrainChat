@@ -95,6 +95,7 @@ internal class MovieSelectionCoordinator(
         // timestamp match. A library selection is an explicit point where we can afford to
         // re-read the file: never publish a cached fingerprint while that probe is in flight.
         val selectedInfo = info?.copy(sha256 = null)
+        MediaLibraryStore.setSelectedGrant(key)
         MovieSelectionStore.select(uri, name, selectedInfo, contentRevision)
         SettingsStore.movieUri = key
         if (name != null) SettingsStore.movieName = name
@@ -132,6 +133,7 @@ internal class MovieSelectionCoordinator(
     fun restoreLastMovie() {
         val key = SettingsStore.movieUri ?: return
         val uri = Uri.parse(key)
+        MediaLibraryStore.setSelectedGrant(key)
         scope.launch {
             MediaLibraryStore.loaded.first { it }
             val file = inspect(uri)
@@ -166,6 +168,10 @@ internal class MovieSelectionCoordinator(
         val token = pickerProbeTokens.next(key)
         val oldName = SettingsStore.movieName.takeUnless { shouldClearMovieName(SettingsStore.movieUri, key) }
         val previousBefore = libraryMovie(key)
+        val fallbackKey = previous.uri?.toString()
+        fallbackKey?.let(MediaLibraryStore::retainProbeGrant)
+        MediaLibraryStore.retainProbeGrant(key)
+        MediaLibraryStore.setSelectedGrant(key)
         MovieSelectionStore.select(uri, oldName, contentRevision = previousBefore?.contentRevision)
         SettingsStore.movieName = oldName
         SettingsStore.movieUri = key
@@ -184,14 +190,10 @@ internal class MovieSelectionCoordinator(
                 }
                 MediaLibraryStore.refreshAccessState()
                 val file = inspect(uri)
-                if (!isCurrentPicker(uri, generation, token)) {
-                    releaseUnretainedGrant(key)
-                    return@launch
-                }
+                if (!isCurrentPicker(uri, generation, token)) return@launch
                 if (file == null) {
                     restoreSelection(previous)
                     MediaLibraryStore.markAccessLost(key)
-                    releaseUnretainedGrant(key)
                     return@launch
                 }
 
@@ -226,6 +228,8 @@ internal class MovieSelectionCoordinator(
                 publish(uri, finalInfo, finalInfo?.name ?: oldName, changed && finalInfo?.sha256 == null, file.revision)
                 MediaLibraryStore.refreshAccessState()
             } finally {
+                MediaLibraryStore.releaseProbeGrant(key)
+                fallbackKey?.let(MediaLibraryStore::releaseProbeGrant)
                 val current = isCurrentPicker(uri, generation, token)
                 pickerProbeTokens.finish(key, token)
                 if (current) MovieSelectionStore.setProbing(false)
@@ -255,6 +259,7 @@ internal class MovieSelectionCoordinator(
 
     private fun restoreSelection(snapshot: SelectionSnapshot) {
         val uri = snapshot.uri
+        MediaLibraryStore.setSelectedGrant(uri?.toString())
         if (uri == null) {
             MovieSelectionStore.clear()
         } else {
@@ -263,12 +268,6 @@ internal class MovieSelectionCoordinator(
         }
         SettingsStore.movieUri = uri?.toString()
         SettingsStore.movieName = snapshot.name
-    }
-
-    private fun releaseUnretainedGrant(key: String) {
-        if (libraryMovie(key) == null) {
-            releasePersistableGrant(key)
-        }
     }
 
     private fun libraryMovie(key: String): LibraryMovie? = MediaLibraryStore.movies.value.firstOrNull { it.uri == key }
@@ -296,6 +295,7 @@ internal class MovieSelectionCoordinator(
         SettingsStore.movieUri = null
         SettingsStore.movieName = null
         MovieSelectionStore.clear()
+        MediaLibraryStore.setSelectedGrant(null)
         MovieSelectionStore.setAccessLost()
     }
 
@@ -305,12 +305,6 @@ internal class MovieSelectionCoordinator(
         MediaLibraryStore.refreshAccessState()
         if (libraryMovie(uri)?.accessLost == true) {
             MovieSelectionStore.setAccessLost()
-        }
-    }
-
-    private fun releasePersistableGrant(uri: String?) {
-        releasePersistableUriGrant(uri) { target, flags ->
-            appContext.contentResolver.releasePersistableUriPermission(target, flags)
         }
     }
 
@@ -356,15 +350,6 @@ internal class MovieSelectionCoordinator(
 }
 
 internal data class MovieFileState(val size: Long?, val modifiedAt: Long?, val revision: String? = null)
-
-internal fun releasePersistableUriGrant(uri: String?, release: (Uri, Int) -> Unit) {
-    if (uri == null) return
-    try {
-        release(Uri.parse(uri), Intent.FLAG_GRANT_READ_URI_PERMISSION)
-    } catch (_: Exception) {
-        // The picker grant may already have expired or been revoked by Android.
-    }
-}
 
 internal fun mergeCachedInfo(info: MediaInfo?, previous: LibraryMovie?, file: MovieFileState): MediaInfo? {
     if (previous == null || info?.sha256 != null) return info

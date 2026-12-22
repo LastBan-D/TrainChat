@@ -2,6 +2,7 @@ package dev.trainchat.di
 
 import android.content.Intent
 import android.net.Uri
+import dev.trainchat.media.releasePersistableUriGrant
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import org.junit.runner.RunWith
