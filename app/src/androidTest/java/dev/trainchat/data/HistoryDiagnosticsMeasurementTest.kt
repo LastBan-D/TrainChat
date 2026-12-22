@@ -145,7 +145,10 @@ class HistoryDiagnosticsMeasurementTest {
         while (repository.hasOlder.value && pages < 100) {
             val before = repository.messages.value.size
             compose.onNode(hasScrollToIndexAction()).performScrollToIndex(0)
-            compose.onNodeWithText(loadOlderText).performClick()
+            // Chat loads automatically near the top. The dock has an explicit button.
+            if (surface == "player_chat_dock") {
+                compose.onNodeWithText(loadOlderText).performClick()
+            }
             compose.waitUntil(timeoutMillis = 10_000) { repository.messages.value.size > before }
             pages++
             samples.put(Debug.getPss())
