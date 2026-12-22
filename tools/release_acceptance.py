@@ -315,7 +315,7 @@ def check_upgraded_data(device, role):
     role_label = "You were the host" if role == "host" else "You were a guest"
     device.find(lambda node: node.get("text", "").startswith(role_label), "saved room role", scroll=True)
     device.key(4)
-    device.label("Return to room")
+    device.label("Return to room", "The room is open")
     return {
         "settings_reopened": True,
         "rooms_reopened": True,
