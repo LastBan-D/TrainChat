@@ -189,6 +189,10 @@ object MediaLibraryStore {
         }
     }
 
+    private fun thumbnailInputsChanged(old: LibraryMovie, incoming: LibraryMovie): Boolean = old.sha256 != incoming.sha256 ||
+        old.contentRevision != incoming.contentRevision ||
+        old.sizeBytes != incoming.sizeBytes
+
     private fun releaseGrantsForRemoved(uris: Collection<String>) {
         if (!initialized || uris.isEmpty()) return
         val resolver = appContext.contentResolver
@@ -213,12 +217,7 @@ object MediaLibraryStore {
         val beforeByUri = previousMovies.associateBy { it.uri }
         next.forEach { movie ->
             val old = beforeByUri[movie.uri]
-            if (old != null && (
-                    old.sha256 != movie.sha256 ||
-                        old.contentRevision != movie.contentRevision ||
-                        old.sizeBytes != movie.sizeBytes
-                    )
-            ) {
+            if (old != null && thumbnailInputsChanged(old, movie)) {
                 ThumbnailLoader.invalidate(movie.asUri())
             }
         }

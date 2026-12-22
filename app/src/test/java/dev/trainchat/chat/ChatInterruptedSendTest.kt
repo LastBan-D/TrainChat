@@ -74,8 +74,7 @@ class ChatInterruptedSendTest {
 
         override fun loadOlder(roomId: String, beforeCursor: Long, limit: Int): HistoryLoad = HistoryLoad.Empty
 
-        override fun findById(roomId: String, id: String): ChatMessage? =
-            rooms[roomId]?.firstOrNull { it.id == id }
+        override fun findById(roomId: String, id: String): ChatMessage? = rooms[roomId]?.firstOrNull { it.id == id }
 
         override fun upsertMessages(roomId: String, messages: List<ChatMessage>): Boolean {
             if (failWrites) return false
@@ -97,11 +96,11 @@ class ChatInterruptedSendTest {
             return true
         }
 
-        override fun findRetryableMine(roomId: String, sinceMillis: Long): List<ChatMessage> =
-            rooms[roomId].orEmpty().filter {
-                it.isMine && it.sentAtMillis >= sinceMillis &&
-                    it.status in setOf(MessageStatus.Failed, MessageStatus.Sending)
-            }
+        override fun findRetryableMine(roomId: String, sinceMillis: Long): List<ChatMessage> = rooms[roomId].orEmpty().filter {
+            it.isMine &&
+                it.sentAtMillis >= sinceMillis &&
+                it.status in setOf(MessageStatus.Failed, MessageStatus.Sending)
+        }
     }
 
     @Test

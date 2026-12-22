@@ -17,7 +17,7 @@ object ThumbnailLoader {
     private fun key(uri: Uri, contentRevision: String?): String = if (contentRevision.isNullOrBlank()) {
         uri.toString()
     } else {
-        "${uri}#$contentRevision"
+        uri.toString() + "#" + contentRevision
     }
 
     fun cached(uri: Uri, contentRevision: String? = null): Bitmap? = cache.get(key(uri, contentRevision))
@@ -38,7 +38,7 @@ object ThumbnailLoader {
 
     /** Drops every preview for [uri] when its content revision or fingerprint changes. */
     fun invalidate(uri: Uri) {
-        val prefix = "${uri}#"
+        val prefix = uri.toString() + "#"
         val exact = uri.toString()
         cache.snapshot().keys
             .filter { it == exact || it.startsWith(prefix) }

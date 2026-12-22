@@ -165,42 +165,41 @@ object PlaybackController {
         }
     }
 
-    private fun readinessListener(player: ExoPlayer, token: Long): Player.Listener =
-        object : Player.Listener {
-            override fun onPlaybackStateChanged(playbackState: Int) {
-                synchronized(this@PlaybackController) {
-                    if (instance !== player) return
-                    val actualState = runCatching { player.playbackState }.getOrDefault(Player.STATE_IDLE)
-                    val mediaId = runCatching { player.currentMediaItem?.mediaId }.getOrNull()
-                    publishReady(
-                        readiness.onPlaybackStateChanged(
-                            playerToken = token,
-                            reportedState = playbackState,
-                            actualState = actualState,
-                            currentMediaId = mediaId,
-                            released = false,
-                        ),
-                    )
-                }
-            }
-
-            override fun onPlayerError(error: PlaybackException) {
-                synchronized(this@PlaybackController) {
-                    if (instance !== player) return
-                    readiness.onPlayerError(token)
-                    _preparedContent.value = null
-                    _playbackError.value = true
-                }
-            }
-
-            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-                synchronized(this@PlaybackController) {
-                    if (instance !== player) return
-                    readiness.onMediaItemTransition(token, mediaItem?.mediaId)
-                    publishReady(readiness.readyContent(token))
-                }
+    private fun readinessListener(player: ExoPlayer, token: Long): Player.Listener = object : Player.Listener {
+        override fun onPlaybackStateChanged(playbackState: Int) {
+            synchronized(this@PlaybackController) {
+                if (instance !== player) return
+                val actualState = runCatching { player.playbackState }.getOrDefault(Player.STATE_IDLE)
+                val mediaId = runCatching { player.currentMediaItem?.mediaId }.getOrNull()
+                publishReady(
+                    readiness.onPlaybackStateChanged(
+                        playerToken = token,
+                        reportedState = playbackState,
+                        actualState = actualState,
+                        currentMediaId = mediaId,
+                        released = false,
+                    ),
+                )
             }
         }
+
+        override fun onPlayerError(error: PlaybackException) {
+            synchronized(this@PlaybackController) {
+                if (instance !== player) return
+                readiness.onPlayerError(token)
+                _preparedContent.value = null
+                _playbackError.value = true
+            }
+        }
+
+        override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            synchronized(this@PlaybackController) {
+                if (instance !== player) return
+                readiness.onMediaItemTransition(token, mediaItem?.mediaId)
+                publishReady(readiness.readyContent(token))
+            }
+        }
+    }
 
     /** Медиа-сессия для уведомления, шторки и экрана блокировки. */
     @OptIn(UnstableApi::class)

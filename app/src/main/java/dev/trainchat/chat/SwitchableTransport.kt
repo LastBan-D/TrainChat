@@ -274,6 +274,7 @@ class SwitchableTransport(private val scope: CoroutineScope) : RoomTransport {
         if (hostMode && announce) publishParticipants()
     }
 
+    @Suppress("CyclomaticComplexMethod", "ReturnCount")
     private suspend fun handle(peer: TransportPeer, message: Message) {
         // A room switch can happen while a frame waits in the inbound channel.
         // Keep the room used for signature verification on the emitted event so

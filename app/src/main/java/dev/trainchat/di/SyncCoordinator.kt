@@ -77,49 +77,9 @@ internal class SyncCoordinator(
         scope.launch { MovieSelectionStore.uri.collect { onMediaContextChanged() } }
         scope.launch { MovieSelectionStore.contentRevision.collect { onMediaContextChanged() } }
         scope.launch { MovieSelectionStore.contentGeneration.collect { onMediaContextChanged() } }
-        scope.launch {
-            PlaybackController.preparedContent.collect { prepared ->
-                onMediaContextChanged()
-                if (prepared != null && connection.isHost &&
-                    connection.status.value == ConnectionStatus.Connected
-                ) {
-                    val player = PlaybackController.peek()
-                    if (player != null && mediaAllowed(player = player)) {
-                        bestEffort {
-                            sync.publish(
-                                positionMs = player.currentPosition.coerceIn(0L, MAX_POSITION_MS),
-                                playing = playbackIntent(player),
-                            )
-                        }
-                    }
-                }
-            }
-        }
-        // A guest that has just prepared its current item asks the host for a fresh
-        // anchor so remote application resumes without waiting for the next cadence.
-        scope.launch {
-            connection.anchorRequests.collect {
-                if (!connection.isHost || connection.status.value != ConnectionStatus.Connected) {
-                    return@collect
-                }
-                val player = PlaybackController.peek() ?: return@collect
-                if (!mediaAllowed(player = player)) return@collect
-                bestEffort {
-                    sync.publish(
-                        positionMs = player.currentPosition.coerceIn(0L, MAX_POSITION_MS),
-                        playing = playbackIntent(player),
-                    )
-                }
-            }
-        }
-        // Apply a fresh anchor immediately even when Player is not the visible screen.
-        scope.launch {
-            sync.remoteAnchor.collect { anchor ->
-                if (anchor == null) return@collect
-                val player = PlaybackController.peek() ?: return@collect
-                applyRemoteState(player)
-            }
-        }
+        observePreparedContent()
+        observeAnchorRequests()
+        observeRemoteAnchor()
         // Позднее подключение: пока не пришёл первый Pong, смещение часов
         // неизвестно и якорь идущего хоста не превращается в позицию. Сразу
         // пересчитываем после первого Pong, не дожидаясь следующего якоря —
@@ -250,6 +210,59 @@ internal class SyncCoordinator(
      * Периодическая синхронизация на уровне приложения: продолжает работать,
      * когда хост или гость ушли из плеера в чат.
      */
+    private fun observePreparedContent() {
+        scope.launch {
+            PlaybackController.preparedContent.collect { prepared ->
+                onMediaContextChanged()
+                if (prepared != null &&
+                    connection.isHost &&
+                    connection.status.value == ConnectionStatus.Connected
+                ) {
+                    val player = PlaybackController.peek()
+                    if (player != null && mediaAllowed(player = player)) {
+                        bestEffort {
+                            sync.publish(
+                                positionMs = player.currentPosition.coerceIn(0L, MAX_POSITION_MS),
+                                playing = playbackIntent(player),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun observeAnchorRequests() {
+        // A guest that has just prepared its current item asks the host for a fresh
+        // anchor so remote application resumes without waiting for the next cadence.
+        scope.launch {
+            connection.anchorRequests.collect {
+                if (!connection.isHost || connection.status.value != ConnectionStatus.Connected) {
+                    return@collect
+                }
+                val player = PlaybackController.peek() ?: return@collect
+                if (!mediaAllowed(player = player)) return@collect
+                bestEffort {
+                    sync.publish(
+                        positionMs = player.currentPosition.coerceIn(0L, MAX_POSITION_MS),
+                        playing = playbackIntent(player),
+                    )
+                }
+            }
+        }
+    }
+
+    private fun observeRemoteAnchor() {
+        // Apply a fresh anchor immediately even when Player is not the visible screen.
+        scope.launch {
+            sync.remoteAnchor.collect { anchor ->
+                if (anchor == null) return@collect
+                val player = PlaybackController.peek() ?: return@collect
+                applyRemoteState(player)
+            }
+        }
+    }
+
     private fun startSyncLoop() {
         scope.launch {
             while (true) {
