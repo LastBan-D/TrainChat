@@ -1012,12 +1012,14 @@ def check_notification_actions(host, guest, checks, stale_fixture=None):
         # VISIBILITY_PRIVATE is a request; stock SystemUI only redacts on a
         # secure keyguard when the user chose "Hide sensitive content".
         guest.shell("settings", "put", "secure", "lock_screen_allow_private_notifications", "0")
+        guest.shell("locksettings", "set-pin", "1234")
         keyguard(guest)
         checks["keyguard_with_notification"] = True
         require(not any(send_marker in node.get("text", "") or send_marker in node.get("content-desc", "")
                         for node in guest.window(compressed=False)),
                 "Message text was visible under keyguard")
     finally:
+        guest.shell("locksettings", "clear", "--old", "1234", optional=True)
         guest.shell("wm", "dismiss-keyguard")
         if private_notifications:
             guest.shell("settings", "put", "secure", "lock_screen_allow_private_notifications", private_notifications)
