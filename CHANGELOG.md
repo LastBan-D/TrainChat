@@ -12,6 +12,7 @@ TrainChat 2.4.2 (38) is the final planned bug-fix update. Active development end
 - Library refresh revalidates video fingerprints. Selected and retained documents keep their read grants. Malformed GitHub version numbers display an invalid-response status.
 - Player reattaches its view and remote anchor collection after system Stop; sync commands and anchors are gated by media match while local playback remains usable.
 - Notification quick replies are bound to the originating room and process; stale or contextless actions are rejected while new replies still work. Missing participant/video names use RU/EN resources.
+- A join made right after a cold start keeps its connection: a socket read that outlived the pre-auth handshake deadline no longer closes the established session about ten seconds after Hello, so the first attempt waits for the host decision and retries as designed.
 - Acceptance tooling validates schema 4 reports uniformly for direct, combined and pre-tag paths: per-phase/per-role upgrade identities and data items, timed distributed soak exchanges and PSS/PID cadence coverage, QR/stale-reply debug fixtures, L-01 storage numbers (including legacy migration) against `tools/acceptance_policy.json`, plus `release_build_record.py` isolated build/before/finish and mandatory build-record/acceptance inputs to `release_manifest.py create`.
 
 ## 2.4.1 — audit fixes (published)
