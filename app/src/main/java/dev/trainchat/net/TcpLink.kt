@@ -4,6 +4,7 @@ import dev.trainchat.transport.FrameReader
 import dev.trainchat.transport.FrameWriter
 import dev.trainchat.transport.Link
 import java.net.Socket
+import java.net.SocketTimeoutException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -63,7 +64,7 @@ class TcpLink(
             var firstFrame = firstFrameReadTimeoutMs > 0
             try {
                 while (true) {
-                    val frame = reader.readFrame() ?: break
+                    val frame = readFramePastDeadline() ?: break
                     if (firstFrame) {
                         // Первый кадр получен — переходим к обычному
                         // таймауту рукопожатия, дальше читаем без спешки.
@@ -78,6 +79,21 @@ class TcpLink(
                 // сокет закрылся или пришёл мусор — поток завершаем
             } finally {
                 frames.close()
+            }
+        }
+    }
+
+    /**
+     * Reads the next frame. A read that began before the handshake deadline
+     * was lifted keeps the old timeout; once the socket is unbounded again,
+     * retry instead of dropping the link.
+     */
+    private fun readFramePastDeadline(): ByteArray? {
+        while (true) {
+            try {
+                return reader.readFrame()
+            } catch (timeout: SocketTimeoutException) {
+                if (runCatching { socket.soTimeout }.getOrDefault(-1) != 0) throw timeout
             }
         }
     }

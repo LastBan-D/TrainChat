@@ -681,7 +681,16 @@ def verify_player_controls(host, guest, checks):
     try:
         wait_until("Player did not rotate to landscape",
                    lambda: "mRotation=ROTATION_90" in host.shell("dumpsys", "window", "displays"))
-        wait_until("Fullscreen Player did not render after rotation", lambda: video_frame_marker(host))
+
+        def fullscreen_rendered():
+            # The first immersive fullscreen on a fresh AVD shows a system
+            # confirmation cling that covers the player hierarchy.
+            if host.has_label("Got it"):
+                host.click("Got it")
+                return False
+            return video_frame_marker(host)
+
+        wait_until("Fullscreen Player did not render after rotation", fullscreen_rendered)
         host.key(4)
         show_player_controls(host)
         host.click("More")
@@ -978,12 +987,38 @@ def check_notifications(host, guest, checks, stale_fixture=None):
         guest.launch()
 
 
+def enter_remote_reply(guest, editor, value):
+    """Type into the SystemUI remote input; the first character can be lost
+    while the input connection is still being set up, so verify and retry."""
+    for _ in range(4):
+        guest.tap(editor)
+        guest.enter(value)
+        current = next((node.get("text") or "" for node in guest.window(compressed=False)
+                        if node.get("class") == "android.widget.EditText"), "")
+        if current == value:
+            return
+        guest.shell("input", "keyevent", "KEYCODE_MOVE_END")
+        for _ in range(len(current)):
+            guest.key(67)
+    raise RuntimeError(f"{guest.serial}: notification reply text was not entered")
+
+
 def open_notification_reply(guest, marker):
     def notification_text(node):
         return marker in node.get("text", "")
 
-    guest.shell("cmd", "statusbar", "expand-notifications")
-    guest.find(notification_text, "unlocked message notification", scroll=True)
+    for attempt in range(3):
+        guest.shell("cmd", "statusbar", "expand-notifications")
+        try:
+            guest.find(notification_text, "unlocked message notification", scroll=True, attempts=6)
+            break
+        except RuntimeError:
+            if attempt == 2:
+                raise
+            # The shade can still be settling after unlock or a reply; retry
+            # with a fresh expansion before declaring the notification missing.
+            guest.shell("cmd", "statusbar", "collapse")
+            time.sleep(1)
     if not guest.has_label("Reply"):
         for node in reversed(guest.window(compressed=False)):
             if not any(notification_text(child) for child in node.iter()):
@@ -1030,8 +1065,7 @@ def check_notification_actions(host, guest, checks, stale_fixture=None):
     checks["keyguard_text_hidden_when_enabled"] = True
     editor = guest.find(lambda node: node.get("class") == "android.widget.EditText",
                         "notification reply editor")
-    guest.tap(editor)
-    guest.enter("matrix-quick-reply")
+    enter_remote_reply(guest, editor, "matrix-quick-reply")
     guest.tap(guest.find(lambda node: node.get("resource-id", "").endswith("/remote_input_send"),
                          "SystemUI send button"))
     host.label("matrix-quick-reply")
@@ -1072,8 +1106,7 @@ def check_notification_actions(host, guest, checks, stale_fixture=None):
     open_notification_reply(guest, "matrix-notification-after-stale")
     editor = guest.find(lambda node: node.get("class") == "android.widget.EditText",
                         "second notification reply editor")
-    guest.tap(editor)
-    guest.enter("matrix-quick-reply-after-stale")
+    enter_remote_reply(guest, editor, "matrix-quick-reply-after-stale")
     guest.tap(guest.find(lambda node: node.get("resource-id", "").endswith("/remote_input_send"),
                          "SystemUI send button"))
     host.label("matrix-quick-reply-after-stale")

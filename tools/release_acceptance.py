@@ -340,6 +340,16 @@ def restore(host, guest, *, restart_host):
 
 
 def preference_switch(device, *labels):
+    # The settings list remembers its scroll position between visits; return
+    # to the top so the downward search cannot miss an earlier section.
+    for _ in range(3):
+        areas = [device.bounds(node) for node in device.window() if node.get("scrollable") == "true"]
+        if not areas:
+            break
+        left, top, right, bottom = max(areas, key=lambda area: area[3] - area[1])
+        x = str((left + right) // 2)
+        device.shell("input", "swipe", x, str(top + (bottom - top) // 5),
+                     x, str(top + (bottom - top) * 4 // 5), "250")
     return device.find(
         lambda node: node.get("checkable") == "true" and any(
             child.get("text") in labels for child in node.iter()
