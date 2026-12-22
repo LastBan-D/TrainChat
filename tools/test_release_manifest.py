@@ -1,4 +1,5 @@
 import copy
+from datetime import datetime
 import hashlib
 import json
 import os
@@ -59,14 +60,17 @@ class PublicationManifestTest(unittest.TestCase):
         dist = repo / "dist"
         dist.mkdir()
         record = dist / "build.json"
-        (dist / "gradle.log").write_text("BUILD SUCCESSFUL\n", encoding="utf-8")
+        log = dist / "gradle.log"
         before = subprocess.run(
             [sys.executable, str(BUILD_RECORD), "before", "--output", str(record),
              "--version", "2.4.2", "--version-code", "38", "--certificate", "a" * 64,
               "--build-log", "dist/gradle.log"], cwd=repo, capture_output=True, text=True)
         self.assertEqual(before.returncode, 0, before.stderr)
-        for path in (apk, aab, mapping, debug_app, debug_tests, dist / "gradle.log"):
-            path.write_bytes(path.read_bytes())
+        log.write_text("BUILD SUCCESSFUL\n", encoding="utf-8")
+        started = datetime.fromisoformat(json.loads(record.read_text(encoding="utf-8"))["started_at"])
+        generated_at = started.timestamp() + 1
+        for path in (apk, aab, mapping, debug_app, debug_tests, log):
+            os.utime(path, (generated_at, generated_at))
         finish = subprocess.run(
             [sys.executable, str(BUILD_RECORD), "finish", "--record", str(record),
              "--apk", str(apk), "--aab", str(aab), "--mapping", str(mapping),
@@ -126,7 +130,7 @@ class PublicationManifestTest(unittest.TestCase):
             "restored_pids": {"host": 501, "guest": 502},
             "restore_to_photo_ms": {"host": 1000, "guest": 1100},
             "photo_phase": "post_soak", "crash_anr_checked_after_restart": True,
-            "photo_content_signal": {role: {"caption": "soak-history-photo", "label": "Photo"}
+            "photo_content_signal": {role: {"caption": "soak-history-photo", "rgb_samples": [[255, 165, 0]] * 9}
                                      for role in ("host", "guest")},
             "restart_samples": {role: {"pid": 501 + index, "pss_kib": 1200}
                                 for index, role in enumerate(("host", "guest"))},
@@ -141,12 +145,11 @@ class PublicationManifestTest(unittest.TestCase):
                                  "installed_sha256": baseline["sha256"]}
             identities = {name: dict(candidate_identity) for name in ("host", "guest")}
             observations = {
-                "original_room": True,
                 "seeded_texts": ["acceptance-before-upgrade-host", "acceptance-before-upgrade-guest"],
-                "attachment": {"caption": "acceptance-upgrade-photo", "rendered": True,
-                               "content_signal": "caption:acceptance-upgrade-photo+photo-label"},
+                "attachment": {"caption": "acceptance-upgrade-photo",
+                               "rgb_samples": [[255, 165, 0]] * 9},
                 "reaction": True, "setting": "text_in_notifications=true",
-                "recent_room": "You were the host",
+                "recent_room_sha256": "e" * 64,
                 "settings_reopened": True, "rooms_reopened": True,
             }
             phases = {
@@ -174,7 +177,8 @@ class PublicationManifestTest(unittest.TestCase):
                     })
                 phases["mixed"] = {"roles": mixed_roles, "exchanges": mixed_exchanges}
             return {
-                "schema": 1, "result": "passed", "preserved_data": list(all_items),
+                "schema": 2, "result": "passed", "preserved_data": list(all_items),
+                "seeded_room_sha256": "e" * 64,
                 "roles": copy.deepcopy(roles), "candidate": copy.deepcopy(candidate),
                 "candidate_code": 38,
                 "baseline": {k: baseline[k] for k in ("bytes", "sha256")},
@@ -219,7 +223,8 @@ class PublicationManifestTest(unittest.TestCase):
                      "playback_resynchronized": True,
                      "same_room_after_reconnect": True,
                      "automatic_reconnect_observed": True,
-                     "room_identity_sha256": "e" * 64},
+                     "room_identity_before": dict.fromkeys(("host", "guest"), "e" * 64),
+                    "room_identity_after": dict.fromkeys(("host", "guest"), "e" * 64)},
             "P-01": {"play_on_both_media_sessions": True, "play_pause_both_media_sessions": True,
                      "video_position_advances": True, "player_replacement_verified": True,
                      "replacement_frame_markers": {role: ["trainchat_video_frame_1", "trainchat_video_frame_2"] for role in ("host", "guest")},
@@ -233,19 +238,26 @@ class PublicationManifestTest(unittest.TestCase):
                                   "after": {"host": 5000, "guest": 5200}},
                      },
                      "guest_command_outside_player": True,
-                     "player_restart_screen": "player", "chat_restart_screen": "chat",
+                     "player_restart_screen": "player", "active_media_session_roles": ["host", "guest"],
                      "player_process_death_pids": pids},
             "P-02": {"different_files_visible": True, "local_controls_isolated": True,
                      "remote_commands_ignored": True, "matched_file_in_sync": True,
-                     "fresh_anchor_after_match": True, "sync_interval_observed_s": 2.0,
+                     "fresh_anchor_after_match": True,
                      "command_observations": {
-                         "host_command": {"before": {"host": 3, "guest": 3},
-                                          "after": {"host": 2, "guest": 3}},
-                         "guest_command": {"before": {"host": 3, "guest": 3},
-                                           "after": {"host": 3, "guest": 2}},
+                         f"{actor}_command": {
+                             "before": {actor: {"state": 3, "position_ms": 1_000},
+                                        peer: {"state": 2, "position_ms": 2_000}},
+                             "after_command": {actor: {"state": 3, "position_ms": 11_000},
+                                               peer: {"state": 2, "position_ms": 2_000}},
+                             "after_interval": {actor: {"state": 3, "position_ms": 41_000},
+                                                peer: {"state": 2, "position_ms": 2_000}},
+                             "observed_s": 31.0,
+                         }
+                         for actor, peer in (("host", "guest"), ("guest", "host"))
                      }},
             "M-01": {"edit": True, "reaction": True, "reply": True, "delete": True, "photo": True,
                      "returned_to_video": True, "chat_process_death_recovered": True,
+                     "chat_restart_screen": "chat",
                      "chat_process_death_pids": pids},
             "N-01": {"keyguard_with_notification": True, "quick_reply_reached_room": True,
                      "notification_opened_chat": True, "stale_room_reply_rejected": True,
@@ -258,7 +270,7 @@ class PublicationManifestTest(unittest.TestCase):
             "L-01": {**soak, "large_history": storage},
         }
         return {
-            "schema": 3, "candidate": candidate, "version_code": 38, "source_commit": commit,
+            "schema": 4, "candidate": candidate, "version_code": 38, "source_commit": commit,
             "scope": "manifest test", "started_at": "2026-12-21T10:00:00+00:00", "roles": roles,
             "rows": {row: {"result": "passed", "expected": f"expected {row}",
                            "source": "acceptance.json", "checks": checks[row]} for row in checks},

@@ -118,7 +118,7 @@ class ReleaseMatrixTest(unittest.TestCase):
             "restored_pids": {"host": 501, "guest": 502},
             "restore_to_photo_ms": {"host": 1000, "guest": 1100},
             "photo_phase": "post_soak", "crash_anr_checked_after_restart": True,
-            "photo_content_signal": {role: {"caption": "soak-history-photo", "label": "Photo"}
+            "photo_content_signal": {role: {"caption": "soak-history-photo", "rgb_samples": [[255, 165, 0]] * 9}
                                      for role in ROLES},
             "restart_samples": {role: {"pid": 501 + index, "pss_kib": 1200}
                                 for index, role in enumerate(ROLES)},
@@ -147,7 +147,8 @@ class ReleaseMatrixTest(unittest.TestCase):
                     "playback_resynchronized": True,
                     "same_room_after_reconnect": True,
                     "automatic_reconnect_observed": True,
-                    "room_identity_sha256": "e" * 64}
+                    "room_identity_before": dict.fromkeys(("host", "guest"), "e" * 64),
+                    "room_identity_after": dict.fromkeys(("host", "guest"), "e" * 64)}
         if row == "P-01":
             return {"play_on_both_media_sessions": True, "play_pause_both_media_sessions": True,
                     "video_position_advances": True, "player_replacement_verified": True,
@@ -162,22 +163,29 @@ class ReleaseMatrixTest(unittest.TestCase):
                                  "after": {"host": 5000, "guest": 5200}},
                     },
                     "guest_command_outside_player": True,
-                    "player_restart_screen": "player", "chat_restart_screen": "chat",
+                    "player_restart_screen": "player", "active_media_session_roles": ["host", "guest"],
             "player_process_death_pids": {"host": {"before": 101, "after": 201},
                                           "guest": {"before": 102, "after": 202}}}
         if row == "P-02":
             return {"different_files_visible": True, "local_controls_isolated": True,
                     "remote_commands_ignored": True, "matched_file_in_sync": True,
-                    "fresh_anchor_after_match": True, "sync_interval_observed_s": 2.0,
+                    "fresh_anchor_after_match": True,
                     "command_observations": {
-                        "host_command": {"before": {"host": 3, "guest": 3},
-                                         "after": {"host": 2, "guest": 3}},
-                        "guest_command": {"before": {"host": 3, "guest": 3},
-                                          "after": {"host": 3, "guest": 2}},
-                    }}
+                         f"{actor}_command": {
+                             "before": {actor: {"state": 3, "position_ms": 1_000},
+                                        peer: {"state": 2, "position_ms": 2_000}},
+                             "after_command": {actor: {"state": 3, "position_ms": 11_000},
+                                               peer: {"state": 2, "position_ms": 2_000}},
+                             "after_interval": {actor: {"state": 3, "position_ms": 41_000},
+                                                peer: {"state": 2, "position_ms": 2_000}},
+                             "observed_s": 31.0,
+                         }
+                         for actor, peer in (("host", "guest"), ("guest", "host"))
+                     }}
         if row == "M-01":
             return {"edit": True, "reaction": True, "reply": True, "delete": True, "photo": True,
                     "returned_to_video": True, "chat_process_death_recovered": True,
+                     "chat_restart_screen": "chat",
                     "chat_process_death_pids": {"host": {"before": 101, "after": 201},
                                                 "guest": {"before": 102, "after": 202}}}
         if row == "N-01":
@@ -203,12 +211,11 @@ class ReleaseMatrixTest(unittest.TestCase):
         baseline_identity = {"installed_code": baseline["version_code"], "installed_sha256": baseline["sha256"]}
         identities = {name: dict(candidate_identity) for name in ("host", "guest")}
         observations = {
-            "original_room": True,
             "seeded_texts": ["acceptance-before-upgrade-host", "acceptance-before-upgrade-guest"],
-            "attachment": {"caption": "acceptance-upgrade-photo", "rendered": True,
-                           "content_signal": "caption:acceptance-upgrade-photo+photo-label"},
+            "attachment": {"caption": "acceptance-upgrade-photo",
+                           "rgb_samples": [[255, 165, 0]] * 9},
             "reaction": True, "setting": "text_in_notifications=true",
-            "recent_room": "You were the host",
+            "recent_room_sha256": "e" * 64,
             "settings_reopened": True, "rooms_reopened": True,
         }
         phases = {
@@ -236,7 +243,8 @@ class ReleaseMatrixTest(unittest.TestCase):
                 })
             phases["mixed"] = {"roles": mixed_roles, "exchanges": exchanges}
         report = {
-            "schema": 1,
+            "schema": 2,
+            "seeded_room_sha256": "e" * 64,
             "first_upgrade": None if legacy else role,
             "legacy_233": legacy,
             "candidate": copy.deepcopy(candidate),
@@ -260,7 +268,7 @@ class ReleaseMatrixTest(unittest.TestCase):
 
     def input_report(self, name, *, rows=None, l01_checks=None, **top_updates):
         report = {
-            "schema": 3,
+            "schema": 4,
             "candidate": copy.deepcopy(self.evidence.report["candidate"]),
             "version_code": 38,
             "scope": "fixture",
@@ -288,7 +296,7 @@ class ReleaseMatrixTest(unittest.TestCase):
         self.assertEqual("passed", report["result"])
         validate_report(report, candidate=report["candidate"], version_code=38,
                         policy=self.policy, require_complete=True)
-        self.assertEqual(3, report["schema"])
+        self.assertEqual(4, report["schema"])
         self.assertEqual(set(ROLES), set(report["roles"]))
 
     def test_valid_soak_and_storage_combine_only_completes_l01(self):
@@ -476,6 +484,10 @@ class ReleaseMatrixTest(unittest.TestCase):
         cases.append((mutate(early_samples), "PSS samples stop|gap"))
         cases.append((mutate(missing_crash_coverage), "crash/ANR"))
         cases.append((mutate(missing_restore_timing), "restore_to_photo_ms"))
+        cases.append((mutate(lambda c: c["photo_content_signal"]["guest"].pop("rgb_samples")),
+                      "RGB samples"))
+        cases.append((mutate(lambda c: c["photo_content_signal"]["host"].update(rgb_samples=[[0, 0, 0]] * 9)),
+                      "orange fixture"))
         cases.append((mutate(non_monotonic_samples), "monotonic|strictly increasing"))
         base = json.loads(self.evidence.path.read_text(encoding="utf-8"))
         for row, pattern in cases:

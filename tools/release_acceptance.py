@@ -2,16 +2,20 @@
 """Drive the signed APK upgrade on two disposable English-language Android emulators."""
 
 import argparse
+import base64
+import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import shlex
+import struct
 import subprocess
 import time
 import xml.etree.ElementTree as ET
 
 from release_manifest import artifact
+from release_report import ReportError, UPGRADE_SCHEMA, validate_photo_content
 
 PACKAGE = "dev.trainchat"
 WINDOW = f"/sdcard/trainchat-release-acceptance-{os.getpid()}.xml"
@@ -168,6 +172,52 @@ class Device:
     def composer(self):
         return self.find(lambda node: node.get("class") == "android.widget.EditText", "chat composer")
 
+    def photo_pixels(self, node):
+        capture = subprocess.run(self.command + ["exec-out", "screencap"], capture_output=True, timeout=15)
+        screen = capture.stdout
+        if capture.returncode or len(screen) < 16:
+            raise RuntimeError(f"{self.serial}: screenshot capture failed")
+        width, height, pixel_format = struct.unpack_from("<III", screen)
+        stride = width * 4
+        header_bytes = len(screen) - stride * height
+        left, top, right, bottom = self.bounds(node)
+        if (pixel_format not in (1, 2) or header_bytes not in (12, 16) or
+                not (0 <= left < right <= width and 0 <= top < bottom <= height)):
+            raise RuntimeError(f"{self.serial}: cannot sample screenshot pixels in photo bounds")
+        offsets = [
+            header_bytes + (top + (bottom - top) * row // 6) * stride + (left + (right - left) * col // 6) * 4
+            for row in (2, 3, 4) for col in (2, 3, 4)
+        ]
+        return [list(screen[offset:offset + 3]) for offset in offsets]
+
+
+def observe_photo(device, caption):
+    caption_node = device.label(caption, scroll=True)
+    target = None
+    for group in reversed(device.window(compressed=False)):
+        if not any(node.get("text") == caption and node.get("bounds") == caption_node.get("bounds")
+                   for node in group.iter()):
+            continue
+        photos = [node for node in group.iter() if node.get("content-desc") == "Photo"]
+        if len(photos) == 1:
+            target = photos[0]
+            break
+    if target is None:
+        raise RuntimeError(f"{device.serial}: photo and caption were not rendered together")
+    signal = {"caption": caption, "rgb_samples": device.photo_pixels(target)}
+    validate_photo_content(signal, caption, f"{device.serial} rendered attachment")
+    return signal
+
+
+def room_identity_digest(short_key):
+    return hashlib.sha256(short_key.lower().encode("ascii")).hexdigest()
+
+
+def seeded_room_identity(code):
+    # Match the released RoomId of the synthetic room without persisting its code or key.
+    key = hashlib.sha256(base64.b64decode(code.split("|")[2], validate=True)).hexdigest()[:8]
+    return room_identity_digest(key)
+
 
 def seed_media(device, path, folder):
     if not path.is_file():
@@ -261,6 +311,7 @@ def connect(host, guest, *, legacy=False):
     request_join(guest, code)
     host.click("Approve", "Пустить")
     chat(host, guest)
+    return seeded_room_identity(code)
 
 
 def restore(host, guest, *, restart_host):
@@ -334,23 +385,34 @@ def ensure_home(device):
         raise RuntimeError(f"{device.serial}: could not return to Home")
 
 
-def check_upgraded_data(device, role):
+def observe_recent_room(device, role, expected):
+    device.label("Recent rooms", scroll=True)
+    role_label = "You were the host" if role == "host" else "You were a guest"
+
+    def saved_identity(node):
+        text = node.get("text", "")
+        match = re.search(r"#([0-9a-f]{8})\b", text, re.I) if text.startswith(role_label) else None
+        return room_identity_digest(match[1]) if match else None
+
+    row = device.find(lambda node: saved_identity(node) == expected, "seeded recent room", scroll=True)
+    return saved_identity(row)
+
+
+def check_upgraded_data(device, role, expected_room):
     device.launch()
     ensure_home(device)
     device.click("Settings")
     if preference_switch(device, "Pause in the background").get("checked") != "true":
         raise RuntimeError(f"{device.serial}: installed version lost the pause-in-background preference")
     device.click("Rooms")
-    device.label("Recent rooms", scroll=True)
-    role_label = "You were the host" if role == "host" else "You were a guest"
-    device.find(lambda node: node.get("text", "").startswith(role_label), "saved room role", scroll=True)
+    observed_room = observe_recent_room(device, role, expected_room)
     device.key(4)
     device.label("Return to room", "The room is open")
     return {
         "settings_reopened": True,
         "rooms_reopened": True,
         "setting": "pause_in_background=true",
-        "recent_room": role_label,
+        "recent_room_sha256": observed_room,
     }
 
 
@@ -386,21 +448,15 @@ def check_history(host, guest, photo):
                 raise RuntimeError(f"{device.serial}: duplicate {marker}")
         verified.add("text")
         observation = {
-            "original_room": True,
             "seeded_texts": markers,
         }
         if photo:
             device.label("acceptance-upgrade-photo", scroll=True)
-            device.label("Photo")
             if sum(node.get("text") == "acceptance-upgrade-photo" for node in device.window()) != 1:
                 raise RuntimeError(f"{device.serial}: duplicate upgrade photo caption")
+            observation["attachment"] = observe_photo(device, "acceptance-upgrade-photo")
             device.find(lambda node: "\U0001F44D" in node.get("text", ""), "persisted reaction", scroll=True)
             verified.update(("photos", "reactions"))
-            observation["attachment"] = {
-                "caption": "acceptance-upgrade-photo",
-                "rendered": True,
-                "content_signal": "caption:acceptance-upgrade-photo+photo-label",
-            }
             observation["reaction"] = True
         preserved[role] = verified
         observations[role] = observation
@@ -431,7 +487,7 @@ def main():
     for device in (host, guest):
         if device.shell("pm", "path", PACKAGE, optional=True):
             parser.error(f"{device.serial} already contains {PACKAGE}; use a fresh emulator")
-    report = {"schema": 1, "baseline": artifact(args.baseline), "candidate": artifact(args.candidate),
+    report = {"schema": UPGRADE_SCHEMA, "baseline": artifact(args.baseline), "candidate": artifact(args.candidate),
               "devices": {"host": {"serial": host.serial, "api": host.api},
                           "guest": {"serial": guest.serial, "api": guest.api}},
               "first_upgrade": args.first, "legacy_233": args.legacy,
@@ -507,7 +563,7 @@ def main():
         data, history_observations = check_history(host, guest, args.photo)
         observations = {role: dict(history_observations[role]) for role in ("host", "guest")}
         for role, device in (("host", host), ("guest", guest)):
-            observations[role].update(check_upgraded_data(device, role))
+            observations[role].update(check_upgraded_data(device, role, report["seeded_room_sha256"]))
             reopen_chat_after_data_check(device, role)
             data[role] = set(data[role]) | {"settings", "recent rooms"}
         pids = {role: pss(device)["pid"] for role, device in (("host", host), ("guest", guest))}
@@ -523,7 +579,7 @@ def main():
             device.label("Watch together", "Смотреть вместе")
         if args.photo:
             seed_upgrade_data(host, guest, args.photo)
-        connect(host, guest, legacy=args.legacy)
+        report["seeded_room_sha256"] = connect(host, guest, legacy=args.legacy)
         exchange(host, guest, "acceptance-before-upgrade-host")
         exchange(guest, host, "acceptance-before-upgrade-guest")
         if args.photo:
@@ -620,7 +676,7 @@ def main():
         exchange(host, guest, "acceptance-after-process-death")
         passed("process death: active chat restored via Return to room on both candidate installations")
         report["result"] = "passed"
-    except (RuntimeError, subprocess.TimeoutExpired) as error:
+    except (RuntimeError, ReportError, subprocess.TimeoutExpired) as error:
         report["error"] = "ADB timed out" if isinstance(error, subprocess.TimeoutExpired) else str(error)
         raise SystemExit(report["error"])
     finally:

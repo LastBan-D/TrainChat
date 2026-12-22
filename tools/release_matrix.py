@@ -13,7 +13,8 @@ import sys
 import time
 
 from release_acceptance import (
-    Device, PACKAGE, chat, create_room, exchange, open_join, request_join, restore, seed_media, send_photo,
+    Device, PACKAGE, chat, create_room, ensure_home, exchange, observe_photo, observe_recent_room, open_join,
+    reopen_chat_after_data_check, request_join, restore, seed_media, seeded_room_identity, send_photo,
 )
 from release_manifest import artifact
 from release_report import (
@@ -191,6 +192,7 @@ def attach_upgrades(evidence, paths):
                          "preserved_data": preserved, "schema": report.get("schema"),
                          "candidate": report.get("candidate"),
                          "candidate_code": report.get("candidate_code"),
+                         "seeded_room_sha256": report.get("seeded_room_sha256"),
                          "phases": report.get("phases"),
                          "legacy_233": report.get("legacy_233"),
                          "first_upgrade": report.get("first_upgrade")}
@@ -404,15 +406,27 @@ def approved_socket_peers(host, port):
 
 def check_reconnect(host, guest, checks, video=None):
     offline = ("Communication lost. Messages will be sent after recovery.", "No connection to the room.")
+    devices = dict(zip(ROLES, (host, guest), strict=True))
+
+    def observe_room_each_role():
+        expected = host.room_identity_sha256
+        identities = {}
+        for role, device in devices.items():
+            ensure_home(device)
+            device.click("Rooms")
+            identities[role] = observe_recent_room(device, role, expected)
+            device.key(4)
+            reopen_chat_after_data_check(device, role)
+        return identities
+
     for device in (host, guest):
         ensure_chat_composer(device)
+    checks["room_identity_before"] = observe_room_each_role()
     exchange(host, guest, "before-network-loss")
     playback_active = False
     if video is not None:
         if (state := media_state(host)) is None or state[0] != 3:
-            show_player_controls(host)
-            if host.has_label("Play"):
-                host.click("Play")
+            dispatch_media(host, "play")
         for device in (host, guest):
             wait_until(f"{device.serial}: media session did not start before disconnect",
                        lambda: (state := media_state(device)) and state[0] == 3, timeout=30)
@@ -429,7 +443,7 @@ def check_reconnect(host, guest, checks, video=None):
         guest.label(marker, scroll=True)
         checks["offline_message_enqueued"] = True
         if playback_active:
-            host.shell("cmd", "media_session", "dispatch", "pause")
+            dispatch_media(host, "pause")
             wait_until("Host MediaSession did not pause while guest was offline",
                        lambda: (state := media_state(host)) and state[0] == 2, timeout=20)
     finally:
@@ -438,8 +452,6 @@ def check_reconnect(host, guest, checks, video=None):
         wait_until(f"{device.serial}: chat did not reconnect",
                    lambda: not device.has_label(*offline), timeout=70)
     checks["automatic_reconnect_observed"] = True
-    if getattr(host, "room_identity_sha256", None):
-        checks["room_identity_sha256"] = host.room_identity_sha256
     wait_until("Host did not receive the queued offline message",
                lambda: host.has_label(marker), timeout=30)
     assert_message_once(host, marker)
@@ -447,7 +459,7 @@ def check_reconnect(host, guest, checks, video=None):
     if playback_active:
         wait_until("Guest did not adopt the host pause after reconnect",
                    lambda: (state := media_state(guest)) and state[0] == 2, timeout=30)
-        host.shell("cmd", "media_session", "dispatch", "play")
+        dispatch_media(host, "play")
         for device in (host, guest):
             wait_until(f"{device.serial}: MediaSession did not resume after reconnect",
                        lambda: (state := media_state(device)) and state[0] == 3, timeout=30)
@@ -467,6 +479,7 @@ def check_reconnect(host, guest, checks, video=None):
     exchange(host, guest, "after-network-loss-return")
     assert_message_once(host, "after-network-loss")
     assert_message_once(guest, "after-network-loss-return")
+    checks["room_identity_after"] = observe_room_each_role()
     checks["same_room_after_reconnect"] = True
     checks["bidirectional_recovery_without_visible_duplicates"] = True
 
@@ -554,7 +567,7 @@ def check_chat_from_player(host, guest, photo, checks):
 
 def return_to_player(device):
     for _ in range(5):
-        if device.has_label("Play", "Pause"):
+        if device.has_label("Play", "Pause", "Select a movie"):
             return
         if device.has_label("Watch", "Open player"):
             device.click("Watch", "Open player")
@@ -575,6 +588,14 @@ def media_state(device):
         if match:
             return tuple(map(int, match.groups()))
     return None
+
+
+def active_media_session(device):
+    return bool(re.search(r"Media button session is dev\.trainchat/", device.shell("dumpsys", "media_session")))
+
+
+def dispatch_media(device, command):
+    device.key(f"KEYCODE_MEDIA_{command.upper()}")
 
 
 def select_movie(device, video):
@@ -611,6 +632,9 @@ def verify_player_controls(host, guest, checks):
         wait_until("MediaSession did not start playback",
                    lambda: (state := media_state(device)) and state[0] == 3)
     after_play = states()
+    for role, device in zip(ROLES, (host, guest), strict=True):
+        wait_until(f"{role}: TrainChat is not the active media button session", lambda: active_media_session(device))
+    checks["active_media_session_roles"] = list(ROLES)
     first_positions = {role: media_state(device)[1]
                        for role, device in zip(ROLES, (host, guest), strict=True)}
     wait_until("MediaSession position did not advance during playback",
@@ -619,14 +643,15 @@ def verify_player_controls(host, guest, checks):
     checks["video_position_advances"] = True
     checks["play_on_both_media_sessions"] = True
     before_pause = states()
-    host.shell("cmd", "media_session", "dispatch", "pause")
+    dispatch_media(host, "pause")
     for device in (host, guest):
         wait_until("MediaSession did not pause",
                    lambda: (state := media_state(device)) and state[0] == 2)
     after_pause = states()
     checks["play_pause_both_media_sessions"] = True
     show_player_controls(host)
-    initial = media_state(host)[1]
+    seek_before = {role: media_state(device)[1] for role, device in zip(ROLES, (host, guest), strict=True)}
+    initial = seek_before["host"]
     host.click("+10")
     for device in (host, guest):
         wait_until("MediaSession position did not advance after host seek",
@@ -644,14 +669,14 @@ def verify_player_controls(host, guest, checks):
     checks["control_observations"] = {
         "play": {"before": before_play, "after": after_play},
         "pause": {"before": before_pause, "after": after_pause},
-        "seek": {"before": first_positions, "after": seek_after},
+        "seek": {"before": seek_before, "after": seek_after},
     }
     checks["seek_position_ms"] = seek_after
     host.click("More")
     host.click("Full screen")
     host.shell("wm", "user-rotation", "lock", "1")
     try:
-        host.label("Play")
+        show_player_controls(host)
         wait_until("Player did not rotate to landscape",
                    lambda: "mRotation=ROTATION_90" in host.shell("dumpsys", "window", "displays"))
         host.click("More")
@@ -663,16 +688,14 @@ def verify_player_controls(host, guest, checks):
 
 
 def check_guest_command_outside_player(host, guest, checks):
-    # Leave Player on the guest, then control playback from SystemUI.
-    guest.shell("input", "keyevent", "KEYCODE_HOME")
-    time.sleep(1)
-    wait_until("Guest did not leave Player",
-               lambda: not guest.has_label("More"))
-    guest.shell("cmd", "media_session", "dispatch", "pause")
+    ensure_chat_composer(guest)
+    guest.composer()
+    require(active_media_session(guest), "Guest TrainChat media session was not active from Chat")
+    dispatch_media(guest, "pause")
     for device in (host, guest):
         wait_until("Guest SystemUI pause was not applied",
                    lambda: (state := media_state(device)) and state[0] == 2, timeout=20)
-    guest.shell("cmd", "media_session", "dispatch", "play")
+    dispatch_media(guest, "play")
     for device in (host, guest):
         wait_until("Guest SystemUI play was not applied",
                    lambda: (state := media_state(device)) and state[0] == 3, timeout=20)
@@ -694,8 +717,11 @@ def verify_player_replacement(host, guest, checks):
     for attempt in range(2):
         for role, device in zip(ROLES, (host, guest), strict=True):
             show_player_controls(device)
-            device.shell("cmd", "media_session", "dispatch", "stop")
-            time.sleep(1)
+            if media_state(device) is None or media_state(device)[0] != 3:
+                device.click("Play", attempts=2)
+            wait_until(f"{role}: no active media session for Stop", lambda: active_media_session(device))
+            dispatch_media(device, "stop")
+            wait_until(f"{role}: Stop did not release its media session", lambda: not active_media_session(device))
             show_player_controls(device)
             device.click("Play", attempts=15, scroll=True)
             wait_until(f"{device.serial}: replacement player did not start after stop",
@@ -714,65 +740,73 @@ def verify_player_replacement(host, guest, checks):
 
 
 def check_mismatch(host, guest, matched, different, checks):
-    def states():
-        return {role: media_state(device)[0] for role, device in zip(ROLES, (host, guest), strict=True)}
+    devices = dict(zip(ROLES, (host, guest), strict=True))
 
-    show_player_controls(host)
-    if (state := media_state(host)) is None or state[0] != 3:
-        if host.has_label("Play"):
-            host.click("Play")
-        wait_until("Host did not start playback before mismatch",
-                   lambda: (state := media_state(host)) and state[0] == 3, timeout=20)
+    def snapshot():
+        readings = {}
+        for role, device in devices.items():
+            state = media_state(device)
+            require(state is not None, f"{role}: no playback state during mismatch")
+            readings[role] = {"state": state[0], "position_ms": state[1]}
+        return readings
+
+    def play(device):
+        if (state := media_state(device)) is None or state[0] != 3:
+            show_player_controls(device)
+            device.click("Play")
+        wait_until("Local play did not start", lambda: (state := media_state(device)) and state[0] == 3)
+
     show_player_controls(guest)
     guest.click("More")
     guest.click("Open library")
     if not guest.has_label(different.name, different.stem):
         guest.click("Scan")
     guest.click(different.name, different.stem)
-    for device in (host, guest):
+    for device in devices.values():
         device.label("Different files")
     checks["different_files_visible"] = True
-    host_position = media_state(host)[1]
-    wait_until("Host playback froze while guest had a different file",
-               lambda: (state := media_state(host)) and state[0] == 3
-               and media_state(host)[1] > host_position + 500, timeout=20)
-    show_player_controls(guest)
-    guest_before = states()
-    guest.shell("cmd", "media_session", "dispatch", "pause")
-    wait_until("Guest local pause was not applied in mismatch",
-               lambda: (state := media_state(guest)) and state[0] == 2, timeout=20)
-    time.sleep(2)
-    guest_after = states()
-    checks["command_observations"] = {
-        "guest_command": {"before": guest_before, "after": guest_after},
-    }
-    host.shell("cmd", "media_session", "dispatch", "play")
-    time.sleep(2)
-    require((state := media_state(guest)) is not None and state[0] == 2,
-            "Guest state changed while files did not match")
-    guest.shell("cmd", "media_session", "dispatch", "play")
-    wait_until("Guest local play was not applied in mismatch",
-               lambda: (state := media_state(guest)) and state[0] == 3, timeout=20)
-    host_before = states()
-    host.shell("cmd", "media_session", "dispatch", "pause")
-    time.sleep(2)
-    host_after = states()
-    require(host_after["guest"] == 3,
-            "Host pause leaked to a guest with a different file")
-    checks["command_observations"]["host_command"] = {"before": host_before, "after": host_after}
-    checks["sync_interval_observed_s"] = 2.0
+    checks["command_observations"] = {}
+    for role, peer_role in (("guest", "host"), ("host", "guest")):
+        actor, peer = devices[role], devices[peer_role]
+        play(actor)
+        play(peer)
+        dispatch_media(peer, "pause")
+        wait_until(f"{peer_role}: independent local pause was not observed",
+                   lambda: (state := media_state(peer)) and state[0] == 2)
+        show_player_controls(actor)
+        before = snapshot()
+        require(before[role]["state"] == 3 and before[peer_role]["state"] == 2,
+                "Mismatch seek requires one playing and one paused peer")
+        seek = "−10" if before[role]["position_ms"] > 24_000 else "+10"
+        actor.click(seek)
+        direction = -1 if seek == "−10" else 1
+        wait_until(f"{role}: mismatch seek was not applied locally",
+                   lambda: (media_state(actor)[1] - before[role]["position_ms"]) * direction > 5_000,
+                   timeout=8)
+        after_command = snapshot()
+        started = time.monotonic()
+        while time.monotonic() - started < 30:
+            current = snapshot()[peer_role]
+            require(current["state"] == 2 and
+                    abs(current["position_ms"] - before[peer_role]["position_ms"]) <= 500,
+                    f"{peer_role}: playback changed while files did not match")
+            time.sleep(1)
+        checks["command_observations"][f"{role}_command"] = {
+            "before": before, "after_command": after_command, "after_interval": snapshot(),
+            "observed_s": round(time.monotonic() - started, 2),
+        }
     checks["local_controls_isolated"] = True
     checks["remote_commands_ignored"] = True
+    show_player_controls(guest)
     guest.click("More")
     guest.click("Open library")
     guest.click(matched.name, matched.stem)
-    for device in (host, guest):
+    for device in devices.values():
         device.find(lambda node: node.get("text", "").startswith("In sync"),
                     "shared file in sync", attempts=18)
-    host.shell("cmd", "media_session", "dispatch", "play")
-    for device in (host, guest):
-        wait_until("Matched pair did not resume shared playback",
-                   lambda: (state := media_state(device)) and state[0] == 3, timeout=30)
+    play(host)
+    wait_until("Matched guest did not adopt host playback",
+               lambda: (state := media_state(guest)) and state[0] == 3, timeout=30)
     wait_until("Matched pair positions did not reconverge",
                lambda: abs(media_state(host)[1] - media_state(guest)[1]) <= 8_000, timeout=40)
     checks["matched_file_in_sync"] = True
@@ -837,7 +871,7 @@ def check_background_playback(host, guest, checks):
         if device.has_label("Play"):
             device.click("Play")
         else:
-            device.shell("cmd", "media_session", "dispatch", "play")
+            dispatch_media(device, "play")
         wait_until("Player did not start before media controls check",
                    lambda: (state := media_state(device)) and state[0] == 3, timeout=20)
 
@@ -862,13 +896,13 @@ def check_background_playback(host, guest, checks):
         for device in (host, guest):
             ensure_playing(device)
             keyguard(device)
-            device.shell("cmd", "media_session", "dispatch", "pause")
+            dispatch_media(device, "pause")
             wait_until("System media pause was not applied under keyguard",
                        lambda: (state := media_state(device)) and state[0] == 2, timeout=20)
-            device.shell("cmd", "media_session", "dispatch", "play")
+            dispatch_media(device, "play")
             wait_until("System media play was not applied under keyguard",
                        lambda: (state := media_state(device)) and state[0] == 3, timeout=20)
-            device.shell("cmd", "media_session", "dispatch", "pause")
+            dispatch_media(device, "pause")
             device.shell("wm", "dismiss-keyguard")
             wait_until("Keyguard did not dismiss", lambda: not keyguard_showing(device))
         checks["system_media_dispatch_under_keyguard"] = True
@@ -1104,12 +1138,12 @@ def soak(devices, photo, seconds, every, output, checks):
         role: max(sample["pss_kib"] for sample in checks["samples"] if sample["role"] == role)
         for role in ROLES
     }
+    output.write()
+    finish_soak_history(devices, photo, checks)
     for device, timestamp in zip(devices, starts, strict=True):
         check_no_crash(device, timestamp)
     checks["crash_or_anr"] = False
     checks["crash_anr_checked_roles"] = list(ROLES)
-    output.write()
-    finish_soak_history(devices, photo, checks)
     require(seconds >= 1800 and checks["duration_s"] >= 1800, "L-01 requires at least 1800 seconds")
 
 
@@ -1142,13 +1176,12 @@ def finish_soak_history(devices, photo, checks, *, already_sent=False):
     checks["restart_samples"] = {}
     checks["photo_content_signal"] = {}
     for role, device in zip(ROLES, devices, strict=True):
-        device.label("Photo")
         device.label(caption, scroll=True)
         assert_message_once(device, caption)
+        checks["photo_content_signal"][role] = observe_photo(device, caption)
         checks.setdefault("restore_to_photo_ms", {})[role] = round((time.monotonic() - opened) * 1000)
         sample = pss(device)
         checks["restart_samples"][role] = {"pid": sample["pid"], "pss_kib": sample["pss_kib"]}
-        checks["photo_content_signal"][role] = {"caption": caption, "label": "Photo"}
     for device, timestamp in zip(devices, restart_started, strict=True):
         check_no_crash(device, timestamp)
     checks["crash_anr_checked_after_restart"] = True
@@ -1177,7 +1210,7 @@ def start_candidate(args, devices, evidence):
         device.label("Watch together")
 
     code = create_room(host)
-    host.room_identity_sha256 = hashlib.sha256(code.encode("utf-8")).hexdigest()
+    host.room_identity_sha256 = seeded_room_identity(code)
 
     def permissions(checks):
         guest.click("Rooms")
@@ -1223,16 +1256,18 @@ def start_candidate(args, devices, evidence):
         checks["join_relaunch_pids"] = {"before": before_pid, "after": after_pid}
         open_join(guest)
         checks["join_process_death_reopened_home"] = True
-        request_join(guest, code)
-        host.label("Approve")
         port = int(code.split("|", 2)[1])
+        guest.enter_room_code(code)
+        connect_action = guest.label("Connect using code", scroll=True)
+        started = time.monotonic()
+        guest.tap(connect_action)
+        host.label("Approve")
         pending = approved_socket_peers(host, port)
         require(len(pending) == 1, "Expected one guest socket waiting for approval")
-        started = time.monotonic()
         wait_until("Guest did not retry after approval timeout",
                    lambda: approved_socket_peers(host, port) - pending, timeout=85)
         elapsed = round(time.monotonic() - started, 2)
-        require(elapsed >= 45, "Approval exited before its timeout")
+        require(elapsed >= 60, f"Approval attempt replaced before its 60 s timeout ({elapsed} s from tap)")
         checks["approval_timeout_observed_s"] = elapsed
         checks["approval_attempts"].append({"attempt": 2, "outcome": "timeout"})
         host.label("Approve", attempts=12)

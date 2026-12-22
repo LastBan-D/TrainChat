@@ -95,10 +95,13 @@ def create_manifest(args):
             mapping_sha256 = hashlib.file_digest(mapping, "sha256").hexdigest()
     if artifacts_from_files["mapping"]["sha256"] != mapping_sha256:
         raise ValueError("Mapping differs from the R8 mapping embedded in the AAB")
+    policy = load_policy()
+    if args.policy is not None and load_policy(args.policy) != policy:
+        raise ValueError("Publication requires the default acceptance policy")
     acceptance = load_json(args.acceptance, "acceptance report")
     validate_report(acceptance, candidate=artifacts_from_files["apk"],
                     version_code=args.version_code, expected_source_commit=commit,
-                    policy=load_policy(args.policy), require_complete=True)
+                    policy=policy, require_complete=True)
     report_debug_app, report_debug_tests = acceptance_debug_artifacts(acceptance)
     build_debug_app = build_record["artifacts"].get("debug_app")
     build_debug_tests = build_record["artifacts"].get("debug_tests")
