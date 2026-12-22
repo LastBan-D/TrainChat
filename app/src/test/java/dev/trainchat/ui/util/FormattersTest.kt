@@ -1,5 +1,10 @@
 package dev.trainchat.ui.util
 
+import android.content.Context
+import android.content.res.Configuration
+import android.content.res.Resources
+import androidx.test.core.app.ApplicationProvider
+import dev.trainchat.R
 import java.util.Locale
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -8,18 +13,23 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
 class FormattersTest {
 
     private lateinit var previousLocale: Locale
+    private lateinit var russianResources: Resources
 
     @Before
     fun pinLocale() {
-        // Размеры и длительности форматируются через String.format с локалью
-        // по умолчанию (десятичный разделитель «.»/«,»): фиксируем US, чтобы
-        // ожидания в тестах не зависели от локали машины.
+        // Keep the process locale independent of the app's resource locale.
         previousLocale = Locale.getDefault()
         Locale.setDefault(Locale.US)
+        russianResources = resourcesFor(Locale.forLanguageTag("ru"))
     }
 
     @After
@@ -27,26 +37,32 @@ class FormattersTest {
         Locale.setDefault(previousLocale)
     }
 
+    private fun resourcesFor(locale: Locale): Resources {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val configuration = Configuration(context.resources.configuration).apply { setLocale(locale) }
+        return context.createConfigurationContext(configuration).resources
+    }
+
     @Test
     fun `formatFileSize returns null for missing and negative values`() {
-        assertNull(formatFileSize(null))
+        assertNull(formatFileSize(russianResources, null))
         // Отрицательный размер — битые данные, показывать нечего.
-        assertNull(formatFileSize(-1L))
-        assertNull(formatFileSize(-1_000_000L))
+        assertNull(formatFileSize(russianResources, -1L))
+        assertNull(formatFileSize(russianResources, -1_000_000L))
     }
 
     @Test
     fun `formatFileSize picks unit by magnitude`() {
-        assertEquals("0 КБ", formatFileSize(0L))
+        assertEquals("0 КБ", formatFileSize(russianResources, 0L))
         // До 1 КБ — целочисленное деление, поэтому 999 байт не округляется вверх.
-        assertEquals("0 КБ", formatFileSize(999L))
-        assertEquals("1 КБ", formatFileSize(1_000L))
-        assertEquals("999 КБ", formatFileSize(999_999L))
-        assertEquals("1 МБ", formatFileSize(1_000_000L))
+        assertEquals("0 КБ", formatFileSize(russianResources, 999L))
+        assertEquals("1 КБ", formatFileSize(russianResources, 1_000L))
+        assertEquals("999 КБ", formatFileSize(russianResources, 999_999L))
+        assertEquals("1 МБ", formatFileSize(russianResources, 1_000_000L))
         // %.0f округляет 1.5 вверх до 2.
-        assertEquals("2 МБ", formatFileSize(1_500_000L))
+        assertEquals("2 МБ", formatFileSize(russianResources, 1_500_000L))
         // ГБ — единственная ветка с десятичным разделителем.
-        assertEquals("1.0 ГБ", formatFileSize(1_000_000_000L))
+        assertEquals("1,0 ГБ", formatFileSize(russianResources, 1_000_000_000L))
     }
 
     @Test
@@ -94,9 +110,9 @@ class FormattersTest {
     fun `formatRelativeTime says just now for fresh and future timestamps`() {
         // Функция опирается на System.currentTimeMillis(): выравниваем опору
         // относительно текущего момента, дельта всегда меньше минуты.
-        assertEquals("только что", formatRelativeTime(System.currentTimeMillis() - 1_000L))
+        assertEquals("только что", formatRelativeTime(russianResources, System.currentTimeMillis() - 1_000L))
         // Расхождение часов вперёд (отрицательная дельта) тоже не «назад».
-        assertEquals("только что", formatRelativeTime(System.currentTimeMillis() + 60_000L))
+        assertEquals("только что", formatRelativeTime(russianResources, System.currentTimeMillis() + 60_000L))
     }
 
     @Test
@@ -104,18 +120,35 @@ class FormattersTest {
         val now = System.currentTimeMillis()
         // Округление вниз по делителю: дельта на несколько миллисекунд больше
         // порога не меняет ветку.
-        assertEquals("5 мин назад", formatRelativeTime(now - 5 * 60_000L))
-        assertEquals("3 ч назад", formatRelativeTime(now - 3 * 3_600_000L))
-        assertEquals("2 дн назад", formatRelativeTime(now - 2 * 86_400_000L))
+        assertEquals("5 мин назад", formatRelativeTime(russianResources, now - 5 * 60_000L))
+        assertEquals("3 ч назад", formatRelativeTime(russianResources, now - 3 * 3_600_000L))
+        assertEquals("2 дн назад", formatRelativeTime(russianResources, now - 2 * 86_400_000L))
     }
 
     @Test
     fun `formatRelativeTime falls back to short date for old timestamps`() {
-        val formatted = formatRelativeTime(System.currentTimeMillis() - 30 * 86_400_000L)
+        val formatted = formatRelativeTime(russianResources, System.currentTimeMillis() - 30 * 86_400_000L)
         // Ветка «d MMM» («12 ноя», «12 Nov») вместо «N дн назад».
         assertFalse(formatted.contains("назад"))
         assertFalse(formatted.contains("только что"))
         assertTrue("ожидали формат «день месяц»: $formatted", Regex("\\d{1,2} \\S+").matches(formatted))
+    }
+
+    @Test
+    fun `English resources localize sizes elapsed time and milliseconds`() {
+        Locale.setDefault(Locale.forLanguageTag("ru"))
+        val englishResources = resourcesFor(Locale.US)
+        val now = System.currentTimeMillis()
+
+        assertEquals("1 KB", formatFileSize(englishResources, 1_000L))
+        assertEquals("2 MB", formatFileSize(englishResources, 1_500_000L))
+        assertEquals("1.5 GB", formatFileSize(englishResources, 1_500_000_000L))
+        assertEquals("just now", formatRelativeTime(englishResources, now))
+        assertEquals("5 min ago", formatRelativeTime(englishResources, now - 5 * 60_000L))
+        assertEquals("3 hr ago", formatRelativeTime(englishResources, now - 3 * 3_600_000L))
+        assertEquals("2 d ago", formatRelativeTime(englishResources, now - 2 * 86_400_000L))
+        assertEquals("0 ms", englishResources.getString(R.string.format_milliseconds, 0L))
+        assertEquals("0 мс", russianResources.getString(R.string.format_milliseconds, 0L))
     }
 
     @Test

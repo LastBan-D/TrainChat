@@ -5,6 +5,7 @@ import dev.trainchat.crypto.SoftwareDeviceIdentity
 import dev.trainchat.proto.ChatAck
 import dev.trainchat.proto.ChatMessageWire
 import dev.trainchat.proto.DeviceInfo
+import dev.trainchat.proto.MediaInfo
 import dev.trainchat.proto.Message
 import dev.trainchat.proto.MessageSession
 import dev.trainchat.proto.PlaybackAction
@@ -104,6 +105,20 @@ class SwitchableTransportTest {
     }
 
     @Test
+    fun `host resolves media for the authenticated sender among multiple guests`() = runTest {
+        val firstMedia = MediaInfo(name = "first.mp4", sizeBytes = 10, sha256 = "first-hash")
+        val secondMedia = MediaInfo(name = "second.mp4", sizeBytes = 20, sha256 = "second-hash")
+        val (firstHost, _) = connect("first", firstMedia)
+        val (secondHost, _) = connect("second", secondMedia)
+        val host = SwitchableTransport(backgroundScope).apply { configureLocal("host", "Host") }
+        assertTrue(host.attachHostPeer(firstHost))
+        assertTrue(host.attachHostPeer(secondHost))
+
+        assertEquals(firstMedia, host.mediaForPeer("first"))
+        assertEquals(secondMedia, host.mediaForPeer("second"))
+    }
+
+    @Test
     fun `host accepts only signed playback commands and acks from the verified participant`() = runTest {
         val (firstHost, firstGuest) = connect("first")
         val (secondHost, secondGuest) = connect("second")
@@ -158,11 +173,16 @@ class SwitchableTransportTest {
         assertTrue(relayed.none { it is PlaybackCommand })
     }
 
-    private fun TestScope.connect(id: String): Pair<MessageSession, MessageSession> {
+    private fun TestScope.connect(id: String, media: MediaInfo? = null): Pair<MessageSession, MessageSession> {
         val link = FakeLinkPair.create()
         val dispatcher = UnconfinedTestDispatcher(testScheduler)
         val host = MessageSession(link.a, DeviceInfo(Role.HOST, "Host", id = "host"), backgroundScope, workDispatcher = dispatcher)
-        val guest = MessageSession(link.b, DeviceInfo(Role.GUEST, id, id = id), backgroundScope, workDispatcher = dispatcher)
+        val guest = MessageSession(
+            link.b,
+            DeviceInfo(Role.GUEST, id, media = media, id = id),
+            backgroundScope,
+            workDispatcher = dispatcher,
+        )
         host.start()
         guest.start()
         runCurrent()

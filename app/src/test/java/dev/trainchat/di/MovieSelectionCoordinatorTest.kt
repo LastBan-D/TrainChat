@@ -8,7 +8,9 @@ import dev.trainchat.media.LibraryMovie
 import dev.trainchat.media.MediaLibraryStore
 import dev.trainchat.media.MovieLibrary
 import dev.trainchat.media.MovieProbeTokens
+import dev.trainchat.media.MovieSelectionStore
 import dev.trainchat.media.ShaProbeGuard
+import dev.trainchat.proto.MediaInfo
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
@@ -18,6 +20,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -144,19 +147,134 @@ class MovieSelectionCoordinatorTest {
     }
 
     @Test
-    fun `startup restores the cached hash without a full read`() = runTest {
+    fun `content generation changes for replacement bytes but not metadata-only rename`() = runTest {
+        val uri = folder.newFile("movie.mp4").toUri()
+        MovieLibrary.clear()
+        MovieSelectionStore.select(
+            uri,
+            "Movie",
+            MediaInfo(name = "Movie", sizeBytes = 10, durationMs = 1000, sha256 = "a".repeat(64)),
+            "rev-1",
+        )
+        val initial = MovieSelectionStore.contentGeneration.value
+        MovieSelectionStore.update("Renamed movie", null)
+        assertEquals(initial, MovieSelectionStore.contentGeneration.value)
+        MovieSelectionStore.setContentRevision("rev-2")
+        val revisionChanged = MovieSelectionStore.contentGeneration.value
+        assertTrue(revisionChanged > initial)
+        MovieSelectionStore.setInfo(MediaInfo(name = "Renamed movie", sizeBytes = 10, durationMs = 1000, sha256 = "b".repeat(64)))
+        val hashChanged = MovieSelectionStore.contentGeneration.value
+        assertTrue(hashChanged > revisionChanged)
+        // Revalidation through a null hash is not itself a content change.
+        MovieSelectionStore.setInfo(MediaInfo(name = "Renamed movie", sizeBytes = 10, durationMs = 1000, sha256 = null))
+        assertEquals(hashChanged, MovieSelectionStore.contentGeneration.value)
+        MovieSelectionStore.setInfo(MediaInfo(name = "Renamed movie", sizeBytes = 10, durationMs = 1000, sha256 = "b".repeat(64)))
+        assertEquals(hashChanged, MovieSelectionStore.contentGeneration.value)
+        MovieSelectionStore.setInfo(MediaInfo(name = "Renamed movie", sizeBytes = 11, durationMs = 1000, sha256 = "b".repeat(64)))
+        assertTrue(MovieSelectionStore.contentGeneration.value > hashChanged)
+        val beforeClear = MovieSelectionStore.contentGeneration.value
+        MovieLibrary.clear()
+        assertTrue(MovieSelectionStore.contentGeneration.value > beforeClear)
+        MovieSelectionStore.clear()
+    }
+
+    @Test
+    fun `startup revalidates a saved hash when the current revision cannot be verified`() = runTest {
         val file = folder.newFile("a.mp4").apply { writeText("cached") }
         val uri = file.toUri()
-        MediaLibraryStore.add(LibraryMovie(uri.toString(), "Cached", sizeBytes = file.length(), sha256 = "cached-hash"))
+        MediaLibraryStore.add(
+            LibraryMovie(
+                uri.toString(),
+                "Cached",
+                sizeBytes = file.length(),
+                sha256 = "cached-hash",
+                contentRevision = "d:1|g:1",
+            ),
+        )
         SettingsStore.movieUri = uri.toString()
         val coordinator = MovieSelectionCoordinator(context, this, MovieProbeTokens(), ShaProbeGuard()) {
-            error("Cached movie was read again")
+            "fresh-startup-hash"
         }
         coordinator.restoreLastMovie()
         val info = MovieLibrary.info.first { it?.sha256 != null }
         assertEquals(uri, MovieLibrary.uri.value)
         assertEquals("Cached", MovieLibrary.name.value)
-        assertEquals("cached-hash", info?.sha256)
+        assertEquals("fresh-startup-hash", info?.sha256)
         assertFalse(MovieLibrary.probing.value)
+    }
+
+    @Test
+    fun `unknown revision revalidates bytes instead of trusting cached hash`() = runTest {
+        val file = folder.newFile("a.mp4").apply { writeText("new content") }
+        val uri = file.toUri()
+        MediaLibraryStore.add(
+            LibraryMovie(
+                uri.toString(),
+                "Cached",
+                sizeBytes = file.length(),
+                sha256 = "stale-hash",
+                contentRevision = null,
+            ),
+        )
+        var reads = 0
+        val coordinator = MovieSelectionCoordinator(context, this, MovieProbeTokens(), ShaProbeGuard()) {
+            reads++
+            "fresh-hash"
+        }
+        val info = MediaInfo(name = "Cached", sizeBytes = file.length(), sha256 = "stale-hash")
+        coordinator.selectLibraryMovie(uri, "Cached", info, null)
+        runCurrent()
+        assertEquals(1, reads)
+        assertEquals("fresh-hash", MovieLibrary.info.value?.sha256)
+        assertEquals("fresh-hash", MediaLibraryStore.movies.value.single().sha256)
+    }
+
+    @Test
+    fun `scan revision change invalidates selected hash and stale probe cannot restore it`() = runTest {
+        val file = folder.newFile("a.mp4").apply { writeText("old") }
+        val uri = file.toUri()
+        MediaLibraryStore.add(
+            LibraryMovie(
+                uri.toString(),
+                "A",
+                sizeBytes = file.length(),
+                sha256 = "old-hash",
+                contentRevision = "rev-1",
+            ),
+        )
+        val old = CompletableDeferred<String>()
+        val fresh = CompletableDeferred<String>()
+        var reads = 0
+        val coordinator = MovieSelectionCoordinator(context, this, MovieProbeTokens(), ShaProbeGuard()) {
+            (if (++reads == 1) old else fresh).await()
+        }
+        val staleInfo = MediaInfo(name = "A", sizeBytes = file.length(), sha256 = "old-hash")
+        coordinator.selectLibraryMovie(uri, "A", staleInfo, "rev-1")
+        coordinator.ensureMovieSha(uri, force = true)
+        runCurrent()
+        // A rescan publishes a new revision and clears the retired fingerprint.
+        MediaLibraryStore.addAll(
+            listOf(
+                LibraryMovie(
+                    uri.toString(),
+                    "A",
+                    sizeBytes = file.length(),
+                    addedAt = 1,
+                    contentRevision = "rev-2",
+                ),
+            ),
+        )
+        coordinator.syncSelectedMovie(uri, "A", MediaInfo(name = "A", sizeBytes = file.length()), "rev-2")
+        runCurrent()
+        assertEquals("rev-2", MovieSelectionStore.contentRevision.value)
+        assertNull(MediaLibraryStore.movies.value.single().sha256)
+        old.complete("old-hash")
+        runCurrent()
+        assertNull(MovieSelectionStore.info.value?.sha256)
+        assertEquals(2, reads)
+        fresh.complete("new-hash")
+        runCurrent()
+        assertEquals("new-hash", MovieSelectionStore.info.value?.sha256)
+        assertEquals("rev-2", MediaLibraryStore.movies.value.single().contentRevision)
     }
 }
