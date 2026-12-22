@@ -372,6 +372,15 @@ def main():
             phase["exchanges"] = exchanges
         report["phases"][name] = phase
 
+    def label_count(device, message):
+        for _ in range(8):
+            count = sum(node.get("text") == message for node in device.window())
+            if count >= 1:
+                time.sleep(0.3)
+                return sum(node.get("text") == message for node in device.window())
+            time.sleep(0.25)
+        return 0
+
     def mixed_exchanges(identities):
         recorded = []
         for sender_role, sender, recipient_role, recipient, marker in (
@@ -379,8 +388,15 @@ def main():
             ("guest", guest, "host", host, "acceptance-mixed-guest"),
         ):
             exchange(sender, recipient, marker)
+            marker_count = label_count(recipient, marker)
+            if marker_count != 1:
+                raise RuntimeError(
+                    f"{recipient.serial}: mixed marker {marker} observed {marker_count} times",
+                )
             recorded.append({
-                "from": sender_role, "to": recipient_role, "marker": marker, "delivered": True,
+                "from": sender_role, "to": recipient_role, "marker": marker,
+                "delivered": marker_count == 1,
+                "recipient_marker_count": marker_count,
                 "sender_code": identities[sender_role]["installed_code"],
                 "sender_sha256": identities[sender_role]["installed_sha256"],
                 "receiver_code": identities[recipient_role]["installed_code"],

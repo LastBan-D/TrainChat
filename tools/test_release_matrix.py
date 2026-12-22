@@ -182,7 +182,7 @@ class ReleaseMatrixTest(unittest.TestCase):
             for sender, receiver in (("host", "guest"), ("guest", "host")):
                 exchanges.append({
                     "from": sender, "to": receiver, "marker": f"acceptance-mixed-{sender}",
-                    "delivered": True,
+                    "delivered": True, "recipient_marker_count": 1,
                     "sender_code": mixed_roles[sender]["installed_code"],
                     "sender_sha256": mixed_roles[sender]["installed_sha256"],
                     "receiver_code": mixed_roles[receiver]["installed_code"],
@@ -499,6 +499,33 @@ class ReleaseMatrixTest(unittest.TestCase):
         broken["phases"]["mixed"]["roles"]["guest"] = copy.deepcopy(broken["phases"]["mixed"]["roles"]["host"])
         with self.assertRaisesRegex(ValueError, "one baseline and one candidate"):
             check(broken)
+
+        broken = copy.deepcopy(host)
+        broken["phases"]["mixed"]["exchanges"][0].pop("recipient_marker_count")
+        with self.assertRaisesRegex(ValueError, "counted exactly once"):
+            check(broken)
+
+        broken = copy.deepcopy(host)
+        broken["phases"]["mixed"]["exchanges"][1]["recipient_marker_count"] = 2
+        with self.assertRaisesRegex(ValueError, "counted exactly once"):
+            check(broken)
+
+        broken = copy.deepcopy(host)
+        broken["first_upgrade"] = "guest"
+        with self.assertRaisesRegex(ValueError, "does not match evidence key"):
+            check(broken)
+
+    def test_relabelled_guest_first_fixture_fails_host_first_check(self):
+        guest = json.loads(self.upgrade("guest").read_text(encoding="utf-8"))
+        relabelled = copy.deepcopy(guest)
+        relabelled["first_upgrade"] = "host"
+        path = self.write_json("relabelled.json", relabelled)
+        with self.assertRaisesRegex(RuntimeError, "candidate role does not match declared first_upgrade"):
+            attach_upgrades(Evidence(self.directory / "relabelled-matrix.json", self.apk, self.devices, 38),
+                            [path])
+        with self.assertRaisesRegex(ValueError, "candidate is installed on guest"):
+            validate_upgrade_runs({"host": relabelled}, self.roles, required_keys=("host",),
+                                  full_data=False, policy=self.policy)
 
     def test_combined_rerun_supersedes_failure_and_archives_it(self):
         failed = {"result": "failed", "expected": "expected P-02", "source": "first.json",

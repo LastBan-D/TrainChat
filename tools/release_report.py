@@ -512,7 +512,7 @@ def validate_upgrade_phase_roles(phase, label, allowed, candidate, required_data
                 fail(f"{label} {role}: missing preserved data evidence for {', '.join(missing)}")
 
 
-def validate_upgrade_phases(run, label, required_keys, required_data):
+def validate_upgrade_phases(run, label, required_keys, required_data, *, expected_first=None):
     if run.get("schema") != UPGRADE_SCHEMA:
         fail(f"{label}: unsupported upgrade report schema {run.get('schema')!r}")
     baseline = run["baseline"]
@@ -531,7 +531,20 @@ def validate_upgrade_phases(run, label, required_keys, required_data):
         fail(f"{label}: phases with per-role observations are missing")
     if any(not isinstance(name, str) or not name for name in phases):
         fail(f"{label}: phase names must be non-empty strings")
-    legacy = run.get("legacy_233") is True
+    legacy = run.get("legacy_233")
+    if type(legacy) is not bool:
+        fail(f"{label}: legacy_233 flag must be a boolean")
+    declared_first = run.get("first_upgrade")
+    if legacy:
+        if declared_first is not None:
+            fail(f"{label}: legacy upgrade must not declare a first_upgrade role")
+        if "mixed" in phases:
+            fail(f"{label}: legacy upgrade must not contain a mixed-version phase")
+    else:
+        if declared_first not in ROLES:
+            fail(f"{label}: first_upgrade must declare host or guest")
+        if expected_first is not None and declared_first != expected_first:
+            fail(f"{label}: declared first_upgrade {declared_first!r} does not match evidence key {expected_first!r}")
     required_phases = {"reopen", "restart"}
     if not legacy:
         required_phases.add("mixed")
@@ -556,6 +569,18 @@ def validate_upgrade_phases(run, label, required_keys, required_data):
         codes = {mixed_roles[role]["installed_code"] for role in ROLES}
         if codes != {baseline_code, candidate_code}:
             fail(f"{label} mixed: phases must record one baseline and one candidate peer")
+        candidate_roles = [
+            role for role in ROLES
+            if mixed_roles[role]["installed_code"] == candidate_code
+            and mixed_roles[role]["installed_sha256"] == candidate_sha
+        ]
+        if len(candidate_roles) != 1:
+            fail(f"{label} mixed: expected exactly one candidate-installed role")
+        if declared_first is not None and candidate_roles[0] != declared_first:
+            fail(
+                f"{label} mixed: candidate is installed on {candidate_roles[0]}, "
+                f"not declared first_upgrade {declared_first}",
+            )
         exchanges = mixed.get("exchanges")
         if not isinstance(exchanges, list) or len(exchanges) < 2:
             fail(f"{label} mixed: missing mixed-version exchange observations")
@@ -575,6 +600,9 @@ def validate_upgrade_phases(run, label, required_keys, required_data):
             markers.add(marker)
             if exchange.get("delivered") is not True:
                 fail(f"{label} mixed: marker {marker} was not confirmed delivered")
+            marker_count = exchange.get("recipient_marker_count")
+            if type(marker_count) is not int or marker_count != 1:
+                fail(f"{label} mixed: marker {marker} must be counted exactly once on the recipient")
             sender_identity = {
                 "installed_code": exchange.get("sender_code"),
                 "installed_sha256": exchange.get("sender_sha256"),
@@ -626,7 +654,7 @@ def validate_upgrade_runs(upgrade_runs: dict, roles: dict, *, required_keys, ful
             fail(f"upgrade run {key}: roles are missing")
         require_roles(run_devices)
         _require_role_apis(run_devices, roles, f"upgrade run {key}")
-        validate_upgrade_phases(run, f"upgrade run {key}", required_keys, required)
+        validate_upgrade_phases(run, f"upgrade run {key}", required_keys, required, expected_first=key)
 
 
 def required_boolean_checks(checks: dict, row: str, names):

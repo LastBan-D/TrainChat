@@ -148,7 +148,7 @@ class PublicationManifestTest(unittest.TestCase):
                 for sender, receiver in (("host", "guest"), ("guest", "host")):
                     mixed_exchanges.append({
                         "from": sender, "to": receiver, "marker": f"acceptance-mixed-{sender}",
-                        "delivered": True,
+                        "delivered": True, "recipient_marker_count": 1,
                         "sender_code": mixed_roles[sender]["installed_code"],
                         "sender_sha256": mixed_roles[sender]["installed_sha256"],
                         "receiver_code": mixed_roles[receiver]["installed_code"],

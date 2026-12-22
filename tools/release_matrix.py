@@ -154,8 +154,25 @@ def attach_upgrades(evidence, paths):
         key = "legacy" if legacy else report.get("first_upgrade")
         require(key in ("host", "guest", "legacy") and key not in statuses,
                 f"{path.name}: unexpected or duplicate upgrade evidence")
-        if not legacy:
+        if legacy:
+            require(report.get("first_upgrade") is None,
+                    f"{path.name}: legacy upgrade must not declare a first role")
+            require("mixed" not in (report.get("phases") or {}),
+                    f"{path.name}: legacy upgrade must not contain a mixed phase")
+        else:
             require(report.get("first_upgrade") == key, f"{path.name}: invalid first_upgrade")
+            phases = report.get("phases")
+            mixed = phases.get("mixed") if isinstance(phases, dict) else None
+            mixed_roles = mixed.get("roles") if isinstance(mixed, dict) else None
+            if isinstance(mixed_roles, dict):
+                candidate_roles = [
+                    role for role in ROLES
+                    if isinstance(mixed_roles.get(role), dict)
+                    and mixed_roles[role].get("installed_sha256") == report["candidate"]["sha256"]
+                    and mixed_roles[role].get("installed_code") == report["candidate_code"]
+                ]
+                require(candidate_roles == [key],
+                        f"{path.name}: mixed phase candidate role does not match declared first_upgrade")
         require_public_baseline(report.get("baseline"), report.get("baseline_code"), legacy)
         devices = report.get("devices")
         require_roles(devices)
