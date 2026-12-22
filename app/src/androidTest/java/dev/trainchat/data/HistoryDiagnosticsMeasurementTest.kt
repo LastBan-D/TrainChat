@@ -1,28 +1,45 @@
 package dev.trainchat.data
 
 import android.content.ContextWrapper
+import android.graphics.Bitmap
 import android.os.Bundle
 import android.os.Debug
 import android.os.SystemClock
+import android.util.Base64
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.test.hasScrollToIndexAction
+import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToIndex
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import dev.trainchat.R
 import dev.trainchat.chat.ChatRepository
-import dev.trainchat.chat.RoomTransport
+import dev.trainchat.chat.SwitchableTransport
+import dev.trainchat.connect.ConnectionManager
 import dev.trainchat.model.ChatMessage
 import dev.trainchat.model.MessageStatus
-import dev.trainchat.proto.Message
+import dev.trainchat.ui.screens.ChatDock
+import dev.trainchat.ui.screens.ChatDockState
+import dev.trainchat.ui.screens.ChatScreen
+import dev.trainchat.ui.state.ChatStateStore
+import java.io.ByteArrayOutputStream
 import java.io.File
+import kotlin.random.Random
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.json.JSONArray
 import org.json.JSONObject
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 
@@ -30,6 +47,9 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class HistoryDiagnosticsMeasurementTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
+
+    @get:Rule
+    val compose = createComposeRule()
 
     @Test
     fun measuresSingleRecordAndRoomCycleDiagnostics() {
@@ -55,19 +75,21 @@ class HistoryDiagnosticsMeasurementTest {
         val fixtureRoot = File(directory, "files").apply { mkdirs() }
         val context = wrapper(fixtureRoot)
         val roomId = "retained-pages"
-        val messageCount = 1_000
+        val messageCount = 5_000
         val writer = EncryptedMessageStore(context)
         var index = 0
         while (index < messageCount) {
             val end = minOf(index + 50, messageCount)
-            check(writer.upsertMessages(roomId, (index until end).map { messageFor(it) }))
+            check(
+                writer.upsertMessages(
+                    roomId,
+                    (index until end).map { messageFor(it).copy(imageBase64 = if (it % 10 == 0) diagnosticPhoto(it) else null) },
+                ),
+            )
             index = end
         }
-        val transport = object : RoomTransport {
-            override val incoming: Flow<Message> = emptyFlow()
-            override suspend fun send(message: Message) = Unit
-        }
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val transport = SwitchableTransport(scope)
         val repository = ChatRepository(
             transport = transport,
             scope = scope,
@@ -77,39 +99,81 @@ class HistoryDiagnosticsMeasurementTest {
             localId = "local",
             localName = "Local",
         )
-        val result = JSONObject()
+        val connection = ConnectionManager(context, scope, "Diagnostic fixture", transport)
+        val screenState = ChatStateStore(repository, connection, transport)
+        val showDock = mutableStateOf(false)
+        val result = JSONArray()
         try {
             repository.start()
             repository.switchRoom(roomId)
-            withTimeout(15_000) {
-                while (repository.totalCount.value < messageCount) delay(20)
+            compose.setContent {
+                MaterialTheme {
+                    if (showDock.value) {
+                        val messages by repository.messages.collectAsState()
+                        ChatDock(messages, 0, ChatDockState.Full, true, {}, {}, repository)
+                    } else {
+                        ChatScreen(onBack = {}, state = screenState)
+                    }
+                }
             }
-            val pssBeforeLoads = Debug.getPss()
-            var pages = 0
-            while (repository.hasOlder.value && pages < 100) {
-                check(repository.loadOlder()) { "older page load failed" }
-                pages++
+            for (surface in listOf("chat", "player_chat_dock")) {
+                compose.runOnIdle { showDock.value = surface == "player_chat_dock" }
+                repository.switchRoom(roomId)
+                withTimeout(15_000) {
+                    while (repository.totalCount.value < messageCount) delay(20)
+                }
+                result.put(loadPagesFromChat(surface, messageCount, repository))
+                repository.switchRoom("other-room")
+                withTimeout(10_000) {
+                    while (repository.historyRoom.value != "other-room") delay(20)
+                }
+                check(repository.messages.value.isEmpty()) { "old page data survived room switch" }
             }
-            val loaded = repository.messages.value
-            val pssAfterLoads = Debug.getPss()
-            result.put("message_count", messageCount)
-            result.put("pages_loaded", pages)
-            result.put("retained_messages", loaded.size)
-            result.put("retained_text_chars", loaded.sumOf { it.text.length })
-            result.put("pss_before_loads_kib", pssBeforeLoads)
-            result.put("pss_after_loads_kib", pssAfterLoads)
-            repository.switchRoom("other-room")
-            withTimeout(10_000) {
-                while (repository.historyRoom.value != "other-room") delay(20)
-            }
-            result.put("retained_after_room_switch", repository.messages.value.size)
-            result.put("pss_after_room_switch_kib", Debug.getPss())
         } finally {
             repository.close()
             scope.cancel()
             directory.deleteRecursively()
         }
         instrumentation.sendStatus(0, Bundle().apply { putString("trainchat_l01_retained", result.toString()) })
+    }
+
+    private fun loadPagesFromChat(surface: String, messageCount: Int, repository: ChatRepository): JSONObject {
+        val loadOlderText = instrumentation.targetContext.getString(R.string.chat_load_older)
+        val samples = JSONArray()
+        val initialPss = Debug.getPss()
+        var pages = 0
+        while (repository.hasOlder.value && pages < 100) {
+            val before = repository.messages.value.size
+            compose.onNode(hasScrollToIndexAction()).performScrollToIndex(0)
+            compose.onNodeWithText(loadOlderText).performClick()
+            compose.waitUntil(timeoutMillis = 10_000) { repository.messages.value.size > before }
+            pages++
+            samples.put(Debug.getPss())
+        }
+        val loaded = repository.messages.value
+        check(loaded.size == messageCount && !repository.hasOlder.value)
+        return JSONObject()
+            .put("surface", surface)
+            .put("pages_loaded", pages)
+            .put("retained_messages", loaded.size)
+            .put("retained_text_chars", loaded.sumOf { it.text.length })
+            .put("retained_photo_base64_bytes", loaded.sumOf { it.imageBase64?.length ?: 0 })
+            .put("pss_before_loads_kib", initialPss)
+            .put("pss_samples_kib", samples)
+    }
+
+    private fun diagnosticPhoto(index: Int): String {
+        val side = 192
+        val random = Random(index)
+        val pixels = IntArray(side * side) { random.nextInt() or 0xff000000.toInt() }
+        val bitmap = Bitmap.createBitmap(pixels, side, side, Bitmap.Config.ARGB_8888)
+        val output = ByteArrayOutputStream()
+        try {
+            check(bitmap.compress(Bitmap.CompressFormat.JPEG, 85, output))
+        } finally {
+            bitmap.recycle()
+        }
+        return Base64.encodeToString(output.toByteArray(), Base64.NO_WRAP)
     }
 
     private fun measureSingleRecord(directory: File, count: Int): JSONObject {
