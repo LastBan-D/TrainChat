@@ -14,7 +14,7 @@ import time
 
 from release_acceptance import (
     Device, PACKAGE, chat, create_room, ensure_home, exchange, observe_photo, observe_recent_room, open_join,
-    reopen_chat_after_data_check, request_join, restore, seed_media, seeded_room_identity, send_photo,
+    preference_switch, reopen_chat_after_data_check, request_join, restore, seed_media, seeded_room_identity, send_photo,
 )
 from release_manifest import artifact
 from release_report import (
@@ -485,18 +485,22 @@ def check_reconnect(host, guest, checks, video=None):
 
 
 def ensure_chat_composer(device):
-    if any(node.get("class") == "android.widget.EditText" for node in device.window()):
-        return
-    for label in ("Open full chat", "Open chat", "Chat", "Чат"):
-        if device.has_label(label):
-            device.click(label)
-            try:
-                device.find(lambda node: node.get("class") == "android.widget.EditText",
-                            "chat composer", attempts=2)
-                return
-            except RuntimeError:
-                continue
-    device.find(lambda node: node.get("class") == "android.widget.EditText", "chat composer")
+    for _ in range(8):
+        nodes = device.window(compressed=False)
+        player_visible = any(node.get("resource-id", "").startswith("trainchat_video_frame_") for node in nodes)
+        if not player_visible and any(node.get("class") == "android.widget.EditText" for node in nodes):
+            return
+        actions = {value: node for node in nodes for value in (node.get("text"), node.get("content-desc")) if value}
+        target = next((actions[label] for label in ("Open full chat", "Open chat", "Chat", "Чат",
+                                                    "Open room", "Return to room", "Rooms")
+                       if label in actions), None)
+        if target is not None:
+            device.tap(target)
+        elif player_visible:
+            show_player_controls(device)
+        else:
+            time.sleep(0.5)
+    raise RuntimeError(f"{device.serial}: could not reach the full Chat composer")
 
 
 def clear_composer(device):
@@ -537,9 +541,7 @@ def check_chat(host, guest, photo, checks):
 
 def check_chat_from_player(host, guest, photo, checks):
     for device in (host, guest):
-        if not device.has_label("Open full chat", "Open chat"):
-            device.click("Chat")
-        device.click("Open full chat", "Open chat")
+        ensure_chat_composer(device)
     check_chat(host, guest, photo, checks)
     for device in (host, guest):
         device.click("Back")
@@ -672,26 +674,26 @@ def verify_player_controls(host, guest, checks):
         "seek": {"before": seek_before, "after": seek_after},
     }
     checks["seek_position_ms"] = seek_after
+    show_player_controls(host)
     host.click("More")
     host.click("Full screen")
     host.shell("wm", "user-rotation", "lock", "1")
     try:
-        show_player_controls(host)
         wait_until("Player did not rotate to landscape",
                    lambda: "mRotation=ROTATION_90" in host.shell("dumpsys", "window", "displays"))
+        wait_until("Fullscreen Player did not render after rotation", lambda: video_frame_marker(host))
+        host.key(4)
+        show_player_controls(host)
         host.click("More")
-        host.label("Exit full screen")
-        host.click("Exit full screen")
+        host.label("Full screen")
+        host.key(4)
         checks["fullscreen_survived_rotation"] = True
     finally:
         host.shell("wm", "user-rotation", "free")
 
 
 def check_guest_command_outside_player(host, guest, checks):
-    if not guest.has_label("Open full chat", "Open chat"):
-        guest.click("Chat")
-    guest.click("Open full chat", "Open chat")
-    guest.composer()
+    ensure_chat_composer(guest)
     require(active_media_session(guest), "Guest TrainChat media session was not active from Chat")
     dispatch_media(guest, "pause")
     for device in (host, guest):
@@ -816,11 +818,14 @@ def check_mismatch(host, guest, matched, different, checks):
 
 
 def show_player_controls(device):
-    if device.has_label("More"):
-        return
-    left, top, right, bottom = map(int, re.findall(r"-?\d+", device.window()[0].get("bounds")))
-    device.shell("input", "tap", str((left + right) // 2), str(top + (bottom - top) // 4))
-    device.label("More")
+    for _ in range(4):
+        nodes = device.window(compressed=False)
+        if any(node.get("content-desc") == "More" for node in nodes):
+            return
+        frame = next((node for node in nodes
+                      if node.get("resource-id", "").startswith("trainchat_video_frame_")), nodes[0])
+        device.tap(frame)
+    device.label("More", attempts=2)
 
 
 def check_player_relaunch(host, guest, devices, checks):
@@ -952,6 +957,15 @@ def check_notification_debug(devices, app, tests, policy):
 
 
 def check_notifications(host, guest, checks, stale_fixture=None):
+    ensure_home(guest)
+    guest.click("Settings")
+    switch = preference_switch(guest, "Text in notifications")
+    if switch.get("checked") != "true":
+        guest.tap(switch)
+    require(preference_switch(guest, "Text in notifications").get("checked") == "true",
+            "Notification text setting did not enable")
+    guest.click("Rooms")
+    reopen_chat_after_data_check(guest, "guest")
     guest.key(3)
     try:
         wait_until("Guest activity did not leave the foreground", lambda: not re.search(
@@ -962,6 +976,24 @@ def check_notifications(host, guest, checks, stale_fixture=None):
     finally:
         guest.shell("cmd", "statusbar", "collapse")
         guest.launch()
+
+
+def open_notification_reply(guest, marker):
+    def notification_text(node):
+        return marker in node.get("text", "")
+
+    guest.shell("cmd", "statusbar", "expand-notifications")
+    guest.find(notification_text, "unlocked message notification", scroll=True)
+    if not guest.has_label("Reply"):
+        for node in reversed(guest.window(compressed=False)):
+            if not any(notification_text(child) for child in node.iter()):
+                continue
+            expand = [child for child in node.iter()
+                      if child.get("resource-id", "").endswith(("/expand_button", "/expand_button_container"))]
+            if expand:
+                guest.tap(expand[-1])
+                break
+    guest.click("Reply", attempts=8)
 
 
 def check_notification_actions(host, guest, checks, stale_fixture=None):
@@ -978,13 +1010,16 @@ def check_notification_actions(host, guest, checks, stale_fixture=None):
             guest.shell("locksettings", "set-disabled", "false")
         keyguard(guest)
         checks["keyguard_with_notification"] = True
+        require(not any(send_marker in node.get("text", "") or send_marker in node.get("content-desc", "")
+                        for node in guest.window(compressed=False)),
+                "Message text was visible under keyguard")
     finally:
         guest.shell("wm", "dismiss-keyguard")
         if disabled:
             guest.shell("locksettings", "set-disabled", "true")
     wait_until("Guest keyguard did not dismiss", lambda: not keyguard_showing(guest))
-    guest.shell("cmd", "statusbar", "expand-notifications")
-    guest.click("Reply", attempts=15, scroll=True)
+    open_notification_reply(guest, send_marker)
+    checks["keyguard_text_hidden_when_enabled"] = True
     editor = guest.find(lambda node: node.get("class") == "android.widget.EditText",
                         "notification reply editor")
     guest.tap(editor)
@@ -999,7 +1034,8 @@ def check_notification_actions(host, guest, checks, stale_fixture=None):
     host.enter("matrix-notification-open")
     host.click("Send message")
     guest.shell("cmd", "statusbar", "expand-notifications")
-    guest.click("New message", attempts=15, scroll=True)
+    guest.tap(guest.find(lambda node: "matrix-notification-open" in node.get("text", ""),
+                        "fresh message notification", scroll=True))
     guest.label("matrix-notification-open")
     checks["notification_opened_chat"] = True
     checks["signed_stale_action_limit"] = (
@@ -1025,8 +1061,7 @@ def check_notification_actions(host, guest, checks, stale_fixture=None):
     wait_until("No second message notification posted",
                lambda: re.search(r"NotificationRecord.*pkg=dev\.trainchat.*id=1001",
                                  guest.shell("dumpsys", "notification")))
-    guest.shell("cmd", "statusbar", "expand-notifications")
-    guest.click("Reply", attempts=15, scroll=True)
+    open_notification_reply(guest, "matrix-notification-after-stale")
     editor = guest.find(lambda node: node.get("class") == "android.widget.EditText",
                         "second notification reply editor")
     guest.tap(editor)

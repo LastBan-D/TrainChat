@@ -189,7 +189,8 @@ class ReleaseMatrixTest(unittest.TestCase):
                     "chat_process_death_pids": {"host": {"before": 101, "after": 201},
                                                 "guest": {"before": 102, "after": 202}}}
         if row == "N-01":
-            return {"keyguard_with_notification": True, "quick_reply_reached_room": True,
+            return {"keyguard_with_notification": True, "keyguard_text_hidden_when_enabled": True,
+                     "quick_reply_reached_room": True,
                     "notification_opened_chat": True, "stale_room_reply_rejected": True,
                     "stale_process_reply_rejected": True,
                     "new_reply_after_stale_actions": True,

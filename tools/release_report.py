@@ -911,6 +911,7 @@ def validate_row_checks(row: str, record: dict, roles: dict, policy: dict):
     elif row == "N-01":
         required_boolean_checks(checks, row, (
             "keyguard_with_notification",
+            "keyguard_text_hidden_when_enabled",
             "quick_reply_reached_room",
             "notification_opened_chat",
             "stale_room_reply_rejected",
