@@ -1,0 +1,32 @@
+{
+  "type": "debug instrumentation",
+  "test": "dev.trainchat.notify.NotificationStaleReplyTest",
+  "app": {
+    "bytes": 71224478,
+    "sha256": "7654f06449764fad2b4a8adc0fdf7ad06fce24b642217fac868407419a38ee8c"
+  },
+  "tests": {
+    "bytes": 2977658,
+    "sha256": "d6baf1fc35b75f0ce3e48d54486d3adfc95954b3fee46316325b65d6111e3218"
+  },
+  "results": {
+    "host": {
+      "api": 31,
+      "test": "dev.trainchat.notify.NotificationStaleReplyTest",
+      "notification_rendered": true,
+      "stale_room_rejected": true,
+      "stale_process_rejected": true,
+      "missing_context_rejected": true,
+      "valid_context_dispatched": true
+    },
+    "guest": {
+      "api": 36,
+      "test": "dev.trainchat.notify.NotificationStaleReplyTest",
+      "notification_rendered": true,
+      "stale_room_rejected": true,
+      "stale_process_rejected": true,
+      "missing_context_rejected": true,
+      "valid_context_dispatched": true
+    }
+  }
+}

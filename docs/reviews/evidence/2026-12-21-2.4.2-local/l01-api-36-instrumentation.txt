@@ -1,0 +1,41 @@
+INSTRUMENTATION_STATUS: class=dev.trainchat.data.LargeHistoryMeasurementTest
+INSTRUMENTATION_STATUS: current=1
+INSTRUMENTATION_STATUS: id=AndroidJUnitRunner
+INSTRUMENTATION_STATUS: numtests=2
+INSTRUMENTATION_STATUS: stream=
+dev.trainchat.data.LargeHistoryMeasurementTest:
+INSTRUMENTATION_STATUS: test=measuresEncryptedRoomHistoryWithPhotos
+INSTRUMENTATION_STATUS_CODE: 1
+INSTRUMENTATION_STATUS: trainchat_l01_history=[{"message_count":1000,"photo_count":100,"photo_base64_chars":98360,"encrypted_bytes":10368372,"write":{"outcome":"completed","elapsed_ms":3363.5019,"initial_pss_kib":99847,"sampled_peak_pss_kib":137936,"sample_count":102},"open":{"outcome":"completed","elapsed_ms":273.4122,"initial_pss_kib":98752,"sampled_peak_pss_kib":102134,"sample_count":6},"read":{"outcome":"completed","elapsed_ms":1796.0121,"initial_pss_kib":100482,"sampled_peak_pss_kib":122778,"sample_count":37},"write_verified":true,"open_verified":true,"messages_verified":true,"photos_verified":true},{"message_count":2500,"photo_count":250,"photo_base64_chars":98360,"encrypted_bytes":25934179,"write":{"outcome":"completed","elapsed_ms":8285.8821,"initial_pss_kib":106839,"sampled_peak_pss_kib":116625,"sample_count":221},"open":{"outcome":"completed","elapsed_ms":186.4469,"initial_pss_kib":98973,"sampled_peak_pss_kib":100587,"sample_count":6},"read":{"outcome":"completed","elapsed_ms":3323.8127,"initial_pss_kib":99528,"sampled_peak_pss_kib":105416,"sample_count":102},"write_verified":true,"open_verified":true,"messages_verified":true,"photos_verified":true},{"message_count":5000,"photo_count":500,"photo_base64_chars":98360,"encrypted_bytes":51877110,"write":{"outcome":"completed","elapsed_ms":15470.2226,"initial_pss_kib":102680,"sampled_peak_pss_kib":103944,"sample_count":489},"open":{"outcome":"completed","elapsed_ms":348.3128,"initial_pss_kib":100221,"sampled_peak_pss_kib":102685,"sample_count":11},"read":{"outcome":"completed","elapsed_ms":6177.2689,"initial_pss_kib":100361,"sampled_peak_pss_kib":108253,"sample_count":193},"write_verified":true,"open_verified":true,"messages_verified":true,"photos_verified":true}]
+INSTRUMENTATION_STATUS_CODE: 0
+INSTRUMENTATION_STATUS: class=dev.trainchat.data.LargeHistoryMeasurementTest
+INSTRUMENTATION_STATUS: current=1
+INSTRUMENTATION_STATUS: id=AndroidJUnitRunner
+INSTRUMENTATION_STATUS: numtests=2
+INSTRUMENTATION_STATUS: stream=.
+INSTRUMENTATION_STATUS: test=measuresEncryptedRoomHistoryWithPhotos
+INSTRUMENTATION_STATUS_CODE: 0
+INSTRUMENTATION_STATUS: class=dev.trainchat.data.LargeHistoryMeasurementTest
+INSTRUMENTATION_STATUS: current=2
+INSTRUMENTATION_STATUS: id=AndroidJUnitRunner
+INSTRUMENTATION_STATUS: numtests=2
+INSTRUMENTATION_STATUS: stream=
+INSTRUMENTATION_STATUS: test=measuresLegacySnapshotMigrationWithPhotos
+INSTRUMENTATION_STATUS_CODE: 1
+INSTRUMENTATION_STATUS: trainchat_l01_migration=[{"format":"2.3.3-single-file","message_count":5000,"photo_count":500,"source_bytes":51044944,"encrypted_bytes":51044944,"migration":{"outcome":"completed","elapsed_ms":20213.931,"initial_pss_kib":98033,"sampled_peak_pss_kib":213357,"sample_count":635},"source_removed":true,"messages_verified":true,"photos_verified":true,"verify_error":null},{"format":"2.4.1-per-room","message_count":5000,"photo_count":500,"source_bytes":51044945,"encrypted_bytes":51044945,"migration":{"outcome":"completed","elapsed_ms":18189.4508,"initial_pss_kib":99321,"sampled_peak_pss_kib":209053,"sample_count":566},"source_removed":true,"messages_verified":true,"photos_verified":true,"verify_error":null}]
+INSTRUMENTATION_STATUS_CODE: 0
+INSTRUMENTATION_STATUS: class=dev.trainchat.data.LargeHistoryMeasurementTest
+INSTRUMENTATION_STATUS: current=2
+INSTRUMENTATION_STATUS: id=AndroidJUnitRunner
+INSTRUMENTATION_STATUS: numtests=2
+INSTRUMENTATION_STATUS: stream=.
+INSTRUMENTATION_STATUS: test=measuresLegacySnapshotMigrationWithPhotos
+INSTRUMENTATION_STATUS_CODE: 0
+INSTRUMENTATION_RESULT: stream=
+
+Time: 94.871
+
+OK (2 tests)
+
+
+INSTRUMENTATION_CODE: -1

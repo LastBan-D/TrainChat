@@ -37,7 +37,7 @@ The four workflows run under different conditions. Check the YAML files rather t
 | CodeQL | `.github/workflows/codeql.yml` | push and pull request to `master`; Mondays at 05:27 UTC |
 | Verify release tag | `.github/workflows/verify-tag.yml` | push of `v*` tag; `release: published` event (checks the production signature of the published APK) |
 
-Branches `plan/**` have no push triggers; they are checked only by pull requests. Changes to triggers or branch patterns must be agreed with the owner and recorded in `PLAN.md`, not made as an ordinary documentation edit. CodeQL currently does not analyze Kotlin 2.5.0; this is an external blocker (github/codeql#23167), and required checks must not be disabled because of it.
+Branches `plan/**` have no push triggers; they are checked only by pull requests. Changes to triggers or branch patterns must be agreed with the owner and recorded in `PLAN.md`. Kotlin Gradle plugin/compiler is pinned to 2.4.21, within the pinned CodeQL extractor's supported Kotlin `<2.4.30` range. The workflow uses manual `:app:assembleDebug --no-build-cache` so Kotlin compilation is traced; a successful hosted Kotlin analysis on the final candidate SHA is still required to close R8-05.
 
 ## Commit rules
 

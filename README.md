@@ -12,12 +12,12 @@ TrainChat synchronizes local video playback on two phones and provides chat **wi
 ## Quick start
 
 1. Install the APK on both phones and connect them to the same Wi-Fi network (a router or hotspot hosted by the host phone).
-2. On the first phone, tap “Create room” and show the QR code. On the second, choose “Join” and scan it; the host approves the request.
+2. Tap **Start** on both phones. On the first, choose **Create a room** and show the QR code. On the second, choose **Join** and scan the QR code or enter the room code manually. The host approves the request.
 3. Choose the same movie from the library on both phones. Playback synchronizes pause and seek, with chat alongside it.
 
 ## Screenshots
 
-Captured with the English app locale on an API 36 debug AVD. The player screenshot shows the Chat panel while no room is connected; it is a UI illustration, not synchronization acceptance evidence.
+Home and Player show the English interface on an API 36 debug emulator. Library and Settings show the Russian interface. The Player screenshot shows the Chat panel in its disconnected state.
 
 | Home | Player and chat |
 |---|---|
@@ -31,7 +31,7 @@ Captured with the English app locale on an API 36 debug AVD. The player screensh
 
 1. Download the APK from the [latest release](https://github.com/LastBan-D/TrainChat/releases/latest).
 2. Allow installation from unknown sources for the app that opens the APK (your browser or file manager will prompt once).
-3. Install and open the app. To update, install the new APK over the old one without uninstalling; chat history is preserved.
+3. Install and open the app. To keep your app data when updating, install the new APK over the existing installation.
 
 See “Tests and build” for a debug build and Gradle installation instructions.
 
@@ -44,11 +44,11 @@ See “Tests and build” for a debug build and Gradle installation instructions
 5. Playback synchronizes the position and the chat supports text, replies, photos, and delivery and read statuses.
 6. Notifications work in the background: a persistent connection notification and message notifications with a quick reply from the notification shade.
 
-Wi-Fi and camera (QR scanner) permissions are required. They are requested when creating or joining a room, not at startup.
+Android may request Wi-Fi permissions when you create or join a room. The QR scanner needs camera access. You can enter the room code manually if the camera is unavailable.
 
 ## Language support
 
-The application supports Russian and English. Russian remains the default and fallback language, and the app language can be selected through Android's per-app language settings. This repository's documentation and project planning files are maintained in English; this does not change the application's Russian UI or remove Russian support.
+TrainChat supports Russian and English, with Russian as the fallback. On Android 13 and later, choose the language for TrainChat in Android's app language settings. On Android 12, TrainChat follows the system language. Project documentation in this branch is written in English.
 
 ## Compatibility
 
@@ -57,27 +57,31 @@ The application supports Russian and English. Russian remains the default and fa
 - Automatic discovery on a shared network is incompatible between versions 2.3.2 and 2.3.3. Update both devices; entering the host address manually works.
 - Protocol 2.4 is incompatible with the published 2.3.3 release. Both devices must be updated for a 2.4 room.
 
-## Current release: 2.4.1
+## Current release: 2.4.1 (2.4.2 candidate on HOLD)
 
-The latest published version is [TrainChat 2.4.1](https://github.com/LastBan-D/TrainChat/releases/tag/v2.4.1). Both phones must use a compatible 2.4.x build. Release history and older version details are in the [changelog](CHANGELOG.md); technical changes and migration notes are in the [release notes](https://github.com/LastBan-D/TrainChat/releases/tag/v2.4.1).
+The latest published version is [TrainChat 2.4.1](https://github.com/LastBan-D/TrainChat/releases/tag/v2.4.1). Both phones must use a compatible 2.4.x build. Release history and older version details are in the [changelog](CHANGELOG.md); technical changes and migration notes are in the [2.4.1 release notes](https://github.com/LastBan-D/TrainChat/releases/tag/v2.4.1).
+
+Candidate 2.4.2 (`versionCode 38`) is on HOLD pending final signed acceptance and CI. [Follow-up review](docs/reviews/2026-12-22-follow-up-review.md) · [2.4.2 notes](docs/releases/2.4.2.md)
 
 ## Limitations
 
 - Watching together and chat work without internet access: both phones must be on the same local network (the host's hotspot or a shared router). Manually checking for a new version in Settings contacts GitHub and requires internet access.
-- Video is not transferred. The same file must be stored on both devices. The player does not synchronize different files.
-- Each room's history is stored separately and encrypted with a key in Keystore.
-- Messages and photos are not evicted by count or age. They stay on the device until the user clears history. Available storage is limited by the device's free space; a very large active history uses significant storage.
+- Video stays on each device. Use the same local video file on both phones for synchronized viewing. The player displays a warning when it detects different files.
+- Each room's history is stored separately and encrypted with a key in Keystore. Opening a room loads the latest page and older pages load on demand; loaded page text/photos remain in memory until the room is switched. If the history cannot be read, the original file is preserved and new messages are kept in a separate encrypted pending file for that room until a retry succeeds; **Retry** is available in the room. A pending read action applies only to messages present when the user marked the room read; messages received afterwards stay unread. Clearing history removes pending and staging data for the supported scope. [2.4.2 notes](docs/releases/2.4.2.md) · [History review](docs/reviews/2026-12-20-release-readiness.md#current-review-of-242)
+- Library entries keep their persisted SAF read grant across selection changes; if a retained document loses access, its library row shows the lost access and a new picker grant restores it. Removing or evicting a library entry releases the app-owned grant.
+- The sync listener follows the active player across screens, including when playback is controlled through SystemUI from Chat or Library. Media matching also checks the prepared content generation. Replacement while Player is off-screen remains an open acceptance case. [Follow-up review](docs/reviews/2026-12-22-follow-up-review.md)
 - A version 2.3.1 file without a room identifier is not migrated because its messages cannot safely be assigned to a specific room.
 - Android 12 or later. On Android 13 or later, Wi-Fi permissions are requested when creating or joining a room, not at startup.
 
 ## Permissions
 
-The merged manifest has 16 permissions (the source has 17 entries; `WAKE_LOCK` is removed with `tools:node="remove"`; checked against `AndroidManifest.xml`): `INTERNET` (local sockets and user-initiated GitHub version checks), `ACCESS_NETWORK_STATE`, `CHANGE_NETWORK_STATE` (required for `requestNetwork()` on HyperOS), `ACCESS_WIFI_STATE`, `CHANGE_WIFI_STATE`, `NEARBY_WIFI_DEVICES` (Android 13+, `neverForLocation`), `ACCESS_COARSE_LOCATION` / `ACCESS_FINE_LOCATION` (maxSdk 32), `POST_NOTIFICATIONS`, `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_MEDIA_PLAYBACK`, `FOREGROUND_SERVICE_SPECIAL_USE`, `CAMERA` (QR scanner), `READ_MEDIA_VIDEO`, `READ_MEDIA_VISUAL_USER_SELECTED` (Android 14+, partial access), and `READ_EXTERNAL_STORAGE` (maxSdk 32). The app does not need `WAKE_LOCK`: media3 adds it to the merged manifest, and the source manifest removes it. Wi-Fi permissions are requested when creating or joining a room, not at startup.
+The merged manifest requests 16 Android permissions and one app-specific signature permission for AndroidX receiver registration. The Android permissions cover local networking, user-initiated version checks, notifications, foreground services, QR scanning, and access to local videos. The source manifest explicitly removes the `WAKE_LOCK` permission contributed by Media3. [Source manifest](app/src/main/AndroidManifest.xml) · [Release APK verification](.github/scripts/verify-release-apk.sh)
 
 ## Tests and build
 
+Run these commands from the repository root.
+
 ```powershell
-cd <repo>
 .\gradlew.bat :app:testDebugUnitTest
 .\gradlew.bat :app:lintDebug
 .\gradlew.bat :app:ktlintCheck
@@ -86,31 +90,31 @@ cd <repo>
 .\gradlew.bat :app:assembleRelease
 ```
 
-Instrumented tests (Compose UI on Android) run on a connected device or emulator:
+Run Android instrumentation on a connected device or emulator.
 
 ```powershell
-.\gradlew.bat :app:connectedDebugAndroidTest
+.\gradlew.bat :app:connectedDebugAndroidTest --no-configuration-cache
 ```
 
-Requirements: JDK 21+ (locally checked with JBR 25; CI uses Temurin 21), Android SDK 37.1 (`compileSdk 37`, minor 1), Java 17 (`jvmTarget`). Release builds require signing configuration outside the repository. By default, it is read from `%USERPROFILE%\.trainchat\secrets\keystore.properties` (Windows) or `~/.trainchat/secrets/keystore.properties`; Gradle fails without it. Ready-to-install builds are on [GitHub Releases](https://github.com/LastBan-D/TrainChat/releases). To install a debug build: `adb install -r app\build\outputs\apk\debug\app-debug.apk`. Testing without physical devices requires Android Emulator 36.5+ and virtualization enabled (AMD SVM / Hyper-V). See [SETUP.md](SETUP.md).
+Use JDK 21, Android SDK 37.1 (`compileSdk 37`, minor 1), and Build Tools 37.0.0. Gradle targets JVM 21 for Kotlin and Java. Release builds use an external signing configuration. Install a debug build with `adb install -r app\build\outputs\apk\debug\app-debug.apk`. [Environment and signing setup](SETUP.md)
 
-CI triggers, Dependency Review, and CodeQL are listed in [CONTRIBUTING.md](CONTRIBUTING.md#ci-checks). CodeQL currently does not analyze Kotlin 2.5.0; the external blocker and conditions for resuming are documented in the [plan audit](docs/reviews/2026-12-15-full-plan-audit.md) (search for “CodeQL”) and in `.github/workflows/codeql.yml`.
+CI triggers, Dependency Review, and CodeQL are listed in [CONTRIBUTING.md](CONTRIBUTING.md#ci-checks). The build uses Kotlin 2.4.21, which is within the pinned CodeQL extractor's supported range; the hosted Kotlin analysis result for the final candidate SHA remains part of the release gate and is recorded in [CONTRIBUTING.md](CONTRIBUTING.md#ci-checks) and the [release review](docs/reviews/2026-12-20-release-readiness.md#remediation-progress-2026-12-21-local-working-tree).
 
 ## How it works
 
 - **Shared Wi-Fi:** both phones use one network (hotspot or router). The host is discovered over UDP and communication uses TCP. Speed depends on Wi-Fi; peak throughput has not been measured.
-- **QR connection:** v4 contains the port, PSK, name, hotspot SSID/password, and host address. The guest uses `WifiNetworkSpecifier`; if permission is denied, an already configured shared network can be used.
+- **QR connection:** The app generates v5 pairing codes with the room address, port, shared key, host signing public key, and hotspot details when applicable. The guest uses `WifiNetworkSpecifier` to join a hotspot. An existing shared network is also supported.
 - **Encryption:** PSK + ephemeral ECDH P-256 → HKDF-SHA256 → AES-256-GCM for each frame, using standard JCA.
 - **Device identities:** each installation has its own EC P-256 signing key in Keystore. `Hello` proves key ownership; messages, edits, deletions, reactions, and photo chunks are signed. On approval, the host binds the key to the installation; an ID without its key is rejected.
 - **Messenger:** text, replies, edits, deletion, copying, captioned photos, typing status, delivery status, and read status.
-- **History:** each room persists across restarts in its own encrypted file; the key is stored in Android Keystore.
+- **History:** each room persists across restarts in encrypted bounded chunks, encrypted photo attachments and an encrypted index; migration from older snapshot formats is staged and verified, and the key is stored in Android Keystore.
 - **Video:** played from local storage, not sent over the network.
 - **Synchronization:** the host publishes a position anchor and the guest adjusts playback speed or position. The qualifying 2026-12-14 run on two API 36 emulators had p95 of 19–67 ms across four runs (calibrated and historical calculations matched); physical devices were not measured. Method, test limits, and traces are in the [report](docs/reviews/playback-2026-12-14-final/README.md).
 - **Chat controls:** a separate chat button, badges, and full-screen mode in the player.
 - **Background notifications:** foreground service + `MessagingStyle` + quick reply; the channel and notification are `PRIVATE` (message text is hidden on the lock screen).
-- **Battery:** liveness check every 3 s (9 s timeout). UDP discovery is used only when the host address is unknown: always on a shared network, and on a hotspot if the gateway cannot be determined.
+- **Connection monitoring:** the liveness loop runs every 5 seconds and uses an 18-second threshold for missing replies. UDP discovery finds the host when its address is unknown.
 
-Development, releases, and documentation are described in the [project plan](PLAN.md). See also the [2026-12-12 review](docs/reviews/2026-12-12-deep-review.md) and [SETUP.md](SETUP.md).
+See the [project plan](PLAN.md) for priorities, the [release checklist](RELEASE.md) for publication, and the [release readiness review](docs/reviews/2026-12-20-release-readiness.md) for candidate test results.
 
 ## Repository note
 

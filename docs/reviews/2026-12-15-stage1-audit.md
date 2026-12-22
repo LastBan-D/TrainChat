@@ -28,7 +28,7 @@ The seek observation with status and time is saved in [`P01-seek-observation.txt
 ![Pause at 0:09](evidence/2026-12-15-stage1/P01-paused.png)
 ![Fullscreen without system panels](evidence/2026-12-15-stage1/P01-fullscreen.png)
 ![The player after turning to landscape](evidence/2026-12-15-stage1/P01-landscape.png)
-![Back from fullscreen returned the normal player mode](evidence/2026-12-15-stage1/P01-back-from-fullscreen.png)
+The screenshot archived for returning from fullscreen is byte-identical to the pause screenshot above. The return is described in the manual observation.
 ![After the end of the short playback clip started from the beginning](evidence/2026-12-15-stage1/P01-ended-replay.png)
 ## Audit and release restrictions
 - Wi-Fi off/on, general Wi-Fi network with cellular enabled, hotspot/WPA3 behavior and OEM interface names were checked by policy/socket tests and code binding, but not on physical phones. This is left for device acceptance.

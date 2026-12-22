@@ -1,39 +1,29 @@
 # Development environment
 
-Installed on this PC on 2026-12-07.
+## Required tools
 
-## Components and locations
-
-| Component | Path / version |
+| Component | Version |
 |---|---|
-| Android Studio | `C:\Android\android-studio` (Rabbit 2, 2026.2.2 Patch 3) |
-| JDK (JBR) | `C:\Android\android-studio\jbr` — OpenJDK 25.0.4.1 |
-| Android SDK | `C:\Android\Sdk` |
-| Platform-Tools (adb) | `C:\Android\Sdk\platform-tools` — 37.0.3 |
-| Android Platform | `C:\Android\Sdk\platforms\android-37.1` |
-| Build-Tools | `C:\Android\Sdk\build-tools\37.0.0` |
-| Command-line tools | `C:\Android\Sdk\cmdline-tools\latest` |
-| Gradle | `C:\Android\gradle-9.9.3` + project wrapper 9.9.3 |
-| Project | `C:\Dev\TrainChat` |
-| Git | `C:\Program Files\Git` (2.56) |
+| JDK | 21 (CI uses Temurin 21) |
+| Android SDK platform | 37.1 |
+| Android SDK Build Tools | 37.0.0 |
+| Gradle | 9.9.3 through the project wrapper |
+| Emulator | 36.5+ with API 31 and 36 system images for instrumentation |
+| Python | 3.11 or later for repository checks and release tooling |
 
-## User environment variables
+Install Android Platform Tools for `adb`. Android Studio or the Android SDK command-line tools can install the SDK components.
 
-```
-JAVA_HOME         = C:\Android\android-studio\jbr
-ANDROID_HOME      = C:\Android\Sdk
-ANDROID_SDK_ROOT  = C:\Android\Sdk
-Path += C:\Android\Sdk\platform-tools
-Path += C:\Android\Sdk\cmdline-tools\latest\bin
-Path += C:\Android\android-studio\bin
-Path += C:\Android\gradle-9.9.3\bin
-```
+## Windows environment
 
-New terminals pick up PATH automatically. In the current OpenCode session, set the variables manually:
+Set the paths for your installation in PowerShell. The following example uses Temurin under your user profile.
 
 ```powershell
-$env:JAVA_HOME = "C:\Android\android-studio\jbr"
+$env:JAVA_HOME = "$env:USERPROFILE\.jdks\temurin-21"
 $env:ANDROID_HOME = "C:\Android\Sdk"
+$env:Path = "$env:JAVA_HOME\bin;$env:ANDROID_HOME\platform-tools;$env:Path"
+java -version
+adb version
+python --version
 ```
 
 ## Common commands
@@ -47,6 +37,8 @@ cd C:\Dev\TrainChat
 # Tests and lint
 .\gradlew.bat :app:testDebugUnitTest --rerun-tasks
 .\gradlew.bat :app:lintDebug --rerun-tasks
+python -m unittest discover -s tools
+python tools/check_locales.py
 
 # Release APK (secrets in %USERPROFILE%\.trainchat\secrets\)
 .\gradlew.bat :app:assembleRelease
@@ -58,12 +50,25 @@ adb install -r app\build\outputs\apk\debug\app-debug.apk
 # List connected devices
 adb devices -l
 
-# App logs
-adb logcat --pid=$(adb shell pidof -s dev.trainchat)
-
-# Launch Android Studio
-C:\Android\android-studio\bin\studio64.exe
+# Debug app logs after launch
+adb logcat --pid=$(adb shell pidof -s dev.trainchat.debug)
 ```
+
+## Release acceptance environment
+
+- Follow the [AVD and fixture procedure in the current plan](PLAN.md#3-provision-and-run-disposable-avds) for package versions, synthetic media generation, shared-network checks and resumable evidence.
+- Start disposable AVDs with API 31 and API 36 Google APIs system images. Use English (United States) and a shared emulated Wi-Fi network. Confirm both show a `device` status in `adb devices -l` and record their serials and host/guest roles.
+- Before each upgrade order, legacy migration or signed matrix run, start from a clean pair or restore a clean snapshot made before installing TrainChat. The runners check that the production package `dev.trainchat` is absent before starting. Use the same signed APK for all runs against the candidate.
+- Prepare a small synthetic PNG or JPEG and two playable local videos with different filenames and contents. Use a shared video long enough for playback and repeated seeks (for example, 60 seconds). Set the fixture paths in PowerShell, adapting these example names to your files.
+
+```powershell
+New-Item -ItemType Directory -Force -Path dist | Out-Null
+$photo = (Resolve-Path .\fixtures\acceptance-photo.png).Path
+$video = (Resolve-Path .\fixtures\shared-video.mp4).Path
+$differentVideo = (Resolve-Path .\fixtures\different-video.mp4).Path
+```
+
+- Prepare the signed baseline APKs and keep the JSON from each run in `dist`. The [release procedure](RELEASE.md#2-publication) lists the expected APK names, upgrade orders and matrix command. Acceptance thresholds live in [`tools/acceptance_policy.json`](tools/acceptance_policy.json); the final clean-commit build record is created with `tools/release_build_record.py build` and validated together with the matrix by `tools/release_manifest.py create`.
 
 ## Release signing
 
@@ -71,7 +76,5 @@ By default, Gradle reads `%USERPROFILE%\.trainchat\secrets\keystore.properties`.
 
 ## Notes
 
-- `winget` is unavailable on this system (Windows 11 IoT LTSC), so components were installed from direct archives: Android Studio zip, cmdline-tools, platform-tools, and Gradle.
-- E2E runs require two emulators: enable AMD SVM in BIOS, Windows Hypervisor Platform, and install Emulator 36.5+. Full 2.3.2 and 2.3.3 runs passed on two API 36 emulators.
-- Physical phones: 2.3.1 was checked on Samsung SM-A566B and Xiaomi 2412DPC0AG (local network, no internet), except scenario 5 (guest disconnect from the notification shade).
-- `local.properties` contains `sdk.dir=C:\Android\Sdk` and is not committed.
+- For two-emulator end-to-end tests on Windows, enable hardware virtualization and Windows Hypervisor Platform.
+- Android Studio can write your local SDK path to the ignored `local.properties` file.
