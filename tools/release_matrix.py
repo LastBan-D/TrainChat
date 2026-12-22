@@ -1005,9 +1005,13 @@ def check_notification_actions(host, guest, checks, stale_fixture=None):
                lambda: re.search(r"NotificationRecord.*pkg=dev\.trainchat.*id=1001",
                                  guest.shell("dumpsys", "notification")))
     disabled = guest.shell("locksettings", "get-disabled") == "true"
+    private_notifications = guest.shell("settings", "get", "secure", "lock_screen_allow_private_notifications")
     try:
         if disabled:
             guest.shell("locksettings", "set-disabled", "false")
+        # VISIBILITY_PRIVATE is a request; stock SystemUI only redacts on a
+        # secure keyguard when the user chose "Hide sensitive content".
+        guest.shell("settings", "put", "secure", "lock_screen_allow_private_notifications", "0")
         keyguard(guest)
         checks["keyguard_with_notification"] = True
         require(not any(send_marker in node.get("text", "") or send_marker in node.get("content-desc", "")
@@ -1015,6 +1019,8 @@ def check_notification_actions(host, guest, checks, stale_fixture=None):
                 "Message text was visible under keyguard")
     finally:
         guest.shell("wm", "dismiss-keyguard")
+        if private_notifications:
+            guest.shell("settings", "put", "secure", "lock_screen_allow_private_notifications", private_notifications)
         if disabled:
             guest.shell("locksettings", "set-disabled", "true")
     wait_until("Guest keyguard did not dismiss", lambda: not keyguard_showing(guest))

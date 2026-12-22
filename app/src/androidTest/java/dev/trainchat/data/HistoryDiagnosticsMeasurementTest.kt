@@ -15,6 +15,8 @@ import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeDown
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import dev.trainchat.R
@@ -34,9 +36,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Rule
@@ -68,7 +68,9 @@ class HistoryDiagnosticsMeasurementTest {
     }
 
     @Test
-    fun profilesRetainedPageDataAfterOlderLoads() = runBlocking {
+    fun profilesRetainedPageDataAfterOlderLoads() {
+        // createComposeRule() (v2) owns the test thread's coroutine dispatcher.
+        // Blocking it with runBlocking deadlocks Compose idle/virtual-time waits.
         val directory = File(instrumentation.targetContext.cacheDir, "l01-diagnostics-retained")
         directory.deleteRecursively()
         directory.mkdirs()
@@ -105,7 +107,8 @@ class HistoryDiagnosticsMeasurementTest {
         val result = JSONArray()
         try {
             repository.start()
-            repository.switchRoom(roomId)
+            scope.launch { repository.switchRoom(roomId) }
+            compose.waitUntil(timeoutMillis = 15_000) { repository.historyRoom.value == roomId }
             compose.setContent {
                 MaterialTheme {
                     if (showDock.value) {
@@ -118,15 +121,16 @@ class HistoryDiagnosticsMeasurementTest {
             }
             for (surface in listOf("chat", "player_chat_dock")) {
                 compose.runOnIdle { showDock.value = surface == "player_chat_dock" }
-                repository.switchRoom(roomId)
-                withTimeout(15_000) {
-                    while (repository.totalCount.value < messageCount) delay(20)
+                compose.waitUntil(timeoutMillis = 10_000) {
+                    compose.onAllNodes(hasScrollToIndexAction()).fetchSemanticsNodes().isNotEmpty()
+                }
+                scope.launch { repository.switchRoom(roomId) }
+                compose.waitUntil(timeoutMillis = 15_000) {
+                    repository.historyRoom.value == roomId && repository.totalCount.value >= messageCount
                 }
                 result.put(loadPagesFromChat(surface, messageCount, repository))
-                repository.switchRoom("other-room")
-                withTimeout(10_000) {
-                    while (repository.historyRoom.value != "other-room") delay(20)
-                }
+                scope.launch { repository.switchRoom("other-room") }
+                compose.waitUntil(timeoutMillis = 10_000) { repository.historyRoom.value == "other-room" }
                 check(repository.messages.value.isEmpty()) { "old page data survived room switch" }
             }
         } finally {
@@ -141,6 +145,11 @@ class HistoryDiagnosticsMeasurementTest {
         val loadOlderText = instrumentation.targetContext.getString(R.string.chat_load_older)
         val samples = JSONArray()
         val initialPss = Debug.getPss()
+        // A real drag away from the bottom clears followBottom, as for a user
+        // reading older history. Programmatic scroll alone leaves autoscroll
+        // active, so older-page loads fight the animateScrollToItem effect.
+        compose.onNode(hasScrollToIndexAction()).performTouchInput { swipeDown() }
+        compose.waitForIdle()
         var pages = 0
         while (repository.hasOlder.value && pages < 100) {
             val before = repository.messages.value.size
