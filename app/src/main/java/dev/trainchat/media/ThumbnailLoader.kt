@@ -14,14 +14,34 @@ object ThumbnailLoader {
         override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
     }
 
-    fun cached(uri: Uri): Bitmap? = cache.get(uri.toString())
+    private fun key(uri: Uri, contentRevision: String?): String = if (contentRevision.isNullOrBlank()) {
+        uri.toString()
+    } else {
+        "${uri}#$contentRevision"
+    }
 
-    suspend fun load(context: Context, uri: Uri): Bitmap? = withContext(Dispatchers.IO) {
-        cache.get(uri.toString())?.let { return@withContext it }
+    fun cached(uri: Uri, contentRevision: String? = null): Bitmap? = cache.get(key(uri, contentRevision))
+
+    suspend fun load(
+        context: Context,
+        uri: Uri,
+        contentRevision: String? = null,
+    ): Bitmap? = withContext(Dispatchers.IO) {
+        val cacheKey = key(uri, contentRevision)
+        cache.get(cacheKey)?.let { return@withContext it }
         val bitmap = runCatching {
             context.contentResolver.loadThumbnail(uri, Size(480, 270), null)
         }.getOrNull()
-        if (bitmap != null) cache.put(uri.toString(), bitmap)
+        if (bitmap != null) cache.put(cacheKey, bitmap)
         bitmap
+    }
+
+    /** Drops every preview for [uri] when its content revision or fingerprint changes. */
+    fun invalidate(uri: Uri) {
+        val prefix = "${uri}#"
+        val exact = uri.toString()
+        cache.snapshot().keys
+            .filter { it == exact || it.startsWith(prefix) }
+            .forEach(cache::remove)
     }
 }

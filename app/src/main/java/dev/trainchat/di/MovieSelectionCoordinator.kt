@@ -34,6 +34,7 @@ internal class MovieSelectionCoordinator(
     private val scope: CoroutineScope,
     private val pickerProbeTokens: MovieProbeTokens,
     private val shaProbes: ShaProbeGuard,
+    private val inspectFile: (suspend (Uri) -> MovieFileState?)? = null,
     private val readSha: suspend (Uri) -> String? = { MediaProbe.sha256(appContext, it) },
 ) {
 
@@ -123,6 +124,8 @@ internal class MovieSelectionCoordinator(
             }
         } else if (info?.sha256 != null && MovieSelectionStore.info.value?.sha256 != info.sha256) {
             MovieSelectionStore.setInfo(MovieSelectionStore.info.value?.copy(sha256 = info.sha256) ?: info)
+        } else if (info?.sha256 == null && MovieSelectionStore.info.value?.sha256 != null) {
+            ensureMovieSha(uri, force = true)
         }
     }
 
@@ -147,9 +150,13 @@ internal class MovieSelectionCoordinator(
             val unknownRevision = previous?.sha256 != null &&
                 (file.revision == null || previous.contentRevision != file.revision)
             val changed = movieContentChanged(metadata, previous, file) || unknownRevision
-            val info = if (unknownRevision) metadata else mergeCachedInfo(metadata, previous, file)
-            publish(uri, info, name ?: info?.name, changed, file.revision)
-            if (info?.sha256 == null) ensureMovieSha(uri, force = changed)
+            // A provider may preserve size and revision metadata across equal-length
+            // replacement. Never publish a cached fingerprint on restore until the bytes
+            // have been verified again for this process.
+            val cachedMetadata = if (unknownRevision) metadata else mergeCachedInfo(metadata, previous, file)
+            val info = cachedMetadata?.copy(sha256 = null)
+            publish(uri, info, name ?: info?.name, changed || previous?.sha256 != null, file.revision)
+            if (info?.sha256 == null) ensureMovieSha(uri, force = true)
         }
     }
 
@@ -196,7 +203,10 @@ internal class MovieSelectionCoordinator(
                         val unknownRevision = previousMovie?.sha256 != null &&
                             (file.revision == null || previousMovie.contentRevision != file.revision)
                         changed = movieContentChanged(metadata, previousMovie, file) || unknownRevision
-                        if (unknownRevision) metadata else mergeCachedInfo(metadata, previousMovie, file)
+                        val merged = if (unknownRevision) metadata else mergeCachedInfo(metadata, previousMovie, file)
+                        // Always verify bytes for a new picker grant instead of trusting a
+                        // cached hash keyed only by unchanged provider metadata.
+                        merged?.copy(sha256 = null)
                     },
                     probeSha256 = {
                         if (shaProbes.isActive(key)) null else readSha(it)
@@ -210,7 +220,9 @@ internal class MovieSelectionCoordinator(
                 }
                 if (!isCurrentPicker(uri, generation, token)) return@launch
 
-                val finalInfo = if (changed) info else mergeCachedInfo(info, libraryMovie(key), file)
+                val finalInfo = (if (changed) info else mergeCachedInfo(info, libraryMovie(key), file))?.let {
+                    it.copy(sha256 = info?.sha256)
+                }
                 publish(uri, finalInfo, finalInfo?.name ?: oldName, changed && finalInfo?.sha256 == null, file.revision)
                 MediaLibraryStore.refreshAccessState()
             } finally {
@@ -302,7 +314,9 @@ internal class MovieSelectionCoordinator(
         }
     }
 
-    private suspend fun inspect(uri: Uri): MovieFileState? = withContext(Dispatchers.IO) {
+    private suspend fun inspect(uri: Uri): MovieFileState? = inspectFile?.invoke(uri) ?: inspectDefault(uri)
+
+    private suspend fun inspectDefault(uri: Uri): MovieFileState? = withContext(Dispatchers.IO) {
         try {
             val resolver = appContext.contentResolver
             val descriptor = resolver.openFileDescriptor(uri, "r") ?: return@withContext null

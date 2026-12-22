@@ -403,6 +403,7 @@ private fun MovieGridCard(
                         .fillMaxWidth()
                         .aspectRatio(16f / 9f),
                     contentDescription = movie.name,
+                    contentRevision = movie.contentRevision,
                 )
                 formatDuration(movie.durationMs)?.let { duration ->
                     Text(
@@ -468,6 +469,7 @@ private fun MovieListRow(
                     .aspectRatio(16f / 9f)
                     .clip(RoundedCornerShape(10.dp)),
                 contentDescription = movie.name,
+                contentRevision = movie.contentRevision,
             )
             Column(modifier = Modifier.weight(1f)) {
                 Text(

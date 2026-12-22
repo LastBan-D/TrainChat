@@ -204,11 +204,25 @@ object MediaLibraryStore {
 
     /** Single ownership point: any dropped entry loses the app-owned persisted grant. */
     private fun commitMovies(movies: List<LibraryMovie>) {
-        val previous = _movies.value.map { it.uri }.toSet()
+        val previousMovies = _movies.value
+        val previous = previousMovies.map { it.uri }.toSet()
         val next = movies
             .sortedByDescending { it.lastPlayedAt ?: it.addedAt }
             .take(MAX_ITEMS)
         val retained = next.map { it.uri }.toSet()
+        val beforeByUri = previousMovies.associateBy { it.uri }
+        next.forEach { movie ->
+            val old = beforeByUri[movie.uri]
+            if (old != null && (
+                    old.sha256 != movie.sha256 ||
+                        old.contentRevision != movie.contentRevision ||
+                        old.sizeBytes != movie.sizeBytes
+                    )
+            ) {
+                ThumbnailLoader.invalidate(movie.asUri())
+            }
+        }
+        (previous - retained).forEach { ThumbnailLoader.invalidate(it.toUri()) }
         _movies.value = next
         persist()
         releaseGrantsForRemoved(previous - retained)

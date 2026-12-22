@@ -363,14 +363,16 @@ fun MovieThumbnail(
     uri: Uri,
     modifier: Modifier = Modifier,
     contentDescription: String? = null,
+    contentRevision: String? = null,
 ) {
     val context = LocalContext.current
     val bitmap by produceState(
-        initialValue = ThumbnailLoader.cached(uri),
+        initialValue = ThumbnailLoader.cached(uri, contentRevision),
         uri,
+        contentRevision,
     ) {
         if (value == null) {
-            value = ThumbnailLoader.load(context, uri)
+            value = ThumbnailLoader.load(context, uri, contentRevision)
         }
     }
     if (bitmap != null) {

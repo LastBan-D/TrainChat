@@ -14,6 +14,7 @@ import dev.trainchat.proto.MediaInfo
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.After
@@ -227,6 +228,84 @@ class MovieSelectionCoordinatorTest {
         assertEquals(1, reads)
         assertEquals("fresh-hash", MovieLibrary.info.value?.sha256)
         assertEquals("fresh-hash", MediaLibraryStore.movies.value.single().sha256)
+    }
+
+    @Test
+    fun `restore revalidates bytes when equal-length replacement preserves provider metadata`() = runTest {
+        val file = folder.newFile("same.mp4").apply { writeBytes(ByteArray(16) { 1 }) }
+        val uri = file.toUri()
+        val revision = "d:100|g:1|s:16"
+        MediaLibraryStore.add(
+            LibraryMovie(
+                uri.toString(),
+                "Same",
+                sizeBytes = 16,
+                sha256 = "old-hash",
+                contentRevision = revision,
+                addedAt = 1,
+            ),
+        )
+        SettingsStore.movieUri = uri.toString()
+        SettingsStore.movieName = "Same"
+        // Simulate a process restart after replacing bytes at the same URI while the
+        // provider still reports the same size and revision metadata.
+        file.writeBytes(ByteArray(16) { 2 })
+        val seen = mutableListOf<String?>()
+        val collector = launch { MovieSelectionStore.info.collect { seen += it?.sha256 } }
+        val coordinator = MovieSelectionCoordinator(
+            context,
+            this,
+            MovieProbeTokens(),
+            ShaProbeGuard(),
+            readSha = { "new-hash" },
+            inspectFile = { MovieFileState(size = 16, modifiedAt = 100, revision = revision) },
+        )
+
+        coordinator.restoreLastMovie()
+        val info = MovieSelectionStore.info.first { it?.sha256 == "new-hash" }
+        runCurrent()
+
+        assertEquals("new-hash", info?.sha256)
+        assertTrue("cached hash must not be published before revalidation", seen.none { it == "old-hash" })
+        assertEquals("new-hash", MediaLibraryStore.movies.value.single().sha256)
+        collector.cancel()
+    }
+
+    @Test
+    fun `picker selection revalidates a saved hash with unchanged provider metadata`() = runTest {
+        val file = folder.newFile("picked.mp4").apply { writeBytes(ByteArray(16) { 1 }) }
+        val uri = file.toUri()
+        val revision = "d:200|g:1|s:16"
+        MediaLibraryStore.add(
+            LibraryMovie(
+                uri.toString(),
+                "Picked",
+                sizeBytes = 16,
+                sha256 = "old-hash",
+                contentRevision = revision,
+                addedAt = 1,
+            ),
+        )
+        var reads = 0
+        val coordinator = MovieSelectionCoordinator(
+            context,
+            this,
+            MovieProbeTokens(),
+            ShaProbeGuard(),
+            readSha = {
+                reads += 1
+                "fresh-picked-hash"
+            },
+            inspectFile = { MovieFileState(size = 16, modifiedAt = 200, revision = revision) },
+        )
+
+        coordinator.selectPickedMovie(uri)
+        val info = MovieSelectionStore.info.first { it?.sha256 == "fresh-picked-hash" }
+        runCurrent()
+
+        assertEquals(1, reads)
+        assertEquals("fresh-picked-hash", info?.sha256)
+        assertEquals("fresh-picked-hash", MediaLibraryStore.movies.value.single().sha256)
     }
 
     @Test
