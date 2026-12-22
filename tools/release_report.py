@@ -923,6 +923,11 @@ def validate_row_checks(row: str, record: dict, roles: dict, policy: dict):
         if not isinstance(seek, dict) or set(seek) != set(ROLES) or any(
                 not positive_number(seek[role]) for role in ROLES):
             fail("N-01: media seek positions on both roles are missing")
+        keyguard_states = checks.get("keyguard_media_states")
+        expected_states = {phase: dict.fromkeys(ROLES, state)
+                           for phase, state in (("before", 3), ("paused", 2), ("playing", 3))}
+        if keyguard_states != dict.fromkeys(ROLES, expected_states):
+            fail("N-01: keyguard media actions did not record synchronized play and pause from each role")
         limit = checks.get("signed_stale_action_limit")
         if not isinstance(limit, str) or not limit.strip():
             fail("N-01: signed UI stale-action limitation is not recorded")

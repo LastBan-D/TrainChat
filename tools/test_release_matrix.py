@@ -195,6 +195,10 @@ class ReleaseMatrixTest(unittest.TestCase):
                     "new_reply_after_stale_actions": True,
                     "system_media_dispatch_under_keyguard": True,
                     "media_controls_both_roles": True,
+                     "keyguard_media_states": {
+                         role: {"before": {"host": 3, "guest": 3}, "paused": {"host": 2, "guest": 2},
+                                "playing": {"host": 3, "guest": 3}} for role in ("host", "guest")
+                     },
                     "media_seek_positions": {"host": 5000, "guest": 5200},
                     "signed_stale_action_limit": "SystemUI may remove stale actions; debug fixture verifies rejection",
                     "stale_action_fixture": self.notification_fixture()}

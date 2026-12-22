@@ -688,7 +688,9 @@ def verify_player_controls(host, guest, checks):
 
 
 def check_guest_command_outside_player(host, guest, checks):
-    ensure_chat_composer(guest)
+    if not guest.has_label("Open full chat", "Open chat"):
+        guest.click("Chat")
+    guest.click("Open full chat", "Open chat")
     guest.composer()
     require(active_media_session(guest), "Guest TrainChat media session was not active from Chat")
     dispatch_media(guest, "pause")
@@ -864,6 +866,14 @@ def keyguard(device):
 
 
 def check_background_playback(host, guest, checks):
+    pair = dict(zip(ROLES, (host, guest), strict=True))
+
+    def await_pair_state(expected, description):
+        for role, device in pair.items():
+            wait_until(f"{role}: {description}",
+                       lambda: (state := media_state(device)) and state[0] == expected, timeout=20)
+        return {role: media_state(device)[0] for role, device in pair.items()}
+
     def ensure_playing(device):
         state = media_state(device)
         if state is not None and state[0] == 3:
@@ -893,15 +903,17 @@ def check_background_playback(host, guest, checks):
     try:
         if disabled:
             host.shell("locksettings", "set-disabled", "false")
-        for device in (host, guest):
+        checks["keyguard_media_states"] = {}
+        for role, device in pair.items():
             ensure_playing(device)
             keyguard(device)
+            before = await_pair_state(3, "playback was not active under keyguard")
+            require(active_media_session(device), f"{role}: TrainChat is not the active session under keyguard")
             dispatch_media(device, "pause")
-            wait_until("System media pause was not applied under keyguard",
-                       lambda: (state := media_state(device)) and state[0] == 2, timeout=20)
+            paused = await_pair_state(2, "system media pause was not synchronized under keyguard")
             dispatch_media(device, "play")
-            wait_until("System media play was not applied under keyguard",
-                       lambda: (state := media_state(device)) and state[0] == 3, timeout=20)
+            playing = await_pair_state(3, "system media play was not synchronized under keyguard")
+            checks["keyguard_media_states"][role] = {"before": before, "paused": paused, "playing": playing}
             dispatch_media(device, "pause")
             device.shell("wm", "dismiss-keyguard")
             wait_until("Keyguard did not dismiss", lambda: not keyguard_showing(device))

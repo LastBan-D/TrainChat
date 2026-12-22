@@ -566,6 +566,7 @@ def main():
             observations[role].update(check_upgraded_data(device, role, report["seeded_room_sha256"]))
             reopen_chat_after_data_check(device, role)
             data[role] = set(data[role]) | {"settings", "recent rooms"}
+            print(f"{role}: reopened Settings and the seeded recent room, then returned to Chat", flush=True)
         pids = {role: pss(device)["pid"] for role, device in (("host", host), ("guest", guest))}
         return data, observations, pids
 
