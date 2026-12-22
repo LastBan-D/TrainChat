@@ -34,18 +34,21 @@ class PlaybackControllerTest {
     }
 
     @Test
-    fun `prepared content generation binds to the active player and clears on release`() {
+    fun `submitted content is tracked separately from ready content and clears on release`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         PlaybackController.release()
         val player = PlaybackController.get(context)
         val uri = "content://document/video"
+        assertNull(PlaybackController.submittedContent.value)
         assertNull(PlaybackController.preparedContent.value)
         org.junit.Assert.assertFalse(PlaybackController.isPreparedFor(player, uri, 1L))
-        PlaybackController.markPrepared(player, uri, 2L)
-        org.junit.Assert.assertTrue(PlaybackController.isPreparedFor(player, uri, 2L))
-        org.junit.Assert.assertFalse(PlaybackController.isPreparedFor(player, uri, 3L))
-        org.junit.Assert.assertFalse(PlaybackController.isPreparedFor(player, "content://other", 2L))
+        org.junit.Assert.assertTrue(PlaybackController.submit(player, uri, 2L))
+        assertEquals(PlaybackController.PreparedContent(uri, 2L), PlaybackController.submittedContent.value)
+        assertNull("submitted item must not be advertised as ready", PlaybackController.preparedContent.value)
+        org.junit.Assert.assertFalse(PlaybackController.isPreparedFor(player, uri, 2L))
+        org.junit.Assert.assertFalse("same item is not resubmitted", PlaybackController.submit(player, uri, 2L))
         PlaybackController.release()
+        assertNull(PlaybackController.submittedContent.value)
         assertNull(PlaybackController.preparedContent.value)
         org.junit.Assert.assertFalse(PlaybackController.isPreparedFor(player, uri, 2L))
     }

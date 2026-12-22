@@ -6,6 +6,9 @@ import android.content.Intent
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
@@ -13,6 +16,7 @@ import androidx.media3.session.CommandButton
 import androidx.media3.session.MediaSession
 import dev.trainchat.MainActivity
 import dev.trainchat.R
+import dev.trainchat.data.SettingsStore
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -25,6 +29,7 @@ import kotlinx.coroutines.flow.asStateFlow
  * воспроизведение. [release] явно освобождает ExoPlayer и MediaSession
  * (кнопка «Стоп», завершение сервиса).
  */
+@OptIn(UnstableApi::class)
 object PlaybackController {
 
     @Volatile
@@ -37,6 +42,8 @@ object PlaybackController {
     var onStopRequested: (() -> Unit)? = null
 
     private val _generation = MutableStateFlow(0)
+    private var nextPlayerToken = 0L
+    private val readiness = MediaReadinessTracker()
 
     /** Меняется после [release], чтобы UI пересоздал привязанный к плееру экран. */
     val generation: StateFlow<Int> = _generation.asStateFlow()
@@ -46,45 +53,154 @@ object PlaybackController {
     /** Текущий активный плеер; null после освобождения сервисом или SystemUI Stop. */
     val player: StateFlow<ExoPlayer?> = _player.asStateFlow()
 
-    /** Content generation bound to the prepared media item of the active player. */
+    /** Content submitted to the active player, before it is known to be ready. */
+    private val _submittedContent = MutableStateFlow<PreparedContent?>(null)
+    val submittedContent: StateFlow<PreparedContent?> = _submittedContent.asStateFlow()
+
+    /** Content generation that reached readiness for the current player/item. */
     private val _preparedContent = MutableStateFlow<PreparedContent?>(null)
     val preparedContent: StateFlow<PreparedContent?> = _preparedContent.asStateFlow()
 
+    /** True after the active item failed to prepare; cleared by retry or replacement. */
+    private val _playbackError = MutableStateFlow(false)
+    val playbackError: StateFlow<Boolean> = _playbackError.asStateFlow()
+
+    /** Bumped for every player/item binding so rendered-frame markers stay distinct. */
+    private val _frameGeneration = MutableStateFlow(0L)
+    val frameGeneration: StateFlow<Long> = _frameGeneration.asStateFlow()
+
     data class PreparedContent(val uri: String, val contentGeneration: Long)
 
-    fun markPrepared(player: ExoPlayer, uri: String, contentGeneration: Long) {
-        synchronized(this) {
-            if (instance === player) _preparedContent.value = PreparedContent(uri, contentGeneration)
-        }
+    private fun publishReady(content: ReadyContent?) {
+        _preparedContent.value = content?.let { PreparedContent(it.uri, it.contentGeneration) }
+    }
+
+    /**
+     * Binds [uri]/[contentGeneration] to the active player. The item is submitted
+     * immediately, but it becomes ready only when the active player reports READY for
+     * this exact request. A metadata-only change must not call this with a new title.
+     *
+     * @return true when a new media item was submitted and prepare() requested.
+     */
+    fun submit(
+        player: ExoPlayer,
+        uri: String,
+        contentGeneration: Long,
+        title: String? = null,
+        startPositionMs: Long = 0L,
+    ): Boolean = synchronized(this) {
+        if (instance !== player) return false
+        val token = nextPlayerToken
+        val current = readiness.submittedRequest(token)
+        val sameItem = current != null &&
+            current.uri == uri &&
+            current.contentGeneration == contentGeneration &&
+            player.currentMediaItem?.mediaId == current.mediaId &&
+            !readiness.hasFailed(token)
+        if (sameItem) return false
+        val request = readiness.submit(token, uri, contentGeneration) ?: return false
+        val mediaItem = MediaItem.Builder()
+            .setUri(uri)
+            .setMediaId(request.mediaId)
+            .setMediaMetadata(
+                MediaMetadata.Builder().setTitle(title?.takeIf { it.isNotBlank() }).build(),
+            )
+            .build()
+        _submittedContent.value = PreparedContent(uri, contentGeneration)
+        _preparedContent.value = null
+        _playbackError.value = false
+        _frameGeneration.value += 1
+        player.setMediaItem(mediaItem)
+        if (startPositionMs > SOLO_RESUME_MIN_MS) player.seekTo(startPositionMs)
+        player.prepare()
+        true
+    }
+
+    /** Retries preparing the submitted item after a playback error. */
+    fun retry(player: ExoPlayer): Boolean = synchronized(this) {
+        if (instance !== player) return false
+        if (readiness.retry(nextPlayerToken) == null) return false
+        _preparedContent.value = null
+        _playbackError.value = false
+        player.prepare()
+        true
     }
 
     fun isPreparedFor(player: ExoPlayer?, uri: String?, contentGeneration: Long): Boolean {
         if (player == null || uri == null) return false
-        return peek() === player && _preparedContent.value == PreparedContent(uri, contentGeneration)
+        return synchronized(this) {
+            instance === player &&
+                readiness.isReady(nextPlayerToken, uri, contentGeneration) &&
+                _preparedContent.value == PreparedContent(uri, contentGeneration)
+        }
     }
 
     fun get(context: Context): ExoPlayer = synchronized(this) {
-        instance ?: ExoPlayer.Builder(context.applicationContext)
-            // Звонок или системное уведомление со звуком должны ставить фильм
-            // на паузу, а не играть «в трубку». Без этих флагов Media3 по
-            // умолчанию не запрашивает audio focus и не реагирует на
-            // отключение наушников (AUDIO_BECOMING_NOISY).
-            .setAudioAttributes(
-                AudioAttributes.Builder()
-                    .setUsage(C.USAGE_MEDIA)
-                    .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
-                    .build(),
-                /* handleAudioFocus = */
-                true,
-            )
-            .setHandleAudioBecomingNoisy(true)
-            .build()
-            .also {
-                instance = it
-                _preparedContent.value = null
-                _player.value = it
-            }
+        instance ?: run {
+            val player = ExoPlayer.Builder(context.applicationContext)
+                // Звонок или системное уведомление со звуком должны ставить фильм
+                // на паузу, а не играть «в трубку». Без этих флагов Media3 по
+                // умолчанию не запрашивает audio focus и не реагирует на
+                // отключение наушников (AUDIO_BECOMING_NOISY).
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(C.USAGE_MEDIA)
+                        .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+                        .build(),
+                    /* handleAudioFocus = */
+                    true,
+                )
+                .setHandleAudioBecomingNoisy(true)
+                .build()
+            val token = ++nextPlayerToken
+            readiness.activatePlayer(token)
+            instance = player
+            _submittedContent.value = null
+            _preparedContent.value = null
+            _playbackError.value = false
+            _frameGeneration.value += 1
+            player.addListener(readinessListener(player, token))
+            _player.value = player
+            player
+        }
     }
+
+    private fun readinessListener(player: ExoPlayer, token: Long): Player.Listener =
+        object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                synchronized(this@PlaybackController) {
+                    if (instance !== player) return
+                    val actualState = runCatching { player.playbackState }.getOrDefault(Player.STATE_IDLE)
+                    val mediaId = runCatching { player.currentMediaItem?.mediaId }.getOrNull()
+                    publishReady(
+                        readiness.onPlaybackStateChanged(
+                            playerToken = token,
+                            reportedState = playbackState,
+                            actualState = actualState,
+                            currentMediaId = mediaId,
+                            released = false,
+                        ),
+                    )
+                }
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                synchronized(this@PlaybackController) {
+                    if (instance !== player) return
+                    readiness.onPlayerError(token)
+                    _preparedContent.value = null
+                    _playbackError.value = true
+                }
+            }
+
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                synchronized(this@PlaybackController) {
+                    if (instance !== player) return
+                    readiness.onMediaItemTransition(token, mediaItem?.mediaId)
+                    publishReady(readiness.readyContent(token))
+                }
+            }
+        }
 
     /** Медиа-сессия для уведомления, шторки и экрана блокировки. */
     @OptIn(UnstableApi::class)
@@ -126,6 +242,14 @@ object PlaybackController {
 
     fun peek(): ExoPlayer? = instance
 
+    private fun saveSoloResumePosition(player: ExoPlayer) {
+        val uri = MovieSelectionStore.uri.value?.toString() ?: return
+        val duration = runCatching { player.duration }.getOrDefault(0L)
+        val position = runCatching { player.currentPosition }.getOrDefault(0L)
+        val save = if (duration > 0 && position < duration - 5_000L) position else 0L
+        SettingsStore.setResumePosition(uri, save)
+    }
+
     /** Освобождает ExoPlayer и MediaSession; повторный вызов безопасен. */
     fun release() {
         val oldSession: MediaSession?
@@ -135,12 +259,19 @@ object PlaybackController {
             oldSession = session
             session = null
             oldPlayer = instance
+            if (oldPlayer != null) saveSoloResumePosition(oldPlayer)
             instance = null
+            readiness.retirePlayer(nextPlayerToken)
+            _submittedContent.value = null
             _preparedContent.value = null
+            _playbackError.value = false
+            _frameGeneration.value += 1
             _player.value = null
             _generation.value += 1
         }
         runCatching { oldSession?.release() }
         runCatching { oldPlayer?.release() }
     }
+
+    private const val SOLO_RESUME_MIN_MS = 5_000L
 }

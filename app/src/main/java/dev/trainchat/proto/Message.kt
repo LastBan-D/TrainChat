@@ -142,6 +142,8 @@ data class Welcome(
 @SerialName("media_update")
 data class MediaUpdate(
     val media: MediaInfo? = null,
+    /** Optional hint for a peer that just became ready to request a fresh host anchor. */
+    val requestAnchor: Boolean = false,
 ) : Message()
 
 @Serializable

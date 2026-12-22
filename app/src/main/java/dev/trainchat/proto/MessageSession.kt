@@ -313,6 +313,7 @@ class MessageSession(
 
             is MediaUpdate -> {
                 _peer.value = _peer.value?.copy(media = message.media)
+                if (message.requestAnchor) _messages.emit(message)
             }
 
             is Bye -> {

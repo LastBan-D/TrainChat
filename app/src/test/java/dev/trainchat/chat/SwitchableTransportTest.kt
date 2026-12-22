@@ -6,6 +6,7 @@ import dev.trainchat.proto.ChatAck
 import dev.trainchat.proto.ChatMessageWire
 import dev.trainchat.proto.DeviceInfo
 import dev.trainchat.proto.MediaInfo
+import dev.trainchat.proto.MediaUpdate
 import dev.trainchat.proto.Message
 import dev.trainchat.proto.MessageSession
 import dev.trainchat.proto.PlaybackAction
@@ -116,6 +117,26 @@ class SwitchableTransportTest {
 
         assertEquals(firstMedia, host.mediaForPeer("first"))
         assertEquals(secondMedia, host.mediaForPeer("second"))
+    }
+
+    @Test
+    fun `authenticated peer media update can request a fresh anchor`() = runTest {
+        val media = MediaInfo(name = "movie.mp4", sizeBytes = 10, sha256 = "hash")
+        val (hostSession, guestSession) = connect("guest", media)
+        val host = SwitchableTransport(backgroundScope).apply { configureLocal("host", "Host") }
+        assertTrue(host.attachHostPeer(hostSession))
+        val requests = mutableListOf<Unit>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            host.anchorRequests.collect { requests += it }
+        }
+
+        guestSession.send(MediaUpdate(media = media, requestAnchor = false))
+        runCurrent()
+        assertTrue(requests.isEmpty())
+        guestSession.send(MediaUpdate(media = media, requestAnchor = true))
+        runCurrent()
+        assertEquals(1, requests.size)
+        assertEquals(media, host.mediaForPeer("guest"))
     }
 
     @Test

@@ -32,13 +32,12 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
-import androidx.media3.common.MediaItem
-import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import dev.trainchat.R
 import dev.trainchat.connect.ConnectionStatus
+import dev.trainchat.media.PlaybackController
 import dev.trainchat.service.PlaybackService
 import dev.trainchat.ui.player.PlaybackSyncBridge
 import dev.trainchat.ui.player.PlaybackTicker
@@ -83,7 +82,8 @@ fun PlayerScreen(
     val uri by state.selectedUri.collectAsState()
     val movieName by state.selectedName.collectAsState()
     val unread by state.chat.unread.collectAsState()
-    val contentGeneration by state.contentGeneration.collectAsState()
+    val frameGeneration by PlaybackController.frameGeneration.collectAsState()
+    val playbackFailed by PlaybackController.playbackError.collectAsState()
     val historyVisible = canShowChatHistory(state.chat.repository)
     val storedMessages by state.chat.messages.collectAsState()
     val messages = if (historyVisible) storedMessages else emptyList()
@@ -114,6 +114,9 @@ fun PlayerScreen(
     // и колбэков плеера не учитывает смену конфигурации
     // (LocalContextGetResourceValueCall).
     val playerFileErrorText = stringResource(R.string.player_error_file)
+    LaunchedEffect(playbackFailed) {
+        playerError = if (playbackFailed) playerFileErrorText else null
+    }
     var chatState by rememberSaveable { mutableStateOf(ChatDockState.Peek) }
     var controlsVisible by rememberSaveable { mutableStateOf(true) }
     var fullscreen by rememberSaveable { mutableStateOf(false) }
@@ -180,35 +183,8 @@ fun PlayerScreen(
     // Тик позиции живёт в rememberPlaybackTicker(player) выше: корень
     // не читает позицию, чтобы бегущие секунды не инвалидировали весь экран.
 
-    LaunchedEffect(uri, contentGeneration, player) {
-        val selected = uri ?: return@LaunchedEffect
-        playerError = null
-        val uriString = selected.toString()
-        val bound = dev.trainchat.media.PlaybackController.isPreparedFor(player, uriString, contentGeneration)
-        val freshMedia = !bound || player.currentMediaItem?.localConfiguration?.uri != selected
-        if (freshMedia) {
-            val title = state.selectedName.value?.takeIf { it.isNotBlank() }
-            player.setMediaItem(
-                MediaItem.Builder()
-                    .setUri(selected)
-                    .setMediaMetadata(MediaMetadata.Builder().setTitle(title).build())
-                    .build(),
-            )
-            player.prepare()
-            dev.trainchat.media.PlaybackController.markPrepared(player, uriString, contentGeneration)
-        }
-        state.markPlayed(selected)
-
-        // Продолжаем с места только в одиночном просмотре: в комнате
-        // позицией управляет хост.
-        if (connectionStatus != ConnectionStatus.Connected && player.currentPosition < 2_000L) {
-            val saved = state.resumePosition(selected.toString())
-            val duration = player.duration
-            if (saved > 5_000L && (duration <= 0 || saved < duration - 5_000L)) {
-                player.seekTo(saved)
-            }
-        }
-    }
+    // Медиа-элемент и подготовку привязывает app-lifetime MediaPreparationCoordinator:
+    // смена фильма в Chat/Library или через SystemUI не зависит от видимости Player.
 
     DisposableEffect(uri, player) {
         onDispose {
@@ -218,12 +194,6 @@ fun PlayerScreen(
             val position = player.currentPosition
             val save = if (duration > 0 && position < duration - 5_000L) position else 0L
             state.saveResumePosition(selected.toString(), save)
-        }
-    }
-
-    LaunchedEffect(sync, player) {
-        sync.remoteAnchor.collect { anchor ->
-            if (anchor != null) state.applyRemoteState(player)
         }
     }
 
@@ -325,7 +295,7 @@ fun PlayerScreen(
             }
             VideoArea(
                 player = player,
-                playerGeneration = playerGeneration.toLong(),
+                frameGeneration = frameGeneration,
                 uri = uri,
                 mismatchLabel = mismatchLabel,
                 playerError = playerError,
@@ -343,7 +313,7 @@ fun PlayerScreen(
                 onOpenLibrary = onOpenLibrary,
                 onRetryError = {
                     playerError = null
-                    player.prepare()
+                    if (!PlaybackController.retry(player)) player.prepare()
                     player.play()
                 },
                 landscape = true,

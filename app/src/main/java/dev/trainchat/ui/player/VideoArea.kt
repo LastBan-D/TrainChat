@@ -66,7 +66,7 @@ import dev.trainchat.ui.util.formatPosition
 @Composable
 internal fun VideoArea(
     player: ExoPlayer,
-    playerGeneration: Long,
+    frameGeneration: Long,
     uri: android.net.Uri?,
     mismatchLabel: String?,
     playerError: String?,
@@ -82,7 +82,7 @@ internal fun VideoArea(
     landscape: Boolean,
     modifier: Modifier = Modifier,
 ) {
-    val rendered = rememberFirstVideoFrame(player, uri)
+    val rendered = rememberFirstVideoFrame(player, uri, frameGeneration)
     val videoLabel = stringResource(R.string.common_video_name)
     Column(modifier = modifier.semantics { testTagsAsResourceId = true }) {
         Box(
@@ -92,7 +92,7 @@ internal fun VideoArea(
                 } else {
                     Modifier.fillMaxWidth().aspectRatio(16f / 9f)
                 }
-                ).videoFrameMarker(rendered && uri != null, playerGeneration, videoLabel),
+                ).videoFrameMarker(rendered && uri != null, frameGeneration, videoLabel),
             contentAlignment = Alignment.Center,
         ) {
             if (uri == null) {
@@ -210,9 +210,13 @@ private fun Modifier.videoFrameMarker(rendered: Boolean, generation: Long, label
 }
 
 @Composable
-private fun rememberFirstVideoFrame(player: ExoPlayer, uri: android.net.Uri?): Boolean {
-    var rendered by remember(player, uri) { mutableStateOf(false) }
-    DisposableEffect(player, uri) {
+private fun rememberFirstVideoFrame(
+    player: ExoPlayer,
+    uri: android.net.Uri?,
+    frameGeneration: Long,
+): Boolean {
+    var rendered by remember(player, uri, frameGeneration) { mutableStateOf(false) }
+    DisposableEffect(player, uri, frameGeneration) {
         val listener = object : Player.Listener {
             override fun onRenderedFirstFrame() {
                 rendered = true

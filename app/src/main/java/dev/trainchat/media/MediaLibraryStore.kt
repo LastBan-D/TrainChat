@@ -195,7 +195,7 @@ object MediaLibraryStore {
         uris.filter(::isSafUri).forEach { uri ->
             runCatching {
                 resolver.releasePersistableUriPermission(
-                    Uri.parse(uri),
+                    uri.toUri(),
                     android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION,
                 )
             }

@@ -20,6 +20,7 @@ import dev.trainchat.data.RoomHistoryRepository
 import dev.trainchat.data.SettingsStore
 import dev.trainchat.diag.DiagnosticsLog
 import dev.trainchat.media.MediaLibraryStore
+import dev.trainchat.media.MediaPreparationCoordinator
 import dev.trainchat.media.MovieProbeTokens
 import dev.trainchat.media.MovieSelectionStore
 import dev.trainchat.media.PlaybackController
@@ -157,7 +158,15 @@ object AppGraph {
             identity = identity,
             transport = transport,
             sessionHistory = RoomHistoryRepository,
-            localMedia = { MovieSelectionStore.info.value },
+            localMedia = {
+                val player = PlaybackController.peek()
+                val uri = MovieSelectionStore.uri.value?.toString()
+                if (PlaybackController.isPreparedFor(player, uri, MovieSelectionStore.contentGeneration.value)) {
+                    MovieSelectionStore.info.value
+                } else {
+                    null
+                }
+            },
             requireApproval = true,
         )
 
@@ -183,6 +192,13 @@ object AppGraph {
             signCommand = { syncSigning.sign(it) },
         )
         syncCoordinator = SyncCoordinator(scope, connection, sync).also { it.start() }
+        MediaPreparationCoordinator(
+            scope = scope,
+            isConnected = { connection.status.value == ConnectionStatus.Connected },
+            markPlayed = { MediaLibraryStore.markPlayed(it) },
+            resumePosition = SettingsStore::resumePosition,
+            saveResumePosition = SettingsStore::setResumePosition,
+        ).start()
         scope.launch {
             PlaybackController.player.collectLatest { player ->
                 if (player == null) return@collectLatest
@@ -215,11 +231,18 @@ object AppGraph {
                 PlaybackController.preparedContent,
             ) { info, uri, generation, _ -> Triple(info, uri, generation) }.collect { (info, uri, generation) ->
                 val player = PlaybackController.peek()
-                val readyToAdvertise = player == null ||
-                    uri == null ||
+                val readyToAdvertise = player != null &&
+                    uri != null &&
                     PlaybackController.isPreparedFor(player, uri.toString(), generation)
                 if (readyToAdvertise && connection.status.value == ConnectionStatus.Connected) {
-                    bestEffort { transport.send(MediaUpdate(media = info)) }
+                    bestEffort {
+                        transport.send(
+                            MediaUpdate(
+                                media = info,
+                                requestAnchor = !connection.isHost,
+                            ),
+                        )
+                    }
                 }
             }
         }

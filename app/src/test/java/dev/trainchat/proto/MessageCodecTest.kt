@@ -124,6 +124,21 @@ class MessageCodecTest {
     }
 
     @Test
+    fun `media update anchor request round trips and defaults to false for legacy frames`() {
+        val request = MediaUpdate(
+            media = MediaInfo(name = "movie.mp4", sizeBytes = 1_000L),
+            requestAnchor = true,
+        )
+        assertEquals(request, MessageCodec.decode(MessageCodec.encode(request)))
+
+        val legacy = MediaUpdate(media = MediaInfo(name = "movie.mp4", sizeBytes = 1_000L))
+        assertEquals(
+            MediaUpdate(media = MediaInfo(name = "movie.mp4", sizeBytes = 1_000L), requestAnchor = false),
+            MessageCodec.decode(MessageCodec.encode(legacy)),
+        )
+    }
+
+    @Test
     fun `media update from older version with removed field still decodes`() {
         val body = LegacyMediaUpdate(
             fileSha256 = "abc123",

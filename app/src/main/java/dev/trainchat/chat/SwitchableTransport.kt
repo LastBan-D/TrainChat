@@ -56,6 +56,11 @@ class SwitchableTransport(private val scope: CoroutineScope) : RoomTransport {
     override val incomingEvents: Flow<RoomIncomingEvent> = _incoming.asSharedFlow()
     override val incoming: Flow<Message> = incomingEvents.map { it.message }
 
+    private val _anchorRequests = MutableSharedFlow<Unit>(extraBufferCapacity = 16)
+
+    /** Emits when an authenticated peer advertises readiness and asks for a fresh anchor. */
+    val anchorRequests: Flow<Unit> = _anchorRequests.asSharedFlow()
+
     private val _participants = MutableStateFlow<List<Participant>>(emptyList())
     val participants: StateFlow<List<Participant>> = _participants.asStateFlow()
 
@@ -374,6 +379,7 @@ class SwitchableTransport(private val scope: CoroutineScope) : RoomTransport {
                 // Медиа гостя обновляет только его карточку у хоста и не
                 // ретранслируется другим как «медиа хоста».
                 roster.update(peer.session) { it.copy(info = it.info.copy(media = message.media)) }
+                if (message.requestAnchor) _anchorRequests.tryEmit(Unit)
             }
 
             is dev.trainchat.proto.ReadyState -> {

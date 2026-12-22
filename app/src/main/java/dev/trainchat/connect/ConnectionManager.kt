@@ -172,6 +172,9 @@ class ConnectionManager(
     /** Media advertised by the authenticated host-side peer with this id. */
     fun mediaForPeer(peerId: String): MediaInfo? = transport.mediaForPeer(peerId)
 
+    /** Authenticated peer readiness requests for a fresh playback anchor. */
+    val anchorRequests get() = transport.anchorRequests
+
     val localParticipantId: String
         get() = localDeviceId
 
