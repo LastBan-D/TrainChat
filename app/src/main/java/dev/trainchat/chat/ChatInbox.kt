@@ -168,11 +168,21 @@ internal class ChatInbox(
         // Повтор уже доставленного сообщения игнорируем. Исключение — фото,
         // которое не собралось: retry должен иметь право заново создать слоты.
         if (!fresh) {
-            if (existing == null || existing.imageBase64 != null) return
-            // Чужой заголовок с тем же id (другой senderId или ключ) не может
-            // перезапустить сборку pending-фото и прикрепить своё изображение.
+            if (existing == null || existing.isMine) return
+            // A retry is confirmed only for the matching durable record in the current room/session.
             if (wire.senderId.isNullOrBlank() || wire.senderId != existing.senderId) return
             if (wire.senderKey != existing.senderKey) return
+            if (existing.text != wire.text || existing.replyTo != wire.replyTo) return
+            if (chunkCount == null) {
+                if (existing.imageBase64 != null) return
+                sendDeliveredAck(session, wire.id, existing.senderId)
+                return
+            }
+            if (existing.imageBase64 != null) {
+                sendDeliveredAck(session, wire.id, existing.senderId)
+                return
+            }
+            // The photo header was stored before the chunks finished; continue reassembly below.
         }
 
         if (fresh) {
@@ -197,9 +207,6 @@ internal class ChatInbox(
             if (wire.senderId != localId) receivedThisSession.add(wire.id)
             host.incrementUnread(session)
             if (chunkCount == null) sendDeliveredAck(session, wire.id, wire.senderId)
-        } else if (chunkCount == null) {
-            // Уже известное сообщение без валидного описания фото не чиним.
-            return
         }
 
         if (chunkCount != null && (fresh || existing?.imageBase64 == null)) {
