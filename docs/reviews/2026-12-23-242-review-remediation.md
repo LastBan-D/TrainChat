@@ -107,9 +107,13 @@ matrix) from the 2.4.2 release scope and lifted **HOLD** after the remaining ind
 findings R-01–R-12 (except R-03) were fixed in the working tree.
 
 The final integrated tree carries fixes for R-01, R-02, R-04, R-05, R-06, R-07, R-08, R-09, R-10,
-R-11 and R-12 with focused regression tests. Final local verification: JVM/Robolectric **684/684**
-tests in 0 failed/errors/skipped, Python tools **95/95**, JaCoCo line coverage **35.79%** (gate 27%),
-locale parity, lint **0 errors / 57 warnings / 5 hints**, ktlint, detekt, debug and androidTest APK
-builds passed. Release status: **READY** under the owner decision. No tag, push or GitHub publication
-was made in this pass. Hosted CI and final production-artifact checks remain outside this local
-verification and are not release blockers after the owner's removal of R-03.
+R-11 and R-12 with focused regression tests. After the subsequent 2026-12-24 full-code review pass
+(F-01–F-54 fixed locally, including residuals in R-02/R-04/R-05/R-08/R-09/R-10/R-11), final local
+verification: JVM/Robolectric **697/697** tests in 0 failed/errors/skipped, Python tools **114/114**,
+JaCoCo line coverage **35.76%** (gate 27%), locale parity, lint **0 errors / 60 warnings / 5 hints**,
+ktlint, detekt, debug and androidTest APK builds passed. Release status: **READY** under the owner decision. No tag, push or GitHub publication
+was made in this pass. Hosted CI, Dependency Review, CodeQL Kotlin analysis and the final
+production-artifact/build-record/signed-matrix/manifest checks remain outside this local
+verification and are not release blockers after the owner's removal of R-03; hosted checks are
+recommended post-release verification for 2.4.2 and remain gates for future releases. The 2.4.2
+tag uses the simplified annotated-tag procedure in [RELEASE.md](../../RELEASE.md#242-only-tag-procedure-r-03-excluded-owner-decision-2026-12-23) instead of `release_manifest.py create`.

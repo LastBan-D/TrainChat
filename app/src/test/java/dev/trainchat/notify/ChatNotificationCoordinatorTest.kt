@@ -49,7 +49,40 @@ class ChatNotificationCoordinatorTest {
         runCurrent()
         assertEquals("одинаковое сообщение не создаёт второе уведомление", 1, shadowOf(manager).getAllNotifications().size)
 
+        // Resuming the app does not dismiss an unread notification; only
+        // reading the message (unread == 0) or ending the session cancels it.
         coordinator.setAppVisible(true)
+        assertEquals(1, shadowOf(manager).getAllNotifications().size)
+        source.unread.value = 0
+        runCurrent()
+        assertTrue(shadowOf(manager).getAllNotifications().isEmpty())
+    }
+
+    @Test
+    fun `message received on foreground outside chat notifies when app goes background`() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val manager = context.getSystemService(NotificationManager::class.java)
+        NotificationChannels.create(context)
+        val source = FakeChatNotificationState()
+        val coordinator = ChatNotificationCoordinator(
+            context = context,
+            repository = source,
+            scope = backgroundScope,
+            peerName = { "Гость" },
+            processToken = "process-1",
+        )
+        coordinator.start()
+        runCurrent()
+
+        source.messages.value = listOf(incomingMessage())
+        runCurrent()
+        assertTrue("foreground message must not notify yet", shadowOf(manager).getAllNotifications().isEmpty())
+
+        coordinator.setAppVisible(false)
+        runCurrent()
+        assertEquals(1, shadowOf(manager).getAllNotifications().size)
+
+        coordinator.onSessionEnded()
         assertTrue(shadowOf(manager).getAllNotifications().isEmpty())
     }
 

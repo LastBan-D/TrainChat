@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import subprocess
 import time
 
@@ -17,28 +18,34 @@ def adb(args: argparse.Namespace, *command: str, check: bool = True) -> str:
     return result.stdout.strip()
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--adb", default="adb")
-    parser.add_argument("--serial", help="ADB device serial (omit when exactly one device is attached)")
-    parser.add_argument("--package", default="dev.trainchat.debug")
-    args = parser.parse_args()
+def unique_dump_path() -> str:
+    return f"/sdcard/trainchat-window-{os.getpid()}-{time.time_ns()}.xml"
 
-    adb(args, "shell", "am", "force-stop", args.package)
-    started = adb(args, "shell", "am", "start", "-W", "-n", f"{args.package}/dev.trainchat.MainActivity")
+
+def run(args: argparse.Namespace, adb_func=adb) -> int:
+    adb_func(args, "shell", "am", "force-stop", args.package)
+    started = adb_func(args, "shell", "am", "start", "-W", "-n", f"{args.package}/dev.trainchat.MainActivity")
     if "Status: ok" not in started:
         raise SystemExit(f"MainActivity failed to start after process death:\n{started}")
 
     deadline = time.monotonic() + 20
     while time.monotonic() < deadline:
-        if adb(args, "shell", "pidof", args.package, check=False):
+        if adb_func(args, "shell", "pidof", args.package, check=False):
             break
         time.sleep(0.5)
     else:
         raise SystemExit(f"Process {args.package} did not return after launch")
 
-    adb(args, "shell", "uiautomator", "dump", "--compressed", "/sdcard/trainchat-window.xml")
-    hierarchy = adb(args, "shell", "cat", "/sdcard/trainchat-window.xml")
+    dump = unique_dump_path()
+    try:
+        dumped = adb_func(args, "shell", "uiautomator", "dump", "--compressed", dump)
+        if "dumped" not in dumped.lower():
+            raise SystemExit(f"uiautomator dump failed:\n{dumped}")
+        hierarchy = adb_func(args, "shell", "cat", dump)
+        if not hierarchy.lstrip().startswith("<?xml"):
+            raise SystemExit("uiautomator dump did not produce an XML hierarchy")
+    finally:
+        adb_func(args, "shell", "rm", "-f", dump, check=False)
     home_actions = ("Смотреть вместе", "Watch together")
     message_actions = ("Отправить", "Send")
     if not any(label in hierarchy for label in home_actions):
@@ -47,6 +54,15 @@ def main() -> int:
         raise SystemExit("Chat composer appeared after process death without a ready room")
     print("Process-death smoke passed: app relaunched to Home without an empty chat")
     return 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--adb", default="adb")
+    parser.add_argument("--serial", help="ADB device serial (omit when exactly one device is attached)")
+    parser.add_argument("--package", default="dev.trainchat.debug")
+    args = parser.parse_args()
+    return run(args)
 
 
 if __name__ == "__main__":

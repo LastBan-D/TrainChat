@@ -1,6 +1,13 @@
+import hashlib
 import json
+import os
 from pathlib import Path
+import subprocess
+import sys
+import tempfile
 import unittest
+
+TOOLS = Path(__file__).resolve().parent
 
 import check_l01_instrumentation
 from release_report import ReportError, load_policy, parse_l01_instrumentation
@@ -154,6 +161,58 @@ class L01InstrumentationTest(unittest.TestCase):
         migrations[0]["format"] = "2.2-single-file"
         with self.assertRaisesRegex(ReportError, "unexpected migration workload"):
             self.parse(self.output(migrations=migrations))
+
+    def test_single_sample_measurements_are_rejected(self):
+        workloads, migrations = self.sample_payloads()
+        workloads[0]["read"]["sample_count"] = 1
+        with self.assertRaisesRegex(ReportError, "at least"):
+            self.parse(self.output(workloads=workloads))
+        migrations[0]["migration"]["sample_count"] = 1
+        with self.assertRaisesRegex(ReportError, "at least"):
+            self.parse(self.output(migrations=migrations))
+
+    def test_bad_output_removes_stale_passing_json(self):
+        with tempfile.TemporaryDirectory() as directory:
+            directory = Path(directory)
+            log = directory / "bad.txt"
+            log.write_text("INSTRUMENTATION_CODE: 0\nOK (2 tests)\n", encoding="utf-8")
+            output = directory / "l01.json"
+            output.write_text('{"stale": true}', encoding="utf-8")
+            result = subprocess.run(
+                [sys.executable, str(Path(check_l01_instrumentation.__file__)),
+                 "--log", str(log), "--api", "36", "--output", str(output)],
+                cwd=TOOLS.parent, capture_output=True, text=True)
+            self.assertNotEqual(0, result.returncode)
+            self.assertFalse(output.exists())
+
+    def test_successful_output_includes_provenance(self):
+        with tempfile.TemporaryDirectory() as directory:
+            directory = Path(directory)
+            log = directory / "good.txt"
+            text = self.output()
+            log.write_text(text, encoding="utf-8")
+            output = directory / "l01.json"
+            commit = "b" * 40
+            env = {**os.environ, "TRAINCHAT_SOURCE_COMMIT": commit}
+            result = subprocess.run(
+                [sys.executable, str(Path(check_l01_instrumentation.__file__)),
+                 "--log", str(log), "--api", "36", "--output", str(output)],
+                cwd=TOOLS.parent, capture_output=True, text=True, env=env)
+            self.assertEqual(0, result.returncode, result.stderr)
+            data = json.loads(output.read_text(encoding="utf-8"))
+            self.assertEqual(36, data["api"])
+            provenance = data["provenance"]
+            self.assertEqual(commit, provenance["source_commit"])
+            self.assertEqual(hashlib.sha256(log.read_bytes()).hexdigest(),
+                             provenance["log_sha256"])
+            self.assertEqual(log.stat().st_size, provenance["log_bytes"])
+            self.assertIn("+00:00", provenance["generated_at"])
+
+    def test_provenance_rejects_missing_full_commit(self):
+        with self.assertRaisesRegex(ValueError, "source commit"):
+            check_l01_instrumentation.with_provenance({}, b"log", "abc123")
+        payload = check_l01_instrumentation.with_provenance({}, b"log", "c" * 40)
+        self.assertEqual("c" * 40, payload["provenance"]["source_commit"])
 
     # L01-19
     def test_standalone_and_matrix_paths_share_one_parser(self):

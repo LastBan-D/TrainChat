@@ -102,6 +102,25 @@ object MessageSigner {
         positionMs: Long,
     ): ByteArray = build("playback_command", roomId, senderId, action, positionMs.toString())
 
+    fun mediaUpdatePayload(
+        roomId: String,
+        senderId: String,
+        name: String?,
+        sizeBytes: Long?,
+        durationMs: Long?,
+        sha256: String?,
+        requestAnchor: Boolean,
+    ): ByteArray = build(
+        "media_update",
+        roomId,
+        senderId,
+        name,
+        sizeBytes?.toString(),
+        durationMs?.toString(),
+        sha256,
+        requestAnchor.toString(),
+    )
+
     fun verify(
         publicKeyBase64: String?,
         payload: ByteArray,

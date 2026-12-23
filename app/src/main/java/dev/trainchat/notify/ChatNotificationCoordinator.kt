@@ -1,15 +1,20 @@
 package dev.trainchat.notify
 
 import android.content.Context
+import dev.trainchat.chat.ChatMessage
 import dev.trainchat.chat.ChatNotificationState
+import dev.trainchat.chat.MessageStatus
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
 /**
  * Решает, когда показывать уведомление:
  * - только для входящих сообщений;
- * - только если приложение не на переднем плане;
- * - не повторяет уже показанное.
+ * - показывается при переходе в фон, даже если сообщение пришло на переднем
+ *   плане вне чата;
+ * - не повторяет уже показанное;
+ * - отменяется при прочтении (unread == 0) или завершении сессии, а не на
+ *   любой onResume, пока сообщение остаётся непрочитанным.
  */
 class ChatNotificationCoordinator(
     private val context: Context,
@@ -17,10 +22,17 @@ class ChatNotificationCoordinator(
     private val scope: CoroutineScope,
     private val peerName: () -> String? = { null },
     private val processToken: String,
+    private val sessionInstanceId: () -> String? = { null },
 ) {
 
     @Volatile
     private var appVisible = true
+
+    @Volatile
+    private var latestMessages: List<ChatMessage> = emptyList()
+
+    @Volatile
+    private var unreadCount: Int = 0
 
     private var lastNotifiedId: String? = null
 
@@ -29,23 +41,16 @@ class ChatNotificationCoordinator(
 
         scope.launch {
             repository.messages.collect { messages ->
-                val latestIncoming = messages.lastOrNull { !it.isMine && !it.isSystem }
-                    ?: return@collect
-                if (!appVisible && latestIncoming.id != lastNotifiedId) {
-                    lastNotifiedId = latestIncoming.id
-                    ChatNotifier.show(
-                        context,
-                        messages,
-                        peerName = resolvePeerName(context, peerName()),
-                        roomId = repository.currentRoomId,
-                        processToken = processToken,
-                    )
+                latestMessages = messages
+                latestIncoming()?.let { latest ->
+                    if (!appVisible && latest.id != lastNotifiedId) notify(messages, latest)
                 }
             }
         }
 
         scope.launch {
             repository.unread.collect { unread ->
+                unreadCount = unread
                 if (unread == 0) ChatNotifier.cancel(context)
             }
         }
@@ -53,7 +58,40 @@ class ChatNotificationCoordinator(
 
     fun setAppVisible(visible: Boolean) {
         appVisible = visible
-        if (visible) ChatNotifier.cancel(context)
+        if (!visible) {
+            // Messages received while the app was foreground on Home/Player/
+            // Settings produced no notification; show the latest unread now.
+            val messages = latestMessages
+            val latest = latestIncoming()
+            if (latest != null && shouldNotify(latest)) {
+                notify(messages, latest)
+            }
+        }
+    }
+
+    /** Session ended/closed/replaced: stale notifications and quick replies must not survive. */
+    fun onSessionEnded() {
+        lastNotifiedId = null
+        latestMessages = emptyList()
+        ChatNotifier.cancel(context)
+    }
+
+    private fun latestIncoming(): ChatMessage? = latestMessages.lastOrNull { !it.isMine && !it.isSystem }
+
+    private fun shouldNotify(latest: ChatMessage): Boolean = latest.id != lastNotifiedId && isStillUnread(latest)
+
+    private fun isStillUnread(latest: ChatMessage): Boolean = unreadCount > 0 || latest.status != MessageStatus.Read
+
+    private fun notify(messages: List<ChatMessage>, latest: ChatMessage) {
+        lastNotifiedId = latest.id
+        ChatNotifier.show(
+            context,
+            messages,
+            peerName = resolvePeerName(context, peerName()),
+            roomId = repository.currentRoomId,
+            processToken = processToken,
+            sessionInstanceId = sessionInstanceId(),
+        )
     }
 }
 

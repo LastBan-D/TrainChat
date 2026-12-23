@@ -45,8 +45,8 @@ class MediaPreparationCoordinatorTest {
             scope = backgroundScope,
             isConnected = { false },
             markPlayed = {},
-            resumePosition = { 0L },
-            saveResumePosition = { _, _ -> },
+            resumePosition = { _, _ -> 0L },
+            saveResumePosition = { _, _, _ -> },
         ).start()
         runCurrent()
 

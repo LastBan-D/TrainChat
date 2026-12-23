@@ -11,8 +11,11 @@ import tempfile
 import unittest
 import zipfile
 
-from release_manifest import R8_MAPPING
-from release_report import PUBLISHED_BASELINES
+from release_manifest import (
+    R8_MAPPING, acceptance_debug_artifacts, aab_certificate_sha256, apk_certificate_sha256,
+    verify_aab_manifest, verify_release_artifacts,
+)
+from release_report import PUBLIC_NOTIFICATION_TEXT, PUBLISHED_BASELINES
 
 
 TOOLS = Path(__file__).resolve().parent
@@ -22,6 +25,46 @@ BUILD_RECORD = TOOLS / "release_build_record.py"
 
 def artifact_bytes(data: bytes):
     return {"bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+
+
+def der_tlv(tag, content):
+    if len(content) < 0x80:
+        length = bytes([len(content)])
+    else:
+        raw = len(content).to_bytes((len(content).bit_length() + 7) // 8, "big")
+        length = bytes([0x80 | len(raw)]) + raw
+    return bytes([tag]) + length + content
+
+
+def jar_signature_fixture(cert_der):
+    cert = der_tlv(0x30, cert_der)
+    signed_data = der_tlv(0x30, der_tlv(0x02, b"\x01") + der_tlv(0x31, b"")
+                          + der_tlv(0x30, b"") + der_tlv(0xA0, cert) + der_tlv(0x31, b""))
+    content_info = der_tlv(0x30, der_tlv(0x06, b"\x2a\x86\x48\x86\xf7\x0d\x01\x07\x02")
+                           + der_tlv(0xA0, signed_data))
+    return content_info, hashlib.sha256(cert).hexdigest()
+
+
+def write_fake_tools(directory, certificate, *, package="dev.trainchat",
+                     version_name="2.4.2", version_code="38", apk_certificate=None):
+    directory = Path(directory)
+    bundletool = directory / "fake_bundletool.py"
+    manifest = ('<manifest xmlns:android="http://schemas.android.com/apk/res/android" '
+                f'package="{package}" android:versionCode="{version_code}" '
+                f'android:versionName="{version_name}"/>')
+    bundletool.write_text("print(%r)\n" % manifest, encoding="utf-8")
+    jarsigner = directory / "fake_jarsigner.py"
+    jarsigner.write_text("print('jar verified.')\n", encoding="utf-8")
+    apksigner = directory / "fake_apksigner.py"
+    apksigner.write_text(
+        "print('Verifies\\nSigner #1 certificate SHA-256 digest: "
+        f"{apk_certificate or certificate}')\n",
+        encoding="utf-8")
+    return {
+        "TRAINCHAT_BUNDLETOOL": str(bundletool),
+        "TRAINCHAT_JARSIGNER": str(jarsigner),
+        "TRAINCHAT_APKSIGNER": str(apksigner),
+    }
 
 
 class PublicationManifestTest(unittest.TestCase):
@@ -45,9 +88,14 @@ class PublicationManifestTest(unittest.TestCase):
         )
         apk = repo / "app-release.apk"
         apk.write_bytes(b"apk")
+        signature_block, self.certificate = jar_signature_fixture(b"release-certificate")
+        tools_dir = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tools_dir, True)
+        self.tool_env = write_fake_tools(tools_dir, self.certificate)
         aab = repo / "app-release.aab"
         with zipfile.ZipFile(aab, "w") as bundle:
             bundle.writestr(R8_MAPPING, b"mapping")
+            bundle.writestr("META-INF/CERT.RSA", signature_block)
         mapping = repo / "mapping.txt"
         mapping.write_bytes(b"mapping")
         debug_app = repo / "app-debug.apk"
@@ -63,7 +111,7 @@ class PublicationManifestTest(unittest.TestCase):
         log = dist / "gradle.log"
         before = subprocess.run(
             [sys.executable, str(BUILD_RECORD), "before", "--output", str(record),
-             "--version", "2.4.2", "--version-code", "38", "--certificate", "a" * 64,
+             "--version", "2.4.2", "--version-code", "38", "--certificate", self.certificate,
               "--build-log", "dist/gradle.log"], cwd=repo, capture_output=True, text=True)
         self.assertEqual(before.returncode, 0, before.stderr)
         log.write_text("BUILD SUCCESSFUL\n", encoding="utf-8")
@@ -134,6 +182,13 @@ class PublicationManifestTest(unittest.TestCase):
                                      for role in ("host", "guest")},
             "restart_samples": {role: {"pid": 501 + index, "pss_kib": 1200}
                                 for index, role in enumerate(("host", "guest"))},
+            "crash_anr_evidence": {
+                role: {phase: {"window_start": "12-24 10:00:00.000",
+                               "window_end": "12-24 10:30:00.000",
+                               "events": [], "log_sha256": hashlib.sha256(b"").hexdigest()}
+                       for phase in ("soak", "restart")}
+                for role in ("host", "guest")
+            },
         }
         all_items = ["text", "photos", "reactions", "settings", "recent rooms"]
         candidate_identity = {"installed_code": 38, "installed_sha256": candidate["sha256"]}
@@ -148,18 +203,20 @@ class PublicationManifestTest(unittest.TestCase):
                 "seeded_texts": ["acceptance-before-upgrade-host", "acceptance-before-upgrade-guest"],
                 "attachment": {"caption": "acceptance-upgrade-photo",
                                "rgb_samples": [[255, 165, 0]] * 9},
-                "reaction": True, "setting": "text_in_notifications=true",
+                "reaction": True, "setting": "pause_in_background=true",
                 "recent_room_sha256": "e" * 64,
                 "settings_reopened": True, "rooms_reopened": True,
             }
             phases = {
                 "reopen": {"roles": {
                     name: {**identities[name], "data_items": list(all_items),
-                           "pid": 301 + index, "observations": copy.deepcopy(observations)}
+                           "pid": 301 + index,
+                           "observations": {**copy.deepcopy(observations), "phase": "reopen"}}
                     for index, name in enumerate(("host", "guest"))}},
                 "restart": {"roles": {
                     name: {**identities[name], "data_items": list(all_items),
-                           "pid": 401 + index, "observations": copy.deepcopy(observations)}
+                           "pid": 401 + index,
+                           "observations": {**copy.deepcopy(observations), "phase": "restart"}}
                     for index, name in enumerate(("host", "guest"))}},
             }
             if not legacy:
@@ -209,7 +266,7 @@ class PublicationManifestTest(unittest.TestCase):
             "U-03": {"text_bidirectional": True},
             "C-01": {"invalid_code_rejected": True, "retry_joined": True, "qr_fixture": qr},
             "C-02": {"wifi_denial_ui": True, "camera_denied": True, "retry_joined": True},
-            "C-03": {"approval_dismissed": True, "approval_timeout_observed_s": 50.0,
+            "C-03": {"approval_dismissed": True, "approval_timeout_observed_s": 60.0,
                      "automatic_retry_observed": True, "retry_joined": True,
                      "join_process_death_reopened_home": True,
                      "approval_attempts": [{"attempt": 1, "outcome": "dismissed"},
@@ -310,7 +367,8 @@ class PublicationManifestTest(unittest.TestCase):
                          "card_resource_id": "com.android.systemui:id/expandableNotificationRow",
                          "card_binding": "title",
                           "card_title_sha256": "d" * 64, "record_title_sha256": "d" * 64,
-                         "card_text_sha256": "e" * 64, "public_text_observed": True,
+                         "card_text_sha256": hashlib.sha256(PUBLIC_NOTIFICATION_TEXT.encode("utf-8")).hexdigest(),
+                         "public_text_observed": True,
                          "card_bounds": [0, 0, 1080, 200],
                          "private_text_observed": False,
                      },
@@ -347,13 +405,14 @@ class PublicationManifestTest(unittest.TestCase):
         }
 
     def command(self, repo, *args):
+        env = {**os.environ, **getattr(self, "tool_env", {})}
         return subprocess.run([sys.executable, str(MANIFEST), *args], cwd=repo,
-                              capture_output=True, text=True)
+                              capture_output=True, text=True, env=env)
 
     def create_args(self, apk, aab, mapping, record, acceptance):
         return ["create", "--apk", str(apk), "--aab", str(aab), "--mapping", str(mapping),
                 "--build-record", str(record), "--acceptance", str(acceptance),
-                "--version", "2.4.2", "--version-code", "38", "--certificate", "a" * 64]
+                "--version", "2.4.2", "--version-code", "38", "--certificate", self.certificate]
 
     def test_annotated_tag_binds_candidate_build_record_and_acceptance(self):
         repo, commit, apk, aab, mapping, record, acceptance = self.make_repo()
@@ -369,7 +428,7 @@ class PublicationManifestTest(unittest.TestCase):
         git = lambda *args: subprocess.check_output(["git", *args], cwd=repo, text=True).strip()
         git("tag", "v2.4.2")
         verify_args = ["verify-tag", "--apk", str(apk), "--version", "2.4.2",
-                       "--version-code", "38", "--certificate", "a" * 64]
+                       "--version-code", "38", "--certificate", self.certificate]
         self.assertNotEqual(self.command(repo, *verify_args).returncode, 0)
         git("tag", "-d", "v2.4.2")
         git("tag", "-a", "v2.4.2", "-m", first.stdout.strip())
@@ -410,8 +469,13 @@ class PublicationManifestTest(unittest.TestCase):
         fixtures = repo / "fixtures"
         fixtures.mkdir()
         (fixtures / "app-release.apk").write_bytes(b"apk-fixture")
+        signature_block, certificate = jar_signature_fixture(b"isolated-release-certificate")
+        tools_dir = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tools_dir, True)
+        tool_env = write_fake_tools(tools_dir, certificate)
         with zipfile.ZipFile(fixtures / "app-release.aab", "w") as bundle:
             bundle.writestr(R8_MAPPING, b"mapping-fixture")
+            bundle.writestr("META-INF/CERT.RSA", signature_block)
         (fixtures / "mapping.txt").write_bytes(b"mapping-fixture")
         (fixtures / "app-debug.apk").write_bytes(b"debug-app-fixture")
         (fixtures / "app-debug-androidTest.apk").write_bytes(b"debug-tests-fixture")
@@ -443,7 +507,7 @@ class PublicationManifestTest(unittest.TestCase):
         commit = git("rev-parse", "HEAD")
         record = repo / "dist" / "build.json"
         build_args = [sys.executable, str(BUILD_RECORD), "build", "--output", str(record),
-                      "--version", "2.4.2", "--version-code", "38", "--certificate", "a" * 64]
+                      "--version", "2.4.2", "--version-code", "38", "--certificate", certificate]
         built = subprocess.run(build_args, cwd=repo, capture_output=True, text=True)
         self.assertEqual(built.returncode, 0, built.stderr)
         completed = json.loads(record.read_text(encoding="utf-8"))
@@ -462,6 +526,7 @@ class PublicationManifestTest(unittest.TestCase):
             ("apk/androidTest/debug/app-debug-androidTest.apk", b"debug-tests-fixture"),
         ):
             self.assertEqual(data, (outputs / relative).read_bytes())
+        self.tool_env = tool_env
         receipt = self.valid_report(artifact_bytes(b"apk-fixture"), artifact_bytes(b"debug-app-fixture"),
                                     artifact_bytes(b"debug-tests-fixture"), commit)
         acceptance = repo / "dist" / "acceptance.json"
@@ -471,7 +536,7 @@ class PublicationManifestTest(unittest.TestCase):
             "--aab", str(outputs / "bundle/release/app-release.aab"),
             "--mapping", str(outputs / "mapping/release/mapping.txt"),
             "--build-record", str(record), "--acceptance", str(acceptance),
-            "--version", "2.4.2", "--version-code", "38", "--certificate", "a" * 64,
+            "--version", "2.4.2", "--version-code", "38", "--certificate", certificate,
         )
         self.assertEqual(created.returncode, 0, created.stderr)
         manifest = json.loads(created.stdout)
@@ -668,6 +733,129 @@ class PublicationManifestTest(unittest.TestCase):
             os.utime(path, (started - 10,) * 2)
             with self.assertRaisesRegex(ValueError, "predates the build record"):
                 fresh_artifact(path, started)
+
+
+    def test_release_artifact_verification_checks_aab_package_version_and_certificates(self):
+        with tempfile.TemporaryDirectory() as directory:
+            directory = Path(directory)
+            apk = directory / "app.apk"
+            aab = directory / "app.aab"
+            apk.write_bytes(b"apk")
+            block, certificate = jar_signature_fixture(b"manifest-certificate")
+            with zipfile.ZipFile(aab, "w") as bundle:
+                bundle.writestr(R8_MAPPING, b"mapping")
+                bundle.writestr("META-INF/CERT.RSA", block)
+            manifest_xml = ('<manifest xmlns:android="http://schemas.android.com/apk/res/android" '
+                            'package="dev.trainchat" android:versionCode="38" '
+                            'android:versionName="2.4.2"/>')
+
+            def runner(package="dev.trainchat", code="38", name="2.4.2",
+                       apk_cert=certificate, aab_verified=True, apk_output=None):
+                def execute(tool, args):
+                    if tool == "bundletool":
+                        return manifest_xml.replace('package="dev.trainchat"', f'package="{package}"') \
+                            .replace('versionCode="38"', f'versionCode="{code}"') \
+                            .replace('versionName="2.4.2"', f'versionName="{name}"')
+                    if tool == "apksigner":
+                        return apk_output or f"Signer #1 certificate SHA-256 digest: {apk_cert}"
+                    if tool == "jarsigner":
+                        return "jar verified." if aab_verified else "jar is unsigned."
+                    raise AssertionError(tool)
+                return execute
+
+            self.assertEqual(
+                aab_certificate_sha256(aab, runner=runner()),
+                certificate,
+            )
+            verify_release_artifacts(apk, aab, "2.4.2", 38, certificate, runner=runner())
+            for bad_runner, pattern in (
+                (runner(package="com.other"), "package"),
+                (runner(code="37"), "versionCode"),
+                (runner(name="2.4.3"), "versionName"),
+                (runner(aab_verified=False), "verification"),
+                (runner(apk_cert="f" * 64), "APK signing certificate"),
+                (runner(apk_output="no signer"), "exactly one certificate"),
+            ):
+                with self.subTest(pattern=pattern):
+                    with self.assertRaisesRegex(ValueError, pattern):
+                        verify_release_artifacts(apk, aab, "2.4.2", 38, certificate,
+                                                 runner=bad_runner)
+            with self.assertRaisesRegex(ValueError, "exactly one certificate"):
+                apk_certificate_sha256(apk, runner=runner(
+                    apk_output=f"Signer #1 certificate SHA-256 digest: {certificate}\n"
+                               "Signer #2 certificate SHA-256 digest: " + "f" * 64))
+
+    def test_acceptance_debug_artifacts_scans_n01_fixture(self):
+        app = {"bytes": 10, "sha256": "a" * 64}
+        tests = {"bytes": 20, "sha256": "b" * 64}
+        report = {"rows": {
+            "N-01": {"result": "passed", "checks": {"stale_action_fixture": {
+                "app": app, "tests": tests}}},
+            "C-01": {"result": "incomplete", "checks": {}},
+            "L-01": {"result": "incomplete", "checks": {}},
+        }}
+        self.assertEqual(acceptance_debug_artifacts(report), (app, tests))
+
+    def test_acceptance_rejects_mutated_aab_manifest_and_certificate(self):
+        repo, commit, apk, aab, mapping, record, acceptance = self.make_repo()
+        original = aab.read_bytes()
+        # Replace the bundled fake manifest with a wrong version via tool env.
+        write_fake_tools(Path(self.tool_env["TRAINCHAT_BUNDLETOOL"]).parent,
+                         self.certificate, version_name="2.4.3")
+        result = self.command(repo, *self.create_args(apk, aab, mapping, record, acceptance))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("versionName", result.stderr)
+        self.assertTrue(aab.read_bytes() == original)
+
+    def test_build_record_validates_timestamp_order_and_windows_log_paths(self):
+        from release_build_record import validate_completed_record
+        record = {
+            "schema": 1, "source_commit": "a" * 40, "version": "2.4.2", "version_code": 38,
+            "certificate_sha256": "b" * 64, "clean": True, "toolchain": {},
+            "started_at": "2026-12-24T10:00:00+00:00",
+            "finished_at": "2026-12-24T10:05:00+00:00",
+            "build_log": r"C:\builds\gradle.log",
+            "build_log_artifact": {"bytes": 18, "sha256": "c" * 64},
+            "artifacts": {
+                kind: {"bytes": 1, "sha256": "d" * 64}
+                for kind in ("apk", "aab", "mapping")
+            },
+        }
+        validate_completed_record(record)
+        broken = copy.deepcopy(record)
+        broken["finished_at"] = "2026-12-24T09:59:59+00:00"
+        with self.assertRaisesRegex(ValueError, "predates started_at"):
+            validate_completed_record(broken)
+        remote = copy.deepcopy(record)
+        remote["build_log"] = "https://ci.example.invalid/gradle.log"
+        remote["build_log_artifact"] = None
+        validate_completed_record(remote)
+        remote["build_log"] = "http://ci.example.invalid/gradle.log"
+        with self.assertRaisesRegex(ValueError, "HTTPS"):
+            validate_completed_record(remote)
+        from release_build_record import build_log_artifact
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory) / "gradle.log"
+            log.write_text("BUILD SUCCESSFUL\n", encoding="utf-8")
+            resolved = str(log.resolve())
+            if os.name == "nt":
+                self.assertRegex(resolved, r"^[A-Za-z]:\\")
+            started = datetime.now().timestamp() - 10
+            finished = datetime.now().timestamp() + 10
+            self.assertEqual(18, build_log_artifact(resolved, started, finished)["bytes"])
+
+    def test_fresh_artifact_rejects_future_modification_time(self):
+        from release_build_record import FRESHNESS_TOLERANCE_SECONDS, fresh_artifact
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "artifact.apk"
+            path.write_bytes(b"artifact")
+            started = 1_700_000_000.0
+            finished = started + 60
+            os.utime(path, (finished + FRESHNESS_TOLERANCE_SECONDS / 2,) * 2)
+            fresh_artifact(path, started, finished)
+            os.utime(path, (finished + FRESHNESS_TOLERANCE_SECONDS + 10,) * 2)
+            with self.assertRaisesRegex(ValueError, "after the build finished"):
+                fresh_artifact(path, started, finished)
 
 
 class ApkVerifierTest(unittest.TestCase):

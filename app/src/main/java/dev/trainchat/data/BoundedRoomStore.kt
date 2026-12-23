@@ -510,6 +510,7 @@ internal class BoundedRoomStore(
 
     @Synchronized
     fun unreadCount(roomId: String): Int? {
+        if (roomId in migrationPendingRooms) return null
         val manifest = readManifestIfPresent(roomDir(roomId)) ?: return 0
         return manifest.entries.count { it.unread }
     }
@@ -732,11 +733,18 @@ internal class BoundedRoomStore(
             } ?: return HistoryLoad.Empty
             if (document.roomId != roomId) return HistoryLoad.Empty
             val messages = tail.toList()
+            // The legacy source is still authoritative until a later migration
+            // commits. Keep mutations disabled instead of reporting false success.
+            migrationPendingRooms += roomId
+            pendingLegacySource[roomId] = source
+            pendingLegacyCount[roomId] = document.messageCount
             HistoryLoad.Loaded(
                 messages = messages,
                 migrationPending = true,
+                // The legacy tail has no paged cursor to continue from: never
+                // advertise older pages that loadOlder cannot resolve.
                 oldestCursor = null,
-                hasOlder = document.messageCount > messages.size,
+                hasOlder = false,
                 totalCount = document.messageCount,
                 unreadCount = messages.count { !it.isMine && !it.isSystem && it.status != MessageStatus.Read },
             )

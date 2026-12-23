@@ -80,6 +80,8 @@ class ChatRepository(
     private val systemText: (dev.trainchat.proto.SystemEventKind, String?) -> String = ChatInbox::defaultSystemText,
     /** Identity of the peer currently in the room; tags queued outgoing records. */
     private val currentPeerKey: () -> String? = { null },
+    /** Full 256-bit room binding used in signed payloads (empty -> short history room id). */
+    private val signingRoomId: () -> String = { "" },
 ) : ChatNotificationState {
     init {
         require(maxTrackedIds > 0) { "maxTrackedIds должен быть положительным" }
@@ -143,6 +145,7 @@ class ChatRepository(
             override fun onRoomSwitched(room: String) {
                 // Подписи привязаны к комнате: транспорт проверяет их тем же id.
                 transport.setRoomId(room)
+                (transport as? SwitchableTransport)?.setSigningRoomId(signingRoomId().ifBlank { room })
                 lastTypingSentAt = -10_000L
                 _messages.value = emptyList()
                 _unread.value = 0
@@ -302,6 +305,11 @@ class ChatRepository(
                 if (!isCurrentSession(session)) return@withLock false
                 val current = findMessageInSession(session, messageId) ?: return@withLock false
                 if (key in current.reactionKeys) return@withLock true
+                if (current.reactionKeys.size >= MAX_REACTION_KEYS ||
+                    current.reactions.size >= MAX_REACTION_KEYS
+                ) {
+                    return@withLock false
+                }
                 val reactions = current.reactions.toMutableMap()
                 reactions[emoji] = (reactions[emoji] ?: 0) + 1
                 val updated = current.copy(
@@ -360,7 +368,11 @@ class ChatRepository(
         (scope.coroutineContext[ContinuationInterceptor] as? CoroutineDispatcher)
             ?.takeUnless { it is MainCoroutineDispatcher }
             ?: Dispatchers.IO
-    private val signing = ChatMessageSigning(identity, signingDispatcher) { roomId.orEmpty() }
+    private val signing = ChatMessageSigning(identity, signingDispatcher) { signingRoom() }
+
+    private fun signingRoom(session: ChatSessionSnapshot? = null): String = signingRoomId().ifBlank {
+        (session?.roomId ?: roomId).orEmpty()
+    }
 
     private fun captureSession(): ChatSessionSnapshot? = ChatSessionSnapshot(roomId, historyGeneration).takeIf { isChatReady(it.roomId) }
 
@@ -375,6 +387,7 @@ class ChatRepository(
         markAllRead: Boolean = false,
         revivedIds: Set<String> = emptySet(),
         markReadIds: Set<String>? = null,
+        upserts: List<ChatMessage> = emptyList(),
     ): Boolean {
         if (!history.isPendingMode()) return true
         val room = session.roomId ?: return true
@@ -386,6 +399,7 @@ class ChatRepository(
             markAllRead = markAllRead,
             revivedIds = revivedIds,
             markReadIds = markReadIds,
+            upserts = upserts,
         )
     }
 
@@ -401,6 +415,7 @@ class ChatRepository(
         return saved && isCurrentSession(session)
     }
 
+    @Suppress("NestedBlockDepth", "ReturnCount")
     private suspend fun commitChange(
         session: ChatSessionSnapshot,
         nextWindow: List<ChatMessage>,
@@ -410,7 +425,35 @@ class ChatRepository(
         markReadIds: Set<String>? = null,
     ): Boolean {
         if (history.isPendingMode()) {
-            if (!persistPendingForSession(session, nextWindow, deletes, markAllRead, markReadIds = markReadIds)) return false
+            val pendingSaved = persistPendingForSession(
+                session,
+                nextWindow,
+                deletes,
+                markAllRead,
+                markReadIds = markReadIds,
+                upserts = upserts,
+            )
+            if (!pendingSaved) {
+                if (!isCurrentSession(session)) return false
+                // Activation may have published and cleared the overlay while
+                // this mutation was waiting. Fall back to the paged store instead
+                // of reporting failure and dropping the accepted change.
+                if (history.isPendingMode()) return false
+                val paged = store?.pagedStoreOrNull
+                val room = session.roomId
+                if (paged != null && room != null) {
+                    if ((upserts.isNotEmpty() || deletes.isNotEmpty()) &&
+                        !persistPaged(session, upserts, deletes)
+                    ) {
+                        return false
+                    }
+                    if (markAllRead) {
+                        if (!history.markAllReadPaged(room, session.generation)) return false
+                    } else if (markReadIds != null && !history.markReadPaged(room, session.generation, markReadIds)) {
+                        return false
+                    }
+                }
+            }
         } else if (store?.pagedStoreOrNull != null) {
             if (!persistPaged(session, upserts, deletes)) return false
         }
@@ -423,12 +466,22 @@ class ChatRepository(
     private suspend fun findMessageInSession(session: ChatSessionSnapshot, id: String): ChatMessage? {
         if (!isCurrentSession(session)) return null
         _messages.value.firstOrNull { it.id == id }?.let { return it }
-        // Even in pending mode the base paged record is authoritative for
-        // duplicates: ignoring it would let a retried incoming record overwrite
-        // a stored Read status or a completed photo attachment on flush.
-        val paged = store?.pagedStoreOrNull ?: return null
         val room = session.roomId ?: return null
-        val found = withContext(storageDispatcher) { paged.findById(room, id) } ?: return null
+        // In pending mode an overlay record may carry a newer edit/reaction/photo
+        // for a row outside the loaded window; merge it over the authoritative base
+        // so stored Read status and a completed attachment are never lost.
+        val pending = history.findPendingRecord(room, session.generation, id)
+        val paged = store?.pagedStoreOrNull
+        val stored = if (paged != null) {
+            withContext(storageDispatcher) { paged.findById(room, id) }
+        } else {
+            null
+        }
+        val found = when {
+            pending != null && stored != null -> history.mergeOverBase(stored, pending)
+            pending != null -> pending
+            else -> stored
+        } ?: return null
         return found.takeIf { isCurrentSession(session) }
     }
 
@@ -627,7 +680,7 @@ class ChatRepository(
                         senderId = localId,
                         senderName = safeLocalName,
                     ),
-                    forRoom = session.roomId.orEmpty(),
+                    forRoom = signingRoom(session),
                 ),
             )
             ensureCurrentSession(session)
@@ -695,7 +748,7 @@ class ChatRepository(
                             data = part,
                             senderId = localId,
                         ),
-                        forRoom = session.roomId.orEmpty(),
+                        forRoom = signingRoom(session),
                     )
                 }
             }
@@ -715,7 +768,7 @@ class ChatRepository(
                         senderId = localId,
                         senderName = safeLocalName,
                     ),
-                    forRoom = session.roomId.orEmpty(),
+                    forRoom = signingRoom(session),
                 ),
             )
             chunks.forEach { chunk ->
@@ -924,7 +977,7 @@ class ChatRepository(
         return try {
             ensureCurrentSession(session)
             transport.send(
-                signing.sign(ChatEdit(id = id, text = trimmed, senderId = localId), forRoom = session.roomId.orEmpty()),
+                signing.sign(ChatEdit(id = id, text = trimmed, senderId = localId), forRoom = signingRoom(session)),
             )
             ensureCurrentSession(session)
             true
@@ -971,18 +1024,22 @@ class ChatRepository(
         // Pending/overlay-режим: очередь может лежать и в базовом хранилище, и
         // в окне. Объединяем оба источника, не теряя записи до публикации истории.
         (inMemoryIds + storedIds).distinct().forEach { id ->
-            if (isCurrentSession(session)) retryInSession(id, session)
+            if (isCurrentSession(session)) retryInSession(id, session, manual = false)
         }
     }
 
     /** Повторная отправка «не отправленного» сообщения. */
     suspend fun retry(id: String): Boolean {
         val session = captureSession() ?: return false
-        return retryInSession(id, session)
+        return retryInSession(id, session, manual = true)
     }
 
-    @Suppress("ReturnCount")
-    private suspend fun retryInSession(id: String, session: ChatSessionSnapshot): Boolean {
+    @Suppress("ReturnCount", "LongParameterList")
+    private suspend fun retryInSession(
+        id: String,
+        session: ChatSessionSnapshot,
+        manual: Boolean,
+    ): Boolean {
         if (!isCurrentSession(session)) return false
         val found = findMessageInSession(session, id) ?: return false
         if (!found.isMine ||
@@ -993,6 +1050,16 @@ class ChatRepository(
                 MessageStatus.Delivered,
             )
         ) {
+            return false
+        }
+        // Queue ownership: a queued record addressed to a previous peer must
+        // never be delivered to a replacement guest, even via manual Retry.
+        val recipient = currentPeerKey()
+        if (found.recipientKey == null) {
+            // Legacy record without queue ownership: manual retry may assign the
+            // current peer, but automatic retry never forwards it to a live peer.
+            if (!manual && recipient != null) return false
+        } else if (recipient == null || found.recipientKey != recipient) {
             return false
         }
         if (found.imageBase64?.let { image ->
@@ -1020,7 +1087,7 @@ class ChatRepository(
                                 data = part,
                                 senderId = localId,
                             ),
-                            forRoom = session.roomId.orEmpty(),
+                            forRoom = signingRoom(session),
                         )
                     }
                 }
@@ -1036,7 +1103,7 @@ class ChatRepository(
                             senderId = localId,
                             senderName = safeLocalName,
                         ),
-                        forRoom = session.roomId.orEmpty(),
+                        forRoom = signingRoom(session),
                     ),
                 )
                 chunks.forEach { chunk ->
@@ -1055,7 +1122,7 @@ class ChatRepository(
                             senderId = localId,
                             senderName = safeLocalName,
                         ),
-                        forRoom = session.roomId.orEmpty(),
+                        forRoom = signingRoom(session),
                     ),
                 )
             }
@@ -1077,34 +1144,36 @@ class ChatRepository(
     @Suppress("ReturnCount")
     suspend fun delete(id: String): Boolean {
         val session = captureSession() ?: return false
-        val message = stateMutex.withLock {
+        val current = stateMutex.withLock {
             if (!isCurrentSession(session)) return@withLock null
-            val current = findMessageInSession(session, id) ?: return@withLock null
+            findMessageInSession(session, id) ?: return@withLock null
+        } ?: return false
+        // Send the peer delete before committing locally: a failed transport
+        // must not delete and then resurrect the record at the end of the window.
+        if (current.isMine) {
+            try {
+                ensureCurrentSession(session)
+                transport.send(
+                    signing.sign(ChatDelete(id = id, senderId = localId), forRoom = signingRoom(session)),
+                )
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Throwable) {
+                return false
+            }
+        }
+        return stateMutex.withLock {
+            if (!isCurrentSession(session)) return@withLock false
             val before = _messages.value
             val next = before.filterNot { it.id == id }
-            if (!commitChange(session, next, deletes = setOf(id))) return@withLock null
+            if (!commitChange(session, next, deletes = setOf(id))) return@withLock false
             if (before.any { it.id == id }) _messages.value = next
             inbox.removePendingImage(id)
             if (!current.isMine && current.isUnreadIncoming()) {
                 _unread.value = (_unread.value - 1).coerceAtLeast(0)
             }
-            current
-        } ?: return false
-        if (message.isMine) {
-            try {
-                if (!isCurrentSession(session)) return false
-                transport.send(
-                    signing.sign(ChatDelete(id = id, senderId = localId), forRoom = session.roomId.orEmpty()),
-                )
-            } catch (cancelled: CancellationException) {
-                withContext(NonCancellable) { restorePendingSnapshot(session, listOf(message)) }
-                throw cancelled
-            } catch (_: Throwable) {
-                restorePendingSnapshot(session, listOf(message))
-                return false
-            }
+            true
         }
-        return isCurrentSession(session)
     }
 
     private fun removeMessage(id: String) {
@@ -1127,6 +1196,11 @@ class ChatRepository(
                 alreadyReacted = true
                 return@withLock true
             }
+            if (current.reactionKeys.size >= MAX_REACTION_KEYS ||
+                current.reactions.size >= MAX_REACTION_KEYS
+            ) {
+                return@withLock false
+            }
             val reactions = current.reactions.toMutableMap()
             reactions[emoji] = (reactions[emoji] ?: 0) + 1
             val updated = current.copy(
@@ -1145,7 +1219,7 @@ class ChatRepository(
         return try {
             ensureCurrentSession(session)
             transport.send(
-                signing.sign(Reaction(id, emoji, senderId = localId, senderName = safeLocalName), forRoom = session.roomId.orEmpty()),
+                signing.sign(Reaction(id, emoji, senderId = localId, senderName = safeLocalName), forRoom = signingRoom(session)),
             )
             ensureCurrentSession(session)
             true
@@ -1159,26 +1233,6 @@ class ChatRepository(
             rollbackReaction(session, id, emoji, reactionKey)
             inbox.forgetLocalReaction(id, emoji)
             false
-        }
-    }
-
-    private suspend fun restorePendingSnapshot(session: ChatSessionSnapshot, restoreRecords: List<ChatMessage>) {
-        stateMutex.withLock {
-            if (!isCurrentSession(session) || restoreRecords.isEmpty()) return@withLock
-            val snapshot = _messages.value
-            val restored = snapshot.toMutableList()
-            for (record in restoreRecords) {
-                if (restored.any { it.id == record.id }) continue
-                restored += record
-            }
-            val revivedIds = restoreRecords.mapTo(mutableSetOf()) { it.id }
-            val next = restored.toList()
-            if (history.isPendingMode()) {
-                if (!persistPendingForSession(session, next, revivedIds = revivedIds)) return@withLock
-            } else if (store?.pagedStoreOrNull != null) {
-                if (!persistPaged(session, upserts = restoreRecords)) return@withLock
-            }
-            _messages.value = next
         }
     }
 
@@ -1350,6 +1404,7 @@ class ChatRepository(
         const val PERSIST_DEBOUNCE_MS = 3_000L
         const val IMAGE_CHUNK_BYTES = 40_000
         const val MAX_PENDING_IMAGES = 8
+        const val MAX_REACTION_KEYS = 64
         const val MAX_IMAGE_BASE64 = 240_000
         const val TYPING_SEND_INTERVAL_MS = 2_000L
         const val TYPING_STOP_MS = 3_000L

@@ -164,6 +164,9 @@ internal class ChatInbox(
         if ((wire.senderId?.length ?: 0) > MAX_ID_CHARS) return
         if (wire.senderName != null && wire.senderName.length > dev.trainchat.proto.MAX_DEVICE_NAME_CHARS) return
         if (wire.senderKey != null && wire.senderKey.length > MAX_SENDER_KEY_CHARS) return
+        // A frame cannot be both a complete inline photo and a chunked header:
+        // accepting both would leave an orphan assembler slot until timeout.
+        if (wire.imageBase64 != null && wire.imageChunks != null) return
         if (wire.imageChunks != null && wire.imageChunks !in 1..MAX_IMAGE_CHUNKS) return
         val chunkCount = wire.imageChunks
         if (chunkCount != null && (wire.senderId.isNullOrBlank() || wire.senderKey.isNullOrBlank())) return
@@ -279,9 +282,10 @@ internal class ChatInbox(
         // Правку подтверждает только автор: legacy-сообщения без senderId
         // из сети не редактируются, иначе любой участник переписал бы их всем.
         if (message.senderId.isNullOrBlank() || edit.senderId != message.senderId) return
-        // Тот же id с новым ключом (переустановка/смена устройства) не правит
-        // историю старого ключа. Legacy-записи без сохранённого ключа — как раньше.
-        if (!message.senderKey.isNullOrBlank() && edit.senderKey != message.senderKey) return
+        // Авторство подтверждается всегда ключом подписи. Legacy-записи без
+        // сохранённого senderKey нельзя безопасно связать с отправителем:
+        // подделав deviceId, любой одобренный гость переписал бы чужую историю.
+        if (message.senderKey.isNullOrBlank() || edit.senderKey != message.senderKey) return
         host.editText(session, edit.id, edit.text)
     }
 
@@ -292,12 +296,13 @@ internal class ChatInbox(
         // Служебные сообщения («X присоединился») созданы без senderId:
         // иначе любой участник мог бы удалить или переписать их всем.
         if (message.isMine || message.isSystem) return
-        // Удаление подтверждает только автор; без автора из сети — не удаляем.
+        // Удаление подтверждает только автор; keyless legacy-записи из сети не удаляем.
         if (message.senderId.isNullOrBlank() || senderId != message.senderId) return
-        if (!message.senderKey.isNullOrBlank() && senderKey != message.senderKey) return
+        if (message.senderKey.isNullOrBlank() || senderKey != message.senderKey) return
         host.removeMessage(session, id)
     }
 
+    @Suppress("ReturnCount")
     private suspend fun onReaction(session: ChatSessionSnapshot, reaction: Reaction) {
         if (reaction.messageId.isBlank() || reaction.messageId.length > MAX_ID_CHARS) return
         if (reaction.emoji.isBlank() || reaction.emoji.length > 8) return
@@ -312,7 +317,14 @@ internal class ChatInbox(
         // Один участник — один голос: иначе повтор той же реакции бесконечно
         // накручивает счётчик.
         val key = "$senderId|${reaction.messageId}|${reaction.emoji}"
-        if (key in seenReactions) return
+        if (key in seenReactions || key in message.reactionKeys) return
+        // Ограничение хранимых реакций защищает запись от неограниченного роста:
+        // каждая новая реакция переписывает весь зашифрованный чанк.
+        if (message.reactionKeys.size >= ChatRepository.MAX_REACTION_KEYS ||
+            message.reactions.size >= ChatRepository.MAX_REACTION_KEYS
+        ) {
+            return
+        }
         if (host.addReaction(session, reaction.messageId, reaction.emoji, key)) {
             seenReactions.add(key)
         }

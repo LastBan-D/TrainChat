@@ -68,11 +68,17 @@ object SettingsStore {
             prefs?.edit()?.putString(KEY_MOVIE_NAME, value)?.commit()
         }
 
-    /** Позиция просмотра для конкретного фильма (0 — начинать сначала). */
-    fun resumePosition(uri: String): Long = synchronized(lock) {
+    /**
+     * Позиция просмотра для конкретного фильма (0 — начинать сначала).
+     * При известной [contentRevision] ключ привязан к версии содержимого:
+     * замена файла по тому же URI не наследует старую позицию.
+     */
+    fun resumePosition(uri: String, contentRevision: String? = null): Long = synchronized(lock) {
         val store = prefs ?: return@synchronized 0L
-        val stableKey = resumeKey(uri)
+        val revision = contentRevision?.takeIf { it.isNotBlank() }
+        val stableKey = resumeKey(uri, revision)
         if (store.contains(stableKey)) return@synchronized store.getLong(stableKey, 0L).coerceAtLeast(0L)
+        if (revision != null) return@synchronized 0L
 
         // Migrate the former hashCode key once; Java hash collisions made it
         // possible for two different videos to share a resume position.
@@ -83,11 +89,12 @@ object SettingsStore {
         oldValue
     }
 
-    fun setResumePosition(uri: String, positionMs: Long) {
+    fun setResumePosition(uri: String, positionMs: Long, contentRevision: String? = null) {
         synchronized(lock) {
             val store = prefs ?: return
+            val revision = contentRevision?.takeIf { it.isNotBlank() }
             store.edit()
-                .putLong(resumeKey(uri), positionMs.coerceAtLeast(0L))
+                .putLong(resumeKey(uri, revision), positionMs.coerceAtLeast(0L))
                 .remove("resume_${uri.hashCode()}")
                 .commit()
         }
@@ -133,9 +140,10 @@ object SettingsStore {
 
     private fun isInstallToken(value: String): Boolean = value.length == 32 && value.all { it in '0'..'9' || it in 'a'..'f' }
 
-    private fun resumeKey(uri: String): String {
+    private fun resumeKey(uri: String, contentRevision: String? = null): String {
+        val material = if (contentRevision.isNullOrBlank()) uri else "$uri\n$contentRevision"
         val digest = java.security.MessageDigest.getInstance("SHA-256")
-            .digest(uri.toByteArray(Charsets.UTF_8))
+            .digest(material.toByteArray(Charsets.UTF_8))
         return "resume_" + digest.joinToString("") { "%02x".format(it.toInt() and 0xFF) }
     }
 
@@ -216,6 +224,16 @@ object SettingsStore {
         val store = prefs ?: return true
         val existing = store.getString("host_pin_$roomId", null)?.takeIf { it.isNotBlank() }
         if (existing != null) return existing == key
+        return store.edit().putString("host_pin_$roomId", key).commit()
+    }
+
+    /**
+     * Explicit key from a fresh v5 QR/history replaces a stale TOFU pin after the
+     * Hello proof already verified this key. Returns false only on storage failure.
+     */
+    fun pinHostKey(roomId: String, key: String): Boolean {
+        if (key.isBlank()) return false
+        val store = prefs ?: return true
         return store.edit().putString("host_pin_$roomId", key).commit()
     }
 

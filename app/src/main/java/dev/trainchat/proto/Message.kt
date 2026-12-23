@@ -144,6 +144,11 @@ data class MediaUpdate(
     val media: MediaInfo? = null,
     /** Optional hint for a peer that just became ready to request a fresh host anchor. */
     val requestAnchor: Boolean = false,
+    /** Authenticated author of the media claim (device id from Hello). */
+    val senderId: String? = null,
+    val senderKey: String? = null,
+    /** Подпись по [dev.trainchat.crypto.MessageSigner.mediaUpdatePayload]. */
+    val signature: String? = null,
 ) : Message()
 
 @Serializable

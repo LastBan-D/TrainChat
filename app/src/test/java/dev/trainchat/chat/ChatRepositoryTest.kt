@@ -6,6 +6,7 @@ import dev.trainchat.proto.ChatEdit
 import dev.trainchat.proto.ChatImageChunk
 import dev.trainchat.proto.ChatMessageWire
 import dev.trainchat.proto.Message
+import dev.trainchat.proto.Reaction
 import dev.trainchat.proto.Typing
 import dev.trainchat.test.installMainDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -310,14 +311,20 @@ class ChatRepositoryTest {
         runCurrent()
 
         transport.deliver(
-            ChatMessageWire(id = "their", text = "старое", sentAtMillis = 1L, senderId = "peer"),
+            ChatMessageWire(
+                id = "their",
+                text = "старое",
+                sentAtMillis = 1L,
+                senderId = "peer",
+                senderKey = "peer-key",
+            ),
         )
         runCurrent()
-        transport.deliver(ChatEdit(id = "their", text = "новое", senderId = "peer"))
+        transport.deliver(ChatEdit(id = "their", text = "новое", senderId = "peer", senderKey = "peer-key"))
         runCurrent()
         assertEquals("новое", repository.messages.value.single().text)
 
-        transport.deliver(ChatDelete(id = "their", senderId = "peer"))
+        transport.deliver(ChatDelete(id = "their", senderId = "peer", senderKey = "peer-key"))
         runCurrent()
         assertTrue(repository.messages.value.isEmpty())
     }
@@ -763,9 +770,17 @@ class ChatRepositoryTest {
         repository.start()
         runCurrent()
 
-        transport.deliver(ChatMessageWire(id = "m1", text = "старое", sentAtMillis = 1L, senderId = "peer"))
+        transport.deliver(
+            ChatMessageWire(
+                id = "m1",
+                text = "старое",
+                sentAtMillis = 1L,
+                senderId = "peer",
+                senderKey = "peer-key",
+            ),
+        )
         runCurrent()
-        transport.deliver(ChatEdit(id = "m1", text = "исправлено", senderId = "peer"))
+        transport.deliver(ChatEdit(id = "m1", text = "исправлено", senderId = "peer", senderKey = "peer-key"))
         runCurrent()
 
         assertEquals("исправлено", repository.messages.value.single().text)
@@ -808,9 +823,17 @@ class ChatRepositoryTest {
         repository.start()
         runCurrent()
 
-        transport.deliver(ChatMessageWire(id = "m1", text = "удалится", sentAtMillis = 1L, senderId = "peer"))
+        transport.deliver(
+            ChatMessageWire(
+                id = "m1",
+                text = "удалится",
+                sentAtMillis = 1L,
+                senderId = "peer",
+                senderKey = "peer-key",
+            ),
+        )
         runCurrent()
-        transport.deliver(ChatDelete(id = "m1", senderId = "peer"))
+        transport.deliver(ChatDelete(id = "m1", senderId = "peer", senderKey = "peer-key"))
         runCurrent()
 
         assertTrue(repository.messages.value.isEmpty())
@@ -823,12 +846,20 @@ class ChatRepositoryTest {
         repository.start()
         runCurrent()
 
-        transport.deliver(ChatMessageWire(id = "m1", text = "удалится", sentAtMillis = 1L, senderId = "peer"))
+        transport.deliver(
+            ChatMessageWire(
+                id = "m1",
+                text = "удалится",
+                sentAtMillis = 1L,
+                senderId = "peer",
+                senderKey = "peer-key",
+            ),
+        )
         runCurrent()
         assertEquals(1, repository.unread.value)
         assertEquals(MessageStatus.Delivered, repository.messages.value.single().status)
 
-        transport.deliver(ChatDelete(id = "m1", senderId = "peer"))
+        transport.deliver(ChatDelete(id = "m1", senderId = "peer", senderKey = "peer-key"))
         runCurrent()
 
         assertTrue(repository.messages.value.isEmpty())
@@ -2398,6 +2429,100 @@ class ChatRepositoryTest {
         } finally {
             Dispatchers.resetMain()
         }
+    }
+
+    @Test
+    fun `legacy keyless message cannot be edited or deleted by a forged sender`() = runTest {
+        val transport = FakeTransport()
+        val repository = ChatRepository(transport, backgroundScope)
+        repository.start()
+        runCurrent()
+
+        transport.deliver(ChatMessageWire(id = "legacy", text = "old", sentAtMillis = 1L, senderId = "old-peer"))
+        runCurrent()
+        // A different signing key cannot claim authorship of a keyless legacy row.
+        transport.deliver(ChatEdit(id = "legacy", text = "hacked", senderId = "old-peer", senderKey = "attacker"))
+        transport.deliver(ChatDelete(id = "legacy", senderId = "old-peer", senderKey = "attacker"))
+        runCurrent()
+
+        assertEquals("old", repository.messages.value.single().text)
+    }
+
+    @Test
+    fun `manual retry does not forward a message to a replacement peer`() = runTest {
+        val transport = FakeTransport()
+        var peer = "A|key-a"
+        val repository = ChatRepository(
+            transport = transport,
+            scope = backgroundScope,
+            clock = { 1_000L },
+            newId = { "secret-1" },
+            currentPeerKey = { peer },
+        )
+        repository.start()
+        runCurrent()
+        transport.failNextSend = true
+        repository.send("for A")
+        assertEquals("A|key-a", repository.messages.value.single().recipientKey)
+
+        peer = "B|key-b"
+        assertFalse(repository.retry("secret-1"))
+        assertTrue(transport.sent.none { it is ChatMessageWire })
+
+        peer = "A|key-a"
+        assertTrue(repository.retry("secret-1"))
+        assertTrue(transport.sent.any { it is ChatMessageWire && it.id == "secret-1" })
+    }
+
+    @Test
+    fun `photo header with both inline and chunked image is rejected`() = runTest {
+        val transport = FakeTransport()
+        val repository = ChatRepository(transport, backgroundScope)
+        repository.start()
+        runCurrent()
+
+        transport.deliver(
+            ChatMessageWire(
+                id = "both",
+                text = "caption",
+                sentAtMillis = 1L,
+                senderId = "peer",
+                senderKey = "peer-key",
+                imageBase64 = "QUJD",
+                imageChunks = 1,
+            ),
+        )
+        runCurrent()
+
+        assertTrue(repository.messages.value.isEmpty())
+        assertEquals(0, repository.pendingImageCount())
+    }
+
+    @Test
+    fun `reaction keys per message are bounded`() = runTest {
+        val transport = FakeTransport()
+        val repository = ChatRepository(transport, backgroundScope)
+        repository.start()
+        runCurrent()
+        transport.deliver(
+            ChatMessageWire(
+                id = "m1",
+                text = "text",
+                sentAtMillis = 1L,
+                senderId = "peer",
+                senderKey = "peer-key",
+            ),
+        )
+        runCurrent()
+
+        repeat(80) { index ->
+            transport.deliver(Reaction(messageId = "m1", emoji = "👍", senderId = "user-$index"))
+        }
+        runCurrent()
+
+        val message = repository.messages.value.single()
+        assertEquals(ChatRepository.MAX_REACTION_KEYS, message.reactionKeys.size)
+        assertEquals(ChatRepository.MAX_REACTION_KEYS, message.reactions["👍"])
     }
 
     @Test

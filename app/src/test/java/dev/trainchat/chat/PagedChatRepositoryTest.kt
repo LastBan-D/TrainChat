@@ -445,6 +445,11 @@ class PagedChatRepositoryTest {
             assertTrue(legacy.exists())
             assertNull(repository.send("rejected while migration pending"))
             assertTrue(transport.sent.isEmpty())
+            // Mutations must fail closed while the legacy source is still authoritative.
+            assertFalse(repository.delete("legacy-0"))
+            repository.markRead()
+            assertTrue(repository.messages.value.any { it.id == "legacy-0" })
+            assertTrue(repository.messages.value.none { it.status == MessageStatus.Read })
 
             failMoves = false
             cipher.failOnEncryptNumber = null
@@ -455,6 +460,61 @@ class PagedChatRepositoryTest {
             repository.flushNow()
             val fresh = EncryptedMessageStore(file = legacy, cipher = cipher, roomDirectory = root)
             assertEquals(listOf("legacy-0"), fresh.load("room-a").map { it.id })
+            repository.close()
+        } finally {
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test
+    fun `pending mutation for record outside loaded window survives flush`() = runTest {
+        val dispatcher = installMainDispatcher()
+        try {
+            val root = File(folder.root, "chat-history")
+            val legacy = File(folder.root, "history.enc")
+            val cipher = TestCipher()
+            val writerStore = EncryptedMessageStore(file = legacy, cipher = cipher, roomDirectory = root)
+            val seeded = (0 until 60).map { index ->
+                seedMessage("m$index").copy(senderKey = "peer-key", sentAtMillis = 1_000L + index)
+            }
+            assertTrue(writerStore.save("room-a", seeded))
+            val roomDir = root.listFiles()!!.single { it.isDirectory }
+            val manifest = File(roomDir, "manifest.enc")
+            val goodManifest = manifest.readBytes()
+            manifest.writeBytes(byteArrayOf(1, 2, 3, 4))
+            val store = EncryptedMessageStore(file = legacy, cipher = cipher, roomDirectory = root)
+            val transport = TestTransport()
+            val repository = ChatRepository(
+                transport = transport,
+                scope = backgroundScope,
+                clock = { 5_000L },
+                store = store,
+                isConnected = { true },
+                storageDispatcher = dispatcher,
+            )
+            repository.start()
+            repository.switchRoom("room-a")
+            runCurrent()
+            assertEquals(HistoryIssue.Read, repository.historyIssue.value)
+            assertNotNull(repository.send("pending before retry"))
+
+            manifest.writeBytes(goodManifest)
+            cipher.failOnEncryptNumber = cipher.encryptCalls + 1
+            repository.activateRoom()
+            runCurrent()
+            assertEquals(HistoryIssue.Save, repository.historyIssue.value)
+            assertTrue("m0 must be outside the loaded 50-message window", repository.messages.value.none { it.id == "m0" })
+
+            transport.deliver(ChatEdit(id = "m0", text = "edited old", senderId = "peer", senderKey = "peer-key"))
+            transport.deliver(Reaction(messageId = "m0", emoji = "👍", senderId = "peer"))
+            runCurrent()
+
+            cipher.failOnEncryptNumber = null
+            repository.flushNow()
+            runCurrent()
+            val flushed = store.findById("room-a", "m0")
+            assertEquals("edited old", flushed?.text)
+            assertEquals(1, flushed?.reactions?.get("👍"))
             repository.close()
         } finally {
             Dispatchers.resetMain()
@@ -671,8 +731,9 @@ class PagedChatRepositoryTest {
             assertTrue("later snapshot keeps mark-all-read", store.pending.markAllRead)
             assertEquals(setOf("a", "b"), store.pending.messages.map { it.id }.toSet())
 
-            // Legacy boolean read overlays keep covering records they already contained.
-            assertNull(store.pending.readIds)
+            // Legacy boolean read overlays keep covering records they already contained
+            // and freeze that boundary as explicit ids before newer records merge.
+            assertEquals(setOf("a", "b"), store.pending.readIds)
             assertTrue(persistence.persistPending("room-a", generation, listOf(a, b), markReadIds = setOf("a")))
             assertEquals(setOf("a", "b"), store.pending.readIds)
             store.pending = PendingChanges()
@@ -1620,7 +1681,8 @@ class PagedChatRepositoryTest {
             )
             gated.release.countDown()
             awaitReal(5_000) {
-                transport.sent.any { it is ChatMessageWire && it.id == "queued-1" }
+                transport.sent.any { it is ChatMessageWire && it.id == "queued-1" } &&
+                    raw.findById("room-a", "queued-1")?.status == MessageStatus.Sent
             }
             assertEquals(MessageStatus.Sent, raw.findById("room-a", "queued-1")?.status)
             repository.close()

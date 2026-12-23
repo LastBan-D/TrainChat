@@ -669,11 +669,12 @@ def main():
         report["preserved_data"] = [kind for kind in data_kinds(True) if kind in available]
         report["per_device_checks"] = {role: sorted(device_checks[role]) for role in ("host", "guest")}
 
-    def observe_phase():
+    def observe_phase(phase_name):
         data, history_observations = check_history(host, guest, args.photo)
         observations = {role: dict(history_observations[role]) for role in ("host", "guest")}
         for role, device in (("host", host), ("guest", guest)):
             observations[role].update(check_upgraded_data(device, role, report["seeded_room_sha256"]))
+            observations[role]["phase"] = phase_name
             reopen_chat_after_data_check(device, role)
             data[role] = set(data[role]) | {"settings", "recent rooms"}
             print(f"{role}: reopened Settings and the seeded recent room, then returned to Chat", flush=True)
@@ -709,7 +710,7 @@ def main():
                 device.install(args.candidate, upgrade=True)
                 installed(device, args.candidate_code, report["candidate"])
             restore(host, guest, restart_host=True)
-            phase_data, phase_observations, phase_pids = observe_phase()
+            phase_data, phase_observations, phase_pids = observe_phase("reopen")
             record_preserved(phase_data)
             exchange(host, guest, "acceptance-after-legacy-migration")
             identities = {role: installed(device, args.candidate_code, report["candidate"])
@@ -720,7 +721,7 @@ def main():
             host.stop()
             guest.stop()
             restore(host, guest, restart_host=True)
-            restart_data, restart_observations, restart_pids = observe_phase()
+            restart_data, restart_observations, restart_pids = observe_phase("restart")
             record_preserved(restart_data)
             identities = {role: installed(device, args.candidate_code, report["candidate"])
                           for role, device in (("host", host), ("guest", guest))}
@@ -765,7 +766,7 @@ def main():
         restore(host, guest, restart_host=True)
         for role, device in (("host", host), ("guest", guest)):
             installed(device, args.candidate_code, report["candidate"])
-        reopen_data, reopen_observations, reopen_pids = observe_phase()
+        reopen_data, reopen_observations, reopen_pids = observe_phase("reopen")
         record_preserved(reopen_data)
         identities = {role: installed(device, args.candidate_code, report["candidate"])
                       for role, device in (("host", host), ("guest", guest))}
@@ -775,7 +776,7 @@ def main():
         host.stop()
         guest.stop()
         restore(host, guest, restart_host=True)
-        restart_data, restart_observations, restart_pids = observe_phase()
+        restart_data, restart_observations, restart_pids = observe_phase("restart")
         record_preserved(restart_data)
         identities = {role: installed(device, args.candidate_code, report["candidate"])
                       for role, device in (("host", host), ("guest", guest))}

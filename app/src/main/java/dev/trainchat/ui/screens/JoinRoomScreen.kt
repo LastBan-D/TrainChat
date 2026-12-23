@@ -80,6 +80,10 @@ fun JoinRoomScreen(
     var roomCode by remember { mutableStateOf("") }
     var showAdvanced by rememberSaveable { mutableStateOf(false) }
     var lastPayload by remember { mutableStateOf<PairingPayload?>(null) }
+    // After rotation the remember-only payload is gone, but ConnectionManager
+    // keeps the current one (without writing PSK into saved state).
+    val connectionPayload by connection.lastPayload.collectAsState()
+    val currentPayload = lastPayload ?: connectionPayload
     var scannerKey by rememberSaveable { mutableIntStateOf(0) }
     val scrollScope = rememberCoroutineScope()
     val ipRequester = remember { BringIntoViewRequester() }
@@ -127,7 +131,7 @@ fun JoinRoomScreen(
     // уводит на Home, поэтому карточка ошибки — только для Failed.
     val hasError = status == ConnectionStatus.Failed
     val permissionDenied = permissions.permissionResolved && !permissions.wifiGranted && !hasError
-    val manualAddressAllowed = lastPayload?.hasWifi != true
+    val manualAddressAllowed = currentPayload?.hasWifi != true
 
     Column(
         modifier = Modifier
@@ -161,7 +165,7 @@ fun JoinRoomScreen(
                     TcStatusPill(status = status, peerName = peer?.name)
                 }
 
-                lastPayload?.let { payload ->
+                currentPayload?.let { payload ->
                     JoinNetworkLabel(hasWifi = payload.hasWifi)
                 }
 
@@ -215,7 +219,8 @@ fun JoinRoomScreen(
                 scanError?.let { JoinScanError(it) }
 
                 if (hasError) {
-                    val message = failure?.message ?: error ?: stringResource(R.string.common_error_join_failed)
+                    val message = failure?.message
+                        ?: stringResource(R.string.connection_failed_generic)
                     val needsPermission = failure?.kind in setOf(
                         ConnectionFailureKind.PERMISSION,
                         ConnectionFailureKind.LOCATION_OFF,
@@ -224,7 +229,7 @@ fun JoinRoomScreen(
                     JoinErrorCard(
                         message = message,
                         needsPermission = needsPermission,
-                        retryEnabled = lastPayload != null,
+                        retryEnabled = currentPayload != null,
                         onOpenSettings = permissions.openAppSettings,
                         onRetry = {
                             scanError = null
@@ -233,7 +238,7 @@ fun JoinRoomScreen(
                             if (!WifiPermissions.allGranted(context)) {
                                 permissions.requestWifi()
                             } else {
-                                lastPayload?.let { connection.join(it) }
+                                currentPayload?.let { connection.join(it) }
                             }
                         },
                     )
@@ -256,10 +261,10 @@ fun JoinRoomScreen(
                     ManualAddressForm(
                         manualIp = manualIp,
                         manualAddressAllowed = manualAddressAllowed,
-                        hasPayload = lastPayload != null,
+                        hasPayload = currentPayload != null,
                         fieldModifier = Modifier.scrollIntoViewOnFocus(ipRequester),
                         onChange = { manualIp = it },
-                        onJoin = { lastPayload?.let { connection.joinAt(it, manualIp) } },
+                        onJoin = { currentPayload?.let { connection.joinAt(it, manualIp) } },
                     )
                     RoomCodeForm(
                         roomCode = roomCode,

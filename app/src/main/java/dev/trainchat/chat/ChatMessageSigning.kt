@@ -7,6 +7,7 @@ import dev.trainchat.proto.ChatDelete
 import dev.trainchat.proto.ChatEdit
 import dev.trainchat.proto.ChatImageChunk
 import dev.trainchat.proto.ChatMessageWire
+import dev.trainchat.proto.MediaUpdate
 import dev.trainchat.proto.PlaybackCommand
 import dev.trainchat.proto.Reaction
 import kotlinx.coroutines.CoroutineDispatcher
@@ -66,6 +67,13 @@ internal class ChatMessageSigning(
             signature = identity.sign(canonicalPayload(roomId(), message)),
         )
     }
+
+    suspend fun sign(message: MediaUpdate, forRoom: String? = null): MediaUpdate = withContext(signingDispatcher) {
+        message.copy(
+            senderKey = identity.publicKeyBase64(),
+            signature = identity.sign(canonicalPayload(forRoom ?: roomId(), message)),
+        )
+    }
 }
 
 internal fun canonicalPayload(roomId: String, message: ChatMessageWire): ByteArray = MessageSigner.chatPayload(
@@ -121,4 +129,14 @@ internal fun canonicalPayload(roomId: String, message: PlaybackCommand): ByteArr
     senderId = message.senderId.orEmpty(),
     action = message.action.name,
     positionMs = message.positionMs,
+)
+
+internal fun canonicalPayload(roomId: String, message: MediaUpdate): ByteArray = MessageSigner.mediaUpdatePayload(
+    roomId = roomId,
+    senderId = message.senderId.orEmpty(),
+    name = message.media?.name,
+    sizeBytes = message.media?.sizeBytes,
+    durationMs = message.media?.durationMs,
+    sha256 = message.media?.sha256,
+    requestAnchor = message.requestAnchor,
 )

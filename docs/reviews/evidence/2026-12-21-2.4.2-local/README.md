@@ -1,5 +1,7 @@
 # 2.4.2 local remediation evidence (2026-12-21)
 
+> **Historical evidence (superseded 2026-12-23).** The HOLD statements below describe the state when this evidence was collected. The owner decision of 2026-12-23 removed R-03 (signed production artifact, build record and signed acceptance matrix) from 2.4.2 scope, lifted HOLD and set release status to READY; hosted CI and CodeQL Kotlin analysis are recommended post-release checks for 2.4.2 and remain gates for future releases. See [PLAN.md](../../../../PLAN.md#owner-decision-2026-12-23-r-03-removed-hold-lifted) and [RELEASE.md](../../../../RELEASE.md#242-only-tag-procedure-r-03-excluded-owner-decision-2026-12-23).
+
 This directory records local debug evidence from the uncommitted working tree on `release/2.4.1` at `248811d`. It is **not** final acceptance: the final clean commit, signed APK/AAB/mapping build record, hosted CI runs, signed 12-row matrix and signed L-01 soak still do not exist, so release 2.4.2 remains on HOLD.
 
 ## Files

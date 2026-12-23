@@ -15,19 +15,21 @@ internal class MediaPreparationCoordinator(
     private val scope: CoroutineScope,
     private val isConnected: () -> Boolean,
     private val markPlayed: (Uri) -> Unit,
-    private val resumePosition: (String) -> Long,
-    private val saveResumePosition: (String, Long) -> Unit,
+    private val resumePosition: (String, String?) -> Long,
+    private val saveResumePosition: (String, String?, Long) -> Unit,
 ) {
     private data class SelectionSnapshot(
         val uri: Uri?,
         val generation: Long,
         val name: String?,
         val player: ExoPlayer?,
+        val revision: String?,
     )
 
     private var boundPlayer: ExoPlayer? = null
     private var boundUri: String? = null
     private var boundGeneration: Long? = null
+    private var boundRevision: String? = null
 
     fun start() {
         scope.launch {
@@ -36,8 +38,9 @@ internal class MediaPreparationCoordinator(
                 MovieSelectionStore.contentGeneration,
                 MovieSelectionStore.name,
                 PlaybackController.player,
-            ) { uri, generation, name, player ->
-                SelectionSnapshot(uri, generation, name, player)
+                MovieSelectionStore.contentRevision,
+            ) { uri, generation, name, player, revision ->
+                SelectionSnapshot(uri, generation, name, player, revision)
             }.collect(::apply)
         }
         scope.launch {
@@ -59,7 +62,8 @@ internal class MediaPreparationCoordinator(
         val uriString = uri.toString()
         val sameBinding = boundPlayer === player &&
             boundUri == uriString &&
-            boundGeneration == snapshot.generation
+            boundGeneration == snapshot.generation &&
+            boundRevision == snapshot.revision
         if (sameBinding) {
             // Metadata-only rename: keep the media item, position and prepared state.
             return
@@ -67,7 +71,7 @@ internal class MediaPreparationCoordinator(
         if (boundPlayer === player && boundUri != null) {
             saveBoundPosition(player)
         }
-        val startPositionMs = if (!isConnected()) resumePosition(uriString) else 0L
+        val startPositionMs = if (!isConnected()) resumePosition(uriString, snapshot.revision) else 0L
         val submitted = PlaybackController.submit(
             player = player,
             uri = uriString,
@@ -79,6 +83,7 @@ internal class MediaPreparationCoordinator(
             boundPlayer = player
             boundUri = uriString
             boundGeneration = snapshot.generation
+            boundRevision = snapshot.revision
             markPlayed(uri)
         }
     }
@@ -88,6 +93,7 @@ internal class MediaPreparationCoordinator(
         boundPlayer = null
         boundUri = null
         boundGeneration = null
+        boundRevision = null
     }
 
     private fun saveBoundPosition(player: ExoPlayer?) {
@@ -96,6 +102,6 @@ internal class MediaPreparationCoordinator(
         val duration = runCatching { player.duration }.getOrDefault(0L)
         val position = runCatching { player.currentPosition }.getOrDefault(0L)
         val save = if (duration > 0 && position < duration - 5_000L) position else 0L
-        saveResumePosition(uri, save)
+        saveResumePosition(uri, boundRevision, save)
     }
 }

@@ -94,6 +94,15 @@ internal class SyncCoordinator(
             }
         }
         startSyncLoop()
+        // Don't keep a released ExoPlayer (and its listener graph) reachable
+        // from the app-scope coordinator after SystemUI/notification stopped it.
+        scope.launch {
+            PlaybackController.player.collect { player ->
+                if (player == null || (activePlayer != null && activePlayer !== player)) {
+                    activePlayer = null
+                }
+            }
+        }
 
         // Команды гостя: хост применяет у себя и сразу шлёт авторитетный якорь.
         scope.launch {
@@ -109,7 +118,9 @@ internal class SyncCoordinator(
                     restoreNormalSpeed(player)
                     return@collect
                 }
-                val safePosition = command.positionMs.coerceIn(0L, MAX_POSITION_MS)
+                val duration = runCatching { player.duration }.getOrDefault(0L)
+                val maxPosition = if (duration > 0) duration.coerceAtMost(MAX_POSITION_MS) else MAX_POSITION_MS
+                val safePosition = command.positionMs.coerceIn(0L, maxPosition)
                 RemoteControlGuard.markRemoteChange(
                     safePosition,
                     kind = if (command.action == PlaybackAction.SEEK) {
@@ -139,11 +150,9 @@ internal class SyncCoordinator(
 
                 bestEffort {
                     sync.publish(
-                        positionMs = when (command.action) {
-                            // seekTo асинхронно: currentPosition может быть ещё старым.
-                            PlaybackAction.SEEK -> safePosition
-                            else -> player.currentPosition.coerceIn(0L, MAX_POSITION_MS)
-                        },
+                        // Publish the clamped position actually held by the player;
+                        // SEEK is clamped to the known duration above.
+                        positionMs = player.currentPosition.coerceIn(0L, maxPosition),
                         playing = playbackIntent(player),
                     )
                 }

@@ -91,6 +91,27 @@ class SettingsStoreTest {
     }
 
     @Test
+    fun `explicit host signing key replaces a stale tofu pin`() {
+        val roomId = "rotate-pin-room-${System.nanoTime()}"
+        assertTrue(SettingsStore.pinHostKeyIfAbsent(roomId, "old-key"))
+        assertTrue(SettingsStore.pinHostKey(roomId, "new-key"))
+        assertEquals("new-key", SettingsStore.pinnedHostKey(roomId))
+        assertTrue(SettingsStore.pinHostKeyIfAbsent(roomId, "new-key"))
+        assertFalse(SettingsStore.pinHostKeyIfAbsent(roomId, "another-key"))
+    }
+
+    @Test
+    fun `resume position is keyed by content revision so a replaced file starts over`() {
+        val uri = "content://videos/replaced-${System.nanoTime()}"
+        SettingsStore.setResumePosition(uri, 1_200_000L, "revision-1")
+        assertEquals(1_200_000L, SettingsStore.resumePosition(uri, "revision-1"))
+        assertEquals(0L, SettingsStore.resumePosition(uri, "revision-2"))
+        SettingsStore.setResumePosition(uri, 30_000L, "revision-2")
+        assertEquals(30_000L, SettingsStore.resumePosition(uri, "revision-2"))
+        assertEquals(1_200_000L, SettingsStore.resumePosition(uri, "revision-1"))
+    }
+
+    @Test
     fun `audio offset survives a store re-read`() {
         SettingsStore.audioOffsetMs = 120L
         assertEquals(120L, SettingsStore.audioOffsetMs)

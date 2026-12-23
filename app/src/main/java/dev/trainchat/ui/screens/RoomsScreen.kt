@@ -62,6 +62,7 @@ fun RoomsScreen(
     state: RoomsStateHolder,
 ) {
     val status by state.connection.status.collectAsState()
+    val failure by state.connection.failure.collectAsState()
     val peer by state.connection.peer.collectAsState()
     val participants by state.connection.participants.collectAsState()
     val isHost = state.connection.isHost
@@ -146,7 +147,7 @@ fun RoomsScreen(
                             style = MaterialTheme.typography.titleMedium,
                         )
                         Text(
-                            text = state.connection.error.value
+                            text = failure?.message
                                 ?: stringResource(R.string.rooms_error_fallback),
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onErrorContainer,

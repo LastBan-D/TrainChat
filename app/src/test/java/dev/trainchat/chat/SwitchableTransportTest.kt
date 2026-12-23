@@ -130,10 +130,14 @@ class SwitchableTransportTest {
             host.anchorRequests.collect { requests += it }
         }
 
-        guestSession.send(MediaUpdate(media = media, requestAnchor = false))
+        guestSession.send(signedMediaUpdate(media, requestAnchor = false))
         runCurrent()
         assertTrue(requests.isEmpty())
-        guestSession.send(MediaUpdate(media = media, requestAnchor = true))
+        // Unsigned media updates are rejected: only the authenticated peer may claim media.
+        guestSession.send(MediaUpdate(media = media, requestAnchor = true, senderId = "guest"))
+        runCurrent()
+        assertTrue(requests.isEmpty())
+        guestSession.send(signedMediaUpdate(media, requestAnchor = true))
         runCurrent()
         assertEquals(1, requests.size)
         assertEquals(media, host.mediaForPeer("guest"))
@@ -216,6 +220,16 @@ class SwitchableTransportTest {
             transport.incoming.collect { if (it is ChatMessageWire) messages += it }
         }
         return messages
+    }
+
+    private fun signedMediaUpdate(media: MediaInfo, requestAnchor: Boolean): MediaUpdate {
+        val update = MediaUpdate(
+            media = media,
+            requestAnchor = requestAnchor,
+            senderId = "guest",
+            senderKey = SoftwareDeviceIdentity.publicKeyBase64(),
+        )
+        return update.copy(signature = SoftwareDeviceIdentity.sign(canonicalPayload("", update)))
     }
 
     private fun signed(id: String, author: String, identity: DeviceIdentity): ChatMessageWire {

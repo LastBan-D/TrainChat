@@ -1,4 +1,5 @@
 import copy
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -15,7 +16,10 @@ from release_matrix import (
     prepare_keyguard, restore_keyguard, return_to_player, send_remote_reply,
 )
 from release_report import validate_storage
-from release_report import PUBLISHED_BASELINES, load_policy, validate_report, validate_upgrade_runs
+from release_report import (
+    PUBLIC_NOTIFICATION_TEXT, PUBLISHED_BASELINES, load_policy, validate_report,
+    validate_upgrade_runs,
+)
 from release_acceptance import has_chat_composer, ensure_send_control
 
 
@@ -31,7 +35,9 @@ class ReleaseMatrixTest(unittest.TestCase):
                         SimpleNamespace(api=36, serial="emulator-5586"))
         self.roles = {"host": {"serial": "emulator-5584", "api": 31},
                       "guest": {"serial": "emulator-5586", "api": 36}}
-        self.evidence = Evidence(self.directory / "matrix.json", self.apk, self.devices, 38)
+        self.commit = "a" * 40
+        self.evidence = Evidence(self.directory / "matrix.json", self.apk, self.devices, 38,
+                                 source_commit=self.commit)
         self.app = {"bytes": 100, "sha256": "a" * 64}
         self.tests = {"bytes": 200, "sha256": "b" * 64}
 
@@ -102,6 +108,21 @@ class ReleaseMatrixTest(unittest.TestCase):
                                    "valid_context_dispatched": True}
                             for role in ROLES}}
 
+    def crash_evidence(self):
+        empty_digest = hashlib.sha256(b"").hexdigest()
+        return {
+            role: {
+                phase: {
+                    "window_start": "12-24 10:00:00.000",
+                    "window_end": "12-24 10:30:00.000",
+                    "events": [],
+                    "log_sha256": empty_digest,
+                }
+                for phase in ("soak", "restart")
+            }
+            for role in ROLES
+        }
+
     def soak(self):
         samples = []
         exchanges = []
@@ -129,6 +150,7 @@ class ReleaseMatrixTest(unittest.TestCase):
                                      for role in ROLES},
             "restart_samples": {role: {"pid": 501 + index, "pss_kib": 1200}
                                 for index, role in enumerate(ROLES)},
+            "crash_anr_evidence": self.crash_evidence(),
         }
 
     def row_checks(self, row):
@@ -139,7 +161,7 @@ class ReleaseMatrixTest(unittest.TestCase):
         if row == "C-02":
             return {"wifi_denial_ui": True, "camera_denied": True, "retry_joined": True}
         if row == "C-03":
-            return {"approval_dismissed": True, "approval_timeout_observed_s": 50.0,
+            return {"approval_dismissed": True, "approval_timeout_observed_s": 60.0,
                     "automatic_retry_observed": True, "retry_joined": True,
                     "join_process_death_reopened_home": True,
                     "approval_attempts": [{"attempt": 1, "outcome": "dismissed"},
@@ -248,7 +270,8 @@ class ReleaseMatrixTest(unittest.TestCase):
                          "card_resource_id": "com.android.systemui:id/expandableNotificationRow",
                          "card_binding": "title",
                           "card_title_sha256": "d" * 64, "record_title_sha256": "d" * 64,
-                         "card_text_sha256": "e" * 64, "public_text_observed": True,
+                         "card_text_sha256": hashlib.sha256(PUBLIC_NOTIFICATION_TEXT.encode("utf-8")).hexdigest(),
+                         "public_text_observed": True,
                          "card_bounds": [0, 0, 1080, 200],
                          "private_text_observed": False,
                      },
@@ -290,18 +313,20 @@ class ReleaseMatrixTest(unittest.TestCase):
             "seeded_texts": ["acceptance-before-upgrade-host", "acceptance-before-upgrade-guest"],
             "attachment": {"caption": "acceptance-upgrade-photo",
                            "rgb_samples": [[255, 165, 0]] * 9},
-            "reaction": True, "setting": "text_in_notifications=true",
+            "reaction": True, "setting": "pause_in_background=true",
             "recent_room_sha256": "e" * 64,
             "settings_reopened": True, "rooms_reopened": True,
         }
         phases = {
             "reopen": {"roles": {
                 name: {**identities[name], "data_items": list(all_items),
-                       "pid": 301 + index, "observations": copy.deepcopy(observations)}
+                       "pid": 301 + index,
+                       "observations": {**copy.deepcopy(observations), "phase": "reopen"}}
                 for index, name in enumerate(("host", "guest"))}},
             "restart": {"roles": {
                 name: {**identities[name], "data_items": list(all_items),
-                       "pid": 401 + index, "observations": copy.deepcopy(observations)}
+                       "pid": 401 + index,
+                       "observations": {**copy.deepcopy(observations), "phase": "restart"}}
                 for index, name in enumerate(("host", "guest"))}},
         }
         if not legacy:
@@ -347,6 +372,7 @@ class ReleaseMatrixTest(unittest.TestCase):
             "schema": 6,
             "candidate": copy.deepcopy(self.evidence.report["candidate"]),
             "version_code": 38,
+            "source_commit": self.commit,
             "scope": "fixture",
             "started_at": "2026-12-21T10:00:00+00:00",
             "roles": copy.deepcopy(self.roles),
@@ -365,6 +391,16 @@ class ReleaseMatrixTest(unittest.TestCase):
         return {"result": "passed", "expected": f"expected {row}", "source": "fixture.json",
                 "checks": checks if checks is not None else self.row_checks(row)}
 
+    def soak_report(self, name="soak.json", checks=None, **top_updates):
+        row = {"result": "passed", "expected": "L-01", "source": name,
+               "checks": self.soak() if checks is None else checks}
+        return self.input_report(name, rows={"L-01": row}, **top_updates)
+
+    def storage_report(self, name="storage.json", storage=None, **top_updates):
+        row = {"result": "passed", "expected": "L-01", "source": name,
+               "checks": {"large_history": self.storage() if storage is None else storage}}
+        return self.input_report(name, rows={"L-01": row}, **top_updates)
+
     def test_valid_direct_report_passes_all_rows(self):
         self.fill_all_rows()
         self.evidence.finish()
@@ -377,15 +413,10 @@ class ReleaseMatrixTest(unittest.TestCase):
 
     def test_valid_soak_and_storage_combine_only_completes_l01(self):
         soak_checks = self.soak()
-        storage_checks = {"large_history": self.storage()}
-        soak_report = self.input_report("soak.json", l01_checks=soak_checks)
-        storage_report = self.input_report(
-            "storage.json",
-            rows={"L-01": {"result": "passed", "expected": "storage", "source": "storage.json",
-                           "checks": storage_checks}},
-        )
+        soak_report = self.soak_report("soak.json", checks=soak_checks)
+        storage_report = self.storage_report("storage.json")
         summary = Evidence(self.directory / "summary.json", self.apk, (), 38)
-        combine_runs(summary, [soak_report, storage_report])
+        combine_runs(summary, [soak_report, storage_report], source_commit=self.commit)
         summary.finish()
         report = json.loads(summary.path.read_text(encoding="utf-8"))
         self.assertEqual("passed", report["rows"]["L-01"]["result"])
@@ -404,14 +435,10 @@ class ReleaseMatrixTest(unittest.TestCase):
         self.assertEqual("out_of_memory",
                          self.evidence.report["rows"]["L-01"]["checks"]["large_history"]
                          ["results"]["guest"]["workloads"][2]["read"]["outcome"])
-        storage_report = self.input_report(
-            "storage-oom.json",
-            rows={"L-01": {"result": "passed", "expected": "storage", "source": "storage.json",
-                           "checks": {"large_history": self.storage(mutate=oom)}}},
-        )
-        soak_report = self.input_report("soak-ok.json", l01_checks=self.soak())
+        storage_report = self.storage_report("storage-oom.json", self.storage(mutate=oom))
+        soak_report = self.soak_report("soak-ok.json")
         summary = Evidence(self.directory / "summary.json", self.apk, (), 38)
-        combine_runs(summary, [soak_report, storage_report])
+        combine_runs(summary, [soak_report, storage_report], source_commit=self.commit)
         summary.finish()
         report = json.loads(summary.path.read_text(encoding="utf-8"))
         self.assertEqual("failed", report["rows"]["L-01"]["result"])
@@ -421,20 +448,16 @@ class ReleaseMatrixTest(unittest.TestCase):
                          ["workloads"][2]["read"]["outcome"])
 
     def test_short_or_missing_soak_keeps_l01_open(self):
-        storage_report = self.input_report(
-            "storage.json",
-            rows={"L-01": {"result": "passed", "expected": "storage", "source": "storage.json",
-                           "checks": {"large_history": self.storage()}}},
-        )
+        storage_report = self.storage_report("storage.json")
         summary = Evidence(self.directory / "summary.json", self.apk, (), 38)
-        combine_runs(summary, [storage_report])
+        combine_runs(summary, [storage_report], source_commit=self.commit)
         self.assertEqual("incomplete", summary.report["rows"]["L-01"]["result"])
         self.assertIn("soak", summary.report["rows"]["L-01"]["reason"])
         short = self.soak()
         short["duration_s"] = 1799
-        short_report = self.input_report("soak-short.json", l01_checks=short)
+        short_report = self.soak_report("soak-short.json", checks=short)
         summary2 = Evidence(self.directory / "summary2.json", self.apk, (), 38)
-        combine_runs(summary2, [special := short_report, storage_report])
+        combine_runs(summary2, [special := short_report, storage_report], source_commit=self.commit)
         self.assertEqual("failed", summary2.report["rows"]["L-01"]["result"])
         self.assertIn("1800", summary2.report["rows"]["L-01"]["error"])
 
@@ -475,6 +498,8 @@ class ReleaseMatrixTest(unittest.TestCase):
             ({"schema": 2}, "schema"),
             ({"schema": 99}, "schema"),
             ({"source_commit": "not-a-commit"}, "source_commit"),
+            ({"source_commit": None}, "source_commit"),
+            ({"source_commit": "a" * 7}, "source_commit"),
             ({"started_at": "bad"}, "started_at"),
             ({"scope": ""}, "scope"),
         ):
@@ -515,6 +540,12 @@ class ReleaseMatrixTest(unittest.TestCase):
         def wrong_count(data):
             data["results"]["host"]["workloads"][1]["photo_count"] = 249
         cases.append((wrong_count, "photo_count"))
+        def single_sample(data):
+            data["results"]["host"]["workloads"][0]["write"]["sample_count"] = 1
+        cases.append((single_sample, "at least"))
+        def single_migration_sample(data):
+            data["results"]["guest"]["migration"][0]["migration"]["sample_count"] = 1
+        cases.append((single_migration_sample, "at least"))
         for mutate, pattern in cases:
             row = {"result": "passed", "expected": "L-01", "source": "fixture.json",
                    "checks": {**self.soak(), "large_history": self.storage(mutate=mutate)}}
@@ -565,6 +596,26 @@ class ReleaseMatrixTest(unittest.TestCase):
         cases.append((mutate(lambda c: c["photo_content_signal"]["host"].update(rgb_samples=[[0, 0, 0]] * 9)),
                       "orange fixture"))
         cases.append((mutate(non_monotonic_samples), "monotonic|strictly increasing"))
+        def late_sample(checks):
+            checks["samples"][-1]["elapsed_s"] = 2100.0
+        cases.append((mutate(late_sample), "within the session"))
+        def duplicate_crash_roles(checks):
+            checks["crash_anr_checked_roles"] = ["host", "host"]
+        cases.append((mutate(duplicate_crash_roles), "without duplicates"))
+        def missing_crash_evidence(checks):
+            checks.pop("crash_anr_evidence")
+        cases.append((mutate(missing_crash_evidence), "crash/ANR log evidence"))
+        def bad_crash_digest(checks):
+            checks["crash_anr_evidence"]["host"]["soak"]["log_sha256"] = "f" * 64
+        cases.append((mutate(bad_crash_digest), "digest does not match"))
+        def crash_event(checks):
+            checks["crash_anr_evidence"]["guest"]["restart"]["events"] = [
+                "am_crash: [1,2,dev.trainchat,Process,1]"]
+        cases.append((mutate(crash_event), "digest does not match|crash or ANR"))
+        def too_few_samples(checks):
+            checks["samples"] = [item for item in checks["samples"]
+                                 if not (item["role"] == "host" and item["elapsed_s"] > 0)]
+        cases.append((mutate(too_few_samples), "number at least|stop before|gap"))
         base = json.loads(self.evidence.path.read_text(encoding="utf-8"))
         for row, pattern in cases:
             with self.subTest(pattern=pattern):
@@ -649,6 +700,18 @@ class ReleaseMatrixTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "does not match evidence key"):
             check(broken)
 
+        broken = copy.deepcopy(host)
+        broken["schema"] = 2.0
+        with self.assertRaisesRegex(ValueError, "schema"):
+            check(broken)
+
+        # Restart observations copied from reopen must be rejected even with new PIDs.
+        broken = copy.deepcopy(host)
+        broken["phases"]["restart"]["roles"]["host"]["observations"] = copy.deepcopy(
+            broken["phases"]["reopen"]["roles"]["host"]["observations"])
+        with self.assertRaisesRegex(ValueError, "not bound to phase"):
+            check(broken)
+
     def test_relabelled_guest_first_fixture_fails_host_first_check(self):
         guest = json.loads(self.upgrade("guest").read_text(encoding="utf-8"))
         relabelled = copy.deepcopy(guest)
@@ -667,7 +730,7 @@ class ReleaseMatrixTest(unittest.TestCase):
         first = self.input_report("first.json", rows={"P-02": failed})
         second = self.input_report("second.json", rows={"P-02": self.passing_row("P-02")})
         summary = Evidence(self.directory / "summary.json", self.apk, (), 38)
-        combine_runs(summary, [first, second])
+        combine_runs(summary, [first, second], source_commit=self.commit)
         row = summary.report["rows"]["P-02"]
         self.assertEqual("passed", row["result"])
         self.assertEqual("second.json", row["source"])
@@ -677,7 +740,7 @@ class ReleaseMatrixTest(unittest.TestCase):
         partial["checks"] = {}
         third = self.input_report("third.json", rows={"P-02": {"result": "incomplete", "checks": {}}})
         summary2 = Evidence(self.directory / "summary2.json", self.apk, (), 38)
-        combine_runs(summary2, [first, third])
+        combine_runs(summary2, [first, third], source_commit=self.commit)
         self.assertEqual("failed", summary2.report["rows"]["P-02"]["result"])
         self.assertEqual("first.json", summary2.report["rows"]["P-02"]["source"])
 
@@ -698,10 +761,10 @@ class ReleaseMatrixTest(unittest.TestCase):
             summary = Evidence(self.directory / "s.json", self.apk, (), 38)
             with self.subTest(pattern=pattern):
                 with self.assertRaisesRegex(ValueError, pattern):
-                    combine_runs(summary, [bad])
+                    combine_runs(summary, [bad], source_commit=self.commit)
         with self.assertRaises(ValueError):
             combine_runs(Evidence(self.directory / "s2.json", self.apk, (), 38),
-                         [self.write_json("broken.json", "not json")])
+                         [self.write_json("broken.json", "not json")], source_commit=self.commit)
 
     def test_storage_contract_requires_open_verification_and_fixture_test(self):
         base = json.loads(self.evidence.path.read_text(encoding="utf-8"))
@@ -873,7 +936,7 @@ class ReleaseMatrixTest(unittest.TestCase):
         summary = Evidence(self.directory / "summary-p01.json", self.apk, (), 38)
 
         with self.assertRaisesRegex(ValueError, "must start from state 2"):
-            combine_runs(summary, [bad])
+            combine_runs(summary, [bad], source_commit=self.commit)
 
     def test_chat_composer_is_not_a_library_search_field(self):
         edit = {"class": "android.widget.EditText", "text": "Search"}
@@ -1031,6 +1094,32 @@ class ReleaseMatrixTest(unittest.TestCase):
             send_remote_reply(disabled)
         self.assertEqual([], disabled.tapped)
 
+    def test_p02_rejects_paused_actor_or_bad_snapshot_ordering(self):
+        base = json.loads(self.evidence.path.read_text(encoding="utf-8"))
+
+        def rejected(mutate, pattern):
+            checks = self.row_checks("P-02")
+            mutate(checks["command_observations"]["host_command"])
+            with self.assertRaisesRegex(ValueError, pattern):
+                validate_report({**base, "rows": {"P-02": self.passing_row("P-02", checks)}},
+                                policy=self.policy)
+
+        rejected(lambda o: o["after_interval"]["host"].update(state=2), "remain playing")
+        rejected(lambda o: o["after_interval"].update(
+            host={"state": 3, "position_ms": 10_500}), "did not advance")
+        rejected(lambda o: o["after_command"]["guest"].update(position_ms=3_000),
+                 "changed the other peer")
+        rejected(lambda o: o["after_interval"]["guest"].update(position_ms=2_600),
+                 "changed the other peer")
+        rejected(lambda o: o.update(observed_s=29.9), "paused sync interval")
+        # Policy thresholds are honored rather than hardcoded.
+        custom = copy.deepcopy(self.policy)
+        custom["playback"]["mismatch"]["minimum_interval_seconds"] = 60.0
+        checks = self.row_checks("P-02")
+        with self.assertRaisesRegex(ValueError, "60-second"):
+            validate_report({**base, "rows": {"P-02": self.passing_row("P-02", checks)}},
+                            policy=custom)
+
     def test_m01_requires_observed_delivery_and_read(self):
         base = json.loads(self.evidence.path.read_text(encoding="utf-8"))
 
@@ -1080,6 +1169,9 @@ class ReleaseMatrixTest(unittest.TestCase):
                  "notification row")
         rejected(lambda c: evidence(c).update(card_title_sha256="f" * 64), "not bound")
         rejected(lambda c: evidence(c).pop("public_text_observed"), "public-text")
+        rejected(lambda c: evidence(c).update(public_text_observed=False), "public-text")
+        rejected(lambda c: evidence(c).update(card_text_sha256="f" * 64),
+                 "public notification text")
         rejected(lambda c: evidence(c).update(notification_key="bogus"), "identify")
         rejected(lambda c: evidence(c).update(notification_visibility="PUBLIC"), "private notification")
         rejected(lambda c: evidence(c).update(ui_nodes=0), "usable UI tree")
@@ -1095,6 +1187,10 @@ class ReleaseMatrixTest(unittest.TestCase):
         rejected(lambda c: c.pop("keyguard_settings_restored"), "restoration evidence")
         rejected(lambda c: c["keyguard_settings_restored"]["after"].update(locksettings_disabled="true"),
                  "not restored")
+        rejected(lambda c: c["keyguard_settings_restored"]["after"].update(locksettings_disabled=""),
+                 "invalid value")
+        rejected(lambda c: c["keyguard_settings_restored"]["before"].update(
+            lock_screen_allow_private_notifications="unknown"), "invalid value")
         rejected(lambda c: c["keyguard_playback_states"].update(host=3), "still running")
         rejected(lambda c: c["keyguard_media_states"]["host"]["attempts"]["play"][-1].update(
             error="lost key"), "did not succeed")
@@ -1110,7 +1206,7 @@ class ReleaseMatrixTest(unittest.TestCase):
             summary = Evidence(self.directory / f"summary-{row}.json", self.apk, (), 38)
             with self.subTest(row=row):
                 with self.assertRaises(ValueError):
-                    combine_runs(summary, [bad])
+                    combine_runs(summary, [bad], source_commit=self.commit)
 
     def test_float_schema_is_rejected(self):
         base = json.loads(self.evidence.path.read_text(encoding="utf-8"))
@@ -1131,9 +1227,9 @@ class ReleaseMatrixTest(unittest.TestCase):
             rows={"L-01": {"result": "passed", "expected": "L-01", "source": "storage-failed.json",
                            "checks": {"large_history": self.storage(mutate=oom)}}},
         )
-        soak = self.input_report("soak.json", l01_checks=self.soak())
+        soak = self.soak_report("soak.json")
         summary = Evidence(self.directory / "summary-a.json", self.apk, (), 38)
-        combine_runs(summary, [valid_storage, failed_storage, soak])
+        combine_runs(summary, [valid_storage, failed_storage, soak], source_commit=self.commit)
         summary.finish()
         l01 = summary.report["rows"]["L-01"]
         self.assertEqual("failed", l01["result"])
@@ -1141,16 +1237,18 @@ class ReleaseMatrixTest(unittest.TestCase):
                          l01["checks"]["large_history"]["results"]["guest"]["workloads"][2]["read"]["outcome"])
         self.assertIn("out_of_memory", l01["error"])
 
+        # A later clean rerun does not clear an archived failure implicitly.
         summary2 = Evidence(self.directory / "summary-b.json", self.apk, (), 38)
-        combine_runs(summary2, [failed_storage, valid_storage, soak])
+        combine_runs(summary2, [failed_storage, valid_storage, soak], source_commit=self.commit)
         summary2.finish()
         l01 = summary2.report["rows"]["L-01"]
-        self.assertEqual("passed", l01["result"])
+        self.assertEqual("failed", l01["result"])
         self.assertIn("out_of_memory", l01["checks"]["superseded_storage_failures"][0]["error"])
         self.assertEqual("storage-valid.json", l01["checks"]["storage_source"])
+        self.assertIn("out_of_memory", l01["error"])
 
     def test_combine_rejects_role_swap_source_commit_and_missing_provenance(self):
-        soak = self.input_report("soak.json", l01_checks=self.soak())
+        soak = self.soak_report("soak.json")
         swapped_roles = {"host": {"serial": "emulator-5586", "api": 36},
                          "guest": {"serial": "emulator-5584", "api": 31}}
         swapped_storage = self.input_report(
@@ -1159,10 +1257,9 @@ class ReleaseMatrixTest(unittest.TestCase):
                            "checks": {"large_history": self.storage(api_by_role={"host": 36, "guest": 31})}}},
         )
         with self.assertRaisesRegex(ValueError, "role host API"):
-            combine_runs(Evidence(self.directory / "s.json", self.apk, (), 38), [soak, swapped_storage])
+            combine_runs(Evidence(self.directory / "s.json", self.apk, (), 38), [soak, swapped_storage], source_commit=self.commit)
 
-        with_commit = self.input_report("soak-commit.json", l01_checks=self.soak(),
-                                        source_commit="a" * 40)
+        with_commit = self.soak_report("soak-commit.json")
         with self.assertRaisesRegex(ValueError, "source_commit"):
             combine_runs(Evidence(self.directory / "s2.json", self.apk, (), 38),
                          [with_commit], source_commit="b" * 40)
@@ -1170,7 +1267,7 @@ class ReleaseMatrixTest(unittest.TestCase):
         passed = {"result": "passed", "source": "missing.json", "checks": self.row_checks("P-02")}
         missing_expected = self.input_report("missing-expected.json", rows={"P-02": passed})
         with self.assertRaisesRegex(ValueError, "expected behavior"):
-            combine_runs(Evidence(self.directory / "s3.json", self.apk, (), 38), [missing_expected])
+            combine_runs(Evidence(self.directory / "s3.json", self.apk, (), 38), [missing_expected], source_commit=self.commit)
 
     def test_upgrade_roles_and_baseline_type_are_strict(self):
         swapped = {"host": {"serial": "emulator-5584", "api": 36},
@@ -1397,6 +1494,7 @@ class ReleaseMatrixTest(unittest.TestCase):
             [sys.executable, str(Path(__file__).with_name("release_matrix.py")),
              "--candidate", str(self.apk), "--candidate-code", "38",
              "--output", str(output), "--combine", str(input_path),
+             "--source-commit", self.commit,
              "--upgrade-evidence", *map(str, upgrades)],
             capture_output=True, text=True)
         self.assertEqual(0, result.returncode, result.stderr)
@@ -1407,16 +1505,13 @@ class ReleaseMatrixTest(unittest.TestCase):
                         policy=self.policy, require_complete=True)
 
     def test_combined_cli_exit_matches_incomplete_or_passed_result(self):
-        storage_report = self.input_report(
-            "storage.json",
-            rows={"L-01": {"result": "passed", "expected": "L-01", "source": "storage.json",
-                           "checks": {"large_history": self.storage()}}},
-        )
-        soak_report = self.input_report("soak.json", l01_checks=self.soak())
+        storage_report = self.storage_report("storage.json")
+        soak_report = self.soak_report("soak.json")
         output = self.directory / "out.json"
         command = [sys.executable, str(Path(__file__).with_name("release_matrix.py")),
                    "--candidate", str(self.apk), "--candidate-code", "38",
-                   "--output", str(output), "--combine", str(soak_report), str(storage_report)]
+                   "--output", str(output), "--combine", str(soak_report), str(storage_report),
+                   "--source-commit", self.commit]
         result = subprocess.run(command, capture_output=True, text=True)
         self.assertEqual(1, result.returncode)
         report = json.loads(output.read_text(encoding="utf-8"))
@@ -1464,7 +1559,7 @@ class ReleaseMatrixTest(unittest.TestCase):
                            "error": "run failed", "checks": {"large_history": self.storage()}}},
         )
         summary = Evidence(self.directory / "failed-summary.json", self.apk, (), 38)
-        combine_runs(summary, [failed_report])
+        combine_runs(summary, [failed_report], source_commit=self.commit)
         self.assertEqual("failed", summary.report["rows"]["L-01"]["result"])
         self.assertIn("run failed", summary.report["rows"]["L-01"]["error"])
 
@@ -1474,23 +1569,72 @@ class ReleaseMatrixTest(unittest.TestCase):
                            "error": "runner crashed", "checks": {}}},
         )
         summary_empty = Evidence(self.directory / "empty-summary.json", self.apk, (), 38)
-        combine_runs(summary_empty, [empty_failed])
+        combine_runs(summary_empty, [empty_failed], source_commit=self.commit)
         self.assertEqual("failed", summary_empty.report["rows"]["L-01"]["result"])
         self.assertIn("runner crashed", summary_empty.report["rows"]["L-01"]["error"])
 
-        passing_storage = self.input_report(
-            "clean-storage.json",
-            rows={"L-01": {"result": "passed", "expected": "L-01", "source": "clean-storage.json",
-                           "checks": {"large_history": self.storage()}}},
-        )
-        soak = self.input_report("soak.json", l01_checks=self.soak())
+        passing_storage = self.storage_report("clean-storage.json")
+        soak = self.soak_report("soak.json")
         summary2 = Evidence(self.directory / "clean-summary.json", self.apk, (), 38)
-        combine_runs(summary2, [failed_report, passing_storage, soak])
+        combine_runs(summary2, [failed_report, passing_storage, soak], source_commit=self.commit)
         summary2.finish()
         l01 = summary2.report["rows"]["L-01"]
-        self.assertEqual("passed", l01["result"])
+        self.assertEqual("failed", l01["result"])
         self.assertIn("run failed", l01["checks"]["superseded_storage_failures"][0]["error"])
         self.assertEqual("clean-storage.json", l01["checks"]["storage_source"])
+        self.assertIn("run failed", l01["error"])
+
+    def test_combine_rejects_non_passing_l01_component_rows(self):
+        for result in ("running", "incomplete", "failed"):
+            row = {"result": result, "expected": "L-01", "source": f"{result}.json",
+                   "checks": {**self.soak(), "large_history": self.storage()}}
+            if result == "failed":
+                row["error"] = "L-01 run failed"
+            bad = self.input_report(f"{result}.json", rows={"L-01": row})
+            later = self.soak_report(f"{result}-partial.json")
+            summary = Evidence(self.directory / f"summary-{result}.json", self.apk, (), 38)
+            with self.subTest(result=result):
+                combine_runs(summary, [bad, later], source_commit=self.commit)
+                summary.finish()
+                l01 = summary.report["rows"]["L-01"]
+                self.assertEqual("failed", l01["result"])
+                self.assertNotEqual("passed", summary.report["result"])
+                self.assertIn(result, l01["error"])
+
+    def test_combine_rejects_archived_failures_without_retry_policy(self):
+        checks = {**self.soak(), "large_history": self.storage(),
+                  "superseded_storage_failures": [{"source": "old.json", "error": "old failure"}]}
+        report = self.soak_report("archived.json", checks=checks)
+        summary = Evidence(self.directory / "archived-summary.json", self.apk, (), 38)
+        combine_runs(summary, [report], source_commit=self.commit)
+        summary.finish()
+        l01 = summary.report["rows"]["L-01"]
+        self.assertEqual("failed", l01["result"])
+        self.assertIn("archived prior failures", l01["error"])
+
+    def test_c03_approval_timeout_requires_policy_minimum(self):
+        base = json.loads(self.evidence.path.read_text(encoding="utf-8"))
+        checks = self.row_checks("C-03")
+        checks["approval_timeout_observed_s"] = 45.0
+        with self.assertRaisesRegex(ValueError, "at least 60"):
+            validate_report({**base, "rows": {"C-03": self.passing_row("C-03", checks)}},
+                            policy=self.policy)
+        checks["approval_timeout_observed_s"] = 60.0
+        validate_report({**base, "rows": {"C-03": self.passing_row("C-03", checks)}},
+                        policy=self.policy)
+
+    def test_combine_cli_requires_source_commit(self):
+        soak_report = self.soak_report("soak.json")
+        storage_report = self.storage_report("storage.json")
+        output = self.directory / "no-commit.json"
+        result = subprocess.run(
+            [sys.executable, str(Path(__file__).with_name("release_matrix.py")),
+             "--candidate", str(self.apk), "--candidate-code", "38",
+             "--output", str(output), "--combine", str(soak_report), str(storage_report)],
+            capture_output=True, text=True)
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn("source-commit", result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

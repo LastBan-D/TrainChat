@@ -146,7 +146,7 @@ fun ChatScreen(
     val attachmentLabel = stringResource(R.string.common_message_attachment)
     val sendLabel = stringResource(R.string.common_send_message)
     val editLabel = stringResource(R.string.common_apply_edit)
-    val greetingText = stringResource(R.string.chat_send_greeting)
+    val greetingText = stringResource(R.string.chat_greeting_text)
     val deliveryFailedText = pluralStringResource(
         R.plurals.chat_delivery_failed,
         deliveryIssue?.failedPeerIds?.size ?: 0,
@@ -482,8 +482,8 @@ fun ChatScreen(
                                         try {
                                             if (greetingAction != null) {
                                                 greetingAction()
-                                            } else {
-                                                repository.send(greetingText)
+                                            } else if (repository.send(greetingText) == null) {
+                                                snackbarHostState.showSnackbar(sendFailedText)
                                             }
                                         } finally {
                                             greetingInFlight = false

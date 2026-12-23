@@ -244,11 +244,25 @@ fun LibraryScreen(
     val peerInfo by state.connection.peer.collectAsState()
     val remoteMedia = peerInfo?.media
     LaunchedEffect(remoteMedia?.sha256, remoteMedia?.sizeBytes, remoteMedia?.durationMs, movies) {
-        autoMatchMovie(
+        val matched = autoMatchMovie(
             movies = movies,
             remote = remoteMedia,
             localSelection = MovieSelectionStore.uri.value?.toString(),
-        )?.let { select(it) }
+        ) ?: return@LaunchedEffect
+        // Auto-match must never launch the system picker on its own: only bind
+        // a currently accessible entry directly to the selected movie.
+        if (matched.accessLost) return@LaunchedEffect
+        state.selectLibraryMovie(
+            matched.asUri(),
+            matched.name,
+            MediaInfo(
+                name = matched.name,
+                sizeBytes = matched.sizeBytes,
+                durationMs = matched.durationMs,
+                sha256 = matched.sha256,
+            ),
+            matched.contentRevision,
+        )
     }
 
     Column(modifier = Modifier.fillMaxSize()) {

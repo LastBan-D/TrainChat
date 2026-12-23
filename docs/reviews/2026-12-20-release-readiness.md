@@ -1,4 +1,7 @@
 # TrainChat - release readiness review
+
+> **Historical document (superseded 2026-12-23).** The HOLD statements below describe the state before the owner decision of 2026-12-23: R-03 (signed production artifact, build record and signed acceptance matrix) was removed from 2.4.2 release scope, HOLD was lifted and release status became READY. Hosted CI and CodeQL Kotlin analysis are recommended post-release checks for 2.4.2 and remain gates for future releases; the 2.4.2 tag uses the simplified R-03-excluded procedure in [RELEASE.md](../../RELEASE.md#242-only-tag-procedure-r-03-excluded-owner-decision-2026-12-23). See [PLAN.md](../../PLAN.md#owner-decision-2026-12-23-r-03-removed-hold-lifted) and [RELEASE.md](../../RELEASE.md). Earlier review findings and measurements remain historical evidence for their own commits and are not current release blockers.
+
 The latest published release recorded here is 2.4.1 at `6aa610a4059c8bb5866b94ab2dd2dd6e214d2953`. **2.4.2 remains on HOLD** pending final clean-commit signed acceptance, hosted CI/analysis disposition and build-bound publication verification. Local remediation is implemented on the uncommitted working tree and verified with debug instrumentation only. [Release 2.4.1](https://github.com/LastBan-D/TrainChat/releases/tag/v2.4.1) · [Current release criteria](../../PLAN.md#5-release-decision-and-handoff)
 
 ## Remediation progress (2026-12-21 local working tree)

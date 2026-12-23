@@ -68,7 +68,7 @@ $video = (Resolve-Path .\dist\fixtures\shared-video.mp4).Path
 $differentVideo = (Resolve-Path .\dist\fixtures\different-video.mp4).Path
 ```
 
-- Prepare the signed baseline APKs and keep the JSON from each run in `dist`. The [release procedure](RELEASE.md#2-publication) lists the expected APK names, upgrade orders and matrix command. Acceptance thresholds live in [`tools/acceptance_policy.json`](tools/acceptance_policy.json); the final clean-commit build record is created with `tools/release_build_record.py build` and validated together with the matrix by `tools/release_manifest.py create`.
+- Prepare the signed baseline APKs and keep the JSON from each run in `dist`. The [release procedure](RELEASE.md#2-publication) lists the expected APK names, upgrade orders and matrix command. Acceptance thresholds live in [`tools/acceptance_policy.json`](tools/acceptance_policy.json); for future releases the final clean-commit build record is created with `tools/release_build_record.py build` and validated together with the matrix by `tools/release_manifest.py create`. For 2.4.2, R-03 is excluded by the owner decision of 2026-12-23, so no build record or matrix is required; use the simplified tag procedure in [RELEASE.md](RELEASE.md#242-only-tag-procedure-r-03-excluded-owner-decision-2026-12-23).
 
 ## Release signing
 

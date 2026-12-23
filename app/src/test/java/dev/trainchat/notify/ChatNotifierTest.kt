@@ -32,7 +32,14 @@ class ChatNotifierTest {
 
     @Test
     fun `message notification is private and has a remote reply action`() {
-        ChatNotifier.show(context, listOf(message("hello", mine = false)), "Гость", roomId = "room-1", processToken = "process-1")
+        ChatNotifier.show(
+            context,
+            listOf(message("hello", mine = false)),
+            "Гость",
+            roomId = "room-1",
+            processToken = "process-1",
+            sessionInstanceId = "session-1",
+        )
 
         val notification = shadowOf(manager).getAllNotifications().single()
         assertEquals(NotificationChannels.MESSAGES, notification.channelId)
@@ -47,6 +54,10 @@ class ChatNotifierTest {
         assertEquals(
             "process-1",
             shadowOf(notification.actions.single().actionIntent).savedIntent.getStringExtra(ChatNotifier.EXTRA_PROCESS_TOKEN),
+        )
+        assertEquals(
+            "session-1",
+            shadowOf(notification.actions.single().actionIntent).savedIntent.getStringExtra(ChatNotifier.EXTRA_SESSION_ID),
         )
     }
 
@@ -76,6 +87,35 @@ class ChatNotifierTest {
         ChatNotifier.show(context, listOf(message("hello", mine = false)), "Гость", roomId = "room-1", processToken = "process-1")
         ChatNotifier.cancel(context)
 
+        assertTrue(shadowOf(manager).getAllNotifications().isEmpty())
+    }
+
+    @Test
+    fun `quick reply completion does not cancel a newer notification`() {
+        val first = message("first", mine = false)
+        val second = message("second", mine = false)
+        ChatNotifier.show(
+            context,
+            listOf(first),
+            "Гость",
+            roomId = "room-1",
+            processToken = "process-1",
+            sessionInstanceId = "session-1",
+        )
+        val captured = ChatNotifier.currentInstance()
+        ChatNotifier.show(
+            context,
+            listOf(first, second),
+            "Гость",
+            roomId = "room-1",
+            processToken = "process-1",
+            sessionInstanceId = "session-1",
+        )
+
+        ChatNotifier.cancelIfCurrent(context, captured)
+        assertEquals(1, shadowOf(manager).getAllNotifications().size)
+
+        ChatNotifier.cancelIfCurrent(context, ChatNotifier.currentInstance())
         assertTrue(shadowOf(manager).getAllNotifications().isEmpty())
     }
 

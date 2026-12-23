@@ -94,13 +94,17 @@ class PlayerStateHolder(
     val selectedName get() = MovieSelectionStore.name
     val selectedMedia get() = MovieSelectionStore.info
     val contentGeneration get() = MovieSelectionStore.contentGeneration
+    val contentRevision get() = MovieSelectionStore.contentRevision
     val playerGeneration get() = PlaybackController.generation
     val keepScreenOn get() = SettingsStore.keepScreenOnInPlayer
 
     fun player(context: Context): ExoPlayer = PlaybackController.get(context)
     fun markPlayed(uri: Uri) = MediaLibraryStore.markPlayed(uri)
-    fun resumePosition(uri: String): Long = SettingsStore.resumePosition(uri)
-    fun saveResumePosition(uri: String, positionMs: Long) = SettingsStore.setResumePosition(uri, positionMs)
+    fun resumePosition(uri: String, revision: String? = contentRevision.value): Long = SettingsStore.resumePosition(uri, revision)
+
+    fun saveResumePosition(uri: String, ms: Long, rev: String? = contentRevision.value) {
+        SettingsStore.setResumePosition(uri, ms, rev)
+    }
     suspend fun applyRemoteState(player: ExoPlayer) = applyRemote(player)
 }
 

@@ -29,12 +29,14 @@ import dev.trainchat.ui.theme.TrainChatTheme
 class MainActivity : ComponentActivity() {
 
     private var initFailed by mutableStateOf(false)
+    private var openChatConsumed = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // Та же политика, что в Application: сбой инициализации не роняет экран,
-        // повторный init при следующем входе повторит попытку.
+        // Same policy as in Application: init failure does not crash the screen,
+        // retry on the next entry repeats the attempt.
         initFailed = !tryInit()
+        openChatConsumed = savedInstanceState?.getBoolean(KEY_OPEN_CHAT_CONSUMED, false) ?: false
         handleIntent(intent)
         enableEdgeToEdge()
 
@@ -60,21 +62,32 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        // A new notification tap is a fresh one-shot request.
+        openChatConsumed = false
         handleIntent(intent)
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putBoolean(KEY_OPEN_CHAT_CONSUMED, openChatConsumed)
+        super.onSaveInstanceState(outState)
     }
 
     private fun handleIntent(intent: Intent?) {
         if (intent?.getBooleanExtra(EXTRA_OPEN_CHAT, false) == true) {
-            // Extra потребляем один раз: пересоздание Activity или повторный
-            // вход из recents не должны снова открывать чат.
+            // The extra is consumed once and the consumed flag is saved so a
+            // recreated task after process death does not reopen Chat again.
             intent.removeExtra(EXTRA_OPEN_CHAT)
-            AppGraph.requestOpenChat()
+            if (!openChatConsumed) {
+                openChatConsumed = true
+                AppGraph.requestOpenChat()
+            }
         }
     }
 
     override fun onResume() {
         super.onResume()
         AppGraph.setAppVisible(true)
+        AppGraph.refreshSessionNotification()
     }
 
     override fun onPause() {
@@ -84,6 +97,7 @@ class MainActivity : ComponentActivity() {
 
     companion object {
         const val EXTRA_OPEN_CHAT = "open_chat"
+        private const val KEY_OPEN_CHAT_CONSUMED = "open_chat_consumed"
     }
 }
 

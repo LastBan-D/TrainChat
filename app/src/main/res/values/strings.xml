@@ -121,6 +121,7 @@
     <string name="chat_empty_hint">Напишите первым — сообщение появится у собеседника.</string>
     <string name="chat_empty_title">Пока нет сообщений</string>
     <string name="chat_send_greeting">Отправить «Привет!»</string>
+    <string name="chat_greeting_text">Привет!</string>
     <string name="chat_date_today">Сегодня</string>
     <string name="chat_date_yesterday">Вчера</string>
     <string name="chat_reply_you">Вы</string>
@@ -156,6 +157,8 @@
     <string name="player_sync_pending">Синхронизация…</string>
     <string name="player_sync_ok">Синхронно</string>
     <string name="player_sync_media_mismatch">Разные файлы</string>
+    <string name="player_sync_media_checking">Проверка метаданных</string>
+    <string name="player_participants_count">Участники: %1$d</string>
     <string name="player_sync_catching">Догоняем</string>
     <string name="player_sync_drift">%1$s · %2$s%3$d мс</string>
     <string name="player_cd_pause">Пауза</string>
@@ -261,6 +264,7 @@
     <string name="diag_row_messages">Сообщений</string>
     <string name="diag_row_unread">Непрочитанных</string>
     <string name="diag_no_connection_hint">Если соединения нет: оба телефона должны быть в одной Wi-Fi-сети. Проверьте, что точка доступа включена и второй телефон к ней подключён.</string>
+    <string name="diag_log_shared_note">Технический журнал соединения прикладывается к общему отчёту и не показывается на экране.</string>
     <string name="diag_log_title">Журнал</string>
     <string name="diag_log_empty">Пока пусто</string>
     <string name="diag_share_log">Поделиться журналом</string>
@@ -393,4 +397,5 @@
     <string name="connection_wifi_off">Включите Wi-Fi и повторите попытку</string>
     <string name="connection_wifi_invalid">Не удалось настроить сеть комнаты. Проверьте данные комнаты</string>
     <string name="connection_wifi_failed">Не удалось настроить Wi-Fi. Попробуйте ещё раз</string>
+    <string name="connection_failed_generic">Не удалось подключиться. Попробуйте ещё раз</string>
 </resources>

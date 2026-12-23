@@ -26,6 +26,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
@@ -366,14 +367,16 @@ fun MovieThumbnail(
     contentRevision: String? = null,
 ) {
     val context = LocalContext.current
+    val thumbnailGeneration by ThumbnailLoader.generation.collectAsState()
     val bitmap by produceState(
         initialValue = ThumbnailLoader.cached(uri, contentRevision),
         uri,
         contentRevision,
+        thumbnailGeneration,
     ) {
-        if (value == null) {
-            value = ThumbnailLoader.load(context, uri, contentRevision)
-        }
+        // Always reload on key/generation change: cache invalidation must not
+        // keep displaying the previous bitmap captured in state.
+        value = ThumbnailLoader.load(context, uri, contentRevision)
     }
     if (bitmap != null) {
         Image(

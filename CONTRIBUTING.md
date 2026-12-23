@@ -37,7 +37,7 @@ The four workflows run under different conditions. Check the YAML files rather t
 | CodeQL | `.github/workflows/codeql.yml` | push and pull request to `master`; Mondays at 05:27 UTC |
 | Verify release tag | `.github/workflows/verify-tag.yml` | push of `v*` tag; `release: published` event (checks the production signature of the published APK) |
 
-Branches `plan/**` have no push triggers; they are checked only by pull requests. Changes to triggers or branch patterns must be agreed with the owner and recorded in `PLAN.md`. Kotlin Gradle plugin/compiler is pinned to 2.4.21, within the pinned CodeQL extractor's supported Kotlin `<2.4.30` range. The workflow uses manual `:app:assembleDebug --no-build-cache` so Kotlin compilation is traced; a successful hosted Kotlin analysis on the final candidate SHA is still required to close R8-05.
+Branches `plan/**` have no push triggers; they are checked only by pull requests. Changes to triggers or branch patterns must be agreed with the owner and recorded in `PLAN.md`. Kotlin Gradle plugin/compiler is pinned to 2.4.21, within the pinned CodeQL extractor's supported Kotlin `<2.4.30` range. The workflow uses manual `:app:assembleDebug --no-build-cache` so Kotlin compilation is traced. For 2.4.2, under the owner decision of 2026-12-23 removing R-03 and lifting HOLD, hosted CI and CodeQL Kotlin analysis are recommended post-release checks, not release blockers; a successful hosted Kotlin analysis on the final candidate SHA remains a gate for future releases (R8-05). See [PLAN.md](PLAN.md#owner-decision-2026-12-23-r-03-removed-hold-lifted).
 
 ## Commit rules
 

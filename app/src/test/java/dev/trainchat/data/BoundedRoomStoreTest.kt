@@ -246,8 +246,14 @@ class BoundedRoomStoreTest {
         assertTrue("failed migration remains visibly pending", fallback.migrationPending)
         assertEquals(messages.takeLast(2), fallback.messages)
         assertEquals(3, fallback.totalCount)
+        assertFalse("legacy tail has no cursor for older pages", fallback.hasOlder)
         assertTrue("failed migration must keep source", perRoom.exists())
         assertFalse(root.listFiles().orEmpty().any { it.name.contains(".staging-") })
+        // Mutations must not report success against the un-migrated legacy source.
+        val firstId = messages.first().id
+        assertFalse(first.deleteMessages(room, setOf(firstId)))
+        assertFalse(first.markRead(room, setOf(firstId)))
+        assertNull(first.unreadCount(room))
 
         failDirectoryRename = false
         val second = EncryptedMessageStore(

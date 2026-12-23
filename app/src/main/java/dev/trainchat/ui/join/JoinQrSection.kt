@@ -65,8 +65,10 @@ internal fun decodePairingQr(
 ) {
     runCatching { PairingPayload.decode(text) }
         .onSuccess(onDecoded)
-        .onFailure {
-            DiagnosticsLog.add("QR: не удалось разобрать код: ${it.message ?: it::class.simpleName}")
+        .onFailure { error ->
+            // Never log the raw decoder message: malformed address fields echo
+            // arbitrary host-name/password fragments into the diagnostic ring.
+            DiagnosticsLog.add("QR: не удалось разобрать код (${error::class.simpleName})")
             onError(null)
         }
 }

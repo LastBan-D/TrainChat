@@ -1,6 +1,8 @@
 # TrainChat 2.4.2 implementation and acceptance handoff (2026-12-22)
 
-**Candidate verdict: HOLD.** Latest published release remains 2.4.1 (`versionCode 37`). Candidate 2.4.2 (`versionCode 38`) was worked through stages 0–5 as far as the local environment allowed; nothing was committed to the project branch, tagged or published.
+> **Historical document (superseded 2026-12-23).** The HOLD verdict and remaining-gate lists below describe the state at the time of this handoff. The owner decision of 2026-12-23 removed R-03 (signed production artifact, build record and signed acceptance matrix) from 2.4.2 scope, lifted HOLD and set release status to READY; hosted CI and CodeQL Kotlin analysis are recommended post-release checks for 2.4.2 and remain gates for future releases. The 2.4.2 tag uses the simplified R-03-excluded procedure in [RELEASE.md](../../RELEASE.md#242-only-tag-procedure-r-03-excluded-owner-decision-2026-12-23). See [PLAN.md](../../PLAN.md#owner-decision-2026-12-23-r-03-removed-hold-lifted).
+
+**Candidate verdict: HOLD (historical).** Latest published release remains 2.4.1 (`versionCode 37`). Candidate 2.4.2 (`versionCode 38`) was worked through stages 0–5 as far as the local environment allowed; nothing was committed to the project branch, tagged or published.
 
 ## Stage status
 

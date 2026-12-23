@@ -36,7 +36,6 @@ import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -63,6 +62,10 @@ object AppGraph {
 
     private val _pendingOpenChat = MutableStateFlow(false)
     val pendingOpenChat: StateFlow<Boolean> = _pendingOpenChat.asStateFlow()
+
+    /** Notification tap received before initialization completed (recovery screen Retry). */
+    @Volatile
+    private var deferredOpenChat = false
 
     private lateinit var scope: CoroutineScope
     private lateinit var notifications: ChatNotificationCoordinator
@@ -110,6 +113,10 @@ object AppGraph {
         try {
             initGraph(context)
             initialized = true
+            if (deferredOpenChat) {
+                deferredOpenChat = false
+                _openChatEvents.value += 1
+            }
         } catch (error: Throwable) {
             // Неуспешная попытка не оставляет работающих коллекторов и не
             // публикует частично собранный граф.
@@ -125,6 +132,7 @@ object AppGraph {
         if (::connection.isInitialized) runCatching { connection.disconnect() }
         initialized = false
         initAttemptHook = null
+        deferredOpenChat = false
     }
 
     @Suppress("CyclomaticComplexMethod", "LongMethod")
@@ -183,6 +191,7 @@ object AppGraph {
             currentPeerKey = {
                 if (::connection.isInitialized) connection.peer.value?.let(::peerQueueKey) else null
             },
+            signingRoomId = ::requestedSigningRoom,
         )
         chat.start()
 
@@ -227,7 +236,9 @@ object AppGraph {
             }
         }
 
-        val syncSigning = ChatMessageSigning(identity) { requestedChatRoom().orEmpty() }
+        val syncSigning = ChatMessageSigning(identity) {
+            requestedSigningRoom().ifBlank { requestedChatRoom().orEmpty() }
+        }
         sync = SyncEngine(
             transport = transport,
             scope = scope,
@@ -243,8 +254,8 @@ object AppGraph {
             scope = scope,
             isConnected = { connection.status.value == ConnectionStatus.Connected },
             markPlayed = { MediaLibraryStore.markPlayed(it) },
-            resumePosition = SettingsStore::resumePosition,
-            saveResumePosition = SettingsStore::setResumePosition,
+            resumePosition = { uri, revision -> SettingsStore.resumePosition(uri, revision) },
+            saveResumePosition = { uri, revision, position -> SettingsStore.setResumePosition(uri, position, revision) },
         ).start()
         scope.launch {
             PlaybackController.player.collectLatest { player ->
@@ -259,12 +270,25 @@ object AppGraph {
             scope = scope,
             peerName = { connection.peer.value?.name },
             processToken = notificationProcessToken,
+            sessionInstanceId = ::currentSessionId,
         )
         notifications.start()
         NotificationActionGateway.register(
             reply = ::sendFromNotification,
             disconnect = ::disconnectFromNotification,
         )
+        // Отменяем message-уведомление при завершении/закрытии/смене сессии:
+        // устаревший быстрый ответ из него всё равно будет отклонён по session id.
+        scope.launch {
+            connection.status.collect { status ->
+                if (status == ConnectionStatus.Idle ||
+                    status == ConnectionStatus.RoomClosed ||
+                    status == ConnectionStatus.Failed
+                ) {
+                    notifications.onSessionEnded()
+                }
+            }
+        }
 
         // Смена фильма должна сразу обновлять данные у собеседника: иначе
         // предупреждение «Файлы отличаются» остаётся от старого выбора.
@@ -288,9 +312,12 @@ object AppGraph {
                 if (readyToAdvertise && status == ConnectionStatus.Connected) {
                     bestEffort {
                         transport.send(
-                            MediaUpdate(
-                                media = info,
-                                requestAnchor = !connection.isHost,
+                            syncSigning.sign(
+                                MediaUpdate(
+                                    media = info,
+                                    requestAnchor = !connection.isHost,
+                                    senderId = deviceId,
+                                ),
                             ),
                         )
                     }
@@ -341,8 +368,30 @@ object AppGraph {
     suspend fun applyRemoteState(player: ExoPlayer) = syncCoordinator.applyRemoteState(player)
 
     fun requestOpenChat() {
-        if (!initialized) return
+        if (!initialized) {
+            // Keep the request across the startup-recovery Retry instead of
+            // silently dropping the notification tap.
+            deferredOpenChat = true
+            return
+        }
         _openChatEvents.value += 1
+    }
+
+    /**
+     * Re-post the foreground-service notification after POST_NOTIFICATIONS is
+     * granted or on resume: Android 13+ does not show an FGS notification that
+     * was started before the permission existed until the service is restarted.
+     */
+    fun refreshSessionNotification() {
+        if (!initialized) return
+        val status = connection.status.value
+        if (status == ConnectionStatus.Idle ||
+            status == ConnectionStatus.RoomClosed ||
+            status == ConnectionStatus.Failed
+        ) {
+            return
+        }
+        startService(status)
     }
 
     /** Событие перехода в чат одноразовое: после обработки счётчик сбрасывается. */
@@ -436,26 +485,38 @@ object AppGraph {
     }
 
     /** Быстрый ответ из уведомления. */
-    fun sendFromNotification(roomId: String, processToken: String, text: String, onResult: (Boolean) -> Unit = {}) {
+    @Suppress("LongParameterList", "ComplexCondition")
+    fun sendFromNotification(
+        roomId: String,
+        processToken: String,
+        sessionInstanceId: String?,
+        text: String,
+        onResult: (Boolean) -> Unit = {},
+    ) {
+        val status = if (::connection.isInitialized) connection.status.value else ConnectionStatus.Idle
+        val inactive = status == ConnectionStatus.Idle ||
+            status == ConnectionStatus.RoomClosed ||
+            status == ConnectionStatus.Failed
         if (!initialized ||
             !dev.trainchat.notify.NotificationReplyContext.isCurrentProcess(
                 processToken,
                 notificationProcessToken,
             ) ||
-            roomId.isBlank()
+            roomId.isBlank() ||
+            !isCurrentNotificationSession(sessionInstanceId, currentSessionId(), inactive) ||
+            status != ConnectionStatus.Connected ||
+            !chat.isChatReady() ||
+            chat.currentRoomId != roomId
         ) {
+            DiagnosticsLog.add("уведомление: устаревший быстрый ответ отклонён")
             onResult(false)
             return
         }
         scope.launch {
-            // goAsync() у получателя живёт 10 секунд — не держим дольше.
-            // Отправку не отменяем: отмена посреди записи кадра могла бы
-            // сдвинуть счётчик шифрования и порвать канал. Ждём только
-            // результат, а сама отправка доживает в фоне.
-            val sending = scope.async { chat.sendInRoom(roomId, text) }
-            val sent = kotlinx.coroutines.withTimeoutOrNull(8_000L) {
-                runCatching { sending.await() }.getOrNull()
-            }
+            // Не обрываем ожидание таймером: ранний onResult(false) при живом
+            // send давал дубль после позднего успеха. Задача живёт до результата
+            // и сама снимает только своё уведомление (см. dispatchNotificationReply).
+            val sent = runCatching { chat.sendInRoom(roomId, text) }.getOrNull()
             onResult(sent != null && sent.status != dev.trainchat.chat.MessageStatus.Failed)
         }
     }
@@ -474,6 +535,15 @@ object AppGraph {
         connection.lastPayload.value?.let { runCatching { RoomId.of(it) }.getOrNull() }
     } else {
         null
+    }
+
+    /** Full PSK-derived binding for signed messages/commands (not the 4-byte UI room id). */
+    private fun requestedSigningRoom(): String = if (::connection.isInitialized) {
+        connection.lastPayload.value?.let { payload ->
+            runCatching { RoomId.signingIdOfPsk(payload.psk()) }.getOrNull()
+        }.orEmpty()
+    } else {
+        ""
     }
 
     fun retryChatHistory() {

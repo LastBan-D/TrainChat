@@ -67,20 +67,32 @@ internal suspend fun bindPlaybackSyncEvents(
 
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
             if (!isActivePlayer()) return
+            val audioInterruptionPause = !playWhenReady &&
+                (
+                    reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY ||
+                        reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS
+                    )
             val localCommand = reason == Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST ||
-                reason == Player.PLAY_WHEN_READY_CHANGE_REASON_REMOTE
+                reason == Player.PLAY_WHEN_READY_CHANGE_REASON_REMOTE ||
+                audioInterruptionPause
             if (connection.isHost) {
                 publishImmediately(player.currentPosition)
-            } else if (localCommand &&
-                !RemoteControlGuard.shouldSuppress(
-                    player.currentPosition,
-                    kind = RemoteControlGuard.Kind.PLAY_STATE,
-                )
+            } else if (
+                localCommand &&
+                (
+                    audioInterruptionPause ||
+                        !RemoteControlGuard.shouldSuppress(
+                            player.currentPosition,
+                            kind = RemoteControlGuard.Kind.PLAY_STATE,
+                        )
+                    )
             ) {
                 // Explicit play from the notification/shade in the background lifts the
                 // background pause; otherwise the guest command disappears before UI return.
                 if (playWhenReady && sync.backgroundPaused) sync.backgroundPaused = false
-                if (!sync.backgroundPaused && mediaAllowed()) {
+                if (playWhenReady) sync.clearLocalPauseHold()
+                if (audioInterruptionPause) sync.holdLocalPause()
+                if ((!sync.backgroundPaused || audioInterruptionPause) && mediaAllowed()) {
                     sync.noteLocalChange()
                     scope.launch {
                         bestEffort {

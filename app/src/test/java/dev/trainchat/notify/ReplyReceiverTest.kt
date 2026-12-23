@@ -32,8 +32,9 @@ class ReplyReceiverTest {
             context = context,
             roomId = "room-1",
             processToken = "process-1",
+            sessionInstanceId = "session-1",
             text = "hello",
-            send = { _, _, text, callback ->
+            send = { _, _, _, text, callback ->
                 sent = text
                 result = callback
             },
@@ -52,8 +53,22 @@ class ReplyReceiverTest {
         var callback: ((Boolean) -> Unit)? = null
         var finished = false
         NotificationChannels.create(context)
-        ChatNotifier.show(context, emptyList(), "Гость", roomId = "room-1", processToken = "process-1")
-        dispatchNotificationReply(context, "room-1", "process-1", "retry me", { _, _, _, result -> callback = result }) {
+        ChatNotifier.show(
+            context,
+            emptyList(),
+            "Гость",
+            roomId = "room-1",
+            processToken = "process-1",
+            sessionInstanceId = "session-1",
+        )
+        dispatchNotificationReply(
+            context,
+            "room-1",
+            "process-1",
+            "session-1",
+            "retry me",
+            { _, _, _, _, result -> callback = result },
+        ) {
             finished = true
         }
 

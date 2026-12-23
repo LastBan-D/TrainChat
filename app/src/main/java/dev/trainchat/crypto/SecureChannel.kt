@@ -121,14 +121,16 @@ class SecureChannel(
     }
 
     suspend fun close() {
-        _state.value = SecureChannelState.Closed
-        // Дожидаемся расшифровки: иначе она может читать ключ, который мы
-        // уже занулили, и после Closed выставит Failed.
-        decryptJob?.cancelAndJoin()
-        frames.close()
-        // Ключи больше не нужны: зануляем, чтобы не оставались в куче.
-        // Лок держим, чтобы не перепутать с идущей отправкой.
+        // Cancellation-safe teardown: zeroing keys must run even when the
+        // caller is a cancelled coroutine (peer job finally).
         withContext(kotlinx.coroutines.NonCancellable) {
+            _state.value = SecureChannelState.Closed
+            // Дожидаемся расшифровки: иначе она может читать ключ, который мы
+            // уже занулили, и после Closed выставит Failed.
+            decryptJob?.cancelAndJoin()
+            frames.close()
+            // Ключи больше не нужны: зануляем, чтобы не оставались в куче.
+            // Лок держим, чтобы не перепутать с идущей отправкой.
             sendMutex.withLock {
                 sendKey.fill(0)
                 receiveKey.fill(0)

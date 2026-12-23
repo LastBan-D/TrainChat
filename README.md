@@ -59,7 +59,7 @@ TrainChat supports Russian and English, with Russian as the fallback. On Android
 
 ## Release and maintenance
 
-TrainChat 2.4.2 (38) is the final planned bug-fix update. Active development ends with this release. Users should expect no further routine fixes. GitHub Releases is the sole distribution channel. The 2.4.2 candidate is ready for release after local verification and the owner's removal of the R-03 signed-artifact gate; 2.4.1 (37) is the current published release. See the [2.4.2 release notes](docs/releases/2.4.2.md) for fixes, compatibility and verification status.
+TrainChat 2.4.2 (38) is the final planned bug-fix update. Active development ends with this release. Users should expect no further routine fixes. GitHub Releases is the sole distribution channel. The 2.4.2 candidate is ready for release after local verification and the owner's removal of the R-03 signed-artifact gate; 2.4.1 (37) is the current published release. Under the owner decision of 2026-12-23, hosted CI and CodeQL Kotlin analysis are recommended post-release checks for 2.4.2 and remain gates for future releases, not blockers for the 2.4.2 tag. See the [2.4.2 release notes](docs/releases/2.4.2.md) for fixes, compatibility and verification status.
 
 To update from 2.4.1, install the signed APK from the [latest GitHub release](https://github.com/LastBan-D/TrainChat/releases/latest) over the existing installation. Android verifies the shared signing certificate. Use compatible 2.4.x versions and the same local video on both devices.
 
@@ -98,7 +98,7 @@ Run Android instrumentation on a connected device or emulator.
 
 Use JDK 21, Android SDK 37.1 (`compileSdk 37`, minor 1), and Build Tools 37.0.0. Gradle targets JVM 21 for Kotlin and Java. Release builds use an external signing configuration. Install a debug build with `adb install -r app\build\outputs\apk\debug\app-debug.apk`. [Environment and signing setup](SETUP.md)
 
-CI triggers, Dependency Review, and CodeQL are listed in [CONTRIBUTING.md](CONTRIBUTING.md#ci-checks). The build uses Kotlin 2.4.21, which is within the pinned CodeQL extractor's supported range; the hosted Kotlin analysis result for the final candidate SHA remains part of the release gate and is recorded in [CONTRIBUTING.md](CONTRIBUTING.md#ci-checks) and the [release review](docs/reviews/2026-12-20-release-readiness.md#remediation-progress-2026-12-21-local-working-tree).
+CI triggers, Dependency Review, and CodeQL are listed in [CONTRIBUTING.md](CONTRIBUTING.md#ci-checks). The build uses Kotlin 2.4.21, which is within the pinned CodeQL extractor's supported range. Under the owner decision of 2026-12-23 (R-03 removed, HOLD lifted), hosted CI and CodeQL Kotlin analysis are recommended post-release checks for 2.4.2, not blockers for the 2.4.2 tag; they remain gates for future releases. See [CONTRIBUTING.md](CONTRIBUTING.md#ci-checks) and [PLAN.md](PLAN.md#owner-decision-2026-12-23-r-03-removed-hold-lifted).
 
 ## How it works
 

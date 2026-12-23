@@ -15,6 +15,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainCoroutineDispatcher
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
@@ -65,7 +66,7 @@ class MessageSession(
     private val local: DeviceInfo,
     private val scope: CoroutineScope,
     private val clock: () -> Long = { System.nanoTime() },
-    private val handshakeTimeout: Duration = 5.seconds,
+    private val handshakeTimeout: Duration = 8.seconds,
     private val protocolVersion: Int = PROTOCOL_VERSION,
     private val workDispatcher: CoroutineDispatcher =
         (scope.coroutineContext[ContinuationInterceptor] as? CoroutineDispatcher)
@@ -110,7 +111,13 @@ class MessageSession(
 
     private val handshake = CompletableDeferred<DeviceInfo>()
     private var job: Job? = null
+
+    @Volatile
     private var failure: String? = null
+
+    /** Last handshake/session failure reason, used to classify timeouts vs rejections. */
+    val failureReason: String?
+        get() = failure
 
     /** Ранний RoomParticipants до Welcome: не теряем, отдаём сразу после Welcome. */
     private var pendingRoster: RoomParticipants? = null
@@ -128,8 +135,12 @@ class MessageSession(
     }
 
     suspend fun close() {
-        job?.cancelAndJoin()
-        _state.value = MessageSessionState.Closed
+        // Teardown must complete even when called from a cancelled peer job's
+        // finally: otherwise cancelAndJoin throws and leaves the channel open.
+        withContext(NonCancellable) {
+            job?.cancelAndJoin()
+            _state.value = MessageSessionState.Closed
+        }
     }
 
     private suspend fun run() {

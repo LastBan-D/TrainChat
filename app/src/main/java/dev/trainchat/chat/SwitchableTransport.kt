@@ -96,9 +96,13 @@ class SwitchableTransport(private val scope: CoroutineScope) : RoomTransport {
     @Volatile
     private var localReady: Boolean = false
 
-    /** Комната, к которой привязаны подписи; выставляет ChatRepository. */
+    /** Комната для маршрутизации событий; выставляет ChatRepository. */
     @Volatile
     private var roomId: String = ""
+
+    /** Полная 256-битная привязка для проверки подписей (fallback — [roomId]). */
+    @Volatile
+    private var signingRoomId: String = ""
 
     /**
      * Проверка подписи — ECDSA + SHA-256. В проде scope живёт на Main,
@@ -112,6 +116,10 @@ class SwitchableTransport(private val scope: CoroutineScope) : RoomTransport {
 
     override fun setRoomId(roomId: String) {
         this.roomId = roomId
+    }
+
+    fun setSigningRoomId(roomId: String) {
+        this.signingRoomId = roomId
     }
 
     fun configureLocal(id: String, name: String) {
@@ -281,19 +289,20 @@ class SwitchableTransport(private val scope: CoroutineScope) : RoomTransport {
         // Keep the room used for signature verification on the emitted event so
         // ChatInbox can discard it after a later room switch.
         val verifiedRoom = roomId
+        val verifiedSigningRoom = signingRoomId.ifBlank { verifiedRoom }
         if (!hostMode) {
             if (message is RoomParticipants) {
                 _participants.value = message.participants
                 return
             }
-            val accepted = verifier.verifyFromHost(message, verifiedRoom, roster.snapshot().firstOrNull()?.info) ?: return
+            val accepted = verifier.verifyFromHost(message, verifiedSigningRoom, roster.snapshot().firstOrNull()?.info) ?: return
             emitIncoming(accepted, verifiedRoom)
             return
         }
 
         when (message) {
             is ChatMessageWire -> {
-                val accepted = verifier.verifyFromPeer(peer, message, verifiedRoom)
+                val accepted = verifier.verifyFromPeer(peer, message, verifiedSigningRoom)
                 if (!accepted) return
                 // Идентичность всегда берём из аутентифицированной сессии:
                 // подставленный гостем senderId иначе выдал бы его за другого.
@@ -307,7 +316,7 @@ class SwitchableTransport(private val scope: CoroutineScope) : RoomTransport {
             }
 
             is ChatEdit -> {
-                val accepted = verifier.verifyFromPeer(peer, message, verifiedRoom)
+                val accepted = verifier.verifyFromPeer(peer, message, verifiedSigningRoom)
                 if (!accepted) return
                 val enriched = message.copy(
                     senderId = peer.info.id,
@@ -318,7 +327,7 @@ class SwitchableTransport(private val scope: CoroutineScope) : RoomTransport {
             }
 
             is ChatDelete -> {
-                val accepted = verifier.verifyFromPeer(peer, message, verifiedRoom)
+                val accepted = verifier.verifyFromPeer(peer, message, verifiedSigningRoom)
                 if (!accepted) return
                 val enriched = message.copy(
                     senderId = peer.info.id,
@@ -335,7 +344,7 @@ class SwitchableTransport(private val scope: CoroutineScope) : RoomTransport {
             }
 
             is Reaction -> {
-                val accepted = verifier.verifyFromPeer(peer, message, verifiedRoom)
+                val accepted = verifier.verifyFromPeer(peer, message, verifiedSigningRoom)
                 if (!accepted) return
                 val enriched = message.copy(
                     senderId = peer.info.id,
@@ -347,7 +356,7 @@ class SwitchableTransport(private val scope: CoroutineScope) : RoomTransport {
             }
 
             is ChatAck -> {
-                val accepted = verifier.verifyFromPeer(peer, message, verifiedRoom)
+                val accepted = verifier.verifyFromPeer(peer, message, verifiedSigningRoom)
                 if (!accepted) return
                 val enriched = message.copy(
                     senderId = peer.info.id,
@@ -361,7 +370,7 @@ class SwitchableTransport(private val scope: CoroutineScope) : RoomTransport {
                 // Заголовок фото уже ушёл всем; без ретрансляции чанков
                 // второй гость получал карточку без картинки. Автора берём
                 // из сессии, чтобы чанк нельзя было подмешать в чужое фото.
-                val accepted = verifier.verifyFromPeer(peer, message, verifiedRoom)
+                val accepted = verifier.verifyFromPeer(peer, message, verifiedSigningRoom)
                 if (!accepted) return
                 val enriched = message.copy(
                     senderId = peer.info.id,
@@ -379,9 +388,16 @@ class SwitchableTransport(private val scope: CoroutineScope) : RoomTransport {
 
             is dev.trainchat.proto.MediaUpdate -> {
                 // Медиа гостя обновляет только его карточку у хоста и не
-                // ретранслируется другим как «медиа хоста».
-                roster.update(peer.session) { it.copy(info = it.info.copy(media = message.media)) }
-                if (message.requestAnchor) _anchorRequests.tryEmit(Unit)
+                // ретранслируется другим как «медиа хоста». Требуем подпись:
+                // неподписанное обновление могло подменить медиа-идентичность.
+                val accepted = verifier.verifyFromPeer(peer, message, verifiedSigningRoom)
+                if (!accepted) return
+                val enriched = message.copy(
+                    senderId = peer.info.id,
+                    senderKey = peer.info.signingKey.takeIf { it.isNotBlank() },
+                )
+                roster.update(peer.session) { it.copy(info = it.info.copy(media = enriched.media)) }
+                if (enriched.requestAnchor) _anchorRequests.tryEmit(Unit)
             }
 
             is dev.trainchat.proto.ReadyState -> {
@@ -392,7 +408,7 @@ class SwitchableTransport(private val scope: CoroutineScope) : RoomTransport {
             }
 
             is PlaybackCommand -> {
-                val accepted = verifier.verifyFromPeer(peer, message, verifiedRoom)
+                val accepted = verifier.verifyFromPeer(peer, message, verifiedSigningRoom)
                 if (!accepted) return
                 val enriched = message.copy(
                     senderId = peer.info.id,

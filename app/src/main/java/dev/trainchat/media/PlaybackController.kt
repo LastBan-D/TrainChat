@@ -255,7 +255,7 @@ object PlaybackController {
         val duration = runCatching { player.duration }.getOrDefault(0L)
         val position = runCatching { player.currentPosition }.getOrDefault(0L)
         val save = if (duration > 0 && position < duration - 5_000L) position else 0L
-        SettingsStore.setResumePosition(uri, save)
+        SettingsStore.setResumePosition(uri, save, MovieSelectionStore.contentRevision.value)
     }
 
     /** Освобождает ExoPlayer и MediaSession; повторный вызов безопасен. */

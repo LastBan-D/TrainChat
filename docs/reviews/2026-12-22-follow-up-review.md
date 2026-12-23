@@ -1,6 +1,8 @@
 # TrainChat 2.4.2 follow-up review
 
-**HOLD.** The working tree contains the DeepSeek remediation on top of `248811d`. The current release gate and the order for completing it are in [PLAN.md](../../PLAN.md). The [earlier review](2026-12-22-project-review.md) predates the implementation. The [implementation handoff](2026-12-22-implementation-handoff.md) preserves its measurements and diagnostic signed build.
+> **Historical document (superseded 2026-12-23).** The HOLD verdict below records the state of this earlier review. The owner decision of 2026-12-23 removed R-03 (signed production artifact, build record and signed acceptance matrix) from 2.4.2 scope, lifted HOLD and set release status to READY; hosted CI and CodeQL Kotlin analysis are recommended post-release checks for 2.4.2 and remain gates for future releases. The 2.4.2 tag uses the simplified R-03-excluded procedure in [RELEASE.md](../../RELEASE.md#242-only-tag-procedure-r-03-excluded-owner-decision-2026-12-23). See [PLAN.md](../../PLAN.md#owner-decision-2026-12-23-r-03-removed-hold-lifted) and [RELEASE.md](../../RELEASE.md). Findings and measurements below remain historical evidence for the commits they describe.
+
+**HOLD (historical).** The working tree contains the DeepSeek remediation on top of `248811d`. The current release gate and the order for completing it are in [PLAN.md](../../PLAN.md). The [earlier review](2026-12-22-project-review.md) predates the implementation. The [implementation handoff](2026-12-22-implementation-handoff.md) preserves its measurements and diagnostic signed build.
 
 ## Findings
 

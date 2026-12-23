@@ -14,6 +14,12 @@ REPORT_SCHEMA = 6
 UPGRADE_SCHEMA = 2
 ROLES = ("host", "guest")
 PUBLIC_NOTIFICATION_TEXT = "New message"
+UPGRADE_SEEDED_TEXTS = ("acceptance-before-upgrade-host", "acceptance-before-upgrade-guest")
+UPGRADE_EXPECTED_SETTING = ("pause_in_background", "true")
+KEYGUARD_SETTING_DOMAINS = {
+    "locksettings_disabled": {"true", "false"},
+    "lock_screen_allow_private_notifications": {"0", "1", "null"},
+}
 ROWS = ("U-01", "U-02", "U-03", "C-01", "C-02", "C-03", "C-04",
         "P-01", "P-02", "M-01", "N-01", "L-01")
 PUBLISHED_BASELINES = {
@@ -30,7 +36,7 @@ PUBLISHED_BASELINES = {
 }
 DEFAULT_POLICY = Path(__file__).with_name("acceptance_policy.json")
 SHA256_RE = re.compile(r"[0-9a-f]{64}")
-COMMIT_RE = re.compile(r"[0-9a-f]{7,40}")
+COMMIT_RE = re.compile(r"[0-9a-f]{40}")
 MESSAGES_VERIFIED = "messages_verified"
 PHOTOS_VERIFIED = "photos_verified"
 
@@ -90,10 +96,14 @@ def load_policy(path: Path | str | None = None) -> dict:
         fail("acceptance policy has invalid adb_watchdog_seconds")
     if not positive_number(soak.get("minimum_seconds")) or not positive_number(soak.get("minimum_exchanges")):
         fail("acceptance policy has invalid soak limits")
+    if type(soak.get("minimum_samples_per_role")) is not int or soak["minimum_samples_per_role"] < 2:
+        fail("acceptance policy has invalid soak minimum_samples_per_role")
     for key in ("sample_interval_seconds", "sample_tolerance_seconds",
                 "exchange_interval_seconds", "exchange_tolerance_seconds"):
         if not positive_number(soak.get(key)):
             fail(f"acceptance policy has invalid soak {key}")
+    if type(history.get("minimum_phase_samples")) is not int or history["minimum_phase_samples"] < 2:
+        fail("acceptance policy has invalid history_storage minimum_phase_samples")
     playback = policy.get("playback")
     if not isinstance(playback, dict):
         fail("acceptance policy is missing playback")
@@ -101,6 +111,16 @@ def load_policy(path: Path | str | None = None) -> dict:
         fail("acceptance policy has invalid playback minimum_seek_ms")
     if not non_negative_number(playback.get("role_tolerance_ms")):
         fail("acceptance policy has invalid playback role_tolerance_ms")
+    mismatch = playback.get("mismatch")
+    if not isinstance(mismatch, dict):
+        fail("acceptance policy is missing playback.mismatch")
+    for key in ("minimum_local_seek_ms", "peer_position_tolerance_ms",
+                "minimum_interval_seconds", "minimum_actor_progress_ms"):
+        if not positive_number(mismatch.get(key)):
+            fail(f"acceptance policy has invalid playback.mismatch {key}")
+    approval = policy.get("approval")
+    if not isinstance(approval, dict) or not positive_number(approval.get("minimum_timeout_seconds")):
+        fail("acceptance policy is missing a valid approval timeout")
     return policy
 
 
@@ -229,8 +249,9 @@ def validate_storage_role(entry: dict, role: str, expected_api: int, history: di
             if peak_pss - initial_pss > pss_delta_kib:
                 fail(f"{label}: {phase} peak PSS exceeded initial by "
                      f"{(peak_pss - initial_pss) / 1024:.1f} MiB, over {history['pss_delta_mib']} MiB")
-            if type(sample_count) is not int or sample_count <= 0:
-                fail(f"{label}: {phase}.sample_count must be positive")
+            minimum_samples = history["minimum_phase_samples"]
+            if type(sample_count) is not int or sample_count < minimum_samples:
+                fail(f"{label}: {phase}.sample_count must be at least {minimum_samples}")
         read_observation = workload.get("read", {})
         if workload.get(MESSAGES_VERIFIED) is not True and read_observation.get(MESSAGES_VERIFIED) is not True:
             fail(f"{label}: reopened messages were not verified")
@@ -293,8 +314,9 @@ def validate_migration(migration, role: str, history: dict):
         if peak_pss - initial_pss > pss_delta_kib:
             fail(f"{label}: migration peak PSS exceeded initial by "
                  f"{(peak_pss - initial_pss) / 1024:.1f} MiB, over {policy['pss_delta_mib']} MiB")
-        if type(sample_count) is not int or sample_count <= 0:
-            fail(f"{label}: migration.sample_count must be positive")
+        minimum_samples = history["minimum_phase_samples"]
+        if type(sample_count) is not int or sample_count < minimum_samples:
+            fail(f"{label}: migration.sample_count must be at least {minimum_samples}")
         if workload.get("source_removed") is not True:
             fail(f"{label}: legacy source was not removed after migration")
         if workload.get(MESSAGES_VERIFIED) is not True:
@@ -308,6 +330,35 @@ def validate_migration(migration, role: str, history: dict):
         fail(f"large-history role {role}: missing migration workloads {sorted(expected - seen)}")
 
 
+def validate_crash_anr_evidence(checks: dict):
+    evidence = checks.get("crash_anr_evidence")
+    if not isinstance(evidence, dict) or set(evidence) != set(ROLES):
+        fail("L-01 soak crash/ANR log evidence must cover host and guest")
+    for role in ROLES:
+        role_evidence = evidence[role]
+        if not isinstance(role_evidence, dict) or set(role_evidence) != {"soak", "restart"}:
+            fail(f"L-01 soak crash/ANR evidence for {role} must contain soak and restart windows")
+        for phase in ("soak", "restart"):
+            record = role_evidence[phase]
+            if not isinstance(record, dict) or set(record) != {"window_start", "window_end", "events", "log_sha256"}:
+                fail(f"L-01 soak crash/ANR {role} {phase} evidence is incomplete")
+            for key in ("window_start", "window_end"):
+                if not isinstance(record.get(key), str) or not record[key].strip():
+                    fail(f"L-01 soak crash/ANR {role} {phase} {key} is missing")
+            events = record.get("events")
+            if not isinstance(events, list) or any(not isinstance(line, str) for line in events):
+                fail(f"L-01 soak crash/ANR {role} {phase} events are invalid")
+            for line in events:
+                if re.search(r"\bdev\.trainchat(?=[,\]\s]|$)", line):
+                    fail(f"L-01 soak crash/ANR {role} {phase} evidence contains a TrainChat crash or ANR")
+            digest = record.get("log_sha256")
+            if not isinstance(digest, str) or not SHA256_RE.fullmatch(digest):
+                fail(f"L-01 soak crash/ANR {role} {phase} log digest is missing")
+            expected_digest = hashlib.sha256("\n".join(events).encode("utf-8")).hexdigest()
+            if digest != expected_digest:
+                fail(f"L-01 soak crash/ANR {role} {phase} log digest does not match the captured events")
+
+
 def validate_soak_checks(checks: dict, roles: dict, policy: dict):
     if not isinstance(checks, dict):
         fail("L-01 soak evidence is missing")
@@ -317,6 +368,7 @@ def validate_soak_checks(checks: dict, roles: dict, policy: dict):
         fail(f"L-01 soak duration must be at least {soak['minimum_seconds']} seconds")
     exchange_tolerance = float(soak["exchange_tolerance_seconds"])
     exchange_interval = float(soak["exchange_interval_seconds"])
+    sample_tolerance = float(soak["sample_tolerance_seconds"])
     exchanges = checks.get("exchanges")
     if not isinstance(exchanges, list) or len(exchanges) < soak["minimum_exchanges"]:
         fail(f"L-01 soak requires at least {soak['minimum_exchanges']} timed exchanges")
@@ -373,19 +425,24 @@ def validate_soak_checks(checks: dict, roles: dict, policy: dict):
         for key in ("pid", "pss_kib"):
             if type(sample.get(key)) is not int or sample[key] <= 0:
                 fail(f"L-01 soak sample {role}.{key} must be positive")
-        if not non_negative_number(sample.get("elapsed_s")):
+        moment = sample.get("elapsed_s")
+        if not non_negative_number(moment):
             fail("L-01 soak sample elapsed_s must be non-negative")
+        if moment > duration + sample_tolerance:
+            fail("L-01 soak sample elapsed_s must be within the session")
         pids.setdefault(role, sample["pid"])
         if pids[role] != sample["pid"]:
             fail(f"L-01 soak PID changed for {role}")
         pss_by_role[role].append(sample["pss_kib"])
-        sample_times[role].append(float(sample["elapsed_s"]))
+        sample_times[role].append(float(moment))
     if set(pids) != set(ROLES):
         fail("L-01 soak samples must cover host and guest")
-    sample_tolerance = float(soak["sample_tolerance_seconds"])
     sample_gap_limit = float(soak["sample_interval_seconds"]) + sample_tolerance
+    minimum_samples = soak["minimum_samples_per_role"]
     for role in ROLES:
         moments = sample_times[role]
+        if len(moments) < minimum_samples:
+            fail(f"L-01 soak {role} PSS samples must number at least {minimum_samples}")
         if moments[0] > sample_tolerance:
             fail(f"L-01 soak {role} PSS samples start too late ({moments[0]:.1f}s)")
         if moments[-1] < duration - sample_tolerance:
@@ -396,9 +453,11 @@ def validate_soak_checks(checks: dict, roles: dict, policy: dict):
             if later - earlier > sample_gap_limit:
                 fail(f"L-01 soak {role} PSS sample gap {later - earlier:.1f}s exceeds {sample_gap_limit:.0f}s")
     checked_roles = checks.get("crash_anr_checked_roles")
-    if (not isinstance(checked_roles, list) or any(role not in ROLES for role in checked_roles)
-            or set(checked_roles) != set(ROLES)):
-        fail("L-01 soak crash/ANR checks must cover host and guest")
+    if (not isinstance(checked_roles, list) or len(checked_roles) != len(ROLES)
+            or any(role not in ROLES for role in checked_roles)
+            or len(set(checked_roles)) != len(ROLES) or set(checked_roles) != set(ROLES)):
+        fail("L-01 soak crash/ANR checks must cover host and guest without duplicates")
+    validate_crash_anr_evidence(checks)
     peaks = checks.get("peak_pss_kib")
     if not isinstance(peaks, dict) or set(peaks) != set(ROLES):
         fail("L-01 soak peak_pss_kib must cover host and guest")
@@ -536,7 +595,7 @@ def validate_photo_content(signal, expected_caption, label):
 
 
 def validate_upgrade_phase_roles(phase, label, allowed, candidate, required_data, check_data,
-                                 seeded_room=None):
+                                 seeded_room=None, phase_name=None):
     roles = phase.get("roles")
     if not isinstance(roles, dict) or set(roles) != set(ROLES):
         fail(f"{label}: phase roles must contain exactly host and guest")
@@ -561,16 +620,24 @@ def validate_upgrade_phase_roles(phase, label, allowed, candidate, required_data
             observations = record.get("observations")
             if not isinstance(observations, dict):
                 fail(f"{label} {role}: independent phase observations are missing")
+            if observations.get("phase") != phase_name:
+                fail(f"{label} {role}: observations are not bound to phase {phase_name!r}")
             seeded = observations.get("seeded_texts")
-            if (not isinstance(seeded, list) or len(seeded) != 2 or
+            if (not isinstance(seeded, list) or len(seeded) != len(UPGRADE_SEEDED_TEXTS) or
                     any(not isinstance(text, str) or not text.strip() for text in seeded) or
-                    len(set(seeded)) != 2):
-                fail(f"{label} {role}: two unique seeded texts were not observed")
+                    len(set(seeded)) != len(UPGRADE_SEEDED_TEXTS) or
+                    set(seeded) != set(UPGRADE_SEEDED_TEXTS)):
+                fail(f"{label} {role}: expected upgrade seeded texts were not observed")
             validate_photo_content(observations.get("attachment"), "acceptance-upgrade-photo", f"{label} {role}")
             if observations.get("reaction") is not True:
                 fail(f"{label} {role}: expected reaction was not observed")
-            if not isinstance(observations.get("setting"), str) or not observations["setting"].strip():
+            setting = observations.get("setting")
+            if not isinstance(setting, str) or setting.count("=") != 1:
                 fail(f"{label} {role}: non-default setting was not observed")
+            setting_key, setting_value = setting.split("=", 1)
+            expected_key, expected_value = UPGRADE_EXPECTED_SETTING
+            if setting_key != expected_key or setting_value != expected_value:
+                fail(f"{label} {role}: expected setting {expected_key}={expected_value} was not observed")
             if observations.get("recent_room_sha256") != seeded_room:
                 fail(f"{label} {role}: original recent room was not observed")
             if observations.get("settings_reopened") is not True:
@@ -580,7 +647,7 @@ def validate_upgrade_phase_roles(phase, label, allowed, candidate, required_data
 
 
 def validate_upgrade_phases(run, label, required_keys, required_data, *, expected_first=None):
-    if run.get("schema") != UPGRADE_SCHEMA:
+    if type(run.get("schema")) is not int or run.get("schema") != UPGRADE_SCHEMA:
         fail(f"{label}: unsupported upgrade report schema {run.get('schema')!r}")
     baseline = run["baseline"]
     candidate_artifact = run.get("candidate")
@@ -630,7 +697,8 @@ def validate_upgrade_phases(run, label, required_keys, required_data, *, expecte
             fail(f"{label} {phase_name}: phase record must be an object")
         validate_upgrade_phase_roles(phase, f"{label} {phase_name}", allowed, candidate,
                                      required_data, check_data=True,
-                                     seeded_room=seeded_room if full_evidence else None)
+                                     seeded_room=seeded_room if full_evidence else None,
+                                     phase_name=phase_name)
     if full_evidence and "reopen" in phases and "restart" in phases:
         reopen_roles = phases["reopen"].get("roles") if isinstance(phases["reopen"], dict) else None
         restart_roles = phases["restart"].get("roles") if isinstance(phases["restart"], dict) else None
@@ -816,6 +884,11 @@ def validate_row_checks(row: str, record: dict, roles: dict, policy: dict):
     checks = record.get("checks")
     if not isinstance(checks, dict):
         fail(f"{row}: checks must be an object")
+    for source in (checks, record):
+        for key, value in source.items():
+            if (isinstance(key, str) and key.startswith("superseded_")
+                    and key.endswith("_failures") and value):
+                fail(f"{row}: archived prior failures in {key} cannot be cleared without an explicit retry policy")
     if row == "U-01":
         validate_upgrade_runs(checks.get("upgrade_runs"), roles,
                               required_keys=("host", "guest", "legacy"), full_data=True)
@@ -837,8 +910,9 @@ def validate_row_checks(row: str, record: dict, roles: dict, policy: dict):
             "join_process_death_reopened_home",
         ))
         timeout = checks.get("approval_timeout_observed_s")
-        if not positive_number(timeout) or timeout < 45:
-            fail("C-03: approval timeout was not observed")
+        minimum_timeout = policy["approval"]["minimum_timeout_seconds"]
+        if not positive_number(timeout) or timeout < minimum_timeout:
+            fail(f"C-03: approval timeout was not observed; expected at least {minimum_timeout:g} s")
         attempts = checks.get("approval_attempts")
         if not isinstance(attempts, list) or len(attempts) < 3:
             fail("C-03: distinct approval attempts are missing")
@@ -950,6 +1024,11 @@ def validate_row_checks(row: str, record: dict, roles: dict, policy: dict):
         commands = checks.get("command_observations")
         if not isinstance(commands, dict):
             fail("P-02: command observations are missing")
+        mismatch_policy = policy["playback"]["mismatch"]
+        minimum_seek = mismatch_policy["minimum_local_seek_ms"]
+        peer_tolerance = mismatch_policy["peer_position_tolerance_ms"]
+        minimum_interval = mismatch_policy["minimum_interval_seconds"]
+        minimum_progress = mismatch_policy["minimum_actor_progress_ms"]
         for actor, peer in (("host", "guest"), ("guest", "host")):
             name = f"{actor}_command"
             observation = commands.get(name)
@@ -958,21 +1037,28 @@ def validate_row_checks(row: str, record: dict, roles: dict, policy: dict):
             for moment in ("before", "after_command", "after_interval"):
                 values = observation.get(moment)
                 if not isinstance(values, dict) or set(values) != set(ROLES) or any(
-                        not isinstance(values[role], dict) or values[role].get("state") not in (2, 3) or
+                        not isinstance(values[role], dict) or type(values[role].get("state")) is not int or
+                        values[role].get("state") not in (2, 3) or
                         not non_negative_number(values[role].get("position_ms")) for role in ROLES):
                     fail(f"P-02: {name} {moment} must record both peers")
             before = observation["before"]
+            after_command = observation["after_command"]
+            after_interval = observation["after_interval"]
             if before[actor]["state"] != 3 or before[peer]["state"] != 2:
                 fail(f"P-02: {name} must start with one playing and one paused peer")
-            if abs(observation["after_command"][actor]["position_ms"] - before[actor]["position_ms"]) <= 5_000:
+            if after_command[actor]["state"] != 3 or after_interval[actor]["state"] != 3:
+                fail(f"P-02: {name} actor must remain playing in after_command and after_interval snapshots")
+            if abs(after_command[actor]["position_ms"] - before[actor]["position_ms"]) <= minimum_seek:
                 fail(f"P-02: {name} did not cause an observable local seek")
+            if after_interval[actor]["position_ms"] < after_command[actor]["position_ms"] + minimum_progress:
+                fail(f"P-02: {name} actor position did not advance between after_command and after_interval")
             for moment in ("after_command", "after_interval"):
                 observed = observation[moment][peer]
-                if observed["state"] != 2 or abs(observed["position_ms"] - before[peer]["position_ms"]) > 500:
+                if observed["state"] != 2 or abs(observed["position_ms"] - before[peer]["position_ms"]) > peer_tolerance:
                     fail(f"P-02: {name} changed the other peer's playback")
             seconds = observation.get("observed_s")
-            if not positive_number(seconds) or seconds < 30:
-                fail(f"P-02: {name} did not observe a full 30-second paused sync interval")
+            if not positive_number(seconds) or seconds < minimum_interval:
+                fail(f"P-02: {name} did not observe a full {minimum_interval:g}-second paused sync interval")
     elif row == "M-01":
         required_boolean_checks(checks, row, (
             "edit", "reaction", "reply", "delete", "photo",
@@ -1054,6 +1140,9 @@ def validate_row_checks(row: str, record: dict, roles: dict, policy: dict):
                 fail("N-01: keyguard privacy card title is not bound to the TrainChat record")
             if not isinstance(digest, str) or not SHA256_RE.fullmatch(digest):
                 fail("N-01: keyguard privacy card text identity is missing")
+            expected_text_sha = hashlib.sha256(PUBLIC_NOTIFICATION_TEXT.encode("utf-8")).hexdigest()
+            if digest != expected_text_sha:
+                fail("N-01: keyguard privacy card text does not match the public notification text")
         elif binding == "app_name_redacted":
             # API 36 composes no title/text nodes for a redacted card; it is
             # bound by the TrainChat app name inside the only message row.
@@ -1065,8 +1154,8 @@ def validate_row_checks(row: str, record: dict, roles: dict, policy: dict):
                 fail("N-01: keyguard privacy record title identity is missing")
         else:
             fail("N-01: keyguard privacy card binding is missing or unknown")
-        if not isinstance(evidence.get("public_text_observed"), bool):
-            fail("N-01: keyguard privacy card public-text observation is missing")
+        if evidence.get("public_text_observed") is not True:
+            fail("N-01: keyguard privacy card public-text observation must be true")
         bounds = evidence.get("card_bounds")
         if (not isinstance(bounds, list) or len(bounds) != 4
                 or any(type(value) is not int for value in bounds)
@@ -1078,9 +1167,12 @@ def validate_row_checks(row: str, record: dict, roles: dict, policy: dict):
         for moment in ("before", "after"):
             value = restored.get(moment)
             if (not isinstance(value, dict)
-                    or set(value) != {"locksettings_disabled",
-                                      "lock_screen_allow_private_notifications"}):
+                    or set(value) != set(KEYGUARD_SETTING_DOMAINS)):
                 fail(f"N-01: keyguard settings {moment} state is incomplete")
+            for key, domain in KEYGUARD_SETTING_DOMAINS.items():
+                setting_value = value.get(key)
+                if not isinstance(setting_value, str) or setting_value not in domain:
+                    fail(f"N-01: keyguard settings {moment}.{key} has invalid value {setting_value!r}")
         if restored["before"] != restored["after"]:
             fail("N-01: keyguard and notification privacy settings were not restored")
         seek = checks.get("media_seek_positions")
@@ -1121,6 +1213,10 @@ def validate_row_checks(row: str, record: dict, roles: dict, policy: dict):
             fail("N-01: signed UI stale-action limitation is not recorded")
         validate_notification_fixture(checks.get("stale_action_fixture"), roles)
     elif row == "L-01":
+        for key, value in checks.items():
+            if (isinstance(key, str) and key.startswith("superseded_")
+                    and key.endswith("_failures") and value):
+                fail(f"L-01: archived prior failures in {key} cannot be cleared without an explicit retry policy")
         validate_storage(checks.get("large_history"), roles, policy)
         validate_soak_checks(checks, roles, policy)
     else:
@@ -1196,13 +1292,14 @@ def validate_report_header(report: dict, *, candidate=None, version_code=None,
     if version_code is not None and report["version_code"] != version_code:
         fail("report version_code does not match the candidate")
     commit = report.get("source_commit")
-    if commit is not None:
-        if not isinstance(commit, str) or not COMMIT_RE.fullmatch(commit):
-            fail("report source_commit must be a hexadecimal commit SHA")
-        if expected_source_commit is not None and commit != expected_source_commit:
+    if not isinstance(commit, str) or not COMMIT_RE.fullmatch(commit):
+        fail("report source_commit must be a full 40-character hexadecimal commit SHA")
+    if expected_source_commit is not None:
+        if (not isinstance(expected_source_commit, str)
+                or not COMMIT_RE.fullmatch(expected_source_commit)):
+            fail("expected source_commit must be a full 40-character hexadecimal commit SHA")
+        if commit != expected_source_commit:
             fail("report source_commit differs from the verified build source")
-    elif expected_source_commit is not None:
-        fail("report is missing source_commit")
     started = report.get("started_at")
     if not isinstance(started, str) or not started:
         fail("report started_at timestamp is missing")

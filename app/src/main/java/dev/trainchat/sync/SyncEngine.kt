@@ -99,6 +99,22 @@ class SyncEngine(
     @Volatile
     var backgroundPaused: Boolean = false
 
+    /**
+     * Гость локально поставлен на паузу (выдернуты наушники/потерян аудиофокус):
+     * до подтверждения хоста (anchor playing=false) или явного Play ложный
+     * playing=true anchor не должен снова включать звук.
+     */
+    @Volatile
+    private var localPauseHold: Boolean = false
+
+    fun holdLocalPause() {
+        localPauseHold = true
+    }
+
+    fun clearLocalPauseHold() {
+        localPauseHold = false
+    }
+
     fun start() {
         if (job != null) return
         job = scope.launch(start = CoroutineStart.UNDISPATCHED) {
@@ -125,6 +141,7 @@ class SyncEngine(
         playbackActive.value = false
         offsets.reset()
         pendingPings.clear()
+        localPauseHold = false
         _remoteAnchor.value = null
         anchorReceivedAtNanos = Long.MIN_VALUE
         localChangeAtNanos = Long.MIN_VALUE
@@ -132,6 +149,7 @@ class SyncEngine(
 
     /** Drop a stale anchor after media/room/player changes until a fresh one arrives. */
     fun invalidateRemoteAnchor() {
+        localPauseHold = false
         _remoteAnchor.value = null
         anchorReceivedAtNanos = Long.MIN_VALUE
         localChangeAtNanos = Long.MIN_VALUE
@@ -174,7 +192,9 @@ class SyncEngine(
     }
 
     /** Есть якорь, полученный после последнего локального действия. */
-    fun anchorIsFresh(): Boolean = _remoteAnchor.value != null && anchorReceivedAtNanos > localChangeAtNanos
+    fun anchorIsFresh(): Boolean = !localPauseHold &&
+        _remoteAnchor.value != null &&
+        anchorReceivedAtNanos > localChangeAtNanos
 
     /**
      * Гость: посчитать, что делать с текущей позицией.
@@ -246,6 +266,20 @@ class SyncEngine(
         when (message) {
             is PlaybackAnchorMessage -> if (!isHost()) {
                 if (message.positionMs !in 0L..MAX_POSITION_MS) return
+                // While holding a local pause, a stale host anchor with playing=true
+                // (published before the host processes our PAUSE) must not resume audio.
+                if (localPauseHold && message.playing) return
+                // An anchor published by the host before it received our local
+                // pause/seek may arrive after that local action. Compare by host
+                // clock (localNanos + estimated offset) and discard it.
+                val offset = offsets.offsetNanos()
+                if (offset != null && localChangeAtNanos != Long.MIN_VALUE) {
+                    val localChangeHostTime = runCatching {
+                        Math.addExact(localChangeAtNanos, offset)
+                    }.getOrNull()
+                    if (localChangeHostTime != null && message.hostTimeNanos < localChangeHostTime) return
+                }
+                if (localPauseHold && !message.playing) localPauseHold = false
                 anchorReceivedAtNanos = clockNanos()
                 _remoteAnchor.value = message
             }

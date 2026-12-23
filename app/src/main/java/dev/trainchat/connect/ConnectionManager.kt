@@ -35,6 +35,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -42,6 +43,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.withContext
 
 /**
  * Подключение по локальной сети с бесконечным переподключением.
@@ -427,6 +429,7 @@ class ConnectionManager(
                     psk = psk,
                     role = Role.HOST,
                     isStillWanted = { attemptGeneration == generation && roleOfSession == Role.HOST },
+                    onHandshakeFinished = onHandshakeFinished,
                 )
             } finally {
                 // Рукопожатие завершено (успехом или отказом): pre-auth слот
@@ -475,45 +478,50 @@ class ConnectionManager(
         } catch (error: Throwable) {
             DiagnosticsLog.add("хост: ошибка сессии: ${error.message}")
         } finally {
-            liveness?.cancel()
-            // Коллектор `session.peer` живёт в общем scope приложения;
-            // без отмены при каждом реконнекте оставался бы мёртвый
-            // collector и сама сессия до конца жизни процесса.
-            peerWatch?.cancel()
-            val closeReason = established?.session?.peerClosed?.value
-            established?.let { active ->
-                transport.remove(active.session)
-                // Поздний finally старой хост-попытки не должен рассылать
-                // «гость вышел» участникам уже новой комнаты.
-                if (attemptGeneration == generation) {
-                    transport.broadcastSystem(dev.trainchat.proto.SystemEventKind.Leave, active.session.peer.value?.name)
-                }
-                bestEffort { active.session.close() }
-                bestEffort { active.channel.close() }
-            }
-            bestEffort { link.close() }
-            if (attemptGeneration == generation && roleOfSession == Role.HOST) {
-                // Попытка без установленной сессии (битый PSK и т.п.) не владеет
-                // слотом пира: не пересоздаём _peer подключённого гостя из ростера,
-                // иначе теряются media/signingKey. У завершённой сессии берём
-                // DeviceInfo действующего пира из его сессии.
-                if (established != null) {
-                    val remainingGuest = transport.participants.value.firstOrNull { !it.isHost }
-                    _peer.value = remainingGuest?.let {
-                        transport.peerInfo(it.id) ?: DeviceInfo(role = Role.GUEST, name = it.name, id = it.id)
+            // disconnect() cancels peer jobs: teardown must still close the
+            // session, channel (zero keys) and host socket so a silent peer
+            // cannot keep FDs/resources alive forever.
+            withContext(NonCancellable) {
+                liveness?.cancel()
+                // Коллектор `session.peer` живёт в общем scope приложения;
+                // без отмены при каждом реконнекте оставался бы мёртвый
+                // collector и сама сессия до конца жизни процесса.
+                peerWatch?.cancel()
+                val closeReason = established?.session?.peerClosed?.value
+                established?.let { active ->
+                    transport.remove(active.session)
+                    // Поздний finally старой хост-попытки не должен рассылать
+                    // «гость вышел» участникам уже новой комнаты.
+                    if (attemptGeneration == generation) {
+                        transport.broadcastSystem(dev.trainchat.proto.SystemEventKind.Leave, active.session.peer.value?.name)
                     }
+                    bestEffort { active.session.close() }
+                    bestEffort { active.channel.close() }
                 }
-                if (transport.participants.value.size <= 1) {
-                    val noOtherPeerJobs = synchronized(peerJobs) { peerJobs.size <= 1 }
-                    if (closeReason == CloseReason.RoomClosed && noOtherPeerJobs) {
-                        // Гость нажал «Отключиться»: в сценарии двух телефонов
-                        // комната закрывается у обоих, а не остаётся висеть
-                        // у ведущего в режиме ожидания. Если параллельно ещё
-                        // идёт handshake другого гостя, не обрываем его.
-                        DiagnosticsLog.add("хост: гость закрыл комнату, завершаем сессию")
-                        endSessionLocally()
-                    } else {
-                        _status.value = ConnectionStatus.Hosting
+                bestEffort { link.close() }
+                if (attemptGeneration == generation && roleOfSession == Role.HOST) {
+                    // Попытка без установленной сессии (битый PSK и т.п.) не владеет
+                    // слотом пира: не пересоздаём _peer подключённого гостя из ростера,
+                    // иначе теряются media/signingKey. У завершённой сессии берём
+                    // DeviceInfo действующего пира из его сессии.
+                    if (established != null) {
+                        val remainingGuest = transport.participants.value.firstOrNull { !it.isHost }
+                        _peer.value = remainingGuest?.let {
+                            transport.peerInfo(it.id) ?: DeviceInfo(role = Role.GUEST, name = it.name, id = it.id)
+                        }
+                    }
+                    if (transport.participants.value.size <= 1) {
+                        val noOtherPeerJobs = synchronized(peerJobs) { peerJobs.size <= 1 }
+                        if (closeReason == CloseReason.RoomClosed && noOtherPeerJobs) {
+                            // Гость нажал «Отключиться»: в сценарии двух телефонов
+                            // комната закрывается у обоих, а не остаётся висеть
+                            // у ведущего в режиме ожидания. Если параллельно ещё
+                            // идёт handshake другого гостя, не обрываем его.
+                            DiagnosticsLog.add("хост: гость закрыл комнату, завершаем сессию")
+                            endSessionLocally()
+                        } else {
+                            _status.value = ConnectionStatus.Hosting
+                        }
                     }
                 }
             }
@@ -574,10 +582,12 @@ class ConnectionManager(
             }
             return session.peerClosed.value
         } finally {
-            liveness?.cancel()
-            peerWatch?.cancel()
-            closeEstablished(established)
-            bestEffort { link.close() }
+            withContext(NonCancellable) {
+                liveness?.cancel()
+                peerWatch?.cancel()
+                closeEstablished(established)
+                bestEffort { link.close() }
+            }
         }
     }
 
@@ -677,7 +687,12 @@ class ConnectionManager(
                 DiagnosticsLog.add("ошибка Wi-Fi [${error.kind}]: ${error.message}")
                 appContext.getString(ConnectionFailurePolicy.wifiFailureMessageRes(error.kind))
             }
-            else -> error.message ?: error::class.simpleName.orEmpty()
+            else -> {
+                // Raw technical text stays in diagnostics only; user-facing
+                // cards always show a localized resource for the failure kind.
+                DiagnosticsLog.add("ошибка [$kind]: ${error.message ?: error::class.simpleName}")
+                appContext.getString(R.string.connection_failed_generic)
+            }
         }
         setFailure(kind = kind, message = message)
         hotspot.stop()

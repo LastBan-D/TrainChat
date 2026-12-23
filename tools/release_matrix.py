@@ -19,7 +19,7 @@ from release_acceptance import (
 )
 from release_manifest import artifact
 from release_report import (
-    PUBLIC_NOTIFICATION_TEXT, PUBLISHED_BASELINES, REPORT_SCHEMA, ROLES, ROWS, ReportError, load_policy,
+    COMMIT_RE, PUBLIC_NOTIFICATION_TEXT, PUBLISHED_BASELINES, REPORT_SCHEMA, ROLES, ROWS, ReportError, load_policy,
     parse_l01_instrumentation, require_artifact, require_roles, validate_report, validate_report_header,
     validate_row_checks, validate_soak_checks, validate_storage,
 )
@@ -122,6 +122,11 @@ class Evidence:
             elif row["result"] in ("pending", "running"):
                 row.update(result="incomplete", reason=error or "Scenario not run")
         failed = any(row["result"] == "failed" for row in self.report["rows"].values())
+        commit = self.report.get("source_commit")
+        missing_commit = not isinstance(commit, str) or not COMMIT_RE.fullmatch(commit)
+        if not error and not failed and missing_commit and all(
+                row["result"] == "passed" for row in self.report["rows"].values()):
+            error = "source_commit must be a full 40-character hexadecimal commit SHA"
         self.report["result"] = ("passed" if not error and not failed and all(
             row["result"] == "passed" for row in self.report["rows"].values()
         ) else "failed" if error or failed else "incomplete")
@@ -233,6 +238,12 @@ def attach_upgrades(evidence, paths):
 
 
 def combine_runs(evidence, paths, source_commit=None):
+    if not isinstance(source_commit, str) or not COMMIT_RE.fullmatch(source_commit):
+        raise ReportError("combining matrix reports requires a full 40-character source_commit")
+    existing_commit = evidence.report.get("source_commit")
+    if existing_commit is not None and existing_commit != source_commit:
+        raise ReportError("combined evidence source_commit differs from the requested source_commit")
+    evidence.report["source_commit"] = source_commit
     summary_roles = evidence.report["roles"]
     report_policy = evidence.policy
     attempts = {"soak": [], "storage": []}
@@ -293,6 +304,22 @@ def combine_runs(evidence, paths, source_commit=None):
         checks = l01_row.get("checks")
         if not isinstance(checks, dict):
             continue
+        row_result = l01_row.get("result")
+        row_passed = row_result == "passed"
+        if row_passed:
+            row_error = None
+        elif row_result == "failed":
+            row_error = l01_row.get("error") or "L-01 row failed"
+        else:
+            row_error = l01_row.get("reason") or f"L-01 row result is {row_result!r}"
+        for source_record in (checks, l01_row):
+            for key, value in source_record.items():
+                if (isinstance(key, str) and key.startswith("superseded_")
+                        and key.endswith("_failures") and value):
+                    component_errors.setdefault(
+                        "history",
+                        f"{path.name}: archived prior failures in {key} cannot be cleared without an explicit retry policy",
+                    )
 
         def record_attempt(kind, data, error=None):
             stored_data = data if isinstance(data, dict) else {"invalid_evidence": data}
@@ -306,19 +333,17 @@ def combine_runs(evidence, paths, source_commit=None):
                 "result": "failed" if error else "passed",
                 "error": error,
             })
-            if error is None:
-                component_errors.pop(kind, None)
-            else:
+            # Failures are sticky: a later partial run must not clear them.
+            if error is not None:
                 component_errors[kind] = f"{path.name}: {error}"
 
-        row_failed = l01_row.get("result") == "failed"
-        row_error = l01_row.get("error") if row_failed else None
+        row_failed = row_result == "failed"
         storage_present = "large_history" in checks
         soak_keys = ("duration_s", "samples", "exchanges", "peak_pss_kib", "crash_or_anr",
                      "crash_anr_checked_roles", "photo_reopened_on_both_devices",
                      "restored_pids", "restore_to_photo_ms", "photo_phase",
                      "crash_anr_checked_after_restart", "photo_content_signal",
-                     "restart_samples")
+                     "restart_samples", "crash_anr_evidence")
         soak_present = any(key in checks for key in ("duration_s", "samples", "exchanges",
                                                       "photo_reopened_on_both_devices"))
         if storage_present:
@@ -326,10 +351,10 @@ def combine_runs(evidence, paths, source_commit=None):
             try:
                 validate_storage(storage, run["roles"], report_policy)
             except FIXTURE_ERRORS as error:
-                suffix = f"; {row_error}" if row_failed else ""
+                suffix = f"; {row_error}" if row_error else ""
                 record_attempt("storage", storage, f"{error}{suffix}")
             else:
-                record_attempt("storage", storage, row_error if row_failed else None)
+                record_attempt("storage", storage, row_error)
         elif row_failed and not soak_present:
             data = {"debug_error": checks["debug_error"]} if "debug_error" in checks else {}
             record_attempt("storage", data, row_error or "L-01 row failed")
@@ -338,10 +363,10 @@ def combine_runs(evidence, paths, source_commit=None):
             try:
                 validate_soak_checks(soak_checks, run["roles"], report_policy)
             except FIXTURE_ERRORS as error:
-                suffix = f"; {row_error}" if row_failed else ""
+                suffix = f"; {row_error}" if row_error else ""
                 record_attempt("soak", soak_checks, f"{error}{suffix}")
             else:
-                record_attempt("soak", soak_checks, row_error if row_failed else None)
+                record_attempt("soak", soak_checks, row_error)
     for row_id, row in combined_rows.items():
         evidence.report["rows"][row_id] = row
     l01 = evidence.report["rows"]["L-01"]
@@ -372,6 +397,16 @@ def combine_runs(evidence, paths, source_commit=None):
                 {key: item.get(key) for key in ("source", "result", "error", "started_at")}
                 for item in attempts[kind][:-1]
             ]
+    archived_failures = sorted(
+        key for key, value in l01_checks.items()
+        if isinstance(key, str) and key.startswith("superseded_")
+        and key.endswith("_failures") and value
+    )
+    if archived_failures:
+        component_errors.setdefault(
+            "history",
+            f"archived prior failures cannot be cleared without an explicit retry policy: {', '.join(archived_failures)}",
+        )
     if component_errors:
         l01.update(result="failed", error="; ".join(sorted(component_errors.values())))
     elif latest.get("storage", {}).get("result") == "passed" and latest.get("soak", {}).get("result") == "passed":
@@ -1147,7 +1182,11 @@ def verify_player_replacement(host, guest, checks):
     checks["replacement_frame_markers"] = rendered
 
 
-def check_mismatch(host, guest, matched, different, checks):
+def check_mismatch(host, guest, matched, different, checks, policy):
+    mismatch_policy = policy["playback"]["mismatch"]
+    minimum_local_seek_ms = mismatch_policy["minimum_local_seek_ms"]
+    peer_tolerance_ms = mismatch_policy["peer_position_tolerance_ms"]
+    minimum_interval_seconds = mismatch_policy["minimum_interval_seconds"]
     devices = dict(zip(ROLES, (host, guest), strict=True))
 
     def snapshot():
@@ -1201,15 +1240,15 @@ def check_mismatch(host, guest, matched, different, checks):
         direction = -1 if seek == "−10" else 1
         def actor_seek_applied():
             state = media_state(actor)
-            return state is not None and (state[1] - before[role]["position_ms"]) * direction > 5_000
+            return state is not None and (state[1] - before[role]["position_ms"]) * direction > minimum_local_seek_ms
 
         wait_until(f"{role}: mismatch seek was not applied locally", actor_seek_applied, timeout=8)
         after_command = snapshot()
         started = time.monotonic()
-        while time.monotonic() - started < 30:
+        while time.monotonic() - started < minimum_interval_seconds:
             current = snapshot()[peer_role]
             require(current["state"] == 2 and
-                    abs(current["position_ms"] - before[peer_role]["position_ms"]) <= 500,
+                    abs(current["position_ms"] - before[peer_role]["position_ms"]) <= peer_tolerance_ms,
                     f"{peer_role}: playback changed while files did not match")
             time.sleep(1)
         checks["command_observations"][f"{role}_command"] = {
@@ -1864,8 +1903,16 @@ def pss(device):
 
 def check_no_crash(device, start):
     log = device.shell(f"logcat -b events -d -T {shlex.quote(start)} -s am_anr am_crash")
-    require(not any(re.search(r"\bdev\.trainchat(?=[,\]\s]|$)", line) for line in log.splitlines()),
+    lines = log.splitlines()
+    require(not any(re.search(r"\bdev\.trainchat(?=[,\]\s]|$)", line) for line in lines),
             f"{device.serial}: app crash or ANR during L-01")
+    end = device.shell("date", "+%m-%d\\ %H:%M:%S.000")
+    return {
+        "window_start": start,
+        "window_end": end,
+        "events": lines,
+        "log_sha256": hashlib.sha256(log.encode("utf-8")).hexdigest(),
+    }
 
 
 def measure_storage(devices, app, tests, policy):
@@ -1918,7 +1965,7 @@ def check_qr_fixture(devices, app, tests, policy):
     return payload
 
 
-def soak(devices, photo, seconds, every, output, checks):
+def soak(devices, photo, seconds, every, output, checks, policy):
     host, guest = devices
     checks.update(samples=[], exchanges=[])
     starts = [device.shell("date", "+%m-%d\\ %H:%M:%S.000") for device in devices]
@@ -1955,11 +2002,16 @@ def soak(devices, photo, seconds, every, output, checks):
     }
     output.write()
     finish_soak_history(devices, photo, checks)
-    for device, timestamp in zip(devices, starts, strict=True):
-        check_no_crash(device, timestamp)
+    checks["crash_anr_evidence"] = {}
+    for role, device, timestamp in zip(ROLES, devices, starts, strict=True):
+        checks["crash_anr_evidence"][role] = {
+            "soak": check_no_crash(device, timestamp),
+        }
     checks["crash_or_anr"] = False
     checks["crash_anr_checked_roles"] = list(ROLES)
-    require(seconds >= 1800 and checks["duration_s"] >= 1800, "L-01 requires at least 1800 seconds")
+    minimum_seconds = float(policy["soak"]["minimum_seconds"])
+    require(seconds >= minimum_seconds and checks["duration_s"] >= minimum_seconds,
+            f"L-01 requires at least {minimum_seconds:g} seconds")
 
 
 def finish_soak_history(devices, photo, checks, *, already_sent=False):
@@ -1997,13 +2049,14 @@ def finish_soak_history(devices, photo, checks, *, already_sent=False):
         checks.setdefault("restore_to_photo_ms", {})[role] = round((time.monotonic() - opened) * 1000)
         sample = pss(device)
         checks["restart_samples"][role] = {"pid": sample["pid"], "pss_kib": sample["pss_kib"]}
-    for device, timestamp in zip(devices, restart_started, strict=True):
-        check_no_crash(device, timestamp)
+    for role, device, timestamp in zip(ROLES, devices, restart_started, strict=True):
+        checks.setdefault("crash_anr_evidence", {}).setdefault(role, {})["restart"] = check_no_crash(
+            device, timestamp)
     checks["crash_anr_checked_after_restart"] = True
     checks["photo_reopened_on_both_devices"] = True
 
 
-def start_candidate(args, devices, evidence):
+def start_candidate(args, devices, evidence, policy):
     host, guest = devices
     for device in devices:
         device.install(args.candidate)
@@ -2079,10 +2132,12 @@ def start_candidate(args, devices, evidence):
         host.label("Approve")
         pending = approved_socket_peers(host, port)
         require(len(pending) == 1, "Expected one guest socket waiting for approval")
+        minimum_timeout = float(policy["approval"]["minimum_timeout_seconds"])
         wait_until("Guest did not retry after approval timeout",
-                   lambda: approved_socket_peers(host, port) - pending, timeout=85)
+                   lambda: approved_socket_peers(host, port) - pending, timeout=minimum_timeout + 25)
         elapsed = round(time.monotonic() - started, 2)
-        require(elapsed >= 60, f"Approval attempt replaced before its 60 s timeout ({elapsed} s from tap)")
+        require(elapsed >= minimum_timeout,
+                f"Approval attempt replaced before its {minimum_timeout:g} s timeout ({elapsed} s from tap)")
         checks["approval_timeout_observed_s"] = elapsed
         checks["approval_attempts"].append({"attempt": 2, "outcome": "timeout"})
         host.label("Approve", attempts=12)
@@ -2133,14 +2188,22 @@ def main():
     parser.add_argument("--source-commit")
     parser.add_argument("--upgrade-evidence", type=Path, nargs="+", default=[])
     parser.add_argument("--combine", type=Path, nargs="+", help="combine matrix reports for the same candidate")
-    parser.add_argument("--soak-seconds", type=int, default=1800)
-    parser.add_argument("--exchange-every", type=int, default=300)
+    parser.add_argument("--soak-seconds", type=int)
+    parser.add_argument("--exchange-every", type=int)
     args = parser.parse_args()
     policy = load_policy(args.policy)
+    if args.soak_seconds is None:
+        args.soak_seconds = int(policy["soak"]["minimum_seconds"])
+    if args.exchange_every is None:
+        args.exchange_every = int(policy["soak"]["exchange_interval_seconds"])
     if (args.history_storage_budget_mib is not None and
             args.history_storage_budget_mib != int(policy["history_storage"]["file_mib"])):
         parser.error("history storage budget must be recorded in acceptance_policy.json")
     if args.combine:
+        if not isinstance(args.source_commit, str) or not COMMIT_RE.fullmatch(args.source_commit):
+            print("--combine requires --source-commit with a full 40-character hexadecimal commit SHA",
+                  file=sys.stderr)
+            return 1
         report = Evidence(args.output, args.candidate, (), args.candidate_code,
                           source_commit=args.source_commit, policy_path=args.policy)
         try:
@@ -2159,6 +2222,8 @@ def main():
             report.finish(str(error))
             return 1
         return 0 if report.report["result"] == "passed" else 1
+    if args.source_commit is not None and not COMMIT_RE.fullmatch(args.source_commit):
+        parser.error("--source-commit must be a full 40-character hexadecimal commit SHA")
     if not args.host or not args.guest:
         parser.error("supply --host and --guest for AVD runs")
     if args.host == args.guest or min(args.soak_seconds, args.exchange_every) <= 0:
@@ -2201,13 +2266,14 @@ def main():
                 report.report["rows"]["N-01"]["checks"]["stale_action_fixture_error"] = str(failure)
                 print(str(failure), file=sys.stderr)
             report.write()
-        if start_candidate(args, devices, report):
+        if start_candidate(args, devices, report, policy):
             host, guest = devices
             if args.photo and not args.skip_soak:
                 def long_session(checks):
                     require(storage is not None, "L-01 is missing the large-history measurements")
                     validate_storage(storage, report.report["roles"], report.policy)
-                    soak(devices, args.photo, args.soak_seconds, args.exchange_every, report, checks)
+                    soak(devices, args.photo, args.soak_seconds, args.exchange_every, report, checks,
+                         report.policy)
                     validate_soak_checks(checks, report.report["roles"], report.policy)
                     checks["storage_source"] = report.path.name
                     checks["soak_source"] = report.path.name
@@ -2236,7 +2302,8 @@ def main():
                     for device in devices:
                         ensure_unlocked(device)
                     report.row("P-02", "Observe file mismatch and recover with a shared video",
-                               lambda checks: check_mismatch(host, guest, args.video, args.different_video, checks))
+                               lambda checks: check_mismatch(host, guest, args.video, args.different_video, checks,
+                                                             policy))
             elif n01_started:
                 result = report.report["rows"]["N-01"]
                 result.update(result="incomplete",

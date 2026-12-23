@@ -11,6 +11,7 @@ import platform
 import re
 import subprocess
 import sys
+import time
 from types import SimpleNamespace
 from urllib.parse import urlparse
 
@@ -50,22 +51,34 @@ def require_clean_checkout():
     return commit
 
 
-def fresh_artifact(path, started_at):
-    if path.stat().st_mtime < started_at - FRESHNESS_TOLERANCE_SECONDS:
+def fresh_artifact(path, started_at, finished_at=None):
+    if finished_at is None:
+        finished_at = time.time()
+    mtime = path.stat().st_mtime
+    if mtime < started_at - FRESHNESS_TOLERANCE_SECONDS:
         raise ValueError(f"artifact predates the build record: {path}")
+    if mtime > finished_at + FRESHNESS_TOLERANCE_SECONDS:
+        raise ValueError(f"artifact was modified after the build finished: {path}")
     return artifact(path)
 
 
-def build_log_artifact(reference, started_at):
-    parsed = urlparse(reference)
-    if parsed.scheme and not Path(reference).is_absolute():
+def is_remote_log_reference(reference):
+    # Windows drive-letter and UNC paths are local even though urlparse sees a scheme.
+    if re.match(r"^[A-Za-z]:[\\/]", reference) or reference.startswith("\\\\"):
+        return False
+    return bool(urlparse(reference).scheme)
+
+
+def build_log_artifact(reference, started_at, finished_at=None):
+    if is_remote_log_reference(reference):
+        parsed = urlparse(reference)
         if parsed.scheme != "https" or not parsed.netloc:
             raise ValueError("build log URL must use HTTPS")
         return None
     path = Path(reference)
     if not path.is_file():
         raise ValueError("local build log does not exist")
-    fresh_artifact(path, started_at)
+    fresh_artifact(path, started_at, finished_at)
     contents = path.read_bytes()
     if not contents:
         raise ValueError("local build log is empty")
@@ -85,6 +98,7 @@ def require_timestamp(record, key):
         raise ValueError(f"build record {key} is not a valid timestamp")
     if parsed.tzinfo is None:
         raise ValueError(f"build record {key} must include a timezone offset")
+    return parsed
 
 
 def validate_header(record):
@@ -110,12 +124,15 @@ def validate_header(record):
 
 def validate_completed_record(record):
     validate_header(record)
-    require_timestamp(record, "finished_at")
+    started = require_timestamp(record, "started_at")
+    finished = require_timestamp(record, "finished_at")
+    if finished < started:
+        raise ValueError("build record finished_at predates started_at")
     if not isinstance(record.get("toolchain"), dict):
         raise ValueError("build record toolchain is invalid")
     log_artifact = record.get("build_log_artifact")
-    parsed_log = urlparse(record["build_log"])
-    if parsed_log.scheme:
+    if is_remote_log_reference(record["build_log"]):
+        parsed_log = urlparse(record["build_log"])
         if parsed_log.scheme != "https" or not parsed_log.netloc:
             raise ValueError("build record log URL must use HTTPS")
         if log_artifact is not None and (not isinstance(log_artifact, dict) or
@@ -185,19 +202,21 @@ def finish(args):
     if version != record["version"] or version_code != record["version_code"]:
         raise ValueError("version changed during the release build")
     started_at = datetime.fromisoformat(record["started_at"]).timestamp()
-    record["build_log_artifact"] = build_log_artifact(record["build_log"], started_at)
+    finished_dt = datetime.now().astimezone()
+    finished_at = finished_dt.timestamp()
+    record["build_log_artifact"] = build_log_artifact(record["build_log"], started_at, finished_at)
     artifacts = {
-        "apk": fresh_artifact(args.apk, started_at),
-        "aab": fresh_artifact(args.aab, started_at),
-        "mapping": fresh_artifact(args.mapping, started_at),
+        "apk": fresh_artifact(args.apk, started_at, finished_at),
+        "aab": fresh_artifact(args.aab, started_at, finished_at),
+        "mapping": fresh_artifact(args.mapping, started_at, finished_at),
     }
     if bool(args.debug_app) != bool(args.debug_tests):
         raise ValueError("supply both debug artifacts or neither")
     if args.debug_app:
-        artifacts["debug_app"] = fresh_artifact(args.debug_app, started_at)
-        artifacts["debug_tests"] = fresh_artifact(args.debug_tests, started_at)
+        artifacts["debug_app"] = fresh_artifact(args.debug_app, started_at, finished_at)
+        artifacts["debug_tests"] = fresh_artifact(args.debug_tests, started_at, finished_at)
     record["artifacts"] = artifacts
-    record["finished_at"] = datetime.now().astimezone().isoformat()
+    record["finished_at"] = finished_dt.isoformat()
     validate_completed_record(record)
     write_record(args.record, record)
     return record

@@ -1,5 +1,7 @@
 # TrainChat 2.4.2 project and code review
 
+> **Historical document (superseded 2026-12-23).** The HOLD statements below describe the state at the time of this review. The owner decision of 2026-12-23 removed R-03 (signed production artifact, build record and signed acceptance matrix) from 2.4.2 scope, lifted HOLD and set release status to READY; hosted CI and CodeQL Kotlin analysis are recommended post-release checks for 2.4.2 and remain gates for future releases. See [PLAN.md](../../PLAN.md#owner-decision-2026-12-23-r-03-removed-hold-lifted) and [RELEASE.md](../../RELEASE.md#242-only-tag-procedure-r-03-excluded-owner-decision-2026-12-23).
+
 Review of the Kotlin project on `release/2.4.1` at `248811d`, including the staged, unstaged and untracked 2.4.2 candidate. The cached `origin/release/2.4.1` pointed to `79a2862`, four commits ahead at the time of review. The published baseline is 2.4.1 (37) as recorded in the repository. Candidate 2.4.2 (38) remains **HOLD**.
 
 The review followed Compose/navigation, app graph and service entry points through chat delivery/storage, room pairing and reconnect, library grants and playback, notification actions, and the Gradle/CI/release path. It reconciled product, setup, contribution and release documentation with the current source, previous plan, candidate notes and archived checks. The findings below are from code inspection unless a test run is cited. The existing suites exercise local behavior and interoperability. Physical hardware and hosted checks are outside this run.

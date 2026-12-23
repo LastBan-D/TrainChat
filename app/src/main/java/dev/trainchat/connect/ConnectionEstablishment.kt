@@ -18,12 +18,14 @@ import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 /** Одобренный гость: id и ключ подписи привязываются к токену установки. */
@@ -59,6 +61,7 @@ internal class ConnectionEstablishment(
         role: Role,
         isStillWanted: () -> Boolean = { true },
         pinnedHostSigningKey: String? = null,
+        onHandshakeFinished: () -> Unit = {},
     ): ConnectionManager.Established {
         if (role == Role.GUEST || transport.participants.value.size <= 1) {
             setStatus(ConnectionStatus.Handshaking)
@@ -103,16 +106,25 @@ internal class ConnectionEstablishment(
                     signingKey = identity.publicKeyBase64(),
                 )
             }
+            // PSK/Hello validation is complete: release the pre-auth slot now,
+            // before a possibly long approval wait (the guest is authenticated).
+            onHandshakeFinished()
 
             if (role == Role.HOST) {
                 approveHostGuest(session, isStillWanted, hostingApprovals)
             } else {
                 // MessageSession уже проверил ожидаемый ключ (QR/история/пин).
                 // Теперь закрепляем фактически подтверждённый ключ в SettingsStore:
-                // это защищает старые записи истории без hostSigningKey и
-                // переживает переподключение из «Недавних комнат».
+                // явный ключ из свежего v5 QR заменяет устаревший TOFU-pin (хост мог
+                // перегенерировать signing key при том же PSK), а legacy TOFU без
+                // ключа по-прежнему не допускает молчаливой смены ключа.
                 val observed = session.peer.value?.signingKey.orEmpty()
-                if (!dev.trainchat.data.SettingsStore.pinHostKeyIfAbsent(roomId, observed)) {
+                val pinned = if (pinnedHostSigningKey != null) {
+                    dev.trainchat.data.SettingsStore.pinHostKey(roomId, observed)
+                } else {
+                    dev.trainchat.data.SettingsStore.pinHostKeyIfAbsent(roomId, observed)
+                }
+                if (!pinned) {
                     throw ConnectionRejectedException("Ключ хоста не совпал с сохранённым для этой комнаты")
                 }
                 awaitGuestWelcome(session, isStillWanted) { attachedGuestSession = it }
@@ -120,12 +132,16 @@ internal class ConnectionEstablishment(
 
             return ConnectionManager.Established(session = session, channel = channel)
         } catch (cancelled: CancellationException) {
-            attachedGuestSession?.let { transport.detach(it) }
-            bestEffort { channel.close() }
+            withContext(NonCancellable) {
+                attachedGuestSession?.let { transport.detach(it) }
+                bestEffort { channel.close() }
+            }
             throw cancelled
         } catch (error: Throwable) {
-            attachedGuestSession?.let { transport.detach(it) }
-            bestEffort { channel.close() }
+            withContext(NonCancellable) {
+                attachedGuestSession?.let { transport.detach(it) }
+                bestEffort { channel.close() }
+            }
             throw error
         }
     }

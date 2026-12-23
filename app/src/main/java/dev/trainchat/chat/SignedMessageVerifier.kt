@@ -7,6 +7,7 @@ import dev.trainchat.proto.ChatEdit
 import dev.trainchat.proto.ChatImageChunk
 import dev.trainchat.proto.ChatMessageWire
 import dev.trainchat.proto.DeviceInfo
+import dev.trainchat.proto.MediaUpdate
 import dev.trainchat.proto.Message
 import dev.trainchat.proto.PlaybackCommand
 import dev.trainchat.proto.Reaction
@@ -53,6 +54,7 @@ internal class SignedMessageVerifier {
         is ChatImageChunk -> SignedFields(message.senderId, message.senderKey, message.signature, canonicalPayload(roomId, message))
         is ChatAck -> SignedFields(message.senderId, message.senderKey, message.signature, canonicalPayload(roomId, message))
         is PlaybackCommand -> SignedFields(message.senderId, message.senderKey, message.signature, canonicalPayload(roomId, message))
+        is MediaUpdate -> SignedFields(message.senderId, message.senderKey, message.signature, canonicalPayload(roomId, message))
         else -> null
     }
 

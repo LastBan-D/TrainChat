@@ -169,7 +169,15 @@ jobs:
           name: instrumentation-results-${{ matrix.api-level }}-${{ github.run_attempt }}
           path: |
             app/build/outputs/androidTest-results/**
-            app/build/outputs/acceptance/**
             baselineprofile/build/outputs/androidTest-results/**
             baselineprofile/build/outputs/connected_android_test_additional_output/**
             baselineprofile/build/reports/androidTests/**
+
+      # L-01 acceptance JSON is evidence of a passing run only; never publish
+      # it when the acceptance job failed.
+      - name: Upload L-01 acceptance evidence
+        if: success()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: instrumentation-acceptance-${{ matrix.api-level }}-${{ github.run_attempt }}
+          path: app/build/outputs/acceptance/**

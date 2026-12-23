@@ -113,6 +113,7 @@
     <string name="chat_empty_hint">Send the first message to start the conversation.</string>
     <string name="chat_empty_title">No messages yet</string>
     <string name="chat_send_greeting">Send "Hello!"</string>
+    <string name="chat_greeting_text">Hello!</string>
     <string name="chat_date_today">Today</string>
     <string name="chat_date_yesterday">Yesterday</string>
     <string name="chat_reply_you">You</string>
@@ -146,6 +147,8 @@
     <string name="player_sync_pending">Synchronization…</string>
     <string name="player_sync_ok">In sync</string>
     <string name="player_sync_media_mismatch">Different files</string>
+    <string name="player_sync_media_checking">Checking media</string>
+    <string name="player_participants_count">Participants: %1$d</string>
     <string name="player_sync_catching">Catching up</string>
     <string name="player_sync_drift">%1$s · %2$s%3$d ms</string>
     <string name="player_cd_pause">Pause</string>
@@ -189,8 +192,8 @@
     <string name="rooms_recent_title">Recent rooms</string>
     <string name="rooms_empty_history">The rooms you connected to will appear here.</string>
     <string name="rooms_reconnect_hint">Click on the room to reconnect.</string>
-    <string name="rooms_key_label">"·#%1$s"</string>
-    <string name="rooms_key_suffix">"(room #%1$s)"</string>
+    <string name="rooms_key_label">" · #%1$s"</string>
+    <string name="rooms_key_suffix">" (room #%1$s)"</string>
     <string name="rooms_reconnect_host">You hosted “%1$s”%2$s. Create a new room; the old QR code is no longer valid.\n\nMessages are stored separately for each room.</string>
     <string name="rooms_reconnect_guest">Reconnect to “%1$s”%2$s manually. The device must be on the same network.\n\nMessages are stored separately for each room.</string>
     <string name="rooms_you_host">You are the host</string>
@@ -243,6 +246,7 @@
     <string name="diag_row_messages">Messages</string>
     <string name="diag_row_unread">Unread</string>
     <string name="diag_no_connection_hint">If there is no connection: both phones must be on the same Wi-Fi network. Check that the access point is turned on and the second phone is connected to it.</string>
+    <string name="diag_log_shared_note">The technical connection log is attached to the shared report and is not shown on screen.</string>
     <string name="diag_log_title">Log</string>
     <string name="diag_log_empty">Empty for now</string>
     <string name="diag_share_log">Share log</string>
@@ -365,4 +369,5 @@
     <string name="connection_wifi_off">Turn on Wi-Fi and try again</string>
     <string name="connection_wifi_invalid">Could not configure the room network. Check the room details</string>
     <string name="connection_wifi_failed">Could not configure Wi-Fi. Please try again</string>
+    <string name="connection_failed_generic">Could not connect. Please try again</string>
 </resources>

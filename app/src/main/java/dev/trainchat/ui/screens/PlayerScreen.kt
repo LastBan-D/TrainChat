@@ -93,11 +93,10 @@ fun PlayerScreen(
     val participants by state.connection.participants.collectAsState()
     val localMedia by state.selectedMedia.collectAsState()
     val mediaCompatibility = dev.trainchat.proto.mediaCompatibility(localMedia, peer?.media)
-    val mediaMismatch = when (mediaCompatibility) {
-        dev.trainchat.proto.MediaCompatibility.Mismatch -> true
-        dev.trainchat.proto.MediaCompatibility.InsufficientMetadata -> localMedia != null && peer?.media != null
-        dev.trainchat.proto.MediaCompatibility.Match -> false
-    }
+    val mediaMismatch = mediaCompatibility == dev.trainchat.proto.MediaCompatibility.Mismatch
+    val mediaInsufficient = mediaCompatibility == dev.trainchat.proto.MediaCompatibility.InsufficientMetadata &&
+        localMedia != null &&
+        peer?.media != null
     val mismatchLabel = if (mediaMismatch) {
         val namedPeer = peer?.media?.name?.takeIf { it.isNotBlank() }
         if (namedPeer != null) {
@@ -246,6 +245,7 @@ fun PlayerScreen(
                     participantCount = if (participants.size > 2) participants.size else 0,
                     syncError = playbackTicker.syncErrorMs,
                     mediaMismatch = mediaMismatch,
+                    mediaInsufficient = mediaInsufficient,
                     isHost = state.connection.isHost,
                     onBack = onBack,
                     onMenu = {

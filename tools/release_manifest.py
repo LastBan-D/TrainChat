@@ -4,16 +4,173 @@
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
+import xml.etree.ElementTree as ET
 import zipfile
 
 from release_build_record import artifact, validate_completed_record
 from release_report import load_policy, validate_report
 
 R8_MAPPING = "BUNDLE-METADATA/com.android.tools.build.obfuscation/proguard.map"
+PACKAGE = "dev.trainchat"
+ANDROID_NS = "{http://schemas.android.com/apk/res/android}"
+
+
+def tool_command(env_name, tool_name):
+    override = os.environ.get(env_name)
+    if override:
+        path = Path(override)
+        if not path.is_file():
+            raise ValueError(f"{tool_name} override is not a file: {override}")
+        if path.suffix.lower() == ".py":
+            return [sys.executable, str(path)]
+        return [str(path)]
+    found = shutil.which(tool_name)
+    if not found:
+        raise ValueError(f"{tool_name} is required to verify release artifacts")
+    return [found]
+
+
+def run_tool(env_name, tool_name, args, *, runner=None):
+    if runner is not None:
+        return runner(tool_name, list(args))
+    command = tool_command(env_name, tool_name) + list(args)
+    result = subprocess.run(command, capture_output=True, text=True, encoding="utf-8")
+    if result.returncode:
+        raise ValueError(f"{tool_name} failed: {result.stderr.strip() or result.stdout.strip()}")
+    return result.stdout
+
+
+def verify_aab_manifest(aab, version, version_code, *, runner=None):
+    output = run_tool("TRAINCHAT_BUNDLETOOL", "bundletool",
+                      ["dump", "manifest", "--bundle", str(aab)], runner=runner)
+    try:
+        root = ET.fromstring(output)
+    except ET.ParseError as error:
+        raise ValueError(f"Could not parse AAB manifest: {error}")
+    if root.tag != "manifest" and not root.tag.endswith("}manifest"):
+        raise ValueError("AAB manifest root element is invalid")
+    package = root.get("package")
+    if package != PACKAGE:
+        raise ValueError(f"AAB manifest package mismatch: {package!r}")
+    code = root.get(ANDROID_NS + "versionCode")
+    name = root.get(ANDROID_NS + "versionName")
+    if not isinstance(code, str) or not code.isdigit() or int(code) != version_code:
+        raise ValueError(f"AAB manifest versionCode mismatch: {code!r}")
+    if name != version:
+        raise ValueError(f"AAB manifest versionName mismatch: {name!r}")
+
+
+def _der_tlv(data, offset, limit):
+    if offset >= limit:
+        raise ValueError("truncated DER content")
+    start = offset
+    tag = data[offset]
+    offset += 1
+    if tag & 0x1F == 0x1F:
+        while offset < limit and data[offset] & 0x80:
+            offset += 1
+        offset += 1
+    if offset >= limit:
+        raise ValueError("truncated DER length")
+    first = data[offset]
+    offset += 1
+    if first < 0x80:
+        length = first
+    else:
+        count = first & 0x7F
+        if count == 0 or count > 4 or offset + count > limit:
+            raise ValueError("invalid DER length")
+        length = int.from_bytes(data[offset:offset + count], "big")
+        offset += count
+    end = offset + length
+    if end > limit:
+        raise ValueError("DER value exceeds container")
+    return tag, offset, end, start
+
+
+def _der_children(data, start, end):
+    children = []
+    offset = start
+    while offset < end:
+        tag, content_start, content_end, tlv_start = _der_tlv(data, offset, end)
+        children.append((tag, content_start, content_end, tlv_start))
+        offset = content_end
+    return children
+
+
+def _pkcs7_certificates(data):
+    """Extract X.509 certificate DER bytes from a PKCS#7 SignedData block."""
+    tag, content_start, content_end, _ = _der_tlv(data, 0, len(data))
+    if tag != 0x30 or content_end != len(data):
+        raise ValueError("signature block is not a DER ContentInfo")
+    info = _der_children(data, content_start, content_end)
+    if len(info) != 2 or info[0][0] != 0x06 or info[1][0] != 0xA0:
+        raise ValueError("signature block is not a SignedData ContentInfo")
+    signed_tag, signed_start, signed_end, _ = _der_tlv(data, info[1][1], info[1][2])
+    if signed_tag != 0x30 or signed_end != info[1][2]:
+        raise ValueError("signature block SignedData is malformed")
+    certificates = []
+    for child_tag, child_start, child_end, tlv_start in _der_children(data, signed_start, signed_end):
+        if child_tag != 0xA0:
+            continue
+        for cert_tag, _, cert_end, cert_start in _der_children(data, child_start, child_end):
+            if cert_tag == 0x30:
+                certificates.append(data[cert_start:cert_end])
+    if not certificates:
+        raise ValueError("signature block contains no X.509 certificate")
+    return certificates
+
+
+def jar_signature_certificates(path):
+    certificates = []
+    with zipfile.ZipFile(path) as archive:
+        blocks = [name for name in archive.namelist()
+                  if name.startswith("META-INF/") and "/" not in name.removeprefix("META-INF/")
+                  and name.upper().endswith((".RSA", ".DSA", ".EC"))]
+        if not blocks:
+            raise ValueError("archive is not signed with a JAR signature block")
+        for name in blocks:
+            certificates.extend(_pkcs7_certificates(archive.read(name)))
+    return certificates
+
+
+def aab_certificate_sha256(aab, *, runner=None):
+    output = run_tool("TRAINCHAT_JARSIGNER", "jarsigner",
+                      ["-verify", str(aab)], runner=runner)
+    if "jar verified" not in output.lower():
+        raise ValueError("AAB signature verification did not succeed")
+    digests = sorted({hashlib.sha256(cert).hexdigest() for cert in jar_signature_certificates(aab)})
+    if len(digests) != 1:
+        raise ValueError("AAB must be signed by exactly one certificate")
+    return digests[0]
+
+
+def apk_certificate_sha256(apk, *, runner=None):
+    output = run_tool("TRAINCHAT_APKSIGNER", "apksigner",
+                      ["verify", "--print-certs", str(apk)], runner=runner)
+    digests = [match.group(1).replace(":", "").lower() for match in re.finditer(
+        r"certificate SHA-256 digest:\s*([0-9a-fA-F:]+)", output)]
+    if len(digests) != 1:
+        raise ValueError("APK must be signed by exactly one certificate")
+    return digests[0]
+
+
+def verify_release_artifacts(apk, aab, version, version_code, certificate, *, runner=None):
+    verify_aab_manifest(aab, version, version_code, runner=runner)
+    apk_certificate = apk_certificate_sha256(apk, runner=runner)
+    aab_certificate = aab_certificate_sha256(aab, runner=runner)
+    if apk_certificate != certificate:
+        raise ValueError("APK signing certificate differs from the accepted certificate")
+    if aab_certificate != certificate:
+        raise ValueError("AAB signing certificate differs from the accepted certificate")
+    if aab_certificate != apk_certificate:
+        raise ValueError("AAB and APK signing certificates differ")
 
 
 def git(*args):
@@ -59,7 +216,8 @@ def load_json(path, label):
 
 def acceptance_debug_artifacts(report):
     app = tests = None
-    for row, key in (("C-01", "qr_fixture"), ("L-01", "large_history")):
+    for row, key in (("C-01", "qr_fixture"), ("N-01", "stale_action_fixture"),
+                     ("L-01", "large_history")):
         record = report.get("rows", {}).get(row, {})
         if record.get("result") != "passed":
             continue
@@ -90,6 +248,7 @@ def create_manifest(args):
     for kind in ("apk", "aab", "mapping"):
         if build_record["artifacts"][kind] != artifacts_from_files[kind]:
             raise ValueError(f"Build record artifact mismatch: {kind}")
+    verify_release_artifacts(args.apk, args.aab, args.version, args.version_code, args.certificate)
     with zipfile.ZipFile(args.aab) as bundle:
         with bundle.open(R8_MAPPING) as mapping:
             mapping_sha256 = hashlib.file_digest(mapping, "sha256").hexdigest()
