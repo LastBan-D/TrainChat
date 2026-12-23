@@ -29,6 +29,4 @@ object NotificationActionGateway {
 /** Pure validation of notification reply context before dispatching a reply. */
 internal object NotificationReplyContext {
     fun isCurrentProcess(expected: String?, current: String): Boolean = !expected.isNullOrBlank() && expected == current
-
-    fun matchesRoom(expected: String?, active: String?): Boolean = !expected.isNullOrBlank() && expected == active
 }

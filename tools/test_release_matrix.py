@@ -1,13 +1,18 @@
 import copy
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
 
-from release_matrix import Evidence, ROLES, ROWS, attach_upgrades, combine_runs, measure_storage
+from release_matrix import (
+    Evidence, ROLES, ROWS, ScenarioIncomplete, attach_upgrades, combine_runs, dispatch_media,
+    keyguard_privacy_verdict, keyguard_states, measure_storage, message_status, prepare_keyguard,
+    restore_keyguard, send_remote_reply,
+)
 from release_report import validate_storage
 from release_report import PUBLISHED_BASELINES, load_policy, validate_report, validate_upgrade_runs
 
@@ -152,15 +157,27 @@ class ReleaseMatrixTest(unittest.TestCase):
         if row == "P-01":
             return {"play_on_both_media_sessions": True, "play_pause_both_media_sessions": True,
                     "video_position_advances": True, "player_replacement_verified": True,
-                     "replacement_frame_markers": {role: ["trainchat_video_frame_1", "trainchat_video_frame_2"] for role in ("host", "guest")},
+                     "replacement_frame_markers": {role: ["trainchat_video_frame_11_1", "trainchat_video_frame_12_2"] for role in ("host", "guest")},
                     "player_process_death_recovered": True, "restored_player_media_verified": True,
                     "fullscreen_survived_rotation": True,
-                    "seek_position_ms": {"host": 5000, "guest": 5200},
+                    "seek_position_ms": {"host": 14000, "guest": 13900},
                     "control_observations": {
                         "play": {"before": {"host": 2, "guest": 2}, "after": {"host": 3, "guest": 3}},
                         "pause": {"before": {"host": 3, "guest": 3}, "after": {"host": 2, "guest": 2}},
-                        "seek": {"before": {"host": 1000, "guest": 1000},
-                                 "after": {"host": 5000, "guest": 5200}},
+                        "seek": {
+                            "host": {"state_before": {"host": 2, "guest": 2},
+                                     "position_before": {"host": 2000, "guest": 2000},
+                                     "idle_before": {"start": {"host": 1900, "guest": 1900},
+                                                     "end": {"host": 2000, "guest": 2000}},
+                                     "state_after": {"host": 2, "guest": 2},
+                                     "position_after": {"host": 8000, "guest": 7900}},
+                            "guest": {"state_before": {"host": 2, "guest": 2},
+                                      "position_before": {"host": 8000, "guest": 7900},
+                                      "idle_before": {"start": {"host": 7900, "guest": 7800},
+                                                      "end": {"host": 8000, "guest": 7900}},
+                                      "state_after": {"host": 2, "guest": 2},
+                                      "position_after": {"host": 14000, "guest": 13900}},
+                        },
                     },
                     "guest_command_outside_player": True,
                     "player_restart_screen": "player", "active_media_session_roles": ["host", "guest"],
@@ -185,6 +202,17 @@ class ReleaseMatrixTest(unittest.TestCase):
         if row == "M-01":
             return {"edit": True, "reaction": True, "reply": True, "delete": True, "photo": True,
                     "returned_to_video": True, "chat_process_death_recovered": True,
+                    "delivery_read_confirmed": True,
+                    "delivery_read": {
+                        f"{sender}_to_{receiver}": {
+                            "sender": sender, "receiver": receiver,
+                            "marker": f"matrix-receipt-{sender}-to-{receiver}",
+                            "delivered_label": "✓✓", "read_label": "✓✓ read",
+                            "delivered_s": 3.0, "read_s": 8.0,
+                            "receiver_was_background": True,
+                        }
+                        for sender, receiver in (("host", "guest"), ("guest", "host"))
+                    },
                      "chat_restart_screen": "chat",
                     "chat_process_death_pids": {"host": {"before": 101, "after": 201},
                                                 "guest": {"before": 102, "after": 202}}}
@@ -200,7 +228,36 @@ class ReleaseMatrixTest(unittest.TestCase):
                          role: {"before": {"host": 3, "guest": 3}, "paused": {"host": 2, "guest": 2},
                                 "playing": {"host": 3, "guest": 3}} for role in ("host", "guest")
                      },
-                    "media_seek_positions": {"host": 5000, "guest": 5200},
+                     "keyguard_privacy_evidence": {
+                         "keyguard": True, "notification_published": True,
+                         "notification_key": "0|dev.trainchat|1001|null|10123",
+                         "notification_visibility": "PRIVATE", "ui_nodes": 12,
+                         "card_observed": True, "card_package": "com.android.systemui",
+                         "card_resource_id": "com.android.systemui:id/notification_row",
+                         "card_identity": ["TrainChat", "New message"],
+                         "card_text_sha256": "d" * 64, "card_bounds": [0, 0, 1080, 200],
+                         "private_text_observed": False,
+                     },
+                     "keyguard_settings_restored": {
+                         "before": {"locksettings_disabled": "false",
+                                    "lock_screen_allow_private_notifications": "null"},
+                         "after": {"locksettings_disabled": "false",
+                                   "lock_screen_allow_private_notifications": "null"},
+                     },
+                    "media_seek_positions": {
+                        "host": {"state_before": {"host": 2, "guest": 2},
+                                 "position_before": {"host": 1000, "guest": 1000},
+                                 "idle_before": {"start": {"host": 900, "guest": 900},
+                                                 "end": {"host": 1000, "guest": 1000}},
+                                 "state_after": {"host": 2, "guest": 2},
+                                 "position_after": {"host": 7000, "guest": 6900}},
+                        "guest": {"state_before": {"host": 2, "guest": 2},
+                                  "position_before": {"host": 7000, "guest": 6900},
+                                  "idle_before": {"start": {"host": 6900, "guest": 6800},
+                                                  "end": {"host": 7000, "guest": 6900}},
+                                  "state_after": {"host": 2, "guest": 2},
+                                  "position_after": {"host": 13000, "guest": 12900}},
+                    },
                     "signed_stale_action_limit": "SystemUI may remove stale actions; debug fixture verifies rejection",
                     "stale_action_fixture": self.notification_fixture()}
         if row == "L-01":
@@ -273,7 +330,7 @@ class ReleaseMatrixTest(unittest.TestCase):
 
     def input_report(self, name, *, rows=None, l01_checks=None, **top_updates):
         report = {
-            "schema": 4,
+            "schema": 6,
             "candidate": copy.deepcopy(self.evidence.report["candidate"]),
             "version_code": 38,
             "scope": "fixture",
@@ -301,7 +358,7 @@ class ReleaseMatrixTest(unittest.TestCase):
         self.assertEqual("passed", report["result"])
         validate_report(report, candidate=report["candidate"], version_code=38,
                         policy=self.policy, require_complete=True)
-        self.assertEqual(4, report["schema"])
+        self.assertEqual(6, report["schema"])
         self.assertEqual(set(ROLES), set(report["roles"]))
 
     def test_valid_soak_and_storage_combine_only_completes_l01(self):
@@ -686,6 +743,257 @@ class ReleaseMatrixTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, pattern):
                     validate_report({**base, "rows": {row: self.passing_row(row, checks)}}, policy=self.policy)
 
+    def test_p01_controls_reject_missing_transitions_and_weak_seeks(self):
+        base = json.loads(self.evidence.path.read_text(encoding="utf-8"))
+
+        def rejected(mutate, pattern):
+            checks = self.row_checks("P-01")
+            mutate(checks)
+            with self.assertRaisesRegex(ValueError, pattern):
+                validate_report({**base, "rows": {"P-01": self.passing_row("P-01", checks)}},
+                                policy=self.policy)
+
+        def play(checks):
+            return checks["control_observations"]["play"]
+
+        def pause(checks):
+            return checks["control_observations"]["pause"]
+
+        def seek(checks):
+            return checks["control_observations"]["seek"]
+
+        # P01-01: Play 3 -> 3 is not a transition.
+        rejected(lambda c: play(c).update(before={"host": 3, "guest": 3}), "must start from state 2")
+        # P01-02: Pause 2 -> 2 is not a transition.
+        rejected(lambda c: pause(c).update(before={"host": 2, "guest": 2}), "must start from state 3")
+        # P01-03: a one-millisecond seek is not a seek.
+        rejected(lambda c: seek(c)["host"]["position_after"].update(host=2001, guest=2001),
+                 "advanced host by less")
+        # P01-04: just below the policy threshold.
+        rejected(lambda c: seek(c)["host"]["position_after"].update(host=6999, guest=6999),
+                 "advanced host by less")
+        # P01-05: the seek only reached the initiator.
+        rejected(lambda c: seek(c)["host"]["position_after"].update(guest=2000), "advanced guest by less")
+        # P01-06: the seek only reached the other role.
+        rejected(lambda c: seek(c)["guest"]["position_after"].update(host=8000), "advanced host by less")
+        # P01-07: no initial observation.
+        rejected(lambda c: seek(c)["host"].pop("position_before"), "paused seek observation is missing")
+        # P01-08: the final position contradicts the observations.
+        rejected(lambda c: c.update(seek_position_ms={"host": 20000, "guest": 20000}), "disagrees")
+        # P01-09: observations of the first seek reused for the second.
+        def reused_seek(checks):
+            second = checks["control_observations"]["seek"]["guest"]
+            second["position_before"] = {"host": 3000, "guest": 3000}
+            second["idle_before"] = {"start": {"host": 2900, "guest": 2900},
+                                     "end": {"host": 3000, "guest": 3000}}
+        rejected(reused_seek, "next seek must start")
+        # P01-10: one role is missing.
+        rejected(lambda c: play(c)["after"].pop("guest"), "must cover exactly host and guest")
+        # P01-11: a boolean is not a position or a state.
+        rejected(lambda c: play(c)["after"].update(host=True), "playback state")
+        rejected(lambda c: seek(c)["host"]["position_after"].update(host=float("inf")), "non-negative position")
+        rejected(lambda c: seek(c)["host"]["position_before"].update(guest=float("nan")), "non-negative position")
+        # P01-12: natural playback during the idle sample explains the advance.
+        rejected(lambda c: seek(c)["host"]["idle_before"]["end"].update(host=5000), "natural playback")
+        # P01-13: playback was running after the seek.
+        rejected(lambda c: seek(c)["host"]["state_after"].update(guest=3), "while paused")
+
+    def test_n01_seek_requires_paused_distributed_advance(self):
+        base = json.loads(self.evidence.path.read_text(encoding="utf-8"))
+
+        def rejected(mutate, pattern):
+            checks = self.row_checks("N-01")
+            mutate(checks)
+            with self.assertRaisesRegex(ValueError, pattern):
+                validate_report({**base, "rows": {"N-01": self.passing_row("N-01", checks)}},
+                                policy=self.policy)
+
+        def seek(checks):
+            return checks["media_seek_positions"]
+
+        # N01-SEEK-01/07: playback was running, so the advance may be natural.
+        rejected(lambda c: seek(c)["host"]["state_before"].update(host=3), "while paused")
+        # N01-SEEK-02: the command changed nothing.
+        rejected(lambda c: seek(c)["host"]["position_after"].update(host=1000, guest=1000), "advanced host")
+        # N01-SEEK-03: only the initiator moved.
+        rejected(lambda c: seek(c)["host"]["position_after"].update(guest=1000), "advanced guest")
+        # N01-SEEK-04: only the other role moved.
+        rejected(lambda c: seek(c)["host"]["position_after"].update(host=1000), "advanced host")
+        # N01-SEEK-08: the seek wrapped near the end of the video.
+        rejected(lambda c: seek(c)["host"]["position_after"].update(host=500, guest=500), "advanced host")
+        # N01-SEEK-09: the second observation does not continue the first.
+        def reused_seek(checks):
+            second = checks["media_seek_positions"]["guest"]
+            second["position_before"] = {"host": 3000, "guest": 3000}
+            second["idle_before"] = {"start": {"host": 2900, "guest": 2900},
+                                     "end": {"host": 3000, "guest": 3000}}
+        rejected(reused_seek, "next seek must start")
+        # N01-SEEK-10: natural playback during the idle sample.
+        rejected(lambda c: seek(c)["host"]["idle_before"]["end"].update(host=4000), "natural playback")
+        # N01-SEEK-11: still playing after the seek.
+        rejected(lambda c: seek(c)["host"]["state_after"].update(guest=3), "while paused")
+        # A boolean or a non-finite value is not a position.
+        rejected(lambda c: seek(c)["host"]["position_after"].update(host=True), "non-negative position")
+        rejected(lambda c: seek(c)["host"]["position_before"].update(guest=float("inf")), "non-negative position")
+
+    def test_p01_replacement_requires_a_new_player_instance(self):
+        base = json.loads(self.evidence.path.read_text(encoding="utf-8"))
+        for markers, pattern in (
+            (["trainchat_video_frame_11_1", "trainchat_video_frame_11_2"], "same player instance"),
+            (["trainchat_video_frame_11_1", "trainchat_video_frame_11_1"], "two replacement players"),
+        ):
+            checks = self.row_checks("P-01")
+            checks["replacement_frame_markers"]["host"] = markers
+            with self.subTest(pattern=pattern):
+                with self.assertRaisesRegex(ValueError, pattern):
+                    validate_report({**base, "rows": {"P-01": self.passing_row("P-01", checks)}},
+                                    policy=self.policy)
+
+    def test_combine_does_not_launder_invalid_p01(self):
+        checks = self.row_checks("P-01")
+        checks["control_observations"]["play"] = {"before": {"host": 3, "guest": 3},
+                                                  "after": {"host": 3, "guest": 3}}
+        bad = self.input_report("bad-p01.json", rows={"P-01": self.passing_row("P-01", checks)})
+        summary = Evidence(self.directory / "summary-p01.json", self.apk, (), 38)
+
+        with self.assertRaisesRegex(ValueError, "must start from state 2"):
+            combine_runs(summary, [bad])
+
+    def test_message_status_is_tied_to_the_marker_bubble(self):
+        class Ui:
+            def __init__(self, nodes):
+                self.nodes = nodes
+
+            def window(self, *, compressed=True):
+                return self.nodes
+
+            @staticmethod
+            def bounds(node):
+                return tuple(map(int, re.findall(r"-?\d+", node.get("bounds", ""))))
+
+        marker = {"text": "m1", "bounds": "[0,0][100,20]"}
+        own = {"text": "✓✓", "bounds": "[0,20][100,40]"}
+        other = {"text": "✓✓ read", "bounds": "[200,0][300,20]"}
+        card = {"bounds": "[0,0][100,50]"}
+        self.assertEqual("✓✓", message_status(Ui([card, marker, own, other]), "m1"))
+        # A status in a different bubble is not evidence for this marker.
+        self.assertIsNone(message_status(Ui([marker, other]), "m1"))
+        # Read is the strongest label when the same bubble carries both.
+        read = {"text": "✓✓ read", "bounds": "[0,20][100,40]"}
+        self.assertEqual("✓✓ read", message_status(Ui([card, marker, own, read]), "m1"))
+
+    def test_media_dispatch_requires_the_trainchat_button_session(self):
+        class Media:
+            serial = "emulator-31"
+
+            def __init__(self, session):
+                self.session = session
+                self.keys = []
+
+            def shell(self, *args, **kwargs):
+                return self.session if args[:2] == ("dumpsys", "media_session") else ""
+
+            def key(self, code):
+                self.keys.append(code)
+
+        active = Media("Media button session is dev.trainchat/.playback.MediaService")
+        dispatch_media(active, "pause")
+        self.assertEqual(["KEYCODE_MEDIA_PAUSE"], active.keys)
+        inactive = Media("Media button session is null")
+        with self.assertRaisesRegex(RuntimeError, "not the active media button session"):
+            dispatch_media(inactive, "play")
+        self.assertEqual([], inactive.keys)
+
+    def test_remote_reply_send_resolves_the_live_button(self):
+        class Reply:
+            def __init__(self, enabled):
+                self.enabled = enabled
+                self.tapped = []
+
+            def find(self, match, label, **options):
+                node = {"resource-id": "com.android.systemui:id/remote_input_send",
+                        "enabled": self.enabled}
+                self.assertion = match(node)
+                return node
+
+            def tap(self, node):
+                self.tapped.append(node)
+
+        working = Reply("true")
+        send_remote_reply(working)
+        self.assertTrue(working.assertion)
+        self.assertEqual(1, len(working.tapped))
+        disabled = Reply("false")
+        with self.assertRaisesRegex(RuntimeError, "send button is disabled"):
+            send_remote_reply(disabled)
+        self.assertEqual([], disabled.tapped)
+
+    def test_m01_requires_observed_delivery_and_read(self):
+        base = json.loads(self.evidence.path.read_text(encoding="utf-8"))
+
+        def rejected(mutate, pattern):
+            checks = self.row_checks("M-01")
+            mutate(checks)
+            with self.assertRaisesRegex(ValueError, pattern):
+                validate_report({**base, "rows": {"M-01": self.passing_row("M-01", checks)}},
+                                policy=self.policy)
+
+        def receipt(checks):
+            return checks["delivery_read"]["host_to_guest"]
+
+        rejected(lambda c: c.pop("delivery_read"), "both directions")
+        rejected(lambda c: c["delivery_read"].pop("guest_to_host"), "both directions")
+        rejected(lambda c: c.update(delivery_read_confirmed=False), "delivery_read_confirmed")
+        rejected(lambda c: receipt(c).update(delivered_label="✓"), "delivery was not observed")
+        rejected(lambda c: receipt(c).update(read_label="✓✓"), "read confirmation")
+        rejected(lambda c: receipt(c).update(read_s=1.0), "does not follow delivery")
+        rejected(lambda c: receipt(c).update(receiver_was_background=False), "before the peer opened")
+        rejected(lambda c: receipt(c).update(marker=c["delivery_read"]["guest_to_host"]["marker"]),
+                 "duplicated")
+        rejected(lambda c: receipt(c).update(sender="guest"), "wrong roles")
+
+    def test_n01_privacy_evidence_and_settings_restoration_are_mandatory(self):
+        base = json.loads(self.evidence.path.read_text(encoding="utf-8"))
+
+        def rejected(mutate, pattern):
+            checks = self.row_checks("N-01")
+            mutate(checks)
+            with self.assertRaisesRegex(ValueError, pattern):
+                validate_report({**base, "rows": {"N-01": self.passing_row("N-01", checks)}},
+                                policy=self.policy)
+
+        def evidence(checks):
+            return checks["keyguard_privacy_evidence"]
+
+        rejected(lambda c: c.pop("keyguard_privacy_evidence"), "privacy evidence is missing")
+        rejected(lambda c: evidence(c).update(card_observed=False), "card_observed")
+        rejected(lambda c: evidence(c).update(private_text_observed=True), "private_text_observed")
+        rejected(lambda c: evidence(c).update(card_package="com.android.launcher"), "SystemUI")
+        rejected(lambda c: evidence(c).update(card_resource_id="com.android.systemui:id/status_bar"),
+                 "notification row")
+        rejected(lambda c: evidence(c).update(card_identity=["TrainChat"]), "identified")
+        rejected(lambda c: evidence(c).update(notification_key="bogus"), "identify")
+        rejected(lambda c: evidence(c).update(notification_visibility="PUBLIC"), "private notification")
+        rejected(lambda c: evidence(c).update(ui_nodes=0), "usable UI tree")
+        rejected(lambda c: evidence(c).update(card_bounds=[100, 100, 0, 0]), "visible bounds")
+        rejected(lambda c: evidence(c).update(card_text_sha256="x"), "text identity")
+        rejected(lambda c: c.pop("keyguard_settings_restored"), "restoration evidence")
+        rejected(lambda c: c["keyguard_settings_restored"]["after"].update(locksettings_disabled="true"),
+                 "not restored")
+
+    def test_combine_does_not_launder_invalid_n01_or_m01(self):
+        for row, mutate in (
+            ("N-01", lambda c: c["keyguard_privacy_evidence"].update(card_observed=False)),
+            ("M-01", lambda c: c["delivery_read"]["host_to_guest"].update(read_label="✓✓")),
+        ):
+            checks = self.row_checks(row)
+            mutate(checks)
+            bad = self.input_report(f"bad-{row}.json", rows={row: self.passing_row(row, checks)})
+            summary = Evidence(self.directory / f"summary-{row}.json", self.apk, (), 38)
+            with self.subTest(row=row):
+                with self.assertRaises(ValueError):
+                    combine_runs(summary, [bad])
+
     def test_float_schema_is_rejected(self):
         base = json.loads(self.evidence.path.read_text(encoding="utf-8"))
         base["schema"] = 2.0
@@ -783,6 +1091,7 @@ class ReleaseMatrixTest(unittest.TestCase):
                 if self.include_migration:
                     lines.append("INSTRUMENTATION_STATUS: trainchat_l01_migration="
                                  + json.dumps(expected["results"][role]["migration"]))
+                lines.append("INSTRUMENTATION_CODE: -1")
                 lines.append("OK (2 tests)")
                 return "\n".join(lines)
 
@@ -795,8 +1104,116 @@ class ReleaseMatrixTest(unittest.TestCase):
         self.assertTrue(all(upgrade for device in devices for _, upgrade in device.installed))
 
         broken = (FakeDevice(31, "emulator-31", include_migration=False), FakeDevice(36, "emulator-36"))
-        with self.assertRaisesRegex(RuntimeError, "both history measurements"):
+        with self.assertRaisesRegex(ValueError, "exactly one trainchat_l01_migration"):
             measure_storage(broken, app, tests, self.policy)
+
+    def test_keyguard_privacy_requires_an_observable_trainchat_card(self):
+        marker = "matrix-notification"
+        published = ("NotificationRecord(0x1: pkg=dev.trainchat user=0 id=1001 tag=null "
+                     "key=0|dev.trainchat|1001|null|10123: Notification(channel=chat vis=PRIVATE))")
+        card = {"package": "com.android.systemui",
+                "resource-id": "com.android.systemui:id/notification_row",
+                "text": "TrainChat New message", "bounds": "[0,0][1080,200]"}
+        private = {"package": "com.android.systemui",
+                   "resource-id": "com.android.systemui:id/notification_text",
+                   "text": marker, "bounds": "[10,10][500,100]"}
+
+        # PRIV-05: the TrainChat card is visible and the private text is hidden.
+        verdict = keyguard_privacy_verdict([card], published, marker, keyguard_showing_now=True)
+        self.assertFalse(verdict["private_text_observed"])
+        self.assertEqual("0|dev.trainchat|1001|null|10123", verdict["notification_key"])
+
+        # PRIV-06: the private text is open on the card.
+        with self.assertRaisesRegex(RuntimeError, "visible under keyguard"):
+            keyguard_privacy_verdict([card, private], published, marker, keyguard_showing_now=True)
+        # PRIV-01: an empty tree is incomplete, never a pass.
+        with self.assertRaises(ScenarioIncomplete):
+            keyguard_privacy_verdict([], published, marker, keyguard_showing_now=True)
+        # PRIV-02: no keyguard.
+        with self.assertRaises(ScenarioIncomplete):
+            keyguard_privacy_verdict([card], published, marker, keyguard_showing_now=False)
+        # PRIV-03: only another app's notification is published.
+        with self.assertRaises(ScenarioIncomplete):
+            keyguard_privacy_verdict([card], "NotificationRecord pkg=com.other id=1",
+                                     marker, keyguard_showing_now=True)
+        # PRIV-04: the card is hidden entirely.
+        with self.assertRaises(ScenarioIncomplete):
+            keyguard_privacy_verdict([{"package": "com.android.launcher", "text": "Home",
+                                       "bounds": "[0,0][100,100]"}],
+                                     published, marker, keyguard_showing_now=True)
+        # PRIV-07: an arbitrary SystemUI element mentioning the app is not the card.
+        arbitrary = {"package": "com.android.systemui", "resource-id": "com.android.systemui:id/status_bar",
+                     "text": "TrainChat New message", "bounds": "[0,0][1080,50]"}
+        with self.assertRaisesRegex(ScenarioIncomplete, "notification row"):
+            keyguard_privacy_verdict([arbitrary], published, marker, keyguard_showing_now=True)
+        # PRIV-08: the notification record has no key, so identity is unprovable.
+        with self.assertRaisesRegex(ScenarioIncomplete, "key"):
+            keyguard_privacy_verdict([card], "NotificationRecord pkg=dev.trainchat id=1001 vis=PRIVATE",
+                                     marker, keyguard_showing_now=True)
+        # PRIV-09: a non-private notification cannot prove private redaction.
+        with self.assertRaisesRegex(ScenarioIncomplete, "PRIVATE"):
+            keyguard_privacy_verdict([card], published.replace("vis=PRIVATE", "vis=PUBLIC"),
+                                     marker, keyguard_showing_now=True)
+        # PRIV-10: a card without the public text is not proof of the TrainChat card.
+        no_public = dict(card, text="TrainChat")
+        with self.assertRaises(ScenarioIncomplete):
+            keyguard_privacy_verdict([no_public], published, marker, keyguard_showing_now=True)
+
+    def test_lock_keyguard_state_is_saved_and_restored_per_role(self):
+        for host_state, guest_state in (("true", "true"), ("true", "false"),
+                                        ("false", "true"), ("false", "false")):
+            pair = {"host": self.LockDevice(host_state), "guest": self.LockDevice(guest_state)}
+            with self.subTest(host=host_state, guest=guest_state):
+                saved = keyguard_states(pair)
+                self.assertEqual({"host": host_state, "guest": guest_state}, saved)
+                prepare_keyguard(pair, saved)
+                restore_keyguard(pair, saved)
+                for role, state in saved.items():
+                    writes = [args for args in pair[role].commands
+                              if args[:2] == ("locksettings", "set-disabled")]
+                    expected = ([("locksettings", "set-disabled", "false"),
+                                 ("locksettings", "set-disabled", "true")]
+                                if state == "true" else [])
+                    self.assertEqual(expected, writes)
+
+    def test_lock_partial_prepare_failure_restores_both_roles(self):
+        pair = {"host": self.LockDevice("true", fail_set=True), "guest": self.LockDevice("true")}
+        saved = keyguard_states(pair)
+        try:
+            with self.assertRaises(RuntimeError):
+                prepare_keyguard(pair, saved)
+        finally:
+            restore_keyguard(pair, saved)
+
+        writes = [args for args in pair["guest"].commands
+                  if args[:2] == ("locksettings", "set-disabled")]
+        self.assertEqual([("locksettings", "set-disabled", "true")], writes)
+
+    def test_lock_missing_setting_is_not_written_back_as_null(self):
+        pair = {"host": self.LockDevice(""), "guest": self.LockDevice("")}
+        saved = keyguard_states(pair)
+        prepare_keyguard(pair, saved)
+        restore_keyguard(pair, saved)
+
+        for device in pair.values():
+            self.assertFalse([args for args in device.commands
+                              if args[:2] == ("locksettings", "set-disabled")])
+
+    class LockDevice:
+        def __init__(self, disabled, fail_set=False):
+            self.disabled = disabled
+            self.fail_set = fail_set
+            self.commands = []
+
+        def shell(self, *args, optional=False):
+            self.commands.append(args)
+            if args[:2] == ("locksettings", "get-disabled"):
+                return self.disabled
+            if args[:2] == ("locksettings", "set-disabled"):
+                if self.fail_set:
+                    raise RuntimeError("adb failed")
+                self.disabled = args[2]
+            return ""
 
     def test_combined_cli_exit_zero_for_complete_same_candidate_report(self):
         rows = {row: self.passing_row(row) for row in ROWS if row not in ("U-01", "U-02")}

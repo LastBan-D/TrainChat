@@ -15,15 +15,11 @@ import org.robolectric.annotation.Config
 @Config(sdk = [34])
 class NotificationReplyPolicyTest {
     @Test
-    fun `process token and room context must exactly match active values`() {
+    fun `process token must exactly match the active value`() {
         assertTrue(NotificationReplyContext.isCurrentProcess("process", "process"))
         assertFalse(NotificationReplyContext.isCurrentProcess("old", "process"))
         assertFalse(NotificationReplyContext.isCurrentProcess(null, "process"))
         assertFalse(NotificationReplyContext.isCurrentProcess("", "process"))
-        assertTrue(NotificationReplyContext.matchesRoom("room-a", "room-a"))
-        assertFalse(NotificationReplyContext.matchesRoom("room-a", "room-b"))
-        assertFalse(NotificationReplyContext.matchesRoom(null, "room-a"))
-        assertFalse(NotificationReplyContext.matchesRoom("", "room-a"))
     }
 
     @Test

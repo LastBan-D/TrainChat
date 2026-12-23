@@ -49,6 +49,20 @@ class ChatRepositoryTest {
     }
 
     @Test
+    fun `notification reply for the active room is delivered`() = runTest {
+        val transport = FakeTransport()
+        val repository = ChatRepository(transport = transport, scope = backgroundScope)
+        repository.start()
+        repository.switchRoom("room-current")
+        runCurrent()
+
+        val result = repository.sendInRoom("room-current", "fresh reply")
+
+        assertNotNull(result)
+        assertEquals(1, transport.sent.size)
+    }
+
+    @Test
     fun `tagged incoming frame from previous room is discarded`() = runTest {
         val transport = FakeTransport()
         val repository = ChatRepository(transport = transport, scope = backgroundScope)

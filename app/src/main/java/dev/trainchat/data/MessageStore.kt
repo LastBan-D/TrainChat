@@ -353,6 +353,10 @@ class EncryptedMessageStore internal constructor(
     private val readBytes: () -> ByteArray = { file.readBytes() },
     private val writer: AtomicFileWriter = AtomicFileWriter(rename = rename),
     private val roomDirectory: File? = null,
+    /** Шов для моделирования отказа перечисления каталога: null означает ошибку IO. */
+    private val listFiles: (File) -> Array<File>? = { directory -> directory.listFiles() },
+    /** Шов регрессии гонки: вызывается, когда staging уже виден перечислению. */
+    private val onStagingCreated: (File) -> Unit = {},
 ) : PagedMessageStore {
 
     /** Production stores use one encrypted file per room and migrate the old history.enc lazily. */
@@ -368,6 +372,8 @@ class EncryptedMessageStore internal constructor(
             cipher = cipher,
             legacyWriter = writer,
             renameDirectory = { from, to -> rename(from, to) },
+            listFiles = listFiles,
+            onStagingCreated = onStagingCreated,
         )
     }
 
@@ -757,19 +763,21 @@ class EncryptedMessageStore internal constructor(
 
     @Synchronized
     override fun clear(): Boolean {
+        val bounded = this.bounded
         if (bounded != null) {
             if (!bounded.clearAll()) return false
-            if (!writer.clear(file)) return false
-            if (lostKeyRooms.isNotEmpty()) cipher.resetKey()
-            lostKeyRooms.clear()
-            failedRooms.clear()
-            return true
+        } else {
+            val directory = roomDirectory
+            val children = directory?.let(listFiles)
+            // Ошибка перечисления существующего каталога не даёт права сообщить
+            // об успешной очистке: в нём могли остаться зашифрованные сообщения.
+            if (directory != null && children == null && directory.exists()) return false
+            val roomFiles = children.orEmpty()
+                .mapNotNull { child -> ROOM_HISTORY_ARTIFACT.matchEntire(child.name)?.groupValues?.get(1) }
+                .distinct()
+                .map { baseName -> File(directory, baseName) }
+            if (roomFiles.any { target -> !AtomicFileWriter().clear(target) }) return false
         }
-        val roomFiles = roomDirectory?.listFiles().orEmpty()
-            .mapNotNull { child -> ROOM_HISTORY_ARTIFACT.matchEntire(child.name)?.groupValues?.get(1) }
-            .distinct()
-            .map { baseName -> File(roomDirectory, baseName) }
-        if (roomFiles.any { target -> !AtomicFileWriter().clear(target) }) return false
         if (!writer.clear(file)) return false
         if (lostKeyRooms.isNotEmpty()) {
             cipher.resetKey()

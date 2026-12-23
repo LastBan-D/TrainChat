@@ -66,6 +66,7 @@ import dev.trainchat.ui.util.formatPosition
 @Composable
 internal fun VideoArea(
     player: ExoPlayer,
+    playerToken: Long,
     frameGeneration: Long,
     uri: android.net.Uri?,
     mismatchLabel: String?,
@@ -92,7 +93,7 @@ internal fun VideoArea(
                 } else {
                     Modifier.fillMaxWidth().aspectRatio(16f / 9f)
                 }
-                ).videoFrameMarker(rendered && uri != null, frameGeneration, videoLabel),
+                ).videoFrameMarker(rendered && uri != null, playerToken, frameGeneration, videoLabel),
             contentAlignment = Alignment.Center,
         ) {
             if (uri == null) {
@@ -204,9 +205,16 @@ internal fun VideoArea(
     }
 }
 
-private fun Modifier.videoFrameMarker(rendered: Boolean, generation: Long, label: String): Modifier {
+private fun Modifier.videoFrameMarker(
+    rendered: Boolean,
+    playerToken: Long,
+    generation: Long,
+    label: String,
+): Modifier {
     if (!rendered) return this
-    return testTag("trainchat_video_frame_$generation").semantics { contentDescription = label }
+    // Токен экземпляра плеера и поколение контента разделены: новый marker
+    // сам по себе не доказывает замену ExoPlayer.
+    return testTag("trainchat_video_frame_${playerToken}_$generation").semantics { contentDescription = label }
 }
 
 @Composable

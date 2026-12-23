@@ -18,9 +18,9 @@ from release_acceptance import (
 )
 from release_manifest import artifact
 from release_report import (
-    PUBLISHED_BASELINES, REPORT_SCHEMA, ROLES, ROWS, ReportError, load_policy, require_artifact,
-    require_roles, validate_report, validate_report_header, validate_row_checks, validate_soak_checks,
-    validate_storage,
+    APP_LABEL, PUBLIC_NOTIFICATION_TEXT, PUBLISHED_BASELINES, REPORT_SCHEMA, ROLES, ROWS, ReportError, load_policy,
+    parse_l01_instrumentation, require_artifact, require_roles, validate_report, validate_report_header,
+    validate_row_checks, validate_soak_checks, validate_storage,
 )
 
 UI_ERRORS = (RuntimeError, subprocess.TimeoutExpired, OSError)
@@ -28,6 +28,10 @@ FIXTURE_ERRORS = UI_ERRORS + (ValueError, KeyError, TypeError, ReportError)
 HISTORY_TEST = "dev.trainchat.data.LargeHistoryMeasurementTest"
 QR_TEST = "dev.trainchat.PairingQrAcceptanceTest"
 NOTIFICATION_STALE_TEST = "dev.trainchat.notify.NotificationStaleReplyTest"
+
+
+class ScenarioIncomplete(RuntimeError):
+    """The required property cannot be observed on this device configuration."""
 HISTORY_RUNNER = "dev.trainchat.debug.test/androidx.test.runner.AndroidJUnitRunner"
 
 
@@ -74,6 +78,8 @@ class Evidence:
                 result["reason"] = "Waiting for the remaining required evidence"
             else:
                 validate_row_checks(row, result, self.report["roles"], self.policy)
+        except ScenarioIncomplete as error:
+            result.update(result="incomplete", reason=str(error))
         except UI_ERRORS + (ReportError, ValueError, KeyError, TypeError) as error:
             result.update(result="failed", error=str(error))
             print(f"{row}: {error}", file=sys.stderr, flush=True)
@@ -429,6 +435,7 @@ def check_reconnect(host, guest, checks, video=None):
             if media_state(device) is None:
                 return_to_player(device)
         if (state := media_state(host)) is None or state[0] != 3:
+            wait_until("host: TrainChat media session is not active", lambda: active_media_session(host))
             dispatch_media(host, "play")
         for device in (host, guest):
             wait_until(f"{device.serial}: media session did not start before disconnect",
@@ -446,6 +453,7 @@ def check_reconnect(host, guest, checks, video=None):
         guest.label(marker, scroll=True)
         checks["offline_message_enqueued"] = True
         if playback_active:
+            wait_until("host: TrainChat media session is not active", lambda: active_media_session(host))
             dispatch_media(host, "pause")
             wait_until("Host MediaSession did not pause while guest was offline",
                        lambda: (state := media_state(host)) and state[0] == 2, timeout=20)
@@ -462,16 +470,22 @@ def check_reconnect(host, guest, checks, video=None):
     if playback_active:
         wait_until("Guest did not adopt the host pause after reconnect",
                    lambda: (state := media_state(guest)) and state[0] == 2, timeout=30)
+        wait_until("host: TrainChat media session is not active", lambda: active_media_session(host))
         dispatch_media(host, "play")
         for device in (host, guest):
             wait_until(f"{device.serial}: MediaSession did not resume after reconnect",
                        lambda: (state := media_state(device)) and state[0] == 3, timeout=30)
-        first_positions = {role: media_state(device)[1]
+        first_positions = {role: media_state_or_fail(device, "after reconnect")[1]
                            for role, device in zip(ROLES, (host, guest), strict=True)}
-        wait_until("Player positions did not converge after reconnect",
-                   lambda: abs(media_state(host)[1] - media_state(guest)[1]) <= 8_000
-                   and media_state(host)[1] > first_positions["host"] + 500,
-                   timeout=40)
+
+        def positions_converged():
+            host_state = media_state(host)
+            guest_state = media_state(guest)
+            return (host_state is not None and guest_state is not None
+                    and abs(host_state[1] - guest_state[1]) <= 8_000
+                    and host_state[1] > first_positions["host"] + 500)
+
+        wait_until("Player positions did not converge after reconnect", positions_converged, timeout=40)
         checks["playback_resynchronized"] = True
     guest.label("before-network-loss", scroll="older")
     assert_message_once(guest, "before-network-loss")
@@ -512,7 +526,90 @@ def clear_composer(device):
     device.key(67)
 
 
+STATUS_RANK = {"…": 0, "✓": 1, "✓✓": 2, "✓✓ read": 3}
+
+
+def message_status(device, marker):
+    """Status label of the bubble that contains the marker, by geometry.
+
+    Several messages can be on screen, so the label is taken from the smallest
+    container that holds both the marker text and a status label.
+    """
+    nodes = device.window(compressed=False)
+    marker_bounds = None
+    for node in nodes:
+        if marker in (node.get("text") or "") or marker in (node.get("content-desc") or ""):
+            marker_bounds = device.bounds(node)
+            break
+    if marker_bounds is None or len(marker_bounds) != 4:
+        return None
+    statuses = []
+    for node in nodes:
+        label = (node.get("text") or "").strip()
+        if label not in STATUS_RANK:
+            label = (node.get("content-desc") or "").strip()
+        if label in STATUS_RANK:
+            bounds = device.bounds(node)
+            if bounds is not None and len(bounds) == 4:
+                statuses.append((label, bounds))
+    containers = []
+    for node in nodes:
+        bounds = device.bounds(node)
+        if bounds is None or len(bounds) != 4 or not _contains(bounds, marker_bounds):
+            continue
+        inside = [label for label, status_bounds in statuses if _contains(bounds, status_bounds)]
+        if inside:
+            containers.append((_area(bounds), max(inside, key=STATUS_RANK.get)))
+    if not containers:
+        return None
+    containers.sort()
+    return containers[0][1]
+
+
+def wait_message_status(device, marker, expected, description, timeout=30):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        status = message_status(device, marker)
+        if status is not None and STATUS_RANK[status] >= STATUS_RANK[expected]:
+            return status
+        time.sleep(0.5)
+    raise RuntimeError(description)
+
+
+def delivery_and_read(sender, receiver, sender_role, checks):
+    """Observe Delivered before the peer opens Chat, then Read after it does."""
+    receiver_role = next(role for role in ROLES if role != sender_role)
+    marker = f"matrix-receipt-{sender_role}-to-{receiver_role}"
+    ensure_home(receiver)
+    started = time.monotonic()
+    sender.tap(sender.composer())
+    sender.enter(marker)
+    sender.click("Send message", "→")
+    sender.hide_keyboard()
+    delivered = wait_message_status(
+        sender, marker, "✓✓",
+        f"{sender_role}: no delivery confirmation for {marker} while {receiver_role} was away")
+    delivered_at = time.monotonic() - started
+    reopen_chat_after_data_check(receiver, receiver_role)
+    read = wait_message_status(
+        sender, marker, "✓✓ read",
+        f"{sender_role}: no read confirmation for {marker} after {receiver_role} opened Chat")
+    checks.setdefault("delivery_read", {})[f"{sender_role}_to_{receiver_role}"] = {
+        "sender": sender_role,
+        "receiver": receiver_role,
+        "marker": marker,
+        "delivered_label": delivered,
+        "read_label": read,
+        "delivered_s": round(delivered_at, 2),
+        "read_s": round(time.monotonic() - started, 2),
+        "receiver_was_background": True,
+    }
+
+
 def check_chat(host, guest, photo, checks):
+    for sender_role, receiver in (("host", guest), ("guest", host)):
+        delivery_and_read(host if sender_role == "host" else guest, receiver, sender_role, checks)
+    checks["delivery_read_confirmed"] = True
     exchange(host, guest, "matrix-original")
     host.click("matrix-original")
     host.click("Edit")
@@ -599,11 +696,21 @@ def media_state(device):
     return None
 
 
+def media_state_or_fail(device, description):
+    """One snapshot per decision: never index a second, possibly different dump."""
+    state = media_state(device)
+    require(state is not None, f"{device.serial}: no media session {description}")
+    return state
+
+
 def active_media_session(device):
     return bool(re.search(r"Media button session is dev\.trainchat/", device.shell("dumpsys", "media_session")))
 
 
 def dispatch_media(device, command):
+    """Only deliver a media key to the verified TrainChat media button session."""
+    require(active_media_session(device),
+            f"{device.serial}: TrainChat is not the active media button session for {command}")
     device.key(f"KEYCODE_MEDIA_{command.upper()}")
 
 
@@ -618,71 +725,143 @@ def select_movie(device, video):
     device.label("Play", "Pause")
 
 
-def check_player(host, guest, video, checks):
+def check_player(host, guest, video, checks, policy):
     for device in (host, guest):
         return_to_player(device)
         select_movie(device, video)
     for device in (host, guest):
         device.find(lambda node: node.get("text", "").startswith("In sync"),
                     "shared video ready to synchronize", attempts=18)
-    verify_player_controls(host, guest, checks)
+    verify_player_controls(host, guest, checks, policy)
     verify_player_replacement(host, guest, checks)
     check_guest_command_outside_player(host, guest, checks)
 
 
-def verify_player_controls(host, guest, checks):
-    def states():
-        return {role: media_state(device)[0] for role, device in zip(ROLES, (host, guest), strict=True)}
-
-    before_play = states()
-    if (initial := media_state(host)) is None or initial[0] != 3:
-        show_player_controls(host)
-        if host.has_label("Play"):
-            host.click("Play")
-    for device in (host, guest):
-        wait_until("MediaSession did not start playback",
-                   lambda: (state := media_state(device)) and state[0] == 3)
-    after_play = states()
+def media_snapshot(host, guest):
+    snapshot = {}
     for role, device in zip(ROLES, (host, guest), strict=True):
+        state = media_state(device)
+        require(state is not None, f"{role}: no media session while recording playback controls")
+        snapshot[role] = state
+    return snapshot
+
+
+def media_state_map(snapshot):
+    return {role: state[0] for role, state in snapshot.items()}
+
+
+def media_position_map(snapshot):
+    return {role: state[1] for role, state in snapshot.items()}
+
+
+def stable_media_snapshot(host, guest, tolerance, description, timeout=20):
+    """Sample until both roles are stable; a single reading can catch sync catch-up."""
+    deadline = time.monotonic() + timeout
+    previous = media_snapshot(host, guest)
+    while time.monotonic() < deadline:
+        time.sleep(1.0)
+        current = media_snapshot(host, guest)
+        if all(abs(current[role][1] - previous[role][1]) <= tolerance for role in ROLES):
+            return current
+        previous = current
+    raise RuntimeError(description)
+
+
+def paused_seek_observation(host, guest, initiator, policy, *, action):
+    """Measure a seek from observed paused states, never from a constant.
+
+    The position is sampled twice while paused before the command, so natural
+    playback cannot be mistaken for the seek, and the result is sampled until
+    both roles settle after the command.
+    """
+    devices = dict(zip(ROLES, (host, guest), strict=True))
+    minimum_seek = policy["playback"]["minimum_seek_ms"]
+    tolerance = policy["playback"]["role_tolerance_ms"]
+    before = media_snapshot(host, guest)
+    before_states = media_state_map(before)
+    require(all(state == 2 for state in before_states.values()),
+            f"{initiator}: seek must be measured while paused: {before_states}")
+    idle_start = media_position_map(before)
+    time.sleep(1.0)
+    idle_end = media_position_map(media_snapshot(host, guest))
+    require(all(abs(idle_end[role] - idle_start[role]) <= tolerance for role in ROLES),
+            f"{initiator}: position advanced while paused; natural playback cannot be excluded")
+    show_player_controls(devices[initiator])
+    action(devices[initiator])
+    for role, device in devices.items():
+        wait_until(f"{role}: MediaSession position did not advance after {initiator} seek",
+                   lambda role=role, device=device: (state := media_state(device)) is not None
+                   and state[1] >= idle_end[role] + minimum_seek, timeout=20)
+    after = stable_media_snapshot(host, guest, tolerance,
+                                 f"{initiator}: seek positions did not settle on both roles")
+    after_states = media_state_map(after)
+    require(all(state == 2 for state in after_states.values()),
+            f"{initiator}: seek changed playback state: {after_states}")
+    after_positions = media_position_map(after)
+    require(abs(after_positions["host"] - after_positions["guest"]) <= tolerance,
+            f"{initiator}: seek positions differ between roles: {after_positions}")
+    return {
+        "state_before": before_states,
+        "position_before": idle_end,
+        "idle_before": {"start": idle_start, "end": idle_end},
+        "state_after": after_states,
+        "position_after": after_positions,
+    }
+
+
+def verify_player_controls(host, guest, checks, policy):
+    devices = dict(zip(ROLES, (host, guest), strict=True))
+
+    def states():
+        return {role: state[0] for role, state in media_snapshot(host, guest).items()}
+
+    def positions():
+        return {role: state[1] for role, state in media_snapshot(host, guest).items()}
+
+    # Play is only evidence of a transition when playback starts paused.
+    if any(state[0] != 2 for state in media_snapshot(host, guest).values()):
+        wait_until("host: TrainChat media session is not active", lambda: active_media_session(host))
+        dispatch_media(host, "pause")
+    for role, device in devices.items():
+        wait_until(f"{role}: MediaSession did not reach paused before the play check",
+                   lambda device=device: (state := media_state(device)) is not None and state[0] == 2)
+    before_play = states()
+    show_player_controls(host)
+    host.click("Play", attempts=2)
+    for role, device in devices.items():
+        wait_until(f"{role}: MediaSession did not start playback",
+                   lambda device=device: (state := media_state(device)) is not None and state[0] == 3)
+    after_play = states()
+    for role, device in devices.items():
         wait_until(f"{role}: TrainChat is not the active media button session", lambda: active_media_session(device))
     checks["active_media_session_roles"] = list(ROLES)
-    first_positions = {role: media_state(device)[1]
-                       for role, device in zip(ROLES, (host, guest), strict=True)}
+    first_positions = positions()
     wait_until("MediaSession position did not advance during playback",
-               lambda: all(media_state(device)[1] > first_positions[role] + 500
-                           for role, device in zip(ROLES, (host, guest), strict=True)), timeout=20)
+               lambda: all((state := media_state(device)) is not None and state[1] > first_positions[role] + 500
+                           for role, device in devices.items()), timeout=20)
     checks["video_position_advances"] = True
     checks["play_on_both_media_sessions"] = True
+
     before_pause = states()
     dispatch_media(host, "pause")
-    for device in (host, guest):
-        wait_until("MediaSession did not pause",
-                   lambda: (state := media_state(device)) and state[0] == 2)
+    for role, device in devices.items():
+        wait_until(f"{role}: MediaSession did not pause",
+                   lambda device=device: (state := media_state(device)) is not None and state[0] == 2)
     after_pause = states()
     checks["play_pause_both_media_sessions"] = True
-    show_player_controls(host)
-    seek_before = {role: media_state(device)[1] for role, device in zip(ROLES, (host, guest), strict=True)}
-    initial = seek_before["host"]
-    host.click("+10")
-    for device in (host, guest):
-        wait_until("MediaSession position did not advance after host seek",
-                   lambda: (state := media_state(device)) and state[1] > initial + 5000)
-    guest_seek_start = {role: media_state(device)[1]
-                        for role, device in zip(ROLES, (host, guest), strict=True)}
-    show_player_controls(guest)
-    guest.click("+10")
-    for device in (host, guest):
-        wait_until("MediaSession position did not advance after guest seek",
-                   lambda: (state := media_state(device)) and state[1] > guest_seek_start[
-                       ROLES[(host, guest).index(device)]] + 5000)
-    seek_after = {role: media_state(device)[1]
-                  for role, device in zip(ROLES, (host, guest), strict=True)}
+
+    # Seek is measured while paused so natural playback cannot satisfy it.
+    seek_observations = {}
+    for initiator in ROLES:
+        seek_observations[initiator] = paused_seek_observation(
+            host, guest, initiator, policy, action=lambda device: device.click("+10"))
+
     checks["control_observations"] = {
         "play": {"before": before_play, "after": after_play},
         "pause": {"before": before_pause, "after": after_pause},
-        "seek": {"before": seek_before, "after": seek_after},
+        "seek": seek_observations,
     }
-    checks["seek_position_ms"] = seek_after
+    checks["seek_position_ms"] = seek_observations["guest"]["position_after"]
     show_player_controls(host)
     host.click("More")
     host.click("Full screen")
@@ -739,7 +918,7 @@ def verify_player_replacement(host, guest, checks):
     for attempt in range(2):
         for role, device in zip(ROLES, (host, guest), strict=True):
             show_player_controls(device)
-            if media_state(device) is None or media_state(device)[0] != 3:
+            if media_state_or_fail(device, "before Stop")[0] != 3:
                 device.click("Play", attempts=2)
             wait_until(f"{role}: no active media session for Stop", lambda: active_media_session(device))
             dispatch_media(device, "stop")
@@ -758,10 +937,11 @@ def verify_player_replacement(host, guest, checks):
                        lambda: (marker := video_frame_marker(device)) and marker != markers[device.serial])
             markers[device.serial] = video_frame_marker(device)
             rendered[role].append(markers[device.serial])
-        start_positions = {role: media_state(device)[1]
+        start_positions = {role: media_state_or_fail(device, "after replacement")[1]
                            for role, device in zip(ROLES, (host, guest), strict=True)}
         wait_until(f"Replacement player did not advance on attempt {attempt + 1}",
-                   lambda: all(media_state(device)[1] > start_positions[role] + 500
+                   lambda: all((state := media_state(device)) is not None
+                               and state[1] > start_positions[role] + 500
                                for role, device in zip(ROLES, (host, guest), strict=True)), timeout=20)
     checks["player_replacement_verified"] = True
     checks["replacement_frame_markers"] = rendered
@@ -798,6 +978,8 @@ def check_mismatch(host, guest, matched, different, checks):
         actor, peer = devices[role], devices[peer_role]
         play(actor)
         play(peer)
+        wait_until(f"{peer_role}: TrainChat media session is not active",
+                   lambda peer=peer: active_media_session(peer))
         dispatch_media(peer, "pause")
         wait_until(f"{peer_role}: independent local pause was not observed",
                    lambda: (state := media_state(peer)) and state[0] == 2)
@@ -808,9 +990,11 @@ def check_mismatch(host, guest, matched, different, checks):
         seek = "−10" if before[role]["position_ms"] > 24_000 else "+10"
         actor.click(seek)
         direction = -1 if seek == "−10" else 1
-        wait_until(f"{role}: mismatch seek was not applied locally",
-                   lambda: (media_state(actor)[1] - before[role]["position_ms"]) * direction > 5_000,
-                   timeout=8)
+        def actor_seek_applied():
+            state = media_state(actor)
+            return state is not None and (state[1] - before[role]["position_ms"]) * direction > 5_000
+
+        wait_until(f"{role}: mismatch seek was not applied locally", actor_seek_applied, timeout=8)
         after_command = snapshot()
         started = time.monotonic()
         while time.monotonic() - started < 30:
@@ -835,8 +1019,12 @@ def check_mismatch(host, guest, matched, different, checks):
     play(host)
     wait_until("Matched guest did not adopt host playback",
                lambda: (state := media_state(guest)) and state[0] == 3, timeout=30)
-    wait_until("Matched pair positions did not reconverge",
-               lambda: abs(media_state(host)[1] - media_state(guest)[1]) <= 8_000, timeout=40)
+    def matched_positions_converged():
+        host_state = media_state(host)
+        guest_state = media_state(guest)
+        return host_state is not None and guest_state is not None and abs(host_state[1] - guest_state[1]) <= 8_000
+
+    wait_until("Matched pair positions did not reconverge", matched_positions_converged, timeout=40)
     checks["matched_file_in_sync"] = True
     checks["fresh_anchor_after_match"] = True
 
@@ -873,9 +1061,10 @@ def check_player_relaunch(host, guest, devices, checks):
     for device in devices:
         wait_until(f"{device.serial}: player did not resume after process death",
                    lambda: (state := media_state(device)) and state[0] == 3, timeout=40)
-    positions = {role: media_state(device)[1] for role, device in zip(ROLES, devices, strict=True)}
+    positions = {role: media_state_or_fail(device, "after restart")[1]
+                 for role, device in zip(ROLES, devices, strict=True)}
     wait_until("restored player position did not advance",
-               lambda: all(media_state(device)[1] > positions[role] + 500
+               lambda: all((state := media_state(device)) is not None and state[1] > positions[role] + 500
                            for role, device in zip(ROLES, devices, strict=True)), timeout=25)
     checks["restored_player_media_verified"] = True
     checks["player_process_death_recovered"] = True
@@ -894,14 +1083,151 @@ def keyguard(device):
     wait_until("Keyguard did not appear", lambda: keyguard_showing(device))
 
 
-def check_background_playback(host, guest, checks):
+def notification_record(device):
+    return device.shell("dumpsys", "notification", "--noredact")
+
+
+def _subtree_nodes(node):
+    return node.iter() if hasattr(node, "iter") else (node,)
+
+
+def _subtree_text(node):
+    return " ".join(part for child in _subtree_nodes(node)
+                    for part in ((child.get("text") or "").strip(),
+                                 (child.get("content-desc") or "").strip()) if part)
+
+
+def _bounds_of(node):
+    values = tuple(map(int, re.findall(r"-?\d+", node.get("bounds") or "")))
+    return values if len(values) == 4 else None
+
+
+def _contains(outer, inner):
+    return (outer is not None and inner is not None and
+            outer[0] <= inner[0] and outer[1] <= inner[1] and
+            outer[2] >= inner[2] and outer[3] >= inner[3])
+
+
+def _area(bounds):
+    return max(0, bounds[2] - bounds[0]) * max(0, bounds[3] - bounds[1])
+
+
+def keyguard_privacy_verdict(nodes, notification_dump, marker, *, keyguard_showing_now,
+                             bounds_of=_bounds_of):
+    """Prove the TrainChat card is observable, then that its text is hidden.
+
+    A missing card or an unusable tree is incomplete evidence, not a pass:
+    an absent notification cannot demonstrate that its private text is hidden.
+    The card must be a SystemUI notification row that carries both the app
+    label and the public message text, not any arbitrary node mentioning them.
+    """
+    if not keyguard_showing_now:
+        raise ScenarioIncomplete("secure keyguard is not showing")
+    records = [line for line in notification_dump.splitlines()
+               if "NotificationRecord" in line
+               and re.search(r"\bpkg=dev\.trainchat\b", line)
+               and re.search(r"\bid=1001\b", line)]
+    if not records:
+        raise ScenarioIncomplete("exactly one TrainChat notification must be published under keyguard")
+    keys = {match[1] for line in records if (match := re.search(r"\bkey=([^:\s]+)", line))}
+    if len(keys) != 1:
+        raise ScenarioIncomplete("TrainChat notification key is missing or ambiguous in the dump")
+    key = keys.pop()
+    visibilities = {match[1] for line in records if (match := re.search(r"\bvis=(\w+)", line))}
+    if visibilities != {"PRIVATE"}:
+        raise ScenarioIncomplete("TrainChat notification must be VISIBILITY_PRIVATE")
+    if not nodes:
+        raise ScenarioIncomplete("keyguard UI tree is empty; privacy cannot be proven")
+    candidates = []
+    for node in nodes:
+        if not (node.get("package") or "").startswith("com.android.systemui"):
+            continue
+        resource = (node.get("resource-id") or "").lower()
+        kind = (node.get("class") or "").lower()
+        if "notification" not in resource and "notification" not in kind:
+            continue
+        bounds = bounds_of(node)
+        if bounds is None or _area(bounds) <= 0:
+            continue
+        text = _subtree_text(node)
+        if APP_LABEL.lower() not in text.lower():
+            continue
+        if PUBLIC_NOTIFICATION_TEXT.lower() not in text.lower():
+            continue
+        candidates.append((_area(bounds), node, bounds, text))
+    if not candidates:
+        raise ScenarioIncomplete(
+            "no SystemUI notification row carries both the TrainChat label and its public text",
+        )
+    candidates.sort(key=lambda candidate: candidate[0])
+    if len(candidates) > 1 and candidates[1][0] == candidates[0][0]:
+        raise ScenarioIncomplete("TrainChat notification card is ambiguous")
+    _, card, bounds, text = candidates[0]
+    for node in nodes:
+        if marker in (node.get("text") or "") or marker in (node.get("content-desc") or ""):
+            raise RuntimeError("Message text was visible under keyguard")
+    return {
+        "keyguard": True,
+        "notification_published": True,
+        "notification_key": key,
+        "notification_visibility": "PRIVATE",
+        "ui_nodes": len(nodes),
+        "card_observed": True,
+        "card_package": card.get("package"),
+        "card_resource_id": card.get("resource-id"),
+        "card_identity": [APP_LABEL, PUBLIC_NOTIFICATION_TEXT],
+        "card_text_sha256": hashlib.sha256(" ".join(text.split()).encode("utf-8")).hexdigest(),
+        "card_bounds": list(bounds),
+        "private_text_observed": False,
+    }
+
+
+def verify_keyguard_privacy(device, marker):
+    verdict = keyguard_privacy_verdict(
+        device.window(compressed=False),
+        notification_record(device),
+        marker,
+        keyguard_showing_now=keyguard_showing(device),
+        bounds_of=device.bounds,
+    )
+    return {"keyguard_with_notification": True,
+            "keyguard_text_hidden_when_enabled": True,
+            "keyguard_privacy_evidence": verdict}
+
+
+def keyguard_states(pair):
+    return {role: device.shell("locksettings", "get-disabled", optional=True)
+            for role, device in pair.items()}
+
+
+def prepare_keyguard(pair, saved):
+    """Enable the keyguard where it was disabled, one device at a time."""
+    for role, device in pair.items():
+        if saved.get(role) == "true":
+            device.shell("locksettings", "set-disabled", "false", optional=True)
+
+
+def restore_keyguard(pair, saved):
+    """Restore each device independently; a failure on one must not skip the other."""
+    for role, device in pair.items():
+        try:
+            device.shell("wm", "dismiss-keyguard", optional=True)
+            # An absent secure setting must never be written back as the string "null".
+            if saved.get(role) == "true":
+                device.shell("locksettings", "set-disabled", "true", optional=True)
+        except Exception:  # noqa: BLE001 - the other role still needs its restore
+            continue
+
+
+def check_background_playback(host, guest, checks, policy):
     pair = dict(zip(ROLES, (host, guest), strict=True))
 
     def await_pair_state(expected, description):
         for role, device in pair.items():
             wait_until(f"{role}: {description}",
-                       lambda: (state := media_state(device)) and state[0] == expected, timeout=20)
-        return {role: media_state(device)[0] for role, device in pair.items()}
+                       lambda device=device: (state := media_state(device)) is not None
+                       and state[0] == expected, timeout=20)
+        return {role: state[0] for role, state in media_snapshot(host, guest).items()}
 
     def ensure_playing(device):
         state = media_state(device)
@@ -910,28 +1236,36 @@ def check_background_playback(host, guest, checks):
         if device.has_label("Play"):
             device.click("Play")
         else:
+            wait_until(f"{device.serial}: TrainChat media session is not active",
+                       lambda device=device: active_media_session(device))
             dispatch_media(device, "play")
         wait_until("Player did not start before media controls check",
-                   lambda: (state := media_state(device)) and state[0] == 3, timeout=20)
+                   lambda: (state := media_state(device)) is not None and state[0] == 3, timeout=20)
+
+    def ensure_paused():
+        if any((state := media_state(device)) is None or state[0] != 2 for device in pair.values()):
+            wait_until("host: TrainChat media session is not active", lambda: active_media_session(host))
+            dispatch_media(host, "pause")
+        for role, device in pair.items():
+            wait_until(f"{role}: media did not pause for the seek check",
+                       lambda device=device: (state := media_state(device)) is not None
+                       and state[0] == 2, timeout=20)
+
+    def seek_observation(initiator):
+        return paused_seek_observation(
+            host, guest, initiator, policy, action=lambda device: device.click("+10"))
 
     ensure_playing(host)
     ensure_playing(guest)
-    for device in (host, guest):
-        show_player_controls(device)
-        before = {role: media_state(item)[1] for role, item in zip(ROLES, (host, guest), strict=True)}
-        device.click("+10")
-        for item in (host, guest):
-            role = ROLES[(host, guest).index(item)]
-            wait_until("Media seek did not advance both roles",
-                       lambda: (state := media_state(item)) and state[1] > before[role] + 5000,
-                       timeout=20)
-    checks["media_seek_positions"] = {
-        role: media_state(device)[1] for role, device in zip(ROLES, (host, guest), strict=True)
-    }
-    disabled = host.shell("locksettings", "get-disabled") == "true"
+    # На паузе позиция меняется только командой, поэтому естественное
+    # воспроизведение не может выдать себя за успешную перемотку.
+    ensure_paused()
+    checks["media_seek_positions"] = {initiator: seek_observation(initiator) for initiator in ROLES}
+    # Keyguard может быть отключён независимо на каждом устройстве: сохраняем
+    # и восстанавливаем исходное состояние каждой роли отдельно.
+    saved_disabled = keyguard_states(pair)
     try:
-        if disabled:
-            host.shell("locksettings", "set-disabled", "false")
+        prepare_keyguard(pair, saved_disabled)
         checks["keyguard_media_states"] = {}
         for role, device in pair.items():
             ensure_playing(device)
@@ -949,10 +1283,7 @@ def check_background_playback(host, guest, checks):
         checks["system_media_dispatch_under_keyguard"] = True
         checks["media_controls_both_roles"] = True
     finally:
-        for device in (host, guest):
-            device.shell("wm", "dismiss-keyguard")
-        if disabled:
-            host.shell("locksettings", "set-disabled", "true")
+        restore_keyguard(pair, saved_disabled)
 
 
 def check_notification_debug(devices, app, tests, policy):
@@ -1002,20 +1333,48 @@ def check_notifications(host, guest, checks, stale_fixture=None):
         guest.launch()
 
 
-def enter_remote_reply(guest, editor, value):
+def remote_reply_editor(guest):
+    """Live SystemUI remote-input editor; coordinates go stale after recreation."""
+    editors = [node for node in guest.window(compressed=False)
+               if node.get("class") == "android.widget.EditText"]
+    require(editors, "notification reply editor is not visible")
+    remote = [node for node in editors
+              if (node.get("resource-id") or "").endswith("/remote_input_edit_text")]
+    require(len(remote) <= 1, "ambiguous SystemUI remote input editors")
+    if remote:
+        return remote[0]
+    focused = [node for node in editors if node.get("focused") == "true"]
+    return focused[0] if focused else editors[-1]
+
+
+def enter_remote_reply(guest, value):
     """Type into the SystemUI remote input; the first character can be lost
     while the input connection is still being set up, so verify and retry."""
     for _ in range(4):
+        editor = remote_reply_editor(guest)
         guest.tap(editor)
         guest.enter(value)
-        current = next((node.get("text") or "" for node in guest.window(compressed=False)
-                        if node.get("class") == "android.widget.EditText"), "")
+        nodes = guest.window(compressed=False)
+        current = next((node.get("text") or "" for node in nodes
+                        if (node.get("resource-id") or "").endswith("/remote_input_edit_text")), "")
+        if not current:
+            current = next((node.get("text") or "" for node in nodes
+                            if node.get("class") == "android.widget.EditText"), "")
         if current == value:
             return
         guest.shell("input", "keyevent", "KEYCODE_MOVE_END")
         for _ in range(len(current)):
             guest.key(67)
     raise RuntimeError(f"{guest.serial}: notification reply text was not entered")
+
+
+def send_remote_reply(guest):
+    """Re-resolve the send button immediately before the tap."""
+    button = guest.find(
+        lambda node: (node.get("resource-id") or "").endswith("/remote_input_send"),
+        "SystemUI send button")
+    require(button.get("enabled") != "false", "SystemUI send button is disabled")
+    guest.tap(button)
 
 
 def open_notification_reply(guest, marker):
@@ -1054,8 +1413,12 @@ def check_notification_actions(host, guest, checks, stale_fixture=None):
     wait_until("No message notification posted",
                lambda: re.search(r"NotificationRecord.*pkg=dev\.trainchat.*id=1001",
                                  guest.shell("dumpsys", "notification")))
-    disabled = guest.shell("locksettings", "get-disabled") == "true"
+    disabled = guest.shell("locksettings", "get-disabled")
     private_notifications = guest.shell("settings", "get", "secure", "lock_screen_allow_private_notifications")
+    saved_settings = {
+        "locksettings_disabled": disabled,
+        "lock_screen_allow_private_notifications": private_notifications,
+    }
     try:
         if disabled:
             guest.shell("locksettings", "set-disabled", "false")
@@ -1064,25 +1427,40 @@ def check_notification_actions(host, guest, checks, stale_fixture=None):
         guest.shell("settings", "put", "secure", "lock_screen_allow_private_notifications", "0")
         guest.shell("locksettings", "set-pin", "1234")
         keyguard(guest)
-        checks["keyguard_with_notification"] = True
-        require(not any(send_marker in node.get("text", "") or send_marker in node.get("content-desc", "")
-                        for node in guest.window(compressed=False)),
-                "Message text was visible under keyguard")
+        checks.update(verify_keyguard_privacy(guest, send_marker))
     finally:
         guest.shell("locksettings", "clear", "--old", "1234", optional=True)
-        guest.shell("wm", "dismiss-keyguard")
-        if private_notifications:
-            guest.shell("settings", "put", "secure", "lock_screen_allow_private_notifications", private_notifications)
-        if disabled:
-            guest.shell("locksettings", "set-disabled", "true")
+        guest.shell("wm", "dismiss-keyguard", optional=True)
+        if private_notifications in ("0", "1"):
+            guest.shell("settings", "put", "secure", "lock_screen_allow_private_notifications",
+                        private_notifications, optional=True)
+        else:
+            guest.shell("settings", "delete", "secure", "lock_screen_allow_private_notifications",
+                        optional=True)
+        if disabled == "true":
+            guest.shell("locksettings", "set-disabled", "true", optional=True)
+    restored_settings = {
+        "locksettings_disabled": guest.shell("locksettings", "get-disabled"),
+        "lock_screen_allow_private_notifications":
+            guest.shell("settings", "get", "secure", "lock_screen_allow_private_notifications"),
+    }
+
+    def normalized(settings):
+        return {
+            "locksettings_disabled": "true" if settings["locksettings_disabled"] == "true" else "false",
+            "lock_screen_allow_private_notifications":
+                settings["lock_screen_allow_private_notifications"]
+                if settings["lock_screen_allow_private_notifications"] in ("0", "1") else "null",
+        }
+
+    require(normalized(restored_settings) == normalized(saved_settings),
+            f"Keyguard or notification privacy setting was not restored: {saved_settings} -> {restored_settings}")
+    checks["keyguard_settings_restored"] = {"before": normalized(saved_settings),
+                                            "after": normalized(restored_settings)}
     wait_until("Guest keyguard did not dismiss", lambda: not keyguard_showing(guest))
     open_notification_reply(guest, send_marker)
-    checks["keyguard_text_hidden_when_enabled"] = True
-    editor = guest.find(lambda node: node.get("class") == "android.widget.EditText",
-                        "notification reply editor")
-    enter_remote_reply(guest, editor, "matrix-quick-reply")
-    guest.tap(guest.find(lambda node: node.get("resource-id", "").endswith("/remote_input_send"),
-                         "SystemUI send button"))
+    enter_remote_reply(guest, "matrix-quick-reply")
+    send_remote_reply(guest)
     host.label("matrix-quick-reply")
     assert_message_once(host, "matrix-quick-reply")
     checks["quick_reply_reached_room"] = True
@@ -1119,11 +1497,8 @@ def check_notification_actions(host, guest, checks, stale_fixture=None):
                lambda: re.search(r"NotificationRecord.*pkg=dev\.trainchat.*id=1001",
                                  guest.shell("dumpsys", "notification")))
     open_notification_reply(guest, "matrix-notification-after-stale")
-    editor = guest.find(lambda node: node.get("class") == "android.widget.EditText",
-                        "second notification reply editor")
-    enter_remote_reply(guest, editor, "matrix-quick-reply-after-stale")
-    guest.tap(guest.find(lambda node: node.get("resource-id", "").endswith("/remote_input_send"),
-                         "SystemUI send button"))
+    enter_remote_reply(guest, "matrix-quick-reply-after-stale")
+    send_remote_reply(guest)
     host.label("matrix-quick-reply-after-stale")
     assert_message_once(host, "matrix-quick-reply-after-stale")
     checks["new_reply_after_stale_actions"] = True
@@ -1156,19 +1531,7 @@ def measure_storage(devices, app, tests, policy):
         device.install(tests, upgrade=True)
         output = device.shell("am", "instrument", "-w", "-r", "-e", "class", HISTORY_TEST,
                               HISTORY_RUNNER, timeout=watchdog)
-        encoded = re.search(r"^INSTRUMENTATION_STATUS: trainchat_l01_history=(.+)$", output, re.M)
-        migrated = re.search(r"^INSTRUMENTATION_STATUS: trainchat_l01_migration=(.+)$", output, re.M)
-        require(re.search(r"OK \(\d+ tests?\)", output) and encoded is not None and migrated is not None,
-                f"{device.serial}: {HISTORY_TEST} did not complete both history measurements")
-        samples = json.loads(encoded[1])
-        migrations = json.loads(migrated[1])
-        require(isinstance(samples, list) and isinstance(migrations, list),
-                f"{device.serial}: history measurement payload is malformed")
-        require([sample.get("message_count") for sample in samples] == [1000, 2500, 5000],
-                f"{device.serial}: missing history workload")
-        for sample in samples:
-            sample["within_storage_budget"] = sample.get("encrypted_bytes", 0) <= history_policy["file_mib"] * 1024**2
-        report["results"][role] = {"api": device.api, "workloads": samples, "migration": migrations}
+        report["results"][role] = parse_l01_instrumentation(output, device.api, policy, expected_tests=2)
     report["storage_decision"] = (
         "Retain current format for the measured workloads"
         if all(sample["within_storage_budget"] and sample.get("read", {}).get("outcome") == "completed"
@@ -1510,11 +1873,11 @@ def main():
             started = False
             if args.video:
                 started = report.row("P-01", "Two-client play, pause, seek, fullscreen and rotation",
-                                     lambda checks: check_player(host, guest, args.video, checks), defer=True)
+                                     lambda checks: check_player(host, guest, args.video, checks, policy), defer=True)
                 if started and n01_started:
                     result = report.report["rows"]["N-01"]
                     report.row("N-01", result["expected"] + " and system media controls under keyguard",
-                               lambda checks: check_background_playback(host, guest, checks))
+                               lambda checks: check_background_playback(host, guest, checks, policy))
                 elif n01_started:
                     result = report.report["rows"]["N-01"]
                     result.update(result="incomplete",

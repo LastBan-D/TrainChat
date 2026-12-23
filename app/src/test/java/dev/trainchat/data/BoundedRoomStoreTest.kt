@@ -380,14 +380,417 @@ class BoundedRoomStoreTest {
         assertFalse(root.exists() && root.walkTopDown().any { it.isFile })
     }
 
+    @Test
+    fun `DATA-01 DATA-02 clear succeeds for missing and empty directories`() {
+        val root = File(folder.root, "chat-history")
+        val store = store(root, TestCipher())
+
+        assertTrue("missing directory is already clear", store.clear())
+        assertTrue(root.mkdirs())
+        assertTrue("empty directory is already clear", store.clear())
+        assertTrue("repeated clear is safe", store.clear())
+    }
+
+    @Test
+    fun `DATA-03 unreadable root is a failure and keeps history`() {
+        val root = File(folder.root, "chat-history")
+        val cipher = TestCipher()
+        val store = store(root, cipher, listFiles = { dir -> if (dir == root) null else dir.listFiles() })
+        assertTrue(store.save("room-a", listOf(message(0))))
+
+        assertFalse("an unreadable directory must not report success", store.clear())
+        assertTrue(root.walkTopDown().any { it.isFile })
+    }
+
+    @Test
+    fun `DATA-04 unreadable nested directory is a failure`() {
+        val root = File(folder.root, "chat-history")
+        val cipher = TestCipher()
+        val roomDir = File(root, "room-${digest("room-a")}")
+        val store = store(root, cipher, listFiles = { dir -> if (dir == roomDir) null else dir.listFiles() })
+        assertTrue(store.save("room-a", listOf(message(0))))
+
+        assertFalse(store.clear())
+        assertTrue("the room must survive an unreadable nested directory", File(roomDir, "manifest.enc").exists())
+    }
+
+    @Test
+    fun `DATA-05 partial enumeration does not report success`() {
+        val root = File(folder.root, "chat-history")
+        val cipher = TestCipher()
+        val roomDir = File(root, "room-${digest("room-a")}")
+        val store = store(root, cipher, listFiles = { dir -> if (dir == roomDir) emptyArray() else dir.listFiles() })
+        assertTrue(store.save("room-a", listOf(message(0))))
+
+        assertFalse("a non-empty directory must not be reported as deleted", store.clear())
+        assertTrue(File(roomDir, "manifest.enc").exists())
+    }
+
+    @Test
+    fun `DATA-06 pending files survive a failed clear`() {
+        val root = File(folder.root, "chat-history")
+        val cipher = TestCipher()
+        val store = store(root, cipher)
+        assertTrue(store.save("room-a", listOf(message(0))))
+        assertTrue(store.savePending("room-a", listOf(message(1))))
+        val failing = store(root, cipher, listFiles = { dir -> if (dir == root) null else dir.listFiles() })
+
+        assertFalse(failing.clear())
+        assertTrue(root.walkTopDown().any { it.name.endsWith(".pending.enc") })
+    }
+
+    @Test
+    fun `DATA-07 attachment deletion failure is a failure`() {
+        val root = File(folder.root, "chat-history")
+        val cipher = TestCipher()
+        val store = store(root, cipher)
+        assertTrue(store.save("room-a", listOf(message(0))))
+        val attachments = root.walkTopDown().single { it.isDirectory && it.name == "attachments" }
+        val failing = store(root, cipher, listFiles = { dir -> if (dir == attachments) null else dir.listFiles() })
+
+        assertFalse(failing.clear())
+        assertTrue(attachments.listFiles().orEmpty().isNotEmpty())
+    }
+
+    @Test
+    fun `DATA-08 retry after the IO error completes the clear`() {
+        val root = File(folder.root, "chat-history")
+        val cipher = TestCipher()
+        var failing = true
+        val store = store(
+            root,
+            cipher,
+            listFiles = { dir -> if (failing && dir == root) null else dir.listFiles() },
+        )
+        assertTrue(store.save("room-a", listOf(message(0))))
+        assertFalse(store.clear())
+
+        failing = false
+        assertTrue(store.clear())
+        assertFalse(root.walkTopDown().any { it.isFile })
+    }
+
+    @Test
+    fun `DATA-10 cleared history does not come back after reopen`() {
+        val root = File(folder.root, "chat-history")
+        val cipher = TestCipher()
+        val store = store(root, cipher)
+        assertTrue(store.save("room-a", listOf(message(0))))
+        assertTrue(store.clear())
+
+        val reopened = store(root, cipher)
+        assertEquals(HistoryLoad.Empty, reopened.openRoom("room-a", 10))
+        assertTrue(reopened.load("room-a").isEmpty())
+    }
+
+    @Test
+    fun `DATA-11 messages accepted after clearing an active room are saved`() {
+        val root = File(folder.root, "chat-history")
+        val cipher = TestCipher()
+        val store = store(root, cipher)
+        assertTrue(store.save("room-a", listOf(message(0))))
+        assertTrue(store.clear())
+
+        assertTrue(store.save("room-a", listOf(message(5))))
+        assertEquals(listOf(message(5)), store.load("room-a"))
+    }
+
+    @Test
+    fun `DATA-12 unknown neighbouring files are untouched`() {
+        val root = File(folder.root, "chat-history")
+        val store = store(root, TestCipher())
+        assertTrue(root.mkdirs())
+        val unknown = File(root, "notes.txt")
+        unknown.writeText("keep me")
+
+        assertTrue(store.clear())
+        assertEquals("keep me", unknown.readText())
+    }
+
+    @Test
+    fun `clear removes staging sidecars chunks and attachments`() {
+        val root = File(folder.root, "chat-history")
+        val cipher = TestCipher()
+        val store = store(root, cipher)
+        assertTrue(store.save("room-a", listOf(message(0))))
+        val roomDir = File(root, "room-${digest("room-a")}")
+        File(roomDir, "chunk-dead.enc.tmp").writeText("tmp")
+        File(roomDir, "manifest.enc.bak").writeText("bak")
+        val staging = File(root, "room-${digest("room-a")}.staging-00000000-0000-4000-8000-000000000000")
+        assertTrue(staging.mkdirs())
+        File(staging, "manifest.enc").writeText("staged")
+
+        assertTrue(store.clear())
+        assertFalse(root.walkTopDown().any { it.isFile })
+    }
+
+    @Test
+    fun `STAGE-01 STAGE-02 STAGE-08 interrupted staging is cleaned and migration retries`() {
+        val root = File(folder.root, "chat-history")
+        val legacyFile = File(folder.root, "history.enc")
+        val room = "room-a"
+        val cipher = TestCipher()
+        val messages = listOf(
+            message(0),
+            message(1, isMine = true, status = MessageStatus.Sent),
+            message(10),
+        )
+        root.mkdirs()
+        File(root, "history-${digest(room)}.enc").writeBytes(
+            cipher.encrypt(json.encodeToString(StoredHistory(roomId = room, messages = messages)).toByteArray()),
+        )
+        val first = staging(root, room, "00000000-0000-4000-8000-000000000001")
+        val second = staging(root, room, "00000000-0000-4000-8000-000000000002")
+        val store = EncryptedMessageStore(file = legacyFile, cipher = cipher, roomDirectory = root)
+
+        val loaded = store.openRoom(room, 10) as HistoryLoad.Loaded
+
+        assertEquals(messages, loaded.messages)
+        assertFalse("all stale staging directories are removed", first.exists() || second.exists())
+    }
+
+    @Test
+    fun `STAGE-03 committed room survives staging cleanup`() {
+        val root = File(folder.root, "chat-history")
+        val cipher = TestCipher()
+        val room = "room-a"
+        val store = store(root, cipher)
+        assertTrue(store.save(room, listOf(message(0))))
+        val orphan = staging(root, room, "00000000-0000-4000-8000-000000000003")
+
+        val loaded = store(root, cipher).openRoom(room, 10) as HistoryLoad.Loaded
+
+        assertEquals(listOf(message(0)), loaded.messages)
+        assertFalse(orphan.exists())
+    }
+
+    @Test
+    fun `STAGE-04 STAGE-07 cleanup failure keeps the legacy source`() {
+        val root = File(folder.root, "chat-history")
+        val legacyFile = File(folder.root, "history.enc")
+        val room = "room-a"
+        val cipher = TestCipher()
+        val messages = listOf(message(0), message(1))
+        root.mkdirs()
+        val source = File(root, "history-${digest(room)}.enc")
+        source.writeBytes(
+            cipher.encrypt(json.encodeToString(StoredHistory(roomId = room, messages = messages)).toByteArray()),
+        )
+        val orphan = staging(root, room, "00000000-0000-4000-8000-000000000004")
+        val rename: (File, File) -> Boolean = { from, to ->
+            if (from.name.contains(".staging-")) false else AtomicFileWriter.atomicReplace(from, to)
+        }
+        val store = EncryptedMessageStore(
+            file = legacyFile,
+            cipher = cipher,
+            rename = rename,
+            roomDirectory = root,
+            listFiles = { dir -> if (dir == orphan) null else dir.listFiles() },
+        )
+
+        val fallback = store.openRoom(room, 2) as HistoryLoad.Loaded
+
+        assertTrue(fallback.migrationPending)
+        assertTrue("cleanup failure must not remove the source", source.exists())
+        assertTrue("an undeletable orphan stays visible", orphan.exists())
+
+        val retry = EncryptedMessageStore(file = legacyFile, cipher = cipher, roomDirectory = root)
+        val migrated = retry.openRoom(room, 10) as HistoryLoad.Loaded
+        assertFalse(migrated.migrationPending)
+        assertFalse("the retry removes the stale staging", orphan.exists())
+        assertFalse("the committed migration removes the source", source.exists())
+    }
+
+    @Test
+    fun `STAGE-05 an active migration staging is not cleaned`() {
+        val root = File(folder.root, "chat-history")
+        val legacyFile = File(folder.root, "history.enc")
+        val room = "room-a"
+        val cipher = TestCipher()
+        root.mkdirs()
+        File(root, "history-${digest(room)}.enc").writeBytes(
+            cipher.encrypt(
+                json.encodeToString(StoredHistory(roomId = room, messages = listOf(message(0)))).toByteArray(),
+            ),
+        )
+        val started = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        val decrypts = java.util.concurrent.atomic.AtomicInteger()
+        cipher.onDecrypt = {
+            // Первый decrypt — проверка заголовка до создания staging.
+            if (decrypts.incrementAndGet() >= 2) {
+                started.countDown()
+                release.await(10, java.util.concurrent.TimeUnit.SECONDS)
+            }
+        }
+        val first = EncryptedMessageStore(file = legacyFile, cipher = cipher, roomDirectory = root)
+        val worker = Thread { runCatching { first.openRoom(room, 10) } }
+        worker.start()
+        try {
+            assertTrue("migration did not reach decrypt", started.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            val active = root.listFiles().orEmpty().single { it.name.contains(".staging-") }
+            val second = EncryptedMessageStore(file = legacyFile, cipher = TestCipher(), roomDirectory = root)
+
+            second.openRoom("room-b", 10)
+
+            assertTrue("active migration staging must survive another store's cleanup", active.exists())
+        } finally {
+            release.countDown()
+            worker.join(10_000)
+        }
+    }
+
+    @Test
+    fun `STAGE-06 unknown directories are preserved`() {
+        val root = File(folder.root, "chat-history")
+        root.mkdirs()
+        val unknown = File(root, "keep-me")
+        assertTrue(unknown.mkdirs())
+        File(unknown, "data.bin").writeText("keep")
+        val store = store(root, TestCipher())
+
+        store.openRoom("room-a", 10)
+
+        assertEquals("keep", File(unknown, "data.bin").readText())
+    }
+
+    @Test
+    fun `STAGE-10 cleanup does not follow a symlink outside the root`() {
+        val root = File(folder.root, "chat-history")
+        val outside = File(folder.root, "outside")
+        assertTrue(outside.mkdirs())
+        val keep = File(outside, "keep.txt").apply { writeText("keep") }
+        root.mkdirs()
+        val orphan = staging(root, "room-a", "00000000-0000-4000-8000-000000000005")
+        try {
+            java.nio.file.Files.createSymbolicLink(File(orphan, "link").toPath(), outside.toPath())
+        } catch (error: Exception) {
+            org.junit.Assume.assumeTrue("symlinks unavailable: $error", false)
+        }
+        val store = store(root, TestCipher())
+
+        store.openRoom("room-a", 10)
+
+        assertFalse(orphan.exists())
+        assertEquals("keep", keep.readText())
+    }
+
+    @Test
+    fun `STAGE-11 staging is registered before cleanup can see it`() {
+        val root = File(folder.root, "chat-history")
+        val legacyFile = File(folder.root, "history.enc")
+        val room = "room-a"
+        val cipher = TestCipher()
+        val messages = listOf(message(0), message(1))
+        root.mkdirs()
+        File(root, "history-${digest(room)}.enc").writeBytes(
+            cipher.encrypt(json.encodeToString(StoredHistory(roomId = room, messages = messages)).toByteArray()),
+        )
+        var created: File? = null
+        var survivedCleanup = false
+        val store = EncryptedMessageStore(
+            file = legacyFile,
+            cipher = cipher,
+            roomDirectory = root,
+            onStagingCreated = { staging ->
+                created = staging
+                // Ровно та точка, где раньше каталог уже существовал,
+                // но ещё не был зарегистрирован как активный.
+                EncryptedMessageStore(file = legacyFile, cipher = TestCipher(), roomDirectory = root)
+                    .openRoom("room-other", 10)
+                survivedCleanup = staging.exists()
+            },
+        )
+
+        val loaded = store.openRoom(room, 10) as HistoryLoad.Loaded
+
+        assertEquals(messages, loaded.messages)
+        assertTrue("cleanup deleted a staging directory that was already visible", survivedCleanup)
+        assertFalse("committed staging must be gone", created!!.exists())
+    }
+
+    @Test
+    fun `STAGE-12 concurrent migrations keep each others staging`() {
+        val root = File(folder.root, "chat-history")
+        val legacyFile = File(folder.root, "history.enc")
+        val rooms = listOf("room-a", "room-b")
+        val cipher = TestCipher()
+        root.mkdirs()
+        for (room in rooms) {
+            File(root, "history-${digest(room)}.enc").writeBytes(
+                cipher.encrypt(
+                    json.encodeToString(StoredHistory(roomId = room, messages = listOf(message(0)))).toByteArray(),
+                ),
+            )
+        }
+        val ready = java.util.concurrent.CountDownLatch(rooms.size)
+        val release = java.util.concurrent.CountDownLatch(1)
+        val hook: (File) -> Unit = {
+            ready.countDown()
+            ready.await(10, java.util.concurrent.TimeUnit.SECONDS)
+            release.await(10, java.util.concurrent.TimeUnit.SECONDS)
+        }
+        val results = java.util.concurrent.ConcurrentHashMap<String, HistoryLoad>()
+        val workers = rooms.map { room ->
+            val store = EncryptedMessageStore(
+                file = legacyFile,
+                cipher = cipher,
+                roomDirectory = root,
+                onStagingCreated = hook,
+            )
+            Thread { results[room] = store.openRoom(room, 10) }
+        }
+        workers.forEach(Thread::start)
+        try {
+            assertTrue("migrations did not reach staging", ready.await(10, java.util.concurrent.TimeUnit.SECONDS))
+            val staging = root.listFiles().orEmpty().filter { it.name.contains(".staging-") }
+            assertEquals(2, staging.size)
+            // Уборка третьего экземпляра не имеет права тронуть ни один активный staging.
+            EncryptedMessageStore(file = legacyFile, cipher = TestCipher(), roomDirectory = root)
+                .openRoom("room-other", 10)
+            assertTrue(
+                "concurrent cleanup removed an active staging directory",
+                staging.all { it.exists() },
+            )
+        } finally {
+            release.countDown()
+            workers.forEach { it.join(10_000) }
+        }
+        for (room in rooms) {
+            assertEquals(listOf(message(0)), (results[room] as HistoryLoad.Loaded).messages)
+        }
+    }
+
+    @Test
+    fun `STAGE-13 non-canonical staging suffix is preserved`() {
+        val root = File(folder.root, "chat-history")
+        root.mkdirs()
+        val unknown = File(root, "room-${digest("room-a")}.staging-not-a-uuid")
+        assertTrue(unknown.mkdirs())
+        File(unknown, "data.bin").writeText("keep")
+
+        store(root, TestCipher()).openRoom("room-a", 10)
+
+        assertEquals("keep", File(unknown, "data.bin").readText())
+    }
+
+    private fun staging(root: File, room: String, suffix: String): File {
+        val directory = File(root, "room-${digest(room)}.staging-$suffix")
+        assertTrue(directory.mkdirs())
+        File(directory, "manifest.enc").writeText("partial migration")
+        return directory
+    }
+
     private fun store(
         root: File,
         cipher: TestCipher,
         legacyFile: File = File(folder.root, "history.enc"),
+        listFiles: (File) -> Array<File>? = { directory -> directory.listFiles() },
     ): EncryptedMessageStore = EncryptedMessageStore(
         file = legacyFile,
         cipher = cipher,
         roomDirectory = root,
+        listFiles = listFiles,
     )
 
     private fun message(
@@ -417,6 +820,9 @@ class BoundedRoomStoreTest {
         var encryptCalls = 0
         var failOnEncryptNumber: Int? = null
 
+        @Volatile
+        var onDecrypt: (() -> Unit)? = null
+
         override fun encrypt(plain: ByteArray): ByteArray {
             encryptCalls += 1
             if (failOnEncryptNumber == encryptCalls) throw IllegalStateException("injected encrypt failure")
@@ -424,6 +830,7 @@ class BoundedRoomStoreTest {
         }
 
         override fun decrypt(bytes: ByteArray): ByteArray {
+            onDecrypt?.invoke()
             if (bytes.isEmpty() || bytes[0] != key) throw AEADBadTagException("bad ciphertext")
             return bytes.copyOfRange(1, bytes.size)
                 .map { (it.toInt() xor 0x5A).toByte() }

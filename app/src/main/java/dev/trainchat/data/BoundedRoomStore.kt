@@ -106,6 +106,13 @@ internal class BoundedRoomStore(
             false
         }
     },
+    /** Шов для моделирования отказа перечисления каталога: null означает ошибку IO. */
+    private val listFiles: (File) -> Array<File>? = { directory -> directory.listFiles() },
+    /**
+     * Шов для регрессии гонки с уборщиком staging: каталог уже существует,
+     * и именно в этой точке параллельная уборка не должна его удалить.
+     */
+    private val onStagingCreated: (File) -> Unit = {},
 ) {
     private val json = Json {
         ignoreUnknownKeys = true
@@ -114,6 +121,7 @@ internal class BoundedRoomStore(
     private val migrationPendingRooms = mutableSetOf<String>()
     private val pendingLegacySource = mutableMapOf<String, File>()
     private val pendingLegacyCount = mutableMapOf<String, Int>()
+    private var stagingChecked = false
 
     /** Bounded multi-room index cache: retains recently used rooms (not just one). */
     private val manifestCache = object : LinkedHashMap<String, RoomManifest>(4, 0.75f, true) {
@@ -123,6 +131,7 @@ internal class BoundedRoomStore(
     @Synchronized
     fun openLatest(roomId: String, limit: Int): HistoryLoad {
         require(limit > 0) { "page limit must be positive" }
+        cleanupOrphanedStagingOnce()
         val dir = roomDir(roomId)
         readIndexedPage(dir, roomId, limit, null)?.let { return it }
         val manifest = readManifestIfPresent(dir)
@@ -508,7 +517,9 @@ internal class BoundedRoomStore(
     @Synchronized
     fun clearAll(): Boolean {
         if (!root.exists()) return true
-        val children = root.listFiles().orEmpty()
+        // null означает ошибку перечисления: пустой список здесь означал бы
+        // «очищать нечего» и дал бы ложный успех при сохранившихся данных.
+        val children = listFiles(root) ?: return false
         var ok = true
         for (child in children) {
             val name = child.name
@@ -529,6 +540,9 @@ internal class BoundedRoomStore(
         val sourceWriter = if (source == legacyFile) legacyWriter else AtomicFileWriter()
         val target = roomDir(roomId)
         val staging = File(root, "room-${roomDigest(roomId)}.staging-${UUID.randomUUID()}")
+        // Регистрация строго до создания каталога: как только staging виден
+        // перечислению, параллельная уборка обязана считать его активным.
+        activeStaging.add(staging.absolutePath)
         try {
             // Validate room binding before the first staging write. The reader
             // streams and authenticates the whole file, so an unbound legacy
@@ -549,6 +563,9 @@ internal class BoundedRoomStore(
             } catch (error: Exception) {
                 throw StagingFailureException(error)
             }
+            onStagingCreated(staging)
+            // Регистрация уже выполнена до создания каталога: параллельная
+            // уборка в этом процессе не должна принять его за осиротевший.
             val document = sourceWriter.readRecoverable(source) { candidate ->
                 if (candidate.length() < EncryptedFileFormat.LEGACY_MIN_BYTES) {
                     throw CiphertextCorruptedException("truncated legacy history")
@@ -603,6 +620,8 @@ internal class BoundedRoomStore(
         } catch (error: Exception) {
             deleteRecursively(staging)
             throw error
+        } finally {
+            activeStaging.remove(staging.absolutePath)
         }
     }
 
@@ -1099,7 +1118,7 @@ internal class BoundedRoomStore(
         val keepChunks = active.entries.mapTo(mutableSetOf()) { "chunk-${it.chunkId}.enc" }
         val keepIndexes = active.indexShards.mapTo(mutableSetOf()) { "index-${it.id}.enc" }
         val keepAttachments = active.entries.mapNotNullTo(mutableSetOf()) { it.attachmentFile }
-        dir.listFiles().orEmpty().forEach { child ->
+        listFiles(dir).orEmpty().forEach { child ->
             if (!child.isFile) return@forEach
             val base = stripSidecar(child.name)
             if (base.startsWith("chunk-") && base.endsWith(".enc") && base !in keepChunks) {
@@ -1109,7 +1128,7 @@ internal class BoundedRoomStore(
             }
         }
         val attachments = File(dir, ATTACHMENTS)
-        attachments.listFiles().orEmpty().forEach { child ->
+        listFiles(attachments).orEmpty().forEach { child ->
             val base = stripSidecar(child.name)
             if (base.startsWith("att-") && base.endsWith(".enc") && base !in keepAttachments) {
                 deleteWithSidecars(child)
@@ -1170,14 +1189,47 @@ internal class BoundedRoomStore(
 
     private fun newChunkId(): String = UUID.randomUUID().toString().replace("-", "")
 
-    private fun validChunkId(id: String): Boolean = id.length in 16..64 && id.all { it in '0'..'9' || it in 'a'..'f' }
+    private fun validChunkId(id: String): Boolean = id.length == 32 && id.all { it in '0'..'9' || it in 'a'..'f' }
 
     private fun deleteRecursively(target: File): Boolean {
         if (!target.exists()) return true
+        // Символическую ссылку удаляем саму, не заходя в её цель за пределы root.
+        if (Files.isSymbolicLink(target.toPath())) return target.delete() || !target.exists()
         if (target.isDirectory) {
-            target.listFiles().orEmpty().forEach { child -> deleteRecursively(child) }
+            // При ошибке перечисления не выдаём успех: delete() ниже
+            // подтвердит результат только для действительно пустого каталога.
+            val children = listFiles(target)
+            if (children != null) {
+                for (child in children) {
+                    if (!deleteRecursively(child)) return false
+                }
+            }
         }
         return target.delete() || !target.exists()
+    }
+
+    /**
+     * Убирает staging-каталоги, оставшиеся от прерванных миграций.
+     *
+     * Приложение работает в одном процессе, поэтому активные миграции этого
+     * JVM известны точно; staging из упавшего процесса владельца уже не имеет.
+     * Удаляются только каталоги строго вида `room-<sha256>.staging-<uuid>`
+     * внутри root: committed-комнаты, legacy-источник и неизвестные каталоги
+     * не затрагиваются. Ошибка уборки не прерывает миграцию.
+     */
+    private fun cleanupOrphanedStagingOnce() {
+        if (stagingChecked) return
+        stagingChecked = true
+        val canonicalRoot = runCatching { root.canonicalFile.toPath() }.getOrNull() ?: return
+
+        fun orphaned(child: File): Boolean {
+            if (!STAGING_DIRECTORY.matches(child.name)) return false
+            if (child.absolutePath in activeStaging) return false
+            val canonical = runCatching { child.canonicalFile.toPath() }.getOrNull() ?: return false
+            return canonical.startsWith(canonicalRoot)
+        }
+
+        listFiles(root).orEmpty().filter(::orphaned).forEach(::deleteRecursively)
     }
 
     private fun hasRecoverableCopy(target: File): Boolean = target.exists() ||
@@ -1198,7 +1250,14 @@ internal class BoundedRoomStore(
         private const val MAX_MESSAGES_PER_CHUNK = 48
         private const val MAX_CHUNK_PAYLOAD_CHARS = 600_000
         private const val MAX_CACHED_ROOMS = 2
-        private val ROOM_DIRECTORY = Regex("""room-[0-9a-f]{64}(?:\.staging-[0-9a-f-]+)?""")
+
+        // Только канонический UUID v4, который создаёт UUID.randomUUID():
+        // каталог с другим суффиксом не принадлежит приложению и не удаляется.
+        private const val STAGING_UUID =
+            """[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"""
+        private val ROOM_DIRECTORY = Regex("""room-[0-9a-f]{64}(?:\.staging-$STAGING_UUID)?""")
+        private val STAGING_DIRECTORY = Regex("""room-[0-9a-f]{64}\.staging-$STAGING_UUID""")
+        private val activeStaging = java.util.Collections.synchronizedSet(mutableSetOf<String>())
         private val ROOM_FILE_ARTIFACT = Regex(
             """(?:history-[0-9a-f]{64}(?:\.pending)?\.enc|history\.enc)(?:\.tmp(?:\.write)?|\.bak)?""",
         )

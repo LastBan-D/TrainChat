@@ -23,5 +23,9 @@
     "sample_tolerance_seconds": 120.0,
     "exchange_interval_seconds": 300.0,
     "exchange_tolerance_seconds": 120.0
+  },
+  "playback": {
+    "minimum_seek_ms": 5000,
+    "role_tolerance_ms": 2000
   }
 }

@@ -134,3 +134,26 @@ Review output is under ignored `dist/final-plan-review/`. The original integrati
 - **Integrated production artifacts.** Rechecked the isolated APK for `41cfcff` with the repository script. SHA-256 `d7ae92a6ea55d24c76e58ec386b110307552265226a73b6c5d1d3507b94c241a`, 6,992,915 bytes, version 2.4.2/38 and expected signer. Rechecked the same-build AAB with `bundletool validate` and confirmed its signer. The APK, AAB, mapping and archived debug pair match their build-record sizes and hashes. The integration run's portable FFmpeg generated a 65-second H.264/AAC clip with the documented command. The shell blocked a separate temporary-key diagnostic build in the dirty checkout before launch. Artifact verification used the existing isolated production build on the clean integration.
 - **Signed guest-first review run.** With the verified `41cfcff` APK and published 2.4.1 baseline, the API 31 host and API 36 guest passed the existing upgrade runner and its three-phase validation. Mixed exchange delivered each incoming marker exactly once. After both peers upgraded, the runner observed saved state on reopen and after process restart (host 9412→10576, guest 6953→7813). It reported text, photo entry/caption, reaction, setting and recent room on both peers. The image-content and room-identity coverage gaps in section 2 still apply. The inputs and phase records are in `dist/final-plan-review/integration-upgrade-guest.json`.
 - **Remaining release evidence.** The integration run's signed host-first and guest-first 2.4.1 upgrades and separate 2.3.3 migration passed on earlier artifact `efbe9a94…` from `5fc34b5`. Its signed matrix was incomplete and the 30-minute signed soak was never completed. Repeat all upgrade and matrix tests on the selected final APK after the remaining fixes and integration into master, and obtain the hosted checks and pre-tag manifest. Physical/OEM devices, a real router/hotspot, camera QR and hands-on TalkBack were outside this review's device coverage.
+
+## Current remediation state (2026-12-23)
+
+**Release status: HOLD.** The working tree on `integration/2.4.2` carries the unresolved
+remediation described in [the 2026-12-23 review](docs/reviews/2026-12-23-242-review-remediation.md).
+This pass tightened the evidence contract to report schema 6:
+
+- P-01/N-01 seek evidence records the observed playback state of both roles before and after the
+  command plus two idle position samples; a constant or natural playback cannot satisfy it.
+- M-01 requires an observed Delivered label before the peer opens Chat and an observed Read label
+  afterwards, in both directions, and the validator rejects missing confirmations.
+- N-01 privacy evidence must identify the TrainChat SystemUI notification row by its key, app label
+  and public text, and must record restored keyguard/notification settings; an arbitrary SystemUI
+  element or a missing card is incomplete, not a pass.
+- Staging registration happens before the directory is visible to a concurrent cleanup, only
+  canonical v4 UUID staging names are treated as app-owned, and concurrent regression tests cover
+  both invariants.
+
+Local checks on the current tree: JVM/Robolectric 657 tests in 87 suites with 0 failures/errors/skips,
+JaCoCo line coverage 35.30%, Python 92 tests, locale parity, lint 0 errors/57 warnings/5 hints,
+ktlint, detekt, and debug plus androidTest assembly. The signed matrix, soak, upgrades, production
+build, hosted CI/CodeQL/Dependency Review and the pre-tag manifest still have to run on one agreed
+commit; the candidate therefore stays on HOLD.

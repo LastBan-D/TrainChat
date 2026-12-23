@@ -83,6 +83,7 @@ fun PlayerScreen(
     val movieName by state.selectedName.collectAsState()
     val unread by state.chat.unread.collectAsState()
     val frameGeneration by PlaybackController.frameGeneration.collectAsState()
+    val playerToken by PlaybackController.playerToken.collectAsState()
     val playbackFailed by PlaybackController.playbackError.collectAsState()
     val historyVisible = canShowChatHistory(state.chat.repository)
     val storedMessages by state.chat.messages.collectAsState()
@@ -295,6 +296,7 @@ fun PlayerScreen(
             }
             VideoArea(
                 player = player,
+                playerToken = playerToken,
                 frameGeneration = frameGeneration,
                 uri = uri,
                 mismatchLabel = mismatchLabel,

@@ -541,17 +541,19 @@ class ChatRepository(
     }
 
     /** @return отправленное сообщение с итоговым статусом либо null для пустой/слишком длинной строки. */
+    /**
+     * Быстрый ответ принадлежит только той комнате, которая активна в этой
+     * сессии. Проверка живёт в доменном слое: chat не зависит от notify.
+     */
+    private fun matchesRoom(expected: String?, active: String?): Boolean = !expected.isNullOrBlank() && expected == active
+
     suspend fun send(text: String, replyTo: String? = null): ChatMessage? = sendInRoom(null, text, replyTo)
 
     suspend fun sendInRoom(expectedRoomId: String, text: String): ChatMessage? = sendInRoom(expectedRoomId, text, null)
 
     private suspend fun sendInRoom(expectedRoomId: String?, text: String, replyTo: String?): ChatMessage? {
         val session = captureSession() ?: return null
-        if (expectedRoomId != null &&
-            !dev.trainchat.notify.NotificationReplyContext.matchesRoom(expectedRoomId, session.roomId)
-        ) {
-            return null
-        }
+        if (expectedRoomId != null && !matchesRoom(expectedRoomId, session.roomId)) return null
         val body = text.trim()
         if (body.isEmpty() || body.length > MAX_TEXT_CHARS) return null
 

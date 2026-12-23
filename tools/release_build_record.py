@@ -17,6 +17,10 @@ from urllib.parse import urlparse
 SHA256_RE = re.compile(r"[0-9a-f]{64}")
 VERSION_RE = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
 COMMIT_RE = re.compile(r"[0-9a-f]{40}")
+# Filesystems and archive tools can round timestamps down by a tick. A file
+# written immediately after the record start must not be rejected as stale;
+# genuinely old build outputs are far outside this tolerance.
+FRESHNESS_TOLERANCE_SECONDS = 2.0
 
 
 def git(*args):
@@ -47,7 +51,7 @@ def require_clean_checkout():
 
 
 def fresh_artifact(path, started_at):
-    if path.stat().st_mtime < started_at:
+    if path.stat().st_mtime < started_at - FRESHNESS_TOLERANCE_SECONDS:
         raise ValueError(f"artifact predates the build record: {path}")
     return artifact(path)
 

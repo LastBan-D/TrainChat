@@ -69,6 +69,14 @@ object PlaybackController {
     private val _frameGeneration = MutableStateFlow(0L)
     val frameGeneration: StateFlow<Long> = _frameGeneration.asStateFlow()
 
+    /**
+     * Идентификатор текущего экземпляра ExoPlayer. Меняется только при создании
+     * нового плеера или его освобождении, а не при смене media item, поэтому
+     * отличает реальную замену экземпляра от новой генерации контента.
+     */
+    private val _playerToken = MutableStateFlow(0L)
+    val playerToken: StateFlow<Long> = _playerToken.asStateFlow()
+
     data class PreparedContent(val uri: String, val contentGeneration: Long)
 
     private fun publishReady(content: ReadyContent?) {
@@ -155,6 +163,7 @@ object PlaybackController {
             val token = ++nextPlayerToken
             readiness.activatePlayer(token)
             instance = player
+            _playerToken.value = token
             _submittedContent.value = null
             _preparedContent.value = null
             _playbackError.value = false
@@ -265,6 +274,7 @@ object PlaybackController {
             _preparedContent.value = null
             _playbackError.value = false
             _frameGeneration.value += 1
+            _playerToken.value = 0L
             _player.value = null
             _generation.value += 1
         }

@@ -227,15 +227,27 @@ class PublicationManifestTest(unittest.TestCase):
                     "room_identity_after": dict.fromkeys(("host", "guest"), "e" * 64)},
             "P-01": {"play_on_both_media_sessions": True, "play_pause_both_media_sessions": True,
                      "video_position_advances": True, "player_replacement_verified": True,
-                     "replacement_frame_markers": {role: ["trainchat_video_frame_1", "trainchat_video_frame_2"] for role in ("host", "guest")},
+                     "replacement_frame_markers": {role: ["trainchat_video_frame_11_1", "trainchat_video_frame_12_2"] for role in ("host", "guest")},
                      "player_process_death_recovered": True, "restored_player_media_verified": True,
                     "fullscreen_survived_rotation": True,
-                     "seek_position_ms": {"host": 5000, "guest": 5200},
+                     "seek_position_ms": {"host": 14000, "guest": 13900},
                      "control_observations": {
                          "play": {"before": {"host": 2, "guest": 2}, "after": {"host": 3, "guest": 3}},
                          "pause": {"before": {"host": 3, "guest": 3}, "after": {"host": 2, "guest": 2}},
-                         "seek": {"before": {"host": 1000, "guest": 1000},
-                                  "after": {"host": 5000, "guest": 5200}},
+                         "seek": {
+                             "host": {"state_before": {"host": 2, "guest": 2},
+                                      "position_before": {"host": 2000, "guest": 2000},
+                                      "idle_before": {"start": {"host": 1900, "guest": 1900},
+                                                      "end": {"host": 2000, "guest": 2000}},
+                                      "state_after": {"host": 2, "guest": 2},
+                                      "position_after": {"host": 8000, "guest": 7900}},
+                             "guest": {"state_before": {"host": 2, "guest": 2},
+                                       "position_before": {"host": 8000, "guest": 7900},
+                                       "idle_before": {"start": {"host": 7900, "guest": 7800},
+                                                       "end": {"host": 8000, "guest": 7900}},
+                                       "state_after": {"host": 2, "guest": 2},
+                                       "position_after": {"host": 14000, "guest": 13900}},
+                         },
                      },
                      "guest_command_outside_player": True,
                      "player_restart_screen": "player", "active_media_session_roles": ["host", "guest"],
@@ -257,6 +269,17 @@ class PublicationManifestTest(unittest.TestCase):
                      }},
             "M-01": {"edit": True, "reaction": True, "reply": True, "delete": True, "photo": True,
                      "returned_to_video": True, "chat_process_death_recovered": True,
+                     "delivery_read_confirmed": True,
+                     "delivery_read": {
+                         f"{sender}_to_{receiver}": {
+                             "sender": sender, "receiver": receiver,
+                             "marker": f"matrix-receipt-{sender}-to-{receiver}",
+                             "delivered_label": "✓✓", "read_label": "✓✓ read",
+                             "delivered_s": 3.0, "read_s": 8.0,
+                             "receiver_was_background": True,
+                         }
+                         for sender, receiver in (("host", "guest"), ("guest", "host"))
+                     },
                      "chat_restart_screen": "chat",
                      "chat_process_death_pids": pids},
             "N-01": {"keyguard_with_notification": True, "keyguard_text_hidden_when_enabled": True,
@@ -269,13 +292,42 @@ class PublicationManifestTest(unittest.TestCase):
                          role: {"before": {"host": 3, "guest": 3}, "paused": {"host": 2, "guest": 2},
                                 "playing": {"host": 3, "guest": 3}} for role in ("host", "guest")
                      },
-                     "media_seek_positions": {"host": 5000, "guest": 5200},
+                     "keyguard_privacy_evidence": {
+                         "keyguard": True, "notification_published": True,
+                         "notification_key": "0|dev.trainchat|1001|null|10123",
+                         "notification_visibility": "PRIVATE", "ui_nodes": 12,
+                         "card_observed": True, "card_package": "com.android.systemui",
+                         "card_resource_id": "com.android.systemui:id/notification_row",
+                         "card_identity": ["TrainChat", "New message"],
+                         "card_text_sha256": "d" * 64, "card_bounds": [0, 0, 1080, 200],
+                         "private_text_observed": False,
+                     },
+                     "keyguard_settings_restored": {
+                         "before": {"locksettings_disabled": "false",
+                                    "lock_screen_allow_private_notifications": "null"},
+                         "after": {"locksettings_disabled": "false",
+                                   "lock_screen_allow_private_notifications": "null"},
+                     },
+                     "media_seek_positions": {
+                         "host": {"state_before": {"host": 2, "guest": 2},
+                                  "position_before": {"host": 1000, "guest": 1000},
+                                  "idle_before": {"start": {"host": 900, "guest": 900},
+                                                  "end": {"host": 1000, "guest": 1000}},
+                                  "state_after": {"host": 2, "guest": 2},
+                                  "position_after": {"host": 7000, "guest": 6900}},
+                         "guest": {"state_before": {"host": 2, "guest": 2},
+                                   "position_before": {"host": 7000, "guest": 6900},
+                                   "idle_before": {"start": {"host": 6900, "guest": 6800},
+                                                   "end": {"host": 7000, "guest": 6900}},
+                                   "state_after": {"host": 2, "guest": 2},
+                                   "position_after": {"host": 13000, "guest": 12900}},
+                     },
                      "signed_stale_action_limit": "SystemUI may remove stale actions; debug fixture verifies rejection",
                      "stale_action_fixture": notification},
             "L-01": {**soak, "large_history": storage},
         }
         return {
-            "schema": 4, "candidate": candidate, "version_code": 38, "source_commit": commit,
+            "schema": 6, "candidate": candidate, "version_code": 38, "source_commit": commit,
             "scope": "manifest test", "started_at": "2026-12-21T10:00:00+00:00", "roles": roles,
             "rows": {row: {"result": "passed", "expected": f"expected {row}",
                            "source": "acceptance.json", "checks": checks[row]} for row in checks},
@@ -473,11 +525,23 @@ class PublicationManifestTest(unittest.TestCase):
                 render_and_decode="failed"), "QR"),
             (lambda r: r["rows"]["C-01"]["checks"]["qr_fixture"].update(
                 app={"bytes": 1, "sha256": "e" * 64}), "debug artifact identity"),
+            (lambda r: r["rows"]["N-01"]["checks"]["media_seek_positions"]["host"].update(
+                state_before={"host": 3, "guest": 3}), "while paused"),
+            (lambda r: r["rows"]["N-01"]["checks"]["keyguard_privacy_evidence"].update(
+                card_observed=False), "card_observed"),
+            (lambda r: r["rows"]["N-01"]["checks"]["keyguard_settings_restored"]["after"].update(
+                locksettings_disabled="true"), "not restored"),
+            (lambda r: r["rows"]["M-01"]["checks"]["delivery_read"]["host_to_guest"].update(
+                read_label="✓✓"), "read confirmation"),
+            (lambda r: r["rows"]["P-01"]["checks"]["control_observations"]["play"].update(
+                before={"host": 3, "guest": 3}), "must start from state 2"),
             (lambda r: r.update(version_code=37), "version_code"),
             (lambda r: r.update(schema=1), "schema"),
             (lambda r: r.update(schema=2), "schema"),
             (lambda r: r["rows"]["L-01"]["checks"]["exchanges"][0].update(delivered=False), "delivered"),
             (lambda r: r["rows"]["L-01"]["checks"]["exchanges"].clear(), "timed exchanges"),
+            (lambda r: r["rows"]["L-01"]["checks"]["large_history"]["results"]["host"]["workloads"][0]
+             ["read"].update(sampled_peak_pss_kib=10 ** 9), "peak PSS"),
             (lambda r: r["rows"]["U-01"]["checks"]["upgrade_runs"]["host"]["phases"].pop("restart"),
                          "missing required phases"),
             (lambda r: r["rows"]["U-01"]["checks"]["upgrade_runs"]["guest"]["phases"]["reopen"]
@@ -580,6 +644,18 @@ class PublicationManifestTest(unittest.TestCase):
         moved = subprocess.run(finish_args, cwd=repo, capture_output=True, text=True)
         self.assertNotEqual(moved.returncode, 0)
         self.assertIn("source commit changed", moved.stderr)
+
+    def test_build_record_freshness_tolerates_timestamp_rounding(self):
+        from release_build_record import FRESHNESS_TOLERANCE_SECONDS, fresh_artifact
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "gradle.log"
+            path.write_text("BUILD SUCCESSFUL\n", encoding="utf-8")
+            started = 1_700_000_000.0
+            os.utime(path, (started - FRESHNESS_TOLERANCE_SECONDS / 2,) * 2)
+            self.assertEqual(18, fresh_artifact(path, started)["bytes"])
+            os.utime(path, (started - 10,) * 2)
+            with self.assertRaisesRegex(ValueError, "predates the build record"):
+                fresh_artifact(path, started)
 
 
 class ApkVerifierTest(unittest.TestCase):

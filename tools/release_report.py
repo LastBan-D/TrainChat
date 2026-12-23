@@ -5,12 +5,15 @@ from __future__ import annotations
 
 from datetime import datetime
 import json
+import math
 from pathlib import Path
 import re
 
-REPORT_SCHEMA = 4
+REPORT_SCHEMA = 6
 UPGRADE_SCHEMA = 2
 ROLES = ("host", "guest")
+APP_LABEL = "TrainChat"
+PUBLIC_NOTIFICATION_TEXT = "New message"
 ROWS = ("U-01", "U-02", "U-03", "C-01", "C-02", "C-03", "C-04",
         "P-01", "P-02", "M-01", "N-01", "L-01")
 PUBLISHED_BASELINES = {
@@ -91,15 +94,22 @@ def load_policy(path: Path | str | None = None) -> dict:
                 "exchange_interval_seconds", "exchange_tolerance_seconds"):
         if not positive_number(soak.get(key)):
             fail(f"acceptance policy has invalid soak {key}")
+    playback = policy.get("playback")
+    if not isinstance(playback, dict):
+        fail("acceptance policy is missing playback")
+    if not positive_number(playback.get("minimum_seek_ms")):
+        fail("acceptance policy has invalid playback minimum_seek_ms")
+    if not non_negative_number(playback.get("role_tolerance_ms")):
+        fail("acceptance policy has invalid playback role_tolerance_ms")
     return policy
 
 
 def positive_number(value) -> bool:
-    return type(value) in (int, float) and value > 0
+    return type(value) in (int, float) and math.isfinite(value) and value > 0
 
 
 def non_negative_number(value) -> bool:
-    return type(value) in (int, float) and value >= 0
+    return type(value) in (int, float) and math.isfinite(value) and value >= 0
 
 
 def require_artifact(record, label: str):
@@ -734,6 +744,57 @@ def required_boolean_checks(checks: dict, row: str, names):
             fail(f"{row}: required check {name} is not true")
 
 
+def media_state_map(value, label: str) -> dict:
+    if not isinstance(value, dict) or set(value) != set(ROLES):
+        fail(f"{label} must cover exactly host and guest")
+    for role in ROLES:
+        state = value[role]
+        if type(state) is not int or state not in (2, 3):
+            fail(f"{label}.{role} must be playback state 2 or 3")
+    return value
+
+
+def position_map(value, label: str) -> dict:
+    if not isinstance(value, dict) or set(value) != set(ROLES):
+        fail(f"{label} must cover exactly host and guest")
+    for role in ROLES:
+        position = value[role]
+        if type(position) not in (int, float) or not math.isfinite(position) or position < 0:
+            fail(f"{label}.{role} must be a finite non-negative position")
+    return value
+
+
+def validate_paused_seek(observation, label: str, policy: dict, *, previous: dict | None = None) -> dict:
+    expected = {"state_before", "position_before", "idle_before", "state_after", "position_after"}
+    if not isinstance(observation, dict) or set(observation) != expected:
+        fail(f"{label}: paused seek observation is missing")
+    tolerance = policy["playback"]["role_tolerance_ms"]
+    minimum = policy["playback"]["minimum_seek_ms"]
+    for moment in ("state_before", "state_after"):
+        states = media_state_map(observation.get(moment), f"{label} {moment}")
+        if any(states[role] != 2 for role in ROLES):
+            fail(f"{label}: seek must be measured while paused ({moment})")
+    idle = observation.get("idle_before")
+    if not isinstance(idle, dict) or set(idle) != {"start", "end"}:
+        fail(f"{label}: idle before/after samples are missing")
+    idle_start = position_map(idle.get("start"), f"{label} idle start")
+    idle_end = position_map(idle.get("end"), f"{label} idle end")
+    if any(abs(idle_end[role] - idle_start[role]) > tolerance for role in ROLES):
+        fail(f"{label}: position advanced while paused; natural playback cannot be excluded")
+    before = position_map(observation.get("position_before"), f"{label} before")
+    if any(abs(before[role] - idle_end[role]) > tolerance for role in ROLES):
+        fail(f"{label}: before position disagrees with the idle sample")
+    after = position_map(observation.get("position_after"), f"{label} after")
+    for role in ROLES:
+        if after[role] < before[role] + minimum:
+            fail(f"{label}: seek advanced {role} by less than {minimum} ms")
+    if abs(after["host"] - after["guest"]) > tolerance:
+        fail(f"{label}: seek positions disagree between roles")
+    if previous is not None and any(abs(before[role] - previous[role]) > tolerance for role in ROLES):
+        fail(f"{label}: the next seek must start from the previous result")
+    return after
+
+
 def validate_process_death_pids(checks: dict, row: str, name: str):
     pids = checks.get(name)
     if not isinstance(pids, dict) or set(pids) != set(ROLES):
@@ -828,9 +889,13 @@ def validate_row_checks(row: str, record: dict, roles: dict, policy: dict):
         for role in ROLES:
             markers = frames[role]
             if (not isinstance(markers, list) or len(markers) != 2 or
-                    any(not isinstance(marker, str) or not re.fullmatch(r"trainchat_video_frame_\d+", marker)
+                    any(not isinstance(marker, str) or
+                        not re.fullmatch(r"trainchat_video_frame_(\d+)_(\d+)", marker)
                         for marker in markers) or markers[0] == markers[1]):
                 fail(f"P-01: {role} did not render frames on two replacement players")
+            tokens = [int(re.fullmatch(r"trainchat_video_frame_(\d+)_(\d+)", marker)[1]) for marker in markers]
+            if tokens[0] == tokens[1]:
+                fail(f"P-01: {role} reported a new frame marker from the same player instance")
         required_boolean_checks(checks, row, (
             "play_on_both_media_sessions",
             "play_pause_both_media_sessions",
@@ -842,29 +907,30 @@ def validate_row_checks(row: str, record: dict, roles: dict, policy: dict):
             "guest_command_outside_player",
         ))
         controls = checks.get("control_observations")
-        if not isinstance(controls, dict):
+        if not isinstance(controls, dict) or set(controls) != {"play", "pause", "seek"}:
             fail("P-01: before/after control observations are missing")
-        for action in ("play", "pause", "seek"):
+        for action, (before_state, after_state) in (("play", (2, 3)), ("pause", (3, 2))):
             observation = controls.get(action)
-            if not isinstance(observation, dict):
+            if not isinstance(observation, dict) or set(observation) != {"before", "after"}:
                 fail(f"P-01: {action} observation is missing")
-            for moment in ("before", "after"):
-                values = observation.get(moment)
-                if not isinstance(values, dict) or set(values) != set(ROLES) or any(
-                        not non_negative_number(values[role]) for role in ROLES):
-                    fail(f"P-01: {action} {moment} observations must cover both roles")
-        if any(controls["play"]["after"][role] != 3 for role in ROLES):
-            fail("P-01: both roles were not observed playing")
-        if any(controls["pause"]["after"][role] != 2 for role in ROLES):
-            fail("P-01: both roles were not observed paused")
-        if any(controls["seek"]["after"][role] <= controls["seek"]["before"][role] for role in ROLES):
-            fail("P-01: seek position did not advance on both roles")
+            before = media_state_map(observation.get("before"), f"P-01: {action} before")
+            after = media_state_map(observation.get("after"), f"P-01: {action} after")
+            if any(before[role] != before_state for role in ROLES):
+                fail(f"P-01: {action} must start from state {before_state} on both roles")
+            if any(after[role] != after_state for role in ROLES):
+                fail(f"P-01: {action} did not reach state {after_state} on both roles")
+        seek = controls.get("seek")
+        if not isinstance(seek, dict) or set(seek) != set(ROLES):
+            fail("P-01: seek must be initiated by both host and guest")
+        host_after = validate_paused_seek(seek.get("host"), "P-01: host-initiated seek", policy)
+        guest_after = validate_paused_seek(seek.get("guest"), "P-01: guest-initiated seek", policy,
+                                           previous=host_after)
+        final_seek = position_map(checks.get("seek_position_ms"), "P-01: seek_position_ms")
+        if any(abs(final_seek[role] - guest_after[role]) > policy["playback"]["role_tolerance_ms"]
+               for role in ROLES):
+            fail("P-01: seek_position_ms disagrees with the last seek observation")
         if checks.get("player_restart_screen") != "player":
             fail("P-01: player process restart active-screen evidence is missing")
-        seek = checks.get("seek_position_ms")
-        if not isinstance(seek, dict) or set(seek) != set(ROLES) or any(
-                not positive_number(seek[role]) for role in ROLES):
-            fail("P-01: seek positions on both devices are missing")
         validate_process_death_pids(checks, row, "player_process_death_pids")
     elif row == "P-02":
         required_boolean_checks(checks, row, (
@@ -904,7 +970,31 @@ def validate_row_checks(row: str, record: dict, roles: dict, policy: dict):
         required_boolean_checks(checks, row, (
             "edit", "reaction", "reply", "delete", "photo",
             "returned_to_video", "chat_process_death_recovered",
+            "delivery_read_confirmed",
         ))
+        receipts = checks.get("delivery_read")
+        if not isinstance(receipts, dict) or set(receipts) != {"host_to_guest", "guest_to_host"}:
+            fail("M-01: delivery and read confirmations from both directions are missing")
+        markers = set()
+        for direction, entry in receipts.items():
+            sender, receiver = direction.split("_to_")
+            if not isinstance(entry, dict):
+                fail(f"M-01: {direction} confirmation is not an object")
+            if entry.get("sender") != sender or entry.get("receiver") != receiver:
+                fail(f"M-01: {direction} confirmation names the wrong roles")
+            marker = entry.get("marker")
+            if not isinstance(marker, str) or not marker or marker in markers:
+                fail(f"M-01: {direction} marker is missing or duplicated")
+            markers.add(marker)
+            if entry.get("delivered_label") not in ("✓✓", "✓✓ read"):
+                fail(f"M-01: {direction} delivery was not observed")
+            if entry.get("read_label") != "✓✓ read":
+                fail(f"M-01: {direction} read confirmation was not observed")
+            if entry.get("receiver_was_background") is not True:
+                fail(f"M-01: {direction} delivery was not observed before the peer opened Chat")
+            delivered, read = entry.get("delivered_s"), entry.get("read_s")
+            if not non_negative_number(delivered) or not non_negative_number(read) or read < delivered:
+                fail(f"M-01: {direction} read confirmation does not follow delivery")
         validate_process_death_pids(checks, row, "chat_process_death_pids")
         if checks.get("chat_restart_screen") != "chat":
             fail("M-01: chat process restart active-screen evidence is missing")
@@ -920,10 +1010,52 @@ def validate_row_checks(row: str, record: dict, roles: dict, policy: dict):
             "system_media_dispatch_under_keyguard",
             "media_controls_both_roles",
         ))
+        evidence = checks.get("keyguard_privacy_evidence")
+        if not isinstance(evidence, dict):
+            fail("N-01: keyguard privacy evidence is missing")
+        for name, expected in (("keyguard", True), ("notification_published", True),
+                               ("card_observed", True), ("private_text_observed", False)):
+            if evidence.get(name) is not expected:
+                fail(f"N-01: keyguard privacy evidence {name} must be {expected}")
+        if type(evidence.get("ui_nodes")) is not int or evidence["ui_nodes"] <= 0:
+            fail("N-01: keyguard privacy evidence has no usable UI tree")
+        key = evidence.get("notification_key")
+        if not isinstance(key, str) or not re.fullmatch(r"0\|dev\.trainchat\|1001\|[^|]*\|\d+", key):
+            fail("N-01: keyguard privacy evidence does not identify the TrainChat notification")
+        if evidence.get("notification_visibility") != "PRIVATE":
+            fail("N-01: keyguard privacy evidence is not for a private notification")
+        if evidence.get("card_package") != "com.android.systemui":
+            fail("N-01: keyguard privacy card does not come from SystemUI")
+        resource = evidence.get("card_resource_id")
+        if not isinstance(resource, str) or "notification" not in resource.lower():
+            fail("N-01: keyguard privacy card is not a notification row")
+        if evidence.get("card_identity") != [APP_LABEL, PUBLIC_NOTIFICATION_TEXT]:
+            fail("N-01: keyguard privacy card is not identified as the TrainChat public notification")
+        digest = evidence.get("card_text_sha256")
+        if not isinstance(digest, str) or not SHA256_RE.fullmatch(digest):
+            fail("N-01: keyguard privacy card text identity is missing")
+        bounds = evidence.get("card_bounds")
+        if (not isinstance(bounds, list) or len(bounds) != 4
+                or any(type(value) is not int for value in bounds)
+                or bounds[2] <= bounds[0] or bounds[3] <= bounds[1]):
+            fail("N-01: keyguard privacy card has no visible bounds")
+        restored = checks.get("keyguard_settings_restored")
+        if not isinstance(restored, dict) or set(restored) != {"before", "after"}:
+            fail("N-01: keyguard settings restoration evidence is missing")
+        for moment in ("before", "after"):
+            value = restored.get(moment)
+            if (not isinstance(value, dict)
+                    or set(value) != {"locksettings_disabled",
+                                      "lock_screen_allow_private_notifications"}):
+                fail(f"N-01: keyguard settings {moment} state is incomplete")
+        if restored["before"] != restored["after"]:
+            fail("N-01: keyguard and notification privacy settings were not restored")
         seek = checks.get("media_seek_positions")
-        if not isinstance(seek, dict) or set(seek) != set(ROLES) or any(
-                not positive_number(seek[role]) for role in ROLES):
-            fail("N-01: media seek positions on both roles are missing")
+        if not isinstance(seek, dict) or set(seek) != set(ROLES):
+            fail("N-01: media seek observations from both roles are missing")
+        host_after = validate_paused_seek(seek.get("host"), "N-01: host-initiated media seek", policy)
+        validate_paused_seek(seek.get("guest"), "N-01: guest-initiated media seek", policy,
+                             previous=host_after)
         keyguard_states = checks.get("keyguard_media_states")
         expected_states = {phase: dict.fromkeys(ROLES, state)
                            for phase, state in (("before", 3), ("paused", 2), ("playing", 3))}
@@ -938,6 +1070,60 @@ def validate_row_checks(row: str, record: dict, roles: dict, policy: dict):
         validate_soak_checks(checks, roles, policy)
     else:
         fail(f"unknown acceptance row {row}")
+
+
+INSTRUMENTATION_HISTORY_KEY = "trainchat_l01_history"
+INSTRUMENTATION_MIGRATION_KEY = "trainchat_l01_migration"
+INSTRUMENTATION_OK_CODE = -1
+
+
+def status_payload(output: str, key: str):
+    values = re.findall(rf"^INSTRUMENTATION_STATUS: {re.escape(key)}=(.*)$", output, re.M)
+    if len(values) != 1:
+        fail(f"instrumentation must emit exactly one {key} payload")
+    try:
+        return json.loads(values[0])
+    except ValueError as error:
+        fail(f"instrumentation {key} payload is invalid JSON: {error}")
+
+
+def parse_l01_instrumentation(output: str, api: int, policy: dict, *, expected_tests: int = 2) -> dict:
+    """Single strict parser for raw LargeHistoryMeasurementTest output.
+
+    Both the standalone checker and the signed matrix use it, so a malformed
+    run cannot pass one path and fail the other.
+    """
+    text = output.replace("\r\n", "\n").replace("\r", "\n")
+    codes = re.findall(r"^INSTRUMENTATION_CODE: (-?\d+)\s*$", text, re.M)
+    if len(codes) != 1:
+        fail("large-history instrumentation must report exactly one terminal INSTRUMENTATION_CODE")
+    if int(codes[0]) != INSTRUMENTATION_OK_CODE:
+        fail(f"large-history instrumentation ended with INSTRUMENTATION_CODE {codes[0]}")
+    summaries = re.findall(r"^OK \((\d+) tests?\)\s*$", text, re.M)
+    if len(summaries) != 1:
+        fail("large-history instrumentation must report exactly one OK summary")
+    if int(summaries[0]) != expected_tests:
+        fail(f"large-history instrumentation ran {summaries[0]} tests, expected {expected_tests}")
+    failed = [code for code in re.findall(r"^INSTRUMENTATION_STATUS_CODE: (-?\d+)\s*$", text, re.M)
+              if int(code) < 0]
+    if failed:
+        fail("large-history instrumentation reported a failed test")
+    if re.search(r"^(?:INSTRUMENTATION_FAILED|INSTRUMENTATION_ABORTED|FAILURES!!!)", text, re.M) or \
+            "Process crashed" in text:
+        fail("large-history instrumentation reported a crash, abort or failure")
+    workloads = status_payload(text, INSTRUMENTATION_HISTORY_KEY)
+    migration = status_payload(text, INSTRUMENTATION_MIGRATION_KEY)
+    if not isinstance(workloads, list) or not isinstance(migration, list):
+        fail("large-history instrumentation payloads must be arrays")
+    file_limit = policy["history_storage"]["file_mib"] * 1024 ** 2
+    for workload in workloads:
+        if not isinstance(workload, dict):
+            fail("large-history workload must be an object")
+        encrypted = workload.get("encrypted_bytes")
+        workload["within_storage_budget"] = type(encrypted) is int and 0 < encrypted <= file_limit
+    result = {"api": api, "workloads": workloads, "migration": migration}
+    validate_storage_role(result, f"API {api}", api, policy["history_storage"])
+    return result
 
 
 def validate_report_header(report: dict, *, candidate=None, version_code=None,
