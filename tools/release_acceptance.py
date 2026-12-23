@@ -419,7 +419,8 @@ def ensure_home(device):
 
 
 def observe_recent_room(device, role, expected):
-    device.label("Recent rooms", scroll=True)
+    device.hide_keyboard()
+    device.label("Recent rooms", scroll=True, attempts=16)
     role_label = "You were the host" if role == "host" else "You were a guest"
 
     def saved_identity(node):
@@ -427,7 +428,8 @@ def observe_recent_room(device, role, expected):
         match = re.search(r"#([0-9a-f]{8})\b", text, re.I) if text.startswith(role_label) else None
         return room_identity_digest(match[1]) if match else None
 
-    row = device.find(lambda node: saved_identity(node) == expected, "seeded recent room", scroll=True)
+    row = device.find(lambda node: saved_identity(node) == expected, "seeded recent room",
+                      scroll=True, attempts=16)
     return saved_identity(row)
 
 

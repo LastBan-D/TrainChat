@@ -246,7 +246,8 @@ class ReleaseMatrixTest(unittest.TestCase):
                          "ui_nodes": 12,
                          "card_observed": True, "card_package": "com.android.systemui",
                          "card_resource_id": "com.android.systemui:id/expandableNotificationRow",
-                         "card_title_sha256": "d" * 64, "record_title_sha256": "d" * 64,
+                         "card_binding": "title",
+                          "card_title_sha256": "d" * 64, "record_title_sha256": "d" * 64,
                          "card_text_sha256": "e" * 64, "public_text_observed": True,
                          "card_bounds": [0, 0, 1080, 200],
                          "private_text_observed": False,
@@ -1084,6 +1085,13 @@ class ReleaseMatrixTest(unittest.TestCase):
         rejected(lambda c: evidence(c).update(ui_nodes=0), "usable UI tree")
         rejected(lambda c: evidence(c).update(card_bounds=[100, 100, 0, 0]), "visible bounds")
         rejected(lambda c: evidence(c).update(card_text_sha256="x"), "text identity")
+        rejected(lambda c: evidence(c).update(card_binding="bogus"), "binding")
+        rejected(lambda c: evidence(c).update(card_binding="app_name_redacted",
+                                              card_app_name_sha256="f" * 64,
+                                              card_text_nodes=0,
+                                              card_title_sha256="e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+                                              card_text_sha256="e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"),
+                 "app name")
         rejected(lambda c: c.pop("keyguard_settings_restored"), "restoration evidence")
         rejected(lambda c: c["keyguard_settings_restored"]["after"].update(locksettings_disabled="true"),
                  "not restored")
@@ -1244,6 +1252,27 @@ class ReleaseMatrixTest(unittest.TestCase):
         self.assertTrue(verdict["message_notification_unique"])
         self.assertEqual("0|dev.trainchat|1001|null|10123", verdict["notification_key"])
         self.assertEqual(verdict["card_title_sha256"], verdict["record_title_sha256"])
+        self.assertEqual("title", verdict["card_binding"])
+
+        # PRIV-05b: API 36 fully redacted card has no title/text nodes, only
+        # the app name; binding is by app name plus record uniqueness.
+        app_name = {"package": "com.android.systemui",
+                    "resource-id": "android:id/app_name_text",
+                    "text": "TrainChat", "bounds": "[10,10][300,60]"}
+        redacted = keyguard_privacy_verdict([row, app_name], published, marker,
+                                            keyguard_showing_now=True)
+        self.assertEqual("app_name_redacted", redacted["card_binding"])
+        self.assertEqual(0, redacted["card_text_nodes"])
+        self.assertFalse(redacted["private_text_observed"])
+        # A redacted-looking row that still carries a text node is not proof.
+        with self.assertRaises(ScenarioIncomplete):
+            keyguard_privacy_verdict([row, app_name, text], published, marker,
+                                     keyguard_showing_now=True)
+        # Another app's name does not bind the row to the TrainChat record.
+        other_app = dict(app_name, text="OtherChat")
+        with self.assertRaises(ScenarioIncomplete):
+            keyguard_privacy_verdict([row, other_app], published, marker,
+                                     keyguard_showing_now=True)
 
         # PRIV-06: the private text is open on the card.
         with self.assertRaisesRegex(RuntimeError, "visible under keyguard"):

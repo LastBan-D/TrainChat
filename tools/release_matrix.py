@@ -1183,11 +1183,20 @@ def check_mismatch(host, guest, matched, different, checks):
         dispatch_media(peer, "pause")
         wait_until(f"{peer_role}: independent local pause was not observed",
                    lambda: (state := media_state(peer)) and state[0] == 2)
-        show_player_controls(actor)
         before = snapshot()
         require(before[role]["state"] == 3 and before[peer_role]["state"] == 2,
                 "Mismatch seek requires one playing and one paused peer")
         seek = "−10" if before[role]["position_ms"] > 24_000 else "+10"
+        show_player_controls(actor)
+        # While playing, controls auto-hide 3.5s after becoming visible, and
+        # the snapshot above takes longer than that. Toggle them off/on so
+        # the seek button is freshly visible for the tap that follows.
+        nodes = actor.window(compressed=False)
+        frame = next((node for node in nodes
+                      if node.get("resource-id", "").startswith("trainchat_video_frame_")), None)
+        if frame is not None and any(node.get("content-desc") == "More" for node in nodes):
+            actor.tap(frame)
+            actor.tap(frame)
         actor.click(seek)
         direction = -1 if seek == "−10" else 1
         def actor_seek_applied():
@@ -1240,7 +1249,7 @@ def show_player_controls(device):
     device.label("More", attempts=2)
 
 
-def check_player_relaunch(host, guest, devices, checks):
+def check_player_relaunch(host, guest, devices, checks, video=None):
     before = {role: pss(device)["pid"] for role, device in zip(ROLES, devices, strict=True)}
     for device in devices:
         device.label("Play", "Pause")
@@ -1254,6 +1263,16 @@ def check_player_relaunch(host, guest, devices, checks):
     }
     for device in devices:
         return_to_player(device)
+    if video is not None:
+        # A failed earlier mismatch scenario can leave a device on a
+        # different file, which blocks anchor sync after process death.
+        # Re-establish the shared file before judging the resume.
+        for device in devices:
+            if device.has_label("Different files"):
+                select_movie(device, video)
+        for device in devices:
+            device.find(lambda node: node.get("text", "").startswith("In sync"),
+                        "shared file in sync after restart", attempts=18)
     if (state := media_state(host)) is None or state[0] != 3:
         ensure_media_playing(host)
     for device in devices:
@@ -1374,21 +1393,33 @@ def keyguard_privacy_verdict(nodes, notification_dump, marker, *, keyguard_showi
                            if (child.get("resource-id") or "") == "android:id/title"), None)
         text_node = next((child for child in inside
                           if (child.get("resource-id") or "") == "android:id/text"), None)
-        if title_node is None or text_node is None:
+        if title_node is not None and text_node is not None:
+            rows.append(("title", node, bounds,
+                         title_node.get("text") or "", text_node.get("text") or ""))
             continue
-        rows.append((node, bounds, title_node.get("text") or "", text_node.get("text") or ""))
+        # Fully redacted platform card (observed on API 36): SystemUI
+        # composes no title/text nodes at all for a private notification
+        # under "hide sensitive content", only the app name. The row is
+        # then the TrainChat card by that app name plus the uniqueness
+        # gates above (it is the only message notification published).
+        app_node = next((child for child in inside
+                         if (child.get("resource-id") or "") == "android:id/app_name_text"), None)
+        if (title_node is None and text_node is None and app_node is not None
+                and (app_node.get("text") or "").strip() == "TrainChat"):
+            rows.append(("app_name_redacted", node, bounds, "", ""))
     if len(rows) != 1:
         raise ScenarioIncomplete("exactly one message notification row must be observable")
-    card, bounds, card_title, card_text = rows[0]
-    if not card_title or not card_text:
-        raise ScenarioIncomplete("message notification row has no title or text")
-    if card_title != title:
-        raise ScenarioIncomplete("message notification row title does not match the TrainChat record")
+    binding, card, bounds, card_title, card_text = rows[0]
+    if binding == "title":
+        if not card_title or not card_text:
+            raise ScenarioIncomplete("message notification row has no title or text")
+        if card_title != title:
+            raise ScenarioIncomplete("message notification row title does not match the TrainChat record")
     for node in nodes:
         if marker in (node.get("text") or "") or marker in (node.get("content-desc") or ""):
             raise RuntimeError("Message text was visible under keyguard")
     digest = lambda value: hashlib.sha256(value.encode("utf-8")).hexdigest()
-    return {
+    verdict = {
         "keyguard": True,
         "notification_published": True,
         "notification_key": key,
@@ -1398,13 +1429,27 @@ def keyguard_privacy_verdict(nodes, notification_dump, marker, *, keyguard_showi
         "card_observed": True,
         "card_package": card.get("package"),
         "card_resource_id": card.get("resource-id"),
-        "card_title_sha256": digest(card_title),
-        "record_title_sha256": digest(title),
-        "card_text_sha256": digest(card_text),
-        "public_text_observed": card_text == PUBLIC_NOTIFICATION_TEXT,
+        "card_binding": binding,
         "card_bounds": list(bounds),
         "private_text_observed": False,
     }
+    if binding == "title":
+        verdict.update({
+            "card_title_sha256": digest(card_title),
+            "record_title_sha256": digest(title),
+            "card_text_sha256": digest(card_text),
+            "public_text_observed": card_text == PUBLIC_NOTIFICATION_TEXT,
+        })
+    else:
+        verdict.update({
+            "card_title_sha256": digest(""),
+            "record_title_sha256": digest(title),
+            "card_app_name_sha256": digest("TrainChat"),
+            "card_text_sha256": digest(""),
+            "card_text_nodes": 0,
+            "public_text_observed": False,
+        })
+    return verdict
 
 
 def verify_keyguard_privacy(device, marker):
@@ -2241,7 +2286,7 @@ def main():
                     return_to_player(device)
                 result = report.report["rows"]["P-01"]
                 report.row("P-01", result["expected"] + " and relaunch after player process death",
-                           lambda checks: check_player_relaunch(host, guest, devices, checks))
+                           lambda checks: check_player_relaunch(host, guest, devices, checks, args.video))
     except (*FIXTURE_ERRORS, KeyboardInterrupt) as failure:
         error = str(failure) or "Interrupted"
         print(error, file=sys.stderr)

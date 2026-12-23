@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+import hashlib
 import json
 import math
 from pathlib import Path
@@ -1042,14 +1043,28 @@ def validate_row_checks(row: str, record: dict, roles: dict, policy: dict):
         resource = evidence.get("card_resource_id")
         if not isinstance(resource, str) or not resource.endswith("/expandableNotificationRow"):
             fail("N-01: keyguard privacy card is not a notification row")
+        empty_sha = hashlib.sha256(b"").hexdigest()
+        binding = evidence.get("card_binding")
         title = evidence.get("card_title_sha256")
         recorded = evidence.get("record_title_sha256")
-        if (not isinstance(title, str) or not SHA256_RE.fullmatch(title)
-                or title != recorded):
-            fail("N-01: keyguard privacy card title is not bound to the TrainChat record")
         digest = evidence.get("card_text_sha256")
-        if not isinstance(digest, str) or not SHA256_RE.fullmatch(digest):
-            fail("N-01: keyguard privacy card text identity is missing")
+        if binding == "title":
+            if (not isinstance(title, str) or not SHA256_RE.fullmatch(title)
+                    or title != recorded):
+                fail("N-01: keyguard privacy card title is not bound to the TrainChat record")
+            if not isinstance(digest, str) or not SHA256_RE.fullmatch(digest):
+                fail("N-01: keyguard privacy card text identity is missing")
+        elif binding == "app_name_redacted":
+            # API 36 composes no title/text nodes for a redacted card; it is
+            # bound by the TrainChat app name inside the only message row.
+            if evidence.get("card_app_name_sha256") != hashlib.sha256(b"TrainChat").hexdigest():
+                fail("N-01: redacted keyguard card is not bound to TrainChat by app name")
+            if evidence.get("card_text_nodes") != 0 or digest != empty_sha or title != empty_sha:
+                fail("N-01: redacted keyguard card still exposes title or text nodes")
+            if not isinstance(recorded, str) or not SHA256_RE.fullmatch(recorded):
+                fail("N-01: keyguard privacy record title identity is missing")
+        else:
+            fail("N-01: keyguard privacy card binding is missing or unknown")
         if not isinstance(evidence.get("public_text_observed"), bool):
             fail("N-01: keyguard privacy card public-text observation is missing")
         bounds = evidence.get("card_bounds")
