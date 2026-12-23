@@ -259,7 +259,7 @@ def chat(host, guest):
 def exchange(sender, recipient, message):
     sender.tap(sender.composer())
     sender.enter(message)
-    sender.click("Send message", "→")
+    sender.click("Send message", "Send", "→")
     sender.hide_keyboard()
     recipient.label(message)
 
@@ -429,7 +429,8 @@ def check_upgraded_data(device, role, expected_room):
 def has_chat_composer(nodes):
     """A chat composer, not the Library search field or a room-code input."""
     return (any(node.get("class") == "android.widget.EditText" for node in nodes)
-            and any((node.get("content-desc") or "") in ("Send message", "Отправить сообщение")
+            and any((node.get("content-desc") or "") in
+                    ("Send message", "Send", "Отправить сообщение", "Отправить")
                     or node.get("text") == "→" for node in nodes))
 
 
@@ -443,6 +444,9 @@ def reopen_chat_after_data_check(device, role):
         if device.has_label("Library Search", "Add a movie"):
             device.key(4)
             continue
+        if device.has_label("Watch"):
+            device.click("Watch")
+            continue
         if device.has_label("Open room"):
             device.click("Open room", scroll=True)
             continue
@@ -452,9 +456,9 @@ def reopen_chat_after_data_check(device, role):
         if device.has_label("Approve"):
             device.click("Approve")
             continue
-        if device.has_label("Back"):
-            device.click("Back")
-            continue
+        # Rooms and Settings have no visible Back label; the system Back key
+        # returns to Home, where Return to room reconnects the session.
+        device.key(4)
         time.sleep(0.5)
     raise RuntimeError(f"{device.serial}: did not return to restored chat after Settings/Rooms ({role})")
 

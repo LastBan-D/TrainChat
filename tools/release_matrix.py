@@ -412,7 +412,10 @@ def approved_socket_peers(host, port):
 
 
 def check_reconnect(host, guest, checks, video=None):
-    offline = ("Communication lost. Messages will be sent after recovery.", "No connection to the room.")
+    offline = ("Communication lost. Messages will be sent after recovery.",
+               "No connection to the room.",
+               "No connection - sending is not available",
+               "No connection. Sending will be available after connection.")
     devices = dict(zip(ROLES, (host, guest), strict=True))
 
     def observe_room_each_role():
@@ -442,11 +445,11 @@ def check_reconnect(host, guest, checks, video=None):
     guest.shell("svc", "wifi", "disable")
     marker = "offline-queued-marker"
     try:
-        guest.label(*offline, attempts=18)
+        guest.label(*offline, attempts=30)
         checks["disconnection_observed"] = True
         guest.tap(guest.composer())
         guest.enter(marker)
-        guest.click("Send message", "→")
+        guest.click("Send message", "Send", "→")
         guest.hide_keyboard()
         guest.label(marker, scroll=True)
         checks["offline_message_enqueued"] = True
@@ -515,7 +518,7 @@ def ensure_chat_composer(device):
             continue
         actions = {value: node for node in nodes for value in (node.get("text"), node.get("content-desc")) if value}
         target = next((actions[label] for label in ("Open full chat", "Open chat", "Chat", "Чат",
-                                                    "Open room", "Return to room", "Rooms")
+                                                    "Watch", "Open room", "Return to room", "Rooms")
                        if label in actions), None)
         if target is not None:
             device.tap(target)
@@ -593,7 +596,7 @@ def delivery_and_read(sender, receiver, sender_role, checks, *, marker=None):
     started = time.monotonic()
     sender.tap(sender.composer())
     sender.enter(marker)
-    sender.click("Send message", "→")
+    sender.click("Send message", "Send", "→")
     sender.hide_keyboard()
     delivered = wait_message_status(
         sender, marker, "✓✓",
@@ -1540,7 +1543,7 @@ def check_notification_actions(host, guest, checks, stale_fixture=None):
     send_marker = "matrix-notification"
     host.tap(host.composer())
     host.enter(send_marker)
-    host.click("Send message")
+    host.click("Send message", "Send")
     wait_until("No message notification posted",
                lambda: re.search(r"NotificationRecord.*pkg=dev\.trainchat.*id=1001",
                                  guest.shell("dumpsys", "notification")))
@@ -1602,7 +1605,7 @@ def check_notification_actions(host, guest, checks, stale_fixture=None):
     # A new notification is needed after SystemUI handles the previous reply.
     host.tap(host.composer())
     host.enter("matrix-notification-open")
-    host.click("Send message")
+    host.click("Send message", "Send")
     guest.shell("cmd", "statusbar", "expand-notifications")
     guest.tap(guest.find(lambda node: "matrix-notification-open" in node.get("text", ""),
                         "fresh message notification", scroll=True))
@@ -1627,7 +1630,7 @@ def check_notification_actions(host, guest, checks, stale_fixture=None):
         guest.shell("dumpsys", "activity", "activities")))
     host.tap(host.composer())
     host.enter("matrix-notification-after-stale")
-    host.click("Send message")
+    host.click("Send message", "Send")
     wait_until("No second message notification posted",
                lambda: re.search(r"NotificationRecord.*pkg=dev\.trainchat.*id=1001",
                                  guest.shell("dumpsys", "notification")))

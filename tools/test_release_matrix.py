@@ -871,6 +871,7 @@ class ReleaseMatrixTest(unittest.TestCase):
     def test_chat_composer_is_not_a_library_search_field(self):
         edit = {"class": "android.widget.EditText", "text": "Search"}
         self.assertTrue(has_chat_composer([edit, {"content-desc": "Send message"}]))
+        self.assertTrue(has_chat_composer([edit, {"content-desc": "Send"}]))
         self.assertTrue(has_chat_composer([edit, {"text": "→"}]))
         self.assertFalse(has_chat_composer([edit, {"text": "Library Search"}]))
         self.assertFalse(has_chat_composer([{"content-desc": "Send message"}]))
