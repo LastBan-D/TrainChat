@@ -37,6 +37,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -93,10 +94,41 @@ object AppGraph {
 
     private lateinit var syncCoordinator: SyncCoordinator
 
+    /** Test seam: invoked once per initialization attempt before graph publication. */
+    @androidx.annotation.VisibleForTesting
+    internal var initAttemptHook: (() -> Unit)? = null
+
+    @Suppress("TooGenericExceptionCaught")
     fun init(context: Context) {
         if (initialized) return
-        initialized = true
+        // initialized = true — только последняя строка init: при сбое (Keystore,
+        // запись настроек) повторный init не должен считать граф готовым.
+        // Повтор после позднего сбоя: гасим scope прежней попытки, чтобы её
+        // коллекторы не дублировали работу новой.
+        if (::scope.isInitialized) scope.cancel()
+        initialized = false
+        try {
+            initGraph(context)
+            initialized = true
+        } catch (error: Throwable) {
+            // Неуспешная попытка не оставляет работающих коллекторов и не
+            // публикует частично собранный граф.
+            if (::scope.isInitialized) scope.cancel()
+            initialized = false
+            throw error
+        }
+    }
 
+    @androidx.annotation.VisibleForTesting
+    internal fun resetForTests() {
+        if (::scope.isInitialized) scope.cancel()
+        if (::connection.isInitialized) runCatching { connection.disconnect() }
+        initialized = false
+        initAttemptHook = null
+    }
+
+    @Suppress("CyclomaticComplexMethod", "LongMethod")
+    private fun initGraph(context: Context) {
         val appContext = context.applicationContext
         this.appContext = appContext
         SettingsStore.init(appContext)
@@ -111,6 +143,7 @@ object AppGraph {
             )
         }
         scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + crashHandler)
+        initAttemptHook?.invoke()
         movieSelection = MovieSelectionCoordinator(appContext, scope, pickerProbeTokens, shaProbes)
         val deviceName = Build.MODEL ?: "Android"
         // Стабильный id установки: без него после перезапуска собеседник
@@ -147,6 +180,9 @@ object AppGraph {
                     else -> ""
                 }
             },
+            currentPeerKey = {
+                if (::connection.isInitialized) connection.peer.value?.let(::peerQueueKey) else null
+            },
         )
         chat.start()
 
@@ -177,6 +213,17 @@ object AppGraph {
             connection.lastPayload.collect { payload ->
                 val roomId = payload?.let { runCatching { RoomId.of(it) }.getOrNull() }
                 if (roomId != null) chat.switchRoom(roomId)
+                // Хост эмитит Hosting до создания payload: раннее уведомление
+                // несло бы чужой/пустой id сессии. Обновляем сервис с реальным id.
+                if (roomId != null &&
+                    connection.status.value !in setOf(
+                        ConnectionStatus.Idle,
+                        ConnectionStatus.RoomClosed,
+                        ConnectionStatus.Failed,
+                    )
+                ) {
+                    startService(connection.status.value)
+                }
             }
         }
 
@@ -224,17 +271,21 @@ object AppGraph {
         // A replacement at the same URI waits until the player has prepared the new
         // verified content generation before the room sees a matching fingerprint.
         scope.launch {
+            // Статус — пятый вход combine: медиа, подготовленное до Connected
+            // (во время одобрения), публикуется при переходе в Connected, а не теряется.
             kotlinx.coroutines.flow.combine(
                 MovieSelectionStore.info,
                 MovieSelectionStore.uri,
                 MovieSelectionStore.contentGeneration,
                 PlaybackController.preparedContent,
-            ) { info, uri, generation, _ -> Triple(info, uri, generation) }.collect { (info, uri, generation) ->
+                connection.status,
+            ) { info, uri, generation, _, status -> Triple(info, uri, generation) to status }.collect { (triple, status) ->
+                val (info, uri, generation) = triple
                 val player = PlaybackController.peek()
                 val readyToAdvertise = player != null &&
                     uri != null &&
                     PlaybackController.isPreparedFor(player, uri.toString(), generation)
-                if (readyToAdvertise && connection.status.value == ConnectionStatus.Connected) {
+                if (readyToAdvertise && status == ConnectionStatus.Connected) {
                     bestEffort {
                         transport.send(
                             MediaUpdate(
@@ -252,7 +303,7 @@ object AppGraph {
             LifecycleEventObserver { _, event ->
                 if (event == Lifecycle.Event.ON_STOP && connection.joinRequest.value != null) {
                     DiagnosticsLog.add("подключение отклонено: подтверждение доступно только на экране")
-                    connection.approveJoin(false)
+                    connection.joinRequest.value?.let { connection.approveJoin(it, false) }
                 }
             },
         )
@@ -262,7 +313,7 @@ object AppGraph {
                     .isAtLeast(Lifecycle.State.STARTED)
                 if (request != null && !appIsVisible) {
                     DiagnosticsLog.add("подключение отклонено: подтверждение доступно только на экране")
-                    connection.approveJoin(false)
+                    connection.approveJoin(request, false)
                 }
             }
         }
@@ -277,7 +328,7 @@ object AppGraph {
         // На Android 12+ запуск FGS из фона может быть запрещён системой.
         // Это не должно убивать подписку на статусы и синхронизацию.
         runCatching {
-            ChatSyncService.start(appContext, status)
+            ChatSyncService.start(appContext, status, currentSessionId())
         }.onFailure {
             DiagnosticsLog.add("сервис: запуск отклонён системой: ${it.message}")
         }
@@ -354,10 +405,34 @@ object AppGraph {
      * Отключение по кнопке в постоянном уведомлении. closeRoom отправляет
      * собеседнику Bye, поэтому сессия завершается у обеих сторон.
      */
-    fun disconnectFromNotification() {
+    fun disconnectFromNotification(sessionId: String? = null) {
         if (!initialized) return
+        val current = currentSessionId()
+        val inactive = connection.status.value in setOf(
+            ConnectionStatus.Idle,
+            ConnectionStatus.RoomClosed,
+            ConnectionStatus.Failed,
+        )
+        if (!isCurrentNotificationSession(sessionId, current, inactive)) {
+            DiagnosticsLog.add("уведомление: устаревшее отключение отклонено")
+            return
+        }
         DiagnosticsLog.add("уведомление: отключение из шторки")
         connection.closeRoom()
+    }
+
+    /** Identity of the connected peer for queue ownership (device + signing key). */
+    private fun peerQueueKey(peer: dev.trainchat.proto.DeviceInfo): String = "${peer.id}|${peer.signingKey}"
+
+    /**
+     * Id экземпляра текущей сессии для действий уведомления. Меняется при
+     * каждом новом входе/создании комнаты (даже с тем же кодом) и стабилен
+     * во время reconnect; чужой/устаревший id действие отклоняет.
+     */
+    private fun currentSessionId(): String? = if (::connection.isInitialized) {
+        connection.sessionInstanceId.value
+    } else {
+        null
     }
 
     /** Быстрый ответ из уведомления. */
@@ -442,3 +517,10 @@ object AppGraph {
         return isHost
     }
 }
+
+/** A notification disconnect action is valid only for the exact live session instance. */
+internal fun isCurrentNotificationSession(
+    actionSessionId: String?,
+    currentSessionId: String?,
+    inactive: Boolean,
+): Boolean = !actionSessionId.isNullOrBlank() && actionSessionId == currentSessionId && !inactive

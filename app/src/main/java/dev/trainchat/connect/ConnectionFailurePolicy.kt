@@ -1,5 +1,6 @@
 package dev.trainchat.connect
 
+import dev.trainchat.R
 import dev.trainchat.net.WifiErrorKind
 import dev.trainchat.net.WifiRetryPolicy
 import dev.trainchat.net.WifiSetupException
@@ -32,4 +33,14 @@ internal object ConnectionFailurePolicy {
     }
 
     fun shouldGiveUp(error: WifiSetupException, failures: Int): Boolean = WifiRetryPolicy.shouldGiveUp(error.kind, failures)
+
+    /** Localized user-facing card text for any Wi-Fi/hotspot setup failure. */
+    fun wifiFailureMessageRes(kind: WifiErrorKind): Int = when (kind) {
+        WifiErrorKind.PERMISSION -> R.string.connection_wifi_permission
+        WifiErrorKind.LOCATION_OFF -> R.string.connection_wifi_location_off
+        WifiErrorKind.WIFI_OFF -> R.string.connection_wifi_off
+        WifiErrorKind.NETWORK_UNAVAILABLE -> R.string.connection_wifi_give_up
+        WifiErrorKind.INVALID_CONFIG -> R.string.connection_wifi_invalid
+        WifiErrorKind.OTHER -> R.string.connection_wifi_failed
+    }
 }

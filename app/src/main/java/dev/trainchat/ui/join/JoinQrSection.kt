@@ -18,6 +18,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import dev.trainchat.R
 import dev.trainchat.crypto.PairingPayload
+import dev.trainchat.diag.DiagnosticsLog
 import dev.trainchat.ui.qr.QrScanner
 
 /** Подсказка и сканер QR; разбор кадра остаётся за экраном входа. */
@@ -26,6 +27,8 @@ internal fun JoinQrSection(
     scannerKey: Int,
     onDecoded: (PairingPayload) -> Unit,
     onError: (String?) -> Unit,
+    // Отдельный канал: ошибка камеры не должна remount'ить сканер (цикл при отсутствующей камере).
+    onCameraError: (String?) -> Unit = onError,
 ) {
     Text(
         text = stringResource(R.string.join_scan_hint),
@@ -43,15 +46,29 @@ internal fun JoinQrSection(
         Box(modifier = Modifier.fillMaxSize()) {
             key(scannerKey) {
                 QrScanner(
-                    onResult = { text ->
-                        runCatching { PairingPayload.decode(text) }
-                            .onSuccess(onDecoded)
-                            .onFailure { onError(it.message) }
-                    },
+                    onResult = { text -> decodePairingQr(text, onDecoded, onError) },
+                    onError = onCameraError,
                 )
             }
         }
     }
+}
+
+/**
+ * Разбор QR-кадра без показа технических деталей исключения: UI сам
+ * подставляет локализованный текст по null-ошибке.
+ */
+internal fun decodePairingQr(
+    text: String,
+    onDecoded: (PairingPayload) -> Unit,
+    onError: (String?) -> Unit,
+) {
+    runCatching { PairingPayload.decode(text) }
+        .onSuccess(onDecoded)
+        .onFailure {
+            DiagnosticsLog.add("QR: не удалось разобрать код: ${it.message ?: it::class.simpleName}")
+            onError(null)
+        }
 }
 
 /** Ошибка кадра: неверный QR или отказ камеры. */

@@ -8,6 +8,7 @@ import dev.trainchat.chat.PagedMessageStore
 import dev.trainchat.chat.PendingChanges
 import dev.trainchat.diag.DiagnosticsLog
 import dev.trainchat.model.ChatMessage
+import dev.trainchat.model.hasIncompleteImage
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.IOException
@@ -568,8 +569,11 @@ class EncryptedMessageStore internal constructor(
         if (store == null) {
             return saveSnapshotMutation(roomId) { current ->
                 current.map { message ->
-                    if (!message.isMine && !message.isSystem && message.status != dev.trainchat.model.MessageStatus.Read) {
-                        message.copy(status = dev.trainchat.model.MessageStatus.Read)
+                    if (!message.isMine &&
+                        !message.isSystem &&
+                        message.status != dev.trainchat.model.MessageStatus.Read
+                    ) {
+                        if (message.hasIncompleteImage) message else message.copy(status = dev.trainchat.model.MessageStatus.Read)
                     } else {
                         message
                     }
@@ -587,23 +591,92 @@ class EncryptedMessageStore internal constructor(
     }
 
     @Synchronized
-    override fun findRetryableMine(roomId: String, sinceMillis: Long): List<ChatMessage> {
+    override fun markRead(roomId: String, ids: Set<String>): Boolean {
+        if (ids.isEmpty()) return true
+        val store = bounded
+        if (store == null) {
+            return saveSnapshotMutation(roomId) { current ->
+                current.map { message ->
+                    val readable = message.id in ids &&
+                        !message.isMine &&
+                        !message.isSystem &&
+                        !message.hasIncompleteImage
+                    if (readable && message.status != dev.trainchat.model.MessageStatus.Read) {
+                        message.copy(status = dev.trainchat.model.MessageStatus.Read)
+                    } else {
+                        message
+                    }
+                }
+            }
+        }
+        if (roomId in failedRooms) return false
+        return try {
+            store.markRead(roomId, ids)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    @Synchronized
+    override fun findRetryableMine(roomId: String, sinceMillis: Long, recipientKey: String?): List<ChatMessage> {
         val store = bounded
         if (store == null) {
             val outcome = loadOutcome(roomId) as? HistoryLoad.Loaded ?: return emptyList()
             return outcome.messages.filter {
                 it.isMine &&
-                    it.status in setOf(dev.trainchat.model.MessageStatus.Failed, dev.trainchat.model.MessageStatus.Sending) &&
-                    it.sentAtMillis >= sinceMillis
+                    it.status in setOf(
+                        dev.trainchat.model.MessageStatus.Failed,
+                        dev.trainchat.model.MessageStatus.Sending,
+                        dev.trainchat.model.MessageStatus.Sent,
+                        dev.trainchat.model.MessageStatus.Delivered,
+                    ) &&
+                    (it.sentAtMillis >= sinceMillis || (recipientKey != null && it.recipientKey == recipientKey))
             }
         }
         if (roomId in failedRooms) return emptyList()
         return try {
-            store.findRetryableMine(roomId, sinceMillis)
+            store.findRetryableMine(roomId, sinceMillis, recipientKey)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
             emptyList()
+        }
+    }
+
+    @Synchronized
+    override fun findReadReceiptTargets(roomId: String): List<Pair<String, String>> {
+        val store = bounded
+        if (store == null) {
+            val outcome = loadOutcome(roomId) as? HistoryLoad.Loaded ?: return emptyList()
+            return outcome.messages.filter {
+                !it.isMine &&
+                    !it.isSystem &&
+                    it.status == dev.trainchat.model.MessageStatus.Read &&
+                    !it.hasIncompleteImage
+            }.mapNotNull { message ->
+                message.senderId?.takeIf { it.isNotBlank() }?.let { message.id to it }
+            }
+        }
+        if (roomId in failedRooms) return emptyList()
+        return try {
+            store.findReadReceiptTargets(roomId)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    @Synchronized
+    override fun unreadCount(roomId: String): Int? {
+        val store = bounded ?: return null
+        if (roomId in failedRooms) return null
+        return try {
+            store.unreadCount(roomId)
+        } catch (_: Exception) {
+            null
         }
     }
 

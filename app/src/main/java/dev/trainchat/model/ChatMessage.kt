@@ -28,4 +28,14 @@ data class ChatMessage(
     val senderKey: String? = null,
     val isSystem: Boolean = false,
     val reactions: Map<String, Int> = emptyMap(),
+    /** Peer identity the outgoing message was addressed to (queue ownership). */
+    val recipientKey: String? = null,
+    /** Incoming photo header whose chunks have not been assembled yet. */
+    val imagePending: Boolean = false,
+    /** Idempotency keys (`sender|message|emoji`) already counted in [reactions]. */
+    val reactionKeys: List<String> = emptyList(),
 )
+
+/** True while the record is only a photo caption without the expected image bytes. */
+val ChatMessage.hasIncompleteImage: Boolean
+    get() = imagePending && imageBase64 == null

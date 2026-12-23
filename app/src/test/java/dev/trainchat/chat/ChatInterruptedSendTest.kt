@@ -96,10 +96,19 @@ class ChatInterruptedSendTest {
             return true
         }
 
-        override fun findRetryableMine(roomId: String, sinceMillis: Long): List<ChatMessage> = rooms[roomId].orEmpty().filter {
+        override fun findRetryableMine(
+            roomId: String,
+            sinceMillis: Long,
+            recipientKey: String?,
+        ): List<ChatMessage> = rooms[roomId].orEmpty().filter {
             it.isMine &&
-                it.sentAtMillis >= sinceMillis &&
-                it.status in setOf(MessageStatus.Failed, MessageStatus.Sending)
+                (it.sentAtMillis >= sinceMillis || (recipientKey != null && it.recipientKey == recipientKey)) &&
+                it.status in setOf(
+                    MessageStatus.Failed,
+                    MessageStatus.Sending,
+                    MessageStatus.Sent,
+                    MessageStatus.Delivered,
+                )
         }
     }
 
@@ -148,6 +157,95 @@ class ChatInterruptedSendTest {
             2,
             receiverTransport.sent.filterIsInstance<ChatAck>().count { it.id == "text-1" && !it.read },
         )
+        assertEquals(MessageStatus.Delivered, sender.messages.value.single().status)
+    }
+
+    @Test
+    fun `sent message without receipt is retried after reconnect to same peer`() = runTest {
+        val receiverTransport = TestTransport()
+        // Blackhole: transport.send() завершается успешно, но кадр никуда не уходит.
+        val senderTransport = TestTransport().apply { forwardTo = null }
+        val sender = ChatRepository(
+            transport = senderTransport,
+            scope = backgroundScope,
+            clock = { 1_000L },
+            newId = { "sent-1" },
+            localId = "sender",
+            localName = "Sender",
+        )
+        val receiver = ChatRepository(
+            transport = receiverTransport,
+            scope = backgroundScope,
+            clock = { 1_000L },
+            localId = "receiver",
+            localName = "Receiver",
+        )
+        sender.start()
+        receiver.start()
+        runCurrent()
+
+        val first = sender.send("hello")
+        assertEquals(MessageStatus.Sent, first?.status)
+        runCurrent()
+        assertEquals(MessageStatus.Sent, sender.messages.value.single().status)
+        assertTrue(receiver.messages.value.isEmpty())
+
+        // «Переподключение» к тому же пиру на том же экземпляре отправителя.
+        senderTransport.forwardTo = receiverTransport
+        sender.retryFailed(sinceMillis = 0L)
+        runCurrent()
+
+        assertEquals(1, receiver.messages.value.count { it.id == "sent-1" })
+        assertEquals(2, senderTransport.sent.filterIsInstance<ChatMessageWire>().size)
+    }
+
+    @Test
+    fun `lost delivery receipt does not create duplicate after retry`() = runTest {
+        val receiverTransport = TestTransport()
+        val senderTransport = TestTransport().apply { forwardTo = receiverTransport }
+        val sender = ChatRepository(
+            transport = senderTransport,
+            scope = backgroundScope,
+            clock = { 1_000L },
+            newId = { "sent-2" },
+            localId = "sender",
+            localName = "Sender",
+        )
+        val receiver = ChatRepository(
+            transport = receiverTransport,
+            scope = backgroundScope,
+            clock = { 1_000L },
+            localId = "receiver",
+            localName = "Receiver",
+        )
+        sender.start()
+        receiver.start()
+        runCurrent()
+
+        assertEquals(MessageStatus.Sent, sender.send("hello")?.status)
+        runCurrent()
+        assertEquals(1, receiver.messages.value.count { it.id == "sent-2" })
+        assertEquals(
+            1,
+            receiverTransport.sent.filterIsInstance<ChatAck>().count { it.id == "sent-2" && !it.read },
+        )
+        // Подтверждение доставки намеренно не пересылается отправителю.
+
+        sender.retryFailed(sinceMillis = 0L)
+        runCurrent()
+
+        assertEquals(
+            2,
+            senderTransport.sent.filterIsInstance<ChatMessageWire>().count { it.id == "sent-2" },
+        )
+        assertEquals(1, receiver.messages.value.count { it.id == "sent-2" })
+        assertEquals(
+            2,
+            receiverTransport.sent.filterIsInstance<ChatAck>().count { it.id == "sent-2" && !it.read },
+        )
+
+        receiverTransport.sent.filterIsInstance<ChatAck>().forEach { senderTransport.deliver(it) }
+        runCurrent()
         assertEquals(MessageStatus.Delivered, sender.messages.value.single().status)
     }
 
@@ -301,6 +399,79 @@ class ChatInterruptedSendTest {
         assertEquals(1, repository.messages.value.count { it.id == "partial-photo" })
         assertEquals("AAABBB", repository.messages.value.single().imageBase64)
         assertEquals(1, transport.sent.filterIsInstance<ChatAck>().count { it.id == "partial-photo" })
+    }
+
+    @Test
+    fun `markRead does not acknowledge incomplete photo`() = runTest {
+        val transport = TestTransport()
+        val repository = ChatRepository(
+            transport = transport,
+            scope = backgroundScope,
+            clock = { 1_000L },
+            localId = "receiver",
+            localName = "Receiver",
+            imageDispatcher = UnconfinedTestDispatcher(testScheduler),
+            imageValidator = { true },
+        )
+        repository.start()
+        runCurrent()
+
+        transport.deliver(
+            ChatMessageWire(
+                id = "partial-photo",
+                text = "caption",
+                sentAtMillis = 1_000L,
+                imageChunks = 2,
+                senderId = "sender",
+                senderKey = "sender-key",
+            ),
+        )
+        transport.deliver(
+            ChatImageChunk(
+                messageId = "partial-photo",
+                index = 0,
+                total = 2,
+                data = "AAA",
+                senderId = "sender",
+                senderKey = "sender-key",
+            ),
+        )
+        runCurrent()
+        assertEquals(1, repository.pendingImageCount())
+        assertTrue(transport.sent.filterIsInstance<ChatAck>().none { it.id == "partial-photo" })
+
+        // Открытый чат вызывает markRead() при изменении списка — между фрагментами.
+        repository.markRead()
+        runCurrent()
+
+        assertTrue(
+            transport.sent.filterIsInstance<ChatAck>().none { it.id == "partial-photo" && it.read },
+        )
+        assertEquals(MessageStatus.Delivered, repository.messages.value.single().status)
+        assertEquals(1, repository.unread.value)
+
+        transport.deliver(
+            ChatImageChunk(
+                messageId = "partial-photo",
+                index = 1,
+                total = 2,
+                data = "BBB",
+                senderId = "sender",
+                senderKey = "sender-key",
+            ),
+        )
+        runCurrent()
+        assertEquals("AAABBB", repository.messages.value.single().imageBase64)
+        assertEquals(
+            1,
+            transport.sent.filterIsInstance<ChatAck>().count { it.id == "partial-photo" && !it.read },
+        )
+
+        repository.markRead()
+        runCurrent()
+        assertTrue(
+            transport.sent.any { it is ChatAck && it.id == "partial-photo" && it.read },
+        )
     }
 
     @Test

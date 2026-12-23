@@ -1,6 +1,7 @@
 package dev.trainchat.chat
 
 import dev.trainchat.model.MessageStatus
+import dev.trainchat.model.hasIncompleteImage
 import dev.trainchat.util.bestEffort
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -199,7 +200,11 @@ internal class HistoryPersistence(
         val mergedDeleted = (existing.deletedIds + deletes) - revivedIds
         val byId = LinkedHashMap<String, ChatMessage>()
         existing.messages.forEach { message -> byId[message.id] = message }
-        snapshot.forEach { message -> byId[message.id] = message }
+        snapshot.forEach { message ->
+            // Concurrent/late snapshots must not downgrade a stored Read or erase
+            // an already completed photo attachment of the same record.
+            byId[message.id] = mergeOverBase(byId[message.id], message)
+        }
         mergedDeleted.forEach { id -> byId.remove(id) }
         val mergedReadIds = mergeReadIds(existing, markReadIds)
         val changes = PendingChanges(
@@ -257,21 +262,61 @@ internal class HistoryPersistence(
 
     private fun isIncoming(message: ChatMessage): Boolean = !message.isMine && !message.isSystem
 
-    private fun markRead(message: ChatMessage): ChatMessage = if (isUnread(message)) message.copy(status = MessageStatus.Read) else message
+    private fun markRead(message: ChatMessage): ChatMessage = if (isUnread(message) && !message.hasIncompleteImage) {
+        message.copy(status = MessageStatus.Read)
+    } else {
+        message
+    }
 
     /** Applies the pending overlay's read action to one pending record without touching newer ones. */
     private fun applyPendingRead(record: ChatMessage, pending: PendingChanges): ChatMessage {
         if (!isIncoming(record) || record.status == MessageStatus.Read) return record
+        // Incomplete photo headers stay unread regardless of a room-wide read
+        // action: the user has only seen the caption so far.
+        if (record.hasIncompleteImage) return record
         val legacyRoomWide = pending.markAllRead && pending.readIds == null
         val markedById = pending.readIds?.contains(record.id) == true
         return if (legacyRoomWide || markedById) record.copy(status = MessageStatus.Read) else record
     }
 
     private fun preserveBaseRead(base: ChatMessage?, effective: ChatMessage): ChatMessage {
-        if (base == null) return effective
-        if (!isIncoming(base) || base.status != MessageStatus.Read) return effective
-        if (!isUnread(effective)) return effective
-        return effective.copy(status = MessageStatus.Read)
+        val normalized = if (effective.hasIncompleteImage && effective.status == MessageStatus.Read) {
+            effective.copy(status = MessageStatus.Delivered)
+        } else {
+            effective
+        }
+        if (base == null) return normalized
+        if (!isIncoming(base) || base.status != MessageStatus.Read) return normalized
+        // A base record that is itself incomplete must not leak Read onto the overlay.
+        if (base.hasIncompleteImage) return normalized
+        if (!isUnread(normalized)) return normalized
+        return normalized.copy(status = MessageStatus.Read)
+    }
+
+    /**
+     * Merges a pending/duplicate record over an existing base record:
+     * keeps a completed attachment, monotonic read state and already counted
+     * reaction keys when the incoming snapshot is a stale duplicate header.
+     */
+    private fun mergeOverBase(base: ChatMessage?, incoming: ChatMessage): ChatMessage {
+        if (base == null) return incoming
+        var effective = incoming
+        if (base.imageBase64 != null) {
+            val baseIncomingPhoto = !base.isMine && !base.isSystem
+            if (baseIncomingPhoto && effective.imageBase64 == null) {
+                effective = effective.copy(imageBase64 = base.imageBase64, imagePending = false)
+            }
+        }
+        if (base.reactions.isNotEmpty() || base.reactionKeys.isNotEmpty()) {
+            val mergedReactions = LinkedHashMap<String, Int>()
+            base.reactions.forEach { (emoji, count) -> mergedReactions[emoji] = count }
+            effective.reactions.forEach { (emoji, count) ->
+                mergedReactions[emoji] = maxOf(mergedReactions[emoji] ?: 0, count)
+            }
+            val mergedKeys = (base.reactionKeys + effective.reactionKeys).distinct()
+            effective = effective.copy(reactions = mergedReactions, reactionKeys = mergedKeys)
+        }
+        return preserveBaseRead(base, effective)
     }
 
     private fun effectivePendingMessages(pending: PendingChanges): List<ChatMessage> = pending.messages
@@ -289,8 +334,9 @@ internal class HistoryPersistence(
             val index = positions[record.id]
             val existing = index?.let { merged[it] }
             // A read receipt for an incoming record is monotonic; a stale pending snapshot or
-            // a room-wide read action may not turn it back into an unread row.
-            val effective = preserveBaseRead(existing, applyPendingRead(record, pending))
+            // a room-wide read action may not turn it back into an unread row. A duplicate
+            // header also keeps the base image and reaction counters.
+            val effective = mergeOverBase(existing, applyPendingRead(record, pending))
             if (index != null) {
                 merged[index] = effective
             } else {
@@ -318,6 +364,20 @@ internal class HistoryPersistence(
                 var saved = upserts.isEmpty() || saveRecords(paged, room, upserts)
                 if (saved && deletes.isNotEmpty()) saved = deleteRecords(paged, room, deletes)
                 saved
+            }
+        }
+    }
+
+    /** Marks only the given records read (e.g. excluding incomplete photos). */
+    suspend fun markReadPaged(room: String, generationAtRequest: Int, ids: Set<String>): Boolean {
+        val paged = store?.pagedStoreOrNull ?: return false
+        if (generationAtRequest != generation || roomId != room) return false
+        return withContext(storageDispatcher) {
+            storeClearJob?.join()
+            mutex.withLock {
+                if (generationAtRequest != generation || roomId != room) return@withLock false
+                if (!isReady(room) || !mayPersistHistory()) return@withLock false
+                markReadRecords(paged, room, ids)
             }
         }
     }
@@ -586,6 +646,11 @@ internal class HistoryPersistence(
         if (roomLoaded || !isReady() || _issue.value == HistoryIssue.Clear) return
         roomActive = true
         suppressPersist = true
+        // Активация paged-комнаты — в pending-режиме: входящие записи окна загрузки
+        // идут в overlay и не теряются из-за ещё подавленной обычной записи.
+        // Snapshot-сторам overlay может быть не поддержан (savePending=false),
+        // у них старая ветка записи в окно с последующим слиянием.
+        pendingActive = messageStore.pagedStoreOrNull != null
 
         val generation = generation
         loadJob?.cancel()
@@ -631,8 +696,12 @@ internal class HistoryPersistence(
                 }
                 roomLoaded = true
                 loadFailed = false
-                pendingActive = pendingHasChanges(pendingChanges)
                 migrationPending = loadedOutcome?.migrationPending == true
+                // Не сбрасываем pendingActive по устаревшему снапшоту: записи,
+                // принятые после захвата pendingChanges, ещё предстоит сбросить
+                // в пост-публикационной сверке ниже. При migrationPending хранилище
+                // обязано отклонять записи до миграции — pending не включаем.
+                pendingActive = pendingHasChanges(pendingChanges) || (pendingActive && !migrationPending)
                 _issue.compareAndSet(HistoryIssue.Read, null)
                 if (migrationPending) {
                     _issue.compareAndSet(null, HistoryIssue.Save)
@@ -643,31 +712,45 @@ internal class HistoryPersistence(
 
             if (merged == null) return@launch
             if (paged != null) {
-                if (!pendingHasChanges(pendingChanges) && !migrationPending) {
-                    // Normal mutations are already committed by the repository; only a legacy
-                    // migration retry or pending overlay needs a write here.
-                    return@launch
-                }
                 storeClearJob?.join()
                 bestEffort {
                     mutex.withLock {
                         if (generation != this@HistoryPersistence.generation || roomId != room || !mayPersistHistory()) {
                             return@withLock
                         }
-                        if (migrationPending) {
-                            retryPagedMigrationLocked(paged, room, generation)
-                        } else if (pendingActive) {
-                            flushPagedPendingLocked(paged, messageStore, room, generation)
+                        // Свежий перечит под тем же локом: pending-снапшот публикации
+                        // мог устареть — записи окна активации не должны потеряться
+                        // ни из flush-решения, ни из флага pendingActive.
+                        val freshPending = loadPendingSafe(messageStore, room)
+                        when {
+                            freshPending == null -> {
+                                pendingActive = true
+                                _issue.value = HistoryIssue.Save
+                            }
+                            migrationPending -> {
+                                val migrated = retryPagedMigrationLocked(paged, room, generation)
+                                // Overlay, принятый в окне миграции, не сбрасываем флагом:
+                                // после успешной миграции его дозагрузит ближайший flush.
+                                if (migrated) pendingActive = pendingHasChanges(freshPending)
+                            }
+                            pendingHasChanges(freshPending) ->
+                                flushPagedPendingLocked(paged, messageStore, room, generation)
+                            else -> pendingActive = false
                         }
                     }
                 }
                 return@launch
             }
-            if (!pendingHasChanges(pendingChanges) && (merged.isEmpty() || merged == loaded)) return@launch
             storeClearJob?.join()
             bestEffort {
                 mutex.withLock {
                     if (generation != this@HistoryPersistence.generation || roomId != room || !mayPersistHistory()) {
+                        return@withLock
+                    }
+                    val freshPending = loadPendingSafe(messageStore, room)
+                    val effectiveHasPending = freshPending?.let { pendingHasChanges(it) } ?: true
+                    if (!effectiveHasPending && (merged.isEmpty() || merged == loaded)) {
+                        pendingActive = false
                         return@withLock
                     }
                     if (merged != messages.value) return@withLock
@@ -819,7 +902,11 @@ internal class HistoryPersistence(
         // A room-wide read applies to rows already stored in the room, before the pending
         // overlay is written: records accepted after the read action must remain unread.
         var saved = !pending.markAllRead || markAllReadRecords(paged, room)
-        val records = effectivePendingMessages(pending)
+        // Deferred merge: a duplicate created while the base record was not
+        // reachable must not overwrite its completed photo or Read status.
+        val records = effectivePendingMessages(pending).map { record ->
+            mergeOverBase(paged.findById(room, record.id), record)
+        }
         if (saved && records.isNotEmpty()) saved = saveRecords(paged, room, records)
         if (saved && pending.deletedIds.isNotEmpty()) saved = deleteRecords(paged, room, pending.deletedIds)
         if (saved) {
@@ -960,8 +1047,34 @@ internal class HistoryPersistence(
         false
     }
 
+    /** Waits until the activation load of this exact room/generation settles. */
+    suspend fun awaitRoomLoad(room: String, generationAtRequest: Int) {
+        if (generationAtRequest != generation || roomId != room) return
+        loadJob?.join()
+    }
+
+    /** Stored unread count after a read commit, including incomplete photos left unread. */
+    suspend fun unreadCountPaged(room: String, generationAtRequest: Int): Int? {
+        val paged = store?.pagedStoreOrNull ?: return null
+        if (generationAtRequest != generation || roomId != room) return null
+        return withContext(storageDispatcher) {
+            mutex.withLock {
+                if (generationAtRequest != generation || roomId != room) return@withLock null
+                paged.unreadCount(room)
+            }
+        }
+    }
+
     private fun markAllReadRecords(store: PagedMessageStore, room: String): Boolean = try {
         store.markAllRead(room)
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        false
+    }
+
+    private fun markReadRecords(store: PagedMessageStore, room: String, ids: Set<String>): Boolean = try {
+        store.markRead(room, ids)
     } catch (cancelled: CancellationException) {
         throw cancelled
     } catch (_: Exception) {

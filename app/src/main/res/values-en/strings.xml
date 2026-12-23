@@ -160,6 +160,7 @@
     <string name="player_open_full_chat">Open full chat</string>
     <string name="player_open_chat">Open chat</string>
     <string name="join_camera_denied">You can\'t scan QR without a camera. Connect manually or allow the camera.</string>
+    <string name="join_camera_unavailable">Camera unavailable. Enter the room code manually below.</string>
     <string name="join_camera_permission_title">Need access to camera</string>
     <string name="join_camera_permission_body">Allow the camera to scan QR. You can enter manually using the room code.</string>
     <string name="join_history_warning">Messages are stored separately for each room.</string>
@@ -352,7 +353,16 @@
     <string name="connection_join_rejected_by_host">The host rejected the connection</string>
     <string name="connection_room_closed_by_host">The host closed the room</string>
     <string name="connection_wifi_give_up">Could not connect to the room\'s network. Check that the host\'s hotspot is nearby</string>
+    <string name="connection_handshake_failed">Could not establish the connection. Check the room QR code</string>
+    <string name="connection_handshake_timeout">Handshake timed out. Check that your peer is nearby</string>
     <string name="chat_load_older">Load older messages</string>
     <string name="chat_loading_older">Loading…</string>
     <string name="chat_older_history_error">Could not load older messages</string>
+    <string name="startup_recovery_title">Could not start the app</string>
+    <string name="startup_recovery_message">Could not prepare storage and keys. Your data is safe — please try again.</string>
+    <string name="connection_wifi_permission">No Wi-Fi access. Allow it in settings</string>
+    <string name="connection_wifi_location_off">Turn on location services to create the hotspot</string>
+    <string name="connection_wifi_off">Turn on Wi-Fi and try again</string>
+    <string name="connection_wifi_invalid">Could not configure the room network. Check the room details</string>
+    <string name="connection_wifi_failed">Could not configure Wi-Fi. Please try again</string>
 </resources>

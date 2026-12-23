@@ -110,7 +110,14 @@ internal class SyncCoordinator(
                     return@collect
                 }
                 val safePosition = command.positionMs.coerceIn(0L, MAX_POSITION_MS)
-                RemoteControlGuard.markRemoteChange(safePosition)
+                RemoteControlGuard.markRemoteChange(
+                    safePosition,
+                    kind = if (command.action == PlaybackAction.SEEK) {
+                        RemoteControlGuard.Kind.SEEK
+                    } else {
+                        RemoteControlGuard.Kind.PLAY_STATE
+                    },
+                )
 
                 try {
                     when (command.action) {
@@ -167,7 +174,10 @@ internal class SyncCoordinator(
             // При буферизации состояние кадров не отражает намерение играть.
             // Пауза хоста должна действовать до завершения буферизации у гостя.
             if (anchor.playing != player.playWhenReady) {
-                RemoteControlGuard.markRemoteChange(player.currentPosition)
+                RemoteControlGuard.markRemoteChange(
+                    player.currentPosition,
+                    kind = RemoteControlGuard.Kind.PLAY_STATE,
+                )
                 player.playWhenReady = anchor.playing
             }
 
@@ -195,7 +205,7 @@ internal class SyncCoordinator(
                         target.coerceIn(0L, MAX_POSITION_MS)
                     }
                     sync.noteLocalChange()
-                    RemoteControlGuard.markRemoteChange(safeTarget)
+                    RemoteControlGuard.markRemoteChange(safeTarget, kind = RemoteControlGuard.Kind.SEEK)
                     DiagnosticsLog.add("гость: подгонка позиции → $safeTarget мс")
                     player.seekTo(safeTarget)
                 } ?: correction.speed?.let { speed ->

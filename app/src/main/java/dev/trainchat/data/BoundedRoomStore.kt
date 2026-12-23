@@ -3,6 +3,7 @@ package dev.trainchat.data
 import dev.trainchat.chat.HistoryLoad
 import dev.trainchat.model.ChatMessage
 import dev.trainchat.model.MessageStatus
+import dev.trainchat.model.hasIncompleteImage
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
@@ -360,12 +361,21 @@ internal class BoundedRoomStore(
     }
 
     @Synchronized
-    fun markAllRead(roomId: String): Boolean {
+    fun markAllRead(roomId: String): Boolean = markRead(roomId, ids = null)
+
+    /** [ids] == null — вся комната; иначе только перечисленные (неполные фото не трогаем). */
+    @Synchronized
+    fun markRead(roomId: String, ids: Set<String>?): Boolean {
         if (roomId in migrationPendingRooms) return false
         val dir = roomDir(roomId)
         val manifest = readManifestIfPresent(dir)
         if (manifest == null) return !hasQuarantinedManifest(dir)
-        val targets = manifest.entries.filter { it.unread }
+        // A room-wide read action must not mark an incomplete photo header read:
+        // its indicator lives in the manifest index, so this holds for pages
+        // that are not currently loaded into memory.
+        val targets = manifest.entries.filter {
+            it.unread && !it.pendingImage && (ids == null || it.id in ids)
+        }
         if (targets.isEmpty()) return true
         val targetsByChunk = targets.groupBy { it.chunkId }
         val rewritten = mutableMapOf<String, String>()
@@ -394,8 +404,16 @@ internal class BoundedRoomStore(
             // replacement, or old ciphertext remains live and duplicates data.
             val updatedEntries = manifest.entries.map { entry ->
                 val rewrittenChunk = rewritten[entry.chunkId]
-                if (entry.unread || rewrittenChunk != null) {
-                    entry.copy(unread = false, chunkId = rewrittenChunk ?: entry.chunkId)
+                val isTarget = entry.unread && !entry.pendingImage && (ids == null || entry.id in ids)
+                if (isTarget || rewrittenChunk != null) {
+                    // Соседи по переписанному чанку не-цели сохраняют unread:
+                    // иначе частичный markRead молча помечает их прочитанными
+                    // в манифесте при живом статусе Delivered в записи.
+                    entry.copy(
+                        unread = if (isTarget) false else entry.unread,
+                        read = if (isTarget) true else entry.read,
+                        chunkId = rewrittenChunk ?: entry.chunkId,
+                    )
                 } else {
                     entry
                 }
@@ -413,21 +431,87 @@ internal class BoundedRoomStore(
     }
 
     @Synchronized
-    fun findRetryableMine(roomId: String, sinceMillis: Long): List<ChatMessage> {
+    fun findRetryableMine(roomId: String, sinceMillis: Long, recipientKey: String? = null): List<ChatMessage> {
         val dir = roomDir(roomId)
         val manifest = readManifestIfPresent(dir) ?: return emptyList()
-        val candidates = manifest.entries.filter { (it.failed || it.sending) && it.mine && it.sentAtMillis >= sinceMillis }
+        val candidates = manifest.entries.filter { entry ->
+            if (!entry.mine) return@filter false
+            val flagged = entry.failed || entry.sending || entry.sent || entry.delivered
+            val legacyDelivered = !flagged && entry.sentAtMillis >= sinceMillis
+            (
+                flagged &&
+                    (
+                        entry.sentAtMillis >= sinceMillis ||
+                            (recipientKey != null && entry.recipientKey == recipientKey)
+                        )
+                ) ||
+                legacyDelivered
+        }
         if (candidates.isEmpty()) return emptyList()
+        val retryable = setOf(
+            MessageStatus.Failed,
+            MessageStatus.Sending,
+            MessageStatus.Sent,
+            MessageStatus.Delivered,
+        )
         val byChunk = candidates.groupBy { it.chunkId }
         val result = mutableListOf<ChatMessage>()
         for ((chunkId, entries) in byChunk) {
             val storedById = readChunk(dir, chunkId).messages.associateBy { it.message.id }
             for (entry in entries.sortedBy { it.seq }) {
                 val stored = storedById[entry.id] ?: continue
-                result += materialize(dir, entry, stored)
+                val message = materialize(dir, entry, stored)
+                if (message.status in retryable) result += message
             }
         }
         return result.sortedBy { it.sentAtMillis }
+    }
+
+    /** Read receipts that can be replayed after reconnect without loading the whole page window. */
+    @Suppress("NestedBlockDepth", "ComplexCondition")
+    @Synchronized
+    fun findReadReceiptTargets(roomId: String): List<Pair<String, String>> {
+        val dir = roomDir(roomId)
+        val manifest = readManifestIfPresent(dir) ?: return emptyList()
+        val result = mutableListOf<Pair<String, String>>()
+        manifest.entries.forEach { entry ->
+            val sender = entry.senderId
+            if (!entry.mine && entry.read && !entry.pendingImage && !sender.isNullOrBlank()) {
+                result += entry.id to sender
+            }
+        }
+        // Old manifests did not store the read/sender flags in the index: inspect
+        // legacy rows once to find Read incoming records that lack the fast-path flags.
+        val legacyCandidates = manifest.entries.filter {
+            !it.mine &&
+                !it.pendingImage &&
+                it.senderId == null &&
+                (it.read || !it.unread)
+        }
+        if (legacyCandidates.isNotEmpty()) {
+            val byChunk = legacyCandidates.groupBy { it.chunkId }
+            for ((chunkId, entries) in byChunk) {
+                val storedById = readChunk(dir, chunkId).messages.associateBy { it.message.id }
+                for (entry in entries) {
+                    val stored = storedById[entry.id] ?: continue
+                    val message = materialize(dir, entry, stored)
+                    if (!message.isMine &&
+                        !message.isSystem &&
+                        message.status == MessageStatus.Read &&
+                        !message.hasIncompleteImage
+                    ) {
+                        message.senderId?.takeIf { it.isNotBlank() }?.let { result += message.id to it }
+                    }
+                }
+            }
+        }
+        return result.distinctBy { it.first }
+    }
+
+    @Synchronized
+    fun unreadCount(roomId: String): Int? {
+        val manifest = readManifestIfPresent(roomDir(roomId)) ?: return 0
+        return manifest.entries.count { it.unread }
     }
 
     /** Replaces the whole room with bounded chunks; used for initial import/measurement. */
@@ -833,8 +917,17 @@ internal class BoundedRoomStore(
             throw CiphertextCorruptedException("attachment index mismatch for ${entry.id}")
         }
         val base = stored.message
-        if (attachment == null) return base.copy(imageBase64 = null)
-        return base.copy(imageBase64 = readAttachment(dir, attachment))
+        val materialized = if (attachment == null) {
+            base.copy(imageBase64 = null)
+        } else {
+            base.copy(imageBase64 = readAttachment(dir, attachment))
+        }
+        // Unified completeness predicate: an incomplete photo header is never Read.
+        return if (materialized.hasIncompleteImage && materialized.status == MessageStatus.Read) {
+            materialized.copy(status = MessageStatus.Delivered)
+        } else {
+            materialized
+        }
     }
 
     private fun findSequence(roomId: String, id: String): Long? {
@@ -1065,12 +1158,20 @@ internal class BoundedRoomStore(
         id = message.id,
         seq = seq,
         chunkId = chunkId,
-        unread = !message.isMine && !message.isSystem && message.status != MessageStatus.Read,
+        unread = !message.isMine &&
+            !message.isSystem &&
+            (message.status != MessageStatus.Read || message.hasIncompleteImage),
         mine = message.isMine,
         failed = message.isMine && message.status == MessageStatus.Failed,
         sending = message.isMine && message.status == MessageStatus.Sending,
+        sent = message.isMine && message.status == MessageStatus.Sent,
+        delivered = message.isMine && message.status == MessageStatus.Delivered,
         sentAtMillis = message.sentAtMillis,
         attachmentFile = attachmentFile,
+        pendingImage = message.hasIncompleteImage,
+        read = message.status == MessageStatus.Read,
+        senderId = message.senderId,
+        recipientKey = message.recipientKey,
     )
 
     private fun hasQuarantinedManifest(dir: File): Boolean = File(dir, MANIFEST + ".bak").exists()
@@ -1302,8 +1403,14 @@ internal data class IndexEntry(
     @SerialName("m") val mine: Boolean = false,
     @SerialName("f") val failed: Boolean = false,
     @SerialName("x") val sending: Boolean = false,
+    @SerialName("y") val sent: Boolean = false,
     @SerialName("t") val sentAtMillis: Long = 0L,
     @SerialName("a") val attachmentFile: String? = null,
+    @SerialName("p") val pendingImage: Boolean = false,
+    @SerialName("r") val read: Boolean = false,
+    @SerialName("g") val senderId: String? = null,
+    @SerialName("d") val delivered: Boolean = false,
+    @SerialName("q") val recipientKey: String? = null,
 )
 
 @Serializable

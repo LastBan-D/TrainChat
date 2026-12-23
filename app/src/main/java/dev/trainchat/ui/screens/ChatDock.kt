@@ -81,6 +81,7 @@ internal fun ChatDock(
     var lastRoom by rememberSaveable { mutableStateOf<String?>(null) }
     var dragTotal by remember { mutableFloatStateOf(0f) }
     var sendFailed by remember { mutableStateOf(false) }
+    var sendInFlight by remember { mutableStateOf(false) }
     val sendFailedText = stringResource(R.string.chat_send_failed)
 
     LaunchedEffect(historyRoom) {
@@ -330,21 +331,30 @@ internal fun ChatDock(
                     )
                     IconButton(
                         onClick = {
+                            // Черновик чистится только после отправки: без флага
+                            // второе нажатие до завершения первой отправки
+                            // отправляло тот же текст повторно.
+                            if (sendInFlight) return@IconButton
                             val text = draft
                             if (text.isNotBlank() && connected) {
+                                sendInFlight = true
                                 sendFailed = false
                                 scope.launch {
-                                    val sent = repository.send(text)
-                                    if (sent == null) {
-                                        sendFailed = true
-                                    } else {
-                                        if (draft == text) draft = ""
-                                        followBottom = true
+                                    try {
+                                        val sent = repository.send(text)
+                                        if (sent == null) {
+                                            sendFailed = true
+                                        } else {
+                                            if (draft == text) draft = ""
+                                            followBottom = true
+                                        }
+                                    } finally {
+                                        sendInFlight = false
                                     }
                                 }
                             }
                         },
-                        enabled = draft.isNotBlank() && connected,
+                        enabled = draft.isNotBlank() && connected && !sendInFlight,
                     ) {
                         Icon(Icons.AutoMirrored.Filled.Send, contentDescription = stringResource(R.string.common_send))
                     }

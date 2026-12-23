@@ -23,35 +23,95 @@ import dev.trainchat.R
  */
 fun copySensitiveClipboard(context: Context, text: String, clearAfterMs: Long = 60_000) {
     val manager = context.getSystemService(ClipboardManager::class.java) ?: return
-    val clip = ClipData.newPlainText(context.getString(R.string.join_room_code_label), text)
+    val label = context.getString(R.string.join_room_code_label)
+    val token = SensitiveClipboardTimers.nextToken()
+    val clip = ClipData.newPlainText(label, text)
+    val createdAt = clip.description.timestamp
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
         clip.description.extras = PersistableBundle().apply {
             putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+            putString(CLIP_TOKEN_KEY, token)
         }
     }
     manager.setPrimaryClip(clip)
-    Handler(Looper.getMainLooper()).postDelayed({
-        // В фоне Android не отдаёт содержимое буфера (возвращает null),
-        // поэтому «не смог прочитать» нельзя трактовать как «клип уже
-        // заменили»: иначе секрет остался бы в буфере навсегда.
-        // Чистим, если прочитать не удалось или там всё ещё наш код;
-        // чужой клип, который удалось прочитать, не трогаем.
-        val current = runCatching {
-            manager.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString()
-        }.getOrNull()
-        if (current == null || current == text) {
-            runCatching { manager.clearPrimaryClip() }
-        }
-    }, clearAfterMs)
+    SensitiveClipboardTimers.schedule(
+        manager = manager,
+        text = text,
+        label = label,
+        token = token,
+        createdAt = createdAt,
+        delayMs = clearAfterMs,
+    )
 }
 
 /** Clear a sensitive clip on app background, but preserve a newer user clip. */
 fun clearSensitiveClipboardIfMatches(context: Context, text: String) {
     val manager = context.getSystemService(ClipboardManager::class.java) ?: return
-    val current = runCatching {
-        manager.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString()
-    }.getOrNull()
-    if (current == text) runCatching { manager.clearPrimaryClip() }
+    val label = context.getString(R.string.join_room_code_label)
+    val current = runCatching { manager.primaryClip }.getOrNull() ?: return
+    if (current.description.label?.toString() != label) return
+    if (current.itemCount <= 0 || current.getItemAt(0).text?.toString() != text) return
+    runCatching { manager.clearPrimaryClip() }
+}
+
+private const val CLIP_TOKEN_KEY = "dev.trainchat.clip_token"
+
+private object SensitiveClipboardTimers {
+    private val handler = Handler(Looper.getMainLooper())
+    private val tokens = java.util.concurrent.atomic.AtomicLong()
+    private var pending: Runnable? = null
+
+    fun nextToken(): String = tokens.incrementAndGet().toString()
+
+    @Synchronized
+    fun schedule(
+        manager: ClipboardManager,
+        text: String,
+        label: String,
+        token: String,
+        createdAt: Long,
+        delayMs: Long,
+    ) {
+        // Новое копирование того же текста отменяет прежний таймер: он уже
+        // не должен трогать свежий клип.
+        pending?.let(handler::removeCallbacks)
+        lateinit var runnable: Runnable
+        runnable = Runnable {
+            val current = runCatching { manager.primaryClip }.getOrNull()
+            if (current != null && matchesOurClip(current, text, label, token, createdAt)) {
+                runCatching { manager.clearPrimaryClip() }
+            }
+            synchronized(this) {
+                if (pending === runnable) pending = null
+            }
+        }
+        pending = runnable
+        handler.postDelayed(runnable, delayMs)
+    }
+
+    private fun matchesOurClip(
+        clip: ClipData,
+        text: String,
+        label: String,
+        token: String,
+        createdAt: Long,
+    ): Boolean {
+        val description = clip.description
+        if (description.label?.toString() != label) return false
+        if (clip.itemCount != 1) return false
+        val item = clip.getItemAt(0)
+        if (item.text?.toString() != text) return false
+        if (item.htmlText != null || item.uri != null || item.intent != null) return false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            // На 33+ экземпляр клипа различаем по нашему токену в extras.
+            return description.extras?.getString(CLIP_TOKEN_KEY) == token
+        }
+        // До 33 extras недоступны: отличаем свежую копию того же текста по
+        // полному описанию и метке времени создания клипа.
+        return description.timestamp == createdAt &&
+            description.mimeTypeCount == 1 &&
+            description.getMimeType(0) == ClipDescription.MIMETYPE_TEXT_PLAIN
+    }
 }
 
 /**

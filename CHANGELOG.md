@@ -2,7 +2,7 @@
 
 Entries from 2.3.2 onward are added after checks on two emulators (physical devices are a separate decision). Release reviews are in `docs/releases/`; the release procedure is in `RELEASE.md`.
 
-## 2.4.2 — bounded history and release hardening (candidate, on HOLD)
+## 2.4.2 — bounded history and release hardening (candidate, ready)
 
 TrainChat 2.4.2 (38) is the final planned bug-fix update. Active development ends with this release. See the [release notes](docs/releases/2.4.2.md) and [acceptance plan](PLAN.md#5-release-decision-and-handoff).
 
@@ -16,6 +16,7 @@ TrainChat 2.4.2 (38) is the final planned bug-fix update. Active development end
 - Acceptance tooling validates schema 6 reports uniformly for direct, combined and pre-tag paths: per-phase/per-role upgrade identities and data items, timed distributed soak exchanges and PSS/PID cadence coverage, QR/stale-reply debug fixtures, L-01 storage numbers (including legacy migration) against `tools/acceptance_policy.json` through one strict instrumentation parser, real play/pause transitions and paused distributed seeks with observed states and idle positions for P-01/N-01, player-instance identity for replacement frames, delivery and read confirmations for M-01, keyguard privacy evidence bound to the TrainChat notification card with restored settings, plus `release_build_record.py` isolated build/before/finish with filesystem-timestamp tolerance and mandatory build-record/acceptance inputs to `release_manifest.py create`.
 - Interrupted history migration cannot lose an active staging directory to a concurrent cleanup: staging is registered before it becomes visible, and only canonical v4 UUID staging names are treated as the app's own.
 - Guest Wi-Fi recovery no longer depends on UDP discovery alone: after repeated failed attempts the guest first retries the host address from the room code, then re-discovers. Messages queued while offline are sent once the same room reconnects. The acceptance runner was hardened in the same pass (last-bubble status binding, full-Chat read gate, verified composer clearing, single-dump navigation, synchronized keyguard media attempts with recorded history) without weakening any observed-delivery, read, seek or keyguard requirement.
+- Independent-review fixes: localized startup recovery after repeated initialization failure; queue-recipient-aware resend for a returning approved guest; persisted incomplete-photo state across reopen/pages/pending with no premature Read; safe duplicate merge during activation preserving stored Read/attachment/reactions; session-instance-bound notification disconnect; durable Read-receipt/Delivered recovery after restart; retry/resend ordered after history publication; persistent reaction idempotency keys; localized QR/Wi-Fi error resources; single-flight greeting send; clip-instance-bound clipboard clear timer. The owner removed the signed-artifact gate R-03 and lifted HOLD on 2026-12-23.
 
 ## 2.4.1 — audit fixes (published)
 

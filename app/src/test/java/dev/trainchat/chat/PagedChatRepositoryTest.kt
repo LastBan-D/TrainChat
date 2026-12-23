@@ -5,12 +5,17 @@ import dev.trainchat.data.EncryptedMessageStore
 import dev.trainchat.data.HistoryFileCipher
 import dev.trainchat.model.ChatMessage
 import dev.trainchat.model.MessageStatus
+import dev.trainchat.model.hasIncompleteImage
 import dev.trainchat.proto.ChatAck
 import dev.trainchat.proto.ChatEdit
+import dev.trainchat.proto.ChatImageChunk
 import dev.trainchat.proto.ChatMessageWire
 import dev.trainchat.proto.Message
+import dev.trainchat.proto.Reaction
+import dev.trainchat.proto.Typing
 import dev.trainchat.test.installMainDispatcher
 import java.io.File
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -18,10 +23,13 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import javax.crypto.AEADBadTagException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -41,6 +49,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
 @OptIn(ExperimentalCoroutinesApi::class)
+@Suppress("LargeClass")
 class PagedChatRepositoryTest {
     @get:Rule
     val folder = TemporaryFolder()
@@ -107,7 +116,8 @@ class PagedChatRepositoryTest {
             runCurrent()
             assertEquals("incoming", repository.messages.value.last().id)
             assertTrue(transport.sent.any { it is ChatAck && it.id == "incoming" })
-            assertEquals(120, repository.unread.value)
+            // 119 исходных минус удалённая непрочитанная m5 плюс входящая = 119.
+            assertEquals(119, repository.unread.value)
 
             repository.markRead()
             runCurrent()
@@ -748,6 +758,82 @@ class PagedChatRepositoryTest {
         }
     }
 
+    @Test(timeout = 15_000)
+    fun `incoming message during history activation survives reopen`() = runTest {
+        installMainDispatcher()
+        val ioExecutor = Executors.newFixedThreadPool(4)
+        val storage = ioExecutor.asCoroutineDispatcher()
+        val repoScope = CoroutineScope(storage + SupervisorJob())
+        try {
+            val root = File(folder.root, "chat-history")
+            val legacyFile = File(folder.root, "history.enc")
+            val cipher = TestCipher()
+            val raw = EncryptedMessageStore(file = legacyFile, cipher = cipher, roomDirectory = root)
+            assertTrue(raw.save("room-a", listOf(seedMessage("seed"))))
+            val gated = GatedOpenStore(raw).apply { arm.set(true) }
+            val transport = TestTransport()
+            val repository = ChatRepository(
+                transport = transport,
+                scope = repoScope,
+                clock = { 5_000L },
+                store = gated,
+                isConnected = { true },
+                storageDispatcher = storage,
+            )
+            repository.start()
+            repository.switchRoom("room-a")
+            assertTrue("activation did not reach gated openRoom", gated.entered.await(5, TimeUnit.SECONDS))
+
+            transport.deliver(
+                ChatMessageWire(
+                    id = "first-1",
+                    text = "first after connect",
+                    sentAtMillis = 5_000L,
+                    senderId = "peer",
+                ),
+            )
+            // Sentinel: коллектор последователен, поэтому peerTyping доказывает,
+            // что предыдущее сообщение уже обработано (или потеряно).
+            transport.deliver(Typing(active = true, senderId = "peer"))
+            gated.release.countDown()
+
+            // Без runCurrent(): публикация истории на Main остаётся в очереди,
+            // пока входящий путь на реальных потоках уже пытается сохраниться.
+            val sentinelDeadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(2_000)
+            while (!repository.peerTyping.value && System.nanoTime() < sentinelDeadline) {
+                Thread.sleep(5)
+            }
+
+            runCurrent()
+            runCatching {
+                awaitReal(2_000) { repository.messages.value.any { it.id == "first-1" } }
+            }
+            runCatching {
+                awaitReal(2_000) {
+                    transport.sent.any { it is ChatAck && it.id == "first-1" && !it.read }
+                }
+            }
+
+            assertTrue(
+                "incoming message during activation must reach the window",
+                repository.messages.value.any { it.id == "first-1" },
+            )
+            assertTrue(
+                "incoming message during activation must be acknowledged",
+                transport.sent.any { it is ChatAck && it.id == "first-1" && !it.read },
+            )
+
+            repository.flushNow()
+            repository.close()
+            val reopened = EncryptedMessageStore(file = legacyFile, cipher = cipher, roomDirectory = root)
+            assertNotNull(reopened.findById("room-a", "first-1"))
+        } finally {
+            repoScope.cancel()
+            ioExecutor.shutdownNow()
+            Dispatchers.resetMain()
+        }
+    }
+
     @Test
     fun `older page after gated delete is discarded and reloaded without the deleted record`() = runTest {
         val dispatcher = installMainDispatcher()
@@ -1131,6 +1217,480 @@ class PagedChatRepositoryTest {
         }
     }
 
+    @Test
+    fun `markRead excludes incomplete photo after reopen and outside latest page`() = runTest {
+        val dispatcher = installMainDispatcher()
+        try {
+            val root = File(folder.root, "chat-history")
+            val legacy = File(folder.root, "history.enc")
+            val cipher = TestCipher()
+            val store = EncryptedMessageStore(file = legacy, cipher = cipher, roomDirectory = root)
+            val seeded = (0 until 60).map { index ->
+                if (index == 2) {
+                    seedMessage("m2").copy(
+                        sentAtMillis = 1_000L + index,
+                        senderKey = "peer-key",
+                        imagePending = true,
+                    )
+                } else {
+                    seedMessage("m$index").copy(sentAtMillis = 1_000L + index)
+                }
+            }
+            assertTrue(store.save("room-a", seeded))
+            val transport = TestTransport()
+            val repository = ChatRepository(
+                transport = transport,
+                scope = backgroundScope,
+                store = store,
+                isConnected = { true },
+                storageDispatcher = dispatcher,
+            )
+            repository.start()
+            repository.switchRoom("room-a")
+            runCurrent()
+            assertEquals((10 until 60).map { "m$it" }, repository.messages.value.map { it.id })
+
+            repository.markRead()
+            runCurrent()
+            assertEquals(MessageStatus.Delivered, store.findById("room-a", "m2")?.status)
+            assertEquals(true, store.findById("room-a", "m2")?.imagePending)
+            assertEquals(MessageStatus.Read, store.findById("room-a", "m10")?.status)
+            assertEquals("incomplete photo outside the page stays unread", 1, repository.unread.value)
+            repository.close()
+
+            val reopenedStore = EncryptedMessageStore(file = legacy, cipher = cipher, roomDirectory = root)
+            val reopenedTransport = TestTransport()
+            val reopened = ChatRepository(
+                transport = reopenedTransport,
+                scope = backgroundScope,
+                store = reopenedStore,
+                isConnected = { true },
+                storageDispatcher = dispatcher,
+                imageDispatcher = dispatcher,
+                imageValidator = { true },
+            )
+            reopened.start()
+            reopened.switchRoom("room-a")
+            runCurrent()
+            reopened.markRead()
+            runCurrent()
+            assertEquals(MessageStatus.Delivered, reopenedStore.findById("room-a", "m2")?.status)
+            assertEquals(1, reopened.unread.value)
+
+            // After loading the older page the incomplete header is still excluded.
+            assertTrue(reopened.loadOlder())
+            assertTrue(reopened.messages.value.first { it.id == "m2" }.hasIncompleteImage)
+            reopened.markRead()
+            runCurrent()
+            assertEquals(MessageStatus.Delivered, reopenedStore.findById("room-a", "m2")?.status)
+            assertEquals(1, reopened.unread.value)
+
+            // Completing the photo must not emit a Read receipt while it was incomplete.
+            reopenedTransport.deliver(
+                ChatMessageWire(
+                    id = "m2",
+                    text = "seed",
+                    sentAtMillis = 1_002L,
+                    imageChunks = 1,
+                    senderId = "peer",
+                    senderKey = "peer-key",
+                ),
+            )
+            runCurrent()
+            assertEquals("retry header restarts assembly", 1, reopened.pendingImageCount())
+            reopenedTransport.deliver(
+                ChatImageChunk(
+                    messageId = "m2",
+                    index = 0,
+                    total = 1,
+                    data = "AQID",
+                    senderId = "peer",
+                    senderKey = "peer-key",
+                ),
+            )
+            runCurrent()
+            assertTrue(
+                "assembled photo must not be confirmed Read before being visible",
+                reopenedTransport.sent.filterIsInstance<ChatAck>().none { it.id == "m2" && it.read },
+            )
+            assertEquals("AQID", reopenedStore.findById("room-a", "m2")?.imageBase64)
+            assertEquals(MessageStatus.Delivered, reopenedStore.findById("room-a", "m2")?.status)
+
+            reopened.markRead()
+            runCurrent()
+            assertEquals(MessageStatus.Read, reopenedStore.findById("room-a", "m2")?.status)
+            assertEquals(0, reopened.unread.value)
+            // Stored history is not acknowledged inline, but reconnect replay
+            // must recover the Read receipt from the persisted record.
+            reopened.resendReadReceipts()
+            runCurrent()
+            assertTrue(reopenedTransport.sent.any { it is ChatAck && it.id == "m2" && it.read })
+            reopened.close()
+        } finally {
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test
+    fun `pending mark read never marks stored incomplete photo`() = runTest {
+        val dispatcher = installMainDispatcher()
+        try {
+            val root = File(folder.root, "chat-history")
+            val legacy = File(folder.root, "history.enc")
+            val cipher = TestCipher()
+            val writerStore = EncryptedMessageStore(file = legacy, cipher = cipher, roomDirectory = root)
+            val seeded = (0 until 60).map { index ->
+                if (index == 2) {
+                    seedMessage("m2").copy(
+                        sentAtMillis = 1_000L + index,
+                        senderKey = "peer-key",
+                        imagePending = true,
+                    )
+                } else {
+                    seedMessage("m$index").copy(sentAtMillis = 1_000L + index)
+                }
+            }
+            assertTrue(writerStore.save("room-a", seeded))
+            val roomDir = root.listFiles()!!.single { it.isDirectory }
+            val manifest = File(roomDir, "manifest.enc")
+            val goodManifest = manifest.readBytes()
+            manifest.writeBytes(byteArrayOf(1, 2, 3, 4))
+            val store = EncryptedMessageStore(file = legacy, cipher = cipher, roomDirectory = root)
+            val transport = TestTransport()
+            val repository = ChatRepository(
+                transport = transport,
+                scope = backgroundScope,
+                clock = { 5_000L },
+                store = store,
+                isConnected = { true },
+                storageDispatcher = dispatcher,
+            )
+            repository.start()
+            repository.switchRoom("room-a")
+            runCurrent()
+            assertEquals(HistoryIssue.Read, repository.historyIssue.value)
+
+            // A pending record accepted while history is unreadable keeps overlay mode active.
+            transport.deliver(
+                ChatMessageWire(id = "pending-0", text = "pending", sentAtMillis = 5_000L, senderId = "peer"),
+            )
+            runCurrent()
+            assertTrue(repository.messages.value.any { it.id == "pending-0" })
+
+            File(roomDir, "manifest.enc.bak").delete()
+            manifest.writeBytes(goodManifest)
+            cipher.failOnEncryptNumber = cipher.encryptCalls + 1
+            repository.activateRoom()
+            runCurrent()
+            assertEquals(HistoryIssue.Save, repository.historyIssue.value)
+
+            repository.markRead()
+            runCurrent()
+            assertEquals(true, store.loadPendingChanges("room-a")?.markAllRead)
+
+            cipher.failOnEncryptNumber = null
+            repository.flushNow()
+            runCurrent()
+            assertNull(repository.historyIssue.value)
+            assertEquals(MessageStatus.Delivered, store.findById("room-a", "m2")?.status)
+            assertEquals(true, store.findById("room-a", "m2")?.imagePending)
+            assertEquals(MessageStatus.Read, store.findById("room-a", "m0")?.status)
+            assertEquals(MessageStatus.Read, store.findById("room-a", "pending-0")?.status)
+            val page = store.openRoom("room-a", 10) as HistoryLoad.Loaded
+            assertEquals(1, page.unreadCount)
+            repository.close()
+        } finally {
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test(timeout = 15_000)
+    fun `duplicate during activation preserves stored read status and attachment`() = runTest {
+        installMainDispatcher()
+        val ioExecutor = Executors.newFixedThreadPool(4)
+        val storage = ioExecutor.asCoroutineDispatcher()
+        val repoScope = CoroutineScope(storage + SupervisorJob())
+        try {
+            val root = File(folder.root, "chat-history")
+            val legacy = File(folder.root, "history.enc")
+            val cipher = TestCipher()
+            val raw = EncryptedMessageStore(file = legacy, cipher = cipher, roomDirectory = root)
+            val baseText = ChatMessage(
+                id = "dup-text",
+                text = "stored",
+                sentAtMillis = 1_000L,
+                isMine = false,
+                status = MessageStatus.Read,
+                senderId = "peer",
+                senderName = "Peer",
+                senderKey = "peer-key",
+            )
+            val basePhoto = ChatMessage(
+                id = "dup-photo",
+                text = "caption",
+                sentAtMillis = 1_000L,
+                isMine = false,
+                status = MessageStatus.Read,
+                senderId = "peer",
+                senderName = "Peer",
+                senderKey = "peer-key",
+                imageBase64 = "AQID",
+            )
+            assertTrue(raw.save("room-a", listOf(baseText, basePhoto)))
+            val gated = GatedOpenStore(raw).apply { arm.set(true) }
+            val transport = TestTransport()
+            val repository = ChatRepository(
+                transport = transport,
+                scope = repoScope,
+                clock = { 5_000L },
+                store = gated,
+                isConnected = { true },
+                imageValidator = { true },
+                imageDispatcher = storage,
+                storageDispatcher = storage,
+            )
+            repository.start()
+            repository.switchRoom("room-a")
+            assertTrue("activation did not reach gated openRoom", gated.entered.await(5, TimeUnit.SECONDS))
+
+            transport.deliver(
+                ChatMessageWire(
+                    id = "dup-text",
+                    text = "stored",
+                    sentAtMillis = 1_000L,
+                    senderId = "peer",
+                    senderKey = "peer-key",
+                ),
+            )
+            transport.deliver(
+                ChatMessageWire(
+                    id = "dup-photo",
+                    text = "caption",
+                    sentAtMillis = 1_000L,
+                    imageChunks = 2,
+                    senderId = "peer",
+                    senderKey = "peer-key",
+                ),
+            )
+            fun duplicatePhotoAcked(): Boolean = transport.sent.any { it is ChatAck && it.id == "dup-photo" && it.read }
+            val ackDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+            while (!duplicatePhotoAcked() && System.nanoTime() < ackDeadline) {
+                Thread.sleep(5)
+            }
+            assertTrue(
+                "duplicates during pending activation must be answered from the stored record",
+                duplicatePhotoAcked(),
+            )
+            gated.release.countDown()
+            awaitReal(5_000) {
+                raw.findById("room-a", "dup-text")?.status == MessageStatus.Read &&
+                    raw.findById("room-a", "dup-photo")?.imageBase64 == "AQID"
+            }
+            assertEquals(MessageStatus.Read, raw.findById("room-a", "dup-text")?.status)
+            val storedPhoto = raw.findById("room-a", "dup-photo")
+            assertEquals("AQID", storedPhoto?.imageBase64)
+            assertEquals(MessageStatus.Read, storedPhoto?.status)
+            assertEquals(false, storedPhoto?.imagePending)
+            val page = raw.openRoom("room-a", 10) as HistoryLoad.Loaded
+            assertEquals(2, page.totalCount)
+            repository.close()
+        } finally {
+            repoScope.cancel()
+            ioExecutor.shutdownNow()
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test
+    fun `lost read receipt is recovered for stored message after process restart`() = runTest {
+        val dispatcher = installMainDispatcher()
+        try {
+            val root = File(folder.root, "chat-history")
+            val legacy = File(folder.root, "history.enc")
+            val cipher = TestCipher()
+            val store = EncryptedMessageStore(file = legacy, cipher = cipher, roomDirectory = root)
+            val seeded = (0 until 60).map { index ->
+                if (index == 2) {
+                    seedMessage("m2").copy(
+                        sentAtMillis = 1_000L + index,
+                        status = MessageStatus.Read,
+                        senderKey = "peer-key",
+                    )
+                } else {
+                    seedMessage("m$index").copy(sentAtMillis = 1_000L + index)
+                }
+            }
+            assertTrue(store.save("room-a", seeded))
+            val transport = TestTransport()
+            val receiver = ChatRepository(
+                transport = transport,
+                scope = backgroundScope,
+                store = store,
+                isConnected = { true },
+                storageDispatcher = dispatcher,
+            )
+            receiver.start()
+            receiver.switchRoom("room-a")
+            runCurrent()
+            assertTrue("m2 must be outside the latest page", receiver.messages.value.none { it.id == "m2" })
+
+            receiver.resendReadReceipts()
+            runCurrent()
+            assertTrue(
+                "stored Read receipt outside the loaded page must be replayed",
+                transport.sent.filterIsInstance<ChatAck>().any { it.id == "m2" && it.read && it.to == "peer" },
+            )
+            receiver.close()
+
+            // Sender side: Delivered (not just Sent/Failed) is replayed so the receiver
+            // can answer with its stored Read state even after a process restart.
+            val senderStore = EncryptedMessageStore(file = legacy, cipher = cipher, roomDirectory = root)
+            val delivered = ChatMessage(
+                id = "mine-delivered",
+                text = "hello",
+                sentAtMillis = 1_000L,
+                isMine = true,
+                status = MessageStatus.Delivered,
+                recipientKey = "peer|peer-key",
+            )
+            assertTrue(senderStore.save("room-b", listOf(delivered)))
+            val senderTransport = TestTransport()
+            val sender = ChatRepository(
+                transport = senderTransport,
+                scope = backgroundScope,
+                store = senderStore,
+                isConnected = { true },
+                storageDispatcher = dispatcher,
+                currentPeerKey = { "peer|peer-key" },
+            )
+            sender.start()
+            sender.switchRoom("room-b")
+            runCurrent()
+            sender.retryFailed(sinceMillis = 5_000L)
+            runCurrent()
+            assertTrue(senderTransport.sent.any { it is ChatMessageWire && it.id == "mine-delivered" })
+            assertEquals(MessageStatus.Delivered, senderStore.findById("room-b", "mine-delivered")?.status)
+            sender.close()
+        } finally {
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test(timeout = 15_000)
+    fun `connected retry runs after pending history publishes queued records`() = runTest {
+        installMainDispatcher()
+        val ioExecutor = Executors.newFixedThreadPool(4)
+        val storage = ioExecutor.asCoroutineDispatcher()
+        val repoScope = CoroutineScope(storage + SupervisorJob())
+        try {
+            val root = File(folder.root, "chat-history")
+            val legacy = File(folder.root, "history.enc")
+            val cipher = TestCipher()
+            val raw = EncryptedMessageStore(file = legacy, cipher = cipher, roomDirectory = root)
+            val queued = ChatMessage(
+                id = "queued-1",
+                text = "queued old",
+                sentAtMillis = 1_000L,
+                isMine = true,
+                status = MessageStatus.Failed,
+                recipientKey = "peer|peer-key",
+            )
+            val seeded = listOf(queued) + (1 until 60).map { index ->
+                seedMessage("m$index").copy(sentAtMillis = 1_000L + index)
+            }
+            assertTrue(raw.save("room-a", seeded))
+            val gated = GatedOpenStore(raw).apply { arm.set(true) }
+            val transport = TestTransport()
+            val repository = ChatRepository(
+                transport = transport,
+                scope = repoScope,
+                clock = { 5_000L },
+                store = gated,
+                isConnected = { false },
+                storageDispatcher = storage,
+                currentPeerKey = { "peer|peer-key" },
+            )
+            repository.start()
+            repository.switchRoom("room-a")
+            repository.activateRoomAndResume(sinceMillis = 0L)
+            assertTrue("activation did not reach gated openRoom", gated.entered.await(5, TimeUnit.SECONDS))
+            assertTrue(
+                "retry must wait until the pending history window is published",
+                transport.sent.none { it is ChatMessageWire && it.id == "queued-1" },
+            )
+            gated.release.countDown()
+            awaitReal(5_000) {
+                transport.sent.any { it is ChatMessageWire && it.id == "queued-1" }
+            }
+            assertEquals(MessageStatus.Sent, raw.findById("room-a", "queued-1")?.status)
+            repository.close()
+        } finally {
+            repoScope.cancel()
+            ioExecutor.shutdownNow()
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test
+    fun `same reaction after room reopen does not increment aggregate`() = runTest {
+        val dispatcher = installMainDispatcher()
+        try {
+            val root = File(folder.root, "chat-history")
+            val legacy = File(folder.root, "history.enc")
+            val cipher = TestCipher()
+            val store = EncryptedMessageStore(file = legacy, cipher = cipher, roomDirectory = root)
+            val sender = seedMessage("react-1").copy(senderKey = "peer-key")
+            val legacyCounts = seedMessage("legacy-react").copy(
+                senderKey = "peer-key",
+                reactions = mapOf("❤️" to 2),
+            )
+            assertTrue(store.save("room-a", listOf(sender, legacyCounts)))
+
+            val firstTransport = TestTransport()
+            val first = ChatRepository(
+                transport = firstTransport,
+                scope = backgroundScope,
+                store = store,
+                isConnected = { true },
+                storageDispatcher = dispatcher,
+            )
+            first.start()
+            first.switchRoom("room-a")
+            runCurrent()
+            firstTransport.deliver(Reaction(messageId = "react-1", emoji = "👍", senderId = "peer", senderName = "Peer"))
+            runCurrent()
+            assertEquals(1, first.messages.value.first { it.id == "react-1" }.reactions["👍"])
+            first.close()
+
+            val reopenedStore = EncryptedMessageStore(file = legacy, cipher = cipher, roomDirectory = root)
+            val reopenedTransport = TestTransport()
+            val reopened = ChatRepository(
+                transport = reopenedTransport,
+                scope = backgroundScope,
+                store = reopenedStore,
+                isConnected = { true },
+                storageDispatcher = dispatcher,
+            )
+            reopened.start()
+            reopened.switchRoom("room-a")
+            runCurrent()
+            reopenedTransport.deliver(Reaction(messageId = "react-1", emoji = "👍", senderId = "peer", senderName = "Peer"))
+            runCurrent()
+            assertEquals(1, reopened.messages.value.first { it.id == "react-1" }.reactions["👍"])
+            assertEquals(1, reopenedStore.findById("room-a", "react-1")?.reactions?.get("👍"))
+
+            // Old saved counters without keys keep their aggregate; a new keyed
+            // reaction still increments exactly once.
+            assertEquals(2, reopened.messages.value.first { it.id == "legacy-react" }.reactions["❤️"])
+            reopenedTransport.deliver(Reaction(messageId = "legacy-react", emoji = "❤️", senderId = "peer", senderName = "Peer"))
+            runCurrent()
+            assertEquals(3, reopenedStore.findById("room-a", "legacy-react")?.reactions?.get("❤️"))
+            reopened.close()
+        } finally {
+            Dispatchers.resetMain()
+        }
+    }
+
     private suspend fun TestScope.awaitReal(timeoutMs: Long = 5_000L, condition: () -> Boolean) {
         val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs)
         while (!condition()) {
@@ -1171,6 +1731,20 @@ class PagedChatRepositoryTest {
                 release.await(5, TimeUnit.SECONDS)
             }
             return delegate.upsertMessages(roomId, messages)
+        }
+    }
+
+    private class GatedOpenStore(private val delegate: PagedMessageStore) : PagedMessageStore by delegate {
+        val arm = AtomicBoolean(false)
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+
+        override fun openRoom(roomId: String, limit: Int): HistoryLoad {
+            if (arm.compareAndSet(true, false)) {
+                entered.countDown()
+                release.await(10, TimeUnit.SECONDS)
+            }
+            return delegate.openRoom(roomId, limit)
         }
     }
 
@@ -1231,7 +1805,9 @@ class PagedChatRepositoryTest {
     private class TestTransport : RoomTransport {
         private val flow = MutableSharedFlow<Message>(extraBufferCapacity = 64)
         override val incoming: Flow<Message> = flow
-        val sent = mutableListOf<Message>()
+
+        // Реестр/коллектор M-04 пишут с реальных потоков хранилища.
+        val sent = CopyOnWriteArrayList<Message>()
 
         suspend fun deliver(message: Message) {
             flow.emit(message)

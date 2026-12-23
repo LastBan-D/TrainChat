@@ -139,6 +139,14 @@ class ConnectionManager(
     private val _pairing = MutableStateFlow<PairingPayload?>(null)
     val pairing: StateFlow<PairingPayload?> = _pairing.asStateFlow()
 
+    /**
+     * Identity of this connection attempt instance. A new join/create gets a
+     * fresh value even for the same room code; internal reconnect keeps it, so
+     * stale notification actions cannot close a newly re-entered room.
+     */
+    private val _sessionInstanceId = MutableStateFlow<String?>(null)
+    val sessionInstanceId: StateFlow<String?> = _sessionInstanceId.asStateFlow()
+
     /** Последний QR, с которым работали: нужен для истории комнат. */
     private val _lastPayload = MutableStateFlow<PairingPayload?>(null)
     val lastPayload: StateFlow<PairingPayload?> = _lastPayload.asStateFlow()
@@ -195,6 +203,7 @@ class ConnectionManager(
         bindHost: String? = null,
     ) {
         reset()
+        _sessionInstanceId.value = java.util.UUID.randomUUID().toString()
         roleOfSession = Role.HOST
         val attemptGeneration = generation
         job = scope.launch {
@@ -241,6 +250,7 @@ class ConnectionManager(
 
     private fun connectAsGuest(payload: PairingPayload, manualHost: String?) {
         reset()
+        _sessionInstanceId.value = java.util.UUID.randomUUID().toString()
         _lastPayload.value = payload
         roleOfSession = Role.GUEST
         val attemptGeneration = generation
@@ -281,6 +291,11 @@ class ConnectionManager(
     /** Ответ хоста на запрос гостя. */
     fun approveJoin(accepted: Boolean) {
         peerApproval.decide(accepted)
+    }
+
+    /** Ответ именно на показанный запрос: устаревший диалог не решает за текущий. */
+    fun approveJoin(request: JoinRequest, accepted: Boolean) {
+        peerApproval.decide(request, accepted)
     }
 
     /**
@@ -342,6 +357,7 @@ class ConnectionManager(
         _peer.value = null
         _localAddresses.value = emptyList()
         roleOfSession = null
+        _sessionInstanceId.value = null
         clearFailure()
         _status.value = ConnectionStatus.Idle
     }
@@ -367,6 +383,11 @@ class ConnectionManager(
      * если они всё ещё принадлежат этой попытке: поздний `finally` старого
      * `finishConnection` не должен сносить уже установленную новую сессию.
      */
+    @VisibleForTesting
+    internal fun setStatusForTest(status: ConnectionStatus) {
+        _status.value = status
+    }
+
     @VisibleForTesting
     internal fun closeEstablished(established: Established?) {
         if (established == null) return
@@ -472,9 +493,15 @@ class ConnectionManager(
             }
             bestEffort { link.close() }
             if (attemptGeneration == generation && roleOfSession == Role.HOST) {
-                val remainingGuest = transport.participants.value.firstOrNull { !it.isHost }
-                _peer.value = remainingGuest?.let {
-                    DeviceInfo(role = Role.GUEST, name = it.name, id = it.id)
+                // Попытка без установленной сессии (битый PSK и т.п.) не владеет
+                // слотом пира: не пересоздаём _peer подключённого гостя из ростера,
+                // иначе теряются media/signingKey. У завершённой сессии берём
+                // DeviceInfo действующего пира из его сессии.
+                if (established != null) {
+                    val remainingGuest = transport.participants.value.firstOrNull { !it.isHost }
+                    _peer.value = remainingGuest?.let {
+                        transport.peerInfo(it.id) ?: DeviceInfo(role = Role.GUEST, name = it.name, id = it.id)
+                    }
                 }
                 if (transport.participants.value.size <= 1) {
                     val noOtherPeerJobs = synchronized(peerJobs) { peerJobs.size <= 1 }
@@ -641,7 +668,18 @@ class ConnectionManager(
     private fun fail(error: Throwable) {
         if (error is CancellationException) throw error
         val kind = ConnectionFailurePolicy.classify(error)
-        setFailure(kind = kind, message = error.message ?: error::class.simpleName.orEmpty())
+        // Тексты ConnectionRejectedException захардкожены (часто русские, для диагностики);
+        // на карточку ошибки — локализованный ресурс, иначе EN-локаль показывает русский.
+        val message = when (error) {
+            is ConnectionRejectedException -> appContext.getString(R.string.connection_handshake_failed)
+            is ProtocolHandshakeTimeoutException -> appContext.getString(R.string.connection_handshake_timeout)
+            is WifiSetupException -> {
+                DiagnosticsLog.add("ошибка Wi-Fi [${error.kind}]: ${error.message}")
+                appContext.getString(ConnectionFailurePolicy.wifiFailureMessageRes(error.kind))
+            }
+            else -> error.message ?: error::class.simpleName.orEmpty()
+        }
+        setFailure(kind = kind, message = message)
         hotspot.stop()
         wifiConnector.release()
         closeChannel()

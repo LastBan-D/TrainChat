@@ -16,12 +16,13 @@ class SessionActionReceiver : BroadcastReceiver() {
         if (intent.action != ACTION_DISCONNECT) return
 
         handleSessionAction(intent.action) {
-            NotificationActionGateway.disconnect()
+            NotificationActionGateway.disconnect(intent.getStringExtra(EXTRA_SESSION_ID))
         }
     }
 
     companion object {
         const val ACTION_DISCONNECT = "dev.trainchat.action.DISCONNECT"
+        const val EXTRA_SESSION_ID = "dev.trainchat.SESSION_ID"
     }
 }
 

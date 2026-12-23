@@ -75,13 +75,11 @@ fun JoinRoomScreen(
 
     var scanError by rememberSaveable { mutableStateOf<String?>(null) }
     var manualIp by rememberSaveable { mutableStateOf("") }
-    var roomCode by rememberSaveable { mutableStateOf("") }
+    // Код комнаты и payload содержат PSK: только remember, не rememberSaveable —
+    // saved-state Bundle система может записать на диск, и секрет переживёт процесс.
+    var roomCode by remember { mutableStateOf("") }
     var showAdvanced by rememberSaveable { mutableStateOf(false) }
-    // PairingPayload не Parcelable: в saved state храним только encode()-строку.
-    var lastPayloadEncoded by rememberSaveable { mutableStateOf<String?>(null) }
-    val lastPayload = remember(lastPayloadEncoded) {
-        lastPayloadEncoded?.let { runCatching { PairingPayload.decode(it) }.getOrNull() }
-    }
+    var lastPayload by remember { mutableStateOf<PairingPayload?>(null) }
     var scannerKey by rememberSaveable { mutableIntStateOf(0) }
     val scrollScope = rememberCoroutineScope()
     val ipRequester = remember { BringIntoViewRequester() }
@@ -104,6 +102,7 @@ fun JoinRoomScreen(
     // внутри лямбды не реагирует на смену конфигурации
     // (LocalContextGetResourceValueCall).
     val cameraDeniedText = stringResource(R.string.join_camera_denied)
+    val cameraUnavailableText = stringResource(R.string.join_camera_unavailable)
     val badCodeText = stringResource(R.string.join_bad_code)
 
     val permissions = rememberJoinPermissionState(
@@ -198,13 +197,17 @@ fun JoinRoomScreen(
                     JoinQrSection(
                         scannerKey = scannerKey,
                         onDecoded = { payload ->
-                            lastPayloadEncoded = payload.encode()
+                            lastPayload = payload
                             scanError = null
                             connection.join(payload)
                         },
                         onError = { message ->
                             scanError = message ?: badCodeText
                             scannerKey++
+                        },
+                        onCameraError = {
+                            scanError = cameraUnavailableText
+                            showAdvanced = true
                         },
                     )
                 }
@@ -265,7 +268,7 @@ fun JoinRoomScreen(
                         onJoin = {
                             runCatching { PairingPayload.decode(roomCode.trim()) }
                                 .onSuccess {
-                                    lastPayloadEncoded = it.encode()
+                                    lastPayload = it
                                     scanError = null
                                     connection.join(it)
                                 }

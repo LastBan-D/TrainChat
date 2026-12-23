@@ -5,6 +5,7 @@ import dev.trainchat.proto.ChatDelete
 import dev.trainchat.proto.ChatEdit
 import dev.trainchat.proto.ChatImageChunk
 import dev.trainchat.proto.ChatMessageWire
+import dev.trainchat.proto.DeviceInfo
 import dev.trainchat.proto.MediaInfo
 import dev.trainchat.proto.Message
 import dev.trainchat.proto.MessageSession
@@ -414,6 +415,10 @@ class SwitchableTransport(private val scope: CoroutineScope) : RoomTransport {
 
     /** Authenticated peer media is needed to gate host commands per sender. */
     fun mediaForPeer(peerId: String): MediaInfo? = roster.snapshot().firstOrNull { it.info.id == peerId }?.info?.media
+
+    /** Живой DeviceInfo действующей сессии пира (медиа/ключ из сессии, не из ростера). */
+    fun peerInfo(peerId: String): DeviceInfo? = roster.snapshot().firstOrNull { it.info.id == peerId }
+        ?.let { it.session.peer.value ?: it.info }
 
     private suspend fun relay(origin: TransportPeer, message: Message) {
         sendToPeers(message, router.relay(roster.snapshot(), origin))

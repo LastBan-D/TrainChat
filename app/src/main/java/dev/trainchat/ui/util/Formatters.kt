@@ -32,22 +32,6 @@ fun formatPosition(ms: Long): String {
     }
 }
 
-/**
- * Русское склонение по числу: `pluralRu(5, "сеанс", "сеанса", "сеансов")`
- * → `"сеансов"`. Учитывает исключения 11–14.
- */
-fun pluralRu(count: Int, one: String, few: String, many: String): String {
-    val n = kotlin.math.abs(count)
-    val mod100 = n % 100
-    val mod10 = n % 10
-    return when {
-        mod100 in 11..14 -> many
-        mod10 == 1 -> one
-        mod10 in 2..4 -> few
-        else -> many
-    }
-}
-
 fun formatRelativeTime(resources: Resources, epochMillis: Long): String {
     val delta = System.currentTimeMillis() - epochMillis
     return when {

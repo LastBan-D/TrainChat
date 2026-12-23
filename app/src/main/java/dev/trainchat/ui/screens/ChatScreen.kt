@@ -82,6 +82,7 @@ import kotlinx.coroutines.withContext
 fun ChatScreen(
     onBack: () -> Unit,
     state: ChatStateStore,
+    greetingAction: (suspend () -> Unit)? = null,
 ) {
     val repository = state.repository
     val historyVisible = canShowChatHistory(repository)
@@ -108,6 +109,7 @@ fun ChatScreen(
     var menuOpen by remember { mutableStateOf(false) }
     var confirmDisconnect by remember { mutableStateOf(false) }
     var submitInFlight by remember { mutableStateOf(false) }
+    var greetingInFlight by remember { mutableStateOf(false) }
 
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -473,7 +475,22 @@ fun ChatScreen(
                         )
                         if (connectionState == ConnectionStatus.Connected) {
                             TextButton(
-                                onClick = { scope.launch { repository.send(greetingText) } },
+                                onClick = {
+                                    if (greetingInFlight) return@TextButton
+                                    greetingInFlight = true
+                                    scope.launch {
+                                        try {
+                                            if (greetingAction != null) {
+                                                greetingAction()
+                                            } else {
+                                                repository.send(greetingText)
+                                            }
+                                        } finally {
+                                            greetingInFlight = false
+                                        }
+                                    }
+                                },
+                                enabled = !greetingInFlight,
                                 modifier = Modifier.padding(top = 4.dp),
                             ) {
                                 Text(stringResource(R.string.chat_send_greeting))

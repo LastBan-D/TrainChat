@@ -172,6 +172,7 @@
 
     <!-- Присоединение к комнате. -->
     <string name="join_camera_denied">Без камеры QR не отсканировать. Подключитесь вручную или разрешите камеру.</string>
+    <string name="join_camera_unavailable">Камера недоступна. Введите код комнаты вручную ниже.</string>
     <string name="join_camera_permission_title">Нужен доступ к камере</string>
     <string name="join_camera_permission_body">Разрешите камеру для сканирования QR. Можно войти вручную по коду комнаты.</string>
     <string name="join_history_warning">История сообщений хранится отдельно для каждой комнаты.</string>
@@ -380,7 +381,16 @@
     <string name="connection_join_rejected_by_host">Ведущий отклонил подключение</string>
     <string name="connection_room_closed_by_host">Ведущий закрыл комнату</string>
     <string name="connection_wifi_give_up">Не удалось подключиться к сети комнаты. Проверьте, что точка доступа хоста рядом</string>
+    <string name="connection_handshake_failed">Не удалось установить соединение. Проверьте QR-код комнаты</string>
+    <string name="connection_handshake_timeout">Истекло время рукопожатия. Проверьте, что собеседник рядом</string>
     <string name="chat_load_older">Загрузить более ранние</string>
     <string name="chat_loading_older">Загрузка…</string>
     <string name="chat_older_history_error">Не удалось загрузить ранние сообщения</string>
+    <string name="startup_recovery_title">Не удалось запустить приложение</string>
+    <string name="startup_recovery_message">Не получилось подготовить хранилище и ключи. Данные не потеряны — попробуйте ещё раз.</string>
+    <string name="connection_wifi_permission">Нет доступа к Wi-Fi. Разрешите его в настройках</string>
+    <string name="connection_wifi_location_off">Включите определение местоположения, чтобы создать точку доступа</string>
+    <string name="connection_wifi_off">Включите Wi-Fi и повторите попытку</string>
+    <string name="connection_wifi_invalid">Не удалось настроить сеть комнаты. Проверьте данные комнаты</string>
+    <string name="connection_wifi_failed">Не удалось настроить Wi-Fi. Попробуйте ещё раз</string>
 </resources>

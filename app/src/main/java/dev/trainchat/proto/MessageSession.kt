@@ -115,6 +115,9 @@ class MessageSession(
     /** Ранний RoomParticipants до Welcome: не теряем, отдаём сразу после Welcome. */
     private var pendingRoster: RoomParticipants? = null
 
+    /** Welcome, пришедший до публикации пира в run(): применяем при назначении _peer. */
+    private var pendingWelcome: Welcome? = null
+
     fun start() {
         if (job != null) return
         job = scope.launch { run() }
@@ -191,6 +194,10 @@ class MessageSession(
                 }
 
                 _peer.value = peer
+                pendingWelcome?.let {
+                    pendingWelcome = null
+                    applyWelcome(it)
+                }
                 _state.value = MessageSessionState.Ready
 
                 inbound.join()
@@ -304,11 +311,7 @@ class MessageSession(
             }
 
             is Welcome -> {
-                _welcomeReceived.value = true
-                pendingRoster?.let {
-                    pendingRoster = null
-                    _roster.emit(it)
-                }
+                if (_peer.value != null) applyWelcome(message) else pendingWelcome = message
             }
 
             is MediaUpdate -> {
@@ -329,6 +332,23 @@ class MessageSession(
             is RoomParticipants -> handleRoster(message)
 
             else -> _messages.emit(message)
+        }
+    }
+
+    /**
+     * Актуальное медиа хоста из Welcome применяем до публикации готовности:
+     * Hello нёс снимок на момент подключения, за одобрение медиа могло смениться.
+     * copy() сохраняет id/signingKey/authToken из Hello.
+     */
+    private suspend fun applyWelcome(message: Welcome) {
+        _peer.value = _peer.value?.copy(
+            name = message.deviceName.take(MAX_DEVICE_NAME_CHARS),
+            media = message.media,
+        )
+        _welcomeReceived.value = true
+        pendingRoster?.let {
+            pendingRoster = null
+            _roster.emit(it)
         }
     }
 

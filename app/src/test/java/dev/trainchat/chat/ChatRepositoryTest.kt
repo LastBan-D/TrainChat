@@ -617,6 +617,69 @@ class ChatRepositoryTest {
     }
 
     @Test
+    fun `host resends unacknowledged message when same guest returns after hosting`() = runTest {
+        val transport = FakeTransport()
+        var peer: String? = "guestA|keyA"
+        var nextId = 0
+        val repository = ChatRepository(
+            transport = transport,
+            scope = backgroundScope,
+            clock = { 1_000L },
+            newId = { "queued-${++nextId}" },
+            currentPeerKey = { peer },
+        )
+        repository.start()
+        runCurrent()
+
+        transport.failNextSend = true
+        repository.send("queued for guest A")
+        assertEquals(MessageStatus.Failed, repository.messages.value.single().status)
+        assertEquals("guestA|keyA", repository.messages.value.single().recipientKey)
+
+        // Хост остался один: Hosting сдвинул границу сессии вперёд.
+        peer = null
+        repository.retryFailed(sinceMillis = 5_000L)
+        assertTrue(transport.sent.none { it is ChatMessageWire })
+
+        // Вернулся тот же одобренный гость (тот же id и ключ подписи).
+        peer = "guestA|keyA"
+        repository.retryFailed(sinceMillis = 5_000L)
+        assertEquals(1, transport.sent.filterIsInstance<ChatMessageWire>().count { it.id == "queued-1" })
+        assertEquals(MessageStatus.Sent, repository.messages.value.single().status)
+    }
+
+    @Test
+    fun `host does not resend previous guests messages to new approved guest`() = runTest {
+        val transport = FakeTransport()
+        var peer: String? = "guestA|keyA"
+        var nextId = 0
+        val repository = ChatRepository(
+            transport = transport,
+            scope = backgroundScope,
+            clock = { 1_000L },
+            newId = { "queued-${++nextId}" },
+            currentPeerKey = { peer },
+        )
+        repository.start()
+        runCurrent()
+
+        transport.failNextSend = true
+        repository.send("only for guest A")
+        assertEquals(MessageStatus.Failed, repository.messages.value.single().status)
+
+        // Гость A ушёл, хост одобрил другого гостя B.
+        peer = "guestB|keyB"
+        repository.retryFailed(sinceMillis = 5_000L)
+
+        assertTrue(
+            "message addressed to guest A must not leak to guest B",
+            transport.sent.none { it is ChatMessageWire },
+        )
+        assertEquals(MessageStatus.Failed, repository.messages.value.single().status)
+        assertEquals("guestA|keyA", repository.messages.value.single().recipientKey)
+    }
+
+    @Test
     fun `typing is sent and remote typing expires`() = runTest {
         val transport = FakeTransport()
         val repository = ChatRepository(transport, backgroundScope, clock = { 0L })
@@ -709,6 +772,36 @@ class ChatRepositoryTest {
     }
 
     @Test
+    fun `edit with different signing key cannot modify historical message`() = runTest {
+        val transport = FakeTransport()
+        val repository = ChatRepository(transport, backgroundScope)
+        repository.start()
+        runCurrent()
+
+        transport.deliver(
+            ChatMessageWire(
+                id = "hist",
+                text = "original",
+                sentAtMillis = 1L,
+                senderId = "peer",
+                senderKey = "key-original",
+            ),
+        )
+        runCurrent()
+        assertEquals("key-original", repository.messages.value.single().senderKey)
+
+        // Тот же заявленный senderId, но другой ключ подписи текущего участника.
+        // В production такой вход возможен после смены сессии: верификация идёт
+        // по текущему ключу, а senderKey записи в истории не сравнивается.
+        transport.deliver(
+            ChatEdit(id = "hist", text = "hacked", senderId = "peer", senderKey = "key-attacker"),
+        )
+        runCurrent()
+
+        assertEquals("original", repository.messages.value.single().text)
+    }
+
+    @Test
     fun `incoming delete removes message locally`() = runTest {
         val transport = FakeTransport()
         val repository = ChatRepository(transport, backgroundScope)
@@ -721,6 +814,52 @@ class ChatRepositoryTest {
         runCurrent()
 
         assertTrue(repository.messages.value.isEmpty())
+    }
+
+    @Test
+    fun `deleting unread incoming message decreases unread count`() = runTest {
+        val transport = FakeTransport()
+        val repository = ChatRepository(transport, backgroundScope)
+        repository.start()
+        runCurrent()
+
+        transport.deliver(ChatMessageWire(id = "m1", text = "удалится", sentAtMillis = 1L, senderId = "peer"))
+        runCurrent()
+        assertEquals(1, repository.unread.value)
+        assertEquals(MessageStatus.Delivered, repository.messages.value.single().status)
+
+        transport.deliver(ChatDelete(id = "m1", senderId = "peer"))
+        runCurrent()
+
+        assertTrue(repository.messages.value.isEmpty())
+        assertEquals(0, repository.unread.value)
+    }
+
+    @Test
+    fun `delete with different signing key preserves historical message`() = runTest {
+        val transport = FakeTransport()
+        val repository = ChatRepository(transport, backgroundScope)
+        repository.start()
+        runCurrent()
+
+        transport.deliver(
+            ChatMessageWire(
+                id = "hist",
+                text = "original",
+                sentAtMillis = 1L,
+                senderId = "peer",
+                senderKey = "key-original",
+            ),
+        )
+        runCurrent()
+        assertEquals(1, repository.messages.value.size)
+
+        transport.deliver(
+            ChatDelete(id = "hist", senderId = "peer", senderKey = "key-attacker"),
+        )
+        runCurrent()
+
+        assertEquals("original", repository.messages.value.single().text)
     }
 
     @Test
@@ -783,6 +922,59 @@ class ChatRepositoryTest {
     }
 
     @Test
+    fun `lost read receipt is resent on reconnect`() = runTest {
+        val transport = FakeTransport()
+        val repository = ChatRepository(transport, backgroundScope)
+        repository.start()
+        runCurrent()
+
+        transport.deliver(
+            ChatMessageWire(id = "peer-1", text = "привет", sentAtMillis = 1L, senderId = "peer"),
+        )
+        runCurrent()
+        repository.markRead()
+        runCurrent()
+        assertEquals(MessageStatus.Read, repository.messages.value.single().status)
+        assertEquals(
+            1,
+            transport.sent.filterIsInstance<ChatAck>().count { it.id == "peer-1" && it.read },
+        )
+
+        // Единственный ack потерялся: локально уже Read, обычный markRead молчит.
+        repository.resendReadReceipts()
+        runCurrent()
+
+        assertEquals(
+            2,
+            transport.sent.filterIsInstance<ChatAck>().count { it.id == "peer-1" && it.read },
+        )
+    }
+
+    @Test
+    fun `duplicate wire after read replies with read ack`() = runTest {
+        val transport = FakeTransport()
+        val repository = ChatRepository(transport, backgroundScope)
+        repository.start()
+        runCurrent()
+
+        val wire = ChatMessageWire(id = "peer-1", text = "привет", sentAtMillis = 1L, senderId = "peer")
+        transport.deliver(wire)
+        runCurrent()
+        repository.markRead()
+        runCurrent()
+        transport.sent.clear()
+
+        transport.deliver(wire)
+        runCurrent()
+
+        assertEquals(1, repository.messages.value.size)
+        assertEquals(
+            1,
+            transport.sent.filterIsInstance<ChatAck>().count { it.id == "peer-1" && it.read },
+        )
+    }
+
+    @Test
     fun `repeated reaction from the same sender counts once`() = runTest {
         val transport = FakeTransport()
         val repository = ChatRepository(transport, backgroundScope)
@@ -800,6 +992,26 @@ class ChatRepositoryTest {
         )
         transport.deliver(reaction)
         transport.deliver(reaction)
+        runCurrent()
+
+        assertEquals(1, repository.messages.value.single().reactions["👍"])
+    }
+
+    @Test
+    fun `repeated local reaction counts once`() = runTest {
+        val transport = FakeTransport()
+        val repository = ChatRepository(
+            transport = transport,
+            scope = backgroundScope,
+            clock = { 1_000L },
+            newId = { "mine-1" },
+        )
+        repository.start()
+        runCurrent()
+
+        val sent = checkNotNull(repository.send("привет"))
+        assertTrue(repository.react(sent.id, "👍"))
+        repository.react(sent.id, "👍")
         runCurrent()
 
         assertEquals(1, repository.messages.value.single().reactions["👍"])
@@ -842,14 +1054,15 @@ class ChatRepositoryTest {
             repository.messages.value.first { it.id == "m5" }.reactions["👍"],
         )
 
-        // Ключ вытеснен флудом — при повторной доставке снова считается новым.
+        // Ключ вытеснен из in-memory кэша, но сохранён в самой записи:
+        // повторная доставка по-прежнему не накручивает счётчик.
         transport.deliver(
             dev.trainchat.proto.Reaction(messageId = "m0", emoji = "👍", senderId = "peer-0"),
         )
         runCurrent()
         assertEquals(
-            "вытесненный ключ снова считается новым",
-            2,
+            "вытеснение кэша не приводит к повторному счёту",
+            1,
             repository.messages.value.first { it.id == "m0" }.reactions["👍"],
         )
     }

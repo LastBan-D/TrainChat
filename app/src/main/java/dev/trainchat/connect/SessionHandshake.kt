@@ -23,6 +23,9 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 
+/** Таймаут Hello: ретраится как IOException, на карточке показывается локализованно. */
+internal class ProtocolHandshakeTimeoutException(cause: Throwable) : IOException("protocol handshake timeout", cause)
+
 /** Устанавливает защищённый канал и проверяет Hello до решений о допуске в комнату. */
 internal class SessionHandshake(private val scope: CoroutineScope, private val identity: DeviceIdentity) {
     private val workDispatcher: CoroutineDispatcher =
@@ -75,7 +78,7 @@ internal class SessionHandshake(private val scope: CoroutineScope, private val i
                 session.state.first { it == MessageSessionState.Ready || it == MessageSessionState.Failed }
             }
         } catch (timeout: TimeoutCancellationException) {
-            throw IOException("Истекло время рукопожатия протокола", timeout)
+            throw ProtocolHandshakeTimeoutException(timeout)
         }
         if (ready != MessageSessionState.Ready) {
             throw ConnectionRejectedException("Несовместимая версия протокола или отказ собеседника")

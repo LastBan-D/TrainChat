@@ -71,7 +71,12 @@ internal suspend fun bindPlaybackSyncEvents(
                 reason == Player.PLAY_WHEN_READY_CHANGE_REASON_REMOTE
             if (connection.isHost) {
                 publishImmediately(player.currentPosition)
-            } else if (localCommand && !RemoteControlGuard.shouldSuppress(player.currentPosition)) {
+            } else if (localCommand &&
+                !RemoteControlGuard.shouldSuppress(
+                    player.currentPosition,
+                    kind = RemoteControlGuard.Kind.PLAY_STATE,
+                )
+            ) {
                 // Explicit play from the notification/shade in the background lifts the
                 // background pause; otherwise the guest command disappears before UI return.
                 if (playWhenReady && sync.backgroundPaused) sync.backgroundPaused = false
@@ -117,7 +122,10 @@ internal suspend fun bindPlaybackSyncEvents(
                     publishImmediately(newPosition.positionMs)
                 }
 
-                PlaybackSeekRoute.GuestCommand -> if (!RemoteControlGuard.shouldSuppress(newPosition.positionMs) &&
+                PlaybackSeekRoute.GuestCommand -> if (!RemoteControlGuard.shouldSuppress(
+                        newPosition.positionMs,
+                        kind = RemoteControlGuard.Kind.SEEK,
+                    ) &&
                     mediaAllowed()
                 ) {
                     sync.noteLocalChange()

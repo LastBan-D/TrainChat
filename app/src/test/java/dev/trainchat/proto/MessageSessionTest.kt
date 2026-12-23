@@ -250,6 +250,48 @@ class MessageSessionTest {
     }
 
     @Test
+    fun `welcome refreshes media changed during approval`() = runTest {
+        val pair = FakeLinkPair.create()
+        val old = MediaInfo(
+            name = "old.mp4",
+            sizeBytes = 1_000_000L,
+            durationMs = 60_000L,
+            sha256 = "a".repeat(64),
+        )
+        val host = MessageSession(
+            channel = pair.a,
+            local = DeviceInfo(Role.HOST, "Pixel 7", media = old, id = "host"),
+            scope = backgroundScope,
+            workDispatcher = UnconfinedTestDispatcher(testScheduler),
+        )
+        val guest = MessageSession(
+            channel = pair.b,
+            local = DeviceInfo(Role.GUEST, "Galaxy S23", id = "guest"),
+            scope = backgroundScope,
+            workDispatcher = UnconfinedTestDispatcher(testScheduler),
+        )
+
+        host.start()
+        guest.start()
+        runCurrent()
+        // Hello несёт снимок медиа на момент подключения.
+        assertEquals(old, guest.peer.value?.media)
+        val helloSigningKey = guest.peer.value?.signingKey
+        assertTrue(!helloSigningKey.isNullOrBlank())
+
+        // За время одобрения хост подготовил/сменил другое видео.
+        val new = old.copy(name = "new.mp4", sha256 = "b".repeat(64))
+        host.send(Welcome(deviceName = "Pixel 7", media = new))
+        runCurrent()
+
+        assertTrue(guest.welcomeReceived.value)
+        assertEquals(new, guest.peer.value?.media)
+        assertEquals("Pixel 7", guest.peer.value?.name)
+        assertEquals("host", guest.peer.value?.id)
+        assertEquals(helloSigningKey, guest.peer.value?.signingKey)
+    }
+
+    @Test
     fun `protocol error from peer fails the session`() = runTest {
         val pair = FakeLinkPair.create()
         val session = MessageSession(

@@ -4,6 +4,7 @@ import androidx.annotation.VisibleForTesting
 import dev.trainchat.crypto.DeviceIdentity
 import dev.trainchat.crypto.SoftwareDeviceIdentity
 import dev.trainchat.diag.DiagnosticsLog
+import dev.trainchat.model.hasIncompleteImage
 import dev.trainchat.proto.ChatAck
 import dev.trainchat.proto.ChatDelete
 import dev.trainchat.proto.ChatEdit
@@ -77,6 +78,8 @@ class ChatRepository(
     internal val olderPageGate: (suspend () -> Unit)? = null,
     /** Локализованный текст системных событий; в проде — строки из resources. */
     private val systemText: (dev.trainchat.proto.SystemEventKind, String?) -> String = ChatInbox::defaultSystemText,
+    /** Identity of the peer currently in the room; tags queued outgoing records. */
+    private val currentPeerKey: () -> String? = { null },
 ) : ChatNotificationState {
     init {
         require(maxTrackedIds > 0) { "maxTrackedIds должен быть положительным" }
@@ -294,14 +297,23 @@ class ChatRepository(
                 session: ChatSessionSnapshot,
                 messageId: String,
                 emoji: String,
-            ): Boolean = mutateRecord(session, messageId) { current ->
+                key: String,
+            ): Boolean = stateMutex.withLock {
+                if (!isCurrentSession(session)) return@withLock false
+                val current = findMessageInSession(session, messageId) ?: return@withLock false
+                if (key in current.reactionKeys) return@withLock true
                 val reactions = current.reactions.toMutableMap()
                 reactions[emoji] = (reactions[emoji] ?: 0) + 1
-                current.copy(reactions = reactions)
+                val updated = current.copy(
+                    reactions = reactions,
+                    reactionKeys = current.reactionKeys + key,
+                )
+                applyRecordUpdateLocked(session, updated)
             }
 
             override suspend fun removeMessage(session: ChatSessionSnapshot, id: String): Boolean = stateMutex.withLock {
                 if (!isCurrentSession(session)) return@withLock false
+                val target = findMessageInSession(session, id)
                 val inWindow = _messages.value.any { it.id == id }
                 val next = _messages.value.filterNot { it.id == id }
                 if (!commitChange(session, next, deletes = setOf(id))) return@withLock false
@@ -309,6 +321,10 @@ class ChatRepository(
                     this@ChatRepository.removeMessage(id)
                 } else {
                     inbox.removePendingImage(id)
+                }
+                // Удаление непрочитанного входящего обязано снять бейдж.
+                if (target?.isUnreadIncoming() == true) {
+                    _unread.value = (_unread.value - 1).coerceAtLeast(0)
                 }
                 true
             }
@@ -329,7 +345,9 @@ class ChatRepository(
                 session: ChatSessionSnapshot,
                 messageId: String,
                 base64: String,
-            ): Boolean = mutateRecord(session, messageId) { it.copy(imageBase64 = base64) }
+            ): Boolean = mutateRecord(session, messageId) {
+                it.copy(imageBase64 = base64, imagePending = false)
+            }
         },
     )
 
@@ -405,7 +423,9 @@ class ChatRepository(
     private suspend fun findMessageInSession(session: ChatSessionSnapshot, id: String): ChatMessage? {
         if (!isCurrentSession(session)) return null
         _messages.value.firstOrNull { it.id == id }?.let { return it }
-        if (history.isPendingMode()) return null
+        // Even in pending mode the base paged record is authoritative for
+        // duplicates: ignoring it would let a retried incoming record overwrite
+        // a stored Read status or a completed photo attachment on flush.
         val paged = store?.pagedStoreOrNull ?: return null
         val room = session.roomId ?: return null
         val found = withContext(storageDispatcher) { paged.findById(room, id) } ?: return null
@@ -540,6 +560,24 @@ class ChatRepository(
         history.activateRoom()
     }
 
+    /**
+     * Активирует комнату и запускает retry/resend только после того, как
+     * история этого же поколения опубликована (или упала в pending-режим).
+     * Иначе Connected-ветка могла выбрать очередь до загрузки окна.
+     */
+    fun activateRoomAndResume(sinceMillis: Long) {
+        val room = roomId
+        history.activateRoom()
+        if (room == null) return
+        val generation = historyGeneration
+        scope.launch {
+            history.awaitRoomLoad(room, generation)
+            if (roomId != room || historyGeneration != generation || !isChatReady()) return@launch
+            retryFailed(sinceMillis)
+            resendReadReceipts()
+        }
+    }
+
     /** @return отправленное сообщение с итоговым статусом либо null для пустой/слишком длинной строки. */
     /**
      * Быстрый ответ принадлежит только той комнате, которая активна в этой
@@ -566,6 +604,7 @@ class ChatRepository(
             replyTo = replyTo,
             senderId = localId,
             senderName = safeLocalName,
+            recipientKey = currentPeerKey(),
         )
         val committed = stateMutex.withLock {
             if (!isCurrentSession(session)) return@withLock false
@@ -626,6 +665,7 @@ class ChatRepository(
             imageBase64 = base64,
             senderId = localId,
             senderName = safeLocalName,
+            recipientKey = currentPeerKey(),
         )
         val committed = stateMutex.withLock {
             if (!isCurrentSession(session)) return@withLock false
@@ -707,39 +747,88 @@ class ChatRepository(
             if (paged != null && !history.isPendingMode()) {
                 if (room == null) return@withLock null
                 val windowIncoming = _messages.value.filter { it.isUnreadIncoming() }
-                val ackTargets = windowIncoming
+                // Неполные фото не помечаем прочитанными: признак ожидаемого
+                // вложения хранится в самой записи (и переживает reopen/страницу).
+                val complete = windowIncoming.filterNot { it.hasIncompleteImage }
+                val ackTargets = complete
                     .filter { inbox.wasReceived(it.id) }
                     .mapNotNull { message -> message.senderId?.takeIf { it.isNotBlank() }?.let { message.id to it } }
-                val saved = history.markAllReadPaged(room, session.generation)
+                val readIds = complete.map { it.id }.toSet()
+                val allComplete = complete.size == windowIncoming.size
+                val saved = if (allComplete) {
+                    history.markAllReadPaged(room, session.generation)
+                } else {
+                    history.markReadPaged(room, session.generation, readIds)
+                }
                 if (!saved || !isCurrentSession(session)) return@withLock null
                 historyRevision += 1
-                _messages.value = _messages.value.map(::markMessageRead)
-                _unread.value = 0
+                _messages.value = _messages.value.map {
+                    if (it.id in readIds) it.copy(status = MessageStatus.Read) else it
+                }
+                // Частично: непрочитанные вне окна остаются в счётчике (дельта).
+                // Полностью: store пометил всю комнату, кроме неполных фото —
+                // их остаток берём из индекса, а не обнуляем слепо.
+                _unread.value = if (allComplete) {
+                    history.unreadCountPaged(room, session.generation) ?: 0
+                } else {
+                    (_unread.value - readIds.size).coerceAtLeast(0)
+                }
                 room to ackTargets
             } else {
                 val toAck = _messages.value.filter { it.isUnreadIncoming() }
-                val ackTargets = toAck
+                val complete = toAck.filterNot { it.hasIncompleteImage }
+                val ackTargets = complete
                     .filter { inbox.wasReceived(it.id) }
                     .mapNotNull { message -> message.senderId?.takeIf { it.isNotBlank() }?.let { message.id to it } }
-                val readIds = toAck.map { it.id }.toSet()
+                val readIds = complete.map { it.id }.toSet()
                 val next = _messages.value.map { if (it.id in readIds) it.copy(status = MessageStatus.Read) else it }
                 if (
                     !commitChange(
                         session,
                         next,
                         upserts = next.filter { it.id in readIds },
-                        markAllRead = true,
+                        // Room-wide только если исключённых неполных фото нет:
+                        // иначе overlay на flush пометил бы и их.
+                        markAllRead = complete.size == toAck.size,
                         markReadIds = readIds,
                     )
                 ) {
                     return@withLock null
                 }
                 _messages.value = next
-                _unread.value = 0
+                _unread.value = _messages.value.count { it.isUnreadIncoming() }
                 room to ackTargets
             }
         }
         ackBatch?.let { (room, targets) -> sendReadAcks(room, targets) }
+    }
+
+    /**
+     * Восстановить потерянное подтверждение прочтения после переподключения:
+     * локально сообщение уже Read, поэтому обычный markRead() его не видит.
+     */
+    suspend fun resendReadReceipts() {
+        val ackBatch = stateMutex.withLock {
+            if (!isChatReady()) return@withLock null
+            val session = captureSession() ?: return@withLock null
+            val paged = store?.pagedStoreOrNull
+            val room = session.roomId
+            val storedTargets = if (paged != null && room != null && !history.isPendingMode()) {
+                withContext(storageDispatcher) { paged.findReadReceiptTargets(room) }
+            } else {
+                emptyList()
+            }
+            val memoryTargets = _messages.value
+                .filter {
+                    !it.isMine &&
+                        !it.isSystem &&
+                        it.status == MessageStatus.Read &&
+                        !it.hasIncompleteImage
+                }
+                .mapNotNull { message -> message.senderId?.takeIf { it.isNotBlank() }?.let { message.id to it } }
+            (memoryTargets + storedTargets).distinctBy { it.first } to session.roomId
+        }
+        ackBatch?.let { (targets, room) -> sendReadAcks(room, targets) }
     }
 
     private suspend fun sendReadAcks(room: String?, ackTargets: List<Pair<String, String>>) {
@@ -857,19 +946,31 @@ class ChatRepository(
     suspend fun retryFailed(sinceMillis: Long = 0L) {
         val session = captureSession() ?: return
         val paged = store?.pagedStoreOrNull
-        val ids = if (paged != null && !history.isPendingMode()) {
-            val room = session.roomId ?: return
-            withContext(storageDispatcher) { paged.findRetryableMine(room, sinceMillis) }.map { it.id }
+        val room = session.roomId
+        val recipient = currentPeerKey()
+        val retryableStatuses = setOf(
+            MessageStatus.Failed,
+            MessageStatus.Sending,
+            MessageStatus.Sent,
+            MessageStatus.Delivered,
+        )
+        val inMemoryIds = _messages.value
+            .filter {
+                it.isMine &&
+                    it.status in retryableStatuses &&
+                    (it.sentAtMillis >= sinceMillis || (recipient != null && it.recipientKey == recipient))
+            }
+            .map { it.id }
+        val storedIds = if (paged != null && room != null) {
+            withContext(storageDispatcher) {
+                paged.findRetryableMine(room, sinceMillis, recipient)
+            }.filter { it.status in retryableStatuses }.map { it.id }
         } else {
-            _messages.value
-                .filter {
-                    it.isMine &&
-                        it.status in setOf(MessageStatus.Failed, MessageStatus.Sending) &&
-                        it.sentAtMillis >= sinceMillis
-                }
-                .map { it.id }
+            emptyList()
         }
-        ids.forEach { id ->
+        // Pending/overlay-режим: очередь может лежать и в базовом хранилище, и
+        // в окне. Объединяем оба источника, не теряя записи до публикации истории.
+        (inMemoryIds + storedIds).distinct().forEach { id ->
             if (isCurrentSession(session)) retryInSession(id, session)
         }
     }
@@ -883,15 +984,25 @@ class ChatRepository(
     @Suppress("ReturnCount")
     private suspend fun retryInSession(id: String, session: ChatSessionSnapshot): Boolean {
         if (!isCurrentSession(session)) return false
-        val message = findMessageInSession(session, id) ?: return false
-        if (!message.isMine || message.status !in setOf(MessageStatus.Failed, MessageStatus.Sending)) return false
-        if (message.imageBase64?.let { image ->
+        val found = findMessageInSession(session, id) ?: return false
+        if (!found.isMine ||
+            found.status !in setOf(
+                MessageStatus.Failed,
+                MessageStatus.Sending,
+                MessageStatus.Sent,
+                MessageStatus.Delivered,
+            )
+        ) {
+            return false
+        }
+        if (found.imageBase64?.let { image ->
                 !withContext(imageDispatcher) { imageValidator(image) }
             } == true
         ) {
             return false
         }
 
+        val message = assignRecipientIfMissing(session, found)
         if (!startRetryStatus(session, id)) return false
         try {
             if (message.imageBase64 != null) {
@@ -974,6 +1085,9 @@ class ChatRepository(
             if (!commitChange(session, next, deletes = setOf(id))) return@withLock null
             if (before.any { it.id == id }) _messages.value = next
             inbox.removePendingImage(id)
+            if (!current.isMine && current.isUnreadIncoming()) {
+                _unread.value = (_unread.value - 1).coerceAtLeast(0)
+            }
             current
         } ?: return false
         if (message.isMine) {
@@ -1001,18 +1115,32 @@ class ChatRepository(
     suspend fun react(id: String, emoji: String): Boolean {
         val session = captureSession() ?: return false
         if (emoji.isBlank() || emoji.length > 8) return false
+        val reactionKey = "$localId|$id|$emoji"
+        var alreadyReacted = false
         val committed = stateMutex.withLock {
             if (!isCurrentSession(session)) return@withLock false
             val current = findMessageInSession(session, id) ?: return@withLock false
+            // Повторная локальная реакция: успех без инкремента и без провода —
+            // иначе счётчик расходится с собеседником. Проверяем сохранённый
+            // ключ в записи: он переживает reopen/смену комнаты/вытеснение кэша.
+            if (reactionKey in current.reactionKeys || inbox.hasLocalReaction(id, emoji)) {
+                alreadyReacted = true
+                return@withLock true
+            }
             val reactions = current.reactions.toMutableMap()
             reactions[emoji] = (reactions[emoji] ?: 0) + 1
-            val updated = current.copy(reactions = reactions)
+            val updated = current.copy(
+                reactions = reactions,
+                reactionKeys = current.reactionKeys + reactionKey,
+            )
             val inWindow = _messages.value.any { it.id == id }
             val next = if (inWindow) _messages.value.map { if (it.id == id) updated else it } else _messages.value
             if (!commitChange(session, next, upserts = listOf(updated))) return@withLock false
+            inbox.rememberLocalReaction(id, emoji)
             if (inWindow) _messages.value = next
             true
         }
+        if (alreadyReacted) return true
         if (!committed) return false
         return try {
             ensureCurrentSession(session)
@@ -1022,10 +1150,14 @@ class ChatRepository(
             ensureCurrentSession(session)
             true
         } catch (cancelled: CancellationException) {
-            withContext(NonCancellable) { rollbackReaction(session, id, emoji) }
+            withContext(NonCancellable) {
+                rollbackReaction(session, id, emoji, reactionKey)
+                inbox.forgetLocalReaction(id, emoji)
+            }
             throw cancelled
         } catch (_: Throwable) {
-            rollbackReaction(session, id, emoji)
+            rollbackReaction(session, id, emoji, reactionKey)
+            inbox.forgetLocalReaction(id, emoji)
             false
         }
     }
@@ -1050,14 +1182,14 @@ class ChatRepository(
         }
     }
 
-    private suspend fun rollbackReaction(session: ChatSessionSnapshot, id: String, emoji: String) {
+    private suspend fun rollbackReaction(session: ChatSessionSnapshot, id: String, emoji: String, key: String) {
         stateMutex.withLock {
             if (!isCurrentSession(session)) return@withLock
             val current = findMessageInSession(session, id) ?: return@withLock
             val count = current.reactions[emoji] ?: return@withLock
             val reactions = current.reactions.toMutableMap()
             if (count <= 1) reactions.remove(emoji) else reactions[emoji] = count - 1
-            val reverted = current.copy(reactions = reactions)
+            val reverted = current.copy(reactions = reactions, reactionKeys = current.reactionKeys - key)
             val inWindow = _messages.value.any { it.id == id }
             val next = if (inWindow) _messages.value.map { if (it.id == id) reverted else it } else _messages.value
             if (!commitChange(session, next, upserts = listOf(reverted))) return@withLock
@@ -1097,7 +1229,7 @@ class ChatRepository(
         }
         MessageStatus.Failed -> if (current == MessageStatus.Sending) MessageStatus.Failed else null
         MessageStatus.Sending -> when (current) {
-            MessageStatus.Failed, MessageStatus.Sending -> MessageStatus.Sending
+            MessageStatus.Failed, MessageStatus.Sending, MessageStatus.Sent -> MessageStatus.Sending
             else -> null
         }
     }
@@ -1124,10 +1256,35 @@ class ChatRepository(
         next
     }
 
+    private suspend fun assignRecipientIfMissing(
+        session: ChatSessionSnapshot,
+        message: ChatMessage,
+    ): ChatMessage {
+        if (message.recipientKey != null) return message
+        val recipient = currentPeerKey() ?: return message
+        return stateMutex.withLock {
+            if (!isCurrentSession(session)) return@withLock message
+            val current = findMessageInSession(session, message.id) ?: return@withLock message
+            if (current.recipientKey != null) return@withLock current
+            val updated = current.copy(recipientKey = recipient)
+            if (applyRecordUpdateLocked(session, updated)) updated else message
+        }
+    }
+
     private suspend fun startRetryStatus(session: ChatSessionSnapshot, id: String): Boolean = stateMutex.withLock {
         if (!isCurrentSession(session)) return@withLock false
         val current = findMessageInSession(session, id) ?: return@withLock false
-        if (current.status != MessageStatus.Failed && current.status != MessageStatus.Sending) return@withLock false
+        if (current.status == MessageStatus.Delivered) {
+            // Re-send without downgrading: a duplicate lets the receiver confirm
+            // its stored Read receipt (or delivered state) without changing status.
+            return@withLock true
+        }
+        if (current.status != MessageStatus.Failed &&
+            current.status != MessageStatus.Sending &&
+            current.status != MessageStatus.Sent
+        ) {
+            return@withLock false
+        }
         if (current.status == MessageStatus.Sending) return@withLock true
         applyRecordUpdateLocked(session, current.copy(status = MessageStatus.Sending))
     }

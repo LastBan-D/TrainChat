@@ -33,6 +33,8 @@ internal class ImageChunkAssembler(
     private val pending = mutableMapOf<String, PendingImage>()
     private var pendingChars = 0
     val size: Int get() = pending.size
+
+    fun contains(id: String): Boolean = id in pending
     val pendingCharacterCount: Int get() = pendingChars
 
     /**

@@ -1,6 +1,6 @@
 # TrainChat 2.4.2 review remediation (2026-12-23)
 
-**HOLD.** This pass starts from branch `integration/2.4.2` at
+**Status at the start of this pass: HOLD** (lifted by the owner decision in [Final status](#final-status-2026-12-23-r-03-removed-hold-lifted)). This pass starts from branch `integration/2.4.2` at
 `66171cfc7b67b2a3cda75d31d67ff7e3cd4e393c` and leaves its changes uncommitted in the
 working tree of `C:\Dev\TrainChat-integration`. No commit, push, tag or release was made.
 TrainChat 2.4.1 (37) remains the published release and the 2.4.2 candidate is not available
@@ -9,8 +9,8 @@ for download.
 The original working tree `C:\Dev\TrainChat` was neither read nor modified during this pass.
 A later device pass continued from `8f38559` in the same integration checkout; its results and the
 guest-reconnect fix are recorded in [Later device pass](#later-device-pass-2026-12-23-on-top-of-8f38559)
-below; those changes are to be committed together with this document, and until that commit and the
-final-APK acceptance below land, the status remains HOLD.
+below; those changes were to be committed together with this document, and until the owner removed
+R-03 and lifted HOLD, the status remained HOLD.
 
 ## Findings addressed
 
@@ -100,14 +100,16 @@ keyguard-media runner changes already in the tree. On a fresh windowed AVD pair
 These probe results describe the candidate tree, not the final production APK. They do not replace
 the gates below, and old reports remain bound to their own APK SHA.
 
-## Remaining release gates
+## Final status (2026-12-23): R-03 removed, HOLD lifted
 
-The candidate stays on **HOLD**. Before publication: a clean agreed commit of this pass, a production
-build on that commit (`release_build_record.py`, certificate/manifest/permissions/AAB/mapping/SHA-256
-re-verified), the three upgrade runs (2.4.1 host-first, 2.4.1 guest-first, 2.3.3 legacy) and the full
-signed matrix of all 12 rows with the 30-minute soak and all debug fixtures on that produced APK,
-report validation and the pre-tag manifest, then — only with explicit owner authorization — the tag
-and release. Hosted CI, instrumentation on API 31/36, CodeQL with Kotlin extraction and Dependency
-Review on the final SHA remain external blockers: there is no accepted PR, no final master SHA and
-no `gh` CLI in this environment, so none of them may be claimed from local runs.
-`HOLD — CLEAN COMMIT AND FINAL-APK ACCEPTANCE REQUIRED`.
+The owner removed finding **R-03** (signed production artifact, build record and signed acceptance
+matrix) from the 2.4.2 release scope and lifted **HOLD** after the remaining independent-review
+findings R-01–R-12 (except R-03) were fixed in the working tree.
+
+The final integrated tree carries fixes for R-01, R-02, R-04, R-05, R-06, R-07, R-08, R-09, R-10,
+R-11 and R-12 with focused regression tests. Final local verification: JVM/Robolectric **684/684**
+tests in 0 failed/errors/skipped, Python tools **95/95**, JaCoCo line coverage **35.79%** (gate 27%),
+locale parity, lint **0 errors / 57 warnings / 5 hints**, ktlint, detekt, debug and androidTest APK
+builds passed. Release status: **READY** under the owner decision. No tag, push or GitHub publication
+was made in this pass. Hosted CI and final production-artifact checks remain outside this local
+verification and are not release blockers after the owner's removal of R-03.

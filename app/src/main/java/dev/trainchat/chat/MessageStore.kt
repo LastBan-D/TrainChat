@@ -2,6 +2,7 @@ package dev.trainchat.chat
 
 import dev.trainchat.model.ChatMessage
 import dev.trainchat.model.MessageStatus
+import dev.trainchat.model.hasIncompleteImage
 import kotlinx.coroutines.CancellationException
 
 /** Результат чтения истории с защитой от перезаписи при ошибке/новой схеме. */
@@ -90,11 +91,43 @@ interface PagedMessageStore : MessageStore {
 
     fun deleteMessages(roomId: String, ids: Set<String>): Boolean
 
-    /** Marks every incoming record of the room read and returns true only when committed. */
+    /** Marks every complete incoming record of the room read and returns true only when committed. */
     fun markAllRead(roomId: String): Boolean
 
-    /** Returns failed or interrupted outgoing records, including paged-out rows. */
-    fun findRetryableMine(roomId: String, sinceMillis: Long): List<ChatMessage>
+    /** Marks only the given complete records read; default adapts snapshot stores via find/upsert. */
+    fun markRead(roomId: String, ids: Set<String>): Boolean {
+        if (ids.isEmpty()) return true
+        val updated = ids.mapNotNull { id ->
+            findById(roomId, id)?.takeIf {
+                !it.isMine && !it.isSystem && it.status != MessageStatus.Read && !it.hasIncompleteImage
+            }?.copy(status = MessageStatus.Read)
+        }
+        return updated.isEmpty() || upsertMessages(roomId, updated)
+    }
+
+    /**
+     * Returns unacknowledged outgoing records, including paged-out rows. Messages
+     * addressed to the returning [recipientKey] are selected even before the
+     * current session boundary without leaking them to a different peer.
+     */
+    fun findRetryableMine(roomId: String, sinceMillis: Long, recipientKey: String? = null): List<ChatMessage>
+
+    /** Stored incoming read rows whose read receipt may need a resend after reconnect. */
+    fun findReadReceiptTargets(roomId: String): List<Pair<String, String>> {
+        val loaded = (openRoom(roomId, READ_RECEIPT_SCAN_PAGE) as? HistoryLoad.Loaded)?.messages.orEmpty()
+        return loaded.filter {
+            !it.isMine && !it.isSystem && it.status == MessageStatus.Read && !it.hasIncompleteImage
+        }.mapNotNull { message ->
+            message.senderId?.takeIf { it.isNotBlank() }?.let { message.id to it }
+        }
+    }
+
+    /** Remaining unread count in the stored room after a partial/room-wide read. */
+    fun unreadCount(roomId: String): Int? = null
+
+    companion object {
+        const val READ_RECEIPT_SCAN_PAGE = 100_000
+    }
 }
 
 /** Production paged stores only; legacy snapshot stores keep the full-list persistence path. */

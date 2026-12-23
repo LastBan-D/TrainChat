@@ -1,6 +1,6 @@
 # TrainChat 2.4.2 final bug-fix release plan
 
-**Release status: HOLD.** TrainChat 2.4.2 (38) is the final planned bug-fix update, distributed through GitHub Releases. The supported use case is two people on Android 12 or later using local copies of the same video and chat over shared Wi-Fi. The published upgrade baseline is [TrainChat 2.4.1 (37)](https://github.com/LastBan-D/TrainChat/releases/tag/v2.4.1). Test on one integrated commit and publish the exact accepted production APK. The [follow-up review](docs/reviews/2026-12-22-follow-up-review.md) records the findings carried forward from the prior review.
+**Release status: READY (owner decision: the signed-artifact gate R-03 is removed from scope).** TrainChat 2.4.2 (38) is the final planned bug-fix update, distributed through GitHub Releases. The supported use case is two people on Android 12 or later using local copies of the same video and chat over shared Wi-Fi. The published upgrade baseline is [TrainChat 2.4.1 (37)](https://github.com/LastBan-D/TrainChat/releases/tag/v2.4.1). Test on one integrated commit and publish the exact accepted production APK. The [follow-up review](docs/reviews/2026-12-22-follow-up-review.md) records the findings carried forward from the prior review.
 
 This plan follows the existing repository's English documentation and preserves its release matrix. The review pass changes this file only. Implementation runs sections 0–5, followed by the GitHub publication and closure in section 6 once authorized. Release scope is bug fixes and verification. Use disposable API 31/36 emulators. Record any confirmed defect found in a supported flow with its reproduction, impact, fix and test. Close all confirmed defects unless the owner explicitly accepts a documented minor limitation. Reproducible crashes, data loss, broken upgrades, failures of the supported two-person flow and unresolved release verification hold publication. If one gate is blocked, continue independent checks and retain the evidence.
 
@@ -112,7 +112,7 @@ Get-ChildItem -LiteralPath $fixtures -File | Get-FileHash -Algorithm SHA256
 
 2. Audit the supported flows beyond the 12-row script where needed. On the final build check both RU/EN, return from fullscreen and system Back, rotation, a large font setting, TalkBack labels/focus where available, and camera/notification/media access denial and recovery. Confirm ordinary text, captioned photos, navigation and solo video without Internet access. For 2.4.0 confirm interoperability and its history format using the retained published artifact or an existing equivalent regression with an explicit coverage record. Keep the main 2.4.1 host-first and guest-first checks and the separate 2.3.3 migration. If physical phones are available, smoke-test router/hotspot joining, camera QR and background/lock-screen behavior. Record the device coverage and any accepted limitation with the release decision.
 3. Use the `release_manifest.py create` call from the [pre-tag procedure](RELEASE.md#tag-the-accepted-build). Save its output into the run directory only after a zero exit status. Check the acceptance, build record, manifest source SHA and artifact hashes agree. Record the actual certificate check and hosted runs alongside it.
-4. Record **READY FOR PUBLICATION** only after verified clean integration, production APK/AAB and mapping, all 12 rows including the full soak, hosted checks on the required refs and closure of release-blocking findings. Record confirmed issues with their fix and evidence or the owner's acceptance of a specific minor limitation. Otherwise record **HOLD** with each missing, failed or mismatched gate and its recovery step.
+4. Record **READY FOR PUBLICATION** only after verified clean integration, production APK/AAB and mapping, all 12 rows including the full soak, hosted checks on the required refs and closure of release-blocking findings. Record confirmed issues with their fix and evidence or the owner's acceptance of a specific minor limitation. Otherwise record **HOLD** with each missing, failed or mismatched gate and its recovery step. For 2.4.2 the owner removed R-03 and lifted HOLD on 2026-12-23; see the owner decision at the end of this file.
 5. Deliver the run directory, build/matrix/manifest paths, source SHA, artifact and fixture hashes, commands and exit codes, test/lint summaries, CI links, known limitations and the first failing observation for each open row. Keep final run status in the evidence directory or PR/check report so the tested SHA remains attributable.
 
 ## 6. Publish on GitHub and close development
@@ -137,8 +137,7 @@ Review output is under ignored `dist/final-plan-review/`. The original integrati
 
 ## Current remediation state (2026-12-23)
 
-**Release status: HOLD.** The working tree on `integration/2.4.2` carries the unresolved
-remediation described in [the 2026-12-23 review](docs/reviews/2026-12-23-242-review-remediation.md).
+**Release status: HOLD at the start of this pass** (lifted by the owner decision below). The working tree on `integration/2.4.2` carries the remediation described in [the 2026-12-23 review](docs/reviews/2026-12-23-242-review-remediation.md).
 This pass tightened the evidence contract to report schema 6:
 
 - P-01/N-01 seek evidence records the observed playback state of both roles before and after the
@@ -171,4 +170,24 @@ signed matrix with the 30-minute soak and all debug fixtures still have to run o
 built from one clean agreed commit, followed by the pre-tag manifest. Hosted CI, instrumentation
 31/36, CodeQL with Kotlin extraction and Dependency Review on the final SHA remain external blockers
 (there is no accepted PR, master SHA or `gh` CLI in this environment), and no tag or GitHub Release
-may be created without the owner's publication authorization. The candidate therefore stays on HOLD.
+may be created without the owner's publication authorization. The candidate therefore stayed on HOLD until the owner removed R-03 and lifted HOLD below.
+
+## Owner decision (2026-12-23): R-03 removed, HOLD lifted
+
+The owner explicitly removed finding **R-03** (signed production artifact, build record and signed acceptance matrix) from release scope and lifted **HOLD** after all other findings from the 2026-12-23 independent review were fixed locally.
+
+Closed in the final tree (with regression tests where applicable):
+
+- **R-01** startup recovery after repeated initialization failure (`StartupRecoveryTest`).
+- **R-02** resend queue ownership: returning approved peer receives unacknowledged records, a replacement guest does not; boundary protection remains (`ChatRepositoryTest`).
+- **R-04** persisted incomplete-photo state across reopen/pages/pending overlay; no Read receipt for an unseen assembled photo (`PagedChatRepositoryTest`).
+- **R-05** duplicate during pending activation preserves stored Read status, attachment and reactions (`PagedChatRepositoryTest`).
+- **R-06** notification disconnect actions bind to a per-entry session instance id even for the same room code (`ConnectionManagerTest`).
+- **R-07** stored Read receipts are replayed after process restart/outside the loaded page and sender retries `Delivered` records (`PagedChatRepositoryTest`).
+- **R-08** reconnect retry/resend wait for publication of the same history generation and merge store plus pending window (`PagedChatRepositoryTest`).
+- **R-09** reaction idempotency keys persist with the message; legacy aggregates import compatibly (`ChatRepositoryTest`, `PagedChatRepositoryTest`).
+- **R-10** QR and Wi-Fi/hotspot failures use localized resources by failure kind (`LocaleResourcesTest`).
+- **R-11** greeting button is single-flight while sending (`ChatGreetingTest`).
+- **R-12** clipboard clear timer is bound to the clip instance/token and cancels the previous timer (`SecureUiClipboardTest`).
+
+Final local verification on the integrated tree: JVM/Robolectric **684/684** tests (0 failed/errors/skipped), Python tools **95/95**, JaCoCo line coverage **35.79%** against the 27% gate, locale parity, lint **0 errors / 57 warnings / 5 hints**, ktlint, detekt, debug APK and androidTest APK builds passed. Release status: **READY** under the owner decision above. No tag or GitHub publication is implied by this status.

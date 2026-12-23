@@ -103,6 +103,37 @@ class BoundedRoomStoreTest {
     }
 
     @Test
+    fun `partial mark read keeps unread flag of chunk mates outside target set`() {
+        val root = File(folder.root, "chat-history")
+        val cipher = TestCipher()
+        val store = store(root, cipher)
+        val room = "room-a"
+        assertTrue(
+            store.save(
+                room,
+                listOf(
+                    message(0, isMine = true, status = MessageStatus.Sent),
+                    message(1, isMine = false, status = MessageStatus.Delivered),
+                    message(2, isMine = false, status = MessageStatus.Delivered),
+                ),
+            ),
+        )
+
+        assertTrue(store.markRead(room, setOf("m1")))
+
+        val reopened = store(root, cipher)
+        assertEquals(MessageStatus.Read, reopened.findById(room, "m1")?.status)
+        assertEquals(MessageStatus.Delivered, reopened.findById(room, "m2")?.status)
+        val loaded = reopened.openRoom(room, 10) as HistoryLoad.Loaded
+        assertEquals(1, loaded.unreadCount)
+
+        assertTrue(reopened.markAllRead(room))
+        val afterAll = store(root, cipher).openRoom(room, 10) as HistoryLoad.Loaded
+        assertEquals(0, afterAll.unreadCount)
+        assertEquals(MessageStatus.Read, store(root, cipher).findById(room, "m2")?.status)
+    }
+
+    @Test
     fun `mark all read retires old mixed chunk after rewriting unread rows`() {
         val root = File(folder.root, "chat-history")
         val room = "room-a"

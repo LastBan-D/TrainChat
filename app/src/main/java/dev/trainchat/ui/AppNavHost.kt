@@ -474,16 +474,16 @@ fun AppNavHost() {
 
     joinRequest?.let { request ->
         AlertDialog(
-            onDismissRequest = { AppGraph.connection.approveJoin(false) },
+            onDismissRequest = { AppGraph.connection.approveJoin(request, false) },
             title = { Text(stringResource(R.string.dialog_join_request_title)) },
             text = { Text(stringResource(R.string.dialog_join_request_message, request.peer.name)) },
             confirmButton = {
-                TextButton(onClick = { AppGraph.connection.approveJoin(true) }) {
+                TextButton(onClick = { AppGraph.connection.approveJoin(request, true) }) {
                     Text(stringResource(R.string.action_approve))
                 }
             },
             dismissButton = {
-                TextButton(onClick = { AppGraph.connection.approveJoin(false) }) {
+                TextButton(onClick = { AppGraph.connection.approveJoin(request, false) }) {
                     Text(stringResource(R.string.action_reject))
                 }
             },

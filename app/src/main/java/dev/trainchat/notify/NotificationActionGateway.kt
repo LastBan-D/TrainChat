@@ -6,11 +6,11 @@ object NotificationActionGateway {
     private var replyHandler: ((String, String, String, (Boolean) -> Unit) -> Unit)? = null
 
     @Volatile
-    private var disconnectHandler: (() -> Unit)? = null
+    private var disconnectHandler: ((String?) -> Unit)? = null
 
     fun register(
         reply: (String, String, String, (Boolean) -> Unit) -> Unit,
-        disconnect: () -> Unit,
+        disconnect: (String?) -> Unit,
     ) {
         replyHandler = reply
         disconnectHandler = disconnect
@@ -21,8 +21,8 @@ object NotificationActionGateway {
         if (handler == null) onResult(false) else handler(roomId, processToken, text, onResult)
     }
 
-    fun disconnect() {
-        disconnectHandler?.invoke()
+    fun disconnect(sessionId: String? = null) {
+        disconnectHandler?.invoke(sessionId)
     }
 }
 
