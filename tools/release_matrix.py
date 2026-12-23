@@ -432,11 +432,8 @@ def check_reconnect(host, guest, checks, video=None):
     playback_active = False
     if video is not None:
         for device in (host, guest):
-            if media_state(device) is None:
-                return_to_player(device)
-        if (state := media_state(host)) is None or state[0] != 3:
-            wait_until("host: TrainChat media session is not active", lambda: active_media_session(host))
-            dispatch_media(host, "play")
+            return_to_player(device)
+        start_media_playback(host)
         for device in (host, guest):
             wait_until(f"{device.serial}: media session did not start before disconnect",
                        lambda: (state := media_state(device)) and state[0] == 3, timeout=30)
@@ -470,8 +467,7 @@ def check_reconnect(host, guest, checks, video=None):
     if playback_active:
         wait_until("Guest did not adopt the host pause after reconnect",
                    lambda: (state := media_state(guest)) and state[0] == 2, timeout=30)
-        wait_until("host: TrainChat media session is not active", lambda: active_media_session(host))
-        dispatch_media(host, "play")
+        start_media_playback(host)
         for device in (host, guest):
             wait_until(f"{device.serial}: MediaSession did not resume after reconnect",
                        lambda: (state := media_state(device)) and state[0] == 3, timeout=30)
@@ -668,21 +664,35 @@ def check_chat_from_player(host, guest, photo, checks):
 
 
 def return_to_player(device):
-    for _ in range(5):
-        if device.has_label("Play", "Pause", "Select a movie"):
+    """Return to Player using one dump per action; controls may auto-hide."""
+    for _ in range(12):
+        nodes = device.window(compressed=False)
+        values = {(node.get("text") or "") for node in nodes} | {
+            (node.get("content-desc") or "") for node in nodes}
+        if values & {"Play", "Pause", "Select a movie"}:
             return
-        if device.has_label("Watch", "Open player"):
-            device.click("Watch", "Open player")
+        if values & {"Full screen", "Open library", "Diagnostics", "Sound and calibration"}:
+            device.key(4)
+            time.sleep(0.3)
             continue
-        if video_frame_marker(device):
-            # The player is already open with auto-hidden controls.
-            show_player_controls(device)
+        node = _node_by_label(nodes, "Watch", "Open player")
+        if node is not None:
+            device.tap(node)
+            time.sleep(0.4)
             continue
-        if device.has_label("Back"):
-            device.click("Back")
+        frame = next((node for node in nodes
+                      if (node.get("resource-id") or "").startswith("trainchat_video_frame_")), None)
+        if frame is not None:
+            device.tap(frame)
+            time.sleep(0.4)
+            continue
+        node = _node_by_label(nodes, "Back")
+        if node is not None:
+            device.tap(node)
+            time.sleep(0.5)
             continue
         break
-    device.label("Play", "Pause")
+    raise RuntimeError(f"{device.serial}: could not return to Player")
 
 
 def media_state(device):
@@ -714,11 +724,54 @@ def dispatch_media(device, command):
     device.key(f"KEYCODE_MEDIA_{command.upper()}")
 
 
+def _node_by_label(nodes, *labels):
+    return next((node for node in nodes
+                 if node.get("text") in labels or node.get("content-desc") in labels), None)
+
+
+def open_library(device):
+    """Reach the Library from Chat or Player using one dump per action.
+
+    Player controls auto-hide, so finding a node and dumping again before the
+    tap loses it. Every tap here uses bounds from the same dump that saw it.
+    """
+    for _ in range(15):
+        nodes = device.window(compressed=False)
+        values = {(node.get("text") or "") for node in nodes} | {
+            (node.get("content-desc") or "") for node in nodes}
+        if "Scan" in values or "Movies" in values:
+            return
+        node = _node_by_label(nodes, "Open library")
+        if node is not None:
+            device.tap(node)
+            return
+        node = _node_by_label(nodes, "More")
+        if node is not None:
+            device.tap(node)
+            time.sleep(0.4)
+            continue
+        frame = next((node for node in nodes
+                      if (node.get("resource-id") or "").startswith("trainchat_video_frame_")), None)
+        if frame is not None:
+            device.tap(frame)
+            time.sleep(0.4)
+            continue
+        node = _node_by_label(nodes, "Back")
+        if node is not None:
+            device.tap(node)
+            time.sleep(0.5)
+            continue
+        node = _node_by_label(nodes, "Watch", "Open player")
+        if node is not None:
+            device.tap(node)
+            time.sleep(0.5)
+            continue
+    raise RuntimeError(f"{device.serial}: missing Open library")
+
+
 def select_movie(device, video):
     device.grant("READ_EXTERNAL_STORAGE" if device.api == 31 else "READ_MEDIA_VIDEO")
-    # A previous row can leave the player open; the library entry lives in Chat.
-    ensure_chat_composer(device)
-    device.click("Open library")
+    open_library(device)
     if not device.has_label(video.name, video.stem):
         device.click("Scan")
     device.click(video.name, video.stem, attempts=15)
@@ -748,6 +801,22 @@ def media_snapshot(host, guest):
 
 def media_state_map(snapshot):
     return {role: state[0] for role, state in snapshot.items()}
+
+
+def start_media_playback(device):
+    """Start playback through the visible control, falling back to the verified media session."""
+    state = media_state(device)
+    if state is not None and state[0] == 3:
+        return
+    show_player_controls(device)
+    if device.has_label("Play"):
+        device.click("Play")
+    else:
+        wait_until(f"{device.serial}: TrainChat media session is not active",
+                   lambda: active_media_session(device))
+        dispatch_media(device, "play")
+    wait_until(f"{device.serial}: playback did not start",
+               lambda: (state := media_state(device)) is not None and state[0] == 3, timeout=30)
 
 
 def media_position_map(snapshot):

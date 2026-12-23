@@ -7,11 +7,12 @@ import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
+from unittest import mock
 
 from release_matrix import (
     Evidence, ROLES, ROWS, ScenarioIncomplete, attach_upgrades, combine_runs, dispatch_media,
-    keyguard_privacy_verdict, keyguard_states, measure_storage, message_status, prepare_keyguard,
-    restore_keyguard, send_remote_reply,
+    keyguard_privacy_verdict, keyguard_states, measure_storage, message_status, open_library,
+    prepare_keyguard, restore_keyguard, return_to_player, send_remote_reply,
 )
 from release_report import validate_storage
 from release_report import PUBLISHED_BASELINES, load_policy, validate_report, validate_upgrade_runs
@@ -903,6 +904,46 @@ class ReleaseMatrixTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "not the active media button session"):
             dispatch_media(inactive, "play")
         self.assertEqual([], inactive.keys)
+
+    def test_player_navigation_survives_auto_hiding_controls(self):
+        class Ui:
+            serial = "emulator-31"
+
+            def __init__(self, dumps):
+                self.dumps = list(dumps)
+                self.taps = []
+                self.keys = []
+
+            def window(self, *, compressed=True):
+                return self.dumps.pop(0) if len(self.dumps) > 1 else self.dumps[0]
+
+            def tap(self, node):
+                self.taps.append(node.get("text") or node.get("content-desc")
+                                 or node.get("resource-id"))
+
+            def key(self, code):
+                self.keys.append(code)
+
+        # Controls are hidden, then appear, then More opens the menu.
+        device = Ui([[{"resource-id": "trainchat_video_frame_1_1"}],
+                     [{"text": "More"}],
+                     [{"text": "Open library"}, {"text": "Full screen"}],
+                     [{"text": "Scan"}]])
+        with mock.patch("release_matrix.time.sleep", lambda _: None):
+            open_library(device)
+        self.assertEqual(["trainchat_video_frame_1_1", "More", "Open library"], device.taps)
+
+        # An open menu is dismissed before looking for the player again.
+        back = Ui([[{"text": "Full screen"}], [{"text": "Play"}]])
+        with mock.patch("release_matrix.time.sleep", lambda _: None):
+            return_to_player(back)
+        self.assertEqual([4], back.keys)
+
+        # A menu that never opens is an explicit failure, not an endless loop.
+        stuck = Ui([[{"text": "More"}]])
+        with mock.patch("release_matrix.time.sleep", lambda _: None):
+            with self.assertRaisesRegex(RuntimeError, "missing Open library"):
+                open_library(stuck)
 
     def test_remote_reply_send_resolves_the_live_button(self):
         class Reply:
