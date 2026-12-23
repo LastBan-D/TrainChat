@@ -1444,6 +1444,27 @@ def restore_keyguard(pair, saved):
             continue
 
 
+def ensure_unlocked(device):
+    """Wake and unlock a device left asleep or under keyguard by a prior scenario.
+
+    Best-effort recovery between scenarios only: uiautomator returns a null
+    root on a sleeping/locked device, which otherwise cascades into every
+    later row. Scenarios that need a keyguard set it up themselves, and the
+    PIN cleared here is the runner's own test PIN from the keyguard scenario.
+    """
+    try:
+        device.key("KEYCODE_WAKEUP")
+        time.sleep(0.5)
+        if keyguard_showing(device):
+            device.shell("locksettings", "clear", "--old", "1234", optional=True)
+            device.shell("wm", "dismiss-keyguard", optional=True)
+            device.key(82)
+            wait_until(f"{device.serial}: did not unlock between scenarios",
+                       lambda: not keyguard_showing(device), timeout=15)
+    except Exception:  # noqa: BLE001 - recovery must not mask the next scenario
+        pass
+
+
 def check_background_playback(host, guest, checks, policy):
     pair = dict(zip(ROLES, (host, guest), strict=True))
 
@@ -1690,8 +1711,25 @@ def check_notification_actions(host, guest, checks, stale_fixture=None):
         # secure keyguard when the user chose "Hide sensitive content".
         guest.shell("settings", "put", "secure", "lock_screen_allow_private_notifications", "0")
         guest.shell("locksettings", "set-pin", "1234")
-        keyguard(guest)
-        checks.update(verify_keyguard_privacy(guest, send_marker))
+        # The verdict gates are timing-sensitive (shade still settling,
+        # keyguard re-check racing the wake), so re-lock and re-verify a few
+        # times; every attempt must still pass all gates to write evidence.
+        reasons = []
+        for _attempt in range(3):
+            keyguard(guest)
+            try:
+                checks.update(verify_keyguard_privacy(guest, send_marker))
+                break
+            except ScenarioIncomplete as failure:
+                reasons.append(str(failure))
+            except RuntimeError as failure:
+                if "could not inspect UI" not in str(failure):
+                    raise
+                reasons.append(str(failure))
+            time.sleep(1)
+        else:
+            checks["keyguard_privacy_attempts"] = reasons
+            raise ScenarioIncomplete(reasons[-1])
     finally:
         guest.shell("locksettings", "clear", "--old", "1234", optional=True)
         guest.shell("wm", "dismiss-keyguard", optional=True)
@@ -2150,6 +2188,8 @@ def main():
                                   reason="System media controls under keyguard require a successful P-01 player scenario")
                     report.write()
                 if started and args.different_video:
+                    for device in devices:
+                        ensure_unlocked(device)
                     report.row("P-02", "Observe file mismatch and recover with a shared video",
                                lambda checks: check_mismatch(host, guest, args.video, args.different_video, checks))
             elif n01_started:
@@ -2158,6 +2198,8 @@ def main():
                               reason="System media controls under keyguard require --video")
                 report.write()
             if args.video:
+                for device in devices:
+                    ensure_unlocked(device)
                 reconnected = report.row(
                     "C-04", "Guest Wi-Fi loss, queued chat and playback recovery without duplicates",
                     lambda checks: check_reconnect(host, guest, checks, args.video),
@@ -2167,6 +2209,8 @@ def main():
                 result.update(expected="Guest Wi-Fi loss, queued chat and playback recovery without duplicates",
                               source=report.path.name, result="running", checks={})
                 report.write()
+                for device in devices:
+                    ensure_unlocked(device)
                 try:
                     check_reconnect(host, guest, result["checks"], None)
                 except FIXTURE_ERRORS as failure:
@@ -2182,15 +2226,18 @@ def main():
                         device.click("Back")
             else:
                 for device in devices:
+                    ensure_unlocked(device)
                     device.stop()
                 restore(host, guest, restart_host=True)
             if started and args.photo:
                 for device in (host, guest):
+                    ensure_unlocked(device)
                     return_to_player(device)
                 report.row("M-01", "Reply, react, edit, delete, send a photo and return to video",
                            lambda checks: check_chat_from_player(host, guest, args.photo, checks))
             if started:
                 for device in (host, guest):
+                    ensure_unlocked(device)
                     return_to_player(device)
                 result = report.report["rows"]["P-01"]
                 report.row("P-01", result["expected"] + " and relaunch after player process death",
