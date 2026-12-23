@@ -7,6 +7,10 @@ TrainChat 2.4.1 (37) remains the published release and the 2.4.2 candidate is no
 for download.
 
 The original working tree `C:\Dev\TrainChat` was neither read nor modified during this pass.
+A later device pass continued from `8f38559` in the same integration checkout; its results and the
+guest-reconnect fix are recorded in [Later device pass](#later-device-pass-2026-12-23-on-top-of-8f38559)
+below; those changes are to be committed together with this document, and until that commit and the
+final-APK acceptance below land, the status remains HOLD.
 
 ## Findings addressed
 
@@ -67,10 +71,43 @@ device result is claimed for the changed tree.
   SHA and is diagnostic only.
 - Results recorded for `41cfcff` or `66171cf` do not confirm the changed tree.
 
+## Later device pass (2026-12-23, on top of `8f38559`)
+
+A second pass continued from `8f3855908f7aab6df436535410bc0ddb23bf48ad` with the uncommitted
+keyguard-media runner changes already in the tree. On a fresh windowed AVD pair
+(`tc-1222-31`/`tc-1222-36`, `-wipe-data`, guest on `AndroidWifi`) with a candidate build:
+
+- **M-01 PASS.** Both directions observed `✓✓` while the receiver was away from Chat and
+  `✓✓ read` after it opened the full Chat (host→guest 11.5 s/23.2 s, guest→host 12.0 s/23.3 s to the
+  respective confirmations), then edit, reaction, reply, delete, photo, return to video and
+  chat process-death recovery with changed PIDs on both roles.
+- **C-04 PASS.** Same room identity before and after, observed disconnection, the offline message
+  enqueued and shown «not sent», automatic reconnect on restored Wi-Fi, single delivery of the
+  queued marker, playback resynchronization and bidirectional recovery without visible duplicates.
+- **Defect found and fixed (guest reconnect).** After `svc wifi disable → enable` the guest stayed
+  «Communication lost / not connected» indefinitely: `GuestConnector` erased the host address from
+  the room code after every third failure and then depended on UDP broadcast discovery, which never
+  answers between the two emulators. The connector now retries `payload.hostAddress` before
+  discovery rounds (alternating as addresses rotate), covered by a new `GuestConnectorTest` case.
+  No acceptance criterion was loosened: status is bound to the last bubble carrying a repeated
+  marker, the receiver must reach the full Chat composer (the player dock sends no read receipt),
+  the edit composer is verified empty before typing, and navigation uses one UI dump per action.
+- **Local gates on the changed tree:** JVM/Robolectric 659 tests in 87 suites, 0 failures/errors/skips;
+  JaCoCo line coverage 35.26% (gate 27%); Python tooling 95 tests; locale parity; lint 0 errors;
+  ktlint and detekt passed; debug and androidTest APKs assembled. These supersede the counts in the
+  table above.
+
+These probe results describe the candidate tree, not the final production APK. They do not replace
+the gates below, and old reports remain bound to their own APK SHA.
+
 ## Remaining release gates
 
-The candidate stays on **HOLD**. Before publication: a clean agreed commit, a production
-build on that commit, the full signed matrix and 30-minute soak on the produced APK, the
-three upgrade runs, hosted CI/CodeQL/Dependency Review on the final SHA, the pre-tag
-manifest, tag and release, then a public-APK install smoke over 2.4.1.
-`READY FOR OWNER REVIEW / CLEAN COMMIT REQUIRED`.
+The candidate stays on **HOLD**. Before publication: a clean agreed commit of this pass, a production
+build on that commit (`release_build_record.py`, certificate/manifest/permissions/AAB/mapping/SHA-256
+re-verified), the three upgrade runs (2.4.1 host-first, 2.4.1 guest-first, 2.3.3 legacy) and the full
+signed matrix of all 12 rows with the 30-minute soak and all debug fixtures on that produced APK,
+report validation and the pre-tag manifest, then — only with explicit owner authorization — the tag
+and release. Hosted CI, instrumentation on API 31/36, CodeQL with Kotlin extraction and Dependency
+Review on the final SHA remain external blockers: there is no accepted PR, no final master SHA and
+no `gh` CLI in this environment, so none of them may be claimed from local runs.
+`HOLD — CLEAN COMMIT AND FINAL-APK ACCEPTANCE REQUIRED`.

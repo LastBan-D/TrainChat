@@ -1075,10 +1075,32 @@ def validate_row_checks(row: str, record: dict, roles: dict, policy: dict):
         validate_paused_seek(seek.get("guest"), "N-01: guest-initiated media seek", policy,
                              previous=host_after)
         keyguard_states = checks.get("keyguard_media_states")
-        expected_states = {phase: dict.fromkeys(ROLES, state)
-                           for phase, state in (("before", 3), ("paused", 2), ("playing", 3))}
-        if keyguard_states != dict.fromkeys(ROLES, expected_states):
-            fail("N-01: keyguard media actions did not record synchronized play and pause from each role")
+        if not isinstance(keyguard_states, dict) or set(keyguard_states) != set(ROLES):
+            fail("N-01: keyguard media states must cover host and guest")
+        for role in ROLES:
+            entry = keyguard_states[role]
+            if not isinstance(entry, dict):
+                fail(f"N-01: keyguard media states for {role} are missing")
+            for phase, expected in (("before", 3), ("paused", 2), ("playing", 3)):
+                states = media_state_map(entry.get(phase), f"N-01: {role} keyguard {phase}")
+                if any(states[peer] != expected for peer in ROLES):
+                    fail(f"N-01: {role} keyguard media {phase} did not reach {expected} on both roles")
+            attempts = entry.get("attempts")
+            if not isinstance(attempts, dict) or set(attempts) != {"pause", "play"}:
+                fail(f"N-01: {role} keyguard media attempts are missing")
+            for command, expected in (("pause", 2), ("play", 3)):
+                history = attempts[command]
+                if not isinstance(history, list) or not history:
+                    fail(f"N-01: {role} keyguard media {command} has no observed attempt")
+                last = history[-1]
+                if not isinstance(last, dict):
+                    fail(f"N-01: {role} keyguard media {command} attempt is malformed")
+                if last.get("error") is not None:
+                    fail(f"N-01: {role} keyguard media {command} did not succeed")
+                observed = media_state_map(last.get("states"),
+                                           f"N-01: {role} keyguard media {command} attempt")
+                if any(observed[peer] != expected for peer in ROLES):
+                    fail(f"N-01: {role} keyguard media {command} attempt disagrees with the phase")
         limit = checks.get("signed_stale_action_limit")
         if not isinstance(limit, str) or not limit.strip():
             fail("N-01: signed UI stale-action limitation is not recorded")

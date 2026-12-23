@@ -458,31 +458,89 @@ def has_chat_composer(nodes):
 
 
 def reopen_chat_after_data_check(device, role):
-    if device.has_label("Return to room"):
-        device.click("Return to room")
-    time.sleep(1)
-    for _ in range(12):
-        if has_chat_composer(device.window()):
+    """Return to a chat composer from Home/Rooms/Settings or the player dock.
+
+    One dump per action: every ``has_label`` call is a fresh dump, and the
+    player controls auto-hide, so acting on stale bounds loses taps. A
+    composer seen only inside the player dock is expanded to the full chat
+    when its expand control is visible, but is accepted after a few tries
+    because some callers only need a working composer.
+    """
+    dock_attempts = 0
+    for attempt in range(25):
+        nodes = device.window(compressed=False)
+        actions = {value: node for node in nodes
+                   for value in (node.get("text"), node.get("content-desc")) if value}
+        player_visible = any((node.get("resource-id") or "").startswith("trainchat_video_frame_")
+                             for node in nodes)
+        if has_chat_composer(nodes) and not player_visible:
             return
-        if device.has_label("Library Search", "Add a movie"):
+        if "Library Search" in actions or "Add a movie" in actions:
             device.key(4)
+            time.sleep(0.3)
             continue
-        if device.has_label("Watch"):
-            device.click("Watch")
+        target = next((actions[label] for label in
+                       ("Open full chat", "Open chat", "Expand chat") if label in actions), None)
+        if target is not None:
+            device.tap(target)
+            time.sleep(0.4)
             continue
-        if device.has_label("Open room"):
-            device.click("Open room", scroll=True)
+        if has_chat_composer(nodes):
+            # Player dock composer: reveal controls, then expand next round.
+            dock_attempts += 1
+            if dock_attempts >= 4:
+                return
+            frame = next((node for node in nodes
+                          if (node.get("resource-id") or "").startswith("trainchat_video_frame_")), None)
+            if frame is not None:
+                device.tap(frame)
+                time.sleep(0.4)
+                continue
+        if "Return to room" in actions:
+            device.tap(actions["Return to room"])
+            time.sleep(0.7)
             continue
-        if device.has_label("Chat"):
-            device.click("Chat", scroll=True)
+        if "Chat" in actions or "Чат" in actions:
+            device.tap(actions["Chat"] if "Chat" in actions else actions["Чат"])
+            time.sleep(0.4)
             continue
-        if device.has_label("Approve"):
-            device.click("Approve")
+        if "Watch" in actions:
+            device.tap(actions["Watch"])
+            time.sleep(0.4)
             continue
+        if "Open room" in actions:
+            device.tap(actions["Open room"])
+            time.sleep(0.4)
+            continue
+        if "Approve" in actions:
+            device.tap(actions["Approve"])
+            time.sleep(0.4)
+            continue
+        if player_visible:
+            frame = next(node for node in nodes
+                         if (node.get("resource-id") or "").startswith("trainchat_video_frame_"))
+            device.tap(frame)
+            time.sleep(0.4)
+            continue
+        # Return to room may sit above the scrolled Home list.
+        if attempt % 6 == 5:
+            try:
+                node = device.find(
+                    lambda node: node.get("text") == "Return to room"
+                    or node.get("content-desc") == "Return to room",
+                    "Return to room", attempts=3, scroll="older")
+            except RuntimeError:
+                pass
+            else:
+                device.tap(node)
+                time.sleep(0.7)
+                continue
         # Rooms and Settings have no visible Back label; the system Back key
         # returns to Home, where Return to room reconnects the session.
         device.key(4)
-        time.sleep(0.5)
+        time.sleep(0.3)
+    if has_chat_composer(device.window(compressed=False)):
+        return
     raise RuntimeError(f"{device.serial}: did not return to restored chat after Settings/Rooms ({role})")
 
 

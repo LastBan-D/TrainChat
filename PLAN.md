@@ -152,8 +152,23 @@ This pass tightened the evidence contract to report schema 6:
   canonical v4 UUID staging names are treated as app-owned, and concurrent regression tests cover
   both invariants.
 
-Local checks on the current tree: JVM/Robolectric 657 tests in 87 suites with 0 failures/errors/skips,
-JaCoCo line coverage 35.30%, Python 92 tests, locale parity, lint 0 errors/57 warnings/5 hints,
-ktlint, detekt, and debug plus androidTest assembly. The signed matrix, soak, upgrades, production
-build, hosted CI/CodeQL/Dependency Review and the pre-tag manifest still have to run on one agreed
-commit; the candidate therefore stays on HOLD.
+Local checks on the current tree: JVM/Robolectric 659 tests in 87 suites with 0 failures/errors/skips,
+JaCoCo line coverage 35.26%, Python 95 tests, locale parity, lint 0 errors, ktlint, detekt, and debug
+plus androidTest assembly.
+
+Later device pass on top of `8f3855908f7aab6df436535410bc0ddb23bf48ad` (candidate APK, not the final
+production build): the M-01 probe passed with observed Delivered (`✓✓`) before the peer opened Chat
+and observed Read (`✓✓ read`) afterwards in both directions, plus edit, reaction, reply, delete,
+photo, return to video and process-death recovery. The C-04 probe passed end to end: guest Wi-Fi
+loss, the offline marker queued as «not sent», automatic reconnect to the same room, single delivery
+of the queued marker and playback resynchronization. Reaching that result required fixing the guest
+connector, which forgot the host address from the room code after three failed attempts and then
+depended on UDP discovery alone; it now retries the payload address before discovery. The runner
+also binds a repeated marker to its last bubble, requires the full Chat (not the player dock) before
+expecting a read receipt, clears the edit composer verifiably, and uses single-dump navigation. Probe
+and harness changes do not satisfy the final gate by themselves: the three upgrade runs, the full
+signed matrix with the 30-minute soak and all debug fixtures still have to run on the production APK
+built from one clean agreed commit, followed by the pre-tag manifest. Hosted CI, instrumentation
+31/36, CodeQL with Kotlin extraction and Dependency Review on the final SHA remain external blockers
+(there is no accepted PR, master SHA or `gh` CLI in this environment), and no tag or GitHub Release
+may be created without the owner's publication authorization. The candidate therefore stays on HOLD.

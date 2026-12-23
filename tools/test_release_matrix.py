@@ -230,7 +230,13 @@ class ReleaseMatrixTest(unittest.TestCase):
                     "media_controls_both_roles": True,
                      "keyguard_media_states": {
                          role: {"before": {"host": 3, "guest": 3}, "paused": {"host": 2, "guest": 2},
-                                "playing": {"host": 3, "guest": 3}} for role in ("host", "guest")
+                                "playing": {"host": 3, "guest": 3},
+                                "attempts": {
+                                    "pause": [{"attempt": 1, "states": {"host": 2, "guest": 2},
+                                               "error": None}],
+                                    "play": [{"attempt": 1, "states": {"host": 3, "guest": 3},
+                                              "error": None}],
+                                }} for role in ("host", "guest")
                      },
                      "keyguard_playback_states": {"host": 2, "guest": 2},
                      "keyguard_privacy_evidence": {
@@ -927,6 +933,16 @@ class ReleaseMatrixTest(unittest.TestCase):
         # Read is the strongest label when the same bubble carries both.
         read = {"text": "✓✓ read", "bounds": "[0,20][100,40]"}
         self.assertEqual("✓✓ read", message_status(Ui([card, marker, own, read]), "m1"))
+        # A repeated marker binds to the LAST bubble, not an earlier copy.
+        marker2 = {"text": "m1", "bounds": "[200,0][300,20]"}
+        own_read = {"text": "✓✓ read", "bounds": "[200,20][300,40]"}
+        card2 = {"bounds": "[200,0][300,50]"}
+        nodes = [card, marker, own, card2, marker2, own_read]
+        self.assertEqual("✓✓ read", message_status(Ui(nodes), "m1"))
+        # The last bubble has no status yet: an earlier copy's status must
+        # never be reported for it.
+        marker3 = {"text": "m1", "bounds": "[0,200][100,220]"}
+        self.assertIsNone(message_status(Ui([card, marker, read, marker3]), "m1"))
 
     def test_media_dispatch_requires_the_trainchat_button_session(self):
         class Media:
@@ -1072,6 +1088,8 @@ class ReleaseMatrixTest(unittest.TestCase):
         rejected(lambda c: c["keyguard_settings_restored"]["after"].update(locksettings_disabled="true"),
                  "not restored")
         rejected(lambda c: c["keyguard_playback_states"].update(host=3), "still running")
+        rejected(lambda c: c["keyguard_media_states"]["host"]["attempts"]["play"][-1].update(
+            error="lost key"), "did not succeed")
 
     def test_combine_does_not_launder_invalid_n01_or_m01(self):
         for row, mutate in (

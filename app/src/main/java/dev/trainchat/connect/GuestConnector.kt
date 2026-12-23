@@ -3,6 +3,7 @@ package dev.trainchat.connect
 import android.net.Network
 import dev.trainchat.crypto.PairingPayload
 import dev.trainchat.diag.DiagnosticsLog
+import dev.trainchat.net.DiscoveredHost
 import dev.trainchat.net.UdpDiscovery
 import dev.trainchat.net.WifiConnector
 import dev.trainchat.net.WifiSetupException
@@ -18,6 +19,8 @@ internal class GuestConnector(
     private val wifiConnector: WifiConnector,
     private val backoff: BackoffPolicy,
     private val openLink: suspend (String, Int, Network?) -> Link,
+    private val discover: suspend (Int, ByteArray, Network?) -> DiscoveredHost? =
+        { port, psk, network -> UdpDiscovery.find(port, psk, network = network) },
 ) {
     interface Lifecycle {
         fun isCurrent(): Boolean
@@ -49,6 +52,13 @@ internal class GuestConnector(
             // Отдельный счётчик именно отказов Wi-Fi: сбрасывается при
             // успешном подключении к сети комнаты.
             var wifiFailures = 0
+            // После сброса адреса по счётчику ошибок rounds чередуются:
+            // «адрес из кода комнаты» → UDP-discovery → снова адрес из кода.
+            // В сетях без broadcast-доставки (например, между эмуляторами)
+            // discovery может не ответить никогда, а адрес из QR при этом
+            // остаётся единственным рабочим путём; если же DHCP выдал хосту
+            // другой адрес, discovery-раунд находит актуальный.
+            var retryPayloadAddress = false
 
             // Если в QR есть SSID/пароль — сначала подключаемся к точке
             // доступа хоста и привязываем сокеты именно к этой сети.
@@ -100,18 +110,26 @@ internal class GuestConnector(
                 }
 
                 if (address == null) {
-                    lifecycle.status(ConnectionStatus.Searching)
-                    DiagnosticsLog.add("гость: ищем хост по UDP")
-                    val found = UdpDiscovery.find(payload.port, payload.psk(), network = network)
-                    if (found == null) {
-                        failures++
-                        lifecycle.status(ConnectionStatus.Reconnecting)
-                        DiagnosticsLog.add("гость: хост не найден, повтор")
-                        delay(backoff.delayFor(failures))
-                        continue
+                    if (!payload.hasWifi && retryPayloadAddress && payload.hostAddress != null) {
+                        address = payload.hostAddress
+                        DiagnosticsLog.add("гость: повторяем адрес хоста из кода комнаты")
+                    } else {
+                        lifecycle.status(ConnectionStatus.Searching)
+                        DiagnosticsLog.add("гость: ищем хост по UDP")
+                        val found = discover(payload.port, payload.psk(), network)
+                        if (found == null) {
+                            failures++
+                            // Следующий раунд — снова адрес из кода комнаты.
+                            retryPayloadAddress = !payload.hasWifi && payload.hostAddress != null
+                            lifecycle.status(ConnectionStatus.Reconnecting)
+                            DiagnosticsLog.add("гость: хост не найден, повтор")
+                            delay(backoff.delayFor(failures))
+                            continue
+                        }
+                        retryPayloadAddress = false
+                        address = found.address
+                        DiagnosticsLog.add("гость: хост найден по UDP")
                     }
-                    address = found.address
-                    DiagnosticsLog.add("гость: хост найден по UDP")
                 }
 
                 val target = address
@@ -122,7 +140,10 @@ internal class GuestConnector(
                     val link = openLink(target, payload.port, network)
                     // Recoverable failures are counted until a session actually succeeds;
                     // opening TCP or starting a handshake is not yet a usable session.
-                    val closeReason = lifecycle.onConnected(link) { failures = 0 }
+                    val closeReason = lifecycle.onConnected(link) {
+                        failures = 0
+                        retryPayloadAddress = false
+                    }
                     // Пока шёл handshake, пользователь мог закрыть комнату
                     // или начать новую: старая попытка не имеет права
                     // менять статус и запускать переподключение.
@@ -160,9 +181,15 @@ internal class GuestConnector(
                     if (!lifecycle.isCurrent()) return
                     lifecycle.closeChannel()
                     lifecycle.status(ConnectionStatus.Reconnecting)
-                    // Раз в несколько ошибок переискиваем хост: DHCP мог выдать другой адрес.
+                    // Раз в несколько ошибок адрес сбрасывается и раунды
+                    // чередуются: адрес из кода ↔ UDP-discovery (DHCP мог
+                    // выдать другой адрес).
                     if (manualHost == null && failures % 3 == 0) {
                         address = null
+                        retryPayloadAddress =
+                            !payload.hasWifi &&
+                            payload.hostAddress != null &&
+                            !retryPayloadAddress
                         if (payload.hasWifi) {
                             wifiConnector.release()
                             network = null

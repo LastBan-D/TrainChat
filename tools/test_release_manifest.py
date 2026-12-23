@@ -292,7 +292,13 @@ class PublicationManifestTest(unittest.TestCase):
                      "media_controls_both_roles": True,
                      "keyguard_media_states": {
                          role: {"before": {"host": 3, "guest": 3}, "paused": {"host": 2, "guest": 2},
-                                "playing": {"host": 3, "guest": 3}} for role in ("host", "guest")
+                                "playing": {"host": 3, "guest": 3},
+                                "attempts": {
+                                    "pause": [{"attempt": 1, "states": {"host": 2, "guest": 2},
+                                               "error": None}],
+                                    "play": [{"attempt": 1, "states": {"host": 3, "guest": 3},
+                                              "error": None}],
+                                }} for role in ("host", "guest")
                      },
                      "keyguard_playback_states": {"host": 2, "guest": 2},
                      "keyguard_privacy_evidence": {

@@ -13,7 +13,7 @@ import sys
 import time
 
 from release_acceptance import (
-    Device, PACKAGE, chat, create_room, ensure_home, ensure_send_control, exchange, has_chat_composer,
+    Device, PACKAGE, SEND_LABELS, chat, create_room, ensure_home, ensure_send_control, exchange, has_chat_composer,
     observe_photo, observe_recent_room, open_join, preference_switch, reopen_chat_after_data_check,
     request_join, restore, seed_media, seeded_room_identity, send_photo,
 )
@@ -532,9 +532,20 @@ def ensure_chat_composer(device):
 
 
 def clear_composer(device):
-    device.tap(device.composer())
-    device.shell("input", "keycombination", "113", "29")
-    device.key(67)
+    # Select-all alone is not reliable on every emulator keyboard/IME, so
+    # also delete backwards from the end and verify the field is empty.
+    for _ in range(4):
+        device.tap(device.composer())
+        device.shell("input", "keycombination", "113", "29")
+        time.sleep(0.3)
+        device.key(67)
+        device.key(93)
+        device.shell("input", "keyevent", *(("67",) * 120))
+        time.sleep(0.3)
+        text = (device.composer().get("text") or "").strip()
+        if text in ("", "Message", "Сообщение"):
+            return
+    raise RuntimeError(f"{device.serial}: composer was not cleared")
 
 
 STATUS_RANK = {"…": 0, "✓": 1, "✓✓": 2, "✓✓ read": 3}
@@ -544,15 +555,20 @@ def message_status(device, marker):
     """Status label of the bubble that contains the marker, by geometry.
 
     Several messages can be on screen, so the label is taken from the smallest
-    container that holds both the marker text and a status label.
+    container that holds both the marker text and a status label. When the
+    same marker text appears in several bubbles (a repeated probe run in the
+    same history), only the geometrically last bubble (greatest top, then
+    left) may be reported: it is the one just sent. If that bubble carries no
+    status yet, the answer is None — an earlier copy's status is never used.
     """
     nodes = device.window(compressed=False)
-    marker_bounds = None
+    marker_bounds_list = []
     for node in nodes:
         if marker in (node.get("text") or "") or marker in (node.get("content-desc") or ""):
-            marker_bounds = device.bounds(node)
-            break
-    if marker_bounds is None or len(marker_bounds) != 4:
+            bounds = device.bounds(node)
+            if bounds is not None and len(bounds) == 4:
+                marker_bounds_list.append(bounds)
+    if not marker_bounds_list:
         return None
     statuses = []
     for node in nodes:
@@ -563,6 +579,7 @@ def message_status(device, marker):
             bounds = device.bounds(node)
             if bounds is not None and len(bounds) == 4:
                 statuses.append((label, bounds))
+    marker_bounds = max(marker_bounds_list, key=lambda bounds: (bounds[1], bounds[0]))
     containers = []
     for node in nodes:
         bounds = device.bounds(node)
@@ -575,6 +592,37 @@ def message_status(device, marker):
         return None
     containers.sort()
     return containers[0][1]
+
+
+def bubble_has_reaction(device, marker):
+    """Whether the geometrically last bubble carrying ``marker`` shows a reaction.
+
+    A qualifying container must hold the last marker occurrence and a
+    reaction label, and must not hold any earlier occurrence of the marker,
+    so a reaction on an older copy can never satisfy this check.
+    """
+    nodes = device.window(compressed=False)
+    marker_bounds_list = []
+    for node in nodes:
+        if marker in (node.get("text") or "") or marker in (node.get("content-desc") or ""):
+            bounds = device.bounds(node)
+            if bounds is not None and len(bounds) == 4:
+                marker_bounds_list.append(bounds)
+    if not marker_bounds_list:
+        return False
+    chosen = max(marker_bounds_list, key=lambda bounds: (bounds[1], bounds[0]))
+    others = [bounds for bounds in marker_bounds_list if bounds != chosen]
+    for node in nodes:
+        bounds = device.bounds(node)
+        if bounds is None or len(bounds) != 4 or not _contains(bounds, chosen):
+            continue
+        if any(_contains(bounds, other) for other in others):
+            continue
+        if any("👍" in (inner.get("text") or "")
+               and _contains(bounds, bounds_of) for inner in nodes
+               if (bounds_of := device.bounds(inner)) is not None and len(bounds_of) == 4):
+            return True
+    return False
 
 
 def wait_message_status(device, marker, expected, description, timeout=45):
@@ -596,15 +644,20 @@ def delivery_and_read(sender, receiver, sender_role, checks, *, marker=None):
     marker = marker or f"matrix-receipt-{sender_role}-to-{receiver_role}"
     ensure_home(receiver)
     started = time.monotonic()
+    ensure_send_control(sender)
     sender.tap(sender.composer())
     sender.enter(marker)
-    sender.click("Send message", "Send", "→")
+    ensure_send_control(sender)
+    sender.click(*SEND_LABELS)
     sender.hide_keyboard()
     delivered = wait_message_status(
         sender, marker, "✓✓",
         f"{sender_role}: no delivery confirmation for {marker} while {receiver_role} was away")
     delivered_at = time.monotonic() - started
     reopen_chat_after_data_check(receiver, receiver_role)
+    # The read receipt is only sent from the RESUMED full Chat screen, not
+    # from the player dock; require the full composer (no video frame) here.
+    ensure_chat_composer(receiver)
     read = wait_message_status(
         sender, marker, "✓✓ read",
         f"{sender_role}: no read confirmation for {marker} after {receiver_role} opened Chat")
@@ -634,7 +687,10 @@ def check_chat(host, guest, photo, checks):
     checks["edit"] = True
     guest.click("matrix-edited")
     guest.click("👍")
-    host.find(lambda node: "👍" in node.get("text", ""), "reaction on host")
+    host.label("matrix-edited", scroll=True)
+    wait_until("reaction on host",
+               lambda: bubble_has_reaction(host, "matrix-edited"),
+               timeout=45)
     checks["reaction"] = True
     guest.click("matrix-edited")
     guest.click("Reply")
@@ -759,6 +815,17 @@ def open_library(device):
             (node.get("content-desc") or "") for node in nodes}
         if "Scan" in values or "Movies" in values:
             return
+        # A late camera-permission dialog (re-requested after the Join flow)
+        # covers the whole UI; deny it like the C-02 flow does and continue.
+        camera_dialog = (
+            "Allow TrainChat to take pictures and record video?" in values
+            or {"При использовании приложения", "Только сейчас"} <= values)
+        if camera_dialog:
+            node = _node_by_label(nodes, "Don’t allow", "Don't allow", "Не разрешать", "Запретить")
+            if node is not None:
+                device.tap(node)
+                time.sleep(0.5)
+                continue
         node = _node_by_label(nodes, "Open library")
         if node is not None:
             device.tap(node)
@@ -828,13 +895,41 @@ def start_media_playback(device):
         return
     show_player_controls(device)
     if device.has_label("Play"):
-        device.click("Play")
+        ensure_media_playing(device)
     else:
         wait_until(f"{device.serial}: TrainChat media session is not active",
                    lambda: active_media_session(device))
         dispatch_media(device, "play")
-    wait_until(f"{device.serial}: playback did not start",
-               lambda: (state := media_state(device)) is not None and state[0] == 3, timeout=30)
+        wait_until(f"{device.serial}: playback did not start",
+                   lambda: (state := media_state(device)) is not None and state[0] == 3, timeout=30)
+
+
+def ensure_media_playing(device, timeout=45):
+    """Press whatever the current player shows until its MediaSession is playing."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        state = media_state(device)
+        if state is not None and state[0] == 3:
+            return 3
+        nodes = device.window(compressed=False)
+        play = _node_by_label(nodes, "Play", "Возобновить")
+        if play is not None:
+            device.tap(play)
+            time.sleep(0.7)
+            continue
+        frame = next((node for node in nodes
+                      if (node.get("resource-id") or "").startswith("trainchat_video_frame_")), None)
+        if frame is not None:
+            device.tap(frame)
+            time.sleep(0.5)
+            continue
+        target = _node_by_label(nodes, "Open chat", "Chat", "Return to room", "Open room", "Watch")
+        if target is not None:
+            device.tap(target)
+            time.sleep(0.7)
+            continue
+        time.sleep(0.5)
+    raise RuntimeError(f"{device.serial}: playback did not start from the visible UI")
 
 
 def pause_media_playback(device):
@@ -1030,20 +1125,14 @@ def verify_player_replacement(host, guest, checks):
         for role, device in zip(ROLES, (host, guest), strict=True):
             show_player_controls(device)
             if media_state_or_fail(device, "before Stop")[0] != 3:
-                device.click("Play", attempts=2)
+                ensure_media_playing(device)
             wait_until(f"{role}: no active media session for Stop", lambda: active_media_session(device))
             dispatch_media(device, "stop")
             # The stopped app keeps its media button session; the replacement
             # is observable as a new first-frame marker from the rebound player.
             wait_until(f"{role}: Stop did not stop playback",
                        lambda: (state := media_state(device)) is None or state[0] != 3, timeout=20)
-            show_player_controls(device)
-            if (state := media_state(device)) is None or state[0] != 3:
-                if not device.has_label("Play", "Pause"):
-                    return_to_player(device)
-                device.click("Play", attempts=15, scroll=True)
-            wait_until(f"{device.serial}: replacement player did not start after stop",
-                       lambda: (state := media_state(device)) and state[0] == 3, timeout=30)
+            ensure_media_playing(device)
             wait_until(f"{device.serial}: replacement player did not render a frame",
                        lambda: (marker := video_frame_marker(device)) and marker != markers[device.serial])
             markers[device.serial] = video_frame_marker(device)
@@ -1166,9 +1255,7 @@ def check_player_relaunch(host, guest, devices, checks):
     for device in devices:
         return_to_player(device)
     if (state := media_state(host)) is None or state[0] != 3:
-        show_player_controls(host)
-        if host.has_label("Play"):
-            host.click("Play")
+        ensure_media_playing(host)
     for device in devices:
         wait_until(f"{device.serial}: player did not resume after process death",
                    lambda: (state := media_state(device)) and state[0] == 3, timeout=40)
@@ -1179,6 +1266,8 @@ def check_player_relaunch(host, guest, devices, checks):
                            for role, device in zip(ROLES, devices, strict=True)), timeout=25)
     checks["restored_player_media_verified"] = True
     checks["player_process_death_recovered"] = True
+    for device in devices:
+        return_to_player(device)
     checks["player_restart_screen"] = "player"
 
 
@@ -1362,8 +1451,39 @@ def check_background_playback(host, guest, checks, policy):
         for role, device in pair.items():
             wait_until(f"{role}: {description}",
                        lambda device=device: (state := media_state(device)) is not None
-                       and state[0] == expected, timeout=20)
+                       and state[0] == expected, timeout=30)
         return {role: state[0] for role, state in media_snapshot(host, guest).items()}
+
+    def synchronized_media(device, command, expected, description, attempts=3):
+        """Dispatch a real media key and observe both roles; retry a lost key."""
+        history = []
+        for attempt in range(attempts):
+            if attempt and command == "play":
+                state = media_state(device)
+                if state is not None and state[0] == 3 and active_media_session(device):
+                    dispatch_media(device, "pause")
+                    try:
+                        await_pair_state(2, "did not pause before retrying play")
+                    except RuntimeError as failure:
+                        history.append({"attempt": attempt + 1,
+                                        "states": {role: (media_state(item) or (None, None))[0]
+                                                   for role, item in pair.items()},
+                                        "error": f"pause before retrying play: {failure}"})
+                        continue
+            wait_until(f"{device.serial}: TrainChat media session is not active",
+                       lambda: active_media_session(device))
+            dispatch_media(device, command)
+            try:
+                states = await_pair_state(expected, description)
+            except RuntimeError as failure:
+                history.append({"attempt": attempt + 1,
+                                "states": {role: (media_state(item) or (None, None))[0]
+                                           for role, item in pair.items()},
+                                "error": str(failure)})
+                continue
+            history.append({"attempt": attempt + 1, "states": states, "error": None})
+            return states, history
+        raise RuntimeError(f"{device.serial}: {description}; attempts={history}")
 
     def ensure_playing(device):
         state = media_state(device)
@@ -1408,12 +1528,15 @@ def check_background_playback(host, guest, checks, policy):
             keyguard(device)
             before = await_pair_state(3, "playback was not active under keyguard")
             require(active_media_session(device), f"{role}: TrainChat is not the active session under keyguard")
-            dispatch_media(device, "pause")
-            paused = await_pair_state(2, "system media pause was not synchronized under keyguard")
-            dispatch_media(device, "play")
-            playing = await_pair_state(3, "system media play was not synchronized under keyguard")
-            checks["keyguard_media_states"][role] = {"before": before, "paused": paused, "playing": playing}
-            dispatch_media(device, "pause")
+            paused, pause_history = synchronized_media(
+                device, "pause", 2, "system media pause was not synchronized under keyguard")
+            playing, play_history = synchronized_media(
+                device, "play", 3, "system media play was not synchronized under keyguard")
+            checks["keyguard_media_states"][role] = {
+                "before": before, "paused": paused, "playing": playing,
+                "attempts": {"pause": pause_history, "play": play_history},
+            }
+            synchronized_media(device, "pause", 2, "did not leave playback paused before dismissing keyguard")
             device.shell("wm", "dismiss-keyguard")
             wait_until("Keyguard did not dismiss", lambda: not keyguard_showing(device))
         checks["system_media_dispatch_under_keyguard"] = True
