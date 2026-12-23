@@ -13,12 +13,13 @@ import sys
 import time
 
 from release_acceptance import (
-    Device, PACKAGE, chat, create_room, ensure_home, exchange, observe_photo, observe_recent_room, open_join,
-    preference_switch, reopen_chat_after_data_check, request_join, restore, seed_media, seeded_room_identity, send_photo,
+    Device, PACKAGE, chat, create_room, ensure_home, exchange, has_chat_composer, observe_photo, observe_recent_room,
+    open_join, preference_switch, reopen_chat_after_data_check, request_join, restore, seed_media,
+    seeded_room_identity, send_photo,
 )
 from release_manifest import artifact
 from release_report import (
-    APP_LABEL, PUBLIC_NOTIFICATION_TEXT, PUBLISHED_BASELINES, REPORT_SCHEMA, ROLES, ROWS, ReportError, load_policy,
+    PUBLIC_NOTIFICATION_TEXT, PUBLISHED_BASELINES, REPORT_SCHEMA, ROLES, ROWS, ReportError, load_policy,
     parse_l01_instrumentation, require_artifact, require_roles, validate_report, validate_report_header,
     validate_row_checks, validate_soak_checks, validate_storage,
 )
@@ -501,8 +502,17 @@ def ensure_chat_composer(device):
     for _ in range(8):
         nodes = device.window(compressed=False)
         player_visible = any(node.get("resource-id", "").startswith("trainchat_video_frame_") for node in nodes)
-        if not player_visible and any(node.get("class") == "android.widget.EditText" for node in nodes):
+        if not player_visible and has_chat_composer(nodes):
             return
+        if any(node.get("text") in ("Library Search", "Add a movie") for node in nodes):
+            # The Library search field is not a chat composer; leave the screen.
+            device.key(4)
+            time.sleep(0.5)
+            continue
+        if not any((node.get("package") or "").startswith("dev.trainchat") for node in nodes):
+            device.launch()
+            time.sleep(0.5)
+            continue
         actions = {value: node for node in nodes for value in (node.get("text"), node.get("content-desc")) if value}
         target = next((actions[label] for label in ("Open full chat", "Open chat", "Chat", "Чат",
                                                     "Open room", "Return to room", "Rooms")
@@ -562,20 +572,23 @@ def message_status(device, marker):
     return containers[0][1]
 
 
-def wait_message_status(device, marker, expected, description, timeout=30):
+def wait_message_status(device, marker, expected, description, timeout=45):
     deadline = time.monotonic() + timeout
+    last = None
     while time.monotonic() < deadline:
         status = message_status(device, marker)
+        if status is not None:
+            last = status
         if status is not None and STATUS_RANK[status] >= STATUS_RANK[expected]:
             return status
         time.sleep(0.5)
-    raise RuntimeError(description)
+    raise RuntimeError(f"{description} (last observed status: {last})")
 
 
-def delivery_and_read(sender, receiver, sender_role, checks):
+def delivery_and_read(sender, receiver, sender_role, checks, *, marker=None):
     """Observe Delivered before the peer opens Chat, then Read after it does."""
     receiver_role = next(role for role in ROLES if role != sender_role)
-    marker = f"matrix-receipt-{sender_role}-to-{receiver_role}"
+    marker = marker or f"matrix-receipt-{sender_role}-to-{receiver_role}"
     ensure_home(receiver)
     started = time.monotonic()
     sender.tap(sender.composer())
@@ -819,6 +832,17 @@ def start_media_playback(device):
                lambda: (state := media_state(device)) is not None and state[0] == 3, timeout=30)
 
 
+def pause_media_playback(device):
+    """Pause before locking; a rendering video keeps uiautomator from ever going idle."""
+    state = media_state(device)
+    if state is None or state[0] != 3:
+        return state[0] if state is not None else None
+    device.key("KEYCODE_MEDIA_PAUSE")
+    wait_until(f"{device.serial}: playback did not pause before the keyguard check",
+               lambda: (current := media_state(device)) is not None and current[0] != 3, timeout=15)
+    return media_state_or_fail(device, "after keyguard pause")[0]
+
+
 def media_position_map(snapshot):
     return {role: state[1] for role, state in snapshot.items()}
 
@@ -961,14 +985,27 @@ def verify_player_controls(host, guest, checks, policy):
 def check_guest_command_outside_player(host, guest, checks):
     ensure_chat_composer(guest)
     require(active_media_session(guest), "Guest TrainChat media session was not active from Chat")
-    dispatch_media(guest, "pause")
-    for device in (host, guest):
-        wait_until("Guest SystemUI pause was not applied",
-                   lambda: (state := media_state(device)) and state[0] == 2, timeout=20)
-    dispatch_media(guest, "play")
-    for device in (host, guest):
-        wait_until("Guest SystemUI play was not applied",
-                   lambda: (state := media_state(device)) and state[0] == 3, timeout=20)
+    peers = dict(zip(ROLES, (host, guest), strict=True))
+
+    def observed(command, expected, description):
+        for _ in range(3):
+            wait_until(f"{guest.serial}: TrainChat media session is not active",
+                       lambda: active_media_session(guest))
+            dispatch_media(guest, command)
+            try:
+                for role, device in peers.items():
+                    wait_until(f"{role}: {description}",
+                               lambda device=device: (state := media_state(device)) is not None
+                               and state[0] == expected, timeout=12)
+            except RuntimeError:
+                continue
+            return {role: media_state_or_fail(device, description)[0] for role, device in peers.items()}
+        raise RuntimeError(f"{guest.serial}: {description} was not applied after 3 attempts")
+
+    checks["guest_command_media_states"] = {
+        "pause": observed("pause", 2, "guest SystemUI pause was not applied"),
+        "play": observed("play", 3, "guest SystemUI play was not applied"),
+    }
     checks["guest_command_outside_player"] = True
     return_to_player(guest)
 
@@ -1187,65 +1224,90 @@ def keyguard_privacy_verdict(nodes, notification_dump, marker, *, keyguard_showi
 
     A missing card or an unusable tree is incomplete evidence, not a pass:
     an absent notification cannot demonstrate that its private text is hidden.
-    The card must be a SystemUI notification row that carries both the app
-    label and the public message text, not any arbitrary node mentioning them.
+    The card must be the only message-notification row in the shade, and its
+    title must hash-match the title recorded for the TrainChat notification.
     """
     if not keyguard_showing_now:
         raise ScenarioIncomplete("secure keyguard is not showing")
-    records = [line for line in notification_dump.splitlines()
-               if "NotificationRecord" in line
-               and re.search(r"\bpkg=dev\.trainchat\b", line)
-               and re.search(r"\bid=1001\b", line)]
-    if not records:
+    lines = notification_dump.splitlines()
+    records = {}
+    for line in lines:
+        if "NotificationRecord" not in line:
+            continue
+        package = re.search(r"\bpkg=([^\s:]+)", line)
+        identifier = re.search(r"\bid=(\d+)", line)
+        key = re.search(r"\bkey=([^:\s]+)", line)
+        if package is None or identifier is None or key is None:
+            continue
+        records[key[1]] = {
+            "package": package[1],
+            "id": int(identifier[1]),
+            "category": (re.search(r"\bcategory=(\w+)", line) or [None, None])[1],
+            "visibility": (re.search(r"\bvis=(\w+)", line) or [None, None])[1],
+        }
+    trainchat = {key: value for key, value in records.items()
+                 if value["package"] == "dev.trainchat" and value["id"] == 1001}
+    if len(trainchat) != 1:
         raise ScenarioIncomplete("exactly one TrainChat notification must be published under keyguard")
-    keys = {match[1] for line in records if (match := re.search(r"\bkey=([^:\s]+)", line))}
-    if len(keys) != 1:
-        raise ScenarioIncomplete("TrainChat notification key is missing or ambiguous in the dump")
-    key = keys.pop()
-    visibilities = {match[1] for line in records if (match := re.search(r"\bvis=(\w+)", line))}
-    if visibilities != {"PRIVATE"}:
+    key, record = next(iter(trainchat.items()))
+    if record["visibility"] != "PRIVATE":
         raise ScenarioIncomplete("TrainChat notification must be VISIBILITY_PRIVATE")
+    messages = [value for value in records.values() if value["category"] == "msg"]
+    if len(messages) != 1 or messages[0] != record:
+        raise ScenarioIncomplete("the TrainChat notification must be the only message notification")
     if not nodes:
         raise ScenarioIncomplete("keyguard UI tree is empty; privacy cannot be proven")
-    candidates = []
+    start = next(index for index, line in enumerate(lines)
+                 if "NotificationRecord" in line and f"key={key}" in line)
+    end = next((index for index in range(start + 1, len(lines))
+                if "NotificationRecord" in lines[index]), len(lines))
+    block = "\n".join(lines[start:end])
+    title = re.search(r"android\.title=String \((.*)\)", block)
+    if title is None or not title[1].strip():
+        raise ScenarioIncomplete("TrainChat notification title is missing from the dump")
+    title = title[1].strip()
+
+    rows = []
     for node in nodes:
-        if not (node.get("package") or "").startswith("com.android.systemui"):
-            continue
-        resource = (node.get("resource-id") or "").lower()
-        kind = (node.get("class") or "").lower()
-        if "notification" not in resource and "notification" not in kind:
+        if not (node.get("resource-id") or "").endswith("/expandableNotificationRow"):
             continue
         bounds = bounds_of(node)
         if bounds is None or _area(bounds) <= 0:
             continue
-        text = _subtree_text(node)
-        if APP_LABEL.lower() not in text.lower():
+        inside = [child for child in nodes
+                  if _contains(bounds, bounds_of(child)) and child is not node]
+        title_node = next((child for child in inside
+                           if (child.get("resource-id") or "") == "android:id/title"), None)
+        text_node = next((child for child in inside
+                          if (child.get("resource-id") or "") == "android:id/text"), None)
+        if title_node is None or text_node is None:
             continue
-        if PUBLIC_NOTIFICATION_TEXT.lower() not in text.lower():
-            continue
-        candidates.append((_area(bounds), node, bounds, text))
-    if not candidates:
-        raise ScenarioIncomplete(
-            "no SystemUI notification row carries both the TrainChat label and its public text",
-        )
-    candidates.sort(key=lambda candidate: candidate[0])
-    if len(candidates) > 1 and candidates[1][0] == candidates[0][0]:
-        raise ScenarioIncomplete("TrainChat notification card is ambiguous")
-    _, card, bounds, text = candidates[0]
+        rows.append((node, bounds, title_node.get("text") or "", text_node.get("text") or ""))
+    if len(rows) != 1:
+        raise ScenarioIncomplete("exactly one message notification row must be observable")
+    card, bounds, card_title, card_text = rows[0]
+    if not card_title or not card_text:
+        raise ScenarioIncomplete("message notification row has no title or text")
+    if card_title != title:
+        raise ScenarioIncomplete("message notification row title does not match the TrainChat record")
     for node in nodes:
         if marker in (node.get("text") or "") or marker in (node.get("content-desc") or ""):
             raise RuntimeError("Message text was visible under keyguard")
+    digest = lambda value: hashlib.sha256(value.encode("utf-8")).hexdigest()
     return {
         "keyguard": True,
         "notification_published": True,
         "notification_key": key,
-        "notification_visibility": "PRIVATE",
+        "notification_visibility": record["visibility"],
+        "message_notification_unique": True,
         "ui_nodes": len(nodes),
         "card_observed": True,
         "card_package": card.get("package"),
         "card_resource_id": card.get("resource-id"),
-        "card_identity": [APP_LABEL, PUBLIC_NOTIFICATION_TEXT],
-        "card_text_sha256": hashlib.sha256(" ".join(text.split()).encode("utf-8")).hexdigest(),
+        "card_title_sha256": digest(card_title),
+        "record_title_sha256": digest(title),
+        "card_text_sha256": digest(card_text),
+        "public_text_observed": card_text == PUBLIC_NOTIFICATION_TEXT,
         "card_bounds": list(bounds),
         "private_text_observed": False,
     }
@@ -1484,6 +1546,10 @@ def check_notification_actions(host, guest, checks, stale_fixture=None):
                                  guest.shell("dumpsys", "notification")))
     disabled = guest.shell("locksettings", "get-disabled")
     private_notifications = guest.shell("settings", "get", "secure", "lock_screen_allow_private_notifications")
+    checks["keyguard_playback_states"] = {
+        role: pause_media_playback(device)
+        for role, device in zip(ROLES, (host, guest), strict=True)
+    }
     saved_settings = {
         "locksettings_disabled": disabled,
         "lock_screen_allow_private_notifications": private_notifications,

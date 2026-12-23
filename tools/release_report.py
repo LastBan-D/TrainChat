@@ -12,7 +12,6 @@ import re
 REPORT_SCHEMA = 6
 UPGRADE_SCHEMA = 2
 ROLES = ("host", "guest")
-APP_LABEL = "TrainChat"
 PUBLIC_NOTIFICATION_TEXT = "New message"
 ROWS = ("U-01", "U-02", "U-03", "C-01", "C-02", "C-03", "C-04",
         "P-01", "P-02", "M-01", "N-01", "L-01")
@@ -906,6 +905,13 @@ def validate_row_checks(row: str, record: dict, roles: dict, policy: dict):
             "restored_player_media_verified",
             "guest_command_outside_player",
         ))
+        command_states = checks.get("guest_command_media_states")
+        if not isinstance(command_states, dict) or set(command_states) != {"pause", "play"}:
+            fail("P-01: guest SystemUI media command observations are missing")
+        for command, expected in (("pause", 2), ("play", 3)):
+            states = media_state_map(command_states.get(command), f"P-01: guest media {command}")
+            if any(states[role] != expected for role in ROLES):
+                fail(f"P-01: guest media {command} did not reach state {expected} on both roles")
         controls = checks.get("control_observations")
         if not isinstance(controls, dict) or set(controls) != {"play", "pause", "seek"}:
             fail("P-01: before/after control observations are missing")
@@ -1013,6 +1019,11 @@ def validate_row_checks(row: str, record: dict, roles: dict, policy: dict):
         evidence = checks.get("keyguard_privacy_evidence")
         if not isinstance(evidence, dict):
             fail("N-01: keyguard privacy evidence is missing")
+        playback = checks.get("keyguard_playback_states")
+        if not isinstance(playback, dict) or set(playback) != set(ROLES):
+            fail("N-01: keyguard playback states are missing")
+        if any(state not in (None, 2) for state in playback.values()):
+            fail("N-01: playback was still running when the keyguard privacy check ran")
         for name, expected in (("keyguard", True), ("notification_published", True),
                                ("card_observed", True), ("private_text_observed", False)):
             if evidence.get(name) is not expected:
@@ -1024,16 +1035,23 @@ def validate_row_checks(row: str, record: dict, roles: dict, policy: dict):
             fail("N-01: keyguard privacy evidence does not identify the TrainChat notification")
         if evidence.get("notification_visibility") != "PRIVATE":
             fail("N-01: keyguard privacy evidence is not for a private notification")
+        if evidence.get("message_notification_unique") is not True:
+            fail("N-01: keyguard privacy card is not the only message notification")
         if evidence.get("card_package") != "com.android.systemui":
             fail("N-01: keyguard privacy card does not come from SystemUI")
         resource = evidence.get("card_resource_id")
-        if not isinstance(resource, str) or "notification" not in resource.lower():
+        if not isinstance(resource, str) or not resource.endswith("/expandableNotificationRow"):
             fail("N-01: keyguard privacy card is not a notification row")
-        if evidence.get("card_identity") != [APP_LABEL, PUBLIC_NOTIFICATION_TEXT]:
-            fail("N-01: keyguard privacy card is not identified as the TrainChat public notification")
+        title = evidence.get("card_title_sha256")
+        recorded = evidence.get("record_title_sha256")
+        if (not isinstance(title, str) or not SHA256_RE.fullmatch(title)
+                or title != recorded):
+            fail("N-01: keyguard privacy card title is not bound to the TrainChat record")
         digest = evidence.get("card_text_sha256")
         if not isinstance(digest, str) or not SHA256_RE.fullmatch(digest):
             fail("N-01: keyguard privacy card text identity is missing")
+        if not isinstance(evidence.get("public_text_observed"), bool):
+            fail("N-01: keyguard privacy card public-text observation is missing")
         bounds = evidence.get("card_bounds")
         if (not isinstance(bounds, list) or len(bounds) != 4
                 or any(type(value) is not int for value in bounds)

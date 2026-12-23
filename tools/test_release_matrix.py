@@ -16,6 +16,7 @@ from release_matrix import (
 )
 from release_report import validate_storage
 from release_report import PUBLISHED_BASELINES, load_policy, validate_report, validate_upgrade_runs
+from release_acceptance import has_chat_composer
 
 
 class ReleaseMatrixTest(unittest.TestCase):
@@ -181,6 +182,8 @@ class ReleaseMatrixTest(unittest.TestCase):
                         },
                     },
                     "guest_command_outside_player": True,
+                    "guest_command_media_states": {"pause": {"host": 2, "guest": 2},
+                                                   "play": {"host": 3, "guest": 3}},
                     "player_restart_screen": "player", "active_media_session_roles": ["host", "guest"],
             "player_process_death_pids": {"host": {"before": 101, "after": 201},
                                           "guest": {"before": 102, "after": 202}}}
@@ -229,14 +232,17 @@ class ReleaseMatrixTest(unittest.TestCase):
                          role: {"before": {"host": 3, "guest": 3}, "paused": {"host": 2, "guest": 2},
                                 "playing": {"host": 3, "guest": 3}} for role in ("host", "guest")
                      },
+                     "keyguard_playback_states": {"host": 2, "guest": 2},
                      "keyguard_privacy_evidence": {
                          "keyguard": True, "notification_published": True,
                          "notification_key": "0|dev.trainchat|1001|null|10123",
-                         "notification_visibility": "PRIVATE", "ui_nodes": 12,
+                         "notification_visibility": "PRIVATE", "message_notification_unique": True,
+                         "ui_nodes": 12,
                          "card_observed": True, "card_package": "com.android.systemui",
-                         "card_resource_id": "com.android.systemui:id/notification_row",
-                         "card_identity": ["TrainChat", "New message"],
-                         "card_text_sha256": "d" * 64, "card_bounds": [0, 0, 1080, 200],
+                         "card_resource_id": "com.android.systemui:id/expandableNotificationRow",
+                         "card_title_sha256": "d" * 64, "record_title_sha256": "d" * 64,
+                         "card_text_sha256": "e" * 64, "public_text_observed": True,
+                         "card_bounds": [0, 0, 1080, 200],
                          "private_text_observed": False,
                      },
                      "keyguard_settings_restored": {
@@ -798,6 +804,8 @@ class ReleaseMatrixTest(unittest.TestCase):
         rejected(lambda c: seek(c)["host"]["idle_before"]["end"].update(host=5000), "natural playback")
         # P01-13: playback was running after the seek.
         rejected(lambda c: seek(c)["host"]["state_after"].update(guest=3), "while paused")
+        # P01-14: a media command was not observed on both roles.
+        rejected(lambda c: c["guest_command_media_states"]["play"].update(guest=2), "did not reach state 3")
 
     def test_n01_seek_requires_paused_distributed_advance(self):
         base = json.loads(self.evidence.path.read_text(encoding="utf-8"))
@@ -859,6 +867,13 @@ class ReleaseMatrixTest(unittest.TestCase):
 
         with self.assertRaisesRegex(ValueError, "must start from state 2"):
             combine_runs(summary, [bad])
+
+    def test_chat_composer_is_not_a_library_search_field(self):
+        edit = {"class": "android.widget.EditText", "text": "Search"}
+        self.assertTrue(has_chat_composer([edit, {"content-desc": "Send message"}]))
+        self.assertTrue(has_chat_composer([edit, {"text": "→"}]))
+        self.assertFalse(has_chat_composer([edit, {"text": "Library Search"}]))
+        self.assertFalse(has_chat_composer([{"content-desc": "Send message"}]))
 
     def test_message_status_is_tied_to_the_marker_bubble(self):
         class Ui:
@@ -1012,7 +1027,12 @@ class ReleaseMatrixTest(unittest.TestCase):
         rejected(lambda c: evidence(c).update(card_package="com.android.launcher"), "SystemUI")
         rejected(lambda c: evidence(c).update(card_resource_id="com.android.systemui:id/status_bar"),
                  "notification row")
-        rejected(lambda c: evidence(c).update(card_identity=["TrainChat"]), "identified")
+        rejected(lambda c: evidence(c).update(message_notification_unique=False),
+                 "only message notification")
+        rejected(lambda c: evidence(c).update(card_resource_id="com.android.systemui:id/status_bar"),
+                 "notification row")
+        rejected(lambda c: evidence(c).update(card_title_sha256="f" * 64), "not bound")
+        rejected(lambda c: evidence(c).pop("public_text_observed"), "public-text")
         rejected(lambda c: evidence(c).update(notification_key="bogus"), "identify")
         rejected(lambda c: evidence(c).update(notification_visibility="PUBLIC"), "private notification")
         rejected(lambda c: evidence(c).update(ui_nodes=0), "usable UI tree")
@@ -1021,6 +1041,7 @@ class ReleaseMatrixTest(unittest.TestCase):
         rejected(lambda c: c.pop("keyguard_settings_restored"), "restoration evidence")
         rejected(lambda c: c["keyguard_settings_restored"]["after"].update(locksettings_disabled="true"),
                  "not restored")
+        rejected(lambda c: c["keyguard_playback_states"].update(host=3), "still running")
 
     def test_combine_does_not_launder_invalid_n01_or_m01(self):
         for row, mutate in (
@@ -1150,55 +1171,89 @@ class ReleaseMatrixTest(unittest.TestCase):
 
     def test_keyguard_privacy_requires_an_observable_trainchat_card(self):
         marker = "matrix-notification"
-        published = ("NotificationRecord(0x1: pkg=dev.trainchat user=0 id=1001 tag=null "
-                     "key=0|dev.trainchat|1001|null|10123: Notification(channel=chat vis=PRIVATE))")
-        card = {"package": "com.android.systemui",
-                "resource-id": "com.android.systemui:id/notification_row",
-                "text": "TrainChat New message", "bounds": "[0,0][1080,200]"}
-        private = {"package": "com.android.systemui",
-                   "resource-id": "com.android.systemui:id/notification_text",
-                   "text": marker, "bounds": "[10,10][500,100]"}
+        published = (
+            "NotificationRecord(0x1: pkg=dev.trainchat user=0 id=1001 importance=4 "
+            "key=0|dev.trainchat|1001|null|10123: Notification(channel=messages category=msg vis=PRIVATE))\n"
+            "      extras={\n"
+            "        android.title=String (Peer)\n"
+            "        android.text=String (Contents hidden)\n"
+            "      }\n"
+        )
+        row = {"package": "com.android.systemui",
+               "resource-id": "com.android.systemui:id/expandableNotificationRow",
+               "bounds": "[0,0][1080,400]"}
+        title = {"package": "com.android.systemui", "resource-id": "android:id/title",
+                 "text": "Peer", "bounds": "[10,10][500,100]"}
+        text = {"package": "com.android.systemui", "resource-id": "android:id/text",
+                "text": "Contents hidden", "bounds": "[10,110][500,200]"}
+        private = {"package": "com.android.systemui", "resource-id": "android:id/text",
+                   "text": marker, "bounds": "[10,210][500,300]"}
 
         # PRIV-05: the TrainChat card is visible and the private text is hidden.
-        verdict = keyguard_privacy_verdict([card], published, marker, keyguard_showing_now=True)
+        verdict = keyguard_privacy_verdict([row, title, text], published, marker,
+                                           keyguard_showing_now=True)
         self.assertFalse(verdict["private_text_observed"])
+        self.assertTrue(verdict["message_notification_unique"])
         self.assertEqual("0|dev.trainchat|1001|null|10123", verdict["notification_key"])
+        self.assertEqual(verdict["card_title_sha256"], verdict["record_title_sha256"])
 
         # PRIV-06: the private text is open on the card.
         with self.assertRaisesRegex(RuntimeError, "visible under keyguard"):
-            keyguard_privacy_verdict([card, private], published, marker, keyguard_showing_now=True)
+            keyguard_privacy_verdict([row, title, text, private], published, marker,
+                                     keyguard_showing_now=True)
         # PRIV-01: an empty tree is incomplete, never a pass.
         with self.assertRaises(ScenarioIncomplete):
             keyguard_privacy_verdict([], published, marker, keyguard_showing_now=True)
         # PRIV-02: no keyguard.
         with self.assertRaises(ScenarioIncomplete):
-            keyguard_privacy_verdict([card], published, marker, keyguard_showing_now=False)
+            keyguard_privacy_verdict([row, title, text], published, marker,
+                                     keyguard_showing_now=False)
         # PRIV-03: only another app's notification is published.
         with self.assertRaises(ScenarioIncomplete):
-            keyguard_privacy_verdict([card], "NotificationRecord pkg=com.other id=1",
+            keyguard_privacy_verdict([row, title, text],
+                                     "NotificationRecord pkg=com.other id=1 key=0|com.other|1|null|1 "
+                                     "category=msg vis=PRIVATE",
                                      marker, keyguard_showing_now=True)
         # PRIV-04: the card is hidden entirely.
         with self.assertRaises(ScenarioIncomplete):
             keyguard_privacy_verdict([{"package": "com.android.launcher", "text": "Home",
                                        "bounds": "[0,0][100,100]"}],
                                      published, marker, keyguard_showing_now=True)
-        # PRIV-07: an arbitrary SystemUI element mentioning the app is not the card.
-        arbitrary = {"package": "com.android.systemui", "resource-id": "com.android.systemui:id/status_bar",
+        # PRIV-07: an arbitrary SystemUI element is not a notification row.
+        arbitrary = {"package": "com.android.systemui",
+                     "resource-id": "com.android.systemui:id/status_bar",
                      "text": "TrainChat New message", "bounds": "[0,0][1080,50]"}
-        with self.assertRaisesRegex(ScenarioIncomplete, "notification row"):
+        with self.assertRaisesRegex(ScenarioIncomplete, "message notification row"):
             keyguard_privacy_verdict([arbitrary], published, marker, keyguard_showing_now=True)
         # PRIV-08: the notification record has no key, so identity is unprovable.
-        with self.assertRaisesRegex(ScenarioIncomplete, "key"):
-            keyguard_privacy_verdict([card], "NotificationRecord pkg=dev.trainchat id=1001 vis=PRIVATE",
-                                     marker, keyguard_showing_now=True)
+        with self.assertRaises(
+                ScenarioIncomplete):
+            keyguard_privacy_verdict(
+                [row, title, text],
+                "NotificationRecord pkg=dev.trainchat id=1001 category=msg vis=PRIVATE",
+                marker, keyguard_showing_now=True)
         # PRIV-09: a non-private notification cannot prove private redaction.
         with self.assertRaisesRegex(ScenarioIncomplete, "PRIVATE"):
-            keyguard_privacy_verdict([card], published.replace("vis=PRIVATE", "vis=PUBLIC"),
+            keyguard_privacy_verdict([row, title, text],
+                                     published.replace("vis=PRIVATE", "vis=PUBLIC"),
                                      marker, keyguard_showing_now=True)
-        # PRIV-10: a card without the public text is not proof of the TrainChat card.
-        no_public = dict(card, text="TrainChat")
+        # PRIV-10: a row without its public text is not the message card.
+        no_text = dict(text)
+        no_text.pop("text")
         with self.assertRaises(ScenarioIncomplete):
-            keyguard_privacy_verdict([no_public], published, marker, keyguard_showing_now=True)
+            keyguard_privacy_verdict([row, title, no_text], published, marker,
+                                     keyguard_showing_now=True)
+        # PRIV-11: a second message notification makes the card ambiguous.
+        second = ("NotificationRecord(0x2: pkg=com.other id=7 key=0|com.other|7|null|2 "
+                  "category=msg vis=PRIVATE)")
+        with self.assertRaisesRegex(ScenarioIncomplete, "only message notification"):
+            keyguard_privacy_verdict([row, title, text], published + "\n" + second,
+                                     marker, keyguard_showing_now=True)
+        # PRIV-12: a card title that does not hash-match the record is rejected.
+        wrong = dict(title, text="Someone else")
+        with self.assertRaisesRegex(ScenarioIncomplete, "title does not match"):
+            keyguard_privacy_verdict([row, wrong, text], published, marker,
+                                     keyguard_showing_now=True)
 
     def test_lock_keyguard_state_is_saved_and_restored_per_role(self):
         for host_state, guest_state in (("true", "true"), ("true", "false"),

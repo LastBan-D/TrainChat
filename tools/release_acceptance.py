@@ -426,13 +426,23 @@ def check_upgraded_data(device, role, expected_room):
     }
 
 
+def has_chat_composer(nodes):
+    """A chat composer, not the Library search field or a room-code input."""
+    return (any(node.get("class") == "android.widget.EditText" for node in nodes)
+            and any((node.get("content-desc") or "") in ("Send message", "Отправить сообщение")
+                    or node.get("text") == "→" for node in nodes))
+
+
 def reopen_chat_after_data_check(device, role):
     if device.has_label("Return to room"):
         device.click("Return to room")
     time.sleep(1)
     for _ in range(12):
-        if any(node.get("class") == "android.widget.EditText" for node in device.window()):
+        if has_chat_composer(device.window()):
             return
+        if device.has_label("Library Search", "Add a movie"):
+            device.key(4)
+            continue
         if device.has_label("Open room"):
             device.click("Open room", scroll=True)
             continue
@@ -441,6 +451,9 @@ def reopen_chat_after_data_check(device, role):
             continue
         if device.has_label("Approve"):
             device.click("Approve")
+            continue
+        if device.has_label("Back"):
+            device.click("Back")
             continue
         time.sleep(0.5)
     raise RuntimeError(f"{device.serial}: did not return to restored chat after Settings/Rooms ({role})")
