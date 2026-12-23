@@ -16,7 +16,7 @@ from release_matrix import (
 )
 from release_report import validate_storage
 from release_report import PUBLISHED_BASELINES, load_policy, validate_report, validate_upgrade_runs
-from release_acceptance import has_chat_composer
+from release_acceptance import has_chat_composer, ensure_send_control
 
 
 class ReleaseMatrixTest(unittest.TestCase):
@@ -875,6 +875,35 @@ class ReleaseMatrixTest(unittest.TestCase):
         self.assertTrue(has_chat_composer([edit, {"text": "→"}]))
         self.assertFalse(has_chat_composer([edit, {"text": "Library Search"}]))
         self.assertFalse(has_chat_composer([{"content-desc": "Send message"}]))
+
+    def test_send_control_expands_the_chat_panel(self):
+        class Ui:
+            serial = "emulator-31"
+
+            def __init__(self, labels):
+                self.labels = list(labels)
+                self.clicks = []
+
+            def has_label(self, *labels):
+                return any(label in self.labels for label in labels)
+
+            def click(self, *labels):
+                self.clicks.append(next(label for label in labels if label in self.labels))
+                if self.clicks[-1] == "Open chat":
+                    self.labels = ["Send"]
+
+            def tap(self, node):
+                raise AssertionError("composer should not be needed")
+
+        device = Ui(["Open chat"])
+        with mock.patch("release_acceptance.time.sleep", lambda _: None):
+            ensure_send_control(device)
+        self.assertEqual(["Open chat"], device.clicks)
+
+        stuck = Ui(["Chat"])
+        with mock.patch("release_acceptance.time.sleep", lambda _: None):
+            with self.assertRaisesRegex(RuntimeError, "send control is not visible"):
+                ensure_send_control(stuck)
 
     def test_message_status_is_tied_to_the_marker_bubble(self):
         class Ui:

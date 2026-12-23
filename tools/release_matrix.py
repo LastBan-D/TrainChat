@@ -13,9 +13,9 @@ import sys
 import time
 
 from release_acceptance import (
-    Device, PACKAGE, chat, create_room, ensure_home, exchange, has_chat_composer, observe_photo, observe_recent_room,
-    open_join, preference_switch, reopen_chat_after_data_check, request_join, restore, seed_media,
-    seeded_room_identity, send_photo,
+    Device, PACKAGE, chat, create_room, ensure_home, ensure_send_control, exchange, has_chat_composer,
+    observe_photo, observe_recent_room, open_join, preference_switch, reopen_chat_after_data_check,
+    request_join, restore, seed_media, seeded_room_identity, send_photo,
 )
 from release_manifest import artifact
 from release_report import (
@@ -447,8 +447,10 @@ def check_reconnect(host, guest, checks, video=None):
     try:
         guest.label(*offline, attempts=30)
         checks["disconnection_observed"] = True
+        ensure_send_control(guest)
         guest.tap(guest.composer())
         guest.enter(marker)
+        ensure_send_control(guest)
         guest.click("Send message", "Send", "→")
         guest.hide_keyboard()
         guest.label(marker, scroll=True)
@@ -1541,6 +1543,7 @@ def open_notification_reply(guest, marker):
 
 def check_notification_actions(host, guest, checks, stale_fixture=None):
     send_marker = "matrix-notification"
+    ensure_send_control(host)
     host.tap(host.composer())
     host.enter(send_marker)
     host.click("Send message", "Send")
@@ -1603,6 +1606,7 @@ def check_notification_actions(host, guest, checks, stale_fixture=None):
     assert_message_once(host, "matrix-quick-reply")
     checks["quick_reply_reached_room"] = True
     # A new notification is needed after SystemUI handles the previous reply.
+    ensure_send_control(host)
     host.tap(host.composer())
     host.enter("matrix-notification-open")
     host.click("Send message", "Send")
@@ -1628,6 +1632,7 @@ def check_notification_actions(host, guest, checks, stale_fixture=None):
     wait_until("Guest activity did not leave the foreground again", lambda: not re.search(
         r"(?:topResumedActivity|mResumedActivity).*dev\.trainchat",
         guest.shell("dumpsys", "activity", "activities")))
+    ensure_send_control(host)
     host.tap(host.composer())
     host.enter("matrix-notification-after-stale")
     host.click("Send message", "Send")

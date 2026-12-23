@@ -256,10 +256,33 @@ def chat(host, guest):
     guest.click("Chat", "Чат", scroll=True)
 
 
+SEND_LABELS = ("Send message", "Send", "Отправить сообщение", "Отправить", "→")
+
+
+def ensure_send_control(device):
+    """Expand the chat panel until its send action is actually visible."""
+    for _ in range(8):
+        if device.has_label(*SEND_LABELS):
+            return
+        for label in ("Open full chat", "Open chat", "Expand chat", "Chat", "Чат"):
+            if device.has_label(label):
+                device.click(label)
+                break
+        else:
+            try:
+                device.tap(device.composer())
+            except RuntimeError:
+                pass
+        time.sleep(0.5)
+    raise RuntimeError(f"{device.serial}: send control is not visible")
+
+
 def exchange(sender, recipient, message):
+    ensure_send_control(sender)
     sender.tap(sender.composer())
     sender.enter(message)
-    sender.click("Send message", "Send", "→")
+    ensure_send_control(sender)
+    sender.click(*SEND_LABELS)
     sender.hide_keyboard()
     recipient.label(message)
 
