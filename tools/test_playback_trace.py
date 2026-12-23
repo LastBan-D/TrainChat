@@ -108,6 +108,43 @@ class RecoveryTest(unittest.TestCase):
                 self.assertEqual(1, main([str(failing)]))
                 self.assertEqual(1, main([str(empty)]))
 
+    def test_calibration_rejects_excessive_residual(self):
+        heading = "elapsed_realtime_ns\tposition_ms\tplayback_state\tis_playing\tspeed"
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "noisy.tsv"
+            rows = []
+            for index, t in enumerate(range(0, 10001, 100)):
+                rows.append(f"{t * 1_000_000}\t{t + (60 if index % 2 else 0)}\t3\ttrue\t1.0")
+            path.write_text("\n".join([heading, *rows]), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "residual"):
+                calibration_rate(path)
+
+    def test_calibration_uses_calibrated_verdict_for_exit_code(self):
+        trace_heading = ("time_from_host_play_ms\tdevice\tevent\tposition_ms\t"
+                         "player_state\tis_playing\tspeed\tconnection")
+        calibration_heading = "elapsed_realtime_ns\tposition_ms\tplayback_state\tis_playing\tspeed"
+        with TemporaryDirectory() as directory:
+            directory = Path(directory)
+            trace_rows = [trace_heading]
+            for moment in range(0, 8001, 100):
+                trace_rows.append(f"{moment}\thost_1\tsample\t{moment}\t3\t1\t1.0\tConnected")
+                trace_rows.append(
+                    f"{moment + 50}\tguest_1\tsample\t{moment + 160}\t3\t1\t1.0\tConnected")
+            trace = directory / "trace.tsv"
+            trace.write_text("\n".join(trace_rows) + "\n", encoding="utf-8")
+            host_calibration = directory / "host.tsv"
+            host_calibration.write_text("\n".join([calibration_heading] + [
+                f"{t * 1_000_000}\t{t}\t3\ttrue\t1.0" for t in range(0, 10001, 100)
+            ]), encoding="utf-8")
+            guest_calibration = directory / "guest.tsv"
+            guest_calibration.write_text("\n".join([calibration_heading] + [
+                f"{t * 1_000_000}\t{3 * t}\t3\ttrue\t1.0" for t in range(0, 10001, 100)
+            ]), encoding="utf-8")
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(1, main([str(trace)]))
+                self.assertEqual(0, main([str(trace), "--calibration",
+                                          str(host_calibration), str(guest_calibration)]))
+
 
 if __name__ == "__main__":
     unittest.main()

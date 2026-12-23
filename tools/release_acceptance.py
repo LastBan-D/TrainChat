@@ -3,6 +3,7 @@
 
 import argparse
 import base64
+from datetime import datetime
 import hashlib
 import json
 import os
@@ -18,7 +19,33 @@ from release_manifest import artifact
 from release_report import ReportError, UPGRADE_SCHEMA, validate_photo_content
 
 PACKAGE = "dev.trainchat"
-WINDOW = f"/sdcard/trainchat-release-acceptance-{os.getpid()}.xml"
+COMMIT_RE = re.compile(r"[0-9a-f]{40}")
+
+
+def unique_window_path():
+    return f"/sdcard/trainchat-release-acceptance-{os.getpid()}-{time.time_ns()}.xml"
+
+
+def resolve_source_commit():
+    for name in ("TRAINCHAT_SOURCE_COMMIT", "GITHUB_SHA"):
+        value = os.environ.get(name, "").strip().lower()
+        if COMMIT_RE.fullmatch(value):
+            return value
+    try:
+        value = subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], text=True, encoding="utf-8").strip().lower()
+    except (OSError, subprocess.CalledProcessError):
+        value = ""
+    if not COMMIT_RE.fullmatch(value):
+        raise ValueError("a full 40-character source commit is required for upgrade evidence")
+    return value
+
+
+def write_report(path, report):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(path.suffix + ".tmp")
+    temporary.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    temporary.replace(path)
 
 
 class Device:
@@ -43,18 +70,25 @@ class Device:
 
     def window(self, *, compressed=True):
         options = ("--compressed",) if compressed else ()
+        failure = "uiautomator dump returned no result"
         for _ in range(3):
-            self.shell("uiautomator", "dump", *options, WINDOW, optional=True)
+            path = unique_window_path()
             try:
-                xml = self.shell("cat", WINDOW, optional=True)
-                if xml.startswith("<?xml"):
+                dumped = self.shell("uiautomator", "dump", *options, path, optional=True)
+                if "dumped" not in dumped.lower():
+                    failure = dumped.strip() or "uiautomator dump returned no result"
+                    continue
+                xml = self.shell("cat", path, optional=True)
+                if xml.lstrip().startswith("<?xml"):
                     try:
                         return list(ET.fromstring(xml).iter("node"))
-                    except ET.ParseError:
-                        pass
+                    except ET.ParseError as error:
+                        failure = f"invalid UI hierarchy: {error}"
+                else:
+                    failure = "uiautomator dump did not produce an XML hierarchy"
             finally:
-                self.shell("rm", "-f", WINDOW, optional=True)
-        raise RuntimeError(f"{self.serial}: could not inspect UI")
+                self.shell("rm", "-f", path, optional=True)
+        raise RuntimeError(f"{self.serial}: could not inspect UI ({failure})")
 
     def find(self, match, label, *, attempts=8, scroll=False):
         for _ in range(attempts):
@@ -573,7 +607,7 @@ def check_history(host, guest, photo):
     return preserved, observations
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--adb", default="adb")
     parser.add_argument("--host", required=True)
@@ -586,7 +620,19 @@ def main():
     parser.add_argument("--legacy", action="store_true", help="upgrade both 2.3.3 peers together")
     parser.add_argument("--photo", type=Path, help="seed and verify photo, reaction, settings and recent rooms")
     parser.add_argument("--output", type=Path, required=True)
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
+    started_at = datetime.now().astimezone().isoformat()
+    report = {"schema": UPGRADE_SCHEMA, "started_at": started_at, "result": "failed",
+              "error": "acceptance run did not finish"}
+    # Replace any stale passing report immediately; SIGKILL/timeout cannot leave it behind.
+    write_report(args.output, report)
+    try:
+        report["source_commit"] = resolve_source_commit()
+    except ValueError as error:
+        report["error"] = str(error)
+        write_report(args.output, report)
+        raise SystemExit(str(error))
+    write_report(args.output, report)
     if args.host == args.guest or args.candidate_code <= args.baseline_code:
         parser.error("expected two distinct emulators and a higher candidate versionCode")
     if args.legacy == bool(args.first):
@@ -597,12 +643,16 @@ def main():
     for device in (host, guest):
         if device.shell("pm", "path", PACKAGE, optional=True):
             parser.error(f"{device.serial} already contains {PACKAGE}; use a fresh emulator")
-    report = {"schema": UPGRADE_SCHEMA, "baseline": artifact(args.baseline), "candidate": artifact(args.candidate),
-              "devices": {"host": {"serial": host.serial, "api": host.api},
-                          "guest": {"serial": guest.serial, "api": guest.api}},
-              "first_upgrade": args.first, "legacy_233": args.legacy,
-              "candidate_code": args.candidate_code, "baseline_code": args.baseline_code,
-              "preserved_data": [], "checks": [], "phases": {}, "result": "failed"}
+    report.update({
+        "baseline": artifact(args.baseline), "candidate": artifact(args.candidate),
+        "devices": {"host": {"serial": host.serial, "api": host.api},
+                    "guest": {"serial": guest.serial, "api": guest.api}},
+        "first_upgrade": args.first, "legacy_233": args.legacy,
+        "candidate_code": args.candidate_code, "baseline_code": args.baseline_code,
+        "preserved_data": [], "checks": [], "phases": {},
+    })
+    report.pop("error", None)
+    write_report(args.output, report)
 
     def passed(check):
         report["checks"].append(check)
@@ -792,7 +842,9 @@ def main():
         report["error"] = "ADB timed out" if isinstance(error, subprocess.TimeoutExpired) else str(error)
         raise SystemExit(report["error"])
     finally:
-        args.output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+        if report.get("result") != "passed" and not report.get("error"):
+            report["error"] = "acceptance run did not finish"
+        write_report(args.output, report)
 
 
 def data_kinds(photo):

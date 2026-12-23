@@ -146,13 +146,16 @@ object MovieSelectionStore {
     fun clear() {
         _accessLost.value = false
         _generation.value += 1
-        _contentGeneration.value += 1
+        // Clear the selected URI before bumping the content generation so a
+        // synchronous collector never sees a transient "same URI, new content"
+        // state and mistakes a deselect for a file replacement.
         _uri.value = null
         _name.value = null
         _info.value = null
         _contentRevision.value = null
         _probing.value = false
         lastContentKey = null
+        _contentGeneration.value += 1
     }
 }
 

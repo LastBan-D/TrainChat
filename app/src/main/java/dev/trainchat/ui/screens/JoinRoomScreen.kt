@@ -81,9 +81,15 @@ fun JoinRoomScreen(
     var showAdvanced by rememberSaveable { mutableStateOf(false) }
     var lastPayload by remember { mutableStateOf<PairingPayload?>(null) }
     // After rotation the remember-only payload is gone, but ConnectionManager
-    // keeps the current one (without writing PSK into saved state).
+    // keeps the current one (without writing PSK into saved state). Use that
+    // fallback only while the current entry attempt is active or failed, never
+    // for a closed/idle room from a previous session.
     val connectionPayload by connection.lastPayload.collectAsState()
-    val currentPayload = lastPayload ?: connectionPayload
+    val attemptActive = status != ConnectionStatus.Idle && status != ConnectionStatus.RoomClosed
+    val currentPayload = (lastPayload ?: connectionPayload).takeIf { attemptActive }
+    LaunchedEffect(status) {
+        if (status == ConnectionStatus.RoomClosed) lastPayload = null
+    }
     var scannerKey by rememberSaveable { mutableIntStateOf(0) }
     val scrollScope = rememberCoroutineScope()
     val ipRequester = remember { BringIntoViewRequester() }

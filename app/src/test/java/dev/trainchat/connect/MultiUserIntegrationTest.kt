@@ -73,6 +73,7 @@ class MultiUserIntegrationTest {
 
     private fun chat(transport: SwitchableTransport, id: String, name: String): ChatRepository {
         var counter = 0
+        val signingDomain = dev.trainchat.crypto.RoomId.signingIdOfPsk(ByteArray(32) { 7 })
         return ChatRepository(
             transport = transport,
             scope = scope,
@@ -80,6 +81,7 @@ class MultiUserIntegrationTest {
             newId = { "$id-${++counter}" },
             localId = id,
             localName = name,
+            signingRoomId = { signingDomain },
         ).also {
             chats += it
             it.start()
@@ -163,7 +165,7 @@ class MultiUserIntegrationTest {
 
             val signer = dev.trainchat.chat.ChatMessageSigning(
                 dev.trainchat.crypto.SoftwareDeviceIdentity,
-            ) { "" }
+            ) { dev.trainchat.crypto.RoomId.signingIdOfPsk(ByteArray(32) { 7 }) }
             val hostSync = SyncEngine(hostTransport, scope, isHost = { true })
             val guestSync = SyncEngine(
                 guest1Transport,

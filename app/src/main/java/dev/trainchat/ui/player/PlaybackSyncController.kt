@@ -42,6 +42,13 @@ internal suspend fun bindPlaybackSyncEvents(
         isPrepared() && mediaSyncAllowed(MovieSelectionStore.info.value, connection.peer.value?.media)
     }
 
+    val localPauseDispatcher = GuestLocalPauseDispatcher(
+        scope = scope,
+        send = { action, positionMs -> sync.sendCommand(action, positionMs) },
+        noteLocalChange = sync::noteLocalChange,
+        holdLocalPause = sync::holdLocalPause,
+    )
+
     fun publishState(positionMs: Long, playing: Boolean) {
         scope.launch {
             if (!connection.isHost) return@launch
@@ -91,17 +98,13 @@ internal suspend fun bindPlaybackSyncEvents(
                 // background pause; otherwise the guest command disappears before UI return.
                 if (playWhenReady && sync.backgroundPaused) sync.backgroundPaused = false
                 if (playWhenReady) sync.clearLocalPauseHold()
-                if (audioInterruptionPause) sync.holdLocalPause()
-                if ((!sync.backgroundPaused || audioInterruptionPause) && mediaAllowed()) {
-                    sync.noteLocalChange()
-                    scope.launch {
-                        bestEffort {
-                            sync.sendCommand(
-                                action = if (playWhenReady) PlaybackAction.PLAY else PlaybackAction.PAUSE,
-                                positionMs = player.currentPosition,
-                            )
-                        }
-                    }
+                if (!sync.backgroundPaused || audioInterruptionPause) {
+                    localPauseDispatcher.dispatch(
+                        playWhenReady = playWhenReady,
+                        audioInterruptionPause = audioInterruptionPause,
+                        mediaAllowed = mediaAllowed(),
+                        positionMs = { player.currentPosition },
+                    )
                 }
             }
         }
@@ -161,3 +164,40 @@ internal suspend fun bindPlaybackSyncEvents(
 }
 
 private const val SEEK_DISCONTINUITY = 1
+
+/**
+ * Sends local guest PLAY/PAUSE commands and arms the local audio-pause hold only
+ * after the command was actually dispatched successfully; a rejected media
+ * context or failed send must not leave the player permanently held.
+ */
+internal class GuestLocalPauseDispatcher(
+    private val scope: CoroutineScope,
+    private val send: suspend (PlaybackAction, Long) -> Unit,
+    private val noteLocalChange: () -> Unit,
+    private val holdLocalPause: () -> Unit,
+) {
+    fun dispatch(
+        playWhenReady: Boolean,
+        audioInterruptionPause: Boolean,
+        mediaAllowed: Boolean,
+        positionMs: () -> Long,
+    ) {
+        if (!mediaAllowed) return
+        noteLocalChange()
+        scope.launch {
+            var sent = false
+            try {
+                send(
+                    if (playWhenReady) PlaybackAction.PLAY else PlaybackAction.PAUSE,
+                    positionMs(),
+                )
+                sent = true
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Throwable) {
+                // best-effort delivery; without a sent PAUSE there is no hold.
+            }
+            if (sent && audioInterruptionPause) holdLocalPause()
+        }
+    }
+}

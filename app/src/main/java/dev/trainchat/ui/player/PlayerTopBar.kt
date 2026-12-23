@@ -112,7 +112,8 @@ internal fun PlayerTopBar(
             }
         }
         if (hasRoom) {
-            val driftLabel = if (status == ConnectionStatus.Connected && !mediaMismatch && syncErrorMs != null) {
+            val driftEligible = status == ConnectionStatus.Connected && !mediaMismatch && !mediaInsufficient
+            val driftLabel = if (driftEligible && syncErrorMs != null) {
                 val value = syncErrorMs
                 val sign = if (value > 0) "+" else ""
                 stringResource(R.string.player_sync_drift, syncLabel, sign, value)

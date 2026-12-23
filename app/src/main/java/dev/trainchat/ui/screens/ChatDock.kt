@@ -42,9 +42,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import dev.trainchat.R
 import dev.trainchat.chat.ChatMessage
 import dev.trainchat.chat.ChatRepository
@@ -61,6 +64,29 @@ internal enum class ChatDockState {
     fun step(expand: Boolean): ChatDockState {
         val offset = if (expand) 1 else -1
         return entries[(ordinal + offset).coerceIn(0, entries.lastIndex)]
+    }
+}
+
+/**
+ * Marks incoming messages read only while the chat is actually visible and the
+ * app is RESUMED. Shared by the full chat screen and the expanded player dock so
+ * a backgrounded app never notifies about a message the user already saw.
+ */
+@Suppress("FunctionNaming")
+@Composable
+internal fun MarkReadWhenResumed(
+    messages: List<ChatMessage>,
+    repository: ChatRepository,
+    visible: Boolean,
+) {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(messages.size, lifecycle, visible) {
+        if (!visible) return@LaunchedEffect
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            if (messages.any { !it.isMine }) {
+                repository.markRead()
+            }
+        }
     }
 }
 
@@ -120,6 +146,11 @@ internal fun ChatDock(
         if (!ChatAutoscrollPolicy.shouldScroll(messages.size, followBottom)) return@LaunchedEffect
         listState.animateScrollToItem(messages.lastIndex)
     }
+    MarkReadWhenResumed(
+        messages = messages,
+        repository = repository,
+        visible = state == ChatDockState.Half || state == ChatDockState.Full,
+    )
 
     Surface(
         modifier = modifier,
@@ -168,11 +199,18 @@ internal fun ChatDock(
                         text = if (unread > 0) stringResource(R.string.common_chat_unread, unread) else stringResource(R.string.common_chat),
                         style = MaterialTheme.typography.titleMedium,
                     )
+                    val lastMessage = messages.lastOrNull()
+                    val lastPreview = when {
+                        lastMessage == null -> stringResource(R.string.common_no_messages)
+                        lastMessage.text.isNotBlank() -> lastMessage.text
+                        lastMessage.imageBase64 != null -> photoLabel
+                        else -> stringResource(R.string.common_message)
+                    }
                     Text(
                         text = if (!connected) {
                             stringResource(R.string.player_chat_offline)
                         } else {
-                            messages.lastOrNull()?.text ?: stringResource(R.string.common_no_messages)
+                            lastPreview
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = if (connected) {

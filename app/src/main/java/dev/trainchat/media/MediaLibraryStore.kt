@@ -161,6 +161,7 @@ object MediaLibraryStore {
         if (!initialized) return
         val granted = persistedReadUris() ?: return
         var changed = false
+        val changedUris = mutableListOf<Uri>()
         val updated = _movies.value.map { movie ->
             if (!isSafUri(movie.uri)) {
                 movie
@@ -170,12 +171,14 @@ object MediaLibraryStore {
                     movie
                 } else {
                     changed = true
+                    changedUris += movie.asUri()
                     movie.copy(accessLost = lost)
                 }
             }
         }
         if (changed) {
             _movies.value = updated
+            changedUris.forEach { ThumbnailLoader.invalidate(it) }
             persist()
         }
     }
@@ -194,13 +197,15 @@ object MediaLibraryStore {
         }
         if (changed) {
             _movies.value = updated
+            ThumbnailLoader.invalidate(uri.toUri())
             persist()
         }
     }
 
     private fun thumbnailInputsChanged(old: LibraryMovie, incoming: LibraryMovie): Boolean = old.sha256 != incoming.sha256 ||
         old.contentRevision != incoming.contentRevision ||
-        old.sizeBytes != incoming.sizeBytes
+        old.sizeBytes != incoming.sizeBytes ||
+        old.accessLost != incoming.accessLost
 
     @Synchronized
     internal fun setSelectedGrant(uri: String?) {

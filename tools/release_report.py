@@ -37,6 +37,9 @@ PUBLISHED_BASELINES = {
 DEFAULT_POLICY = Path(__file__).with_name("acceptance_policy.json")
 SHA256_RE = re.compile(r"[0-9a-f]{64}")
 COMMIT_RE = re.compile(r"[0-9a-f]{40}")
+TRAINCHAT_CRASH_RE = re.compile(r"\bdev\.trainchat(?:\.debug)?(?=[,./:\]\s]|$)")
+KEYGUARD_REDACTED_TEXTS = ("Contents hidden", "Содержимое скрыто")
+CRASH_WINDOW_RE = re.compile(r"\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3}")
 MESSAGES_VERIFIED = "messages_verified"
 PHOTOS_VERIFIED = "photos_verified"
 
@@ -94,8 +97,10 @@ def load_policy(path: Path | str | None = None) -> dict:
             fail(f"acceptance policy has invalid migration {key}")
     if type(history.get("adb_watchdog_seconds")) is not int or history["adb_watchdog_seconds"] <= 0:
         fail("acceptance policy has invalid adb_watchdog_seconds")
-    if not positive_number(soak.get("minimum_seconds")) or not positive_number(soak.get("minimum_exchanges")):
-        fail("acceptance policy has invalid soak limits")
+    if not positive_number(soak.get("minimum_seconds")):
+        fail("acceptance policy has invalid soak minimum_seconds")
+    if type(soak.get("minimum_exchanges")) is not int or soak["minimum_exchanges"] <= 0:
+        fail("acceptance policy has invalid soak minimum_exchanges")
     if type(soak.get("minimum_samples_per_role")) is not int or soak["minimum_samples_per_role"] < 2:
         fail("acceptance policy has invalid soak minimum_samples_per_role")
     for key in ("sample_interval_seconds", "sample_tolerance_seconds",
@@ -330,26 +335,44 @@ def validate_migration(migration, role: str, history: dict):
         fail(f"large-history role {role}: missing migration workloads {sorted(expected - seen)}")
 
 
+def _parse_crash_window(value, label: str):
+    if not isinstance(value, str) or not CRASH_WINDOW_RE.fullmatch(value):
+        fail(f"{label} has an invalid timestamp format")
+    try:
+        return datetime.strptime("2024-" + value, "%Y-%m-%d %H:%M:%S.%f")
+    except ValueError:
+        fail(f"{label} is not a valid timestamp")
+
+
 def validate_crash_anr_evidence(checks: dict):
     evidence = checks.get("crash_anr_evidence")
+    duration = checks.get("duration_s")
+    if not positive_number(duration):
+        fail("L-01 soak duration is required to validate crash/ANR windows")
     if not isinstance(evidence, dict) or set(evidence) != set(ROLES):
         fail("L-01 soak crash/ANR log evidence must cover host and guest")
+    tolerance = 1.0
     for role in ROLES:
         role_evidence = evidence[role]
         if not isinstance(role_evidence, dict) or set(role_evidence) != {"soak", "restart"}:
             fail(f"L-01 soak crash/ANR evidence for {role} must contain soak and restart windows")
+        windows = {}
         for phase in ("soak", "restart"):
             record = role_evidence[phase]
             if not isinstance(record, dict) or set(record) != {"window_start", "window_end", "events", "log_sha256"}:
                 fail(f"L-01 soak crash/ANR {role} {phase} evidence is incomplete")
-            for key in ("window_start", "window_end"):
-                if not isinstance(record.get(key), str) or not record[key].strip():
-                    fail(f"L-01 soak crash/ANR {role} {phase} {key} is missing")
+            start = _parse_crash_window(
+                record.get("window_start"), f"L-01 soak crash/ANR {role} {phase} window_start")
+            end = _parse_crash_window(
+                record.get("window_end"), f"L-01 soak crash/ANR {role} {phase} window_end")
+            if end <= start:
+                fail(f"L-01 soak crash/ANR {role} {phase} window_end must follow window_start")
+            windows[phase] = (start, end)
             events = record.get("events")
             if not isinstance(events, list) or any(not isinstance(line, str) for line in events):
                 fail(f"L-01 soak crash/ANR {role} {phase} events are invalid")
             for line in events:
-                if re.search(r"\bdev\.trainchat(?=[,\]\s]|$)", line):
+                if TRAINCHAT_CRASH_RE.search(line):
                     fail(f"L-01 soak crash/ANR {role} {phase} evidence contains a TrainChat crash or ANR")
             digest = record.get("log_sha256")
             if not isinstance(digest, str) or not SHA256_RE.fullmatch(digest):
@@ -357,6 +380,14 @@ def validate_crash_anr_evidence(checks: dict):
             expected_digest = hashlib.sha256("\n".join(events).encode("utf-8")).hexdigest()
             if digest != expected_digest:
                 fail(f"L-01 soak crash/ANR {role} {phase} log digest does not match the captured events")
+        soak_start, soak_end = windows["soak"]
+        restart_start, restart_end = windows["restart"]
+        if (soak_end - soak_start).total_seconds() < duration - tolerance:
+            fail(f"L-01 soak crash/ANR {role} soak window does not cover the {duration:g} s soak duration")
+        if restart_start < soak_start or restart_end > soak_end:
+            fail(f"L-01 soak crash/ANR {role} restart window is outside the soak observation window")
+        if (restart_start - soak_start).total_seconds() < duration - tolerance:
+            fail(f"L-01 soak crash/ANR {role} restart window starts before the soak duration elapsed")
 
 
 def validate_soak_checks(checks: dict, roles: dict, policy: dict):
@@ -1109,7 +1140,8 @@ def validate_row_checks(row: str, record: dict, roles: dict, policy: dict):
         playback = checks.get("keyguard_playback_states")
         if not isinstance(playback, dict) or set(playback) != set(ROLES):
             fail("N-01: keyguard playback states are missing")
-        if any(state not in (None, 2) for state in playback.values()):
+        if any(state is not None and (type(state) is not int or state != 2)
+               for state in playback.values()):
             fail("N-01: playback was still running when the keyguard privacy check ran")
         for name, expected in (("keyguard", True), ("notification_published", True),
                                ("card_observed", True), ("private_text_observed", False)):
@@ -1134,6 +1166,9 @@ def validate_row_checks(row: str, record: dict, roles: dict, policy: dict):
         title = evidence.get("card_title_sha256")
         recorded = evidence.get("record_title_sha256")
         digest = evidence.get("card_text_sha256")
+        public_text = evidence.get("public_text_observed")
+        if type(public_text) is not bool:
+            fail("N-01: keyguard privacy card public-text observation is missing or invalid")
         if binding == "title":
             if (not isinstance(title, str) or not SHA256_RE.fullmatch(title)
                     or title != recorded):
@@ -1141,8 +1176,15 @@ def validate_row_checks(row: str, record: dict, roles: dict, policy: dict):
             if not isinstance(digest, str) or not SHA256_RE.fullmatch(digest):
                 fail("N-01: keyguard privacy card text identity is missing")
             expected_text_sha = hashlib.sha256(PUBLIC_NOTIFICATION_TEXT.encode("utf-8")).hexdigest()
-            if digest != expected_text_sha:
-                fail("N-01: keyguard privacy card text does not match the public notification text")
+            if public_text:
+                if digest != expected_text_sha:
+                    fail("N-01: keyguard privacy card text does not match the public notification text")
+            else:
+                redacted = {hashlib.sha256(text.encode("utf-8")).hexdigest()
+                            for text in KEYGUARD_REDACTED_TEXTS}
+                if digest not in redacted:
+                    fail("N-01: keyguard privacy card public-text observation is false "
+                         "but the card text is not a redacted placeholder")
         elif binding == "app_name_redacted":
             # API 36 composes no title/text nodes for a redacted card; it is
             # bound by the TrainChat app name inside the only message row.
@@ -1152,10 +1194,10 @@ def validate_row_checks(row: str, record: dict, roles: dict, policy: dict):
                 fail("N-01: redacted keyguard card still exposes title or text nodes")
             if not isinstance(recorded, str) or not SHA256_RE.fullmatch(recorded):
                 fail("N-01: keyguard privacy record title identity is missing")
+            if public_text is not False:
+                fail("N-01: redacted keyguard card public-text observation must be false")
         else:
             fail("N-01: keyguard privacy card binding is missing or unknown")
-        if evidence.get("public_text_observed") is not True:
-            fail("N-01: keyguard privacy card public-text observation must be true")
         bounds = evidence.get("card_bounds")
         if (not isinstance(bounds, list) or len(bounds) != 4
                 or any(type(value) is not int for value in bounds)

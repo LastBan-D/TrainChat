@@ -135,9 +135,8 @@ def validate_completed_record(record):
         parsed_log = urlparse(record["build_log"])
         if parsed_log.scheme != "https" or not parsed_log.netloc:
             raise ValueError("build record log URL must use HTTPS")
-        if log_artifact is not None and (not isinstance(log_artifact, dict) or
-                                         set(log_artifact) != {"bytes", "sha256"}):
-            raise ValueError("build record remote build_log_artifact is invalid")
+        if log_artifact is not None:
+            raise ValueError("build record remote build_log_artifact must be absent")
     elif not isinstance(log_artifact, dict) or set(log_artifact) != {"bytes", "sha256"}:
         raise ValueError("build record local build_log_artifact is missing")
     if log_artifact is not None:

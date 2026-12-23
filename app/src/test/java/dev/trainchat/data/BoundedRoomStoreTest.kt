@@ -6,6 +6,7 @@ import dev.trainchat.model.MessageStatus
 import java.io.File
 import java.security.MessageDigest
 import javax.crypto.AEADBadTagException
+import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
@@ -809,6 +810,193 @@ class BoundedRoomStoreTest {
         store(root, TestCipher()).openRoom("room-a", 10)
 
         assertEquals("keep", File(unknown, "data.bin").readText())
+    }
+
+    @Test
+    fun `corrupted sharded manifest with bad tag recovers from tmp`() {
+        val root = File(folder.root, "chat-history")
+        val room = "room-a"
+        val cipher = TestCipher()
+        val store = store(root, cipher)
+        val messages = (0 until 3).map { message(it) }
+        assertTrue(store.save(room, messages))
+        val roomDir = root.listFiles()!!.single { it.isDirectory && it.name.startsWith("room-") }
+        val manifest = File(roomDir, "manifest.enc")
+        val good = manifest.readBytes()
+        val tmp = File(roomDir, "manifest.enc.tmp")
+        tmp.writeBytes(good)
+        manifest.writeBytes(byteArrayOf(1, 2, 3, 4))
+
+        val reopened = store(root, cipher)
+        val loaded = reopened.openRoom(room, 10) as HistoryLoad.Loaded
+
+        assertEquals(messages, loaded.messages)
+        assertFalse("tmp must be promoted to primary", tmp.exists())
+        assertFalse("recovered manifest must not be quarantined", File(roomDir, "manifest.enc.bak").exists())
+        assertTrue(good.contentEquals(manifest.readBytes()))
+    }
+
+    @Test
+    fun `corrupted sharded manifest with bad tag is quarantined to bak`() {
+        val root = File(folder.root, "chat-history")
+        val room = "room-a"
+        val cipher = TestCipher()
+        val store = store(root, cipher)
+        assertTrue(store.save(room, listOf(message(1))))
+        val roomDir = root.listFiles()!!.single { it.isDirectory && it.name.startsWith("room-") }
+        val manifest = File(roomDir, "manifest.enc")
+        val corrupt = byteArrayOf(1, 2, 3, 4)
+        manifest.writeBytes(corrupt)
+
+        val reopened = store(root, cipher)
+
+        assertEquals(HistoryLoad.Error, reopened.openRoom(room, 10))
+        val backup = File(roomDir, "manifest.enc.bak")
+        assertTrue("corrupt manifest must be moved to quarantine", backup.exists())
+        assertTrue(corrupt.contentEquals(backup.readBytes()))
+        assertFalse(manifest.exists())
+        assertFalse("quarantined room must reject writes", reopened.upsertMessages(room, listOf(message(5))))
+    }
+
+    @Test
+    fun `failed manifest root write removes newly written index shards`() {
+        val root = File(folder.root, "chat-history")
+        val room = "room-a"
+        val cipher = TestCipher()
+        val store = store(root, cipher)
+        assertTrue(store.save(room, listOf(message(1))))
+        val roomDir = root.listFiles()!!.single { it.isDirectory && it.name.startsWith("room-") }
+        fun shards(): List<File> = roomDir.listFiles().orEmpty()
+            .filter { it.name.startsWith("index-") && it.name.endsWith(".enc") }
+        assertEquals(1, shards().size)
+        val oldShard = shards().single()
+
+        // Next encryption calls: chunk write, new index shard write, root write.
+        cipher.failOnEncryptNumber = cipher.encryptCalls + 3
+        assertFalse(store.upsertMessages(room, listOf(message(2))))
+        cipher.failOnEncryptNumber = null
+
+        assertEquals("new shard must not stay orphaned", listOf(oldShard.name), shards().map { it.name })
+        val reopened = store(root, cipher)
+        assertEquals(listOf(message(1)), reopened.openRoom(room, 10).let { (it as HistoryLoad.Loaded).messages })
+    }
+
+    @Test
+    fun `committed migration cleans leftover legacy source on next open`() {
+        val root = File(folder.root, "chat-history")
+        val legacyFile = File(folder.root, "history.enc")
+        val room = "room-a"
+        val cipher = TestCipher()
+        val messages = listOf(message(1), message(2))
+        root.mkdirs()
+        val perRoom = File(root, "history-${digest(room)}.enc")
+        val sourceBytes = cipher.encrypt(
+            json.encodeToString(StoredHistory(roomId = room, messages = messages)).toByteArray(Charsets.UTF_8),
+        )
+        perRoom.writeBytes(sourceBytes)
+        val first = EncryptedMessageStore(file = legacyFile, cipher = cipher, roomDirectory = root)
+        assertEquals(messages, (first.openRoom(room, 10) as HistoryLoad.Loaded).messages)
+        assertFalse(perRoom.exists())
+
+        // Simulate a crash after the directory rename but before clearLegacySource.
+        perRoom.writeBytes(sourceBytes)
+        // An unrelated legacy file for another room must survive opening room-a.
+        legacyFile.writeBytes(
+            cipher.encrypt(
+                json.encodeToString(StoredHistory(roomId = "room-b", messages = listOf(message(3)))).toByteArray(),
+            ),
+        )
+        val second = EncryptedMessageStore(file = legacyFile, cipher = cipher, roomDirectory = root)
+        assertEquals(messages, (second.openRoom(room, 10) as HistoryLoad.Loaded).messages)
+
+        assertFalse("leftover source of the committed room must be removed", perRoom.exists())
+        assertTrue("legacy source of another room must be preserved", legacyFile.exists())
+    }
+
+    @Test
+    fun `staging cleanup is retried on the same store after a failed deletion`() {
+        val root = File(folder.root, "chat-history")
+        val room = "room-a"
+        root.mkdirs()
+        val orphan = staging(root, room, "00000000-0000-4000-8000-000000000010")
+        var failOrphan = true
+        val store = EncryptedMessageStore(
+            file = File(folder.root, "history.enc"),
+            cipher = TestCipher(),
+            roomDirectory = root,
+            listFiles = { dir -> if (failOrphan && dir == orphan) null else dir.listFiles() },
+        )
+
+        store.openRoom(room, 10)
+        assertTrue("failed deletion leaves staging for retry", orphan.exists())
+
+        failOrphan = false
+        store.openRoom(room, 10)
+        assertFalse("same store instance must retry cleanup", orphan.exists())
+    }
+
+    @Test
+    fun `mutations fail closed while matching legacy source awaits migration`() {
+        val root = File(folder.root, "chat-history")
+        val legacyFile = File(folder.root, "history.enc")
+        val room = "room-a"
+        val cipher = TestCipher()
+        root.mkdirs()
+        val perRoom = File(root, "history-${digest(room)}.enc")
+        perRoom.writeBytes(
+            cipher.encrypt(
+                json.encodeToString(StoredHistory(roomId = room, messages = listOf(message(1)))).toByteArray(),
+            ),
+        )
+        val store = EncryptedMessageStore(file = legacyFile, cipher = cipher, roomDirectory = root)
+
+        assertFalse(store.deleteMessages(room, setOf("m1")))
+        assertFalse(store.markAllRead(room))
+        assertFalse(store.markRead(room, setOf("m1")))
+        assertNull(store.unreadCount(room))
+        assertFalse(store.upsertMessages(room, listOf(message(2))))
+        assertFalse(store.save(room, listOf(message(2))))
+        assertTrue("legacy source must stay authoritative", perRoom.exists())
+    }
+
+    @Test
+    fun `manifest copied from another room directory is rejected`() {
+        val root = File(folder.root, "chat-history")
+        val cipher = TestCipher()
+        val store = store(root, cipher)
+        assertTrue(store.save("room-a", listOf(message(1))))
+        val dirA = File(root, "room-${digest("room-a")}")
+        val dirB = File(root, "room-${digest("room-b")}")
+        assertTrue(dirA.copyRecursively(dirB))
+
+        val reopened = store(root, cipher)
+
+        assertEquals(HistoryLoad.Error, reopened.openRoom("room-b", 10))
+        assertTrue(File(dirB, "manifest.enc.bak").exists())
+        assertFalse(File(dirB, "manifest.enc").exists())
+    }
+
+    @Test
+    fun `chunk from another room is rejected`() {
+        val root = File(folder.root, "chat-history")
+        val cipher = TestCipher()
+        val store = store(root, cipher)
+        assertTrue(store.save("room-b", listOf(message(1))))
+        val dirB = File(root, "room-${digest("room-b")}")
+        val chunkFile = dirB.listFiles().orEmpty().single { it.name.startsWith("chunk-") && it.name.endsWith(".enc") }
+        val chunk = json.decodeFromString<StoredChunk>(
+            cipher.decrypt(chunkFile.readBytes()).toString(Charsets.UTF_8),
+        )
+        chunkFile.writeBytes(
+            cipher.encrypt(
+                json.encodeToString(chunk.copy(roomId = "room-a")).toByteArray(Charsets.UTF_8),
+            ),
+        )
+
+        val reopened = store(root, cipher)
+
+        assertEquals(HistoryLoad.Error, reopened.openRoom("room-b", 10))
+        assertNull(reopened.findById("room-b", "m1"))
     }
 
     private fun staging(root: File, room: String, suffix: String): File {

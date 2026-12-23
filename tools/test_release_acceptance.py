@@ -1,7 +1,11 @@
+import json
+import os
+from pathlib import Path
+import tempfile
 import unittest
 from unittest import mock
 
-from release_acceptance import Device, ensure_home, pss
+from release_acceptance import Device, ensure_home, main, pss
 
 
 class FakeDevice:
@@ -59,6 +63,65 @@ class ReleaseAcceptanceTest(unittest.TestCase):
         device.shell = lambda *args: calls.append(args)
         Device.long_press(device, {"bounds": "[10,20][30,40]"})
         self.assertEqual(calls, [("input", "swipe", "20", "30", "20", "30", "800")])
+
+    def test_window_uses_unique_dump_path_and_requires_dump_result(self):
+        calls = []
+
+        class DumpDevice:
+            serial = "emulator-0000"
+
+            def __init__(self, results):
+                self.results = list(results)
+
+            def shell(self, *args, optional=False):
+                calls.append((args, optional))
+                if args[:2] == ("uiautomator", "dump"):
+                    return self.results.pop(0)
+                if args[0] == "cat":
+                    return '<?xml version="1.0"?><hierarchy><node text="Home"/></hierarchy>'
+                return ""
+
+        device = DumpDevice(["UI hierchary dumped to: /sdcard/a.xml",
+                             "UI hierchary dumped to: /sdcard/b.xml"])
+        with mock.patch("release_acceptance.time.time_ns", side_effect=[1, 2]):
+            first = Device.window(device)
+            second = Device.window(device)
+        self.assertEqual(["Home"], [node.get("text") for node in first])
+        self.assertEqual(["Home"], [node.get("text") for node in second])
+        dump_paths = [args[-1] for args, _ in calls if args[:2] == ("uiautomator", "dump")]
+        self.assertEqual(2, len(dump_paths))
+        self.assertNotEqual(dump_paths[0], dump_paths[1])
+        removed = [args[-1] for args, _ in calls if args[:2] == ("rm", "-f")]
+        self.assertEqual(dump_paths, removed)
+
+        calls.clear()
+        broken = DumpDevice(["ERROR: could not dump"] * 3)
+        with mock.patch("release_acceptance.time.time_ns", side_effect=[3, 4, 5]):
+            with self.assertRaisesRegex(RuntimeError, "could not inspect UI"):
+                Device.window(broken)
+        self.assertFalse([args for args, _ in calls if args[0] == "cat"])
+
+    def test_interrupted_run_replaces_stale_passing_output(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            baseline = root / "baseline.apk"
+            candidate = root / "candidate.apk"
+            baseline.write_bytes(b"baseline")
+            candidate.write_bytes(b"candidate")
+            output = root / "upgrade.json"
+            output.write_text(json.dumps({"result": "passed", "schema": 2}), encoding="utf-8")
+            with mock.patch.dict(os.environ, {"TRAINCHAT_SOURCE_COMMIT": "a" * 40}), \
+                    mock.patch("release_acceptance.Device", side_effect=RuntimeError("device failure")):
+                with self.assertRaisesRegex(RuntimeError, "device failure"):
+                    main(["--host", "host", "--guest", "guest",
+                          "--baseline", str(baseline), "--candidate", str(candidate),
+                          "--candidate-code", "38", "--first", "host", "--output", str(output)])
+            report = json.loads(output.read_text(encoding="utf-8"))
+            self.assertEqual("failed", report["result"])
+            self.assertEqual("a" * 40, report["source_commit"])
+            self.assertIn("started_at", report)
+            self.assertTrue(report.get("error"))
+            self.assertFalse(output.with_suffix(output.suffix + ".tmp").exists())
 
 
 if __name__ == "__main__":

@@ -63,6 +63,8 @@ jobs:
 
   # Автоматическая проверка production-подписи опубликованного APK.
   # Сертификат публичный (не секрет); ключ подписи в CI не передаётся.
+  # verify-tag принимает JSON-манифест (будущие релизы) и plain-аннотацию
+  # 2.4.2 (commit, версия, сертификат, APK SHA-256/bytes).
   verify-published-apk:
     if: github.event_name == 'release'
     runs-on: ubuntu-latest

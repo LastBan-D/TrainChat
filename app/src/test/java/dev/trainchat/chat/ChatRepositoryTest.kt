@@ -9,8 +9,10 @@ import dev.trainchat.proto.Message
 import dev.trainchat.proto.Reaction
 import dev.trainchat.proto.Typing
 import dev.trainchat.test.installMainDispatcher
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
@@ -109,6 +111,8 @@ class ChatRepositoryTest {
         val sent = mutableListOf<Message>()
         var failNextSend = false
         var cancelNextSend = false
+        var deleteEntered: CompletableDeferred<Unit>? = null
+        var deleteGate: CompletableDeferred<Unit>? = null
 
         suspend fun deliver(message: Message) {
             incomingFlow.emit(message)
@@ -120,6 +124,12 @@ class ChatRepositoryTest {
         }
 
         override suspend fun send(message: Message) {
+            val entered = deleteEntered
+            val gate = deleteGate
+            if (message is ChatDelete && entered != null && gate != null) {
+                entered.complete(Unit)
+                gate.await()
+            }
             if (cancelNextSend) {
                 cancelNextSend = false
                 throw kotlinx.coroutines.CancellationException("таймаут быстрого ответа")
@@ -684,6 +694,38 @@ class ChatRepositoryTest {
         )
         assertEquals(MessageStatus.Failed, repository.messages.value.single().status)
         assertEquals("guestA|keyA", repository.messages.value.single().recipientKey)
+    }
+
+    @Test
+    fun `offlineQueuedMessageWithNullRecipientIsResentAfterSamePeerReconnect`() = runTest {
+        val transport = FakeTransport()
+        var peer: String? = null
+        val repository = ChatRepository(
+            transport = transport,
+            scope = backgroundScope,
+            clock = { 1_000L },
+            newId = { "offline-1" },
+            currentPeerKey = { peer },
+        )
+        repository.start()
+        runCurrent()
+
+        transport.failNextSend = true
+        val queued = repository.send("queued while offline")
+        assertEquals(MessageStatus.Failed, queued?.status)
+        assertEquals(MessageStatus.Failed, repository.messages.value.single().status)
+        assertNull(repository.messages.value.single().recipientKey)
+
+        peer = "host|key"
+        repository.retryFailed(sinceMillis = 1_000L)
+        runCurrent()
+
+        assertEquals(
+            1,
+            transport.sent.filterIsInstance<ChatMessageWire>().count { it.id == "offline-1" },
+        )
+        assertEquals(MessageStatus.Sent, repository.messages.value.single().status)
+        assertEquals("host|key", repository.messages.value.single().recipientKey)
     }
 
     @Test
@@ -2773,6 +2815,122 @@ class ChatRepositoryTest {
             runCurrent()
             assertEquals(listOf("original-a", "pending-1"), repository.messages.value.map { it.id })
             assertEquals("исправлено", repository.messages.value[1].text)
+            repository.close()
+        } finally {
+            kotlinx.coroutines.Dispatchers.resetMain()
+        }
+    }
+
+    @Test
+    fun `failedReactionRollbackInPendingModeLeavesNoGhostReaction`() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        kotlinx.coroutines.Dispatchers.setMain(dispatcher)
+        try {
+            val store = SwitchableRoomStore()
+            store.failingRooms += "room-a"
+            val transport = FakeTransport()
+            val repository = ChatRepository(
+                transport = transport,
+                scope = backgroundScope,
+                store = store,
+                isConnected = { true },
+                persistDebounceMs = 100,
+                storageDispatcher = dispatcher,
+            )
+            repository.start()
+            repository.switchRoom("room-a")
+            runCurrent()
+            assertEquals(HistoryIssue.Read, repository.historyIssue.value)
+
+            transport.deliver(
+                ChatMessageWire(id = "msg-1", text = "привет", sentAtMillis = 2_000L, senderId = "peer"),
+            )
+            runCurrent()
+            assertTrue(repository.messages.value.single { it.id == "msg-1" }.reactions.isEmpty())
+
+            transport.failNextSend = true
+            assertFalse(repository.react("msg-1", "👍"))
+            val afterRollback = repository.messages.value.single { it.id == "msg-1" }
+            assertTrue(afterRollback.reactions.isEmpty())
+            assertTrue(afterRollback.reactionKeys.isEmpty())
+            val pendingAfterRollback = store.loadPendingChanges("room-a")
+                ?.messages
+                ?.singleOrNull { it.id == "msg-1" }
+            assertNotNull(pendingAfterRollback)
+            assertTrue(pendingAfterRollback!!.reactions.isEmpty())
+            assertTrue(pendingAfterRollback.reactionKeys.isEmpty())
+
+            repository.switchRoom("room-b")
+            runCurrent()
+            store.failingRooms -= "room-a"
+            repository.switchRoom("room-a")
+            runCurrent()
+
+            val reopened = repository.messages.value.single { it.id == "msg-1" }
+            assertTrue(reopened.reactions.isEmpty())
+            assertTrue(reopened.reactionKeys.isEmpty())
+            assertTrue(store.pending["room-a"].orEmpty().isEmpty())
+
+            transport.failNextSend = false
+            assertTrue(repository.react("msg-1", "👍"))
+            assertEquals(1, transport.sent.filterIsInstance<Reaction>().size)
+            assertEquals(mapOf("👍" to 1), repository.messages.value.single { it.id == "msg-1" }.reactions)
+            repository.close()
+        } finally {
+            kotlinx.coroutines.Dispatchers.resetMain()
+        }
+    }
+
+    @Test
+    fun `delete own message during room switch commits to original snapshot room`() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        kotlinx.coroutines.Dispatchers.setMain(dispatcher)
+        try {
+            val store = SwitchableRoomStore()
+            store.seed(
+                "room-a",
+                listOf(
+                    ChatMessage(
+                        id = "mine-1",
+                        text = "delete me",
+                        sentAtMillis = 1_000L,
+                        isMine = true,
+                        status = MessageStatus.Sent,
+                        senderId = "local",
+                    ),
+                ),
+            )
+            val transport = FakeTransport()
+            val repository = ChatRepository(
+                transport = transport,
+                scope = backgroundScope,
+                store = store,
+                isConnected = { true },
+                persistDebounceMs = 100,
+                storageDispatcher = dispatcher,
+            )
+            repository.start()
+            repository.switchRoom("room-a")
+            runCurrent()
+            assertEquals(listOf("mine-1"), repository.messages.value.map { it.id })
+
+            val entered = CompletableDeferred<Unit>()
+            val gate = CompletableDeferred<Unit>()
+            transport.deleteEntered = entered
+            transport.deleteGate = gate
+            val deleting = async { repository.delete("mine-1") }
+            runCurrent()
+            assertTrue(entered.isCompleted)
+
+            repository.switchRoom("room-b")
+            runCurrent()
+            assertEquals("room-b", repository.historyRoom.value)
+            gate.complete(Unit)
+            runCurrent()
+
+            assertTrue(deleting.await())
+            assertTrue(store.rooms["room-a"].orEmpty().none { it.id == "mine-1" })
+            assertTrue(repository.messages.value.isEmpty())
             repository.close()
         } finally {
             kotlinx.coroutines.Dispatchers.resetMain()

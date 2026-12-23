@@ -83,11 +83,12 @@ internal class ConnectionEstablishment(
         // Снимок карты на момент попытки: disconnect() заменяет карту целиком,
         // и поздний ответ старого рукопожатия не должен попасть в новую.
         val hostingApprovals = approvedGuests()
-        val roomId = dev.trainchat.crypto.RoomId.ofPsk(psk)
+        val roomId = dev.trainchat.crypto.RoomId.signingIdOfPsk(psk)
         // v5-QR/история несут ключ хоста: проверяем строго в MessageSession.
         // Legacy QR и записи истории 2.4.0 без ключа — TOFU-пиннинг в
         // SettingsStore; ключ из v5 тоже сохраняем туда как fallback для
-        // старых записей истории.
+        // старых записей истории. Пин привязан к полному signing-id (256 бит),
+        // а не к 32-битному UI roomId; SettingsStore сам читает legacy-ключ.
         val storedPin = if (role == Role.GUEST) {
             dev.trainchat.data.SettingsStore.pinnedHostKey(roomId)
         } else {
@@ -119,6 +120,9 @@ internal class ConnectionEstablishment(
                 // перегенерировать signing key при том же PSK), а legacy TOFU без
                 // ключа по-прежнему не допускает молчаливой смены ключа.
                 val observed = session.peer.value?.signingKey.orEmpty()
+                // Гонка с закрытием/новой попыткой: устаревшая попытка не
+                // должна писать pin в настройки после смены комнаты.
+                if (!isStillWanted()) throw ConnectionRejectedException("Комната закрыта")
                 val pinned = if (pinnedHostSigningKey != null) {
                     dev.trainchat.data.SettingsStore.pinHostKey(roomId, observed)
                 } else {

@@ -75,10 +75,10 @@ Get-ChildItem -LiteralPath $fixtures -File | Get-FileHash -Algorithm SHA256
 
 ## 4. Verify the integrated candidate
 
-1. Run the entire baseline on the clean integrated checkout and repeat debug AVD instrumentation after application or tooling changes. Require zero JVM or Python failures, no unexpected skips, coverage ≥27%, locale parity, zero lint errors, no new lint/ktlint/detekt findings, and successful debug builds. Save lint results, JUnit XML, JaCoCo XML, raw instrumentation, and storage measurements.
+1. Run the entire baseline on the clean integrated checkout and repeat debug AVD instrumentation after application or tooling changes. Require zero JVM or Python failures, no unexpected skips, coverage ≥27%, locale parity, zero lint errors, no new lint/ktlint/detekt findings, and successful debug builds. Save lint results, JUnit XML, JaCoCo XML, raw instrumentation, and storage measurements. For the current 2.4.2 candidate the latest device instrumentation/upgrade probes were collected on earlier commits; see the device-evidence caveat in item 4 below.
 2. **Hosted CI (future releases; recommended post-release for 2.4.2).** Use existing GitHub access for PR and final branch checks only within the repository permissions available to the agent. Record PR Dependency Review and the PR check SHA. For future releases, the intended final `master` SHA requires hosted build, instrumentation on 31 and 36, and successful CodeQL analysis with Kotlin extraction. Kotlin 2.4.21 is already pinned and the workflow uses a manual debug build. Use authenticated tooling or hosted run URLs when available. If access, branch protection, runner availability or Kotlin extraction blocks this gate, preserve the exact status and continue local work. Draft and diagnostic SHAs do not satisfy the future-release hosted gate. For 2.4.2, under the owner decision of 2026-12-23 removing R-03 and lifting HOLD, hosted build, instrumentation, Dependency Review and CodeQL Kotlin analysis are recommended post-release checks, not release blockers; record any available results without making them a condition for the 2.4.2 tag.
 3. Freeze tracked documentation with the integration changes before the final build. From the clean SHA, build APK/AAB/mapping and the debug APK pair in a new run dir with `release_build_record.py build` as shown in [release preparation](RELEASE.md#0-preparation). Use the existing production signing configuration outside the repository. Verify APK certificate, version, package and manifest with the release script. Verify the AAB with `bundletool validate` and `jarsigner -verify`, confirm the production signer and mapping, and hash the outputs. A temporary-key build provides R8 and launch diagnostics when production signing is blocked.
-4. Verify the saved production 2.4.1/37 and 2.3.3/35 APKs against their recorded releases and the baseline identities in `tools/release_report.py`. If missing, retrieve the release assets and verify before installing. Use the three [upgrade commands and full matrix invocation](RELEASE.md#2-publication), adapting output and artifact paths to the run directory and passing `--adb`. Run 2.4.1 guest-first, 2.4.1 host-first and 2.3.3 legacy on fresh states, then run all 12 rows and the full signed L-01 soak on the same APK and same-source debug pair. Record fixture hashes and keep each role pinned to its API within the report. Validate with the repository policy. Rebuild and re-evaluate evidence when source or APK identity changes.
+4. Verify the saved production 2.4.1/37 and 2.3.3/35 APKs against their recorded releases and the baseline identities in `tools/release_report.py`. If missing, retrieve the release assets and verify before installing. Use the three [upgrade commands and full matrix invocation](RELEASE.md#2-publication), adapting output and artifact paths to the run directory and passing `--adb`. Run 2.4.1 guest-first, 2.4.1 host-first and 2.3.3 legacy on fresh states, then run all 12 rows and the full signed L-01 soak on the same APK and same-source debug pair. Record fixture hashes and keep each role pinned to its API within the report. Validate with the repository policy. Rebuild and re-evaluate evidence when source or APK identity changes. **Device-evidence caveat (2026-12-24):** the latest device instrumentation, upgrade and soak probes for the current 2.4.2 candidate were collected on earlier commits, not on the final integrated HEAD; the local READY confirmation covers JVM, Python and static checks. Repeat the device checks on the final tag commit before claiming device evidence for that SHA; they remain required for the 2.4.2 release decision unless the owner records an explicit limitation.
 
 ### Release matrix
 
@@ -117,8 +117,8 @@ Get-ChildItem -LiteralPath $fixtures -File | Get-FileHash -Algorithm SHA256
 
 ## 6. Publish on GitHub and close development
 
-1. Obtain the owner's authorization to publish after READY. Verify that remote `v2.4.2` and the corresponding release are absent, the annotated tag points to the exact accepted `master` SHA, its annotation contains the verified manifest (future releases) or the plain source/version/certificate/artifact-hash record from the 2.4.2 exception, and the intended asset's SHA-256 matches. Follow [RELEASE.md](RELEASE.md#tag-the-accepted-build) to verify locally, push the tag and wait for the successful tag build. Prepare the release as a draft with the release notes and the accepted `TrainChat-2.4.2-release.apk`. Check the draft version, asset name, file size and hash, then publish as the latest stable release.
-2. Wait for the GitHub `verify-published-apk` job. Download the public asset to a fresh directory, verify its hash and production signer, and install it over the published 2.4.1 on a disposable device. Confirm launch, the seeded recent room and history, and a short exchange and playback smoke on the accepted pair. Check the public release page, notes, latest-release entry and the in-app version check when GitHub is reachable. If GitHub's API rate-limits the request, verify the app's unavailable state and rerun the latest check when the service is available. If validation fails before publication, keep the draft unpublished. If it fails after publication, record the exact problem and ask the owner to decide how to handle availability. Preserve existing published tag and APK identities.
+1. Obtain the owner's authorization to publish after READY. Verify that remote `v2.4.2` and the corresponding release are absent, the annotated tag points to the exact accepted `master` SHA, its annotation contains the verified manifest (future releases) or the plain source/version/certificate/artifact-hash record from the 2.4.2 exception, and the intended asset's SHA-256 matches. `release_manifest.py verify-tag` accepts the plain 2.4.2 annotation only for 2.4.2 (it checks source commit, version/versionCode, certificate, APK SHA-256/bytes and the AAB/mapping record); future releases still require the JSON manifest. Follow [RELEASE.md](RELEASE.md#tag-the-accepted-build) to verify locally, push the tag and wait for the successful tag build. Prepare the release as a draft with the release notes and the accepted `TrainChat-2.4.2-release.apk`. Check the draft version, asset name, file size and hash, then publish as the latest stable release.
+2. Wait for the GitHub `verify-published-apk` job; for 2.4.2 it validates the plain tag annotation (commit, version, certificate, APK SHA-256/bytes) and the published APK signature/contents through `release_manifest.py verify-tag` and `verify-release-apk.sh`. Download the public asset to a fresh directory, verify its hash and production signer, and install it over the published 2.4.1 on a disposable device. Confirm launch, the seeded recent room and history, and a short exchange and playback smoke on the accepted pair. Check the public release page, notes, latest-release entry and the in-app version check when GitHub is reachable. If GitHub's API rate-limits the request, verify the app's unavailable state and rerun the latest check when the service is available. If validation fails before publication, keep the draft unpublished. If it fails after publication, record the exact problem and ask the owner to decide how to handle availability. Preserve existing published tag and APK identities.
 3. Announce in the release notes and README that 2.4.2 is the final planned update, active development ends and users should expect no further routine fixes. Record the public release URL, verification workflow URL, source SHA, installer SHA-256 and migration instructions. If a docs-only update is needed after publication, leave the release tag on the tested commit. Resolve overlapping release and docs PRs and outstanding dependency PRs according to their recorded disposition. Archiving the GitHub repository is an owner choice after the published checks and final documentation are complete.
 4. Preserve the final signed APK/AAB, R8 mapping, annotated tag manifest, build record, acceptance reports, baseline APKs and CI links in the release archive. Keep the production key and credentials in their existing protected storage. Completion means the public APK matches the accepted artifact, the public install smoke passes and the final documentation describes the actual support status.
 
@@ -197,4 +197,79 @@ Final local verification on the integrated tree: JVM/Robolectric **697/697** tes
 
 ## Full-code review remediation (2026-12-24)
 
-The follow-up independent full-code review (`C:\Users\Roman\Desktop\TrainChat-full-code-review-2026-12-23.md`) raised **F-01–F-54** (4 blockers, 20 major, 30 minor/nit). All were addressed locally in the app code, Python acceptance tools/CI, build configuration and documentation, with focused regression tests: legacy keyless edit/delete rejected; activation/pending persistence race and out-of-window pending mutations fixed atomically; L-01 acceptance rows fail closed and other validator gaps tightened; manual retry queue ownership; legacy read-overlay boundary freeze; migration-fallback mutation guards; cancellation-safe teardown; v5 QR pin rotation; foreground-to-background notifications; session-bound quick reply and notification races; host-clock anchor freshness and audio-interruption pause hold; close-room confirmation; real greeting text; safe auto-match; pinned/notification/UI/accessibility fixes; thumbnail cache invalidation/budget; revision-keyed resume position; full 256-bit signing room binding. Documentation now records the 2.4.2 tag exception, consistent hosted-CI/CodeQL status, 2.4.0/2.4.1 per-room history layout, historical HOLD banners and the data-safety resume records. No tag, push or publication was performed in this pass. Hosted CI, Dependency Review, CodeQL Kotlin analysis and the excluded R-03 build-record/signed-matrix/manifest checks were not part of this local verification and are not 2.4.2 blockers; they remain gates for future releases. No tag or GitHub publication is implied by this status.
+The follow-up independent full-code review (`C:\Users\Roman\Desktop\TrainChat-full-code-review-2026-12-24.md`) raised **F-01–F-54** (4 blockers, 20 major, 30 minor/nit). All were addressed locally in the app code, Python acceptance tools/CI, build configuration and documentation, with focused regression tests: legacy keyless edit/delete rejected; activation/pending persistence race and out-of-window pending mutations fixed atomically; L-01 acceptance rows fail closed and other validator gaps tightened; manual retry queue ownership; legacy read-overlay boundary freeze; migration-fallback mutation guards; cancellation-safe teardown; v5 QR pin rotation; foreground-to-background notifications; session-bound quick reply and notification races; host-clock anchor freshness and audio-interruption pause hold; close-room confirmation; real greeting text; safe auto-match; pinned/notification/UI/accessibility fixes; thumbnail cache invalidation/budget; revision-keyed resume position; full 256-bit signing room binding. Documentation now records the 2.4.2 tag exception, consistent hosted-CI/CodeQL status, 2.4.0/2.4.1 per-room history layout, historical HOLD banners and the data-safety resume records. No tag, push or publication was performed in this pass. Hosted CI, Dependency Review, CodeQL Kotlin analysis and the excluded R-03 build-record/signed-matrix/manifest checks were not part of this local verification and are not 2.4.2 blockers; they remain gates for future releases. No tag or GitHub publication is implied by this status.
+
+## Independent review remediation (2026-12-24, second pass)
+
+This pass fixes the remaining findings of the 2026-12-24 full-code review in protocol/connection,
+app code, acceptance tools, CI, Android tests and documentation:
+
+- **G-01 (compat):** `PROTOCOL_VERSION` stays 4. 2.4.2 sends two proofs in `Hello`: the legacy
+  `keyProof` in the 32-bit `RoomId.ofPsk` domain (checked by 2.4.1) and `keyProofV2` in the
+  256-bit domain over `helloPayloadV2` (including media metadata). When `keyProofV2` is present it
+  is mandatory and an invalid value never falls back to legacy. The signing domain is fixed per
+  session: 2.4.2↔2.4.2 uses 256-bit, 2.4.0/2.4.1 peers use the legacy 32-bit domain and the
+  transport re-signs outgoing local frames in the peer's domain.
+- **G-07 (media):** `MessageSession` no longer updates `_peer.media` from `MediaUpdate`/`Welcome`;
+  `Welcome` on the HOST role is ignored and `MediaUpdate` is verified in the transport before
+  roster/session media changes. Legacy `Hello` media is untrusted (`null` until authenticated
+  host `Welcome` or signed `MediaUpdate`). For a peer fixed as legacy (2.4.0/2.4.1, no
+  `keyProofV2`), unsigned legacy `MediaUpdate` is accepted only as an advisory frame attributed
+  to the authenticated session. `SECURITY.md` is synchronized.
+- **G-02/G-09/G-10 (resume):** solo resume positions are keyed by URI, confirmed content
+  revision and confirmed content SHA-256; replacing a file at the same URI/revision starts the
+  new content from 0 and keeps the old position under the old SHA, a learned revision updates the
+  binding without resubmitting, and legacy `resume_<sha256(uri)>` / revision-only / hashCode keys
+  migrate or are removed on read/write.
+- **G-03/G-04/G-06/G-11/G-22/G-32/G-33/G-34 (chat/storage):** offline messages queued with a
+  null recipient are retried automatically within the current session boundary while legacy
+  records remain manual; activation re-reads the fresh pending overlay under the state lock and
+  keeps `pendingActive` after a failed migration retry; corrupt sharded `manifest.enc` with an
+  AEAD bad tag recovers from `.tmp`/quarantines to `.bak`; paged overlays store only a
+  delta and preserve chronological order, unread/total counts, stored incomplete photos,
+  `loadOlder` tombstones/edits/reactions and authoritative upsert rollback; manifest reads verify
+  `roomId`, shard-write failures and staging cleanup are handled, and room binding/deletion
+  follow the original room/generation.
+- **G-08/G-12/G-13/G-14/G-15/G-16/G-17/G-19/G-20/G-21/G-23/H-01/H-02/H-03:** EOF before Hello
+  is a transient handshake failure; host/session lifecycle closes the listening socket, does not
+  emit a phantom Leave, releases pre-auth slots on cancellation and serializes channel
+  close/handshake; Join no longer reuses the previous room payload; thumbnail invalidation is
+  per-URI and cleared on access loss; ChatDock marks visible messages read and shows localized
+  photo previews; metadata-insufficient and drift labels are corrected; sync keeps pause holds and
+  rejects stale anchors with unknown offsets, publishes the clamped SEEK position and places
+  holds only after successful PAUSE; background clipboard clearing covers PSK codes; lint
+  warnings dropped from 60 to 55; host pins use the full signing id with legacy fallback; media
+  metadata/protocol fields are bounded; timeout classification and documentation are aligned.
+- **G-25/G-26 (L-01/N-01 producer↔validator):** `soak()` merges `crash_anr_evidence` with
+  `setdefault`, preserving the `restart` window from `finish_soak_history()`; the new round-trip
+  test runs the real `soak()+finish_soak_history()` chain on fake devices and validates it.
+  `keyguard_privacy_verdict` output for both `title` (public text or redacted placeholder) and
+  `app_name_redacted` branches round-trips through the N-01 validator, while negative mutations
+  remain rejected.
+- **G-27/G-28:** `release_acceptance.py` writes a starter failed report immediately, writes the
+  final report atomically and records `started_at`/`source_commit`; `attach_upgrades` checks
+  source binding and freshness. `release_matrix.py --combine` with a bad `--source-commit` no
+  longer leaves a stale output, and recombining a partial L-01 report with the missing component
+  no longer poisons storage with a sticky failure.
+- **G-29/G-31:** crash/ANR windows are format/order/duration validated and the package regex
+  catches `dev.trainchat.debug`, `dev.trainchat/.MainActivity` and `dev.trainchat:`; policy
+  thresholds require integer `minimum_exchanges` and integer keyguard playback states;
+  `jar verified.` is matched as a separate status; signer chains are resolved via SignerInfo
+  instead of rejecting extra CA certificates; `playback_trace --calibration` uses the calibrated
+  verdict for the exit code and bounds the p95 residual; `create_manifest` re-hashes the local
+  build log and rejects remote/unhashed artifacts; `check_l01_instrumentation.py --api` allows
+  only 31/36 and `--verify` consumes/validates the standalone provenance JSON;
+  `Device.window` uses a unique dump path and requires a successful `uiautomator dump`;
+  `verify-release-apk.sh` requires `--cert-sha256` for production `CN=TrainChat`.
+- **G-05/G-30/G-18/G-24:** `NotificationStaleReplyTest` passes the session instance id, connects a
+  loopback guest to reach `Connected`+`isChatReady()`, and safely reads notification actions;
+  `LargeHistoryMeasurementTest` records the actual migrated per-room bytes and counts boundary
+  PSS readings so `sample_count >= 2` (N-9); `release_manifest.py verify-tag` verifies the plain
+  annotated 2.4.2 tag annotation (commit/version/certificate/APK SHA-256 and AAB/mapping lines);
+  documentation fixes cover schema 6, `att-`/`chunk-`/`index-` names, the plain tag wording,
+  the historical release status, the device-evidence-on-final-HEAD caveat, and the CodeQL
+  comment.
+- **N-9:** boundary PSS readings are counted in `LargeHistoryMeasurementTest`; the remaining
+  device verification of `minimum_phase_samples` on API 31/36 is still to be recorded.
+
+Final local verification on this pass: JVM/Robolectric **772/772** tests in **100** suites (0 failed/errors/skipped, `--rerun-tasks`), Python tools **129/129**, JaCoCo line coverage **37.10%** against the 27% gate, locale parity, lint **0 errors / 55 warnings / 5 hints**, ktlint, detekt, debug APK and androidTest APK builds passed. Device instrumentation, upgrades, the two-phase N-01 fixture on API 31/36, signed acceptance matrix and 30-minute soak were not rerun on this working tree; those device checks (including the N-9 `minimum_phase_samples` confirmation) remain to be collected on the final tag commit and are not claimed as passed here. Under the owner decision above the R-03 gate remains excluded and hosted CI/CodeQL/Dependency Review remain recommended post-release checks for 2.4.2 and gates for future releases. Release status: **READY** for the local gates completed in this pass; no tag, push or publication was performed.

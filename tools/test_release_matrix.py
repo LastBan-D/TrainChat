@@ -1,6 +1,8 @@
 import copy
+from datetime import datetime, timedelta
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -11,11 +13,11 @@ import unittest
 from unittest import mock
 
 from release_matrix import (
-    Evidence, ROLES, ROWS, ScenarioIncomplete, attach_upgrades, combine_runs, dispatch_media,
-    keyguard_privacy_verdict, keyguard_states, measure_storage, message_status, open_library,
-    prepare_keyguard, restore_keyguard, return_to_player, send_remote_reply,
+    Evidence, ROLES, ROWS, ScenarioIncomplete, attach_upgrades, check_no_crash, combine_runs,
+    dispatch_media, keyguard_privacy_verdict, keyguard_states, measure_storage, message_status,
+    open_library, prepare_keyguard, restore_keyguard, return_to_player, send_remote_reply, soak,
 )
-from release_report import validate_storage
+from release_report import validate_row_checks, validate_soak_checks, validate_storage
 from release_report import (
     PUBLIC_NOTIFICATION_TEXT, PUBLISHED_BASELINES, load_policy, validate_report,
     validate_upgrade_runs,
@@ -110,15 +112,19 @@ class ReleaseMatrixTest(unittest.TestCase):
 
     def crash_evidence(self):
         empty_digest = hashlib.sha256(b"").hexdigest()
+        windows = {
+            "soak": ("12-24 10:00:00.000", "12-24 10:30:05.000"),
+            "restart": ("12-24 10:30:01.000", "12-24 10:30:05.000"),
+        }
         return {
             role: {
                 phase: {
-                    "window_start": "12-24 10:00:00.000",
-                    "window_end": "12-24 10:30:00.000",
+                    "window_start": start,
+                    "window_end": end,
                     "events": [],
                     "log_sha256": empty_digest,
                 }
-                for phase in ("soak", "restart")
+                for phase, (start, end) in windows.items()
             }
             for role in ROLES
         }
@@ -345,6 +351,8 @@ class ReleaseMatrixTest(unittest.TestCase):
             phases["mixed"] = {"roles": mixed_roles, "exchanges": exchanges}
         report = {
             "schema": 2,
+            "source_commit": self.commit,
+            "started_at": datetime.now().astimezone().isoformat(),
             "seeded_room_sha256": "e" * 64,
             "first_upgrade": None if legacy else role,
             "legacy_233": legacy,
@@ -1634,6 +1642,277 @@ class ReleaseMatrixTest(unittest.TestCase):
             capture_output=True, text=True)
         self.assertNotEqual(0, result.returncode)
         self.assertIn("source-commit", result.stderr)
+
+    def test_combine_cli_wrong_source_commit_replaces_stale_output(self):
+        soak_report = self.soak_report("soak.json")
+        output = self.directory / "stale-combine.json"
+        output.write_text(json.dumps({"result": "passed", "stale": True}), encoding="utf-8")
+        result = subprocess.run(
+            [sys.executable, str(Path(__file__).with_name("release_matrix.py")),
+             "--candidate", str(self.apk), "--candidate-code", "38",
+             "--output", str(output), "--combine", str(soak_report),
+             "--source-commit", "not-a-commit"],
+            capture_output=True, text=True)
+        self.assertNotEqual(0, result.returncode)
+        report = json.loads(output.read_text(encoding="utf-8"))
+        self.assertEqual("failed", report["result"])
+        self.assertNotIn("stale", report)
+        self.assertIn("source-commit", report["error"])
+
+    def test_direct_matrix_source_commit_must_match_git_head(self):
+        try:
+            head = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True,
+                                           encoding="utf-8").strip()
+        except (OSError, subprocess.CalledProcessError):
+            self.skipTest("git checkout unavailable")
+        wrong = "0" * 40 if head != "0" * 40 else "1" * 40
+        result = subprocess.run(
+            [sys.executable, str(Path(__file__).with_name("release_matrix.py")),
+             "--candidate", str(self.apk), "--candidate-code", "38",
+             "--output", str(self.directory / "direct.json"),
+             "--host", "emulator-31", "--guest", "emulator-36",
+             "--source-commit", wrong],
+            capture_output=True, text=True)
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn("git HEAD", result.stderr)
+
+    def test_soak_producer_preserves_restart_crash_evidence(self):
+        class FakeTime:
+            def __init__(self):
+                self.now = 0.0
+
+            def monotonic(self):
+                return self.now
+
+            def sleep(self, seconds):
+                self.now += max(0.0, seconds)
+
+        class FakeDevice:
+            def __init__(self, serial, api, pid):
+                self.serial = serial
+                self.api = api
+                self.pid = pid
+
+            def shell(self, *args, **kwargs):
+                if args[0] == "date":
+                    stamp = datetime(2026, 12, 24, 10, 0, 0) + timedelta(seconds=clock.now)
+                    return stamp.strftime("%m-%d %H:%M:%S.") + f"{stamp.microsecond // 1000:03d}"
+                if args[0] == "pidof":
+                    return str(self.pid)
+                if args[0] == "dumpsys" and args[1] == "meminfo":
+                    return "TOTAL PSS: 1234"
+                if args[0] == "logcat":
+                    return ""
+                return ""
+
+            def stop(self):
+                self.pid += 400
+
+            def label(self, label, **options):
+                return {"text": label}
+
+        clock = FakeTime()
+        devices = (FakeDevice("emulator-31", 31, 100), FakeDevice("emulator-36", 36, 200))
+        output = SimpleNamespace(write=lambda: None)
+        photo = self.directory / "photo.png"
+
+        def restore_with_delay(*args, **kwargs):
+            clock.now += 2.0
+
+        with mock.patch("release_matrix.time", clock), \
+                mock.patch("release_matrix.exchange", lambda *a, **k: None), \
+                mock.patch("release_matrix.assert_message_once", lambda *a, **k: None), \
+                mock.patch("release_matrix.send_photo", lambda *a, **k: None), \
+                mock.patch("release_matrix.restore", restore_with_delay), \
+                mock.patch("release_matrix.observe_photo",
+                           lambda device, caption: {"caption": caption,
+                                                    "rgb_samples": [[255, 165, 0]] * 9}):
+            checks = {}
+            soak(devices, photo, 1800, 300, output, checks, self.policy)
+
+        for role in ROLES:
+            self.assertEqual({"soak", "restart"}, set(checks["crash_anr_evidence"][role]))
+        validate_soak_checks(checks, self.roles, self.policy)
+        base = json.loads(self.evidence.path.read_text(encoding="utf-8"))
+        row = {"result": "passed", "expected": "L-01", "source": "producer.json",
+               "checks": {**checks, "large_history": self.storage()}}
+        validate_report({**base, "rows": {"L-01": row}}, policy=self.policy)
+
+    def test_keyguard_verdict_roundtrips_through_validator(self):
+        marker = "matrix-notification"
+        published = (
+            "NotificationRecord(0x1: pkg=dev.trainchat user=0 id=1001 importance=4 "
+            "key=0|dev.trainchat|1001|null|10123: Notification(channel=messages category=msg vis=PRIVATE))\n"
+            "      extras={\n"
+            "        android.title=String (Peer)\n"
+            "        android.text=String (Contents hidden)\n"
+            "      }\n"
+        )
+        row = {"package": "com.android.systemui",
+               "resource-id": "com.android.systemui:id/expandableNotificationRow",
+               "bounds": "[0,0][1080,400]"}
+        title = {"package": "com.android.systemui", "resource-id": "android:id/title",
+                 "text": "Peer", "bounds": "[10,10][500,100]"}
+        text = {"package": "com.android.systemui", "resource-id": "android:id/text",
+                "text": "Contents hidden", "bounds": "[10,110][500,200]"}
+        app_name = {"package": "com.android.systemui",
+                    "resource-id": "android:id/app_name_text",
+                    "text": "TrainChat", "bounds": "[10,10][300,60]"}
+        title_verdict = keyguard_privacy_verdict([row, title, text], published, marker,
+                                                 keyguard_showing_now=True)
+        redacted_verdict = keyguard_privacy_verdict([row, app_name], published, marker,
+                                                    keyguard_showing_now=True)
+        self.assertEqual("title", title_verdict["card_binding"])
+        self.assertFalse(title_verdict["public_text_observed"])
+        self.assertEqual("app_name_redacted", redacted_verdict["card_binding"])
+        self.assertFalse(redacted_verdict["public_text_observed"])
+        base = json.loads(self.evidence.path.read_text(encoding="utf-8"))
+        for verdict in (title_verdict, redacted_verdict):
+            with self.subTest(binding=verdict["card_binding"]):
+                checks = self.row_checks("N-01")
+                checks["keyguard_privacy_evidence"] = verdict
+                passing = self.passing_row("N-01", checks)
+                validate_row_checks("N-01", passing, base["roles"], self.policy)
+                validate_report({**base, "rows": {"N-01": passing}}, policy=self.policy)
+
+        def rejected(verdict, mutate, pattern):
+            evidence = copy.deepcopy(verdict)
+            mutate(evidence)
+            checks = self.row_checks("N-01")
+            checks["keyguard_privacy_evidence"] = evidence
+            with self.assertRaisesRegex(ValueError, pattern):
+                validate_report({**base, "rows": {"N-01": self.passing_row("N-01", checks)}},
+                                policy=self.policy)
+
+        rejected(title_verdict, lambda e: e.update(public_text_observed=True), "public notification text")
+        rejected(title_verdict, lambda e: e.update(card_text_sha256="f" * 64), "redacted placeholder")
+        rejected(redacted_verdict, lambda e: e.update(public_text_observed=True), "public-text")
+        title_public = copy.deepcopy(title_verdict)
+        title_public.update(public_text_observed=True,
+                            card_text_sha256=hashlib.sha256(PUBLIC_NOTIFICATION_TEXT.encode()).hexdigest())
+        rejected(title_public, lambda e: e.update(public_text_observed=False), "redacted placeholder")
+
+    def test_combine_partial_l01_recombination_does_not_poison_storage(self):
+        storage_report = self.storage_report("storage.json")
+        partial = Evidence(self.directory / "partial.json", self.apk, (), 38,
+                           source_commit=self.commit)
+        combine_runs(partial, [storage_report], source_commit=self.commit)
+        partial_l01 = partial.report["rows"]["L-01"]
+        self.assertEqual("incomplete", partial_l01["result"])
+        self.assertIn("soak", partial_l01["reason"])
+        self.assertNotIn("superseded_storage_failures", partial_l01["checks"])
+        partial.finish()
+
+        soak_report = self.soak_report("soak.json")
+        summary = Evidence(self.directory / "recombined.json", self.apk, (), 38,
+                           source_commit=self.commit)
+        combine_runs(summary, [partial.path, soak_report], source_commit=self.commit)
+        summary.finish()
+        l01 = summary.report["rows"]["L-01"]
+        self.assertEqual("passed", l01["result"])
+        self.assertNotIn("error", l01)
+        self.assertNotIn("superseded_storage_failures", l01["checks"])
+        validate_report(summary.report, candidate=summary.report["candidate"], version_code=38,
+                        policy=self.policy)
+
+        # A diagnostic --skip-soak report carries the same non-error incomplete row.
+        diagnostic = self.input_report(
+            "diagnostic.json",
+            rows={"L-01": {"result": "incomplete", "reason": "Scenario not run",
+                           "expected": "L-01", "checks": {"large_history": self.storage()}}},
+        )
+        summary2 = Evidence(self.directory / "recombined-diagnostic.json", self.apk, (), 38,
+                            source_commit=self.commit)
+        combine_runs(summary2, [diagnostic, soak_report], source_commit=self.commit)
+        summary2.finish()
+        l01 = summary2.report["rows"]["L-01"]
+        self.assertEqual("passed", l01["result"])
+        self.assertNotIn("superseded_storage_failures", l01["checks"])
+
+    def test_crash_anr_windows_suffixes_and_policy_types_are_validated(self):
+        base = json.loads(self.evidence.path.read_text(encoding="utf-8"))
+
+        def rejected(mutate, pattern):
+            checks = {**self.soak(), "large_history": self.storage()}
+            mutate(checks)
+            row = {"result": "passed", "expected": "L-01", "source": "fixture.json", "checks": checks}
+            with self.assertRaisesRegex(ValueError, pattern):
+                validate_report({**base, "rows": {"L-01": row}}, policy=self.policy)
+
+        def evidence(checks):
+            return checks["crash_anr_evidence"]
+
+        rejected(lambda c: evidence(c)["host"]["soak"].update(window_start="garbage"), "format")
+        rejected(lambda c: evidence(c)["host"]["soak"].update(window_end="12-24 09:00:00.000"),
+                 "must follow")
+        rejected(lambda c: evidence(c)["host"]["soak"].update(window_end="12-24 10:10:00.000"),
+                 "does not cover")
+        rejected(lambda c: evidence(c)["host"]["restart"].update(
+            window_start="12-24 10:20:00.000", window_end="12-24 10:20:05.000"),
+            "starts before the soak duration")
+        rejected(lambda c: evidence(c)["guest"]["restart"].update(window_end="12-24 10:31:00.000"),
+                 "outside the soak observation window")
+
+        def crash_line(line):
+            def mutate(checks):
+                record = checks["crash_anr_evidence"]["host"]["restart"]
+                record["events"] = [line]
+                record["log_sha256"] = hashlib.sha256(line.encode("utf-8")).hexdigest()
+            return mutate
+
+        for line in ("am_crash: [1,2,dev.trainchat,Process,1]",
+                     "am_crash: [1,2,dev.trainchat.debug,Process,1]",
+                     "am_crash: [1,2,dev.trainchat/.MainActivity,1]",
+                     "am_anr: [1,2,dev.trainchat: Process,1]"):
+            with self.subTest(line=line):
+                rejected(crash_line(line), "crash or ANR")
+
+        class CrashDevice:
+            serial = "emulator-bad"
+
+            def shell(self, *args, **kwargs):
+                return "am_crash: [1,2,dev.trainchat.debug,Process,1]"
+
+        with self.assertRaisesRegex(RuntimeError, "crash or ANR"):
+            check_no_crash(CrashDevice(), "12-24 10:00:00.000")
+
+        checks = self.row_checks("N-01")
+        checks["keyguard_playback_states"]["host"] = 2.0
+        with self.assertRaisesRegex(ValueError, "still running"):
+            validate_report({**base, "rows": {"N-01": self.passing_row("N-01", checks)}},
+                            policy=self.policy)
+
+        for value in (0.5, 4.0):
+            policy = copy.deepcopy(self.policy)
+            policy["soak"]["minimum_exchanges"] = value
+            path = self.write_json(f"policy-{value}.json", policy)
+            with self.subTest(minimum_exchanges=value):
+                with self.assertRaisesRegex(ValueError, "minimum_exchanges"):
+                    load_policy(path)
+
+    def test_upgrade_evidence_requires_fresh_source_bound_timestamps(self):
+        def rejected(path, pattern):
+            summary = Evidence(self.directory / f"summary-{path.name}.json", self.apk, (), 38,
+                               source_commit=self.commit)
+            with self.assertRaisesRegex(RuntimeError, pattern):
+                attach_upgrades(summary, [path])
+
+        host = json.loads(self.upgrade("host").read_text(encoding="utf-8"))
+        missing = copy.deepcopy(host)
+        missing.pop("started_at")
+        rejected(self.write_json("upgrade-no-start.json", missing), "started_at")
+        wrong_source = copy.deepcopy(host)
+        wrong_source["source_commit"] = "b" * 40
+        rejected(self.write_json("upgrade-wrong-source.json", wrong_source), "source_commit differs")
+        future = copy.deepcopy(host)
+        future["started_at"] = "2099-01-01T00:00:00+00:00"
+        rejected(self.write_json("upgrade-future.json", future), "future")
+        broken = copy.deepcopy(host)
+        broken["started_at"] = "not-a-timestamp"
+        rejected(self.write_json("upgrade-bad-start.json", broken), "ISO-8601")
+        old_mtime = self.write_json("upgrade-stale.json", host)
+        os.utime(old_mtime, (1, 1))
+        rejected(old_mtime, "predates its started_at")
 
 
 if __name__ == "__main__":

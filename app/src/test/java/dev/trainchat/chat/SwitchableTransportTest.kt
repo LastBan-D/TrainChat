@@ -12,6 +12,7 @@ import dev.trainchat.proto.MessageSession
 import dev.trainchat.proto.PlaybackAction
 import dev.trainchat.proto.PlaybackCommand
 import dev.trainchat.proto.Role
+import dev.trainchat.proto.Welcome
 import dev.trainchat.transport.FakeLinkPair
 import java.security.KeyPairGenerator
 import java.security.Signature
@@ -141,6 +142,30 @@ class SwitchableTransportTest {
         runCurrent()
         assertEquals(1, requests.size)
         assertEquals(media, host.mediaForPeer("guest"))
+    }
+
+    @Test
+    fun `unsigned media update and welcome from guest do not change peer media`() = runTest {
+        val initial = MediaInfo(name = "initial.mp4", sizeBytes = 10, sha256 = "initial-hash")
+        val fake = MediaInfo(name = "fake.mp4", sizeBytes = 99, sha256 = "fake-hash")
+        val (hostSession, guestSession) = connect("guest", initial)
+        val host = SwitchableTransport(backgroundScope).apply { configureLocal("host", "Host") }
+        assertTrue(host.attachHostPeer(hostSession))
+        assertEquals(initial, hostSession.peer.value?.media)
+
+        guestSession.send(Welcome(deviceName = "Fake", media = fake))
+        guestSession.send(MediaUpdate(media = fake, requestAnchor = false, senderId = "guest"))
+        guestSession.send(MediaUpdate(media = fake, requestAnchor = true, senderId = "guest"))
+        runCurrent()
+
+        assertEquals("Welcome гостя на хосте игнорируется", "guest", hostSession.peer.value?.name)
+        assertEquals("неподписанный MediaUpdate не меняет медиа сессии", initial, hostSession.peer.value?.media)
+        assertEquals(initial, host.mediaForPeer("guest"))
+
+        guestSession.send(signedMediaUpdate(fake, requestAnchor = false))
+        runCurrent()
+        assertEquals("подписанный MediaUpdate обновляет медиа", fake, hostSession.peer.value?.media)
+        assertEquals(fake, host.mediaForPeer("guest"))
     }
 
     @Test

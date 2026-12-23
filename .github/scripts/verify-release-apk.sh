@@ -3,8 +3,9 @@
 # Использование:
 #   verify-release-apk.sh <apk> [--version-code N] [--version-name X.Y.Z]
 #                         [--cert-sha256 HEX] [--apk-sha256 HEX] [--cn NAME]
-# Без --cert-sha256 проверяется только наличие подписи и CN; для реального
-# релиза отпечаток сертификата обязателен.
+# --cert-sha256 обязателен для production-APK (CN=TrainChat). Без него
+# разрешена только проверка временного CI-ключа (например, --cn "TrainChat CI"):
+# в этом режиме проверяются лишь наличие подписи и CN.
 set -euo pipefail
 
 usage() {
@@ -33,6 +34,10 @@ while [ "$#" -gt 0 ]; do
 done
 
 [ -s "$apk" ] || { echo "APK не найден или пуст: $apk" >&2; exit 1; }
+if [ -z "$cert_sha256" ] && [ "$expected_cn" = "TrainChat" ]; then
+  echo "Для production-релиза обязателен --cert-sha256 (CN=TrainChat)" >&2
+  exit 1
+fi
 apk_sha256=$(sha256sum "$apk" | awk '{print $1}')
 if [ -n "$expected_apk_sha256" ] && [ "$apk_sha256" != "$expected_apk_sha256" ]; then
   echo "SHA-256 APK не совпал с приёмкой" >&2

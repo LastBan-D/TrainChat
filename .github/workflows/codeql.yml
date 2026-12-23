@@ -37,8 +37,9 @@ jobs:
 
       # Kotlin 2.4.21 stays within the pinned extractor's supported <2.4.30
       # range. The manual uncached build below ensures Kotlin sources are
-      # present in the database; a successful hosted analyze on the final SHA
-      # remains the release evidence.
+      # present in the database. A successful hosted analyze on the final SHA
+      # is a gate for future releases and a recommended post-release check for
+      # 2.4.2; it is not release evidence or a 2.4.2 tag blocker.
       - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
         with:
           languages: java-kotlin

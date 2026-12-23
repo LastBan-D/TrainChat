@@ -22,7 +22,7 @@ reviews describe the same areas by priority (P1/P2/P3) rather than by these iden
 | M-01 / P0-01 | TCP read after the handshake deadline is lifted | Fixed | The retry moved to the individual read operation (`DeadlineLiftedInputStream`), so `FrameReader` keeps a partially read header or payload. `soTimeout` is still enforced until the deadline is lifted; a closed socket or an active timeout still ends the link. | `TcpLinkTest` TCP-01…TCP-12, plus a ten-iteration deterministic start-of-read scenario without sleeps |
 | M-02 / P0-02 | Socket ownership on cancellation | Fixed | `withOwnedHandoff` registers each socket before any operation that can fail and closes it when the `withContext` result cannot reach the caller. `TcpClient.connect`, `TcpServer.start` and `TcpServer.accept` use it. | `TcpOwnershipTest` NET-01, NET-02, NET-05, NET-06, NET-08 |
 | M-03 / P0-03 | History clear reports false success | Fixed | A failed directory listing is a failure, not an empty directory; recursive deletion and sidecar cleanup report incomplete deletion. The retry path and `HistoryIssue.Clear` mapping are unchanged. | `BoundedRoomStoreTest` DATA-01…DATA-12 and staging tests |
-| M-04 / P1-01 | P-01 accepted non-transitions | Fixed | Report schema 5. Play must be observed as paused→playing and Pause as playing→paused on both roles. Seek is measured while paused, separately for a host-initiated and a guest-initiated command, with a policy minimum delta. | Negative P01 cases, combine rejection, pre-tag rejection |
+| M-04 / P1-01 | P-01 accepted non-transitions | Fixed | Report schema 5 at that pass (current contract is schema 6). Play must be observed as paused→playing and Pause as playing→paused on both roles. Seek is measured while paused, separately for a host-initiated and a guest-initiated command, with a policy minimum delta. | Negative P01 cases, combine rejection, pre-tag rejection |
 | M-05 / P1-02 | N-01 seek could be natural playback | Fixed | Seek is measured while paused with per-initiator before/after positions for both roles and a consistency check between the two rounds. | Negative N01 cases, pre-tag rejection |
 | M-06 / P1-03 | Two different L-01 parsers | Fixed | One `parse_l01_instrumentation` in `release_report.py` is used by the standalone checker and `measure_storage`. It enforces one terminal code −1, exactly one two-test summary, no failure markers, one payload of each kind, and the shared storage policy. | `test_l01_instrumentation.py` |
 | M-07 / P1-04 | A new frame marker did not prove a new player | Fixed | The frame marker now carries the existing player-instance token and the content generation (`trainchat_video_frame_<token>_<generation>`). The validator requires two distinct tokens per role. | `PlaybackControllerTest`; P-01 marker rejection tests |
@@ -65,7 +65,7 @@ device result is claimed for the changed tree.
   `L-01: passed` with `duration_s = 1819.22` and 14 exchanges. The overall matrix result is
   `incomplete`; only U-01, U-02, U-03, C-01, C-02, C-03 and L-01 are marked passed.
   An independent validation with the current tools rejects this archive because it is
-  schema 4 and the current contract is schema 5. The archive was not edited. It describes
+  schema 4 and the current contract is schema 6 (`REPORT_SCHEMA = 6`). The archive was not edited. It describes
   the earlier `66171cf` tree, not the uncommitted changes above.
 - The earlier L-01 pass in `dist/acceptance/242-f0e0fb0/matrix.json` ran on a different APK
   SHA and is diagnostic only.

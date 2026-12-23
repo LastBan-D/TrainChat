@@ -61,6 +61,7 @@ import org.robolectric.annotation.Config
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
+@Suppress("LargeClass")
 class ConnectionManagerTest {
     // Реальные сокеты: на медленном CI одного внутреннего withTimeout может
     // не хватить, общий предохранитель — 60 с на весь тест.
@@ -105,6 +106,46 @@ class ConnectionManagerTest {
 
         assertEquals(null, manager.pairing.value)
         assertEquals(context.getString(dev.trainchat.R.string.connection_wifi_failed), manager.error.value)
+    }
+
+    @Test
+    fun `failure after server start closes listening socket`() = runBlocking {
+        val probe = java.net.ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1"))
+        val port = probe.localPort
+        probe.close()
+        val failingIdentity = object : dev.trainchat.crypto.DeviceIdentity {
+            override fun publicKeyBase64(): String = throw IllegalStateException("keystore unavailable")
+            override fun sign(data: ByteArray): String = throw IllegalStateException("keystore unavailable")
+        }
+        val manager = ConnectionManager(
+            context,
+            scope,
+            "Host",
+            SwitchableTransport(scope),
+            localDeviceId = "host-id",
+            identity = failingIdentity,
+        )
+        host = manager
+        val restore = PairingPayload(
+            port = port,
+            pskBase64 = Base64.getEncoder().encodeToString(ByteArray(32) { 7 }),
+            displayName = "Host",
+        )
+        manager.startHosting(restore = restore, port = port, bindHost = "127.0.0.1")
+        withTimeout(5_000) { manager.status.first { it == ConnectionStatus.Failed } }
+
+        withTimeout(2_000) {
+            while (true) {
+                val bindable = runCatching {
+                    java.net.ServerSocket().use { socket ->
+                        socket.bind(java.net.InetSocketAddress("127.0.0.1", port))
+                    }
+                }.isSuccess
+                if (bindable) break
+                delay(20)
+            }
+        }
+        assertEquals(ConnectionStatus.Failed, manager.status.value)
     }
 
     @Test
@@ -220,7 +261,7 @@ class ConnectionManagerTest {
 
             guestManager.joinAt(payload, "127.0.0.1")
             withTimeout(10_000) { guestManager.status.first { it == ConnectionStatus.Connected } }
-            val roomId = dev.trainchat.crypto.RoomId.of(payload)
+            val roomId = dev.trainchat.crypto.RoomId.signingIdOfPsk(payload.psk())
             assertEquals(hostKey, SettingsStore.pinnedHostKey(roomId))
 
             // Имитируем старую запись «Недавних комнат» 2.4.0 без hostSigningKey.
@@ -982,8 +1023,21 @@ class ConnectionManagerTest {
         host = hostManager
         guest = guestManager
 
-        val guestChat = ChatRepository(guestTransport, scope, localId = "guest-id", localName = "Guest")
-        val hostChat = ChatRepository(hostTransport, scope, localId = "host-id", localName = "Host")
+        var signingDomain = ""
+        val guestChat = ChatRepository(
+            guestTransport,
+            scope,
+            localId = "guest-id",
+            localName = "Guest",
+            signingRoomId = { signingDomain },
+        )
+        val hostChat = ChatRepository(
+            hostTransport,
+            scope,
+            localId = "host-id",
+            localName = "Host",
+            signingRoomId = { signingDomain },
+        )
         guestChat.start()
         hostChat.start()
         guestChat.switchRoom("observer-room")
@@ -1006,6 +1060,7 @@ class ConnectionManagerTest {
             while (hostManager.pairing.value == null) delay(20)
             hostManager.pairing.value!!
         }
+        signingDomain = dev.trainchat.crypto.RoomId.signingIdOfPsk(payload.psk())
 
         // Старая попытка: TCP уже открыт, но INIT задержан в GatedLink.
         guestManager.joinAt(payload, "127.0.0.1")
@@ -1102,12 +1157,20 @@ class ConnectionManagerTest {
         )
         host = hostManager
         guest = guestManager
-        val hostChat = dev.trainchat.chat.ChatRepository(hostTransport, scope, localId = "host-id", localName = "Host")
+        var signingDomain = ""
+        val hostChat = dev.trainchat.chat.ChatRepository(
+            hostTransport,
+            scope,
+            localId = "host-id",
+            localName = "Host",
+            signingRoomId = { signingDomain },
+        )
         val guestChat = dev.trainchat.chat.ChatRepository(
             guestTransport,
             scope,
             localId = "guest-id",
             localName = "Guest",
+            signingRoomId = { signingDomain },
         )
         hostChat.start()
         guestChat.start()
@@ -1119,6 +1182,7 @@ class ConnectionManagerTest {
             // pairing публикуется после bind сокета (см. startHosting),
             // поэтому это настоящий барьер готовности, а не гонка с ним.
             val payload = await { hostManager.pairing.first { it != null } }!!
+            signingDomain = dev.trainchat.crypto.RoomId.signingIdOfPsk(payload.psk())
 
             staleChannel = SecureChannel(
                 raw = EmptyFrameChannel(),
@@ -1383,17 +1447,20 @@ class ConnectionManagerTest {
         )
         host = hostManager
         guest = guestManager
+        var signingDomain = ""
         val hostChat = dev.trainchat.chat.ChatRepository(
             hostTransport,
             scope,
             localId = "host-id",
             localName = "Host",
+            signingRoomId = { signingDomain },
         )
         val guestChat = dev.trainchat.chat.ChatRepository(
             guestTransport,
             scope,
             localId = "guest-id",
             localName = "Guest",
+            signingRoomId = { signingDomain },
         )
         hostChat.start()
         guestChat.start()
@@ -1406,6 +1473,7 @@ class ConnectionManagerTest {
             while (hostManager.pairing.value == null) delay(20)
             hostManager.pairing.value!!
         }
+        signingDomain = dev.trainchat.crypto.RoomId.signingIdOfPsk(payload.psk())
         guestManager.joinAt(payload, "127.0.0.1")
         withTimeout(10_000) { guestManager.status.first { it == ConnectionStatus.Connected } }
 

@@ -29,6 +29,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -367,15 +368,19 @@ fun MovieThumbnail(
     contentRevision: String? = null,
 ) {
     val context = LocalContext.current
-    val thumbnailGeneration by ThumbnailLoader.generation.collectAsState()
+    // Observe only this URI's invalidation counter: invalidating another movie
+    // must not restart this thumbnail's load.
+    val versionFlow = remember(uri) { ThumbnailLoader.version(uri) }
+    val thumbnailVersion by versionFlow.collectAsState()
     val bitmap by produceState(
         initialValue = ThumbnailLoader.cached(uri, contentRevision),
         uri,
         contentRevision,
-        thumbnailGeneration,
+        thumbnailVersion,
     ) {
-        // Always reload on key/generation change: cache invalidation must not
-        // keep displaying the previous bitmap captured in state.
+        // Always reload on key/version change: cache invalidation must not keep
+        // displaying the previous bitmap captured in state.
+        value = ThumbnailLoader.cached(uri, contentRevision)
         value = ThumbnailLoader.load(context, uri, contentRevision)
     }
     if (bitmap != null) {

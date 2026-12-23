@@ -134,13 +134,16 @@ internal class BoundedRoomStore(
         require(limit > 0) { "page limit must be positive" }
         cleanupOrphanedStagingOnce()
         val dir = roomDir(roomId)
-        readIndexedPage(dir, roomId, limit, null)?.let { return it }
-        val manifest = readManifestIfPresent(dir)
+        readIndexedPage(dir, roomId, limit, null)?.let { page ->
+            clearMigrationState(roomId)
+            clearCommittedLegacySource(roomId)
+            return page
+        }
+        val manifest = readManifestIfPresent(roomId, dir)
         if (manifest != null) {
-            migrationPendingRooms.remove(roomId)
-            pendingLegacySource.remove(roomId)
-            pendingLegacyCount.remove(roomId)
-            return pageFromManifest(dir, manifest, limit, beforeSequence = null)
+            clearMigrationState(roomId)
+            clearCommittedLegacySource(roomId)
+            return pageFromManifest(roomId, dir, manifest, limit, beforeSequence = null)
         }
         if (File(dir, MANIFEST + ".bak").exists() || hasRecoverableCopy(File(dir, MANIFEST))) {
             throw IOException("room manifest is unavailable")
@@ -154,8 +157,8 @@ internal class BoundedRoomStore(
         require(limit > 0) { "page limit must be positive" }
         val dir = roomDir(roomId)
         readIndexedPage(dir, roomId, limit, beforeCursor)?.let { return it }
-        val manifest = readManifestIfPresent(dir) ?: return HistoryLoad.Empty
-        return pageFromManifest(dir, manifest, limit, beforeSequence = beforeCursor)
+        val manifest = readManifestIfPresent(roomId, dir) ?: return HistoryLoad.Empty
+        return pageFromManifest(roomId, dir, manifest, limit, beforeSequence = beforeCursor)
     }
 
     @Synchronized
@@ -187,9 +190,9 @@ internal class BoundedRoomStore(
     @Synchronized
     fun findById(roomId: String, id: String): ChatMessage? {
         val dir = roomDir(roomId)
-        val manifest = readManifestIfPresent(dir) ?: return null
+        val manifest = readManifestIfPresent(roomId, dir) ?: return null
         val entry = manifest.entries.firstOrNull { it.id == id } ?: return null
-        val chunk = readChunk(dir, entry.chunkId)
+        val chunk = readChunk(dir, roomId, entry.chunkId)
         val stored = chunk.messages.firstOrNull { it.message.id == id } ?: return null
         return materialize(dir, entry, stored)
     }
@@ -200,7 +203,7 @@ internal class BoundedRoomStore(
         if (messages.isEmpty()) return true
         if (roomId in migrationPendingRooms) return false
         val dir = roomDir(roomId)
-        val existing = readManifestIfPresent(dir)
+        val existing = readManifestIfPresent(roomId, dir)
         val manifest = existing ?: RoomManifest(roomId = roomId)
         if (existing == null && (hasQuarantinedManifest(dir) || hasMatchingLegacySource(roomId))) return false
         ensureDir(dir)
@@ -221,7 +224,7 @@ internal class BoundedRoomStore(
 
         fun loadBucket(key: String): MutableList<StoredMessage> = buckets.getOrPut(key) {
             if (key in originalChunks) {
-                readChunk(dir, key).messages.toMutableList()
+                readChunk(dir, roomId, key).messages.toMutableList()
             } else {
                 mutableListOf()
             }
@@ -315,8 +318,10 @@ internal class BoundedRoomStore(
         if (ids.isEmpty()) return true
         if (roomId in migrationPendingRooms) return false
         val dir = roomDir(roomId)
-        val manifest = readManifestIfPresent(dir)
-        if (manifest == null) return !hasQuarantinedManifest(dir)
+        val manifest = readManifestIfPresent(roomId, dir)
+        if (manifest == null) {
+            return !hasQuarantinedManifest(dir) && !hasMatchingLegacySource(roomId)
+        }
         val removed = manifest.entries.filter { it.id in ids }
         if (removed.isEmpty()) return true
         val remaining = manifest.entries.filterNot { it.id in ids }
@@ -329,7 +334,7 @@ internal class BoundedRoomStore(
             for (chunkId in affected) {
                 val left = remainingByChunk[chunkId].orEmpty()
                 if (left.isEmpty()) continue
-                val raw = readChunk(dir, chunkId).messages
+                val raw = readChunk(dir, roomId, chunkId).messages
                 val keptIds = left.map { it.id }.toSet()
                 val kept = raw.filter { it.message.id in keptIds }
                 if (kept.map { it.message.id }.toSet() != keptIds) {
@@ -368,8 +373,10 @@ internal class BoundedRoomStore(
     fun markRead(roomId: String, ids: Set<String>?): Boolean {
         if (roomId in migrationPendingRooms) return false
         val dir = roomDir(roomId)
-        val manifest = readManifestIfPresent(dir)
-        if (manifest == null) return !hasQuarantinedManifest(dir)
+        val manifest = readManifestIfPresent(roomId, dir)
+        if (manifest == null) {
+            return !hasQuarantinedManifest(dir) && !hasMatchingLegacySource(roomId)
+        }
         // A room-wide read action must not mark an incomplete photo header read:
         // its indicator lives in the manifest index, so this holds for pages
         // that are not currently loaded into memory.
@@ -383,7 +390,7 @@ internal class BoundedRoomStore(
         try {
             for ((chunkId, entries) in targetsByChunk) {
                 val targetIds = entries.map { it.id }.toSet()
-                val raw = readChunk(dir, chunkId).messages
+                val raw = readChunk(dir, roomId, chunkId).messages
                 var changed = false
                 val updatedMessages = raw.map { stored ->
                     if (stored.message.id in targetIds) {
@@ -433,7 +440,7 @@ internal class BoundedRoomStore(
     @Synchronized
     fun findRetryableMine(roomId: String, sinceMillis: Long, recipientKey: String? = null): List<ChatMessage> {
         val dir = roomDir(roomId)
-        val manifest = readManifestIfPresent(dir) ?: return emptyList()
+        val manifest = readManifestIfPresent(roomId, dir) ?: return emptyList()
         val candidates = manifest.entries.filter { entry ->
             if (!entry.mine) return@filter false
             val flagged = entry.failed || entry.sending || entry.sent || entry.delivered
@@ -457,7 +464,7 @@ internal class BoundedRoomStore(
         val byChunk = candidates.groupBy { it.chunkId }
         val result = mutableListOf<ChatMessage>()
         for ((chunkId, entries) in byChunk) {
-            val storedById = readChunk(dir, chunkId).messages.associateBy { it.message.id }
+            val storedById = readChunk(dir, roomId, chunkId).messages.associateBy { it.message.id }
             for (entry in entries.sortedBy { it.seq }) {
                 val stored = storedById[entry.id] ?: continue
                 val message = materialize(dir, entry, stored)
@@ -472,7 +479,7 @@ internal class BoundedRoomStore(
     @Synchronized
     fun findReadReceiptTargets(roomId: String): List<Pair<String, String>> {
         val dir = roomDir(roomId)
-        val manifest = readManifestIfPresent(dir) ?: return emptyList()
+        val manifest = readManifestIfPresent(roomId, dir) ?: return emptyList()
         val result = mutableListOf<Pair<String, String>>()
         manifest.entries.forEach { entry ->
             val sender = entry.senderId
@@ -491,7 +498,7 @@ internal class BoundedRoomStore(
         if (legacyCandidates.isNotEmpty()) {
             val byChunk = legacyCandidates.groupBy { it.chunkId }
             for ((chunkId, entries) in byChunk) {
-                val storedById = readChunk(dir, chunkId).messages.associateBy { it.message.id }
+                val storedById = readChunk(dir, roomId, chunkId).messages.associateBy { it.message.id }
                 for (entry in entries) {
                     val stored = storedById[entry.id] ?: continue
                     val message = materialize(dir, entry, stored)
@@ -511,17 +518,29 @@ internal class BoundedRoomStore(
     @Synchronized
     fun unreadCount(roomId: String): Int? {
         if (roomId in migrationPendingRooms) return null
-        val manifest = readManifestIfPresent(roomDir(roomId)) ?: return 0
+        val manifest = readManifestIfPresent(roomId, roomDir(roomId))
+        if (manifest == null) return if (hasMatchingLegacySource(roomId)) null else 0
         return manifest.entries.count { it.unread }
     }
 
+    /** Unread incoming records whose photo is still an incomplete header. */
+    @Synchronized
+    fun unreadIncompleteCount(roomId: String): Int? {
+        if (roomId in migrationPendingRooms) return null
+        val manifest = readManifestIfPresent(roomId, roomDir(roomId))
+        if (manifest == null) return if (hasMatchingLegacySource(roomId)) null else 0
+        return manifest.entries.count { it.unread && it.pendingImage }
+    }
+
     /** Replaces the whole room with bounded chunks; used for initial import/measurement. */
-    @Suppress("ThrowsCount")
+    @Suppress("ThrowsCount", "CyclomaticComplexMethod")
     @Synchronized
     fun replaceAll(roomId: String, messages: List<ChatMessage>): Boolean {
+        if (roomId in migrationPendingRooms) return false
         val dir = roomDir(roomId)
-        val previous = if (dir.exists()) readManifestIfPresent(dir) else null
+        val previous = if (dir.exists()) readManifestIfPresent(roomId, dir) else null
         if (dir.exists() && previous == null && hasQuarantinedManifest(dir)) return false
+        if (previous == null && hasMatchingLegacySource(roomId)) return false
         ensureDir(root)
         ensureDir(dir)
         ensureDir(File(dir, ATTACHMENTS))
@@ -569,7 +588,7 @@ internal class BoundedRoomStore(
             flushChunk()
             for ((id, items) in pendingChunks) {
                 writeChunk(dir, roomId, id, items)
-                if (readChunk(dir, id).messages != items) throw IOException("replacement chunk verification failed")
+                if (readChunk(dir, roomId, id).messages != items) throw IOException("replacement chunk verification failed")
             }
             for ((name, image) in attachmentSamples) {
                 if (readAttachment(dir, name) != image) throw IOException("replacement attachment verification failed")
@@ -595,7 +614,7 @@ internal class BoundedRoomStore(
     @Synchronized
     fun roomHasData(roomId: String): Boolean {
         val dir = roomDir(roomId)
-        val manifest = readManifestIfPresent(dir) ?: return false
+        val manifest = readManifestIfPresent(roomId, dir) ?: return false
         return manifest.entries.isNotEmpty()
     }
 
@@ -671,20 +690,20 @@ internal class BoundedRoomStore(
             if (document.roomId != roomId) throw LegacyRoomMismatchException()
             if (target.exists()) {
                 // Another process or an earlier incomplete attempt created the active directory.
-                val existing = readManifestIfPresent(target)
+                val existing = readManifestIfPresent(roomId, target)
                 if (existing != null) {
                     deleteRecursively(staging)
                     clearMigrationState(roomId)
                     clearLegacySource(source)
-                    return pageFromManifest(target, existing, limit, null)
+                    return pageFromManifest(roomId, target, existing, limit, null)
                 }
                 deleteRecursively(target)
             }
             if (!renameDirectory(staging, target)) throw StagingFailureException(IOException("staging commit failed"))
             clearLegacySource(source)
             clearMigrationState(roomId)
-            val manifest = readManifestIfPresent(target) ?: return HistoryLoad.Empty
-            return pageFromManifest(target, manifest, limit, null)
+            val manifest = readManifestIfPresent(roomId, target) ?: return HistoryLoad.Empty
+            return pageFromManifest(roomId, target, manifest, limit, null)
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             deleteRecursively(staging)
             throw cancelled
@@ -810,7 +829,7 @@ internal class BoundedRoomStore(
                 flushChunk()
                 val manifest = RoomManifest(roomId = roomId, nextSequence = sequence, entries = entries)
                 if (!writeManifest(dir, manifest)) throw IOException("manifest commit failed")
-                val staged = readManifestIfPresent(dir)
+                val staged = readManifestIfPresent(roomId, dir)
                 if (staged?.roomId != manifest.roomId ||
                     staged.entries != manifest.entries ||
                     staged.nextSequence != manifest.nextSequence
@@ -828,7 +847,7 @@ internal class BoundedRoomStore(
             if (chunk.isEmpty()) return
             try {
                 writeChunk(dir, roomId, chunkId, chunk)
-                if (readChunk(dir, chunkId).messages != chunk) throw IOException("staged chunk verification failed")
+                if (readChunk(dir, roomId, chunkId).messages != chunk) throw IOException("staged chunk verification failed")
             } catch (failure: Exception) {
                 throw StagingFailureException(failure)
             } catch (failure: OutOfMemoryError) {
@@ -859,7 +878,7 @@ internal class BoundedRoomStore(
         val hasOlder = selected.size > limit
         val page = selected.take(limit).asReversed()
         return HistoryLoad.Loaded(
-            messages = loadEntries(dir, page),
+            messages = loadEntries(roomId, dir, page),
             oldestCursor = page.first().seq,
             hasOlder = hasOlder,
             totalCount = chunks.sumOf { it.entryCount },
@@ -867,12 +886,15 @@ internal class BoundedRoomStore(
         )
     }
 
+    @Suppress("TooGenericExceptionCaught") // Classification of cipher/provider failures must not swallow corruption.
     private fun readPageRoot(file: File): RoomManifest? = try {
         json.decodeFromString<RoomManifest>(cipher.decrypt(file.readBytes()).toString(Charsets.UTF_8))
-    } catch (_: CiphertextCorruptedException) {
-        null // Let the recoverable reader handle the primary and sidecars.
     } catch (_: SerializationException) {
-        null
+        null // Let the recoverable reader handle the primary and sidecars.
+    } catch (error: Throwable) {
+        // AEADBadTagException/BadPaddingException и прочие повреждения шифротекста
+        // должны попасть в штатное восстановление из .tmp/.bak, а не мимо него.
+        if (error.isCorruptCiphertext()) null else throw error
     }
 
     private fun hasPageTotals(root: RoomManifest, roomId: String): Boolean {
@@ -884,11 +906,13 @@ internal class BoundedRoomStore(
     }
 
     private fun pageFromManifest(
+        roomId: String,
         dir: File,
         manifest: RoomManifest,
         limit: Int,
         beforeSequence: Long?,
     ): HistoryLoad {
+        if (manifest.roomId != roomId) throw CiphertextCorruptedException("room manifest belongs to another room")
         val eligible = if (beforeSequence == null) {
             manifest.entries
         } else {
@@ -896,7 +920,7 @@ internal class BoundedRoomStore(
         }
         if (eligible.isEmpty()) return HistoryLoad.Empty
         val selected = eligible.takeLast(limit)
-        val messages = loadEntries(dir, selected)
+        val messages = loadEntries(roomId, dir, selected)
         return HistoryLoad.Loaded(
             messages = messages,
             oldestCursor = selected.first().seq,
@@ -906,11 +930,11 @@ internal class BoundedRoomStore(
         )
     }
 
-    private fun loadEntries(dir: File, entries: List<IndexEntry>): List<ChatMessage> {
+    private fun loadEntries(roomId: String, dir: File, entries: List<IndexEntry>): List<ChatMessage> {
         if (entries.isEmpty()) return emptyList()
         val loaded = HashMap<String, ChatMessage>(entries.size)
         for ((chunkId, chunkEntries) in entries.groupBy { it.chunkId }) {
-            val stored = readChunk(dir, chunkId).messages.associateBy { it.message.id }
+            val stored = readChunk(dir, roomId, chunkId).messages.associateBy { it.message.id }
             for (entry in chunkEntries) {
                 val record = stored[entry.id] ?: throw CiphertextCorruptedException("chunk $chunkId lacks ${entry.id}")
                 loaded[entry.id] = materialize(dir, entry, record)
@@ -940,16 +964,18 @@ internal class BoundedRoomStore(
 
     private fun findSequence(roomId: String, id: String): Long? {
         val dir = roomDir(roomId)
-        val manifest = readManifestIfPresent(dir) ?: return null
+        val manifest = readManifestIfPresent(roomId, dir) ?: return null
         return manifest.entries.firstOrNull { it.id == id }?.seq
     }
 
     @Suppress("ThrowsCount")
-    private fun readManifestIfPresent(dir: File): RoomManifest? {
+    private fun readManifestIfPresent(roomId: String, dir: File): RoomManifest? {
         if (".staging-" !in dir.name) {
-            manifestCache[dir.name.removePrefix("room-")]?.let {
-                RoomStoreDiagnostics.manifestCacheHit()
-                return it
+            manifestCache[roomDigest(roomId)]?.let { cached ->
+                if (cached.roomId == roomId) {
+                    RoomStoreDiagnostics.manifestCacheHit()
+                    return cached
+                }
             }
         }
         val target = File(dir, MANIFEST)
@@ -965,8 +991,8 @@ internal class BoundedRoomStore(
             if (stored.schemaVersion !in SUPPORTED_ROOM_SCHEMAS) {
                 throw UnsupportedRoomHistoryException(stored.schemaVersion)
             }
-            if (stored.roomId.isBlank()) {
-                throw CiphertextCorruptedException("invalid room manifest fields")
+            if (stored.roomId != roomId) {
+                throw CiphertextCorruptedException("room manifest belongs to another room")
             }
             if (stored.schemaVersion == SHARDED_ROOM_SCHEMA_VERSION && stored.indexShards.any(::invalidIndexShardReference)) {
                 throw CiphertextCorruptedException("invalid room index shard reference")
@@ -1044,6 +1070,8 @@ internal class BoundedRoomStore(
 
     @Suppress("ThrowsCount")
     private fun writeManifest(dir: File, manifest: RoomManifest): Boolean {
+        val createdShards = mutableListOf<File>()
+        var rootCommitted = false
         try {
             val oldRefs = manifest.indexShards.associateBy { it.bucket }
             val oldEntries = manifestCache[roomDigest(manifest.roomId)]?.entries.orEmpty()
@@ -1066,6 +1094,7 @@ internal class BoundedRoomStore(
                         val target = File(dir, "index-$id.enc")
                         val encrypted = cipher.encrypt(payload)
                         if (!AtomicFileWriter().writeAtomic(target, encrypted)) throw IOException("index shard write failed")
+                        createdShards += target
                         RoomStoreDiagnostics.indexShardWritten()
                         IndexShardRef(bucket, id, entries.size, digest, entries.count { it.unread })
                     }
@@ -1077,6 +1106,7 @@ internal class BoundedRoomStore(
             )
             val bytes = cipher.encrypt(json.encodeToString(root).toByteArray(Charsets.UTF_8))
             if (!AtomicFileWriter().writeAtomic(File(dir, MANIFEST), bytes)) throw IOException("manifest commit failed")
+            rootCommitted = true
             RoomStoreDiagnostics.manifestWritten()
             val newIds = refs.mapTo(mutableSetOf()) { "index-${it.id}.enc" }
             oldRefs.values.forEach { old ->
@@ -1090,15 +1120,17 @@ internal class BoundedRoomStore(
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled
         } catch (_: Exception) {
-            // Keep any completed index shard: a failed directory sync can
-            // report failure after the new root was renamed. Orphans are
-            // encrypted and removed after the next successful manifest commit.
+            // Root was not committed: drop freshly written shard files so they
+            // cannot accumulate as orphans. If the root write itself reported
+            // failure after replacement, keep nothing referenced by it only:
+            // rootCommitted distinguishes that case.
+            if (!rootCommitted) createdShards.forEach(::deleteWithSidecars)
             return false
         }
     }
 
     @Suppress("ThrowsCount")
-    private fun readChunk(dir: File, chunkId: String): StoredChunk {
+    private fun readChunk(dir: File, roomId: String, chunkId: String): StoredChunk {
         if (!validChunkId(chunkId)) throw CiphertextCorruptedException("invalid chunk reference")
         val file = File(dir, "chunk-$chunkId.enc")
         RoomStoreDiagnostics.chunkRead()
@@ -1111,6 +1143,9 @@ internal class BoundedRoomStore(
         }
         if (chunk.schemaVersion !in SUPPORTED_ROOM_SCHEMAS) {
             throw UnsupportedRoomHistoryException(chunk.schemaVersion)
+        }
+        if (chunk.roomId != roomId) {
+            throw CiphertextCorruptedException("chunk belongs to another room")
         }
         return chunk
     }
@@ -1221,6 +1256,34 @@ internal class BoundedRoomStore(
         }
     }
 
+    /**
+     * After a committed manifest is opened, finish a migration cleanup that a
+     * previous process may have interrupted between directory rename and
+     * legacy-source removal. Never deletes a source owned by another room.
+     */
+    @Suppress("TooGenericExceptionCaught", "SwallowedException")
+    private fun clearCommittedLegacySource(roomId: String) {
+        val source = resolveLegacySource(roomId) ?: return
+        val writer = if (source == legacyFile) legacyWriter else AtomicFileWriter()
+        val owner = try {
+            writer.readRecoverable(source) { candidate ->
+                if (candidate.length() < EncryptedFileFormat.LEGACY_MIN_BYTES) {
+                    throw CiphertextCorruptedException("truncated legacy history")
+                }
+                candidate.inputStream().use { encrypted ->
+                    LegacyHistoryReader(json, cipher.decryptingStream(encrypted)).readHeaderOnly()
+                }
+            }?.roomId
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        } catch (_: OutOfMemoryError) {
+            null
+        }
+        if (owner == roomId) clearLegacySource(source)
+    }
+
     private fun cleanupUnreferenced(dir: File, manifest: RoomManifest) {
         RoomStoreDiagnostics.fullCleanupScan()
         val active = manifestCache[roomDigest(manifest.roomId)] ?: manifest
@@ -1328,8 +1391,8 @@ internal class BoundedRoomStore(
      */
     private fun cleanupOrphanedStagingOnce() {
         if (stagingChecked) return
-        stagingChecked = true
         val canonicalRoot = runCatching { root.canonicalFile.toPath() }.getOrNull() ?: return
+        val children = listFiles(root) ?: return
 
         fun orphaned(child: File): Boolean {
             if (!STAGING_DIRECTORY.matches(child.name)) return false
@@ -1338,7 +1401,11 @@ internal class BoundedRoomStore(
             return canonical.startsWith(canonicalRoot)
         }
 
-        listFiles(root).orEmpty().filter(::orphaned).forEach(::deleteRecursively)
+        var allDeleted = true
+        children.filter(::orphaned).forEach { child ->
+            if (!deleteRecursively(child)) allDeleted = false
+        }
+        if (allDeleted) stagingChecked = true
     }
 
     private fun hasRecoverableCopy(target: File): Boolean = target.exists() ||

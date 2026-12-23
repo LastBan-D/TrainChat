@@ -19,9 +19,9 @@ from release_acceptance import (
 )
 from release_manifest import artifact
 from release_report import (
-    COMMIT_RE, PUBLIC_NOTIFICATION_TEXT, PUBLISHED_BASELINES, REPORT_SCHEMA, ROLES, ROWS, ReportError, load_policy,
-    parse_l01_instrumentation, require_artifact, require_roles, validate_report, validate_report_header,
-    validate_row_checks, validate_soak_checks, validate_storage,
+    COMMIT_RE, PUBLIC_NOTIFICATION_TEXT, PUBLISHED_BASELINES, REPORT_SCHEMA, ROLES, ROWS, TRAINCHAT_CRASH_RE,
+    ReportError, load_policy, parse_l01_instrumentation, require_artifact, require_roles, validate_report,
+    validate_report_header, validate_row_checks, validate_soak_checks, validate_storage,
 )
 
 UI_ERRORS = (RuntimeError, subprocess.TimeoutExpired, OSError)
@@ -156,6 +156,30 @@ def attach_upgrades(evidence, paths):
     for path in paths:
         report = json.loads(path.read_text(encoding="utf-8"))
         require(isinstance(report, dict), f"{path.name}: upgrade report must be an object")
+        source_commit = report.get("source_commit")
+        require(isinstance(source_commit, str) and COMMIT_RE.fullmatch(source_commit),
+                f"{path.name}: upgrade report source_commit is missing or invalid")
+        matrix_commit = evidence.report.get("source_commit")
+        if matrix_commit is not None:
+            require(source_commit == matrix_commit,
+                    f"{path.name}: upgrade report source_commit differs from the matrix source")
+        started_raw = report.get("started_at")
+        require(isinstance(started_raw, str) and bool(started_raw.strip()),
+                f"{path.name}: upgrade report started_at is missing")
+        try:
+            started_at = datetime.fromisoformat(started_raw)
+        except ValueError:
+            raise RuntimeError(f"{path.name}: upgrade report started_at is not a valid ISO-8601 timestamp")
+        require(started_at.tzinfo is not None,
+                f"{path.name}: upgrade report started_at must include a timezone offset")
+        require(started_at.timestamp() <= datetime.now().astimezone().timestamp() + 2.0,
+                f"{path.name}: upgrade report started_at is in the future")
+        try:
+            modified = path.stat().st_mtime
+        except OSError as error:
+            raise RuntimeError(f"{path.name}: cannot inspect upgrade report freshness: {error}")
+        require(modified >= started_at.timestamp() - 2.0,
+                f"{path.name}: upgrade report predates its started_at timestamp")
         require_artifact(report.get("candidate"), f"{path.name}: candidate")
         require(report["candidate"] == evidence.report["candidate"],
                 f"{path.name}: upgrade report uses a different candidate")
@@ -311,7 +335,14 @@ def combine_runs(evidence, paths, source_commit=None):
         elif row_result == "failed":
             row_error = l01_row.get("error") or "L-01 row failed"
         else:
-            row_error = l01_row.get("reason") or f"L-01 row result is {row_result!r}"
+            reason = l01_row.get("reason")
+            # A partial L-01 row only says that another component has not been
+            # combined yet; it is not an error of the component present here.
+            diagnostic_only = isinstance(reason, str) and (
+                reason.startswith("Missing validated L-01 components")
+                or reason in ("Scenario not run", "Waiting for the remaining required evidence")
+            )
+            row_error = None if diagnostic_only else (reason or f"L-01 row result is {row_result!r}")
         for source_record in (checks, l01_row):
             for key, value in source_record.items():
                 if (isinstance(key, str) and key.startswith("superseded_")
@@ -1904,7 +1935,7 @@ def pss(device):
 def check_no_crash(device, start):
     log = device.shell(f"logcat -b events -d -T {shlex.quote(start)} -s am_anr am_crash")
     lines = log.splitlines()
-    require(not any(re.search(r"\bdev\.trainchat(?=[,\]\s]|$)", line) for line in lines),
+    require(not any(TRAINCHAT_CRASH_RE.search(line) for line in lines),
             f"{device.serial}: app crash or ANR during L-01")
     end = device.shell("date", "+%m-%d\\ %H:%M:%S.000")
     return {
@@ -2002,11 +2033,9 @@ def soak(devices, photo, seconds, every, output, checks, policy):
     }
     output.write()
     finish_soak_history(devices, photo, checks)
-    checks["crash_anr_evidence"] = {}
     for role, device, timestamp in zip(ROLES, devices, starts, strict=True):
-        checks["crash_anr_evidence"][role] = {
-            "soak": check_no_crash(device, timestamp),
-        }
+        checks.setdefault("crash_anr_evidence", {}).setdefault(role, {})["soak"] = check_no_crash(
+            device, timestamp)
     checks["crash_or_anr"] = False
     checks["crash_anr_checked_roles"] = list(ROLES)
     minimum_seconds = float(policy["soak"]["minimum_seconds"])
@@ -2201,8 +2230,18 @@ def main():
         parser.error("history storage budget must be recorded in acceptance_policy.json")
     if args.combine:
         if not isinstance(args.source_commit, str) or not COMMIT_RE.fullmatch(args.source_commit):
-            print("--combine requires --source-commit with a full 40-character hexadecimal commit SHA",
-                  file=sys.stderr)
+            message = "--combine requires --source-commit with a full 40-character hexadecimal commit SHA"
+            print(message, file=sys.stderr)
+            try:
+                stale = Evidence(args.output, args.candidate, (), args.candidate_code,
+                                 policy_path=args.policy)
+            except (OSError, ValueError, ReportError):
+                try:
+                    args.output.unlink()
+                except FileNotFoundError:
+                    pass
+            else:
+                stale.finish(message)
             return 1
         report = Evidence(args.output, args.candidate, (), args.candidate_code,
                           source_commit=args.source_commit, policy_path=args.policy)
@@ -2224,6 +2263,14 @@ def main():
         return 0 if report.report["result"] == "passed" else 1
     if args.source_commit is not None and not COMMIT_RE.fullmatch(args.source_commit):
         parser.error("--source-commit must be a full 40-character hexadecimal commit SHA")
+    if args.source_commit is not None:
+        try:
+            head = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True,
+                                           encoding="utf-8").strip()
+        except (OSError, subprocess.CalledProcessError) as error:
+            parser.error(f"could not resolve git HEAD for --source-commit verification: {error}")
+        if args.source_commit != head:
+            parser.error("--source-commit must match the checked-out git HEAD")
     if not args.host or not args.guest:
         parser.error("supply --host and --guest for AVD runs")
     if args.host == args.guest or min(args.soak_seconds, args.exchange_every) <= 0:

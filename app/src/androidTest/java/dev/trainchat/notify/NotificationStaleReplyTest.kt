@@ -7,13 +7,24 @@ import android.content.Intent
 import android.os.Bundle
 import android.os.Process
 import androidx.core.app.RemoteInput
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.ProcessLifecycleOwner
+import androidx.test.ext.junit.rules.ActivityScenarioRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import dev.trainchat.MainActivity
 import dev.trainchat.chat.ChatMessage
 import dev.trainchat.chat.MessageStatus
+import dev.trainchat.chat.SwitchableTransport
+import dev.trainchat.connect.ConnectionManager
+import dev.trainchat.connect.ConnectionStatus
+import dev.trainchat.crypto.PairingPayload
 import dev.trainchat.crypto.RoomId
 import dev.trainchat.di.AppGraph
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -24,14 +35,22 @@ import org.json.JSONObject
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class NotificationStaleReplyTest {
+    // Держим приложение на переднем плане: иначе запрос на подтверждение
+    // гостя автоматически отклоняется коллектором ProcessLifecycleOwner.
+    @get:Rule
+    val activityRule = ActivityScenarioRule(MainActivity::class.java)
+
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
     private val context = instrumentation.targetContext
     private val evidence = context.getSharedPreferences("notification-fixture", Context.MODE_PRIVATE)
+    private var guest: ConnectionManager? = null
+    private var guestScope: CoroutineScope? = null
 
     @Test
     fun capturePreviousProcess() {
@@ -56,18 +75,20 @@ class NotificationStaleReplyTest {
             )
         }
         try {
+            awaitForeground()
             val a = openRoom()
-            val oldRoomAction = notificationAction(a, AppGraph.notificationProcessToken)
-            val b = openRoom()
-            assertNotEquals(a, b)
+            val oldRoomAction = notificationAction(a.room, AppGraph.notificationProcessToken, a.sessionId)
+            val b = openRoom(connectGuest = true)
+            assertNotEquals(a.room, b.room)
+            assertNotEquals(a.sessionId, b.sessionId)
             send(oldRoomAction, "stale room")
-            send(notificationAction(b, oldToken), "stale process")
+            send(notificationAction(b.room, oldToken, b.sessionId), "stale process")
             val missing = Intent(context, ReplyReceiver::class.java).apply {
                 addReply("missing context")
             }
             context.sendBroadcast(missing)
-            send(notificationAction(b, AppGraph.notificationProcessToken), "fresh reply")
-            // With no peer, a valid dispatch still creates a durable outgoing chat record.
+            send(notificationAction(b.room, AppGraph.notificationProcessToken, b.sessionId), "fresh reply")
+            // A valid dispatch in Connected + chat-ready state writes to the active chat.
             val fresh = withTimeoutOrNull(15_000) {
                 AppGraph.chat.messages.first { messages -> messages.any { it.text == "fresh reply" } }
             }
@@ -75,7 +96,7 @@ class NotificationStaleReplyTest {
             delay(300)
             assertTrue(AppGraph.chat.messages.value.none { it.text.startsWith("stale") || it.text == "missing context" })
             val stored = dev.trainchat.data.EncryptedMessageStore(context)
-            val original = stored.loadOutcome(a) as? dev.trainchat.chat.HistoryLoad.Loaded
+            val original = stored.loadOutcome(a.room) as? dev.trainchat.chat.HistoryLoad.Loaded
             assertTrue(original?.messages.orEmpty().none { it.text == "stale room" })
             val result = JSONObject()
                 .put("notification_rendered", true)
@@ -93,26 +114,83 @@ class NotificationStaleReplyTest {
             )
         } finally {
             ChatNotifier.cancel(context)
-            withContext(Dispatchers.Main) { AppGraph.connection.disconnect() }
+            withContext(Dispatchers.Main) {
+                guest?.disconnect()
+                guestScope?.cancel()
+                guest = null
+                guestScope = null
+                AppGraph.connection.disconnect()
+            }
         }
     }
 
-    private suspend fun openRoom(): String {
-        withContext(Dispatchers.Main) { AppGraph.connection.startHosting(port = 0, bindHost = "127.0.0.1") }
+    private data class TestRoom(val room: String, val sessionId: String)
+
+    private suspend fun awaitForeground() {
+        withTimeout(10_000) {
+            while (!ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+                delay(50)
+            }
+        }
+    }
+
+    private suspend fun openRoom(connectGuest: Boolean = false): TestRoom {
+        withContext(Dispatchers.Main) {
+            guest?.disconnect()
+            guestScope?.cancel()
+            guest = null
+            guestScope = null
+            AppGraph.connection.startHosting(port = 0, bindHost = "127.0.0.1")
+        }
         val payload = withTimeoutOrNull(15_000) { AppGraph.connection.pairing.first { it != null } }
         check(payload != null) { "Test room was not created" }
         val room = RoomId.of(payload)
+        val sessionId = checkNotNull(AppGraph.connection.sessionInstanceId.value) {
+            "Test room has no session instance id"
+        }
         withContext(Dispatchers.Main) {
             AppGraph.chat.switchRoom(room)
             AppGraph.chat.activateRoom()
         }
+        if (connectGuest) connectLoopbackGuest(payload)
         withTimeout(10_000) {
             while (AppGraph.chat.send("fixture ready") == null) delay(50)
         }
-        return room
+        return TestRoom(room, sessionId)
     }
 
-    private fun notificationAction(room: String, token: String): PendingIntent {
+    private suspend fun connectLoopbackGuest(payload: PairingPayload) {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val manager = ConnectionManager(
+            context = context,
+            scope = scope,
+            deviceName = "Loopback guest",
+            transport = SwitchableTransport(scope),
+            localDeviceId = "loopback-guest",
+        )
+        guestScope = scope
+        guest = manager
+        withContext(Dispatchers.Main) { manager.joinAt(payload, "127.0.0.1") }
+        withTimeout(20_000) {
+            while (AppGraph.connection.status.value != ConnectionStatus.Connected) {
+                check(manager.status.value != ConnectionStatus.Failed) {
+                    "Loopback guest failed to connect: ${manager.error.value}"
+                }
+                val request = AppGraph.connection.joinRequest.value
+                if (request != null) {
+                    withContext(Dispatchers.Main) { AppGraph.connection.approveJoin(request, true) }
+                    delay(100)
+                } else {
+                    delay(50)
+                }
+            }
+        }
+        withTimeout(10_000) {
+            while (!AppGraph.chat.isChatReady()) delay(50)
+        }
+    }
+
+    private fun notificationAction(room: String, token: String, sessionId: String): PendingIntent {
         val manager = context.getSystemService(NotificationManager::class.java)
         ChatNotifier.cancel(context)
         val deadline = System.nanoTime() + 2_000_000_000L
@@ -126,10 +204,15 @@ class NotificationStaleReplyTest {
             "Peer",
             roomId = room,
             processToken = token,
+            sessionInstanceId = sessionId,
         )
         repeat(40) {
-            manager.activeNotifications.firstOrNull { it.id == 1001 }?.let {
-                return it.notification.actions.single().actionIntent
+            val actions = manager.activeNotifications.firstOrNull { it.id == 1001 }?.notification?.actions
+            if (actions != null && actions.size == 1) {
+                return actions[0].actionIntent
+            }
+            if (actions != null && actions.size > 1) {
+                error("quick reply notification exposed ${actions.size} actions")
             }
             Thread.sleep(50)
         }

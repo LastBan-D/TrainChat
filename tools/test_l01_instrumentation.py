@@ -214,6 +214,56 @@ class L01InstrumentationTest(unittest.TestCase):
         payload = check_l01_instrumentation.with_provenance({}, b"log", "c" * 40)
         self.assertEqual("c" * 40, payload["provenance"]["source_commit"])
 
+    def test_api_choices_reject_unknown_api(self):
+        with tempfile.TemporaryDirectory() as directory:
+            directory = Path(directory)
+            log = directory / "good.txt"
+            log.write_text(self.output(), encoding="utf-8")
+            output = directory / "l01.json"
+            result = subprocess.run(
+                [sys.executable, str(Path(check_l01_instrumentation.__file__)),
+                 "--log", str(log), "--api", "99", "--output", str(output)],
+                cwd=TOOLS.parent, capture_output=True, text=True)
+            self.assertNotEqual(0, result.returncode)
+            self.assertIn("invalid choice", result.stderr)
+            self.assertFalse(output.exists())
+
+    def test_provenance_verify_consumes_output_and_rejects_tampering(self):
+        with tempfile.TemporaryDirectory() as directory:
+            directory = Path(directory)
+            log = directory / "good.txt"
+            log.write_text(self.output(), encoding="utf-8")
+            output = directory / "l01.json"
+            commit = "d" * 40
+            env = {**os.environ, "TRAINCHAT_SOURCE_COMMIT": commit}
+            command = [sys.executable, str(Path(check_l01_instrumentation.__file__)),
+                       "--log", str(log), "--api", "36", "--output", str(output)]
+            generated = subprocess.run(command, cwd=TOOLS.parent, capture_output=True, text=True, env=env)
+            self.assertEqual(0, generated.returncode, generated.stderr)
+            verified = subprocess.run(command + ["--verify"], cwd=TOOLS.parent,
+                                      capture_output=True, text=True, env=env)
+            self.assertEqual(0, verified.returncode, verified.stderr)
+            self.assertIn("verified", verified.stdout)
+            original = json.loads(output.read_text(encoding="utf-8"))
+
+            mutations = (
+                (lambda data: data.update(source_commit="e" * 40), "source_commit"),
+                (lambda data: data["provenance"].update(log_sha256="0" * 64), "log_sha256"),
+                (lambda data: data["workloads"][0].update(encrypted_bytes=2048),
+                 "measurements do not match"),
+                (lambda data: data["provenance"].update(generated_at="not-a-timestamp"),
+                 "generated_at"),
+            )
+            for mutate, pattern in mutations:
+                data = json.loads(json.dumps(original))
+                mutate(data)
+                output.write_text(json.dumps(data), encoding="utf-8")
+                failed = subprocess.run(command + ["--verify"], cwd=TOOLS.parent,
+                                        capture_output=True, text=True, env=env)
+                with self.subTest(pattern=pattern):
+                    self.assertNotEqual(0, failed.returncode)
+                    self.assertIn(pattern, failed.stderr)
+
     # L01-19
     def test_standalone_and_matrix_paths_share_one_parser(self):
         tools = Path(check_l01_instrumentation.__file__).parent

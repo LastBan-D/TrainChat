@@ -57,7 +57,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.repeatOnLifecycle
 import dev.trainchat.R
 import dev.trainchat.chat.ChatMessage
 import dev.trainchat.chat.MessageStatus
@@ -259,13 +258,7 @@ fun ChatScreen(
         }
     }
 
-    LaunchedEffect(messages.size, lifecycle) {
-        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            if (messages.any { !it.isMine }) {
-                repository.markRead()
-            }
-        }
-    }
+    MarkReadWhenResumed(messages = messages, repository = repository, visible = true)
 
     LaunchedEffect(draft) {
         if (draft.isNotBlank() && editing == null) {

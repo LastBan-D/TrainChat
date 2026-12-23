@@ -45,6 +45,31 @@ def jar_signature_fixture(cert_der):
     return content_info, hashlib.sha256(cert).hexdigest()
 
 
+def fake_x509(serial, issuer, subject=b"Leaf"):
+    name = der_tlv(0x30, issuer)
+    own_name = der_tlv(0x30, subject)
+    algorithm = der_tlv(0x30, der_tlv(0x06, b"\x2a\x86\x48\x86\xf7\x0d\x01\x01\x0b")
+                        + der_tlv(0x05, b""))
+    tbs = der_tlv(0x30, der_tlv(0xA0, der_tlv(0x02, b"\x02"))
+                  + der_tlv(0x02, serial) + algorithm + name + der_tlv(0x30, b"")
+                  + own_name + der_tlv(0x30, b""))
+    return der_tlv(0x30, tbs + algorithm + der_tlv(0x03, b"\x00")), name, serial
+
+
+def jar_signature_chain_fixture():
+    issuer = b"issuer"
+    leaf, issuer_name, leaf_serial = fake_x509(b"\x02", issuer, b"leaf")
+    intermediate, _, _ = fake_x509(b"\x03", issuer, b"intermediate")
+    sid = der_tlv(0x30, issuer_name + der_tlv(0x02, leaf_serial))
+    signer_info = der_tlv(0x30, der_tlv(0x02, b"\x01") + sid)
+    signer_infos = der_tlv(0x31, signer_info)
+    signed_data = der_tlv(0x30, der_tlv(0x02, b"\x01") + der_tlv(0x31, b"")
+                          + der_tlv(0x30, b"") + der_tlv(0xA0, leaf + intermediate) + signer_infos)
+    content_info = der_tlv(0x30, der_tlv(0x06, b"\x2a\x86\x48\x86\xf7\x0d\x01\x07\x02")
+                           + der_tlv(0xA0, signed_data))
+    return content_info, hashlib.sha256(leaf).hexdigest()
+
+
 def write_fake_tools(directory, certificate, *, package="dev.trainchat",
                      version_name="2.4.2", version_code="38", apk_certificate=None):
     directory = Path(directory)
@@ -183,10 +208,14 @@ class PublicationManifestTest(unittest.TestCase):
             "restart_samples": {role: {"pid": 501 + index, "pss_kib": 1200}
                                 for index, role in enumerate(("host", "guest"))},
             "crash_anr_evidence": {
-                role: {phase: {"window_start": "12-24 10:00:00.000",
-                               "window_end": "12-24 10:30:00.000",
-                               "events": [], "log_sha256": hashlib.sha256(b"").hexdigest()}
-                       for phase in ("soak", "restart")}
+                role: {
+                    "soak": {"window_start": "12-24 10:00:00.000",
+                             "window_end": "12-24 10:30:05.000",
+                             "events": [], "log_sha256": hashlib.sha256(b"").hexdigest()},
+                    "restart": {"window_start": "12-24 10:30:01.000",
+                                "window_end": "12-24 10:30:05.000",
+                                "events": [], "log_sha256": hashlib.sha256(b"").hexdigest()},
+                }
                 for role in ("host", "guest")
             },
         }
@@ -750,7 +779,8 @@ class PublicationManifestTest(unittest.TestCase):
                             'android:versionName="2.4.2"/>')
 
             def runner(package="dev.trainchat", code="38", name="2.4.2",
-                       apk_cert=certificate, aab_verified=True, apk_output=None):
+                       apk_cert=certificate, aab_verified=True, apk_output=None,
+                       jarsigner_output=None):
                 def execute(tool, args):
                     if tool == "bundletool":
                         return manifest_xml.replace('package="dev.trainchat"', f'package="{package}"') \
@@ -759,6 +789,8 @@ class PublicationManifestTest(unittest.TestCase):
                     if tool == "apksigner":
                         return apk_output or f"Signer #1 certificate SHA-256 digest: {apk_cert}"
                     if tool == "jarsigner":
+                        if jarsigner_output is not None:
+                            return jarsigner_output
                         return "jar verified." if aab_verified else "jar is unsigned."
                     raise AssertionError(tool)
                 return execute
@@ -773,6 +805,7 @@ class PublicationManifestTest(unittest.TestCase):
                 (runner(code="37"), "versionCode"),
                 (runner(name="2.4.3"), "versionName"),
                 (runner(aab_verified=False), "verification"),
+                (runner(jarsigner_output="jar verified, with signer errors."), "verification"),
                 (runner(apk_cert="f" * 64), "APK signing certificate"),
                 (runner(apk_output="no signer"), "exactly one certificate"),
             ):
@@ -780,6 +813,14 @@ class PublicationManifestTest(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, pattern):
                         verify_release_artifacts(apk, aab, "2.4.2", 38, certificate,
                                                  runner=bad_runner)
+            chain_block, leaf_digest = jar_signature_chain_fixture()
+            with zipfile.ZipFile(aab, "w") as bundle:
+                bundle.writestr(R8_MAPPING, b"mapping")
+                bundle.writestr("META-INF/CERT.RSA", chain_block)
+            self.assertEqual(
+                aab_certificate_sha256(aab, runner=runner()),
+                leaf_digest,
+            )
             with self.assertRaisesRegex(ValueError, "exactly one certificate"):
                 apk_certificate_sha256(apk, runner=runner(
                     apk_output=f"Signer #1 certificate SHA-256 digest: {certificate}\n"
@@ -806,6 +847,78 @@ class PublicationManifestTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("versionName", result.stderr)
         self.assertTrue(aab.read_bytes() == original)
+
+    def test_plain_242_annotation_is_verified_and_mutations_are_rejected(self):
+        from release_manifest import verify_plain_annotation
+        repo, commit, apk, aab, mapping, record, acceptance = self.make_repo()
+        git = lambda *args: subprocess.check_output(["git", *args], cwd=repo, text=True).strip()
+        apk_record = artifact_bytes(apk.read_bytes())
+        aab_record = artifact_bytes(aab.read_bytes())
+        mapping_record = artifact_bytes(mapping.read_bytes())
+        exclusion = ("R-03 excluded by owner decision 2026-12-23: no signed acceptance matrix, "
+                     "build record or release manifest is in this annotation.")
+        lines = [
+            f"2.4.2 (38) from {commit}",
+            f"Certificate SHA-256: {self.certificate}",
+            f"APK SHA-256: {apk_record['sha256']} bytes: {apk_record['bytes']}",
+            f"AAB SHA-256: {aab_record['sha256']} bytes: {aab_record['bytes']}",
+            f"Mapping SHA-256: {mapping_record['sha256']} bytes: {mapping_record['bytes']}",
+            exclusion,
+        ]
+        verify_args = ["verify-tag", "--apk", str(apk), "--version", "2.4.2",
+                       "--version-code", "38", "--certificate", self.certificate]
+
+        def tag(annotation_lines):
+            if git("tag", "-l", "v2.4.2"):
+                git("tag", "-d", "v2.4.2")
+            git("tag", "-a", "v2.4.2", "-m", "\n".join(annotation_lines))
+
+        tag(lines)
+        verified = self.command(repo, *verify_args)
+        self.assertEqual(verified.returncode, 0, verified.stderr)
+        self.assertEqual(apk_record["sha256"], verified.stdout.strip())
+
+        for index, replacement, pattern in (
+            (1, "Certificate SHA-256: " + "f" * 64, "certificate"),
+            (2, f"APK SHA-256: {'f' * 64} bytes: {apk_record['bytes']}", "SHA-256 differs"),
+            (0, f"2.4.2 (38) from {'b' * 40}", "source commit"),
+            (0, f"2.4.3 (38) from {commit}", "version differs"),
+            (0, f"2.4.2 (39) from {commit}", "version code"),
+            (5, "R-03 not excluded", "R-03 exclusion"),
+        ):
+            changed = list(lines)
+            changed[index] = replacement
+            tag(changed)
+            with self.subTest(index=index, pattern=pattern):
+                failed = self.command(repo, *verify_args)
+                self.assertNotEqual(0, failed.returncode)
+                self.assertRegex(failed.stderr, pattern)
+        with self.assertRaisesRegex(ValueError, "only accepted for the 2.4.2"):
+            verify_plain_annotation("\n".join(lines), commit, "2.4.3", 38,
+                                    self.certificate, apk)
+
+    def test_create_rehashes_local_build_log_and_rejects_remote_artifact(self):
+        repo, commit, apk, aab, mapping, record, acceptance = self.make_repo()
+        log = repo / "dist" / "gradle.log"
+        log.write_text("BUILD SUCCESSFUL\nTAMPERED\n", encoding="utf-8")
+        tampered = self.command(repo, *self.create_args(apk, aab, mapping, record, acceptance))
+        self.assertNotEqual(tampered.returncode, 0)
+        self.assertIn("Build log differs", tampered.stderr)
+
+        repo, commit, apk, aab, mapping, record, acceptance = self.make_repo()
+        completed = json.loads(record.read_text(encoding="utf-8"))
+        completed["build_log"] = "https://ci.example.invalid/gradle.log"
+        completed["build_log_artifact"] = {"bytes": 18, "sha256": "c" * 64}
+        record.write_text(json.dumps(completed), encoding="utf-8")
+        remote = self.command(repo, *self.create_args(apk, aab, mapping, record, acceptance))
+        self.assertNotEqual(remote.returncode, 0)
+        self.assertIn("remote build_log_artifact must be absent", remote.stderr)
+
+        completed["build_log_artifact"] = None
+        record.write_text(json.dumps(completed), encoding="utf-8")
+        missing_log = self.command(repo, *self.create_args(apk, aab, mapping, record, acceptance))
+        self.assertNotEqual(missing_log.returncode, 0)
+        self.assertIn("requires an isolated Gradle build record", missing_log.stderr)
 
     def test_build_record_validates_timestamp_order_and_windows_log_paths(self):
         from release_build_record import validate_completed_record
@@ -904,13 +1017,19 @@ class ApkVerifierTest(unittest.TestCase):
                 "".join(f"uses-permission: name='{name}'\n" for name in permissions).encode("ascii"))
 
             def run(cert=certificate, **overrides):
-                return subprocess.run([bash, verify.as_posix(), "app.apk", "--version-code", "38",
-                                       "--version-name", "2.4.2", "--cert-sha256", cert],
-                                      cwd=repo, env=dict(os.environ, ANDROID_HOME=repo.as_posix(), **overrides),
+                command = [bash, verify.as_posix(), "app.apk", "--version-code", "38",
+                           "--version-name", "2.4.2"]
+                if cert is not None:
+                    command += ["--cert-sha256", cert]
+                return subprocess.run(command, cwd=repo,
+                                      env=dict(os.environ, ANDROID_HOME=repo.as_posix(), **overrides),
                                       capture_output=True, text=True, encoding="utf-8")
 
             result = run()
             self.assertEqual(result.returncode, 0, result.stderr)
+            missing_cert = run(cert=None)
+            self.assertNotEqual(missing_cert.returncode, 0)
+            self.assertIn("cert-sha256", missing_cert.stderr)
             for bad, reason in (({"APP_ID": "dev.other"}, "applicationId"),
                                 ({"SDK": "35"}, "targetSdkVersion"),
                                 ({"PERMISSION": "WAKE_LOCK"}, "Разрешения"),

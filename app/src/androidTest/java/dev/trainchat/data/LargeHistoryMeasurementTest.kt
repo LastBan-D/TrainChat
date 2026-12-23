@@ -98,7 +98,7 @@ class LargeHistoryMeasurementTest {
         val context = object : ContextWrapper(InstrumentationRegistry.getInstrumentation().targetContext) {
             override fun getFilesDir(): File = fixtureRoot
         }
-        val migratedBytes = sourceBytes
+        var migratedBytes = 0L
         var sourceRemoved = false
         val result = measure {
             val store = EncryptedMessageStore(context)
@@ -110,6 +110,11 @@ class LargeHistoryMeasurementTest {
             check(!source.exists()) { "legacy source was not removed after verified commit" }
             check(File(roomDirectory, "room-${sha256Hex(roomId)}/manifest.enc").isFile) { "bounded manifest is missing" }
             sourceRemoved = true
+        }
+        if (sourceRemoved) {
+            // Measure the actual per-room bounded store written by migration,
+            // not the size of the legacy source snapshot.
+            migratedBytes = fixtureRoot.walkTopDown().filter { it.isFile }.sumOf { it.length() }
         }
         var messagesVerified = false
         var photosVerified = false
@@ -368,7 +373,10 @@ class LargeHistoryMeasurementTest {
     @Suppress("TooGenericExceptionCaught")
     private fun measure(operation: () -> Unit): Measurement {
         val initialPss = Debug.getPss()
-        val samples = mutableListOf<Long>()
+        // Count the boundary PSS readings too: a very short phase may finish
+        // before the 25 ms sampler thread runs even once, and a single sample
+        // would make minimum_phase_samples=2 flaky on device.
+        val samples = mutableListOf(initialPss)
         val sampler = thread(name = "l01-pss") {
             try {
                 while (!Thread.currentThread().isInterrupted) {
@@ -397,12 +405,13 @@ class LargeHistoryMeasurementTest {
         }
         val elapsed = (finished - started) / 1_000_000.0
         val finalPss = Debug.getPss()
+        samples.add(finalPss)
         return Measurement(
             outcome = outcome,
             elapsedMs = elapsed,
             initialPssKib = initialPss,
-            sampledPeakPssKib = maxOf(initialPss, finalPss, samples.maxOrNull() ?: 0L),
-            sampleCount = maxOf(1, samples.size),
+            sampledPeakPssKib = samples.maxOrNull() ?: 0L,
+            sampleCount = samples.size,
             error = error,
         )
     }

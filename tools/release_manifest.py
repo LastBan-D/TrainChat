@@ -13,7 +13,7 @@ import sys
 import xml.etree.ElementTree as ET
 import zipfile
 
-from release_build_record import artifact, validate_completed_record
+from release_build_record import artifact, is_remote_log_reference, validate_completed_record
 from release_report import load_policy, validate_report
 
 R8_MAPPING = "BUNDLE-METADATA/com.android.tools.build.obfuscation/proguard.map"
@@ -104,8 +104,50 @@ def _der_children(data, start, end):
     return children
 
 
+def _certificate_identity(cert_der):
+    """Return the signer identity (issuer name + serial) of an X.509 certificate."""
+    tag, content_start, content_end, _ = _der_tlv(cert_der, 0, len(cert_der))
+    if tag != 0x30 or content_end != len(cert_der):
+        raise ValueError("signature block contains a malformed X.509 certificate")
+    children = _der_children(cert_der, content_start, content_end)
+    if len(children) < 3 or children[0][0] != 0x30:
+        raise ValueError("signature block contains a malformed X.509 certificate")
+    _, tbs_start, tbs_end, _ = children[0]
+    fields = _der_children(cert_der, tbs_start, tbs_end)
+    if fields and fields[0][0] == 0xA0:
+        fields = fields[1:]
+    if len(fields) < 6 or fields[0][0] != 0x02 or fields[2][0] != 0x30:
+        raise ValueError("signature block contains a malformed X.509 certificate")
+    serial = cert_der[fields[0][1]:fields[0][2]]
+    issuer = cert_der[fields[2][3]:fields[2][2]]
+    return issuer, serial
+
+
+def _signer_identifier(signer_info):
+    tag, content_start, content_end, _ = _der_tlv(signer_info, 0, len(signer_info))
+    if tag != 0x30 or content_end != len(signer_info):
+        raise ValueError("signature block SignerInfo is malformed")
+    children = _der_children(signer_info, content_start, content_end)
+    if len(children) < 2:
+        raise ValueError("signature block SignerInfo is incomplete")
+    sid_tag, sid_start, sid_end, _ = children[1]
+    if sid_tag == 0x30:
+        parts = _der_children(signer_info, sid_start, sid_end)
+        if len(parts) != 2 or parts[0][0] != 0x30 or parts[1][0] != 0x02:
+            raise ValueError("signature block signer identifier is malformed")
+        issuer = signer_info[parts[0][3]:parts[0][2]]
+        serial = signer_info[parts[1][1]:parts[1][2]]
+        return issuer, serial
+    return None
+
+
 def _pkcs7_certificates(data):
-    """Extract X.509 certificate DER bytes from a PKCS#7 SignedData block."""
+    """Extract signer X.509 certificate DER bytes from a PKCS#7 SignedData block.
+
+    A block may carry a CA chain in addition to the signer certificate. The
+    signer certificate is selected through SignerInfo issuer/serial; extra
+    chain certificates do not change the signer identity.
+    """
     tag, content_start, content_end, _ = _der_tlv(data, 0, len(data))
     if tag != 0x30 or content_end != len(data):
         raise ValueError("signature block is not a DER ContentInfo")
@@ -115,8 +157,9 @@ def _pkcs7_certificates(data):
     signed_tag, signed_start, signed_end, _ = _der_tlv(data, info[1][1], info[1][2])
     if signed_tag != 0x30 or signed_end != info[1][2]:
         raise ValueError("signature block SignedData is malformed")
+    signed_children = _der_children(data, signed_start, signed_end)
     certificates = []
-    for child_tag, child_start, child_end, tlv_start in _der_children(data, signed_start, signed_end):
+    for child_tag, child_start, child_end, _ in signed_children:
         if child_tag != 0xA0:
             continue
         for cert_tag, _, cert_end, cert_start in _der_children(data, child_start, child_end):
@@ -124,7 +167,38 @@ def _pkcs7_certificates(data):
                 certificates.append(data[cert_start:cert_end])
     if not certificates:
         raise ValueError("signature block contains no X.509 certificate")
-    return certificates
+    signer_infos = []
+    if signed_children and signed_children[-1][0] == 0x31:
+        _, si_start, si_end, _ = signed_children[-1]
+        signer_infos = [data[si_tlv:si_content_end]
+                        for si_tag, _, si_content_end, si_tlv in _der_children(data, si_start, si_end)
+                        if si_tag == 0x30]
+    if not signer_infos:
+        return certificates
+    identities = []
+    for cert in certificates:
+        try:
+            identities.append(_certificate_identity(cert))
+        except ValueError:
+            identities.append(None)
+    selected = []
+    seen = set()
+    for signer_info in signer_infos:
+        sid = _signer_identifier(signer_info)
+        match = None
+        if sid is not None:
+            for index, identity in enumerate(identities):
+                if identity == sid:
+                    match = index
+                    break
+        if match is None and len(certificates) == 1:
+            match = 0
+        if match is None:
+            raise ValueError("signature block signer certificate is missing")
+        if match not in seen:
+            seen.add(match)
+            selected.append(certificates[match])
+    return selected
 
 
 def jar_signature_certificates(path):
@@ -143,7 +217,7 @@ def jar_signature_certificates(path):
 def aab_certificate_sha256(aab, *, runner=None):
     output = run_tool("TRAINCHAT_JARSIGNER", "jarsigner",
                       ["-verify", str(aab)], runner=runner)
-    if "jar verified" not in output.lower():
+    if not re.search(r"(?mi)^\s*jar verified\.\s*$", output):
         raise ValueError("AAB signature verification did not succeed")
     digests = sorted({hashlib.sha256(cert).hexdigest() for cert in jar_signature_certificates(aab)})
     if len(digests) != 1:
@@ -239,6 +313,16 @@ def create_manifest(args):
     validate_completed_record(build_record)
     if build_record.get("build_mode") != "isolated-gradle" or build_record.get("build_log_artifact") is None:
         raise ValueError("release acceptance requires an isolated Gradle build record")
+    if is_remote_log_reference(build_record["build_log"]):
+        raise ValueError("release acceptance requires a local hashed isolated Gradle build log")
+    build_log = Path(build_record["build_log"])
+    if not build_log.is_file():
+        raise ValueError("Build log referenced by the build record is missing")
+    if artifact(build_log) != build_record["build_log_artifact"]:
+        raise ValueError("Build log differs from the recorded build_log_artifact")
+    log_text = build_log.read_text(encoding="utf-8", errors="replace")
+    if "BUILD SUCCESSFUL" not in log_text or "BUILD FAILED" in log_text:
+        raise ValueError("Build log does not show a successful Gradle build")
     artifacts_from_files = {name: artifact(path) for name, path in
                             (("apk", args.apk), ("aab", args.aab), ("mapping", args.mapping))}
     for key, expected in (("source_commit", commit), ("version", args.version),
@@ -285,6 +369,42 @@ def create_manifest(args):
     return manifest
 
 
+def _plain_artifact_record(line, kind):
+    match = re.fullmatch(rf"{re.escape(kind)} SHA-256: ([0-9a-f]{{64}}) bytes: ([1-9][0-9]*)", line)
+    if match is None:
+        raise ValueError(f"plain 2.4.2 tag annotation {kind} line is invalid")
+    return {"bytes": int(match[2]), "sha256": match[1]}
+
+
+def verify_plain_annotation(message, commit, version, version_code, certificate, apk):
+    """Verify the plain-text 2.4.2 tag annotation created by the R-03 exception."""
+    if version != "2.4.2":
+        raise ValueError("plain annotated tags are only accepted for the 2.4.2 R-03 exception")
+    lines = [line.strip() for line in message.splitlines() if line.strip()]
+    if len(lines) != 6:
+        raise ValueError("plain 2.4.2 tag annotation must contain exactly six lines")
+    header = re.fullmatch(r"(\d+\.\d+\.\d+) \((\d+)\) from ([0-9a-f]{40})", lines[0])
+    if header is None:
+        raise ValueError("plain 2.4.2 tag annotation header is invalid")
+    if header[1] != version:
+        raise ValueError("plain 2.4.2 tag annotation version differs from the expected version")
+    if int(header[2]) != version_code:
+        raise ValueError("plain 2.4.2 tag annotation version code differs from the expected code")
+    if header[3] != commit:
+        raise ValueError("plain 2.4.2 tag annotation source commit differs from this checkout")
+    certificate_line = re.fullmatch(r"Certificate SHA-256: ([0-9a-f]{64})", lines[1])
+    if certificate_line is None or certificate_line[1] != certificate:
+        raise ValueError("plain 2.4.2 tag annotation certificate differs from the expected certificate")
+    apk_record = _plain_artifact_record(lines[2], "APK")
+    _plain_artifact_record(lines[3], "AAB")
+    _plain_artifact_record(lines[4], "Mapping")
+    if not lines[5].startswith("R-03 excluded by owner decision 2026-12-23"):
+        raise ValueError("plain 2.4.2 tag annotation is missing the R-03 exclusion record")
+    if apk_record != artifact(apk):
+        raise ValueError("APK size or SHA-256 differs from the accepted candidate")
+    return apk_record["sha256"]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("create", "verify-tag"))
@@ -310,8 +430,15 @@ def main():
         tag = f"refs/tags/v{args.version}"
         if git("cat-file", "-t", tag) != "tag" or git("rev-parse", f"{tag}^{{commit}}") != commit:
             raise ValueError("The accepted manifest must be in an annotated tag for this checkout")
-        manifest = json.loads(git("for-each-ref", "--format=%(contents:subject)", tag))
-        print(verify_candidate(manifest, commit, args.version, args.version_code, args.certificate, args.apk))
+        message = git("for-each-ref", "--format=%(contents)", tag)
+        try:
+            manifest = json.loads(message)
+        except ValueError:
+            print(verify_plain_annotation(message, commit, args.version, args.version_code,
+                                          args.certificate, args.apk))
+        else:
+            print(verify_candidate(manifest, commit, args.version, args.version_code,
+                                   args.certificate, args.apk))
 
 
 if __name__ == "__main__":

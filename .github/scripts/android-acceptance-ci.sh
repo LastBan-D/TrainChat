@@ -18,6 +18,8 @@ adb shell am instrument -w -r -e class dev.trainchat.data.LargeHistoryMeasuremen
   dev.trainchat.debug.test/androidx.test.runner.AndroidJUnitRunner > "$l01_log" 2>&1
 python3 tools/check_l01_instrumentation.py --log "$l01_log" --api "$1" \
   --output "$l01_dir/l01-api-$1.json"
+python3 tools/check_l01_instrumentation.py --verify --log "$l01_log" --api "$1" \
+  --output "$l01_dir/l01-api-$1.json"
 python3 tools/process_death_smoke.py --serial "$ANDROID_SERIAL"
 if [ "$1" = "36" ]; then
   bash ./gradlew :app:generateBaselineProfile --no-daemon --no-configuration-cache

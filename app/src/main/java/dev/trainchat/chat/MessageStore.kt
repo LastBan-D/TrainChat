@@ -52,6 +52,12 @@ interface MessageStore {
     fun clearPending(roomId: String): Boolean = true
 }
 
+/** Extra unread metadata exposed by the bounded paged store without loading pages. */
+internal interface StoredUnreadMetadata {
+    /** Number of unread incoming records whose photo header is still incomplete; null if unavailable. */
+    fun unreadIncompleteCount(roomId: String): Int?
+}
+
 /**
  * Durable overlay accepted while the room snapshot was unreadable or its merge is pending.
  * [deletedIds] are tombstones that win over older base rows; [markAllRead] remembers a room-wide

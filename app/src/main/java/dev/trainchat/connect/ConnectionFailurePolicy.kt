@@ -29,6 +29,7 @@ internal object ConnectionFailurePolicy {
         }
 
         is ConnectionRejectedException -> ConnectionFailureKind.HANDSHAKE
+        is ProtocolHandshakeTimeoutException -> ConnectionFailureKind.HANDSHAKE
         else -> ConnectionFailureKind.OTHER
     }
 

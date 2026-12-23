@@ -56,8 +56,8 @@ Check the following:
 - JVM and Python tests finish with zero failures and errors. Record the counts and compare them with the latest plan results;
 - lint: 0 errors; no new ktlint/detekt findings;
 - locale parity and no hard-coded Russian UI strings (`check_locales.py`);
-- instrumentation on API 31 and API 36, process-death smoke, release smoke, and upgrade over the previous release — in CI and/or locally on AVDs;
-- the debug storage/migration instrumentation (`LargeHistoryMeasurementTest`) reports both status payloads (`trainchat_l01_history` and `trainchat_l01_migration`) for each API and passes `tools/acceptance_policy.json`;
+- instrumentation on API 31 and API 36, process-death smoke, release smoke, and upgrade over the previous release — in CI and/or locally on AVDs. **Device-evidence caveat (2026-12-24):** the latest device probes for the current 2.4.2 candidate were collected on earlier commits, not on the final integrated HEAD; the local READY confirmation relies on JVM, Python and static checks. Repeat the device checks on the final tag commit before claiming device evidence for that SHA; they remain required for the 2.4.2 release decision unless the owner records an explicit limitation;
+- the debug storage/migration instrumentation (`LargeHistoryMeasurementTest`) reports both status payloads (`trainchat_l01_history` and `trainchat_l01_migration`) for each API and passes `tools/acceptance_policy.json`; `check_l01_instrumentation.py --api` accepts only `31` or `36`, and `--verify` rechecks the written provenance JSON (`source_commit`, `log_sha256`, `log_bytes`) against the raw log;
 - record the build record file from the clean checkout (future releases only; not required for 2.4.2); release artifacts and debug fixtures must come from that identical source commit. For future releases, the pre-tag manifest command recomputes the acceptance verdict and rejects mismatched source, version, certificate, APK/AAB/mapping bytes or debug artifact identities;
 - verify the APK with the script (v3, `CN=TrainChat` and certificate SHA-256, `versionCode`/`versionName`, `minSdk=31`, not debuggable, not profileable, `allowBackup=false`, targetSdk 36, 16 Android permissions and one app signature permission, SHA-256 and size):
 
@@ -113,7 +113,7 @@ For 2.4.2, use the [2.4.2-only exception](#242-only-tag-procedure-r-03-excluded-
 
 #### 2.4.2-only tag procedure (R-03 excluded, owner decision 2026-12-23)
 
-The owner removed R-03 (signed production artifact, build record and signed acceptance matrix) from the 2.4.2 release scope and lifted HOLD. For the 2.4.2 tag, skip `release_build_record.py`, the signed matrix, `release_manifest.py create` and `release_manifest.py verify-tag`; tag the verified clean release commit with a plain annotated annotation recording the source commit, version, certificate and APK/AAB/mapping hashes:
+The owner removed R-03 (signed production artifact, build record and signed acceptance matrix) from the 2.4.2 release scope and lifted HOLD. For the 2.4.2 tag, skip `release_build_record.py`, the signed matrix and `release_manifest.py create`; tag the verified clean release commit with an annotated tag whose plain-text message records the source commit, version, certificate and APK/AAB/mapping hashes:
 
 ```powershell
 $versionName = '2.4.2'
@@ -145,8 +145,8 @@ git tag -a "v$versionName" -m $annotation
 if ($LASTEXITCODE -ne 0) { throw 'Failed to create tag' }
 ```
 
-- The annotation is plain text, not a JSON manifest. The manifest-derived one-line annotation and `release_manifest.py verify-tag` check do not apply to 2.4.2; do not reintroduce the excluded build record, matrix or manifest as a 2.4.2 blocker.
-- Verify the AAB with `jarsigner -verify` and `bundletool validate`, confirm the signer matches the APK, and keep the APK/AAB/mapping hashes in the local release archive. The `verify-tag.yml` `verify-release` job still builds the tag with a temporary key and checks version/certificate fields; `verify-published-apk` expects a manifest JSON annotation, so it is not expected to validate the 2.4.2 tag under this exception. Verify the downloaded public APK locally instead with `verify-release-apk.sh <apk> --version-code 38 --version-name 2.4.2 --cert-sha256 $certificate --apk-sha256 $apkSha`.
+- The annotation is plain text, not a JSON manifest. `release_manifest.py verify-tag` accepts this plain-text 2.4.2 record as the single exception (it verifies the source commit, version/versionCode, certificate, APK SHA-256/bytes and the AAB/mapping record; future releases still require the JSON manifest); do not reintroduce the excluded build record, matrix or manifest as a 2.4.2 blocker.
+- Verify the AAB with `jarsigner -verify` and `bundletool validate`, confirm the signer matches the APK, and keep the APK/AAB/mapping hashes in the local release archive. The `verify-tag.yml` `verify-release` job still builds the tag with a temporary key and checks version/certificate fields. The `verify-published-apk` job runs `release_manifest.py verify-tag` and then `verify-release-apk.sh` with the production certificate SHA-256, so it validates the 2.4.2 plain annotation as well as the published APK. Verify the downloaded public APK locally with `verify-release-apk.sh <apk> --version-code 38 --version-name 2.4.2 --cert-sha256 $certificate --apk-sha256 $apkSha`; `--cert-sha256` is mandatory for production `CN=TrainChat` verification and is waived only for temporary-key CI smoke builds.
 
 #### Future releases (manifest/build-record/matrix gate)
 
@@ -178,7 +178,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Tag and APK verification failed' }
 
 - Build the signed artifacts and matching debug artifacts from the same clean commit, then finish `2.4.2-build.json` before running acceptance. The final matrix must name the same APK SHA-256 and `source_commit`, and the annotated tag must point to that same commit. These steps apply to future releases; 2.4.2 uses the exception above.
 
-- Push the tag and attach the accepted APK as `TrainChat-<version>-release.apk`. Use `docs/releases/<version>.md` for the GitHub Release description. For future releases, on `release: published`, workflow `verify-tag.yml` downloads the published APK, compares its size and SHA-256 with the annotated tag manifest, and checks the production certificate, version, package, SDK, and approved permission list. For 2.4.2, the manifest-bound `verify-published-apk` check is not expected to validate the plain annotation; verify the downloaded public APK locally with the recorded SHA-256 as described in the 2.4.2 exception.
+- Push the tag and attach the accepted APK as `TrainChat-<version>-release.apk`. Use `docs/releases/<version>.md` for the GitHub Release description. On `release: published`, workflow `verify-tag.yml` downloads the published APK, compares its size and SHA-256 with the annotated tag manifest (or the plain 2.4.2 annotation under the exception), and checks the production certificate, version, package, SDK, and approved permission list. For 2.4.2, `verify-published-apk` validates the plain annotation record and the downloaded APK; verify the downloaded public APK locally with the same recorded SHA-256 as described in the 2.4.2 exception.
 - Local archive: signed APK/AAB, R8 mapping, audit/evidence, Data Safety draft, and the previous release APK for upgrade checks. Do not include keys, `keystore.properties`, or passwords.
 - Do not submit to Google Play without a separate decision.
 - Record publication in the plan after checking the APK downloaded from GitHub Release (SHA-256, installation over the previous version, launch, and smoke check).

@@ -51,6 +51,7 @@ internal class SessionHandshake(private val scope: CoroutineScope, private val i
             roomId = RoomId.signingIdOfPsk(psk),
             channelBinding = channel.channelBinding(),
             pinnedPeerSigningKey = pinnedPeerSigningKey,
+            legacyRoomId = RoomId.ofPsk(psk),
         )
         session.start()
         awaitHello(session)
@@ -82,10 +83,13 @@ internal class SessionHandshake(private val scope: CoroutineScope, private val i
             throw ProtocolHandshakeTimeoutException(timeout)
         }
         if (ready != MessageSessionState.Ready) {
-            // A slow Hello is a transient timeout, not a protocol rejection:
-            // let the connector retry instead of failing the room permanently.
-            if (session.failureReason == "handshake timeout") {
-                throw ProtocolHandshakeTimeoutException(IOException("protocol handshake timeout"))
+            // A slow Hello or a peer that closed the socket before Hello is a
+            // transient network condition, not a protocol rejection: let the
+            // connector retry instead of failing the room permanently.
+            if (session.failureReason == "handshake timeout" || session.isTransientHandshakeFailure) {
+                throw ProtocolHandshakeTimeoutException(
+                    IOException(session.failureReason ?: "protocol handshake timeout"),
+                )
             }
             throw ConnectionRejectedException("Несовместимая версия протокола или отказ собеседника")
         }

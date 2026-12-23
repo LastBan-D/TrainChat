@@ -239,6 +239,9 @@ object AppGraph {
         val syncSigning = ChatMessageSigning(identity) {
             requestedSigningRoom().ifBlank { requestedChatRoom().orEmpty() }
         }
+        // Хост с разнородными по версии гостями переподписывает исходящие
+        // кадры под домен конкретного пира (legacy 2.4.0/2.4.1 vs 256-бит).
+        transport.configureResigner { message, domain -> syncSigning.resign(message, domain) }
         sync = SyncEngine(
             transport = transport,
             scope = scope,
@@ -256,6 +259,12 @@ object AppGraph {
             markPlayed = { MediaLibraryStore.markPlayed(it) },
             resumePosition = { uri, revision -> SettingsStore.resumePosition(uri, revision) },
             saveResumePosition = { uri, revision, position -> SettingsStore.setResumePosition(uri, position, revision) },
+            resumePositionFor = { uri, revision, sha256, migrateLegacy ->
+                SettingsStore.resumePosition(uri, revision, sha256, migrateLegacy)
+            },
+            saveResumePositionFor = { uri, revision, sha256, position ->
+                SettingsStore.setResumePosition(uri, position, revision, sha256)
+            },
         ).start()
         scope.launch {
             PlaybackController.player.collectLatest { player ->

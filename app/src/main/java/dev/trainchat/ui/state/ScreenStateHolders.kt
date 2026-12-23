@@ -100,10 +100,19 @@ class PlayerStateHolder(
 
     fun player(context: Context): ExoPlayer = PlaybackController.get(context)
     fun markPlayed(uri: Uri) = MediaLibraryStore.markPlayed(uri)
-    fun resumePosition(uri: String, revision: String? = contentRevision.value): Long = SettingsStore.resumePosition(uri, revision)
+    fun resumePosition(
+        uri: String,
+        revision: String? = contentRevision.value,
+        sha256: String? = selectedMedia.value?.sha256,
+    ): Long = SettingsStore.resumePosition(uri, revision, sha256)
 
-    fun saveResumePosition(uri: String, ms: Long, rev: String? = contentRevision.value) {
-        SettingsStore.setResumePosition(uri, ms, rev)
+    fun saveResumePosition(
+        uri: String,
+        ms: Long,
+        rev: String? = contentRevision.value,
+        sha256: String? = selectedMedia.value?.sha256,
+    ) {
+        SettingsStore.setResumePosition(uri, ms, rev, sha256)
     }
     suspend fun applyRemoteState(player: ExoPlayer) = applyRemote(player)
 }

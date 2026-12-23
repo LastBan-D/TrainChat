@@ -22,6 +22,11 @@
 Запуск:
     python tools/playback_trace.py docs/reviews/2026-12-14-playback.tsv
     python tools/playback_trace.py docs/reviews/*.tsv
+
+С --calibration итоговый вердикт и код возврата определяются только
+калиброванным сравнением (исходное сравнение остаётся диагностикой).
+p95-остаток линейной калибровки не должен превышать CALIBRATION_RESIDUAL_MS;
+иначе калибровка отклоняется.
 """
 
 from __future__ import annotations
@@ -40,6 +45,7 @@ SEEK_WINDOW_AFTER_MS = 3000.0
 SUSTAIN_MS = 1000.0
 RECOVERY_GAP_MS = 250.0
 PAUSE_WINDOW_MS = 600.0
+CALIBRATION_RESIDUAL_MS = 25.0
 
 
 def load(path: Path) -> tuple[dict[str, list[dict]], list[dict]]:
@@ -223,6 +229,10 @@ def calibration_rate(path: Path) -> tuple[float, int, float]:
     if not (slope > 0):
         raise ValueError(f"{path}: calibration slope must be positive (got {slope:.6f})")
     residual = percentile([abs(p - (slope * t + intercept)) for t, p in points], 95)
+    if residual > CALIBRATION_RESIDUAL_MS:
+        raise ValueError(
+            f"{path}: calibration p95 residual {residual:.1f} ms exceeds {CALIBRATION_RESIDUAL_MS:g} ms"
+        )
     return slope, len(points), residual
 
 
@@ -289,17 +299,18 @@ def main(argv: list[str]) -> int:
         parser.error("--calibration requires exactly one trace")
     exit_code = 0
     for trace in args.traces:
-        if report(trace, args.start_skip_ms) != "PASS":
-            exit_code = 1
-        if args.calibration:
-            try:
-                host, guest = (calibration_rate(path) for path in args.calibration)
-            except (OSError, ValueError, KeyError) as error:
-                parser.error(str(error))
-            for role, (rate, count, residual) in (("host", host), ("guest", guest)):
-                print(f"{role}: {rate:.6f} мс/мс, n={count}, p95 остатка {residual:.1f} мс")
-            if report(trace, args.start_skip_ms, (host[0], guest[0])) != "PASS":
+        if not args.calibration:
+            if report(trace, args.start_skip_ms) != "PASS":
                 exit_code = 1
+            continue
+        try:
+            host, guest = (calibration_rate(path) for path in args.calibration)
+        except (OSError, ValueError, KeyError) as error:
+            parser.error(str(error))
+        for role, (rate, count, residual) in (("host", host), ("guest", guest)):
+            print(f"{role}: {rate:.6f} мс/мс, n={count}, p95 остатка {residual:.1f} мс")
+        if report(trace, args.start_skip_ms, (host[0], guest[0])) != "PASS":
+            exit_code = 1
     return exit_code
 
 

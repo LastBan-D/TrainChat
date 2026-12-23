@@ -1,5 +1,6 @@
 package dev.trainchat.chat
 
+import androidx.annotation.VisibleForTesting
 import dev.trainchat.model.MessageStatus
 import dev.trainchat.model.hasIncompleteImage
 import dev.trainchat.util.bestEffort
@@ -30,7 +31,7 @@ import kotlinx.coroutines.withContext
 internal const val HISTORY_PAGE_SIZE = 50
 
 @OptIn(FlowPreview::class)
-@Suppress("TooManyFunctions")
+@Suppress("TooManyFunctions", "LargeClass")
 internal class HistoryPersistence(
     private val store: MessageStore?,
     private val scope: CoroutineScope,
@@ -40,6 +41,9 @@ internal class HistoryPersistence(
     private val expectedRoom: (() -> String?)?,
     private val persistDebounceMs: Long,
     private val host: Host,
+    /** Test seam: suspends activation after the page read and before publication. */
+    @get:VisibleForTesting
+    internal val activationGate: (suspend () -> Unit)? = null,
 ) {
     /** Мост к памяти чата: сообщения, бейджи и дедуп-множества живут в репозитории. */
     internal interface Host {
@@ -78,6 +82,13 @@ internal class HistoryPersistence(
          * Lock order is always state lock before the history/storage mutex.
          */
         suspend fun <T> withStateLock(block: suspend () -> T): T
+
+        /**
+         * Called while the state lock is held after a pending flush or a deferred
+         * migration publication committed history; in-flight older-page reads must
+         * be discarded.
+         */
+        fun onHistoryRevisionChanged() {}
     }
 
     private val _issue = MutableStateFlow<HistoryIssue?>(null)
@@ -210,18 +221,28 @@ internal class HistoryPersistence(
             existingRaw
         }
         val mergedDeleted = (existing.deletedIds + deletes) - revivedIds
+        // A tombstoned id must never be re-inserted by an upsert (e.g. a retried
+        // ChatMessageWire for a message already deleted in pending mode): rejecting
+        // the append prevents a ghost row, a bogus unread increment and an ack.
+        if (upserts.any { it.id in mergedDeleted }) return false
         val byId = LinkedHashMap<String, ChatMessage>()
         existing.messages.forEach { message -> byId[message.id] = message }
-        snapshot.forEach { message ->
-            // Concurrent/late snapshots must not downgrade a stored Read or erase
-            // an already completed photo attachment of the same record.
-            byId[message.id] = mergeOverBase(byId[message.id], message)
+        val paged = messageStore.pagedStoreOrNull
+        if (paged == null) {
+            snapshot.forEach { message ->
+                // Concurrent/late snapshots must not downgrade a stored Read or erase
+                // an already completed photo attachment of the same record.
+                byId[message.id] = mergeOverBase(byId[message.id], message)
+            }
         }
-        // Record mutation outside the loaded 50-message window: keep the updated
-        // record in the overlay instead of silently dropping it when only the
-        // visible window snapshot was persisted.
+        // Paged stores keep only a delta (upserts/deletes/read boundaries) in the
+        // overlay: the window snapshot contains stored rows outside the page and
+        // must not be copied into pending.messages. Explicit upserts are
+        // authoritative over the overlay (a reaction rollback must be able to
+        // remove a key), preserving only store-owned photo/Read fields.
         upserts.forEach { message ->
-            byId[message.id] = mergeOverBase(byId[message.id], message)
+            val base = if (paged != null) paged.findById(room, message.id) else byId[message.id]
+            byId[message.id] = mergeAuthoritativeOverStored(base, message)
         }
         mergedDeleted.forEach { id -> byId.remove(id) }
         val mergedReadIds = mergeReadIds(existing, markReadIds)
@@ -337,11 +358,32 @@ internal class HistoryPersistence(
         return preserveBaseRead(base, effective)
     }
 
+    /**
+     * Applies an explicit overlay upsert over the stored/previous record: the upsert owns
+     * editable fields and reactions (so a rolled-back reaction disappears), while a completed
+     * photo attachment and monotonic incoming Read state from the base are preserved.
+     */
+    private fun mergeAuthoritativeOverStored(base: ChatMessage?, incoming: ChatMessage): ChatMessage {
+        if (base == null) return incoming
+        var effective = incoming
+        if (base.imageBase64 != null) {
+            val baseIncomingPhoto = !base.isMine && !base.isSystem
+            if (baseIncomingPhoto && effective.imageBase64 == null) {
+                effective = effective.copy(imageBase64 = base.imageBase64, imagePending = false)
+            }
+        }
+        return preserveBaseRead(base, effective)
+    }
+
     private fun effectivePendingMessages(pending: PendingChanges): List<ChatMessage> = pending.messages
         .filterNot { it.id in pending.deletedIds }
         .map { record -> applyPendingRead(record, pending) }
 
-    private fun mergePending(base: List<ChatMessage>, pending: PendingChanges): List<ChatMessage> {
+    private fun mergePending(
+        base: List<ChatMessage>,
+        pending: PendingChanges,
+        storedOutsidePage: Map<String, ChatMessage?> = emptyMap(),
+    ): List<ChatMessage> {
         val kept = base.filterNot { it.id in pending.deletedIds }
         val adjusted = if (pending.markAllRead) kept.map(::markRead) else kept
         if (pending.messages.isEmpty()) return adjusted
@@ -357,6 +399,10 @@ internal class HistoryPersistence(
             val effective = mergeOverBase(existing, applyPendingRead(record, pending))
             if (index != null) {
                 merged[index] = effective
+            } else if (storedOutsidePage[effective.id] != null) {
+                // Existing stored row outside the newest page: keep chronological
+                // order instead of appending an old row after new messages. The
+                // overlay is applied when loadOlder reads that page.
             } else {
                 positions[effective.id] = merged.size
                 merged += effective
@@ -365,14 +411,84 @@ internal class HistoryPersistence(
         return merged
     }
 
-    /** Pending overlay record (not yet flushed) for a record outside the loaded window. */
-    suspend fun findPendingRecord(room: String, generationAtRequest: Int, id: String): ChatMessage? {
+    /** Pending overlay state for one record: upsert or tombstone (never both). */
+    internal data class PendingRecordState(val message: ChatMessage?, val deleted: Boolean)
+
+    /** Pending overlay record/tombstone for a record outside the loaded window. */
+    suspend fun findPendingRecord(room: String, generationAtRequest: Int, id: String): PendingRecordState? {
         if (generationAtRequest != generation || roomId != room || !isPendingMode()) return null
         val messageStore = store ?: return null
         // Do not wait for the history mutex here: during activation it is held
         // across the storage read, and an inbound duplicate must still be acked.
         return withContext(storageDispatcher) {
-            loadPendingSafe(messageStore, room)?.messages?.firstOrNull { it.id == id }
+            val pending = loadPendingSafe(messageStore, room) ?: return@withContext PendingRecordState(null, false)
+            PendingRecordState(
+                message = pending.messages.firstOrNull { it.id == id },
+                deleted = id in pending.deletedIds,
+            )
+        }
+    }
+
+    /**
+     * Removes [id] from the persisted history of [room] after a confirmed peer delete,
+     * even if that room is no longer the current one (room switched while the transport
+     * send was suspended). For paged rooms the overlay tombstone and the stored row are
+     * updated under the history mutex; snapshot rooms rewrite their per-room snapshot.
+     */
+    suspend fun deleteFromInactiveRoom(room: String, id: String): Boolean {
+        val messageStore = store ?: return true
+        return withContext(storageDispatcher) {
+            storeClearJob?.join()
+            mutex.withLock {
+                val paged = messageStore.pagedStoreOrNull
+                if (paged != null) {
+                    val pending = loadPendingSafe(messageStore, room) ?: return@withLock false
+                    if (pendingHasChanges(pending)) {
+                        val updated = pending.copy(
+                            messages = pending.messages.filterNot { it.id == id },
+                            deletedIds = pending.deletedIds + id,
+                        )
+                        val overlaySaved = savePendingSafe(messageStore, room, updated)
+                        // Best effort immediate store removal; the tombstone keeps the
+                        // deletion durable if the store is temporarily unavailable.
+                        deleteRecords(paged, room, setOf(id))
+                        return@withLock overlaySaved
+                    }
+                    if (deleteRecords(paged, room, setOf(id))) return@withLock true
+                    return@withLock savePendingSafe(
+                        messageStore,
+                        room,
+                        PendingChanges(deletedIds = setOf(id)),
+                    )
+                }
+                val pending = loadPendingSafe(messageStore, room)
+                if (pending == null) return@withLock false
+                if (pendingHasChanges(pending)) {
+                    val cleaned = pending.copy(
+                        messages = pending.messages.filterNot { it.id == id },
+                        deletedIds = pending.deletedIds + id,
+                    )
+                    if (!savePendingSafe(messageStore, room, cleaned)) return@withLock false
+                    // Also remove an already persisted snapshot row when readable;
+                    // the tombstone keeps the deletion durable until activation.
+                    val outcome = read(messageStore, room)
+                    if (outcome is HistoryLoad.Loaded && outcome.messages.any { it.id == id }) {
+                        save(messageStore, room, outcome.messages.filterNot { it.id == id })
+                    }
+                    return@withLock true
+                }
+                when (val outcome = read(messageStore, room)) {
+                    is HistoryLoad.Loaded -> {
+                        if (outcome.messages.none { it.id == id }) {
+                            true
+                        } else {
+                            save(messageStore, room, outcome.messages.filterNot { it.id == id })
+                        }
+                    }
+                    HistoryLoad.Empty -> true
+                    else -> false
+                }
+            }
         }
     }
 
@@ -689,69 +805,78 @@ internal class HistoryPersistence(
             val outcome = mutex.withLock {
                 if (paged != null) readPage(paged, room, HISTORY_PAGE_SIZE) else read(messageStore, room)
             }
-            val pendingResult: PendingChanges? = mutex.withLock { loadPendingSafe(messageStore, room) }
-            val pendingChanges = pendingResult ?: PendingChanges()
-            // Tombstones may point at unread records outside the loaded page; the
-            // stored unread count still includes them until the overlay is flushed.
-            val deletedStoreUnread = if (paged != null && pendingChanges.deletedIds.isNotEmpty()) {
-                mutex.withLock {
-                    pendingChanges.deletedIds.count { id ->
-                        paged.findById(room, id)?.let(::isUnread) == true
-                    }
-                }
-            } else {
-                0
-            }
+            activationGate?.invoke()
+            val loadedOutcome = outcome as? HistoryLoad.Loaded
+            val loaded = loadedOutcome?.messages.orEmpty()
 
-            var loaded: List<ChatMessage> = emptyList()
             // Publication is serialized with repository mutations (stateMutex):
             // a mutation that observed pending mode must finish its overlay write
             // before activation can publish and flip pendingActive back to false.
             val merged = withContext(Dispatchers.Main.immediate) {
                 host.withStateLock {
                     if (generation != this@HistoryPersistence.generation || roomId != room) return@withStateLock null
-                    if (outcome is HistoryLoad.Error || outcome is HistoryLoad.Unsupported || pendingResult == null) {
+                    // Re-read the fresh overlay under the state lock without the
+                    // history mutex: concurrent commits that observed pending mode
+                    // have already finished writing it, and this publication must not
+                    // publish a stale pendingChanges snapshot or drop tombstones.
+                    val prepared = withContext(storageDispatcher) {
+                        prepareActivation(messageStore, paged, room, outcome)
+                    }
+                    if (generation != this@HistoryPersistence.generation || roomId != room) return@withStateLock null
+                    val freshPending = prepared.pending
+                    if (outcome is HistoryLoad.Error || outcome is HistoryLoad.Unsupported || freshPending == null) {
                         loadFailed = true
                         _issue.value = HistoryIssue.Read
                         roomActive = false
                         suppressPersist = false
                         pendingActive = true
-                        val visible = host.onHistoryLoaded(pendingChanges.messages)
+                        val visible = host.onHistoryLoaded(freshPending?.messages.orEmpty())
                         host.onLoadError(room)
                         return@withStateLock visible
                     }
-                    val loadedOutcome = outcome as? HistoryLoad.Loaded
-                    loaded = loadedOutcome?.messages.orEmpty()
-                    val baseWithPending = mergePending(loaded, pendingChanges)
-                    val all = if (paged != null) {
-                        val pendingNew = pendingChanges.messages.filter { pending ->
-                            pending.id !in pendingChanges.deletedIds && loaded.none { it.id == pending.id }
-                        }
-                        val unread = mergedUnreadCount(loadedOutcome, loaded, pendingChanges, deletedStoreUnread)
+                    if (paged != null) {
+                        val publication = prepared.publication ?: return@withStateLock null
                         host.onPagedHistoryLoaded(
-                            loaded = baseWithPending,
-                            oldestCursor = loadedOutcome?.oldestCursor,
-                            hasOlder = loadedOutcome?.hasOlder ?: false,
-                            totalCount = maxOf(loadedOutcome?.totalCount ?: loaded.size, loaded.size + pendingNew.size),
-                            unreadCount = unread,
+                            loaded = publication.messages,
+                            oldestCursor = publication.oldestCursor,
+                            hasOlder = publication.hasOlder,
+                            totalCount = publication.totalCount,
+                            unreadCount = publication.unreadCount,
                         )
+                        roomLoaded = true
+                        loadFailed = false
+                        migrationPending = loadedOutcome?.migrationPending == true
+                        // При migrationPending хранилище обязано отклонять записи до
+                        // миграции, поэтому pending включаем только при реальных
+                        // изменениях overlay. Обычная комната остаётся в pending до
+                        // пост-публикационной сверки, чтобы не потерять мутацию окна.
+                        pendingActive = if (migrationPending) {
+                            pendingHasChanges(freshPending)
+                        } else {
+                            pendingHasChanges(freshPending) || pendingActive
+                        }
+                        _issue.compareAndSet(HistoryIssue.Read, null)
+                        if (migrationPending) {
+                            _issue.compareAndSet(null, HistoryIssue.Save)
+                        }
+                        suppressPersist = false
+                        publication.messages
                     } else {
-                        host.onHistoryLoaded(baseWithPending)
+                        val snapshotMerged = prepared.snapshotMerged ?: mergePending(loaded, freshPending)
+                        // onHistoryLoaded merges the still-in-memory window (messages
+                        // accepted during activation) and returns the actual published list.
+                        val visible = host.onHistoryLoaded(snapshotMerged)
+                        roomLoaded = true
+                        loadFailed = false
+                        migrationPending = loadedOutcome?.migrationPending == true
+                        pendingActive = pendingHasChanges(freshPending) || (pendingActive && !migrationPending)
+                        _issue.compareAndSet(HistoryIssue.Read, null)
+                        if (migrationPending) {
+                            _issue.compareAndSet(null, HistoryIssue.Save)
+                        }
+                        suppressPersist = false
+                        visible
                     }
-                    roomLoaded = true
-                    loadFailed = false
-                    migrationPending = loadedOutcome?.migrationPending == true
-                    // Не сбрасываем pendingActive по устаревшему снапшоту: записи,
-                    // принятые после захвата pendingChanges, ещё предстоит сбросить
-                    // в пост-публикационной сверке ниже. При migrationPending хранилище
-                    // обязано отклонять записи до миграции — pending не включаем.
-                    pendingActive = pendingHasChanges(pendingChanges) || (pendingActive && !migrationPending)
-                    _issue.compareAndSet(HistoryIssue.Read, null)
-                    if (migrationPending) {
-                        _issue.compareAndSet(null, HistoryIssue.Save)
-                    }
-                    suppressPersist = false
-                    all
                 }
             }
 
@@ -759,28 +884,12 @@ internal class HistoryPersistence(
             if (paged != null) {
                 storeClearJob?.join()
                 bestEffort {
-                    mutex.withLock {
-                        if (generation != this@HistoryPersistence.generation || roomId != room || !mayPersistHistory()) {
-                            return@withLock
-                        }
-                        // Свежий перечит под тем же локом: pending-снапшот публикации
-                        // мог устареть — записи окна активации не должны потеряться
-                        // ни из flush-решения, ни из флага pendingActive.
-                        val freshPending = loadPendingSafe(messageStore, room)
-                        when {
-                            freshPending == null -> {
-                                pendingActive = true
-                                _issue.value = HistoryIssue.Save
+                    withContext(Dispatchers.Main.immediate) {
+                        host.withStateLock {
+                            if (generation != this@HistoryPersistence.generation || roomId != room || !mayPersistHistory()) {
+                                return@withStateLock
                             }
-                            migrationPending -> {
-                                val migrated = retryPagedMigrationLocked(paged, room, generation)
-                                // Overlay, принятый в окне миграции, не сбрасываем флагом:
-                                // после успешной миграции его дозагрузит ближайший flush.
-                                if (migrated) pendingActive = pendingHasChanges(freshPending)
-                            }
-                            pendingHasChanges(freshPending) ->
-                                flushPagedPendingLocked(paged, messageStore, room, generation)
-                            else -> pendingActive = false
+                            settlePagedPending(paged, messageStore, room, generation)
                         }
                     }
                 }
@@ -788,36 +897,135 @@ internal class HistoryPersistence(
             }
             storeClearJob?.join()
             bestEffort {
-                mutex.withLock {
-                    if (generation != this@HistoryPersistence.generation || roomId != room || !mayPersistHistory()) {
-                        return@withLock
-                    }
-                    val freshPending = loadPendingSafe(messageStore, room)
-                    val effectiveHasPending = freshPending?.let { pendingHasChanges(it) } ?: true
-                    if (!effectiveHasPending && (merged.isEmpty() || merged == loaded)) {
-                        pendingActive = false
-                        return@withLock
-                    }
-                    if (merged != messages.value) return@withLock
-                    if (pendingActive) {
-                        if (save(messageStore, room, merged)) {
-                            if (clearPendingSafe(messageStore, room)) {
-                                pendingActive = false
-                                _issue.compareAndSet(HistoryIssue.Save, null)
-                            } else {
-                                pendingActive = true
-                                _issue.value = HistoryIssue.Save
-                            }
-                        } else {
-                            pendingActive = true
-                            _issue.value = HistoryIssue.Save
+                withContext(Dispatchers.Main.immediate) {
+                    host.withStateLock {
+                        if (generation != this@HistoryPersistence.generation || roomId != room || !mayPersistHistory()) {
+                            return@withStateLock
                         }
-                    } else {
-                        persistSnapshot(messageStore, room, merged)
+                        withContext(storageDispatcher) {
+                            mutex.withLock {
+                                if (generation != this@HistoryPersistence.generation || roomId != room || !mayPersistHistory()) {
+                                    return@withLock
+                                }
+                                val freshPending = loadPendingSafe(messageStore, room)
+                                val effectiveHasPending = freshPending?.let { pendingHasChanges(it) } ?: true
+                                if (!effectiveHasPending && (merged.isEmpty() || merged == loaded)) {
+                                    pendingActive = false
+                                    return@withLock
+                                }
+                                if (merged != messages.value) return@withLock
+                                if (pendingActive) {
+                                    if (save(messageStore, room, merged)) {
+                                        if (clearPendingSafe(messageStore, room)) {
+                                            pendingActive = false
+                                            _issue.compareAndSet(HistoryIssue.Save, null)
+                                        } else {
+                                            pendingActive = true
+                                            _issue.value = HistoryIssue.Save
+                                        }
+                                    } else {
+                                        pendingActive = true
+                                        _issue.value = HistoryIssue.Save
+                                    }
+                                } else {
+                                    persistSnapshot(messageStore, room, merged)
+                                }
+                            }
+                        }
                     }
                 }
             }
         }
+    }
+
+    private data class PreparedActivation(
+        val pending: PendingChanges?,
+        val publication: PagedPublication? = null,
+        val snapshotMerged: List<ChatMessage>? = null,
+    )
+
+    private data class PagedPublication(
+        val messages: List<ChatMessage>,
+        val oldestCursor: Long?,
+        val hasOlder: Boolean,
+        val totalCount: Int,
+        val unreadCount: Int,
+    )
+
+    /** Runs on the storage dispatcher while the state lock is held. */
+    private fun prepareActivation(
+        messageStore: MessageStore,
+        paged: PagedMessageStore?,
+        room: String,
+        outcome: HistoryLoad,
+    ): PreparedActivation {
+        val pending = loadPendingSafe(messageStore, room) ?: return PreparedActivation(null)
+        if (outcome is HistoryLoad.Error || outcome is HistoryLoad.Unsupported) {
+            return PreparedActivation(pending)
+        }
+        val loadedOutcome = outcome as? HistoryLoad.Loaded
+        val loaded = loadedOutcome?.messages.orEmpty()
+        if (paged == null) {
+            return PreparedActivation(pending, snapshotMerged = mergePending(loaded, pending))
+        }
+        val extraBases = lookupPendingBases(paged, room, loaded, pending)
+        val publication = buildPagedPublication(paged, room, loadedOutcome, loaded, pending, extraBases)
+        return PreparedActivation(pending, publication = publication)
+    }
+
+    private fun lookupPendingBases(
+        paged: PagedMessageStore,
+        room: String,
+        loaded: List<ChatMessage>,
+        pending: PendingChanges,
+    ): Map<String, ChatMessage?> {
+        val loadedIds = loaded.mapTo(HashSet()) { it.id }
+        val ids = (pending.messages.map { it.id } + pending.deletedIds)
+            .filterNot { it in loadedIds }
+            .toSet()
+        return ids.associateWith { id -> paged.findById(room, id) }
+    }
+
+    private fun buildPagedPublication(
+        paged: PagedMessageStore,
+        room: String,
+        loadedOutcome: HistoryLoad.Loaded?,
+        loaded: List<ChatMessage>,
+        pending: PendingChanges,
+        extraBases: Map<String, ChatMessage?>,
+    ): PagedPublication {
+        val loadedById = loaded.associateBy { it.id }
+        fun baseOf(id: String): ChatMessage? = loadedById[id] ?: extraBases[id]
+        val messages = mergePending(loaded, pending, extraBases)
+        val pendingNewCount = pending.messages.count { it.id !in pending.deletedIds && baseOf(it.id) == null }
+        val deletedStoredCount = pending.deletedIds.count { baseOf(it) != null }
+        val storedTotal = maxOf(loadedOutcome?.totalCount ?: loaded.size, loaded.size)
+        val totalCount = maxOf(storedTotal - deletedStoredCount, 0) + pendingNewCount
+        val storedIncomplete = if (pending.markAllRead) {
+            storedIncompleteUnreadCount(
+                paged = paged,
+                room = room,
+                loaded = loaded,
+                oldestCursor = loadedOutcome?.oldestCursor,
+                hasOlder = loadedOutcome?.hasOlder == true,
+            )
+        } else {
+            null
+        }
+        val unread = mergedUnreadCount(
+            storedUnread = loadedOutcome?.unreadCount ?: loadedCountUnread(loaded),
+            loaded = loaded,
+            pending = pending,
+            baseLookup = { id -> baseOf(id) },
+            storedIncompleteUnread = storedIncomplete,
+        )
+        return PagedPublication(
+            messages = messages,
+            oldestCursor = loadedOutcome?.oldestCursor,
+            hasOlder = loadedOutcome?.hasOlder ?: false,
+            totalCount = totalCount,
+            unreadCount = unread,
+        )
     }
 
     suspend fun loadOlderPage(
@@ -826,25 +1034,69 @@ internal class HistoryPersistence(
         beforeCursor: Long,
         limit: Int,
     ): HistoryLoad {
-        val paged = store?.pagedStoreOrNull ?: return HistoryLoad.Empty
+        val messageStore = store ?: return HistoryLoad.Empty
+        val paged = messageStore.pagedStoreOrNull ?: return HistoryLoad.Empty
         if (generationAtRequest != generation || roomId != room) return HistoryLoad.Empty
         return withContext(storageDispatcher) {
             storeClearJob?.join()
             mutex.withLock {
                 if (generationAtRequest != generation || roomId != room) return@withLock HistoryLoad.Empty
-                readOlder(paged, room, beforeCursor, limit)
+                val outcome = readOlder(paged, room, beforeCursor, limit)
+                if (outcome !is HistoryLoad.Loaded || !isPendingMode()) return@withLock outcome
+                val pending = loadPendingSafe(messageStore, room) ?: return@withLock HistoryLoad.Error
+                if (!pendingHasChanges(pending)) return@withLock outcome
+                applyPendingToOlderPage(paged, room, outcome, pending)
             }
         }
     }
 
+    private fun applyPendingToOlderPage(
+        paged: PagedMessageStore,
+        room: String,
+        outcome: HistoryLoad.Loaded,
+        pending: PendingChanges,
+    ): HistoryLoad.Loaded {
+        val pendingById = pending.messages
+            .filterNot { it.id in pending.deletedIds }
+            .associateBy { it.id }
+        val merged = outcome.messages.mapNotNull { base ->
+            if (base.id in pending.deletedIds) return@mapNotNull null
+            val adjustedBase = if (pending.markAllRead) markRead(base) else base
+            val overlay = pendingById[base.id]
+            if (overlay == null) {
+                adjustedBase
+            } else {
+                mergeOverBase(adjustedBase, applyPendingRead(overlay, pending))
+            }
+        }
+        val loaded = outcome.messages
+        val loadedIds = loaded.mapTo(HashSet()) { it.id }
+        val extraIds = (pending.messages.map { it.id } + pending.deletedIds)
+            .filterNot { it in loadedIds }
+            .toSet()
+        val extraBases = extraIds.associateWith { id -> paged.findById(room, id) }
+        fun isStored(id: String): Boolean = id in loadedIds || extraBases[id] != null
+        val pendingNewCount = pending.messages.count {
+            it.id !in pending.deletedIds && !isStored(it.id)
+        }
+        val deletedStoredCount = pending.deletedIds.count { isStored(it) }
+        val totalCount = maxOf(outcome.totalCount - deletedStoredCount, 0) + pendingNewCount
+        return outcome.copy(messages = merged, totalCount = totalCount)
+    }
+
     /** Немедленно сбросить историю на диск, не дожидаясь debounce. */
+    @Suppress("ReturnCount")
     fun requestFlush() {
         val messageStore = store ?: return
         val room = roomId ?: return
         val snapshot = messages.value
         if (snapshot.isEmpty()) return
         val generation = generation
+        val paged = messageStore.pagedStoreOrNull
         if (loadFailed) {
+            // Every mutation of a paged room is already durable in its delta overlay;
+            // writing the visible window snapshot into pending.messages would corrupt it.
+            if (paged != null) return
             scope.launch(storageDispatcher) {
                 withContext(NonCancellable) {
                     bestEffort {
@@ -862,26 +1114,34 @@ internal class HistoryPersistence(
             return
         }
         if (!hasActiveHistory()) return
-        val paged = messageStore.pagedStoreOrNull
         if (paged != null && !migrationPending && !pendingActive) return
         scope.launch(storageDispatcher) {
             withContext(NonCancellable) {
                 // Сначала дожидаемся удаления файла: запись не должна
                 // проиграть гонку очистке, поставленной раньше.
                 storeClearJob?.join()
-                bestEffort {
-                    mutex.withLock {
-                        if (generation != this@HistoryPersistence.generation) return@withLock
-                        if (roomId != room || !mayPersistHistory()) return@withLock
-                        // Пока ждали лок, могло прийти новое сообщение: старый
-                        // снапшот не должен затереть более свежий (его запишет
-                        // следующий debounce).
-                        if (snapshot != messages.value) return@withLock
-                        if (paged != null && migrationPending) {
-                            retryPagedMigrationLocked(paged, room, generation)
-                        } else if (paged != null) {
-                            if (pendingActive) flushPagedPendingLocked(paged, messageStore, room, generation)
-                        } else {
+                if (paged != null) {
+                    bestEffort {
+                        withContext(Dispatchers.Main.immediate) {
+                            host.withStateLock {
+                                if (generation != this@HistoryPersistence.generation || roomId != room) return@withStateLock
+                                if (!mayPersistHistory()) return@withStateLock
+                                // Пока ждали лок, могло прийти новое сообщение: старый
+                                // снапшот не должен затереть более свежий (его запишет
+                                // следующий debounce / ближайший flush).
+                                if (snapshot != messages.value) return@withStateLock
+                                if (migrationPending || pendingActive) {
+                                    settlePagedPending(paged, messageStore, room, generation)
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    bestEffort {
+                        mutex.withLock {
+                            if (generation != this@HistoryPersistence.generation) return@withLock
+                            if (roomId != room || !mayPersistHistory()) return@withLock
+                            if (snapshot != messages.value) return@withLock
                             persistSnapshot(messageStore, room, snapshot)
                         }
                     }
@@ -902,31 +1162,123 @@ internal class HistoryPersistence(
         if (!hasActiveHistory()) return
         val paged = messageStore.pagedStoreOrNull
         if (paged != null && !migrationPending && !pendingActive) return
-        withContext(storageDispatcher + NonCancellable) {
+        withContext(NonCancellable) {
             // Очистка диска, запущенная раньше, должна завершиться до новой
             // записи: иначе она сотрёт только что сохранённые сообщения.
             // join — внутри NonCancellable: отмена вызывающего не должна
             // оставить «полузаписанное» состояние.
             storeClearJob?.join()
+            // Явный flush ждёт публикацию активации: иначе snapshot-запись
+            // молча пропускается под suppressPersist и сообщение не попадает на диск.
+            loadJob?.join()
             // Поколение и снапшот читаем после join: clear() между ними
             // иначе пропустил бы снапшот «до очистки» на диск.
             val generation = generation
             val snapshot = messages.value
             if (snapshot.isEmpty() && _issue.value != HistoryIssue.Save) return@withContext
-            mutex.withLock {
-                if (generation != this@HistoryPersistence.generation) return@withLock
-                if (roomId != room || !mayPersistHistory()) return@withLock
-                // Пока ждали лок, могло прийти новое сообщение: старый
-                // снапшот не должен затереть более свежий.
-                if (snapshot != messages.value) return@withLock
-                if (paged != null && migrationPending) {
-                    retryPagedMigrationLocked(paged, room, generation)
-                } else if (paged != null) {
-                    if (pendingActive) flushPagedPendingLocked(paged, messageStore, room, generation)
-                } else {
-                    persistSnapshot(messageStore, room, snapshot)
+            if (paged != null) {
+                if (!migrationPending && !pendingActive) return@withContext
+                withContext(Dispatchers.Main.immediate) {
+                    host.withStateLock {
+                        if (generation != this@HistoryPersistence.generation) return@withStateLock
+                        if (roomId != room || !mayPersistHistory()) return@withStateLock
+                        if (!migrationPending && !pendingActive) return@withStateLock
+                        // Пока ждали лок, могло прийти новое сообщение: старый
+                        // снапшот не должен затереть более свежий.
+                        if (snapshot != messages.value) return@withStateLock
+                        settlePagedPending(paged, messageStore, room, generation)
+                    }
+                }
+            } else {
+                withContext(storageDispatcher) {
+                    mutex.withLock {
+                        if (generation != this@HistoryPersistence.generation) return@withLock
+                        if (roomId != room || !mayPersistHistory()) return@withLock
+                        if (snapshot != messages.value) return@withLock
+                        persistSnapshot(messageStore, room, snapshot)
+                    }
                 }
             }
+        }
+    }
+
+    /**
+     * Post-publication/background pending maintenance for a paged room.
+     * Caller must hold the state lock (and be on Main for publication callbacks).
+     */
+    @Suppress("CyclomaticComplexMethod", "LongMethod")
+    private suspend fun settlePagedPending(
+        paged: PagedMessageStore,
+        messageStore: MessageStore,
+        room: String,
+        generation: Int,
+    ) {
+        if (generation != this.generation || roomId != room || !mayPersistHistory()) return
+        var publication: PagedPublication? = null
+        withContext(storageDispatcher) {
+            mutex.withLock {
+                if (generation != this@HistoryPersistence.generation || roomId != room || !mayPersistHistory()) return@withLock
+                val freshPending = loadPendingSafe(messageStore, room)
+                if (generation != this@HistoryPersistence.generation || roomId != room || !mayPersistHistory()) return@withLock
+                if (migrationPending) {
+                    if (freshPending == null) {
+                        pendingActive = true
+                        _issue.value = HistoryIssue.Save
+                        return@withLock
+                    }
+                    val migrated = migratePagedLocked(paged, room, generation)
+                    if (migrated == null) {
+                        // A failed retry must not drop the pending flag while the
+                        // overlay still contains accepted mutations.
+                        pendingActive = pendingActive || pendingHasChanges(freshPending)
+                        _issue.value = HistoryIssue.Save
+                        return@withLock
+                    }
+                    if (generation != this@HistoryPersistence.generation || roomId != room) return@withLock
+                    val loaded = migrated.messages
+                    val extraBases = lookupPendingBases(paged, room, loaded, freshPending)
+                    val settled = buildPagedPublication(
+                        paged,
+                        room,
+                        migrated,
+                        loaded,
+                        freshPending,
+                        extraBases,
+                    )
+                    migrationPending = false
+                    roomLoaded = true
+                    loadFailed = false
+                    // A successful migration makes the overlay applicable to the
+                    // new store: flush it instead of leaving it for an unknown later retry.
+                    flushPagedPendingLocked(paged, messageStore, room, generation, freshPending)
+                    publication = settled
+                } else {
+                    when {
+                        freshPending == null -> {
+                            pendingActive = true
+                            _issue.value = HistoryIssue.Save
+                        }
+                        pendingHasChanges(freshPending) -> {
+                            flushPagedPendingLocked(paged, messageStore, room, generation, freshPending)
+                        }
+                        else -> pendingActive = false
+                    }
+                }
+            }
+        }
+        val settledPublication = publication
+        if (settledPublication != null &&
+            generation == this@HistoryPersistence.generation &&
+            roomId == room
+        ) {
+            host.onPagedHistoryLoaded(
+                loaded = settledPublication.messages,
+                oldestCursor = settledPublication.oldestCursor,
+                hasOlder = settledPublication.hasOlder,
+                totalCount = settledPublication.totalCount,
+                unreadCount = settledPublication.unreadCount,
+            )
+            host.onHistoryRevisionChanged()
         }
     }
 
@@ -936,9 +1288,10 @@ internal class HistoryPersistence(
         messageStore: MessageStore,
         room: String,
         generation: Int,
+        pendingOverride: PendingChanges? = null,
     ) {
         if (generation != this.generation || roomId != room || !mayPersistHistory()) return
-        val pending = loadPendingSafe(messageStore, room)
+        val pending = pendingOverride ?: loadPendingSafe(messageStore, room)
         if (pending == null) {
             pendingActive = true
             _issue.value = HistoryIssue.Save
@@ -948,9 +1301,10 @@ internal class HistoryPersistence(
         // overlay is written: records accepted after the read action must remain unread.
         var saved = !pending.markAllRead || markAllReadRecords(paged, room)
         // Deferred merge: a duplicate created while the base record was not
-        // reachable must not overwrite its completed photo or Read status.
+        // reachable must not overwrite its completed photo or Read status, while
+        // explicit upsert reactions remain authoritative (rolled-back keys disappear).
         val records = effectivePendingMessages(pending).map { record ->
-            mergeOverBase(paged.findById(room, record.id), record)
+            mergeAuthoritativeOverStored(paged.findById(room, record.id), record)
         }
         if (saved && records.isNotEmpty()) saved = saveRecords(paged, room, records)
         if (saved && pending.deletedIds.isNotEmpty()) saved = deleteRecords(paged, room, pending.deletedIds)
@@ -958,6 +1312,7 @@ internal class HistoryPersistence(
             if (clearPendingSafe(messageStore, room)) {
                 pendingActive = false
                 _issue.compareAndSet(HistoryIssue.Save, null)
+                host.onHistoryRevisionChanged()
             } else {
                 pendingActive = true
                 _issue.value = HistoryIssue.Save
@@ -969,35 +1324,25 @@ internal class HistoryPersistence(
     }
 
     /** Retry a failed legacy import from its authenticated source without writing a partial page over it. */
-    private suspend fun retryPagedMigrationLocked(
+    private fun migratePagedLocked(
         paged: PagedMessageStore,
         room: String,
         generation: Int,
-    ): Boolean {
-        if (generation != this.generation || roomId != room || !mayPersistHistory()) return false
-        val outcome = paged.openRoom(room, HISTORY_PAGE_SIZE)
+    ): HistoryLoad.Loaded? {
+        if (generation != this.generation || roomId != room || !mayPersistHistory()) return null
+        val outcome = try {
+            paged.openRoom(room, HISTORY_PAGE_SIZE)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            HistoryLoad.Error
+        }
         val loaded = outcome as? HistoryLoad.Loaded
         if (loaded == null || loaded.migrationPending) {
             _issue.value = HistoryIssue.Save
-            return false
+            return null
         }
-        return withContext(Dispatchers.Main.immediate) {
-            if (generation != this@HistoryPersistence.generation || roomId != room || !mayPersistHistory()) {
-                return@withContext false
-            }
-            host.onPagedHistoryLoaded(
-                loaded = loaded.messages,
-                oldestCursor = loaded.oldestCursor,
-                hasOlder = loaded.hasOlder,
-                totalCount = loaded.totalCount,
-                unreadCount = loaded.unreadCount,
-            )
-            roomLoaded = true
-            loadFailed = false
-            migrationPending = false
-            _issue.value = null
-            true
-        }
+        return loaded
     }
 
     /** Полная очистка истории (файл на диске тоже). */
@@ -1105,6 +1450,56 @@ internal class HistoryPersistence(
         }
     }
 
+    /**
+     * Unread count of the model "stored room + pending overlay" without publishing
+     * or flushing anything. Used by markRead in pending mode so stored unread rows
+     * outside the loaded window (and incomplete photos) are not lost from the badge.
+     */
+    suspend fun pendingUnreadCount(room: String, generationAtRequest: Int): Int? {
+        val messageStore = store ?: return null
+        val paged = messageStore.pagedStoreOrNull ?: return null
+        if (generationAtRequest != generation || roomId != room) return null
+        return withContext(storageDispatcher) {
+            mutex.withLock {
+                if (generationAtRequest != generation || roomId != room) return@withLock null
+                if (migrationPending) return@withLock null
+                val pending = loadPendingSafe(messageStore, room) ?: return@withLock null
+                val pageOutcome = readPage(paged, room, HISTORY_PAGE_SIZE)
+                val loaded = (pageOutcome as? HistoryLoad.Loaded)?.messages.orEmpty()
+                val storedUnread = when (pageOutcome) {
+                    is HistoryLoad.Loaded -> pageOutcome.unreadCount
+                    HistoryLoad.Empty -> 0
+                    else -> return@withLock null
+                }
+                val loadedById = loaded.associateBy { it.id }
+                val extraIds = (pending.messages.map { it.id } + pending.deletedIds)
+                    .filterNot { it in loadedById }
+                    .toSet()
+                val extraBases = extraIds.associateWith { id -> paged.findById(room, id) }
+                fun baseOf(id: String): ChatMessage? = loadedById[id] ?: extraBases[id]
+                val storedIncomplete = if (pending.markAllRead) {
+                    val loadedOutcome = pageOutcome as? HistoryLoad.Loaded
+                    storedIncompleteUnreadCount(
+                        paged = paged,
+                        room = room,
+                        loaded = loaded,
+                        oldestCursor = loadedOutcome?.oldestCursor,
+                        hasOlder = loadedOutcome?.hasOlder == true,
+                    )
+                } else {
+                    null
+                }
+                mergedUnreadCount(
+                    storedUnread = storedUnread,
+                    loaded = loaded,
+                    pending = pending,
+                    baseLookup = { id -> baseOf(id) },
+                    storedIncompleteUnread = storedIncomplete,
+                )
+            }
+        }
+    }
+
     /** Stored unread count after a read commit, including incomplete photos left unread. */
     suspend fun unreadCountPaged(room: String, generationAtRequest: Int): Int? {
         val paged = store?.pagedStoreOrNull ?: return null
@@ -1133,23 +1528,72 @@ internal class HistoryPersistence(
         false
     }
 
+    /**
+     * Stored incomplete photo headers that remain unread. The bounded production store
+     * answers from the manifest index; wrapped/custom stores fall back to paging.
+     */
+    @Suppress("TooGenericExceptionCaught", "LoopWithTooManyJumpStatements")
+    private fun storedIncompleteUnreadCount(
+        paged: PagedMessageStore,
+        room: String,
+        loaded: List<ChatMessage>,
+        oldestCursor: Long?,
+        hasOlder: Boolean,
+    ): Int {
+        val exact = (paged as? StoredUnreadMetadata)?.unreadIncompleteCount(room)
+        if (exact != null) return exact
+        var count = loaded.count { isUnread(it) && it.hasIncompleteImage }
+        val seen = loaded.mapTo(HashSet()) { it.id }
+        var cursor = oldestCursor
+        var olderAvailable = hasOlder
+        while (olderAvailable && cursor != null) {
+            val older = try {
+                paged.loadOlder(room, cursor, HISTORY_PAGE_SIZE)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                break
+            } as? HistoryLoad.Loaded ?: break
+            older.messages.forEach { message ->
+                if (isUnread(message) && message.hasIncompleteImage && seen.add(message.id)) count += 1
+            }
+            val nextCursor = older.oldestCursor
+            if (nextCursor == cursor) break
+            cursor = nextCursor
+            olderAvailable = older.hasOlder
+        }
+        return count
+    }
+
     private fun mergedUnreadCount(
-        loadedOutcome: HistoryLoad.Loaded?,
+        storedUnread: Int,
         loaded: List<ChatMessage>,
         pending: PendingChanges,
-        deletedStoreUnread: Int = 0,
+        baseLookup: (String) -> ChatMessage?,
+        storedIncompleteUnread: Int?,
     ): Int {
-        var count = if (pending.markAllRead) 0 else (loadedOutcome?.unreadCount ?: loadedCountUnread(loaded))
-        if (!pendingHasChanges(pending)) return maxOf(count, 0)
-        if (!pending.markAllRead) count -= deletedStoreUnread
-        val baseById = loaded.associateBy { it.id }
-        val deleted = pending.deletedIds
+        val deletedBases = pending.deletedIds.mapNotNull(baseLookup)
+        val deletedUnread = deletedBases.count(::isUnread)
+        val deletedIncompleteUnread = deletedBases.count { isUnread(it) && it.hasIncompleteImage }
+        var count = if (pending.markAllRead) {
+            // A room-wide read still leaves stored incomplete photo headers unread.
+            val storedIncomplete = storedIncompleteUnread
+                ?: loaded.count { isUnread(it) && it.hasIncompleteImage }
+            storedIncomplete - deletedIncompleteUnread
+        } else {
+            storedUnread - deletedUnread
+        }
+        val loadedById = loaded.associateBy { it.id }
         pending.messages.forEach { record ->
-            if (record.id in deleted) return@forEach
-            val base = baseById[record.id]
-            if (base != null && !pending.markAllRead && isUnread(base)) count -= 1
-            val effective = preserveBaseRead(base, applyPendingRead(record, pending))
-            if (isUnread(effective)) count += 1
+            if (record.id in pending.deletedIds) return@forEach
+            val base = loadedById[record.id] ?: baseLookup(record.id)
+            if (base != null) {
+                val baseAfterGlobal = if (pending.markAllRead) markRead(base) else base
+                val effective = preserveBaseRead(baseAfterGlobal, applyPendingRead(record, pending))
+                count += (if (isUnread(effective)) 1 else 0) - (if (isUnread(baseAfterGlobal)) 1 else 0)
+            } else if (isUnread(applyPendingRead(record, pending))) {
+                count += 1
+            }
         }
         return maxOf(count, 0)
     }

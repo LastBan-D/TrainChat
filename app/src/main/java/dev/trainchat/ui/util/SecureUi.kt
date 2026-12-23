@@ -15,7 +15,21 @@ import android.view.WindowManager
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.ProcessLifecycleOwner
 import dev.trainchat.R
+
+private data class ActiveSensitiveClip(
+    val label: String,
+    val text: String,
+    val token: String,
+    val createdAt: Long,
+)
+
+private val sensitiveClipboardLock = Any()
+private var activeSensitiveClip: ActiveSensitiveClip? = null
+private var backgroundClearanceRegistered = false
 
 /**
  * Код комнаты содержит PSK. Копируем его как sensitive-клип и сами чистим
@@ -23,17 +37,23 @@ import dev.trainchat.R
  */
 fun copySensitiveClipboard(context: Context, text: String, clearAfterMs: Long = 60_000) {
     val manager = context.getSystemService(ClipboardManager::class.java) ?: return
+    val appContext = context.applicationContext
     val label = context.getString(R.string.join_room_code_label)
     val token = SensitiveClipboardTimers.nextToken()
     val clip = ClipData.newPlainText(label, text)
     val createdAt = clip.description.timestamp
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-        clip.description.extras = PersistableBundle().apply {
-            putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
-            putString(CLIP_TOKEN_KEY, token)
-        }
+    // ClipDescription extras exist since API 24 (minSdk 31), so both our token
+    // and the sensitive hint are always attached. The platform redacts clipboard
+    // previews from API 33+; older releases preserve extras for our own cleanup.
+    clip.description.extras = PersistableBundle().apply {
+        putBoolean(SENSITIVE_CLIP_EXTRA, true)
+        putString(CLIP_TOKEN_KEY, token)
     }
     manager.setPrimaryClip(clip)
+    synchronized(sensitiveClipboardLock) {
+        activeSensitiveClip = ActiveSensitiveClip(label = label, text = text, token = token, createdAt = createdAt)
+    }
+    ensureBackgroundClearance(appContext)
     SensitiveClipboardTimers.schedule(
         manager = manager,
         text = text,
@@ -44,6 +64,71 @@ fun copySensitiveClipboard(context: Context, text: String, clearAfterMs: Long = 
     )
 }
 
+/**
+ * Registers app-background cleanup once: on ProcessLifecycleOwner ON_STOP the
+ * last sensitive clip (room code/message text) is removed if it is still the
+ * primary clip, so killing the process in background cannot leave PSK behind.
+ */
+private fun ensureBackgroundClearance(context: Context) {
+    val alreadyRegistered = synchronized(sensitiveClipboardLock) {
+        if (backgroundClearanceRegistered) {
+            true
+        } else {
+            backgroundClearanceRegistered = true
+            false
+        }
+    }
+    if (alreadyRegistered) return
+    val register: () -> Unit = {
+        runCatching {
+            ProcessLifecycleOwner.get().lifecycle.addObserver(
+                LifecycleEventObserver { _, event ->
+                    if (event == Lifecycle.Event.ON_STOP) {
+                        clearSensitiveClipboardOnBackground(context)
+                    }
+                },
+            )
+        }.onFailure {
+            synchronized(sensitiveClipboardLock) { backgroundClearanceRegistered = false }
+        }
+        Unit
+    }
+    if (Looper.myLooper() == Looper.getMainLooper()) {
+        register()
+    } else {
+        Handler(Looper.getMainLooper()).post { register() }
+    }
+}
+
+/** Clears the tracked sensitive clip on background if it is still our clip. */
+internal fun clearSensitiveClipboardOnBackground(context: Context) {
+    val active = synchronized(sensitiveClipboardLock) {
+        val current = activeSensitiveClip
+        activeSensitiveClip = null
+        current
+    } ?: return
+    val manager = context.getSystemService(ClipboardManager::class.java) ?: return
+    val current = runCatching { manager.primaryClip }.getOrNull() ?: return
+    if (matchesTrackedClip(current, active)) {
+        runCatching { manager.clearPrimaryClip() }
+    }
+}
+
+private fun matchesTrackedClip(clip: ClipData, active: ActiveSensitiveClip): Boolean {
+    val description = clip.description
+    if (description.label?.toString() != active.label) return false
+    if (clip.itemCount != 1) return false
+    val item = clip.getItemAt(0)
+    if (item.text?.toString() != active.text) return false
+    if (item.htmlText != null || item.uri != null || item.intent != null) return false
+    val token = description.extras?.getString(CLIP_TOKEN_KEY)
+    if (token != null) return token == active.token
+    // OEM/older builds may drop extras: fall back to the exact clip creation time.
+    return description.timestamp == active.createdAt &&
+        description.mimeTypeCount == 1 &&
+        description.getMimeType(0) == ClipDescription.MIMETYPE_TEXT_PLAIN
+}
+
 /** Clear a sensitive clip on app background, but preserve a newer user clip. */
 fun clearSensitiveClipboardIfMatches(context: Context, text: String) {
     val manager = context.getSystemService(ClipboardManager::class.java) ?: return
@@ -52,9 +137,15 @@ fun clearSensitiveClipboardIfMatches(context: Context, text: String) {
     if (current.description.label?.toString() != label) return
     if (current.itemCount <= 0 || current.getItemAt(0).text?.toString() != text) return
     runCatching { manager.clearPrimaryClip() }
+    synchronized(sensitiveClipboardLock) {
+        if (activeSensitiveClip?.text == text && activeSensitiveClip?.label == label) {
+            activeSensitiveClip = null
+        }
+    }
 }
 
 private const val CLIP_TOKEN_KEY = "dev.trainchat.clip_token"
+private const val SENSITIVE_CLIP_EXTRA = "android.content.extra.IS_SENSITIVE"
 
 private object SensitiveClipboardTimers {
     private val handler = Handler(Looper.getMainLooper())
@@ -84,6 +175,9 @@ private object SensitiveClipboardTimers {
             synchronized(this) {
                 if (pending === runnable) pending = null
             }
+            synchronized(sensitiveClipboardLock) {
+                if (activeSensitiveClip?.token == token) activeSensitiveClip = null
+            }
         }
         pending = runnable
         handler.postDelayed(runnable, delayMs)
@@ -102,12 +196,12 @@ private object SensitiveClipboardTimers {
         val item = clip.getItemAt(0)
         if (item.text?.toString() != text) return false
         if (item.htmlText != null || item.uri != null || item.intent != null) return false
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            // На 33+ экземпляр клипа различаем по нашему токену в extras.
-            return description.extras?.getString(CLIP_TOKEN_KEY) == token
+        val clipToken = description.extras?.getString(CLIP_TOKEN_KEY)
+        if (clipToken != null) {
+            // Наш клип различаем по токену в extras (доступны с API 24).
+            return clipToken == token
         }
-        // До 33 extras недоступны: отличаем свежую копию того же текста по
-        // полному описанию и метке времени создания клипа.
+        // Если extras потеряны, отличаем копию того же текста по метке времени.
         return description.timestamp == createdAt &&
             description.mimeTypeCount == 1 &&
             description.getMimeType(0) == ClipDescription.MIMETYPE_TEXT_PLAIN

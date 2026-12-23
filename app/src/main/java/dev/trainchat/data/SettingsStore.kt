@@ -1,7 +1,9 @@
 package dev.trainchat.data
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.SharedPreferences
+import androidx.core.content.edit
 
 /**
  * Локальные настройки. Пока SharedPreferences — для калибровки звука
@@ -70,35 +72,68 @@ object SettingsStore {
 
     /**
      * Позиция просмотра для конкретного фильма (0 — начинать сначала).
-     * При известной [contentRevision] ключ привязан к версии содержимого:
-     * замена файла по тому же URI не наследует старую позицию.
+     * При известной [contentRevision] или подтверждённом [contentSha256] ключ
+     * привязан к версии содержимого: замена файла по тому же URI не наследует
+     * старую позицию. [migrateLegacy] разрешает однократный перенос старых
+     * ключей (2.4.1 URI-only, revision-only, hashCode); при известной замене
+     * контента вызывающая сторона может запретить его, чтобы не унаследовать
+     * чужую позицию.
      */
-    fun resumePosition(uri: String, contentRevision: String? = null): Long = synchronized(lock) {
+    fun resumePosition(
+        uri: String,
+        contentRevision: String? = null,
+        contentSha256: String? = null,
+        migrateLegacy: Boolean = true,
+    ): Long = synchronized(lock) {
         val store = prefs ?: return@synchronized 0L
-        val revision = contentRevision?.takeIf { it.isNotBlank() }
-        val stableKey = resumeKey(uri, revision)
-        if (store.contains(stableKey)) return@synchronized store.getLong(stableKey, 0L).coerceAtLeast(0L)
-        if (revision != null) return@synchronized 0L
+        val revision = contentRevision.normalizedResumeRevision()
+        val sha = contentSha256.normalizedResumeSha()
+        val exactKey = resumeKey(uri, revision, sha)
+        if (store.contains(exactKey)) {
+            return@synchronized store.getLong(exactKey, 0L).coerceAtLeast(0L)
+        }
+        if (!migrateLegacy) return@synchronized 0L
 
-        // Migrate the former hashCode key once; Java hash collisions made it
-        // possible for two different videos to share a resume position.
-        val legacyKey = "resume_${uri.hashCode()}"
-        if (!store.contains(legacyKey)) return@synchronized 0L
-        val oldValue = store.getLong(legacyKey, 0L).coerceAtLeast(0L)
-        store.edit().putLong(stableKey, oldValue).remove(legacyKey).commit()
-        oldValue
+        // Migrate one legacy slot (previous 2.4.1 URI-only key, the temporary
+        // revision-only key, or the pre-2.4.1 hashCode key) into the exact
+        // content-identity slot and remove the superseded keys.
+        val legacyKeys = weakerResumeKeys(uri, revision, sha)
+        for (legacyKey in legacyKeys) {
+            if (legacyKey == exactKey || !store.contains(legacyKey)) continue
+            val oldValue = store.getLong(legacyKey, 0L).coerceAtLeast(0L)
+            store.edit(commit = true) {
+                putLong(exactKey, oldValue)
+                legacyKeys.forEach { remove(it) }
+            }
+            return@synchronized oldValue
+        }
+        0L
     }
 
-    fun setResumePosition(uri: String, positionMs: Long, contentRevision: String? = null) {
+    fun setResumePosition(
+        uri: String,
+        positionMs: Long,
+        contentRevision: String? = null,
+        contentSha256: String? = null,
+    ) {
         synchronized(lock) {
             val store = prefs ?: return
-            val revision = contentRevision?.takeIf { it.isNotBlank() }
-            store.edit()
-                .putLong(resumeKey(uri, revision), positionMs.coerceAtLeast(0L))
-                .remove("resume_${uri.hashCode()}")
-                .commit()
+            val revision = contentRevision.normalizedResumeRevision()
+            val sha = contentSha256.normalizedResumeSha()
+            val exactKey = resumeKey(uri, revision, sha)
+            val weakerKeys = weakerResumeKeys(uri, revision, sha).filter { it != exactKey }
+            // commit = true keeps the synchronous write visible to the next
+            // process/selection decision; KTX avoids the lint warning.
+            store.edit(commit = true) {
+                putLong(exactKey, positionMs.coerceAtLeast(0L))
+                weakerKeys.forEach { remove(it) }
+            }
         }
     }
+
+    private fun String?.normalizedResumeRevision(): String? = this?.takeIf { it.isNotBlank() }
+
+    private fun String?.normalizedResumeSha(): String? = this?.trim()?.lowercase()?.takeIf { it.isNotBlank() }
 
     /**
      * Секрет установки: по нему хост узнаёт уже одобренного гостя после
@@ -140,11 +175,39 @@ object SettingsStore {
 
     private fun isInstallToken(value: String): Boolean = value.length == 32 && value.all { it in '0'..'9' || it in 'a'..'f' }
 
-    private fun resumeKey(uri: String, contentRevision: String? = null): String {
-        val material = if (contentRevision.isNullOrBlank()) uri else "$uri\n$contentRevision"
+    private fun resumeKey(uri: String, contentRevision: String? = null, contentSha256: String? = null): String {
+        val material = buildString {
+            append(uri)
+            if (!contentRevision.isNullOrBlank()) {
+                append('\n')
+                append(contentRevision)
+            }
+            if (!contentSha256.isNullOrBlank()) {
+                append("\nsha256:")
+                append(contentSha256)
+            }
+        }
         val digest = java.security.MessageDigest.getInstance("SHA-256")
             .digest(material.toByteArray(Charsets.UTF_8))
         return "resume_" + digest.joinToString("") { "%02x".format(it.toInt() and 0xFF) }
+    }
+
+    /** Less-specific keys superseded by the requested content identity. */
+    private fun weakerResumeKeys(uri: String, revision: String?, sha: String?): List<String> {
+        val keys = mutableListOf<String>()
+        if (sha != null) {
+            // Revision-only key written by earlier 2.4.2 builds before SHA confirmation.
+            keys += resumeKey(uri, revision, null)
+            // 2.4.1-format URI-only key.
+            keys += resumeKey(uri, null, null)
+        } else if (revision != null) {
+            // 2.4.1-format URI-only key superseded by the revision-keyed slot.
+            keys += resumeKey(uri, null, null)
+        }
+        // Pre-2.4.1 hashCode key: Java hash collisions made it possible for
+        // two different videos to share a resume position.
+        keys += "resume_${uri.hashCode()}"
+        return keys.distinct()
     }
 
     private fun newInstallToken(): String {
@@ -209,10 +272,16 @@ object SettingsStore {
         return id
     }
 
-    /** Закреплённый ключ подписи хоста для legacy QR без ключа (TOFU). */
+    /**
+     * Закреплённый ключ подписи хоста для legacy QR без ключа (TOFU).
+     * [roomId] — полный 64-символьный signing id (или прежний 8-символьный);
+     * для прежних установок читаем legacy-ключ по первым 8 hex.
+     */
     fun pinnedHostKey(roomId: String): String? {
-        val value = prefs?.getString("host_pin_$roomId", null)
-        return value?.takeIf { it.isNotBlank() }
+        val store = prefs ?: return null
+        store.getString(hostPinKey(roomId), null)?.takeIf { it.isNotBlank() }?.let { return it }
+        val legacyKey = legacyHostPinKey(roomId) ?: return null
+        return store.getString(legacyKey, null)?.takeIf { it.isNotBlank() }
     }
 
     /**
@@ -222,9 +291,16 @@ object SettingsStore {
     fun pinHostKeyIfAbsent(roomId: String, key: String): Boolean {
         if (key.isBlank()) return false
         val store = prefs ?: return true
-        val existing = store.getString("host_pin_$roomId", null)?.takeIf { it.isNotBlank() }
-        if (existing != null) return existing == key
-        return store.edit().putString("host_pin_$roomId", key).commit()
+        val canonicalKey = hostPinKey(roomId)
+        val legacyKey = legacyHostPinKey(roomId)
+        val existing = store.getString(canonicalKey, null)?.takeIf { it.isNotBlank() }
+            ?: legacyKey?.let { store.getString(it, null)?.takeIf { value -> value.isNotBlank() } }
+        if (existing != null) {
+            if (existing != key) return false
+            // Matching pin: (re)write the canonical key and drop any legacy alias.
+            return writeHostPin(store, canonicalKey, legacyKey, key)
+        }
+        return writeHostPin(store, canonicalKey, legacyKey, key)
     }
 
     /**
@@ -234,7 +310,30 @@ object SettingsStore {
     fun pinHostKey(roomId: String, key: String): Boolean {
         if (key.isBlank()) return false
         val store = prefs ?: return true
-        return store.edit().putString("host_pin_$roomId", key).commit()
+        return writeHostPin(store, hostPinKey(roomId), legacyHostPinKey(roomId), key)
+    }
+
+    private fun hostPinKey(roomId: String): String = "host_pin_$roomId"
+
+    /** Legacy pins used the first 8 hex (4 bytes) of the signing id. */
+    private fun legacyHostPinKey(roomId: String): String? {
+        if (roomId.length <= 8) return null
+        return "host_pin_${roomId.take(8)}"
+    }
+
+    // Pin persistence must be synchronous (commit result is the trust decision)
+    // and remove the legacy short-id key in the same transaction; KTX edit()
+    // discards the boolean result, so keep explicit commit under suppression.
+    @SuppressLint("UseKtx")
+    private fun writeHostPin(
+        store: SharedPreferences,
+        canonicalKey: String,
+        legacyKey: String?,
+        key: String,
+    ): Boolean {
+        val editor = store.edit().putString(canonicalKey, key)
+        if (legacyKey != null) editor.remove(legacyKey)
+        return editor.commit()
     }
 
     private const val KEY_MOVIE_URI = "movie_uri"

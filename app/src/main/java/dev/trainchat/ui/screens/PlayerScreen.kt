@@ -37,6 +37,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import dev.trainchat.R
 import dev.trainchat.connect.ConnectionStatus
+import dev.trainchat.data.SettingsStore
 import dev.trainchat.media.PlaybackController
 import dev.trainchat.service.PlaybackService
 import dev.trainchat.ui.player.PlaybackSyncBridge
@@ -81,6 +82,7 @@ fun PlayerScreen(
     val view = LocalView.current
     val uri by state.selectedUri.collectAsState()
     val movieName by state.selectedName.collectAsState()
+    val contentRevision by state.contentRevision.collectAsState()
     val unread by state.chat.unread.collectAsState()
     val frameGeneration by PlaybackController.frameGeneration.collectAsState()
     val playerToken by PlaybackController.playerToken.collectAsState()
@@ -94,9 +96,9 @@ fun PlayerScreen(
     val localMedia by state.selectedMedia.collectAsState()
     val mediaCompatibility = dev.trainchat.proto.mediaCompatibility(localMedia, peer?.media)
     val mediaMismatch = mediaCompatibility == dev.trainchat.proto.MediaCompatibility.Mismatch
-    val mediaInsufficient = mediaCompatibility == dev.trainchat.proto.MediaCompatibility.InsufficientMetadata &&
-        localMedia != null &&
-        peer?.media != null
+    // Any missing side or incomplete metadata means synchronization is not
+    // allowed; do not claim «In sync» just because one side is still null.
+    val mediaInsufficient = mediaCompatibility == dev.trainchat.proto.MediaCompatibility.InsufficientMetadata
     val mismatchLabel = if (mediaMismatch) {
         val namedPeer = peer?.media?.name?.takeIf { it.isNotBlank() }
         if (namedPeer != null) {
@@ -186,14 +188,19 @@ fun PlayerScreen(
     // Медиа-элемент и подготовку привязывает app-lifetime MediaPreparationCoordinator:
     // смена фильма в Chat/Library или через SystemUI не зависит от видимости Player.
 
-    DisposableEffect(uri, player) {
+    DisposableEffect(uri, player, contentRevision, localMedia?.sha256) {
         onDispose {
             val selected = uri ?: return@onDispose
             if (player.isReleased) return@onDispose
             val duration = player.duration
             val position = player.currentPosition
             val save = if (duration > 0 && position < duration - 5_000L) position else 0L
-            state.saveResumePosition(selected.toString(), save)
+            SettingsStore.setResumePosition(
+                selected.toString(),
+                save,
+                contentRevision,
+                localMedia?.sha256,
+            )
         }
     }
 

@@ -346,6 +346,7 @@ class ConnectionManager(
         val peersToCancel = synchronized(peerJobs) { peerJobs.toList() }
         peersToCancel.forEach { it.cancel() }
         peerJobs.clear()
+        preAuthLimiter.reset()
         approvedGuests = java.util.concurrent.ConcurrentHashMap()
         tcpServer?.close()
         tcpServer = null
@@ -356,6 +357,9 @@ class ConnectionManager(
 
         peerApproval.cancel()
         _pairing.value = null
+        // Завершённая/закрытая сессия больше не является активной попыткой:
+        // экран «Присоединиться» не должен подставлять payload прошлой комнаты.
+        _lastPayload.value = null
         _peer.value = null
         _localAddresses.value = emptyList()
         roleOfSession = null
@@ -420,6 +424,7 @@ class ConnectionManager(
         onHandshakeFinished: () -> Unit = {},
     ) {
         var established: Established? = null
+        var joined = false
         var liveness: Job? = null
         var peerWatch: Job? = null
         try {
@@ -446,6 +451,7 @@ class ConnectionManager(
                 bestEffort { session.send(Bye(reason = CloseReason.IdentityConflict)) }
                 throw ConnectionRejectedException("Устройство с таким id уже подключено")
             }
+            joined = true
             // Гость может отправить первое сообщение сразу после Welcome.
             // К этому моменту транспорт хоста уже подписан на сессию.
             session.send(Welcome(deviceName = deviceName.take(32), media = localMedia()))
@@ -491,8 +497,9 @@ class ConnectionManager(
                 established?.let { active ->
                     transport.remove(active.session)
                     // Поздний finally старой хост-попытки не должен рассылать
-                    // «гость вышел» участникам уже новой комнаты.
-                    if (attemptGeneration == generation) {
+                    // «гость вышел» участникам уже новой комнаты. Leave шлём
+                    // только тому, кто реально вошёл в состав (Join был выше).
+                    if (attemptGeneration == generation && joined) {
                         transport.broadcastSystem(dev.trainchat.proto.SystemEventKind.Leave, active.session.peer.value?.name)
                     }
                     bestEffort { active.session.close() }
@@ -695,6 +702,10 @@ class ConnectionManager(
             }
         }
         setFailure(kind = kind, message = message)
+        // Ошибка после start() (например, сбой Android Keystore в signingKey)
+        // не должна оставлять слушающий сокет/порт открытыми до следующего reset.
+        tcpServer?.close()
+        tcpServer = null
         hotspot.stop()
         wifiConnector.release()
         closeChannel()

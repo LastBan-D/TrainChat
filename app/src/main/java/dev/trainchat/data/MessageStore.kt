@@ -6,6 +6,7 @@ import android.security.keystore.KeyProperties
 import dev.trainchat.chat.HistoryLoad
 import dev.trainchat.chat.PagedMessageStore
 import dev.trainchat.chat.PendingChanges
+import dev.trainchat.chat.StoredUnreadMetadata
 import dev.trainchat.diag.DiagnosticsLog
 import dev.trainchat.model.ChatMessage
 import dev.trainchat.model.hasIncompleteImage
@@ -358,7 +359,8 @@ class EncryptedMessageStore internal constructor(
     private val listFiles: (File) -> Array<File>? = { directory -> directory.listFiles() },
     /** Шов регрессии гонки: вызывается, когда staging уже виден перечислению. */
     private val onStagingCreated: (File) -> Unit = {},
-) : PagedMessageStore {
+) : PagedMessageStore,
+    StoredUnreadMetadata {
 
     /** Production stores use one encrypted file per room and migrate the old history.enc lazily. */
     constructor(context: Context) : this(
@@ -675,6 +677,17 @@ class EncryptedMessageStore internal constructor(
         if (roomId in failedRooms) return null
         return try {
             store.unreadCount(roomId)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    @Synchronized
+    override fun unreadIncompleteCount(roomId: String): Int? {
+        val store = bounded ?: return null
+        if (roomId in failedRooms) return null
+        return try {
+            store.unreadIncompleteCount(roomId)
         } catch (_: Exception) {
             null
         }

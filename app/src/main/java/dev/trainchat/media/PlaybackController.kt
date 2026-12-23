@@ -38,6 +38,11 @@ object PlaybackController {
     @Volatile
     private var session: MediaSession? = null
 
+    /** Last start offset passed to a fresh [submit] request; test-visible. */
+    @Volatile
+    internal var lastSubmittedStartPositionMs: Long = 0L
+        private set
+
     @Volatile
     var onStopRequested: (() -> Unit)? = null
 
@@ -60,6 +65,15 @@ object PlaybackController {
     /** Content generation that reached readiness for the current player/item. */
     private val _preparedContent = MutableStateFlow<PreparedContent?>(null)
     val preparedContent: StateFlow<PreparedContent?> = _preparedContent.asStateFlow()
+
+    /** Confirmed content identity passed with the last accepted [submit]. */
+    private data class SubmittedIdentity(
+        val uri: String,
+        val contentRevision: String?,
+        val sha256: String?,
+    )
+
+    private var submittedIdentity: SubmittedIdentity? = null
 
     /** True after the active item failed to prepare; cleared by retry or replacement. */
     private val _playbackError = MutableStateFlow(false)
@@ -96,6 +110,8 @@ object PlaybackController {
         contentGeneration: Long,
         title: String? = null,
         startPositionMs: Long = 0L,
+        contentRevision: String? = null,
+        sha256: String? = null,
     ): Boolean = synchronized(this) {
         if (instance !== player) return false
         val token = nextPlayerToken
@@ -115,10 +131,16 @@ object PlaybackController {
             )
             .build()
         _submittedContent.value = PreparedContent(uri, contentGeneration)
+        submittedIdentity = SubmittedIdentity(
+            uri = uri,
+            contentRevision = contentRevision,
+            sha256 = sha256?.trim()?.lowercase()?.takeIf { it.isNotBlank() },
+        )
         _preparedContent.value = null
         _playbackError.value = false
         _frameGeneration.value += 1
         player.setMediaItem(mediaItem)
+        lastSubmittedStartPositionMs = startPositionMs.coerceAtLeast(0L)
         if (startPositionMs > SOLO_RESUME_MIN_MS) player.seekTo(startPositionMs)
         player.prepare()
         true
@@ -165,11 +187,13 @@ object PlaybackController {
             instance = player
             _playerToken.value = token
             _submittedContent.value = null
+            submittedIdentity = null
             _preparedContent.value = null
             _playbackError.value = false
             _frameGeneration.value += 1
             player.addListener(readinessListener(player, token))
             _player.value = player
+            lastSubmittedStartPositionMs = 0L
             player
         }
     }
@@ -251,11 +275,32 @@ object PlaybackController {
     fun peek(): ExoPlayer? = instance
 
     private fun saveSoloResumePosition(player: ExoPlayer) {
-        val uri = MovieSelectionStore.uri.value?.toString() ?: return
+        val submitted = _submittedContent.value
+        val selectedUri = MovieSelectionStore.uri.value?.toString()
+        val identity = if (submitted != null &&
+            submitted.uri == selectedUri &&
+            submitted.contentGeneration == MovieSelectionStore.contentGeneration.value
+        ) {
+            // Same content generation is still selected: use its latest confirmed
+            // revision/hash (they can be learned after submit). During a hash
+            // revalidation the current hash is null — keep the last confirmed one
+            // of this submitted content instead of relabelling it as unknown.
+            val previousIdentity = submittedIdentity?.takeIf { it.uri == submitted.uri }
+            SubmittedIdentity(
+                uri = submitted.uri,
+                contentRevision = MovieSelectionStore.contentRevision.value,
+                sha256 = MovieSelectionStore.info.value?.sha256 ?: previousIdentity?.sha256,
+            )
+        } else {
+            submittedIdentity
+        }
+        val uri = identity?.uri ?: selectedUri ?: return
         val duration = runCatching { player.duration }.getOrDefault(0L)
         val position = runCatching { player.currentPosition }.getOrDefault(0L)
         val save = if (duration > 0 && position < duration - 5_000L) position else 0L
-        SettingsStore.setResumePosition(uri, save, MovieSelectionStore.contentRevision.value)
+        val revision = identity?.contentRevision ?: MovieSelectionStore.contentRevision.value
+        val sha = if (identity != null) identity.sha256 else MovieSelectionStore.info.value?.sha256
+        SettingsStore.setResumePosition(uri, save, revision, sha)
     }
 
     /** Освобождает ExoPlayer и MediaSession; повторный вызов безопасен. */
@@ -271,11 +316,13 @@ object PlaybackController {
             instance = null
             readiness.retirePlayer(nextPlayerToken)
             _submittedContent.value = null
+            submittedIdentity = null
             _preparedContent.value = null
             _playbackError.value = false
             _frameGeneration.value += 1
             _playerToken.value = 0L
             _player.value = null
+            lastSubmittedStartPositionMs = 0L
             _generation.value += 1
         }
         runCatching { oldSession?.release() }

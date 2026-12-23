@@ -9,6 +9,7 @@ import dev.trainchat.diag.DiagnosticsLog
 import dev.trainchat.media.MovieSelectionStore
 import dev.trainchat.media.PlaybackController
 import dev.trainchat.media.RemoteControlGuard
+import dev.trainchat.proto.MediaInfo
 import dev.trainchat.proto.PlaybackAction
 import dev.trainchat.proto.mediaSyncAllowed
 import dev.trainchat.sync.MAX_POSITION_MS
@@ -38,13 +39,17 @@ internal class SyncCoordinator(
     )
 
     private fun mediaAllowed(peerId: String? = null, player: ExoPlayer? = PlaybackController.peek()): Boolean {
-        if (player == null || !preparedForCurrent(player)) return false
+        val prepared = player != null && preparedForCurrent(player)
         val remote = if (connection.isHost) {
             if (peerId != null) connection.mediaForPeer(peerId) else connection.peer.value?.media
         } else {
             connection.peer.value?.media
         }
-        return mediaSyncAllowed(MovieSelectionStore.info.value, remote)
+        return syncMediaAllowed(
+            isPrepared = prepared,
+            local = MovieSelectionStore.info.value,
+            remote = remote,
+        )
     }
 
     private fun restoreNormalSpeed(player: ExoPlayer?) {
@@ -98,9 +103,7 @@ internal class SyncCoordinator(
         // from the app-scope coordinator after SystemUI/notification stopped it.
         scope.launch {
             PlaybackController.player.collect { player ->
-                if (player == null || (activePlayer != null && activePlayer !== player)) {
-                    activePlayer = null
-                }
+                activePlayer = resolveActivePlayer(activePlayer, player)
             }
         }
 
@@ -119,8 +122,8 @@ internal class SyncCoordinator(
                     return@collect
                 }
                 val duration = runCatching { player.duration }.getOrDefault(0L)
-                val maxPosition = if (duration > 0) duration.coerceAtMost(MAX_POSITION_MS) else MAX_POSITION_MS
-                val safePosition = command.positionMs.coerceIn(0L, maxPosition)
+                val maxPosition = maxSyncPosition(duration)
+                val safePosition = clampSyncCommandPosition(command.positionMs, maxPosition)
                 RemoteControlGuard.markRemoteChange(
                     safePosition,
                     kind = if (command.action == PlaybackAction.SEEK) {
@@ -151,8 +154,15 @@ internal class SyncCoordinator(
                 bestEffort {
                     sync.publish(
                         // Publish the clamped position actually held by the player;
-                        // SEEK is clamped to the known duration above.
-                        positionMs = player.currentPosition.coerceIn(0L, maxPosition),
+                        // SEEK is clamped to the known duration above. Right after
+                        // player.seekTo() currentPosition may still be the old
+                        // masking position, so SEEK publishes the verified target.
+                        positionMs = publishedSyncPosition(
+                            action = command.action,
+                            safePosition = safePosition,
+                            currentPositionMs = player.currentPosition,
+                            maxPositionMs = maxPosition,
+                        ),
                         playing = playbackIntent(player),
                     )
                 }
@@ -344,3 +354,35 @@ internal fun playbackIntent(player: ExoPlayer?): Boolean = player != null &&
     player.currentMediaItem != null &&
     player.playWhenReady &&
     player.playbackState != Player.STATE_ENDED
+
+/** Upper bound for a remote playback command position for a media duration. */
+internal fun maxSyncPosition(durationMs: Long): Long = if (durationMs > 0) durationMs.coerceAtMost(MAX_POSITION_MS) else MAX_POSITION_MS
+
+internal fun clampSyncCommandPosition(positionMs: Long, maxPositionMs: Long): Long = positionMs.coerceIn(0L, maxPositionMs)
+
+/**
+ * Position published after applying a guest command. SEEK publishes the target
+ * passed to seekTo() instead of a possibly stale player.currentPosition.
+ */
+internal fun publishedSyncPosition(
+    action: PlaybackAction,
+    safePosition: Long,
+    currentPositionMs: Long,
+    maxPositionMs: Long,
+): Long = if (action == PlaybackAction.SEEK) {
+    safePosition.coerceIn(0L, maxPositionMs)
+} else {
+    currentPositionMs.coerceIn(0L, maxPositionMs)
+}
+
+internal fun syncMediaAllowed(
+    isPrepared: Boolean,
+    local: MediaInfo?,
+    remote: MediaInfo?,
+): Boolean = isPrepared && mediaSyncAllowed(local, remote)
+
+/** Drops the tracked active player when it was released or replaced. */
+internal fun resolveActivePlayer(current: ExoPlayer?, observed: ExoPlayer?): ExoPlayer? {
+    val replaced = current != null && current !== observed
+    return if (observed == null || replaced) null else current
+}

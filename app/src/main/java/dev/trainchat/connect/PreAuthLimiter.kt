@@ -54,6 +54,13 @@ internal class PreAuthLimiter(
     @Synchronized
     fun activeFor(ip: String?): Int = activeByIp[ip ?: UNKNOWN_IP] ?: 0
 
+    /** Сброс счётчиков при завершении/перезапуске хостинга (disconnect/reset). */
+    @Synchronized
+    fun reset() {
+        activeByIp.clear()
+        activeTotal = 0
+    }
+
     companion object {
         /**
          * Общий pre-auth лимит. Меньше MAX_CONCURRENT_SESSIONS (8): даже если

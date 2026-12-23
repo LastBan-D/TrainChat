@@ -82,6 +82,9 @@ class ChatRepository(
     private val currentPeerKey: () -> String? = { null },
     /** Full 256-bit room binding used in signed payloads (empty -> short history room id). */
     private val signingRoomId: () -> String = { "" },
+    /** Test seam: suspends activation after the page is read and before it is published. */
+    @get:VisibleForTesting
+    internal val activationGate: (suspend () -> Unit)? = null,
 ) : ChatNotificationState {
     init {
         require(maxTrackedIds > 0) { "maxTrackedIds должен быть положительным" }
@@ -141,11 +144,16 @@ class ChatRepository(
         isConnected = isConnected,
         expectedRoom = expectedRoom,
         persistDebounceMs = persistDebounceMs,
+        activationGate = activationGate,
         host = object : HistoryPersistence.Host {
             override fun onRoomSwitched(room: String) {
                 // Подписи привязаны к комнате: транспорт проверяет их тем же id.
-                transport.setRoomId(room)
-                (transport as? SwitchableTransport)?.setSigningRoomId(signingRoomId().ifBlank { room })
+                val signing = signingRoomId().ifBlank { room }
+                if (transport is SwitchableTransport) {
+                    transport.setRoomBinding(room, signing)
+                } else {
+                    transport.setRoomId(room)
+                }
                 lastTypingSentAt = -10_000L
                 _messages.value = emptyList()
                 _unread.value = 0
@@ -246,6 +254,10 @@ class ChatRepository(
             }
 
             override suspend fun <T> withStateLock(block: suspend () -> T): T = stateMutex.withLock { block() }
+
+            override fun onHistoryRevisionChanged() {
+                historyRevision += 1
+            }
         },
     )
 
@@ -330,9 +342,11 @@ class ChatRepository(
                 } else {
                     inbox.removePendingImage(id)
                 }
-                // Удаление непрочитанного входящего обязано снять бейдж.
+                // Удаление непрочитанного входящего обязано снять бейдж. В pending-режиме
+                // сырой stored-статус может быть уже логически прочитан room-wide markRead,
+                // поэтому пересчитываем остаток от модели «стор + overlay».
                 if (target?.isUnreadIncoming() == true) {
-                    _unread.value = (_unread.value - 1).coerceAtLeast(0)
+                    _unread.value = unreadAfterRemoval(session.roomId, session.generation, target)
                 }
                 true
             }
@@ -469,8 +483,11 @@ class ChatRepository(
         val room = session.roomId ?: return null
         // In pending mode an overlay record may carry a newer edit/reaction/photo
         // for a row outside the loaded window; merge it over the authoritative base
-        // so stored Read status and a completed attachment are never lost.
-        val pending = history.findPendingRecord(room, session.generation, id)
+        // so stored Read status and a completed attachment are never lost. A
+        // tombstone hides the stored row just like a deferred delete.
+        val pendingState = history.findPendingRecord(room, session.generation, id)
+        if (pendingState?.deleted == true) return null
+        val pending = pendingState?.message
         val paged = store?.pagedStoreOrNull
         val stored = if (paged != null) {
             withContext(storageDispatcher) { paged.findById(room, id) }
@@ -835,6 +852,7 @@ class ChatRepository(
                     .mapNotNull { message -> message.senderId?.takeIf { it.isNotBlank() }?.let { message.id to it } }
                 val readIds = complete.map { it.id }.toSet()
                 val next = _messages.value.map { if (it.id in readIds) it.copy(status = MessageStatus.Read) else it }
+                val markAll = complete.size == toAck.size
                 if (
                     !commitChange(
                         session,
@@ -842,14 +860,23 @@ class ChatRepository(
                         upserts = next.filter { it.id in readIds },
                         // Room-wide только если исключённых неполных фото нет:
                         // иначе overlay на flush пометил бы и их.
-                        markAllRead = complete.size == toAck.size,
+                        markAllRead = markAll,
                         markReadIds = readIds,
                     )
                 ) {
                     return@withLock null
                 }
                 _messages.value = next
-                _unread.value = _messages.value.count { it.isUnreadIncoming() }
+                _unread.value = if (paged != null) {
+                    val activeRoom = room.orEmpty()
+                    history.pendingUnreadCount(activeRoom, session.generation) ?: if (markAll) {
+                        next.count { it.isUnreadIncoming() }
+                    } else {
+                        (_unread.value - readIds.size).coerceAtLeast(0)
+                    }
+                } else {
+                    _messages.value.count { it.isUnreadIncoming() }
+                }
                 room to ackTargets
             }
         }
@@ -1024,7 +1051,9 @@ class ChatRepository(
         // Pending/overlay-режим: очередь может лежать и в базовом хранилище, и
         // в окне. Объединяем оба источника, не теряя записи до публикации истории.
         (inMemoryIds + storedIds).distinct().forEach { id ->
-            if (isCurrentSession(session)) retryInSession(id, session, manual = false)
+            if (isCurrentSession(session)) {
+                retryInSession(id, session, manual = false, sinceMillis = sinceMillis)
+            }
         }
     }
 
@@ -1039,6 +1068,7 @@ class ChatRepository(
         id: String,
         session: ChatSessionSnapshot,
         manual: Boolean,
+        sinceMillis: Long = 0L,
     ): Boolean {
         if (!isCurrentSession(session)) return false
         val found = findMessageInSession(session, id) ?: return false
@@ -1057,8 +1087,9 @@ class ChatRepository(
         val recipient = currentPeerKey()
         if (found.recipientKey == null) {
             // Legacy record without queue ownership: manual retry may assign the
-            // current peer, but automatic retry never forwards it to a live peer.
-            if (!manual && recipient != null) return false
+            // current peer. Automatic retry may forward it only when it was queued
+            // inside the current session boundary; older legacy rows stay manual.
+            if (!manual && recipient != null && found.sentAtMillis < sinceMillis) return false
         } else if (recipient == null || found.recipientKey != recipient) {
             return false
         }
@@ -1163,16 +1194,54 @@ class ChatRepository(
             }
         }
         return stateMutex.withLock {
-            if (!isCurrentSession(session)) return@withLock false
+            if (!isCurrentSession(session)) {
+                // The room switched while a confirmed peer delete was in flight:
+                // still remove the record from the persisted history of the
+                // original room/generation instead of leaving a ghost there.
+                val originalRoom = session.roomId ?: return@withLock false
+                val deleted = history.deleteFromInactiveRoom(originalRoom, id)
+                if (deleted && roomId == originalRoom) {
+                    val removed = _messages.value.firstOrNull { it.id == id }
+                    if (removed != null) {
+                        _messages.value = _messages.value.filterNot { it.id == id }
+                        inbox.removePendingImage(id)
+                        if (removed.isUnreadIncoming()) {
+                            _unread.value = unreadAfterRemoval(originalRoom, historyGeneration, removed)
+                        }
+                    }
+                    historyRevision += 1
+                }
+                return@withLock deleted
+            }
             val before = _messages.value
+            val target = findMessageInSession(session, id)
             val next = before.filterNot { it.id == id }
             if (!commitChange(session, next, deletes = setOf(id))) return@withLock false
             if (before.any { it.id == id }) _messages.value = next
             inbox.removePendingImage(id)
-            if (!current.isMine && current.isUnreadIncoming()) {
-                _unread.value = (_unread.value - 1).coerceAtLeast(0)
+            if (target?.isUnreadIncoming() == true) {
+                _unread.value = unreadAfterRemoval(session.roomId, session.generation, target)
             }
             true
+        }
+    }
+
+    private suspend fun unreadAfterRemoval(
+        room: String?,
+        generation: Int,
+        removed: ChatMessage?,
+    ): Int {
+        val paged = store?.pagedStoreOrNull
+        if (paged != null && room != null) {
+            val currentGeneration = room == roomId && generation == historyGeneration
+            if (currentGeneration && history.isPendingMode()) {
+                history.pendingUnreadCount(room, generation)?.let { return it }
+            }
+        }
+        return if (removed?.isUnreadIncoming() == true) {
+            (_unread.value - 1).coerceAtLeast(0)
+        } else {
+            _unread.value
         }
     }
 
