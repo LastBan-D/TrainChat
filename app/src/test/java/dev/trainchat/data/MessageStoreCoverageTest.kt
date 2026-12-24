@@ -1,0 +1,557 @@
+package dev.trainchat.data
+
+import dev.trainchat.chat.HistoryLoad
+import dev.trainchat.diag.DiagnosticsLog
+import dev.trainchat.model.ChatMessage
+import dev.trainchat.model.MessageStatus
+import java.io.File
+import java.security.MessageDigest
+import java.security.UnrecoverableKeyException
+import javax.crypto.AEADBadTagException
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+
+class MessageStoreCoverageTest {
+    @get:Rule
+    val folder = TemporaryFolder()
+
+    private val json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+    }
+
+    private val legacyFile get() = File(folder.root, "history.enc")
+    private val roomDirectory get() = File(folder.root, "chat-history")
+
+    @Before
+    fun setUp() {
+        DiagnosticsLog.clear()
+        resetSaveFailureThrottle()
+    }
+
+    @After
+    fun tearDown() {
+        DiagnosticsLog.clear()
+        resetSaveFailureThrottle()
+        folder.root.deleteRecursively()
+    }
+
+    private fun resetSaveFailureThrottle() {
+        val classes = listOfNotNull(
+            EncryptedMessageStore::class.java,
+            runCatching { Class.forName("dev.trainchat.data.EncryptedMessageStore\$Companion") }.getOrNull(),
+        )
+        for (clazz in classes) {
+            val instance = runCatching {
+                clazz.getDeclaredField("INSTANCE").apply { isAccessible = true }.get(null)
+            }.getOrNull()
+            for (field in clazz.declaredFields) {
+                if (field.name != "lastSaveErrorLogAt" && field.name != "suppressedSaveErrors") continue
+                field.isAccessible = true
+                val isStatic = java.lang.reflect.Modifier.isStatic(field.modifiers)
+                val target = if (isStatic) null else instance ?: continue
+                when (field.type) {
+                    Long::class.javaPrimitiveType -> field.setLong(target, 0L)
+                    Int::class.javaPrimitiveType -> field.setInt(target, 0)
+                    else -> continue
+                }
+            }
+        }
+    }
+
+    private fun message(
+        id: String,
+        isMine: Boolean = false,
+        status: MessageStatus = MessageStatus.Delivered,
+        sentAt: Long = 1_000L,
+        senderId: String? = "peer",
+        recipientKey: String? = null,
+        isSystem: Boolean = false,
+        imagePending: Boolean = false,
+        imageBase64: String? = null,
+    ) = ChatMessage(
+        id = id,
+        text = "text $id",
+        sentAtMillis = sentAt,
+        isMine = isMine,
+        status = status,
+        senderId = senderId,
+        recipientKey = recipientKey,
+        isSystem = isSystem,
+        imagePending = imagePending,
+        imageBase64 = imageBase64,
+    )
+
+    private class FakeCipher : HistoryFileCipher {
+        private val key: Byte = 0x5A
+        var failDecryptWith: Throwable? = null
+        var failEncrypt = false
+        var legacyFormat = false
+        var resetKeyCalls = 0
+        var encryptCalls = 0
+
+        override fun encrypt(plain: ByteArray): ByteArray {
+            encryptCalls += 1
+            if (failEncrypt) throw AEADBadTagException("injected encrypt failure")
+            return byteArrayOf(key) + plain.map { (it.toInt() xor 0x5A).toByte() }.toByteArray()
+        }
+
+        override fun decrypt(bytes: ByteArray): ByteArray {
+            failDecryptWith?.let { throw it }
+            if (bytes.isEmpty() || bytes[0] != key) throw AEADBadTagException("bad ciphertext")
+            return bytes.copyOfRange(1, bytes.size)
+                .map { (it.toInt() xor 0x5A).toByte() }
+                .toByteArray()
+        }
+
+        override fun needsRewrite(bytes: ByteArray): Boolean = legacyFormat
+
+        override fun resetKey() {
+            resetKeyCalls += 1
+        }
+    }
+
+    private fun store(
+        cipher: HistoryFileCipher = FakeCipher(),
+        boundedDir: File? = null,
+        readBytes: () -> ByteArray = { legacyFile.readBytes() },
+        listFiles: (File) -> Array<File>? = { it.listFiles() },
+        writer: AtomicFileWriter = AtomicFileWriter(),
+    ) = EncryptedMessageStore(
+        file = legacyFile,
+        cipher = cipher,
+        readBytes = readBytes,
+        roomDirectory = boundedDir,
+        listFiles = listFiles,
+        writer = writer,
+    )
+
+    private fun digest(value: String): String = MessageDigest.getInstance("SHA-256")
+        .digest(value.toByteArray(Charsets.UTF_8))
+        .joinToString("") { "%02x".format(it.toInt() and 0xFF) }
+
+    @Test
+    fun `non bounded store supports openRoom findById and returns null unread metadata`() {
+        val messages = listOf(message("a"), message("b", isMine = true, status = MessageStatus.Sent))
+        val store = store()
+        assertTrue(store.save("room-a", messages))
+
+        assertEquals(HistoryLoad.Loaded(messages), store.openRoom("room-a", 10))
+        assertEquals(HistoryLoad.Empty, store.loadOlder("room-a", 10L, 10))
+        assertEquals(message("a"), store.findById("room-a", "a"))
+        assertNull(store.findById("room-a", "missing"))
+        assertNull(store.unreadCount("room-a"))
+        assertNull(store.unreadIncompleteCount("room-a"))
+    }
+
+    @Test
+    fun `non bounded legacy format is rewritten in place on load`() {
+        val cipher = FakeCipher().apply { legacyFormat = true }
+        val messages = listOf(message("legacy"))
+        legacyFile.writeBytes(cipher.encrypt(json.encodeToString(encodeStored("room-a", messages)).toByteArray(Charsets.UTF_8)))
+        val encryptsBefore = cipher.encryptCalls
+
+        val loaded = store(cipher).loadOutcome("room-a")
+
+        assertEquals(HistoryLoad.Loaded(messages), loaded)
+        assertEquals("legacy file was rewritten", encryptsBefore + 1, cipher.encryptCalls)
+        assertTrue(legacyFile.exists())
+    }
+
+    @Test
+    fun `short encrypted payload is quarantined as corrupt`() {
+        val cipher = FakeCipher()
+        val short = cipher.encrypt("abc".toByteArray(Charsets.UTF_8))
+        legacyFile.writeBytes(short)
+
+        assertEquals(HistoryLoad.Error, store(cipher).loadOutcome("room-a"))
+        assertFalse(legacyFile.exists())
+        assertTrue(short.contentEquals(File(folder.root, "history.enc.bak").readBytes()))
+    }
+
+    @Test
+    fun `encrypted non array garbage is quarantined as corrupt`() {
+        val cipher = FakeCipher()
+        val garbage = "\"plain-string-that-is-not-a-valid-history-object\""
+        val encrypted = cipher.encrypt(garbage.toByteArray(Charsets.UTF_8))
+        assertTrue(encrypted.size >= EncryptedFileFormat.LEGACY_MIN_BYTES)
+        legacyFile.writeBytes(encrypted)
+
+        assertEquals(HistoryLoad.Error, store(cipher).loadOutcome("room-a"))
+        assertTrue(File(folder.root, "history.enc.bak").exists())
+    }
+
+    @Test
+    fun `encrypted legacy message array belongs to no room and stays untouched`() {
+        val cipher = FakeCipher()
+        val legacy = """[{"id":"old","text":"2.3.1","sentAtMillis":1}]""".toByteArray(Charsets.UTF_8)
+        val bytes = cipher.encrypt(legacy)
+        legacyFile.writeBytes(bytes)
+
+        assertEquals(HistoryLoad.Empty, store(cipher).loadOutcome("room-a"))
+        assertTrue(bytes.contentEquals(legacyFile.readBytes()))
+        assertFalse(File(folder.root, "history.enc.bak").exists())
+    }
+
+    @Test
+    fun `recoverable tmp copy restores a missing primary history file`() {
+        val cipher = FakeCipher()
+        val messages = listOf(message("tmp-only"))
+        val store = store(cipher)
+        assertTrue(store.save("room-a", messages))
+        val tmp = File(folder.root, "history.enc.tmp")
+        assertTrue(legacyFile.renameTo(tmp))
+
+        assertEquals(HistoryLoad.Loaded(messages), store(cipher).loadOutcome("room-a"))
+        assertFalse(tmp.exists())
+        assertTrue(legacyFile.exists())
+    }
+
+    @Test
+    fun `corrupt primary history recovers from tmp copy after reading primary through seam`() {
+        val cipher = FakeCipher()
+        val messages = listOf(message("recovered"))
+        assertTrue(store(cipher).save("room-a", messages))
+        val goodBytes = legacyFile.readBytes()
+        val tmp = File(folder.root, "history.enc.tmp")
+        tmp.writeBytes(goodBytes)
+        legacyFile.writeBytes(byteArrayOf(1, 2, 3))
+
+        var primaryReads = 0
+        val store = store(cipher, readBytes = {
+            primaryReads += 1
+            legacyFile.readBytes()
+        })
+
+        assertEquals(HistoryLoad.Loaded(messages), store.loadOutcome("room-a"))
+        assertEquals(1, primaryReads)
+        assertFalse(tmp.exists())
+        assertTrue(goodBytes.contentEquals(legacyFile.readBytes()))
+    }
+
+    @Test
+    fun `pending changes with only tmp write sidecar return empty`() {
+        val cipher = FakeCipher()
+        val store = store(cipher)
+        assertTrue(store.savePending("room-a", listOf(message("p1"))))
+        val sidecar = File(folder.root, "history-${digest("room-a")}.pending.enc.tmp.write")
+        assertTrue(File(folder.root, "history-${digest("room-a")}.pending.enc").renameTo(sidecar))
+
+        assertEquals(emptyList<ChatMessage>(), store.loadPending("room-a"))
+        assertTrue(sidecar.exists())
+    }
+
+    @Test
+    fun `pending changes recover from tmp copy`() {
+        val cipher = FakeCipher()
+        val messages = listOf(message("pending-tmp"))
+        val store = store(cipher)
+        assertTrue(store.savePending("room-a", messages))
+        val pending = File(folder.root, "history-${digest("room-a")}.pending.enc")
+        val tmp = File(folder.root, pending.name + ".tmp")
+        assertTrue(pending.renameTo(tmp))
+
+        assertEquals(messages, store.loadPending("room-a"))
+        assertFalse(tmp.exists())
+        assertTrue(pending.exists())
+    }
+
+    @Test
+    fun `pending changes of another room return empty`() {
+        val store = store()
+        assertTrue(store.savePending("room-a", listOf(message("p1"))))
+
+        assertEquals(dev.trainchat.chat.PendingChanges(), store.loadPendingChanges("room-b"))
+        assertEquals(emptyList<ChatMessage>(), store.loadPending("room-b"))
+    }
+
+    @Test
+    fun `truncated pending file returns null and logs a read failure`() {
+        val cipher = FakeCipher()
+        File(folder.root, "history-${digest("room-a")}.pending.enc")
+            .writeBytes(cipher.encrypt("short".toByteArray(Charsets.UTF_8)))
+
+        assertNull(store(cipher).loadPendingChanges("room-a"))
+        assertTrue(DiagnosticsLog.asText().contains("ожидающие записи"))
+    }
+
+    @Test
+    fun `invalid pending json returns null`() {
+        val cipher = FakeCipher()
+        val invalid = "\"not-an-object-but-long-enough-to-reach-pending-json-decoding\""
+        val encrypted = cipher.encrypt(invalid.toByteArray(Charsets.UTF_8))
+        assertTrue(encrypted.size >= EncryptedFileFormat.LEGACY_MIN_BYTES)
+        File(folder.root, "history-${digest("room-a")}.pending.enc")
+            .writeBytes(encrypted)
+
+        assertNull(store(cipher).loadPending("room-a"))
+        assertTrue(File(folder.root, "history-${digest("room-a")}.pending.enc.bak").exists())
+    }
+
+    @Test
+    fun `pending changes roundtrip all fields including readIds`() {
+        val store = store()
+        val messages = listOf(message("p1"))
+        val changes = dev.trainchat.chat.PendingChanges(
+            messages = messages,
+            deletedIds = setOf("d1", "d2"),
+            markAllRead = true,
+            readIds = setOf("r1"),
+        )
+
+        assertTrue(store.savePendingChanges("room-a", changes))
+
+        assertEquals(changes, store.loadPendingChanges("room-a"))
+    }
+
+    @Test
+    fun `clear pending fails when the pending file cannot be deleted`() {
+        val store = store()
+        val pendingDir = File(folder.root, "history-${digest("room-a")}.pending.enc")
+        assertTrue(pendingDir.mkdirs())
+        File(pendingDir, "keep").writeText("keep")
+
+        assertFalse(store.clearPending("room-a"))
+        assertTrue(pendingDir.exists())
+    }
+
+    @Test
+    fun `failedRooms short circuit bounded mutations and queries`() {
+        assertTrue(store(FakeCipher(), boundedDir = roomDirectory).save("room-a", listOf(message("seed"))))
+        val cipher = FakeCipher().apply { failDecryptWith = IllegalStateException("read failure") }
+        val store = store(cipher, boundedDir = roomDirectory)
+
+        assertEquals(HistoryLoad.Error, store.loadOutcome("room-a"))
+        assertFalse(store.save("room-a", listOf(message("new"))))
+        assertFalse(store.upsertMessages("room-a", listOf(message("new"))))
+        assertFalse(store.deleteMessages("room-a", setOf("old")))
+        assertFalse(store.markAllRead("room-a"))
+        assertFalse(store.markRead("room-a", setOf("old")))
+        assertNull(store.findById("room-a", "old"))
+        assertEquals(emptyList<ChatMessage>(), store.findRetryableMine("room-a", 0L))
+        assertEquals(emptyList<Pair<String, String>>(), store.findReadReceiptTargets("room-a"))
+        assertNull(store.unreadCount("room-a"))
+        assertNull(store.unreadIncompleteCount("room-a"))
+    }
+
+    @Test
+    fun `lost key exception in bounded store triggers key reset on clear`() {
+        assertTrue(store(FakeCipher(), boundedDir = roomDirectory).save("room-a", listOf(message("seed"))))
+        val cipher = FakeCipher().apply { failDecryptWith = UnrecoverableKeyException("key invalidated") }
+        val store = store(cipher, boundedDir = roomDirectory)
+
+        assertEquals(HistoryLoad.Error, store.loadOutcome("room-a"))
+        assertEquals(0, cipher.resetKeyCalls)
+        assertTrue(store.clear())
+        assertEquals(1, cipher.resetKeyCalls)
+    }
+
+    @Test
+    fun `out of memory error while reading bounded history is reported as error`() {
+        assertTrue(store(FakeCipher(), boundedDir = roomDirectory).save("room-a", listOf(message("seed"))))
+        val cipher = FakeCipher().apply { failDecryptWith = OutOfMemoryError("injected") }
+        val store = store(cipher, boundedDir = roomDirectory)
+
+        assertEquals(HistoryLoad.Error, store.loadOutcome("room-a"))
+        assertFalse(store.save("room-a", listOf(message("new"))))
+    }
+
+    @Test
+    fun `non bounded upsert merges existing rows and appends new ones`() {
+        val store = store()
+        assertTrue(store.save("room-a", listOf(message("a"), message("b"))))
+
+        assertTrue(store.upsertMessages("room-a", listOf(message("a").copy(text = "updated"), message("c"))))
+
+        val loaded = store.load("room-a")
+        assertEquals(listOf("a", "b", "c"), loaded.map { it.id })
+        assertEquals("updated", loaded.first().text)
+    }
+
+    @Test
+    fun `non bounded delete removes selected messages`() {
+        val store = store()
+        assertTrue(store.save("room-a", listOf(message("a"), message("b"))))
+
+        assertTrue(store.deleteMessages("room-a", setOf("a")))
+
+        assertEquals(listOf("b"), store.load("room-a").map { it.id })
+    }
+
+    @Test
+    fun `non bounded mark all read skips mine system incomplete and already read`() {
+        val store = store()
+        val messages = listOf(
+            message("incoming", status = MessageStatus.Delivered),
+            message("mine", isMine = true, status = MessageStatus.Delivered),
+            message("system", isSystem = true, status = MessageStatus.Delivered),
+            message("incomplete", imagePending = true, status = MessageStatus.Delivered),
+            message("already", status = MessageStatus.Read),
+        )
+        assertTrue(store.save("room-a", messages))
+
+        assertTrue(store.markAllRead("room-a"))
+        val loaded = store.load("room-a")
+        assertEquals(MessageStatus.Read, loaded.first { it.id == "incoming" }.status)
+        assertEquals(messages.drop(1), loaded.drop(1))
+    }
+
+    @Test
+    fun `non bounded mark read skips ineligible messages and handles empty ids`() {
+        val cipher = FakeCipher()
+        val store = store(cipher)
+        val messages = listOf(
+            message("incoming", status = MessageStatus.Delivered),
+            message("mine", isMine = true, status = MessageStatus.Delivered),
+            message("system", isSystem = true, status = MessageStatus.Delivered),
+            message("incomplete", imagePending = true, status = MessageStatus.Delivered),
+            message("already", status = MessageStatus.Read),
+        )
+        assertTrue(store.save("room-a", messages))
+        val encryptsBefore = cipher.encryptCalls
+        assertTrue("empty id set needs no write", store.markRead("room-a", emptySet()))
+        assertEquals(encryptsBefore, cipher.encryptCalls)
+
+        assertTrue(store.markRead("room-a", messages.map { it.id }.toSet()))
+        assertEquals(encryptsBefore + 1, cipher.encryptCalls)
+
+        val loaded = store.load("room-a")
+        assertEquals(MessageStatus.Read, loaded.first { it.id == "incoming" }.status)
+        assertEquals(messages.drop(1), loaded.drop(1))
+    }
+
+    @Test
+    fun `non bounded findRetryableMine honors time cutoff and recipient key`() {
+        val store = store()
+        val oldOtherRecipient = message("old-other", isMine = true, status = MessageStatus.Failed, sentAt = 100L, recipientKey = "peer-2")
+        val oldMatchingRecipient = message("old-match", isMine = true, status = MessageStatus.Sent, sentAt = 100L, recipientKey = "peer-1")
+        val recent = message("recent", isMine = true, status = MessageStatus.Delivered, sentAt = 2_000L, recipientKey = null)
+        val read = message("read", isMine = true, status = MessageStatus.Read, sentAt = 2_000L, recipientKey = "peer-1")
+        val incoming = message("incoming", status = MessageStatus.Failed, sentAt = 2_000L, recipientKey = "peer-1")
+        assertTrue(store.save("room-a", listOf(oldOtherRecipient, oldMatchingRecipient, recent, read, incoming)))
+
+        assertEquals(
+            listOf("old-match", "recent"),
+            store.findRetryableMine("room-a", sinceMillis = 1_000L, recipientKey = "peer-1").map { it.id },
+        )
+        assertEquals(
+            listOf("recent"),
+            store.findRetryableMine("room-a", sinceMillis = 1_000L, recipientKey = null).map { it.id },
+        )
+    }
+
+    @Test
+    fun `non bounded findReadReceiptTargets skips blank null sender and incomplete photos`() {
+        val store = store()
+        val messages = listOf(
+            message("with-sender", status = MessageStatus.Read, senderId = "peer-1"),
+            message("null-sender", status = MessageStatus.Read, senderId = null),
+            message("blank-sender", status = MessageStatus.Read, senderId = "   "),
+            message("incomplete", status = MessageStatus.Read, senderId = "peer-2", imagePending = true),
+            message("mine", isMine = true, status = MessageStatus.Read, senderId = "me"),
+            message("system", status = MessageStatus.Read, senderId = "system", isSystem = true),
+            message("delivered", status = MessageStatus.Delivered, senderId = "peer-3"),
+        )
+        assertTrue(store.save("room-a", messages))
+
+        assertEquals(listOf("with-sender" to "peer-1"), store.findReadReceiptTargets("room-a"))
+    }
+
+    @Test
+    fun `saveSnapshotMutation refuses to write over unsupported or corrupt history`() {
+        val cipher = FakeCipher()
+        val future = cipher.encrypt(
+            json.encodeToString(encodeStored("room-a", emptyList(), schemaVersion = 77))
+                .toByteArray(Charsets.UTF_8),
+        )
+        legacyFile.writeBytes(future)
+
+        val store = store(cipher)
+        assertEquals(HistoryLoad.Unsupported(77), store.loadOutcome("room-a"))
+        assertFalse(store.upsertMessages("room-a", listOf(message("new"))))
+        assertFalse(store.deleteMessages("room-a", setOf("x")))
+        assertFalse(store.markAllRead("room-a"))
+        assertFalse(store.markRead("room-a", setOf("x")))
+        assertTrue(future.contentEquals(legacyFile.readBytes()))
+    }
+
+    @Test
+    fun `failed read allows a later successful read and save`() {
+        val seed = listOf(message("seed"))
+        assertTrue(store().save("room-a", seed))
+        var fail = true
+        val store = store(readBytes = { if (fail) throw java.io.IOException("disk") else legacyFile.readBytes() })
+
+        assertEquals(HistoryLoad.Error, store.loadOutcome("room-a"))
+        assertFalse(store.save("room-a", listOf(message("blocked"))))
+
+        fail = false
+        assertEquals(HistoryLoad.Loaded(seed), store.loadOutcome("room-a"))
+        assertTrue(store.save("room-a", listOf(message("ok"))))
+        assertEquals(listOf("ok"), store.load("room-a").map { it.id })
+    }
+
+    @Test
+    fun `clear fails when bounded root cannot be enumerated`() {
+        val store = store(
+            boundedDir = roomDirectory,
+            listFiles = { dir -> if (dir == roomDirectory) null else dir.listFiles() },
+        )
+        assertTrue(store.save("room-a", listOf(message("a"))))
+
+        assertFalse(store.clear())
+        assertEquals(listOf("a"), store.load("room-a").map { it.id })
+    }
+
+    @Test
+    fun `non bounded retryable and receipt queries return empty after failed read`() {
+        assertTrue(store().save("room-a", listOf(message("seed"))))
+        val store = store(readBytes = { throw java.io.IOException("disk") })
+
+        assertEquals(HistoryLoad.Error, store.loadOutcome("room-a"))
+        assertEquals(emptyList<ChatMessage>(), store.findRetryableMine("room-a", 0L, "peer"))
+        assertEquals(emptyList<Pair<String, String>>(), store.findReadReceiptTargets("room-a"))
+    }
+
+    @Test
+    fun `pending quarantine without primary returns null pending changes`() {
+        File(folder.root, "history-${digest("room-a")}.pending.enc.bak").writeBytes("quarantine".toByteArray())
+
+        assertNull(store().loadPendingChanges("room-a"))
+    }
+
+    @Test
+    fun `pending save failure reports false and keeps diagnostics`() {
+        val cipher = FakeCipher().apply { failEncrypt = true }
+
+        assertFalse(store(cipher).savePending("room-a", listOf(message("p"))))
+        assertFalse(File(folder.root, "history-${digest("room-a")}.pending.enc").exists())
+        assertTrue(DiagnosticsLog.asText().contains("не удалось сохранить комнату room-a"))
+    }
+
+    @Test
+    fun `repeated save failures are throttled in diagnostics`() {
+        val cipher = FakeCipher().apply { failEncrypt = true }
+        val store = store(cipher)
+
+        for (attempt in 0 until 3) {
+            assertFalse(store.save("room-a", listOf(message("m$attempt"))))
+        }
+
+        val saveLines = DiagnosticsLog.entries.value.filter { it.contains("не удалось сохранить комнату room-a") }
+        assertEquals(1, saveLines.size)
+        assertTrue(saveLines.single().contains("AEADBadTagException"))
+    }
+
+    private fun encodeStored(roomId: String, messages: List<ChatMessage>, schemaVersion: Int = CURRENT_HISTORY_SCHEMA): StoredHistory =
+        StoredHistory(roomId = roomId, messages = messages, schemaVersion = schemaVersion)
+}

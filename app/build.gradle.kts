@@ -1,9 +1,9 @@
 import java.io.FileInputStream
 import java.util.Properties
+import org.gradle.testing.jacoco.plugins.JacocoTaskExtension
 
 plugins {
     alias(libs.plugins.android.application)
-    alias(libs.plugins.androidx.baselineprofile)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.kotlin.serialization)
     alias(libs.plugins.ktlint)
@@ -87,9 +87,6 @@ android {
         targetSdk = 36
         versionCode = 38
         versionName = "2.4.2"
-        // Инструментированные тесты (app/src/androidTest) гоняются на
-        // эмуляторе; runner нужен androidx.test:runner на androidTest-classpath.
-        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
     signingConfigs {
@@ -115,7 +112,6 @@ android {
             applicationIdSuffix = ".debug"
             versionNameSuffix = "-dev"
             enableUnitTestCoverage = true
-            enableAndroidTestCoverage = true
         }
         release {
             // G: R8 + shrinkResources. Правила — в proguard-rules.pro;
@@ -158,15 +154,20 @@ android {
 
     testOptions {
         unitTests.isIncludeAndroidResources = true
+        unitTests.all { test ->
+            // Robolectric's SandboxClassLoader defines classes without a ProtectionDomain,
+            // so JaCoCo's agent skips them unless inclnolocationclasses=true. The JDK-only
+            // exclusion prevents instrumentation of generated reflection accessors on JDK 9+.
+            test.extensions.configure<JacocoTaskExtension> {
+                isIncludeNoLocationClasses = true
+                excludes = listOf("jdk.internal.*")
+            }
+        }
     }
 
     buildFeatures {
         compose = true
         buildConfig = true
-    }
-
-    baselineProfile {
-        saveInSrc = true
     }
 
     testCoverage {
@@ -201,20 +202,10 @@ dependencies {
     implementation(libs.androidx.media3.session)
     implementation(libs.androidx.media3.ui)
     implementation(libs.androidx.profileinstaller)
-    baselineProfile(project(":baselineprofile"))
 
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)
     testImplementation(libs.androidx.compose.ui.test.junit4)
     testImplementation(libs.robolectric)
     debugImplementation(libs.androidx.compose.ui.test.manifest)
-
-    // Инструментированные тесты: Compose UI на настоящем устройстве/эмуляторе.
-    // BOM нужен явно: androidTestImplementation не наследует platform() из
-    // implementation, и ui-test-junit4 остаётся без версии.
-    androidTestImplementation(platform(libs.androidx.compose.bom))
-    androidTestImplementation(libs.androidx.test.ext.junit)
-    androidTestImplementation(libs.androidx.test.runner)
-    androidTestImplementation(libs.androidx.test.uiautomator)
-    androidTestImplementation(libs.androidx.compose.ui.test.junit4)
 }

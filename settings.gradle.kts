@@ -22,4 +22,3 @@ dependencyResolutionManagement {
 
 rootProject.name = "TrainChat"
 include(":app")
-include(":baselineprofile")

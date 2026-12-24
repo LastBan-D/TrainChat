@@ -27,6 +27,10 @@ object GithubReleaseChecker {
     private val versionPattern = Regex("""^v?(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$""")
     private class InvalidReleaseException : Exception()
 
+    /** Test seam: replaces the HTTP connection factory without touching production defaults. */
+    @androidx.annotation.VisibleForTesting
+    internal var connectionFactory: (URL) -> HttpURLConnection = { it.openConnection() as HttpURLConnection }
+
     suspend fun check(currentVersion: String): VersionCheckResult = check(currentVersion, ::fetchLatest)
 
     @Suppress("ReturnCount") // Каждый исход ручной проверки маппится в отдельный понятный статус.
@@ -67,8 +71,7 @@ object GithubReleaseChecker {
     }.getOrNull()
 
     private suspend fun fetchLatest(): GithubRelease = withContext(Dispatchers.IO) {
-        val connection = URL("https://api.github.com/repos/LastBan-D/TrainChat/releases/latest")
-            .openConnection() as HttpURLConnection
+        val connection = connectionFactory(URL("https://api.github.com/repos/LastBan-D/TrainChat/releases/latest"))
         try {
             connection.requestMethod = "GET"
             connection.connectTimeout = 10_000

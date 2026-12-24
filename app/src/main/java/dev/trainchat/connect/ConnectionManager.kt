@@ -77,7 +77,7 @@ class ConnectionManager(
     },
     private val localAddressEntries: () -> List<LocalAddresses.Entry> = LocalAddresses::entries,
     private val sessionHistory: SessionHistory = SessionHistory.None,
-) {
+) : ConnectionStateView {
 
     private val appContext = context.applicationContext
 
@@ -136,7 +136,7 @@ class ConnectionManager(
     )
 
     private val _status = MutableStateFlow(ConnectionStatus.Idle)
-    val status: StateFlow<ConnectionStatus> = _status.asStateFlow()
+    override val status: StateFlow<ConnectionStatus> = _status.asStateFlow()
 
     private val _pairing = MutableStateFlow<PairingPayload?>(null)
     val pairing: StateFlow<PairingPayload?> = _pairing.asStateFlow()
@@ -151,23 +151,23 @@ class ConnectionManager(
 
     /** Последний QR, с которым работали: нужен для истории комнат. */
     private val _lastPayload = MutableStateFlow<PairingPayload?>(null)
-    val lastPayload: StateFlow<PairingPayload?> = _lastPayload.asStateFlow()
+    override val lastPayload: StateFlow<PairingPayload?> = _lastPayload.asStateFlow()
 
     private val _peer = MutableStateFlow<DeviceInfo?>(null)
-    val peer: StateFlow<DeviceInfo?> = _peer.asStateFlow()
+    override val peer: StateFlow<DeviceInfo?> = _peer.asStateFlow()
 
     private val _error = MutableStateFlow<String?>(null)
-    val error: StateFlow<String?> = _error.asStateFlow()
+    override val error: StateFlow<String?> = _error.asStateFlow()
 
     private val _failure = MutableStateFlow<ConnectionFailure?>(null)
-    val failure: StateFlow<ConnectionFailure?> = _failure.asStateFlow()
+    override val failure: StateFlow<ConnectionFailure?> = _failure.asStateFlow()
 
     val joinRequest: StateFlow<JoinRequest?> = peerApproval.current
 
     private val _localAddresses = MutableStateFlow<List<String>>(emptyList())
     val localAddresses: StateFlow<List<String>> = _localAddresses.asStateFlow()
 
-    val participants: StateFlow<List<Participant>>
+    override val participants: StateFlow<List<Participant>>
         get() = transport.participants
 
     @Volatile
@@ -176,7 +176,7 @@ class ConnectionManager(
     /** Поколение попытки: ответы старых корутин не портят новое состояние. */
     private var generation = 0
 
-    val isHost: Boolean
+    override val isHost: Boolean
         get() = roleOfSession == Role.HOST
 
     /** Media advertised by the authenticated host-side peer with this id. */
@@ -185,7 +185,7 @@ class ConnectionManager(
     /** Authenticated peer readiness requests for a fresh playback anchor. */
     val anchorRequests get() = transport.anchorRequests
 
-    val localParticipantId: String
+    override val localParticipantId: String
         get() = localDeviceId
 
     /**
@@ -245,10 +245,10 @@ class ConnectionManager(
         }
     }
 
-    fun join(payload: PairingPayload) = connectAsGuest(payload, manualHost = null)
+    override fun join(payload: PairingPayload) = connectAsGuest(payload, manualHost = null)
 
     /** Резервный путь: адрес хоста введён вручную. */
-    fun joinAt(payload: PairingPayload, address: String) = connectAsGuest(payload, manualHost = address.trim())
+    override fun joinAt(payload: PairingPayload, address: String) = connectAsGuest(payload, manualHost = address.trim())
 
     private fun connectAsGuest(payload: PairingPayload, manualHost: String?) {
         reset()
@@ -286,7 +286,7 @@ class ConnectionManager(
         }
     }
 
-    fun setLocalReady(ready: Boolean) {
+    override fun setLocalReady(ready: Boolean) {
         transport.setLocalReady(ready)
     }
 
@@ -304,7 +304,7 @@ class ConnectionManager(
      * Пользовательское закрытие комнаты: сначала отправляем собеседнику `Bye`,
      * чтобы он не пытался переподключаться к уже закрытой комнате.
      */
-    fun closeRoom() {
+    override fun closeRoom() {
         generation++
         val attemptGeneration = generation
         sessionHistory.clearLastSessionAsync()

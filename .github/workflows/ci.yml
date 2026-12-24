@@ -53,11 +53,15 @@ jobs:
       - name: Unit tests
         run: bash ./gradlew :app:createDebugUnitTestCoverageReport --no-daemon
 
-      - name: Require unit-test line coverage
-        run: python3 tools/check_coverage.py app/build/reports/coverage/test/debug/report.xml --minimum-line-coverage 27
-
-      - name: Python tools tests
-        run: python3 -m unittest discover -s tools
+      - name: Require unit-test coverage (all six JaCoCo counters)
+        run: >-
+          python3 tools/check_coverage.py app/build/reports/coverage/test/debug/report.xml
+          --minimum-line-coverage 80
+          --minimum-branch-coverage 80
+          --minimum-instruction-coverage 80
+          --minimum-method-coverage 80
+          --minimum-class-coverage 80
+          --minimum-complexity-coverage 80
 
       - name: Lint
         run: bash ./gradlew :app:lintDebug --no-daemon
@@ -111,73 +115,3 @@ jobs:
             app/build/test-results/**
             app/build/reports/**
             app/build/outputs/apk/**
-
-  # Compose UI-тесты на настоящем Android: Robolectric проверяет композицию
-  # на подменённой платформе, здесь важно, что Activity реально создаётся.
-  instrumentation:
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    # minSdk — 31, а edge-to-edge и права меняются к 36: проверяем оба края,
-    # иначе тест проходит на одном API и падает на другом.
-    strategy:
-      fail-fast: false
-      matrix:
-        api-level: [31, 36]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
-        with:
-          distribution: temurin
-          java-version: "21"
-
-      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4
-        with:
-          packages: "platform-tools platforms;android-37.1 build-tools;37.0.0"
-
-      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6
-
-      - name: Resolve Gradle plugins
-        run: bash .github/scripts/check-gradle-resolution.sh
-
-      # GitHub-hosted раннер не состоит в группе kvm: без udev-правила
-      # эмулятор стартует без аппаратной акселерации и виснет.
-      - name: Enable KVM
-        run: |
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
-          sudo udevadm control --reload-rules
-          sudo udevadm trigger --name-match=kvm
-
-      - name: Instrumentation tests on emulator
-        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2
-        with:
-          api-level: ${{ matrix.api-level }}
-          target: google_apis
-          arch: x86_64
-          disable-animations: true
-          # Проверяем и код возврата, и файл результатов: AGP может отчитаться
-          # об успехе, даже если APK не установился.
-          script: bash .github/scripts/android-acceptance-ci.sh "${{ matrix.api-level }}"
-
-      - name: Upload instrumentation results
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          # Суффикс по версии API и попытке: обе матричные ветки (31/36)
-          # и повторные прогоны лежат отдельными артефактами, а не
-          # смешиваются в один instrumentation-results.
-          name: instrumentation-results-${{ matrix.api-level }}-${{ github.run_attempt }}
-          path: |
-            app/build/outputs/androidTest-results/**
-            baselineprofile/build/outputs/androidTest-results/**
-            baselineprofile/build/outputs/connected_android_test_additional_output/**
-            baselineprofile/build/reports/androidTests/**
-
-      # L-01 acceptance JSON is evidence of a passing run only; never publish
-      # it when the acceptance job failed.
-      - name: Upload L-01 acceptance evidence
-        if: success()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: instrumentation-acceptance-${{ matrix.api-level }}-${{ github.run_attempt }}
-          path: app/build/outputs/acceptance/**

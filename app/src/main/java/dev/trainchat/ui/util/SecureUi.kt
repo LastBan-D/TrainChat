@@ -41,7 +41,6 @@ fun copySensitiveClipboard(context: Context, text: String, clearAfterMs: Long = 
     val label = context.getString(R.string.join_room_code_label)
     val token = SensitiveClipboardTimers.nextToken()
     val clip = ClipData.newPlainText(label, text)
-    val createdAt = clip.description.timestamp
     // ClipDescription extras exist since API 24 (minSdk 31), so both our token
     // and the sensitive hint are always attached. The platform redacts clipboard
     // previews from API 33+; older releases preserve extras for our own cleanup.
@@ -50,6 +49,9 @@ fun copySensitiveClipboard(context: Context, text: String, clearAfterMs: Long = 
         putString(CLIP_TOKEN_KEY, token)
     }
     manager.setPrimaryClip(clip)
+    // Some platform/shadow clipboard implementations refresh the timestamp in
+    // setPrimaryClip; track the timestamp that is actually stored in the clip.
+    val createdAt = manager.primaryClip?.description?.timestamp ?: clip.description.timestamp
     synchronized(sensitiveClipboardLock) {
         activeSensitiveClip = ActiveSensitiveClip(label = label, text = text, token = token, createdAt = createdAt)
     }

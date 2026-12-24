@@ -5,7 +5,7 @@ import android.net.Uri
 import androidx.media3.exoplayer.ExoPlayer
 import dev.trainchat.chat.ChatRepository
 import dev.trainchat.chat.SwitchableTransport
-import dev.trainchat.connect.ConnectionManager
+import dev.trainchat.connect.ConnectionStateView
 import dev.trainchat.data.LastSession
 import dev.trainchat.data.RoomHistoryEntry
 import dev.trainchat.data.RoomHistoryRepository
@@ -17,7 +17,7 @@ import dev.trainchat.sync.SyncEngine
 import kotlinx.coroutines.flow.StateFlow
 
 class HomeStateHolder(
-    val connection: ConnectionManager,
+    val connection: ConnectionStateView,
     val chat: ChatRepository,
     val lastSession: StateFlow<LastSession?>,
     private val savedSessionUsable: () -> Boolean,
@@ -26,7 +26,7 @@ class HomeStateHolder(
 }
 
 class RoomsStateHolder(
-    val connection: ConnectionManager,
+    val connection: ConnectionStateView,
     val history: StateFlow<List<RoomHistoryEntry>>,
     private val onClearHistory: () -> Unit,
 ) {
@@ -34,7 +34,7 @@ class RoomsStateHolder(
 }
 
 class LibraryStateHolder(
-    val connection: ConnectionManager,
+    val connection: ConnectionStateView,
     private val releaseMovieGrant: (String) -> Unit,
     private val onEnsureMovieSha: (Uri) -> Unit,
     private val onSelectPickedMovie: (Uri) -> Unit,
@@ -62,7 +62,7 @@ class LibraryStateHolder(
 /** Узкий UI-адаптер: все данные чата и соединения приходят из composition root. */
 class ChatStateStore(
     val repository: ChatRepository,
-    private val connection: ConnectionManager,
+    private val connection: ConnectionStateView,
     val transport: SwitchableTransport,
 ) {
     val messages get() = repository.messages
@@ -86,7 +86,7 @@ class ChatStateStore(
 /** Связанные с плеером зависимости экрана; транспорт и граф не читаются из UI. */
 class PlayerStateHolder(
     val chat: ChatStateStore,
-    val connection: ConnectionManager,
+    val connection: ConnectionStateView,
     val sync: SyncEngine,
     private val applyRemote: suspend (ExoPlayer) -> Unit,
 ) {
@@ -118,11 +118,11 @@ class PlayerStateHolder(
 }
 
 /** Состояние и действия Join-экрана, собранные в месте создания маршрута. */
-data class JoinStateHolder(val connection: ConnectionManager)
+data class JoinStateHolder(val connection: ConnectionStateView)
 
 /** Настройки экрана получают действия через holder, а не через AppGraph. */
 class SettingsStateHolder(
-    private val connection: ConnectionManager,
+    private val connection: ConnectionStateView,
     private val chat: ChatRepository,
 ) {
     val connectionStatus get() = connection.status
