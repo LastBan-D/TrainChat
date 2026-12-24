@@ -235,11 +235,13 @@ class JoinRoomScreenBranchesTest {
         compose.onNodeWithText(str(R.string.common_open_settings)).assertIsDisplayed()
 
         compose.activityRule.scenario.onActivity { activity ->
-            assertNotNull(
-                "initial wifi permission request must launch",
-                shadowOf(activity).getNextStartedActivityForResult(),
-            )
+            val started = shadowOf(activity).getNextStartedActivityForResult()
+            assertNotNull("initial wifi permission request must launch", started)
+            shadowOf(activity).receiveResult(started.intent, Activity.RESULT_CANCELED, null)
         }
+        compose.waitForIdle()
+        compose.onNodeWithText(str(R.string.join_wifi_permission_title)).assertIsDisplayed()
+
         compose.onNodeWithText(str(R.string.common_allow)).performClick()
         compose.waitForIdle()
         compose.activityRule.scenario.onActivity { activity ->
@@ -248,6 +250,8 @@ class JoinRoomScreenBranchesTest {
                 shadowOf(activity).getNextStartedActivityForResult(),
             )
         }
+        compose.onAllNodesWithText(str(R.string.join_checking_permissions)).assertCountEquals(1)
+        compose.onAllNodesWithText(str(R.string.join_wifi_permission_title)).assertCountEquals(0)
     }
 
     @Test
