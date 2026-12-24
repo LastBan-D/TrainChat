@@ -227,17 +227,27 @@ class JoinRoomScreenBranchesTest {
     }
 
     @Test
-    fun `resumed denied wifi permission shows permission card and allow returns to checking`() {
+    fun `resumed denied wifi permission shows permission card and allow relaunches request`() {
         val connection = FakeConnectionStateView(status = ConnectionStatus.Idle)
         render(connection)
         compose.onNodeWithText(str(R.string.join_wifi_permission_title)).assertIsDisplayed()
         compose.onAllNodesWithText(str(R.string.join_checking_permissions)).assertCountEquals(0)
         compose.onNodeWithText(str(R.string.common_open_settings)).assertIsDisplayed()
 
+        compose.activityRule.scenario.onActivity { activity ->
+            assertNotNull(
+                "initial wifi permission request must launch",
+                shadowOf(activity).getNextStartedActivityForResult(),
+            )
+        }
         compose.onNodeWithText(str(R.string.common_allow)).performClick()
         compose.waitForIdle()
-        compose.onAllNodesWithText(str(R.string.join_checking_permissions)).assertCountEquals(1)
-        compose.onAllNodesWithText(str(R.string.join_wifi_permission_title)).assertCountEquals(0)
+        compose.activityRule.scenario.onActivity { activity ->
+            assertNotNull(
+                "allow must launch a new wifi permission request",
+                shadowOf(activity).getNextStartedActivityForResult(),
+            )
+        }
     }
 
     @Test
