@@ -18,6 +18,7 @@ import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -350,6 +351,68 @@ class SyncEngineTest {
     }
 
     @Test
+    fun `in-flight anchor older than local action by host clock is ignored`() = runTest {
+        var now = 4_000_000_000L
+        val transport = FakeTransport()
+        val engine = SyncEngine(
+            transport = transport,
+            scope = backgroundScope,
+            isHost = { false },
+            clockNanos = { now },
+        )
+        engine.start()
+        engine.setPlaybackActive(true)
+        runCurrent()
+        val ping = transport.sent.filterIsInstance<Ping>().first()
+        transport.deliver(
+            Pong(nonce = ping.nonce, receivedAtNanos = ping.sentAtNanos, sentAtNanos = ping.sentAtNanos),
+        )
+        runCurrent()
+
+        engine.noteLocalChange()
+        // Anchor published by the host before our command reached it, arriving after noteLocalChange.
+        transport.deliver(
+            PlaybackAnchorMessage(positionMs = 60_000, hostTimeNanos = now - 500_000_000, playing = false),
+        )
+        runCurrent()
+        assertNull("stale in-flight anchor must not become authoritative", engine.remoteAnchor.value)
+        assertNull(engine.correctionFor(currentPositionMs = 5_000))
+
+        // The host's answer after processing the command is accepted.
+        now += 1_000_000_000
+        transport.deliver(
+            PlaybackAnchorMessage(positionMs = 65_000, hostTimeNanos = now, playing = false),
+        )
+        runCurrent()
+        assertEquals(65_000L, engine.correctionFor(currentPositionMs = 5_000)?.seekToMs)
+    }
+
+    @Test
+    fun `local pause hold ignores playing anchors until host confirms pause or user plays`() = runTest {
+        var now = 4_000_000_000L
+        val transport = FakeTransport()
+        val engine = SyncEngine(
+            transport = transport,
+            scope = backgroundScope,
+            isHost = { false },
+            clockNanos = { now },
+        )
+        engine.start()
+        runCurrent()
+
+        engine.holdLocalPause()
+        transport.deliver(PlaybackAnchorMessage(positionMs = 10_000, hostTimeNanos = now, playing = true))
+        runCurrent()
+        assertNull("playing anchor must not override local noisy/focus pause", engine.remoteAnchor.value)
+
+        now += 1_000_000_000
+        transport.deliver(PlaybackAnchorMessage(positionMs = 10_000, hostTimeNanos = now, playing = false))
+        runCurrent()
+        assertNotNull("host pause confirmation clears the hold", engine.remoteAnchor.value)
+        assertEquals(10_000L, engine.correctionFor(currentPositionMs = 0)?.seekToMs)
+    }
+
+    @Test
     fun `host publishes anchors`() = runTest {
         val transport = FakeTransport()
         val engine = SyncEngine(
@@ -617,5 +680,216 @@ class SyncEngineTest {
         val sent = transport.sent.filterIsInstance<PlaybackCommand>().single()
         assertEquals(PlaybackAction.SEEK, sent.action)
         assertEquals(5_000, sent.positionMs)
+    }
+
+    @Test
+    fun `in-flight anchor with unknown offset after local action is ignored`() = runTest {
+        var now = 5_000_000_000L
+        val transport = FakeTransport()
+        val engine = SyncEngine(
+            transport = transport,
+            scope = backgroundScope,
+            isHost = { false },
+            clockNanos = { now },
+        )
+        engine.start()
+        runCurrent()
+
+        engine.holdLocalPause()
+        engine.noteLocalChange()
+        transport.deliver(
+            PlaybackAnchorMessage(positionMs = 10_000, hostTimeNanos = now, playing = false),
+        )
+        runCurrent()
+
+        assertNull(
+            "without a clock offset a paused anchor cannot clear the local hold",
+            engine.remoteAnchor.value,
+        )
+        transport.deliver(
+            PlaybackAnchorMessage(positionMs = 10_000, hostTimeNanos = now, playing = true),
+        )
+        runCurrent()
+        assertNull(engine.remoteAnchor.value)
+    }
+
+    @Test
+    fun `freshness filter compares host clock with non-zero offset`() = runTest {
+        var now = 4_000_000_000L
+        val transport = FakeTransport()
+        val engine = SyncEngine(
+            transport = transport,
+            scope = backgroundScope,
+            isHost = { false },
+            clockNanos = { now },
+        )
+        engine.start()
+        engine.setPlaybackActive(true)
+        runCurrent()
+        val ping = transport.sent.filterIsInstance<Ping>().first()
+        now += 10_000_000L
+        transport.deliver(
+            Pong(
+                nonce = ping.nonce,
+                receivedAtNanos = ping.sentAtNanos + 500_000_000L,
+                sentAtNanos = ping.sentAtNanos + 502_000_000L,
+            ),
+        )
+        runCurrent()
+        val offsetNanos = 496_000_000L
+        assertEquals(496L, engine.offsetMs())
+
+        val localChange = now
+        engine.noteLocalChange()
+        transport.deliver(
+            PlaybackAnchorMessage(
+                positionMs = 10_000,
+                hostTimeNanos = localChange + offsetNanos - 1,
+                playing = false,
+            ),
+        )
+        runCurrent()
+        assertNull("anchor older than local action by host clock is stale", engine.remoteAnchor.value)
+
+        transport.deliver(
+            PlaybackAnchorMessage(
+                positionMs = 10_000,
+                hostTimeNanos = localChange + offsetNanos,
+                playing = false,
+            ),
+        )
+        runCurrent()
+        assertNotNull("anchor at/after local action is fresh", engine.remoteAnchor.value)
+    }
+
+    @Test
+    fun `anchor freshness helper fails closed on unknown or overflowing offset`() {
+        assertTrue(isAnchorFreshAfterLocalAction(1L, Long.MIN_VALUE, null))
+        assertFalse(isAnchorFreshAfterLocalAction(1_500L, 1_000L, null))
+        assertFalse(
+            "overflowing local-change host time must reject the anchor",
+            isAnchorFreshAfterLocalAction(100L, Long.MAX_VALUE - 5L, 100L),
+        )
+        assertFalse(isAnchorFreshAfterLocalAction(1_499L, 1_000L, 500L))
+        assertTrue(isAnchorFreshAfterLocalAction(1_500L, 1_000L, 500L))
+    }
+
+    @Test
+    fun `local pause hold survives invalidate and stop until host pause confirmation`() = runTest {
+        var now = 3_000_000_000L
+        val transport = FakeTransport()
+        val engine = SyncEngine(
+            transport = transport,
+            scope = backgroundScope,
+            isHost = { false },
+            clockNanos = { now },
+        )
+        engine.start()
+        runCurrent()
+        engine.holdLocalPause()
+        engine.invalidateRemoteAnchor()
+
+        transport.deliver(PlaybackAnchorMessage(positionMs = 10_000, hostTimeNanos = now, playing = true))
+        runCurrent()
+        assertNull("playing anchor must not release hold after invalidate", engine.remoteAnchor.value)
+
+        engine.stop()
+        engine.start()
+        runCurrent()
+        transport.deliver(PlaybackAnchorMessage(positionMs = 10_000, hostTimeNanos = now, playing = true))
+        runCurrent()
+        assertNull("hold survives stop until host confirms pause", engine.remoteAnchor.value)
+
+        transport.deliver(PlaybackAnchorMessage(positionMs = 10_000, hostTimeNanos = now, playing = false))
+        runCurrent()
+        assertNotNull("host pause confirmation clears the hold", engine.remoteAnchor.value)
+        assertEquals(10_000L, engine.correctionFor(currentPositionMs = 0)?.seekToMs)
+
+        now += 1_000_000_000L
+        transport.deliver(PlaybackAnchorMessage(positionMs = 12_000, hostTimeNanos = now, playing = true))
+        runCurrent()
+        assertEquals(12_000L, engine.remoteAnchor.value?.positionMs)
+        assertTrue(engine.remoteAnchor.value?.playing == true)
+    }
+
+    @Test
+    fun `stale paused anchor after stop does not clear hold before first pong`() = runTest {
+        var now = 6_000_000_000L
+        val transport = FakeTransport()
+        val engine = SyncEngine(
+            transport = transport,
+            scope = backgroundScope,
+            isHost = { false },
+            clockNanos = { now },
+        )
+        engine.start()
+        engine.setPlaybackActive(true)
+        runCurrent()
+        val ping = transport.sent.filterIsInstance<Ping>().first()
+        transport.deliver(
+            Pong(nonce = ping.nonce, receivedAtNanos = ping.sentAtNanos, sentAtNanos = ping.sentAtNanos),
+        )
+        runCurrent()
+        assertEquals(0L, engine.offsetMs())
+
+        engine.holdLocalPause()
+        now += 10_000_000L
+        engine.noteLocalChange()
+        val localChange = now
+        engine.stop()
+        engine.start()
+        runCurrent()
+
+        // Offset is reset by stop(); a stale paused anchor is unverifiable and rejected.
+        transport.deliver(
+            PlaybackAnchorMessage(positionMs = 5_000, hostTimeNanos = localChange - 1, playing = false),
+        )
+        runCurrent()
+        assertNull(engine.remoteAnchor.value)
+
+        engine.setPlaybackActive(true)
+        runCurrent()
+        val ping2 = transport.sent.filterIsInstance<Ping>().last()
+        transport.deliver(
+            Pong(nonce = ping2.nonce, receivedAtNanos = ping2.sentAtNanos, sentAtNanos = ping2.sentAtNanos),
+        )
+        runCurrent()
+        assertEquals(0L, engine.offsetMs())
+
+        transport.deliver(
+            PlaybackAnchorMessage(positionMs = 5_000, hostTimeNanos = localChange - 1, playing = false),
+        )
+        runCurrent()
+        assertNull("old paused anchor must not clear the hold", engine.remoteAnchor.value)
+
+        transport.deliver(
+            PlaybackAnchorMessage(positionMs = 5_000, hostTimeNanos = localChange, playing = false),
+        )
+        runCurrent()
+        assertNotNull("fresh host pause confirms and clears the hold", engine.remoteAnchor.value)
+    }
+
+    @Test
+    fun `explicit play clears local pause hold`() = runTest {
+        var now = 7_000_000_000L
+        val transport = FakeTransport()
+        val engine = SyncEngine(
+            transport = transport,
+            scope = backgroundScope,
+            isHost = { false },
+            clockNanos = { now },
+        )
+        engine.start()
+        runCurrent()
+        engine.holdLocalPause()
+        transport.deliver(PlaybackAnchorMessage(positionMs = 1_000, hostTimeNanos = now, playing = true))
+        runCurrent()
+        assertNull(engine.remoteAnchor.value)
+
+        engine.clearLocalPauseHold()
+        now += 1_000_000L
+        transport.deliver(PlaybackAnchorMessage(positionMs = 2_000, hostTimeNanos = now, playing = true))
+        runCurrent()
+        assertEquals(2_000L, engine.remoteAnchor.value?.positionMs)
     }
 }

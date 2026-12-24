@@ -27,4 +27,20 @@ object RoomId {
             "%02x".format(it.toInt() and 0xFF)
         }
     }
+
+    /**
+     * Full 256-bit room binding used inside signed payloads (chat/ack/commands/Hello).
+     * The short [ofPsk] id stays for UI/history compatibility, but signatures must not
+     * rely on only 32 bits: a different PSK with the same 4-byte prefix would otherwise
+     * share the signature domain.
+     *
+     * [ofPsk] is exactly the first 8 hex characters (4 bytes) of this digest, so a
+     * legacy peer that negotiates the old signing domain uses [ofPsk] while 2.4.2+
+     * peers use the full 64-hex value.
+     */
+    fun signingIdOfPsk(psk: ByteArray): String {
+        require(psk.isNotEmpty()) { "пустой PSK" }
+        val digest = MessageDigest.getInstance("SHA-256").digest(psk)
+        return digest.joinToString(separator = "") { "%02x".format(it.toInt() and 0xFF) }
+    }
 }

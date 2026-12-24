@@ -1,50 +1,40 @@
-# Локальный прогон синхронизации 13.12.2026
-
-Относится к G1 (приёмка p95). База:
-`707d3b79324976c2086f8aab2273cbc74e3c4793` плюс локальный diff
-G3 (код синхронизации не менялся). APK — `e6da678e1d7663f699c99f503851c7b4408af984c00c99f242619491fb852b91`.
-Видео — `91af68da819a9c0caab06c6c21414e6ebdb378ff28fee90e1f937165bc1007c6`.
-Порог перемотки — 120 мс.
-
-Стабильный стенд: два эмулятора API 36 (`TrainChat_API36b` — хост,
-`TrainChat_API36` — гость). Сценарий: старт, перемотка примерно через
-14 с на 10 с вперёд, пауза через 8 с, ещё 3 с записи. Калибровка при
-скорости 1.0 выполняется до каждого парного прогона.
-
-## Результаты на стабильном стенде
-
-| Прогон | Режим | Отсчёты | p95 исторический / калиброванный | Наклон хоста / гостя | Первая устойчивая серия после seek | После остановки |
+# Local synchronization run 12/13/2026
+Applies to G1 (p95 acceptance). Base:
+`707d3b79324976c2086f8aab2273cbc74e3c4793` plus local diff
+G3 (synchronization code has not changed). APK - `e6da678e1d7663f699c99f503851c7b4408af984c00c99f242619491fb852b91`.
+Video - `91af68da819a9c0caab06c6c21414e6ebdb378ff28fee90e1f937165bc1007c6`.
+Rewind threshold - 120 ms.
+Stable stand: two API 36 emulators (`TrainChat_API36b` - host,
+`TrainChat_API36` - guest). Scenario: start, rewind approximately after
+14 s to 10 s forward, pause after 8 s, another 3 s of recording. Calibration at
+speed 1.0 is performed before each paired run.
+## Results on a stable stand
+| Run | Mode | Counts | p95 historical/calibrated | Host/Guest Tilt | First stable series after seek | After stopping |
 |---|---|---:|---:|---|---:|---:|
-| 1 | Обычный | 138 | 47 / 47 мс | 0,999993 / 1,000019 | 0,35 с | −2 мс |
-| 2 | Обычный | 137 | 73 / 73 мс | 0,999981 / 0,999991 | 0,42 с | +14 мс |
-| 1 | Энергосбережение | 137 | 40 / 40 мс | 0,999935 / 0,999997 | 0,36 с | −11 мс |
-| 2 | Энергосбережение | 137 | 54 / 54 мс | 1,000035 / 0,999903 | 0,35 с | −48 мс |
-
-Оба режима дают p95 ≤ 100 мс в двух независимых повторениях. Историческая
-и калиброванная методики совпали с точностью до миллисекунды. Медиана
-расхождения на паузе — от −76 до +7 мс, после остановки обоих плееров —
-от −48 до +14 мс.
-
-## Нестабильный стенд API 31 / 36
-
-На паре `API 31` — хост, `API 36` — гость получены p95 496 и 901 мс
-(обычный и энергосбережение). При обмене ролями — 181 мс, но наклон
-гостя API 31 составил 0,88231.
-
-Причина — медиачасы эмулятора API 31: наклон 0,88–0,90 вместо 1,0.
-На API 36 наклон 0,9999–1,00005. Медленный плеер накапливает отставание
-от якорей, рассчитанных по `elapsedRealtimeNanos`; p95 в сотни
-миллисекунд на таком стенде описывает дефект эмулятора, а не коррекцию
-приложения. Для приёмочных замеров пара API 31 / 36 непригодна; трассы
-сохранены как отдельная неуспешная попытка.
-
-## Артефакты и повтор
-
-- `api36-normal/`, `api36-normal-2/` — обычный режим на API 36 / 36;
-- `api36-power-saving/`, `api36-power-saving-2/` — энергосбережение;
-- `normal/`, `power-saving/`, `swap-normal/` — прогоны с API 31;
-- в каждом каталоге: `host.tsv`, `guest.tsv`, обе калибровки,
-  `playback.tsv`, `metadata.json` и журналы инструментирования.
+| 1 | Regular | 138 | 47 / 47 ms | 0.999993 / 1.000019 | 0.35 s | −2 ms |
+| 2 | Regular | 137 | 73 / 73 ms | 0.999981 / 0.999991 | 0.42 s | +14 ms |
+| 1 | Energy saving | 137 | 40 / 40 ms | 0.999935 / 0.999997 | 0.36 sec | −11 ms |
+| 2 | Energy saving | 137 | 54 / 54 ms | 1.000035 / 0.999903 | 0.35 s | −48 ms |
+Both modes give p95 ≤ 100 ms in two independent repetitions. The historical
+and calibrated methods agreed to within a millisecond. Median
+differences on pause - from −76 to +7 ms, after stopping both players -
+from −48 to +14 ms.
+## Unstable stand API 31 / 36
+On pair `API 31` - host, `API 36` - guest received p95 496 and 901 ms
+(normal and power saving). When exchanging roles - 181 ms, but the slope of
+guest API 31 was 0.88231.
+Reason - media clock of the API 31 emulator: slope 0.88-0.90 instead of 1.0.
+On API 36 slope 0.9999–1.00005. The slow player accumulates a lag of
+from the anchors calculated using `elapsedRealtimeNanos`; p95 in hundreds of
+milliseconds on such a stand describes a defect in the emulator, and not a correction of the
+application. The API 31/36 pair is not suitable for acceptance measurements; tracks
+saved as a separate unsuccessful attempt.
+## Artifacts and repetition
+- `api36-normal/`, `api36-normal-2/` - normal mode on API 36 / 36;
+- `api36-power-saving/`, `api36-power-saving-2/` - energy saving;
+- `normal/`, `power-saving/`, `swap-normal/` - runs with API 31;
+- in each catalog: `host.tsv`, `guest.tsv`, both calibrations,
+`playback.tsv`, `metadata.json` and instrumentation logs.
 
 ```powershell
 $env:ANDROID_HOME = 'C:\Android\Sdk'
@@ -53,6 +43,6 @@ python -B tools/playback_probe/run.py --host emulator-5562 --guest emulator-5560
 python -B tools/playback_trace.py docs/reviews/playback-2026-12-13-local/api36-normal-2/playback.tsv --calibration docs/reviews/playback-2026-12-13-local/api36-normal-2/host-calibration.tsv docs/reviews/playback-2026-12-13-local/api36-normal-2/guest-calibration.tsv
 ```
 
-Повтор с `--mode power-saving` даёт вторую строку таблицы. Для проверки
-API 31 использовать `--host emulator-5558 --guest emulator-5560`; результат
-будет содержать тот же дефект медиачасов и не должен попадать в приёмку.
+Repeating with `--mode power-saving` gives the second row of the table. To check
+API 31 use `--host emulator-5558 --guest emulator-5560`; the result
+will contain the same media clock defect and should not be accepted.

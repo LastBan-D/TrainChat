@@ -6,9 +6,12 @@ import dev.trainchat.connect.ConnectionManager
 import dev.trainchat.connect.ConnectionStatus
 import dev.trainchat.data.SettingsStore
 import dev.trainchat.diag.DiagnosticsLog
+import dev.trainchat.media.MovieSelectionStore
 import dev.trainchat.media.PlaybackController
 import dev.trainchat.media.RemoteControlGuard
+import dev.trainchat.proto.MediaInfo
 import dev.trainchat.proto.PlaybackAction
+import dev.trainchat.proto.mediaSyncAllowed
 import dev.trainchat.sync.MAX_POSITION_MS
 import dev.trainchat.sync.SyncEngine
 import dev.trainchat.util.bestEffort
@@ -23,9 +26,65 @@ internal class SyncCoordinator(
     private val connection: ConnectionManager,
     private val sync: SyncEngine,
 ) {
+    @Volatile
+    private var activePlayer: ExoPlayer? = null
+
+    @Volatile
+    private var lastSyncAllowed: Boolean? = null
+
+    private fun preparedForCurrent(player: ExoPlayer): Boolean = PlaybackController.isPreparedFor(
+        player,
+        MovieSelectionStore.uri.value?.toString(),
+        MovieSelectionStore.contentGeneration.value,
+    )
+
+    private fun mediaAllowed(peerId: String? = null, player: ExoPlayer? = PlaybackController.peek()): Boolean {
+        val prepared = player != null && preparedForCurrent(player)
+        val remote = if (connection.isHost) {
+            if (peerId != null) connection.mediaForPeer(peerId) else connection.peer.value?.media
+        } else {
+            connection.peer.value?.media
+        }
+        return syncMediaAllowed(
+            isPrepared = prepared,
+            local = MovieSelectionStore.info.value,
+            remote = remote,
+        )
+    }
+
+    private fun restoreNormalSpeed(player: ExoPlayer?) {
+        if (player == null || connection.isHost) return
+        if (player.playbackParameters.speed != 1f) player.setPlaybackSpeed(1f)
+    }
+
+    private fun onMediaContextChanged() {
+        sync.invalidateRemoteAnchor()
+        restoreNormalSpeed(PlaybackController.peek())
+    }
+
     // Ошибка единичной команды плеера сохраняет наблюдение за последующими командами.
     @Suppress("TooGenericExceptionCaught")
     fun start() {
+        scope.launch {
+            MovieSelectionStore.info.collect {
+                val allowed = mediaAllowed()
+                if (lastSyncAllowed != allowed || !allowed) onMediaContextChanged()
+                lastSyncAllowed = allowed
+            }
+        }
+        scope.launch {
+            connection.peer.collect {
+                val allowed = mediaAllowed()
+                if (lastSyncAllowed != allowed || !allowed) onMediaContextChanged()
+                lastSyncAllowed = allowed
+            }
+        }
+        scope.launch { MovieSelectionStore.uri.collect { onMediaContextChanged() } }
+        scope.launch { MovieSelectionStore.contentRevision.collect { onMediaContextChanged() } }
+        scope.launch { MovieSelectionStore.contentGeneration.collect { onMediaContextChanged() } }
+        observePreparedContent()
+        observeAnchorRequests()
+        observeRemoteAnchor()
         // Позднее подключение: пока не пришёл первый Pong, смещение часов
         // неизвестно и якорь идущего хоста не превращается в позицию. Сразу
         // пересчитываем после первого Pong, не дожидаясь следующего якоря —
@@ -40,13 +99,39 @@ internal class SyncCoordinator(
             }
         }
         startSyncLoop()
+        // Don't keep a released ExoPlayer (and its listener graph) reachable
+        // from the app-scope coordinator after SystemUI/notification stopped it.
+        scope.launch {
+            PlaybackController.player.collect { player ->
+                activePlayer = resolveActivePlayer(activePlayer, player)
+            }
+        }
 
         // Команды гостя: хост применяет у себя и сразу шлёт авторитетный якорь.
         scope.launch {
             sync.commands.collect { command ->
                 val player = PlaybackController.peek() ?: return@collect
-                val safePosition = command.positionMs.coerceIn(0L, MAX_POSITION_MS)
-                RemoteControlGuard.markRemoteChange(safePosition)
+                val allowed = if (connection.isHost) {
+                    command.senderId?.let { mediaAllowed(it, player) } == true
+                } else {
+                    mediaAllowed(player = player)
+                }
+                if (!allowed) {
+                    sync.invalidateRemoteAnchor()
+                    restoreNormalSpeed(player)
+                    return@collect
+                }
+                val duration = runCatching { player.duration }.getOrDefault(0L)
+                val maxPosition = maxSyncPosition(duration)
+                val safePosition = clampSyncCommandPosition(command.positionMs, maxPosition)
+                RemoteControlGuard.markRemoteChange(
+                    safePosition,
+                    kind = if (command.action == PlaybackAction.SEEK) {
+                        RemoteControlGuard.Kind.SEEK
+                    } else {
+                        RemoteControlGuard.Kind.PLAY_STATE
+                    },
+                )
 
                 try {
                     when (command.action) {
@@ -68,11 +153,16 @@ internal class SyncCoordinator(
 
                 bestEffort {
                     sync.publish(
-                        positionMs = when (command.action) {
-                            // seekTo асинхронно: currentPosition может быть ещё старым.
-                            PlaybackAction.SEEK -> safePosition
-                            else -> player.currentPosition.coerceIn(0L, MAX_POSITION_MS)
-                        },
+                        // Publish the clamped position actually held by the player;
+                        // SEEK is clamped to the known duration above. Right after
+                        // player.seekTo() currentPosition may still be the old
+                        // masking position, so SEEK publishes the verified target.
+                        positionMs = publishedSyncPosition(
+                            action = command.action,
+                            safePosition = safePosition,
+                            currentPositionMs = player.currentPosition,
+                            maxPositionMs = maxPosition,
+                        ),
                         playing = playbackIntent(player),
                     )
                 }
@@ -86,6 +176,16 @@ internal class SyncCoordinator(
      * логику, поэтому повторной/противоречивой перемотки не возникает.
      */
     suspend fun applyRemoteState(player: ExoPlayer) {
+        if (activePlayer !== player) {
+            val changed = activePlayer != null
+            activePlayer = player
+            if (changed) sync.invalidateRemoteAnchor()
+        }
+        if (!mediaAllowed(player = player)) {
+            sync.invalidateRemoteAnchor()
+            restoreNormalSpeed(player)
+            return
+        }
         if (connection.isHost || sync.backgroundPaused || !sync.anchorIsFresh()) return
         val anchor = sync.remoteAnchor.value ?: return
 
@@ -93,7 +193,10 @@ internal class SyncCoordinator(
             // При буферизации состояние кадров не отражает намерение играть.
             // Пауза хоста должна действовать до завершения буферизации у гостя.
             if (anchor.playing != player.playWhenReady) {
-                RemoteControlGuard.markRemoteChange(player.currentPosition)
+                RemoteControlGuard.markRemoteChange(
+                    player.currentPosition,
+                    kind = RemoteControlGuard.Kind.PLAY_STATE,
+                )
                 player.playWhenReady = anchor.playing
             }
 
@@ -121,7 +224,7 @@ internal class SyncCoordinator(
                         target.coerceIn(0L, MAX_POSITION_MS)
                     }
                     sync.noteLocalChange()
-                    RemoteControlGuard.markRemoteChange(safeTarget)
+                    RemoteControlGuard.markRemoteChange(safeTarget, kind = RemoteControlGuard.Kind.SEEK)
                     DiagnosticsLog.add("гость: подгонка позиции → $safeTarget мс")
                     player.seekTo(safeTarget)
                 } ?: correction.speed?.let { speed ->
@@ -136,6 +239,59 @@ internal class SyncCoordinator(
      * Периодическая синхронизация на уровне приложения: продолжает работать,
      * когда хост или гость ушли из плеера в чат.
      */
+    private fun observePreparedContent() {
+        scope.launch {
+            PlaybackController.preparedContent.collect { prepared ->
+                onMediaContextChanged()
+                if (prepared != null &&
+                    connection.isHost &&
+                    connection.status.value == ConnectionStatus.Connected
+                ) {
+                    val player = PlaybackController.peek()
+                    if (player != null && mediaAllowed(player = player)) {
+                        bestEffort {
+                            sync.publish(
+                                positionMs = player.currentPosition.coerceIn(0L, MAX_POSITION_MS),
+                                playing = playbackIntent(player),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun observeAnchorRequests() {
+        // A guest that has just prepared its current item asks the host for a fresh
+        // anchor so remote application resumes without waiting for the next cadence.
+        scope.launch {
+            connection.anchorRequests.collect {
+                if (!connection.isHost || connection.status.value != ConnectionStatus.Connected) {
+                    return@collect
+                }
+                val player = PlaybackController.peek() ?: return@collect
+                if (!mediaAllowed(player = player)) return@collect
+                bestEffort {
+                    sync.publish(
+                        positionMs = player.currentPosition.coerceIn(0L, MAX_POSITION_MS),
+                        playing = playbackIntent(player),
+                    )
+                }
+            }
+        }
+    }
+
+    private fun observeRemoteAnchor() {
+        // Apply a fresh anchor immediately even when Player is not the visible screen.
+        scope.launch {
+            sync.remoteAnchor.collect { anchor ->
+                if (anchor == null) return@collect
+                val player = PlaybackController.peek() ?: return@collect
+                applyRemoteState(player)
+            }
+        }
+    }
+
     private fun startSyncLoop() {
         scope.launch {
             while (true) {
@@ -154,11 +310,15 @@ internal class SyncCoordinator(
                     }
 
                     if (connection.isHost) {
-                        bestEffort {
-                            sync.publish(
-                                positionMs = player.currentPosition.coerceIn(0L, MAX_POSITION_MS),
-                                playing = playbackIntent(player),
-                            )
+                        if (mediaAllowed(player = player)) {
+                            bestEffort {
+                                sync.publish(
+                                    positionMs = player.currentPosition.coerceIn(0L, MAX_POSITION_MS),
+                                    playing = playbackIntent(player),
+                                )
+                            }
+                        } else {
+                            sync.invalidateRemoteAnchor()
                         }
                     } else {
                         applyRemoteState(player)
@@ -194,3 +354,35 @@ internal fun playbackIntent(player: ExoPlayer?): Boolean = player != null &&
     player.currentMediaItem != null &&
     player.playWhenReady &&
     player.playbackState != Player.STATE_ENDED
+
+/** Upper bound for a remote playback command position for a media duration. */
+internal fun maxSyncPosition(durationMs: Long): Long = if (durationMs > 0) durationMs.coerceAtMost(MAX_POSITION_MS) else MAX_POSITION_MS
+
+internal fun clampSyncCommandPosition(positionMs: Long, maxPositionMs: Long): Long = positionMs.coerceIn(0L, maxPositionMs)
+
+/**
+ * Position published after applying a guest command. SEEK publishes the target
+ * passed to seekTo() instead of a possibly stale player.currentPosition.
+ */
+internal fun publishedSyncPosition(
+    action: PlaybackAction,
+    safePosition: Long,
+    currentPositionMs: Long,
+    maxPositionMs: Long,
+): Long = if (action == PlaybackAction.SEEK) {
+    safePosition.coerceIn(0L, maxPositionMs)
+} else {
+    currentPositionMs.coerceIn(0L, maxPositionMs)
+}
+
+internal fun syncMediaAllowed(
+    isPrepared: Boolean,
+    local: MediaInfo?,
+    remote: MediaInfo?,
+): Boolean = isPrepared && mediaSyncAllowed(local, remote)
+
+/** Drops the tracked active player when it was released or replaced. */
+internal fun resolveActivePlayer(current: ExoPlayer?, observed: ExoPlayer?): ExoPlayer? {
+    val replaced = current != null && current !== observed
+    return if (observed == null || replaced) null else current
+}

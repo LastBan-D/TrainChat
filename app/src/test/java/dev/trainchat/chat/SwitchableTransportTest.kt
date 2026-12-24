@@ -5,11 +5,14 @@ import dev.trainchat.crypto.SoftwareDeviceIdentity
 import dev.trainchat.proto.ChatAck
 import dev.trainchat.proto.ChatMessageWire
 import dev.trainchat.proto.DeviceInfo
+import dev.trainchat.proto.MediaInfo
+import dev.trainchat.proto.MediaUpdate
 import dev.trainchat.proto.Message
 import dev.trainchat.proto.MessageSession
 import dev.trainchat.proto.PlaybackAction
 import dev.trainchat.proto.PlaybackCommand
 import dev.trainchat.proto.Role
+import dev.trainchat.proto.Welcome
 import dev.trainchat.transport.FakeLinkPair
 import java.security.KeyPairGenerator
 import java.security.Signature
@@ -104,6 +107,68 @@ class SwitchableTransportTest {
     }
 
     @Test
+    fun `host resolves media for the authenticated sender among multiple guests`() = runTest {
+        val firstMedia = MediaInfo(name = "first.mp4", sizeBytes = 10, sha256 = "first-hash")
+        val secondMedia = MediaInfo(name = "second.mp4", sizeBytes = 20, sha256 = "second-hash")
+        val (firstHost, _) = connect("first", firstMedia)
+        val (secondHost, _) = connect("second", secondMedia)
+        val host = SwitchableTransport(backgroundScope).apply { configureLocal("host", "Host") }
+        assertTrue(host.attachHostPeer(firstHost))
+        assertTrue(host.attachHostPeer(secondHost))
+
+        assertEquals(firstMedia, host.mediaForPeer("first"))
+        assertEquals(secondMedia, host.mediaForPeer("second"))
+    }
+
+    @Test
+    fun `authenticated peer media update can request a fresh anchor`() = runTest {
+        val media = MediaInfo(name = "movie.mp4", sizeBytes = 10, sha256 = "hash")
+        val (hostSession, guestSession) = connect("guest", media)
+        val host = SwitchableTransport(backgroundScope).apply { configureLocal("host", "Host") }
+        assertTrue(host.attachHostPeer(hostSession))
+        val requests = mutableListOf<Unit>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            host.anchorRequests.collect { requests += it }
+        }
+
+        guestSession.send(signedMediaUpdate(media, requestAnchor = false))
+        runCurrent()
+        assertTrue(requests.isEmpty())
+        // Unsigned media updates are rejected: only the authenticated peer may claim media.
+        guestSession.send(MediaUpdate(media = media, requestAnchor = true, senderId = "guest"))
+        runCurrent()
+        assertTrue(requests.isEmpty())
+        guestSession.send(signedMediaUpdate(media, requestAnchor = true))
+        runCurrent()
+        assertEquals(1, requests.size)
+        assertEquals(media, host.mediaForPeer("guest"))
+    }
+
+    @Test
+    fun `unsigned media update and welcome from guest do not change peer media`() = runTest {
+        val initial = MediaInfo(name = "initial.mp4", sizeBytes = 10, sha256 = "initial-hash")
+        val fake = MediaInfo(name = "fake.mp4", sizeBytes = 99, sha256 = "fake-hash")
+        val (hostSession, guestSession) = connect("guest", initial)
+        val host = SwitchableTransport(backgroundScope).apply { configureLocal("host", "Host") }
+        assertTrue(host.attachHostPeer(hostSession))
+        assertEquals(initial, hostSession.peer.value?.media)
+
+        guestSession.send(Welcome(deviceName = "Fake", media = fake))
+        guestSession.send(MediaUpdate(media = fake, requestAnchor = false, senderId = "guest"))
+        guestSession.send(MediaUpdate(media = fake, requestAnchor = true, senderId = "guest"))
+        runCurrent()
+
+        assertEquals("Welcome гостя на хосте игнорируется", "guest", hostSession.peer.value?.name)
+        assertEquals("неподписанный MediaUpdate не меняет медиа сессии", initial, hostSession.peer.value?.media)
+        assertEquals(initial, host.mediaForPeer("guest"))
+
+        guestSession.send(signedMediaUpdate(fake, requestAnchor = false))
+        runCurrent()
+        assertEquals("подписанный MediaUpdate обновляет медиа", fake, hostSession.peer.value?.media)
+        assertEquals(fake, host.mediaForPeer("guest"))
+    }
+
+    @Test
     fun `host accepts only signed playback commands and acks from the verified participant`() = runTest {
         val (firstHost, firstGuest) = connect("first")
         val (secondHost, secondGuest) = connect("second")
@@ -158,11 +223,16 @@ class SwitchableTransportTest {
         assertTrue(relayed.none { it is PlaybackCommand })
     }
 
-    private fun TestScope.connect(id: String): Pair<MessageSession, MessageSession> {
+    private fun TestScope.connect(id: String, media: MediaInfo? = null): Pair<MessageSession, MessageSession> {
         val link = FakeLinkPair.create()
         val dispatcher = UnconfinedTestDispatcher(testScheduler)
         val host = MessageSession(link.a, DeviceInfo(Role.HOST, "Host", id = "host"), backgroundScope, workDispatcher = dispatcher)
-        val guest = MessageSession(link.b, DeviceInfo(Role.GUEST, id, id = id), backgroundScope, workDispatcher = dispatcher)
+        val guest = MessageSession(
+            link.b,
+            DeviceInfo(Role.GUEST, id, media = media, id = id),
+            backgroundScope,
+            workDispatcher = dispatcher,
+        )
         host.start()
         guest.start()
         runCurrent()
@@ -175,6 +245,16 @@ class SwitchableTransportTest {
             transport.incoming.collect { if (it is ChatMessageWire) messages += it }
         }
         return messages
+    }
+
+    private fun signedMediaUpdate(media: MediaInfo, requestAnchor: Boolean): MediaUpdate {
+        val update = MediaUpdate(
+            media = media,
+            requestAnchor = requestAnchor,
+            senderId = "guest",
+            senderKey = SoftwareDeviceIdentity.publicKeyBase64(),
+        )
+        return update.copy(signature = SoftwareDeviceIdentity.sign(canonicalPayload("", update)))
     }
 
     private fun signed(id: String, author: String, identity: DeviceIdentity): ChatMessageWire {

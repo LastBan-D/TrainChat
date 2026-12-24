@@ -60,8 +60,9 @@ internal object EncryptedFileFormat {
 
     fun isCurrent(bytes: ByteArray): Boolean = hasMagic(bytes) && bytes.size >= HEADER_BYTES && version(bytes) == VERSION
 
-    /** Разбор заголовка текущего формата: IV и шифротекст. */
-    fun parseCurrent(bytes: ByteArray): Body {
+    /** Validates the current container header without copying the ciphertext body. */
+    @Suppress("ThrowsCount")
+    fun validateCurrentHeader(bytes: ByteArray) {
         if (!hasMagic(bytes)) throw CiphertextCorruptedException("нет magic-заголовка")
         if (bytes.size < HEADER_BYTES) throw CiphertextCorruptedException("файл обрезан")
         val version = version(bytes)
@@ -69,6 +70,11 @@ internal object EncryptedFileFormat {
             throw CiphertextCorruptedException("неизвестная версия файла: $version")
         }
         if (bytes.size < MIN_BYTES) throw CiphertextCorruptedException("файл обрезан")
+    }
+
+    /** Разбор заголовка текущего формата: IV и шифротекст. */
+    fun parseCurrent(bytes: ByteArray): Body {
+        validateCurrentHeader(bytes)
         return Body(
             iv = bytes.copyOfRange(HEADER_BYTES, HEADER_BYTES + IV_BYTES),
             ciphertext = bytes.copyOfRange(HEADER_BYTES + IV_BYTES, bytes.size),

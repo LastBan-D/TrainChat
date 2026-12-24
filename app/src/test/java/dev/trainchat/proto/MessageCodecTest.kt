@@ -37,6 +37,23 @@ class MessageCodecTest {
     }
 
     @Test
+    fun `hello round trip keeps legacy and v2 key proofs`() {
+        val original = Hello(
+            role = Role.GUEST,
+            deviceName = "Pixel 7",
+            signingKey = "key",
+            keyProof = "legacy-proof",
+            keyProofV2 = "v2-proof",
+        )
+
+        val restored = MessageCodec.decode(MessageCodec.encode(original)) as Hello
+
+        assertEquals(original, restored)
+        assertEquals("legacy-proof", restored.keyProof)
+        assertEquals("v2-proof", restored.keyProofV2)
+    }
+
+    @Test
     fun `hello keeps media identity`() {
         val original = Hello(
             role = Role.GUEST,
@@ -121,6 +138,21 @@ class MessageCodecTest {
         )
 
         assertEquals(Hello(role = Role.GUEST, deviceName = "Old Pixel"), decoded)
+    }
+
+    @Test
+    fun `media update anchor request round trips and defaults to false for legacy frames`() {
+        val request = MediaUpdate(
+            media = MediaInfo(name = "movie.mp4", sizeBytes = 1_000L),
+            requestAnchor = true,
+        )
+        assertEquals(request, MessageCodec.decode(MessageCodec.encode(request)))
+
+        val legacy = MediaUpdate(media = MediaInfo(name = "movie.mp4", sizeBytes = 1_000L))
+        assertEquals(
+            MediaUpdate(media = MediaInfo(name = "movie.mp4", sizeBytes = 1_000L), requestAnchor = false),
+            MessageCodec.decode(MessageCodec.encode(legacy)),
+        )
     }
 
     @Test

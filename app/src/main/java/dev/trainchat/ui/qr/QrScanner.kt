@@ -36,9 +36,11 @@ import java.util.concurrent.atomic.AtomicBoolean
  * не зависело от заброшенной библиотеки.
  */
 @Composable
+@Suppress("TooGenericExceptionCaught", "FunctionNaming") // provider/bind/decode failures degrade to manual entry
 fun QrScanner(
     modifier: Modifier = Modifier,
     onResult: (String) -> Unit,
+    onError: (String?) -> Unit = {},
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -69,7 +71,12 @@ fun QrScanner(
             providerFuture.addListener({
                 // Экран мог уйти, пока резолвился provider — не привязываем камеру.
                 if (disposed.get()) return@addListener
-                val provider = providerFuture.get()
+                val provider = try {
+                    providerFuture.get()
+                } catch (error: Exception) {
+                    if (!disposed.get()) onError(error.message)
+                    return@addListener
+                }
                 cameraProvider = provider
                 val preview = Preview.Builder().build().also {
                     it.surfaceProvider = previewView.surfaceProvider
@@ -80,24 +87,26 @@ fun QrScanner(
                     .build()
 
                 analysis.setAnalyzer(decodeExecutor) { image ->
-                    // Кадр пришёл во время/после shutdown — просто закрываем его.
-                    if (disposed.get()) {
-                        image.close()
-                        return@setAnalyzer
-                    }
-                    if (!handled) {
-                        val text = decode(image)
-                        if (text != null) {
-                            mainHandler.post {
-                                // onResult не должен вызваться после dispose
-                                if (!disposed.get() && !handled) {
-                                    handled = true
-                                    onResult(text)
+                    // Кадр закрываем всегда: исключение при декодировании иначе
+                    // оставит ImageProxy открытым и анализ встанет навсегда.
+                    try {
+                        if (!disposed.get() && !handled) {
+                            val text = decode(image)
+                            if (text != null) {
+                                mainHandler.post {
+                                    // onResult не должен вызваться после dispose
+                                    if (!disposed.get() && !handled) {
+                                        handled = true
+                                        onResult(text)
+                                    }
                                 }
                             }
                         }
+                    } catch (_: Exception) {
+                        // Битый кадр пропускаем; onError не дёргаем (спам на каждый кадр).
+                    } finally {
+                        image.close()
                     }
-                    image.close()
                 }
 
                 provider.unbindAll()
@@ -108,8 +117,10 @@ fun QrScanner(
                         preview,
                         analysis,
                     )
-                } catch (_: Exception) {
-                    // камера занята или нет разрешения — экран останется пустым
+                } catch (error: Exception) {
+                    // Камера недоступна — экран непустой: вызывающий покажет ошибку
+                    // и ручной ввод кода вместо пустой карточки.
+                    if (!disposed.get()) onError(error.message)
                 }
                 // Страховка на будущее: сегодня listener и dispose — один
                 // main-поток (ранний return выше уже достаточен). Если

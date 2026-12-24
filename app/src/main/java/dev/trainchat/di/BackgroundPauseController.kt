@@ -45,7 +45,10 @@ internal class BackgroundPauseController(
                 // звук в кармане.
                 sync.backgroundPaused = true
                 if (current != null && (current.playWhenReady || current.isPlaying)) {
-                    RemoteControlGuard.markRemoteChange(current.currentPosition)
+                    RemoteControlGuard.markRemoteChange(
+                        current.currentPosition,
+                        kind = RemoteControlGuard.Kind.PLAY_STATE,
+                    )
                     current.pause()
                 }
             }

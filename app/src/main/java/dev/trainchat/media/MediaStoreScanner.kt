@@ -3,7 +3,7 @@ package dev.trainchat.media
 import android.content.ContentUris
 import android.content.Context
 import android.provider.MediaStore
-import androidx.core.net.toUri
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
@@ -13,66 +13,126 @@ object MediaStoreScanner {
 
     internal suspend fun refreshLibrary(context: Context, hasFullAccess: () -> Boolean): Boolean {
         MediaLibraryStore.loaded.first { it }
-        val found = scan(context)
-        MediaLibraryStore.addAll(found)
-        // Частичный доступ скрывает файлы, которые пользователь не выбрал.
-        if (hasFullAccess()) {
-            val stale = withContext(Dispatchers.IO) {
-                MediaLibraryStore.movies.value.filterNot { fileExists(context, it.uri) }
-            }
-            stale.forEach { MediaLibraryStore.remove(it.asUri()) }
+        val hadFullAccess = hasFullAccess()
+        val existing = MediaLibraryStore.movies.value.map { it.uri }
+        val result = scanResult(context)
+        // Applying a failed scan can evict stored entries at the library size limit.
+        if (result.queryFailed) return false
+        val found = result.movies
+        // Удаляем только MediaStore-записи после полного успешного обхода
+        // обоих каталогов. Ошибка/отсутствие курсора и SAF-гранты не означают,
+        // что сохранённая запись исчезла.
+        val stale = if (hadFullAccess && hasFullAccess()) {
+            staleMediaStoreUris(
+                existing,
+                found.map { it.uri },
+                result.complete,
+            ).toSet()
+        } else {
+            emptySet()
         }
+        MediaLibraryStore.refreshAccessState()
+        MediaLibraryStore.reconcileScan(found, stale)
         return found.isNotEmpty()
     }
 
-    private fun fileExists(context: Context, uri: String): Boolean = runCatching {
-        context.contentResolver.openAssetFileDescriptor(uri.toUri(), "r")?.use { true } ?: false
-    }.getOrDefault(false)
+    internal fun staleMediaStoreUris(
+        existing: List<String>,
+        found: List<String>,
+        scanComplete: Boolean = true,
+    ): List<String> {
+        if (!scanComplete) return emptyList()
+        val foundSet = found.toSet()
+        return existing.filter { it.startsWith("content://media/") && it !in foundSet }
+    }
 
-    suspend fun scan(context: Context, limit: Int = 200): List<LibraryMovie> = withContext(Dispatchers.IO) {
+    suspend fun scan(
+        context: Context,
+        limit: Int = 200,
+    ): List<LibraryMovie> = scanResult(context, limit).movies
+
+    private data class ScanResult(val movies: List<LibraryMovie>, val complete: Boolean, val queryFailed: Boolean)
+
+    private suspend fun scanResult(context: Context, limit: Int = 200): ScanResult = withContext(Dispatchers.IO) {
         val collections = listOf(
             MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
             MediaStore.Video.Media.INTERNAL_CONTENT_URI,
         )
         val found = mutableListOf<LibraryMovie>()
+        var queryFailed = false
         val projection = arrayOf(
             MediaStore.Video.Media._ID,
             MediaStore.Video.Media.DISPLAY_NAME,
             MediaStore.Video.Media.DURATION,
             MediaStore.Video.Media.SIZE,
             MediaStore.Video.Media.DATE_ADDED,
+            MediaStore.Video.Media.DATE_MODIFIED,
+            MediaStore.Video.Media.GENERATION_MODIFIED,
         )
 
         for (collection in collections) {
-            runCatching {
-                context.contentResolver.query(
+            try {
+                val cursor = context.contentResolver.query(
                     collection,
                     projection,
                     null,
                     null,
                     "${MediaStore.Video.Media.DATE_ADDED} DESC",
-                )?.use { cursor ->
+                )
+                if (cursor == null) {
+                    queryFailed = true
+                    continue
+                }
+                cursor.use {
                     val idIndex = cursor.getColumnIndexOrThrow(MediaStore.Video.Media._ID)
                     val nameIndex = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.DISPLAY_NAME)
                     val durationIndex = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.DURATION)
                     val sizeIndex = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.SIZE)
                     val addedIndex = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.DATE_ADDED)
+                    val modifiedIndex = cursor.getColumnIndex(MediaStore.Video.Media.DATE_MODIFIED)
+                    val generationIndex = cursor.getColumnIndex(MediaStore.Video.Media.GENERATION_MODIFIED)
 
                     while (cursor.moveToNext() && found.size < limit) {
                         val id = cursor.getLong(idIndex)
-                        val name = cursor.getString(nameIndex) ?: "Видео"
+                        val name = resolveMovieName(context, cursor.getString(nameIndex))
                         val uri = ContentUris.withAppendedId(collection, id)
+                        val size = cursor.getLong(sizeIndex).takeIf { it > 0 }
+                        val modified = if (modifiedIndex >= 0 && !cursor.isNull(modifiedIndex)) {
+                            cursor.getLong(modifiedIndex).takeIf { it > 0 }
+                        } else {
+                            null
+                        }
+                        val generation = if (generationIndex >= 0 && !cursor.isNull(generationIndex)) {
+                            cursor.getLong(generationIndex).takeIf { it > 0 }
+                        } else {
+                            null
+                        }
+                        val revision = mediaStoreRevision(modified, generation, size)
                         found += LibraryMovie(
                             uri = uri.toString(),
                             name = name,
                             durationMs = cursor.getLong(durationIndex).takeIf { it > 0 },
-                            sizeBytes = cursor.getLong(sizeIndex).takeIf { it > 0 },
+                            sizeBytes = size,
                             addedAt = cursor.getLong(addedIndex) * 1_000L,
+                            contentRevision = revision,
                         )
                     }
                 }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                queryFailed = true
             }
         }
-        found
+        // A bounded result cannot prove that omitted entries disappeared.
+        ScanResult(found, complete = !queryFailed && found.size < limit, queryFailed = queryFailed)
     }
+
+    internal fun resolveMovieName(context: Context, name: String?): String = name?.takeIf(String::isNotBlank)
+        ?: context.getString(dev.trainchat.R.string.common_video_name)
+}
+
+internal fun mediaStoreRevision(modified: Long?, generation: Long?, size: Long?): String? {
+    if (modified == null && generation == null) return null
+    return "d:$modified|g:$generation|s:$size"
 }

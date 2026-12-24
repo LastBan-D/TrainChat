@@ -17,14 +17,26 @@ internal class PeerApproval {
     private val request = MutableStateFlow<JoinRequest?>(null)
     val current: StateFlow<JoinRequest?> = request.asStateFlow()
     private var pending: CompletableDeferred<Boolean>? = null
+    private var pendingRequest: JoinRequest? = null
 
     fun decide(accepted: Boolean) {
+        pending?.complete(accepted)
+    }
+
+    /**
+     * Решение конкретного диалога: запоздавший диалог гостя A не завершает запрос гостя B.
+     * Контракт: передаётся тот самый экземпляр из [current] (===), который показал UI.
+     * Необвязанный [decide] — только для программных путей/тестов, не для UI-колбэков.
+     */
+    fun decide(requestForDecision: JoinRequest, accepted: Boolean) {
+        if (pendingRequest !== requestForDecision) return
         pending?.complete(accepted)
     }
 
     fun cancel() {
         val decision = pending
         pending = null
+        pendingRequest = null
         request.value = null
         decision?.cancel()
     }
@@ -37,6 +49,7 @@ internal class PeerApproval {
     ): Boolean? {
         val decision = CompletableDeferred<Boolean>()
         pending = decision
+        pendingRequest = join
         request.value = join
         return try {
             onWaiting()

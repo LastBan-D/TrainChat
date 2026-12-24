@@ -4,11 +4,16 @@ import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import dev.trainchat.chat.HistoryLoad
-import dev.trainchat.chat.MessageStore
+import dev.trainchat.chat.PagedMessageStore
+import dev.trainchat.chat.PendingChanges
+import dev.trainchat.chat.StoredUnreadMetadata
 import dev.trainchat.diag.DiagnosticsLog
 import dev.trainchat.model.ChatMessage
+import dev.trainchat.model.hasIncompleteImage
+import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.IOException
+import java.io.InputStream
 import java.security.KeyStore
 import javax.crypto.AEADBadTagException
 import javax.crypto.Cipher
@@ -28,6 +33,16 @@ internal data class StoredHistory(
     val roomId: String? = null,
     val messages: List<ChatMessage> = emptyList(),
     val schemaVersion: Int = CURRENT_HISTORY_SCHEMA,
+)
+
+@kotlinx.serialization.Serializable
+internal data class StoredPendingHistory(
+    val roomId: String? = null,
+    val messages: List<ChatMessage> = emptyList(),
+    val deletedIds: List<String> = emptyList(),
+    val markAllRead: Boolean = false,
+    /** Absent in overlays written before read boundaries were recorded (legacy boolean overlay). */
+    val readIds: List<String>? = null,
 )
 
 internal const val CURRENT_HISTORY_SCHEMA = 1
@@ -107,6 +122,12 @@ internal interface HistoryFileCipher {
     fun decrypt(bytes: ByteArray): ByteArray
 
     /**
+     * Streaming decrypt for bounded migration. Default keeps byte-array test ciphers working;
+     * the production Keystore cipher decrypts chunks and verifies the GCM tag at EOF.
+     */
+    fun decryptingStream(input: InputStream): InputStream = ByteArrayInputStream(decrypt(input.readBytes()))
+
+    /**
      * true — файл записан старым форматом (IV + шифротекст без AAD/magic).
      * После успешного чтения его нужно переписать в текущий формат.
      */
@@ -132,15 +153,16 @@ internal object AndroidKeyStoreHistoryFileCipher : HistoryFileCipher {
     override fun decrypt(bytes: ByteArray): ByteArray {
         if (EncryptedFileFormat.isCurrent(bytes)) {
             try {
-                val body = EncryptedFileFormat.parseCurrent(bytes)
+                EncryptedFileFormat.validateCurrentHeader(bytes)
                 val cipher = Cipher.getInstance("AES/GCM/NoPadding")
                 cipher.init(
                     Cipher.DECRYPT_MODE,
                     key(),
-                    GCMParameterSpec(128, body.iv),
+                    GCMParameterSpec(128, bytes, EncryptedFileFormat.HEADER_BYTES, EncryptedFileFormat.IV_BYTES),
                 )
                 cipher.updateAAD(EncryptedFileFormat.aad(EncryptedFileFormat.CHAT_HISTORY))
-                return cipher.doFinal(body.ciphertext)
+                val offset = EncryptedFileFormat.HEADER_BYTES + EncryptedFileFormat.IV_BYTES
+                return cipher.doFinal(bytes, offset, bytes.size - offset)
             } catch (badTag: AEADBadTagException) {
                 // Совпадение первых байт с заголовком у легаси-файла — редкая,
                 // но возможная случайность. Пробуем старый формат ниже.
@@ -148,7 +170,7 @@ internal object AndroidKeyStoreHistoryFileCipher : HistoryFileCipher {
         } else if (EncryptedFileFormat.hasMagic(bytes)) {
             // Заголовок наш, а версия/длина не сходятся: это повреждение,
             // а не легаси. parseCurrent бросит CiphertextCorruptedException.
-            EncryptedFileFormat.parseCurrent(bytes)
+            EncryptedFileFormat.validateCurrentHeader(bytes)
         }
         // Легаси 2.3.x: [IV 12][шифротекст+тег] без AAD. Читаем, чтобы не
         // потерять историю при обновлении; store перепишет файл сразу после.
@@ -159,9 +181,47 @@ internal object AndroidKeyStoreHistoryFileCipher : HistoryFileCipher {
         cipher.init(
             Cipher.DECRYPT_MODE,
             key(),
-            GCMParameterSpec(128, bytes.copyOfRange(0, EncryptedFileFormat.IV_BYTES)),
+            GCMParameterSpec(128, bytes, 0, EncryptedFileFormat.IV_BYTES),
         )
-        return cipher.doFinal(bytes.copyOfRange(EncryptedFileFormat.IV_BYTES, bytes.size))
+        return cipher.doFinal(bytes, EncryptedFileFormat.IV_BYTES, bytes.size - EncryptedFileFormat.IV_BYTES)
+    }
+
+    @Suppress("ThrowsCount")
+    override fun decryptingStream(input: InputStream): InputStream {
+        val header = ByteArray(EncryptedFileFormat.HEADER_BYTES)
+        val headerRead = readUpTo(input, header, EncryptedFileFormat.HEADER_BYTES)
+        if (headerRead < 4) throw CiphertextCorruptedException("файл истории обрезан")
+        val hasMagic = header[0] == 'T'.code.toByte() && header[1] == 'C'.code.toByte() && header[2] == 'F'.code.toByte()
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        if (hasMagic) {
+            val version = header[3].toInt() and 0xFF
+            if (version != EncryptedFileFormat.VERSION) {
+                throw CiphertextCorruptedException("неизвестная версия файла: $version")
+            }
+            val iv = ByteArray(EncryptedFileFormat.IV_BYTES)
+            if (readUpTo(input, iv, iv.size) < iv.size) throw CiphertextCorruptedException("файл обрезан")
+            cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, iv))
+            cipher.updateAAD(EncryptedFileFormat.aad(EncryptedFileFormat.CHAT_HISTORY))
+        } else {
+            val iv = ByteArray(EncryptedFileFormat.IV_BYTES)
+            header.copyInto(iv, endIndex = minOf(headerRead, iv.size))
+            val remaining = iv.size - minOf(headerRead, iv.size)
+            if (remaining > 0 && readUpTo(input, iv, iv.size, offset = iv.size - remaining) < remaining) {
+                throw CiphertextCorruptedException("файл истории обрезан")
+            }
+            cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, iv))
+        }
+        return CipherDecryptingInputStream(input, cipher)
+    }
+
+    private fun readUpTo(input: InputStream, target: ByteArray, size: Int, offset: Int = 0): Int {
+        var total = 0
+        while (offset + total < size) {
+            val read = input.read(target, offset + total, size - offset - total)
+            if (read < 0) break
+            total += read
+        }
+        return total
     }
 
     override fun needsRewrite(bytes: ByteArray): Boolean = !EncryptedFileFormat.isCurrent(bytes)
@@ -209,6 +269,60 @@ internal object AndroidKeyStoreHistoryFileCipher : HistoryFileCipher {
 }
 
 /**
+ * Authentication-checked decrypting stream. [Cipher.doFinal] runs only after the encrypted input
+ * reaches EOF, so an AEAD tag failure is reported instead of returning unauthenticated plaintext.
+ */
+internal class CipherDecryptingInputStream(
+    private val input: InputStream,
+    private val cipher: Cipher,
+) : InputStream() {
+    private val inputBuffer = ByteArray(32 * 1024)
+    private var output = ByteArray(0)
+    private var outputOffset = 0
+    private var finished = false
+    private var closed = false
+
+    override fun read(): Int {
+        val single = ByteArray(1)
+        val read = read(single, 0, 1)
+        return if (read <= 0) -1 else single[0].toInt() and 0xFF
+    }
+
+    override fun read(target: ByteArray, offset: Int, length: Int): Int {
+        if (length == 0) return 0
+        if (closed) throw IOException("stream closed")
+        while (true) {
+            if (outputOffset < output.size) {
+                val count = minOf(length, output.size - outputOffset)
+                System.arraycopy(output, outputOffset, target, offset, count)
+                outputOffset += count
+                return count
+            }
+            if (finished) return -1
+            val read = input.read(inputBuffer)
+            if (read < 0) {
+                finished = true
+                output = cipher.doFinal()
+                outputOffset = 0
+                if (output.isEmpty()) return -1
+            } else if (read > 0) {
+                val decrypted = cipher.update(inputBuffer, 0, read)
+                if (decrypted != null && decrypted.isNotEmpty()) {
+                    output = decrypted
+                    outputOffset = 0
+                }
+            }
+        }
+    }
+
+    override fun close() {
+        if (closed) return
+        closed = true
+        input.close()
+    }
+}
+
+/**
  * История чата в зашифрованном файле.
  *
  * Ключ AES-256 живёт в Android Keystore и не покидает устройство
@@ -241,13 +355,32 @@ class EncryptedMessageStore internal constructor(
     private val readBytes: () -> ByteArray = { file.readBytes() },
     private val writer: AtomicFileWriter = AtomicFileWriter(rename = rename),
     private val roomDirectory: File? = null,
-) : MessageStore {
+    /** Шов для моделирования отказа перечисления каталога: null означает ошибку IO. */
+    private val listFiles: (File) -> Array<File>? = { directory -> directory.listFiles() },
+    /** Шов регрессии гонки: вызывается, когда staging уже виден перечислению. */
+    private val onStagingCreated: (File) -> Unit = {},
+) : PagedMessageStore,
+    StoredUnreadMetadata {
 
     /** Production stores use one encrypted file per room and migrate the old history.enc lazily. */
     constructor(context: Context) : this(
         file = File(context.filesDir, "history.enc"),
         roomDirectory = File(context.filesDir, "chat-history"),
     )
+
+    private val bounded: BoundedRoomStore? = roomDirectory?.let { directory ->
+        BoundedRoomStore(
+            root = directory,
+            legacyFile = file,
+            cipher = cipher,
+            legacyWriter = writer,
+            renameDirectory = { from, to -> rename(from, to) },
+            listFiles = listFiles,
+            onStagingCreated = onStagingCreated,
+        )
+    }
+
+    override val supportsPaging: Boolean get() = bounded != null
 
     override fun load(roomId: String): List<ChatMessage> = when (val result = loadOutcome(roomId)) {
         is HistoryLoad.Loaded -> result.messages
@@ -262,6 +395,9 @@ class EncryptedMessageStore internal constructor(
     @Synchronized
     @Suppress("TooGenericExceptionCaught") // Keystore и файловый слой могут вернуть разные типы ошибок.
     override fun loadOutcome(roomId: String): HistoryLoad {
+        bounded?.let { store ->
+            return guardedHistory(roomId) { store.loadAll(roomId) }
+        }
         val destination = roomFile(roomId)
         val legacySource = roomDirectory?.let { legacy ->
             if (destination == file || hasRecoverableCopy(destination)) null else file.takeIf(::hasRecoverableCopy)
@@ -319,22 +455,388 @@ class EncryptedMessageStore internal constructor(
     }
 
     @Synchronized
-    @Suppress("TooGenericExceptionCaught") // Преобразуем ошибки записи и Keystore в явный результат.
-    override fun save(roomId: String, messages: List<ChatMessage>): Boolean =
-        saveTo(roomId, messages, roomFile(roomId))
+    @Suppress("TooGenericExceptionCaught")
+    override fun save(roomId: String, messages: List<ChatMessage>): Boolean {
+        bounded?.let { store ->
+            if (roomId in failedRooms) return false
+            return try {
+                store.replaceAll(roomId, messages).also { saved ->
+                    if (!saved) logSaveFailure(roomId, IOException("bounded room commit failed"))
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                logSaveFailure(roomId, error)
+                false
+            }
+        }
+        return saveTo(roomId, messages, roomFile(roomId))
+    }
+
+    @Synchronized
+    override fun openRoom(roomId: String, limit: Int): HistoryLoad {
+        val store = bounded ?: return loadOutcome(roomId)
+        return guardedHistory(roomId) { store.openLatest(roomId, limit) }
+    }
+
+    @Synchronized
+    @Suppress("TooGenericExceptionCaught")
+    override fun loadOlder(roomId: String, beforeCursor: Long, limit: Int): HistoryLoad {
+        val store = bounded ?: return HistoryLoad.Empty
+        return try {
+            store.loadOlder(roomId, beforeCursor, limit)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            DiagnosticsLog.add("история: не удалось прочитать предыдущую страницу (${error.javaClass.simpleName})")
+            generateSequence(error as Throwable?) { it.cause }
+                .filterIsInstance<UnsupportedRoomHistoryException>()
+                .firstOrNull()
+                ?.let { HistoryLoad.Unsupported(it.version) }
+                ?: HistoryLoad.Error
+        }
+    }
+
+    @Synchronized
+    override fun findById(roomId: String, id: String): ChatMessage? {
+        val store = bounded ?: return load(roomId).firstOrNull { it.id == id }
+        if (roomId in failedRooms) return null
+        return try {
+            store.findById(roomId, id)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    @Synchronized
+    @Suppress("TooGenericExceptionCaught")
+    override fun upsertMessages(roomId: String, messages: List<ChatMessage>): Boolean {
+        val store = bounded
+        if (store == null) {
+            return saveSnapshotMutation(roomId) { current ->
+                val byId = current.withIndex().associate { (index, message) -> message.id to index }.toMutableMap()
+                val merged = current.toMutableList()
+                for (message in messages) {
+                    val index = byId[message.id]
+                    if (index != null) {
+                        merged[index] = message
+                    } else {
+                        byId[message.id] = merged.size
+                        merged += message
+                    }
+                }
+                merged
+            }
+        }
+        if (roomId in failedRooms) return false
+        return try {
+            store.upsertMessages(roomId, messages).also { saved ->
+                if (!saved) logSaveFailure(roomId, IOException("bounded record commit failed"))
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            logSaveFailure(roomId, error)
+            false
+        }
+    }
+
+    @Synchronized
+    @Suppress("TooGenericExceptionCaught")
+    override fun deleteMessages(roomId: String, ids: Set<String>): Boolean {
+        val store = bounded
+        if (store == null) {
+            return saveSnapshotMutation(roomId) { current ->
+                current.filterNot { it.id in ids }
+            }
+        }
+        if (roomId in failedRooms) return false
+        return try {
+            store.deleteMessages(roomId, ids).also { saved ->
+                if (!saved) logSaveFailure(roomId, IOException("bounded delete failed"))
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            logSaveFailure(roomId, error)
+            false
+        }
+    }
+
+    @Synchronized
+    override fun markAllRead(roomId: String): Boolean {
+        val store = bounded
+        if (store == null) {
+            return saveSnapshotMutation(roomId) { current ->
+                current.map { message ->
+                    if (!message.isMine &&
+                        !message.isSystem &&
+                        message.status != dev.trainchat.model.MessageStatus.Read
+                    ) {
+                        if (message.hasIncompleteImage) message else message.copy(status = dev.trainchat.model.MessageStatus.Read)
+                    } else {
+                        message
+                    }
+                }
+            }
+        }
+        if (roomId in failedRooms) return false
+        return try {
+            store.markAllRead(roomId)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    @Synchronized
+    override fun markRead(roomId: String, ids: Set<String>): Boolean {
+        if (ids.isEmpty()) return true
+        val store = bounded
+        if (store == null) {
+            return saveSnapshotMutation(roomId) { current ->
+                current.map { message ->
+                    val readable = message.id in ids &&
+                        !message.isMine &&
+                        !message.isSystem &&
+                        !message.hasIncompleteImage
+                    if (readable && message.status != dev.trainchat.model.MessageStatus.Read) {
+                        message.copy(status = dev.trainchat.model.MessageStatus.Read)
+                    } else {
+                        message
+                    }
+                }
+            }
+        }
+        if (roomId in failedRooms) return false
+        return try {
+            store.markRead(roomId, ids)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    @Synchronized
+    override fun findRetryableMine(roomId: String, sinceMillis: Long, recipientKey: String?): List<ChatMessage> {
+        val store = bounded
+        if (store == null) {
+            val outcome = loadOutcome(roomId) as? HistoryLoad.Loaded ?: return emptyList()
+            return outcome.messages.filter {
+                it.isMine &&
+                    it.status in setOf(
+                        dev.trainchat.model.MessageStatus.Failed,
+                        dev.trainchat.model.MessageStatus.Sending,
+                        dev.trainchat.model.MessageStatus.Sent,
+                        dev.trainchat.model.MessageStatus.Delivered,
+                    ) &&
+                    (it.sentAtMillis >= sinceMillis || (recipientKey != null && it.recipientKey == recipientKey))
+            }
+        }
+        if (roomId in failedRooms) return emptyList()
+        return try {
+            store.findRetryableMine(roomId, sinceMillis, recipientKey)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    @Synchronized
+    override fun findReadReceiptTargets(roomId: String): List<Pair<String, String>> {
+        val store = bounded
+        if (store == null) {
+            val outcome = loadOutcome(roomId) as? HistoryLoad.Loaded ?: return emptyList()
+            return outcome.messages.filter {
+                !it.isMine &&
+                    !it.isSystem &&
+                    it.status == dev.trainchat.model.MessageStatus.Read &&
+                    !it.hasIncompleteImage
+            }.mapNotNull { message ->
+                message.senderId?.takeIf { it.isNotBlank() }?.let { message.id to it }
+            }
+        }
+        if (roomId in failedRooms) return emptyList()
+        return try {
+            store.findReadReceiptTargets(roomId)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    @Synchronized
+    override fun unreadCount(roomId: String): Int? {
+        val store = bounded ?: return null
+        if (roomId in failedRooms) return null
+        return try {
+            store.unreadCount(roomId)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    @Synchronized
+    override fun unreadIncompleteCount(roomId: String): Int? {
+        val store = bounded ?: return null
+        if (roomId in failedRooms) return null
+        return try {
+            store.unreadIncompleteCount(roomId)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun saveSnapshotMutation(roomId: String, transform: (List<ChatMessage>) -> List<ChatMessage>): Boolean {
+        val outcome = loadOutcome(roomId)
+        if (outcome is HistoryLoad.Unsupported || outcome is HistoryLoad.Error) return false
+        val existing = (outcome as? HistoryLoad.Loaded)?.messages.orEmpty()
+        return save(roomId, transform(existing))
+    }
+
+    @Suppress("TooGenericExceptionCaught")
+    private fun guardedHistory(roomId: String, read: () -> HistoryLoad): HistoryLoad = try {
+        val outcome = read()
+        failedRooms.remove(roomId)
+        lostKeyRooms.remove(roomId)
+        outcome
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (error: Exception) {
+        if (error.isLostKey()) lostKeyRooms.add(roomId)
+        failedRooms.add(roomId)
+        DiagnosticsLog.add("ошибка чтения истории (${error.javaClass.simpleName})")
+        generateSequence(error as Throwable?) { it.cause }
+            .filterIsInstance<UnsupportedRoomHistoryException>()
+            .firstOrNull()
+            ?.let { HistoryLoad.Unsupported(it.version) }
+            ?: HistoryLoad.Error
+    } catch (_: OutOfMemoryError) {
+        failedRooms.add(roomId)
+        HistoryLoad.Error
+    }
+
+    @Synchronized
+    override fun loadPending(roomId: String): List<ChatMessage>? = loadPendingChanges(roomId)?.messages
+
+    @Synchronized
+    @Suppress("TooGenericExceptionCaught")
+    override fun loadPendingChanges(roomId: String): PendingChanges? {
+        val target = pendingFile(roomId)
+        if (!hasRecoverablePendingCopy(target)) {
+            return PendingChanges()
+        }
+        return try {
+            val pending = writerFor(target).readRecoverable(target) { candidate -> readPendingSnapshot(candidate.readBytes()) }
+            if (pending == null || pending.roomId != roomId) {
+                PendingChanges()
+            } else {
+                PendingChanges(
+                    messages = pending.messages,
+                    deletedIds = pending.deletedIds.toSet(),
+                    markAllRead = pending.markAllRead,
+                    readIds = pending.readIds?.toSet(),
+                )
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            DiagnosticsLog.add("история: не удалось прочитать ожидающие записи (${error.javaClass.simpleName})")
+            null
+        }
+    }
+
+    private fun readPendingSnapshot(bytes: ByteArray): StoredPendingHistory {
+        if (bytes.size < EncryptedFileFormat.LEGACY_MIN_BYTES) throw CiphertextCorruptedException("truncated pending history")
+        val plain = cipher.decrypt(bytes).toString(Charsets.UTF_8)
+        return try {
+            historyJson.decodeFromString<StoredPendingHistory>(plain)
+        } catch (_: SerializationException) {
+            throw CiphertextCorruptedException("invalid pending history")
+        }
+    }
+
+    private fun hasRecoverablePendingCopy(target: File): Boolean = listOf(
+        target,
+        File(target.parentFile, target.name + ".tmp"),
+        File(target.parentFile, target.name + ".tmp.write"),
+        File(target.parentFile, target.name + ".bak"),
+    ).any(File::exists)
+
+    @Synchronized
+    @Suppress("TooGenericExceptionCaught")
+    override fun savePending(roomId: String, messages: List<ChatMessage>): Boolean = savePendingChanges(
+        roomId,
+        PendingChanges(messages = messages),
+    )
+
+    @Synchronized
+    @Suppress("TooGenericExceptionCaught")
+    override fun savePendingChanges(roomId: String, changes: PendingChanges): Boolean = try {
+        val target = pendingFile(roomId)
+        target.parentFile?.let { parent ->
+            if (!parent.exists() && !parent.mkdirs()) {
+                throw IOException("не удалось создать каталог истории")
+            }
+        }
+        val payload = StoredPendingHistory(
+            roomId = roomId,
+            messages = changes.messages,
+            deletedIds = changes.deletedIds.toList(),
+            markAllRead = changes.markAllRead,
+            readIds = changes.readIds?.toList(),
+        )
+        val bytes = cipher.encrypt(historyJson.encodeToString(payload).toByteArray(Charsets.UTF_8))
+        writerFor(target).writeAtomic(target, bytes).also { saved ->
+            if (!saved) logSaveFailure(roomId, IOException("не удалось заменить ${target.name}"))
+        }
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (error: Exception) {
+        logSaveFailure(roomId, error)
+        false
+    }
+
+    @Synchronized
+    @Suppress("TooGenericExceptionCaught")
+    override fun clearPending(roomId: String): Boolean = try {
+        writerFor(pendingFile(roomId)).clear(pendingFile(roomId))
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        false
+    }
+
+    private fun pendingFile(roomId: String): File {
+        val directory = roomDirectory ?: file.parentFile ?: File(".")
+        return File(directory, "history-${roomDigest(roomId)}.pending.enc")
+    }
+
+    private fun roomDigest(roomId: String): String = java.security.MessageDigest.getInstance("SHA-256")
+        .digest(roomId.toByteArray(Charsets.UTF_8))
+        .joinToString("") { "%02x".format(it) }
+
+    private fun writerFor(t: File): AtomicFileWriter = if (t == file) writer else newWriter()
+
+    private fun newWriter(): AtomicFileWriter = AtomicFileWriter(rename = AtomicFileWriter.Companion::atomicReplace)
 
     @Suppress("TooGenericExceptionCaught") // Ошибка Keystore/шифрования и атомарной записи должна стать результатом save=false.
     private fun saveTo(roomId: String, messages: List<ChatMessage>, target: File): Boolean {
         if (roomId in failedRooms) return false
         return try {
             val bytes = cipher.encrypt(encodeHistory(roomId, messages))
-            val targetWriter = if (target == file) writer else AtomicFileWriter(rename = AtomicFileWriter.Companion::atomicReplace)
             target.parentFile?.let { parent ->
                 if (!parent.exists() && !parent.mkdirs()) {
                     throw IOException("не удалось создать каталог истории")
                 }
             }
-            targetWriter.writeAtomic(target, bytes).also { saved ->
+            writerFor(target).writeAtomic(target, bytes).also { saved ->
                 if (!saved) logSaveFailure(roomId, IOException("не удалось заменить ${target.name}"))
             }
         } catch (cancelled: CancellationException) {
@@ -347,11 +849,21 @@ class EncryptedMessageStore internal constructor(
 
     @Synchronized
     override fun clear(): Boolean {
-        val roomFiles = roomDirectory?.listFiles().orEmpty()
-            .mapNotNull { child -> ROOM_HISTORY_ARTIFACT.matchEntire(child.name)?.groupValues?.get(1) }
-            .distinct()
-            .map { baseName -> File(roomDirectory, baseName) }
-        if (roomFiles.any { target -> !AtomicFileWriter().clear(target) }) return false
+        val bounded = this.bounded
+        if (bounded != null) {
+            if (!bounded.clearAll()) return false
+        } else {
+            val directory = roomDirectory
+            val children = directory?.let(listFiles)
+            // Ошибка перечисления существующего каталога не даёт права сообщить
+            // об успешной очистке: в нём могли остаться зашифрованные сообщения.
+            if (directory != null && children == null && directory.exists()) return false
+            val roomFiles = children.orEmpty()
+                .mapNotNull { child -> ROOM_HISTORY_ARTIFACT.matchEntire(child.name)?.groupValues?.get(1) }
+                .distinct()
+                .map { baseName -> File(directory, baseName) }
+            if (roomFiles.any { target -> !AtomicFileWriter().clear(target) }) return false
+        }
         if (!writer.clear(file)) return false
         if (lostKeyRooms.isNotEmpty()) {
             cipher.resetKey()
@@ -363,15 +875,13 @@ class EncryptedMessageStore internal constructor(
 
     private fun roomFile(roomId: String): File {
         val directory = roomDirectory ?: return file
-        val digest = java.security.MessageDigest.getInstance("SHA-256")
-            .digest(roomId.toByteArray(Charsets.UTF_8))
-            .joinToString("") { "%02x".format(it) }
-        return File(directory, "history-$digest.enc")
+        return File(directory, "history-${roomDigest(roomId)}.enc")
     }
 
     private fun hasRecoverableCopy(target: File): Boolean = target.exists() ||
         File(target.parentFile, target.name + ".tmp").exists() ||
-        File(target.parentFile, target.name + ".tmp.write").exists()
+        File(target.parentFile, target.name + ".tmp.write").exists() ||
+        File(target.parentFile, target.name + ".bak").exists()
 
     /**
      * Троттлинг: сбой записи может повторяться каждые 3 секунды, и без
@@ -399,7 +909,7 @@ class EncryptedMessageStore internal constructor(
     }
 
     private companion object {
-        val ROOM_HISTORY_ARTIFACT = Regex("""(history-[0-9a-f]{64}\.enc)(?:\.tmp(?:\.write)?|\.bak)?""")
+        val ROOM_HISTORY_ARTIFACT = Regex("""(history-[0-9a-f]{64}(?:\.pending)?\.enc)(?:\.tmp(?:\.write)?|\.bak)?""")
         const val SAVE_ERROR_LOG_INTERVAL_MS = 60_000L
         val LOG_LOCK = Any()
 

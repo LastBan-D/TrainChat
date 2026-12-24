@@ -20,6 +20,7 @@ import dev.trainchat.data.RoomHistoryRepository
 import dev.trainchat.data.SettingsStore
 import dev.trainchat.diag.DiagnosticsLog
 import dev.trainchat.media.MediaLibraryStore
+import dev.trainchat.media.MediaPreparationCoordinator
 import dev.trainchat.media.MovieProbeTokens
 import dev.trainchat.media.MovieSelectionStore
 import dev.trainchat.media.PlaybackController
@@ -30,14 +31,17 @@ import dev.trainchat.proto.MediaUpdate
 import dev.trainchat.service.ChatSyncService
 import dev.trainchat.sync.SyncEngine
 import dev.trainchat.util.bestEffort
+import java.util.UUID
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 
 /**
@@ -49,6 +53,7 @@ import kotlinx.coroutines.launch
 object AppGraph {
 
     private var initialized = false
+    internal val notificationProcessToken = UUID.randomUUID().toString()
 
     val isInitialized: Boolean get() = initialized
 
@@ -57,6 +62,10 @@ object AppGraph {
 
     private val _pendingOpenChat = MutableStateFlow(false)
     val pendingOpenChat: StateFlow<Boolean> = _pendingOpenChat.asStateFlow()
+
+    /** Notification tap received before initialization completed (recovery screen Retry). */
+    @Volatile
+    private var deferredOpenChat = false
 
     private lateinit var scope: CoroutineScope
     private lateinit var notifications: ChatNotificationCoordinator
@@ -88,14 +97,50 @@ object AppGraph {
 
     private lateinit var syncCoordinator: SyncCoordinator
 
+    /** Test seam: invoked once per initialization attempt before graph publication. */
+    @androidx.annotation.VisibleForTesting
+    internal var initAttemptHook: (() -> Unit)? = null
+
+    @Suppress("TooGenericExceptionCaught")
     fun init(context: Context) {
         if (initialized) return
-        initialized = true
+        // initialized = true — только последняя строка init: при сбое (Keystore,
+        // запись настроек) повторный init не должен считать граф готовым.
+        // Повтор после позднего сбоя: гасим scope прежней попытки, чтобы её
+        // коллекторы не дублировали работу новой.
+        if (::scope.isInitialized) scope.cancel()
+        initialized = false
+        try {
+            initGraph(context)
+            initialized = true
+            if (deferredOpenChat) {
+                deferredOpenChat = false
+                _openChatEvents.value += 1
+            }
+        } catch (error: Throwable) {
+            // Неуспешная попытка не оставляет работающих коллекторов и не
+            // публикует частично собранный граф.
+            if (::scope.isInitialized) scope.cancel()
+            initialized = false
+            throw error
+        }
+    }
 
+    @androidx.annotation.VisibleForTesting
+    internal fun resetForTests() {
+        if (::scope.isInitialized) scope.cancel()
+        if (::connection.isInitialized) runCatching { connection.disconnect() }
+        initialized = false
+        initAttemptHook = null
+        deferredOpenChat = false
+    }
+
+    @Suppress("CyclomaticComplexMethod", "LongMethod")
+    private fun initGraph(context: Context) {
         val appContext = context.applicationContext
         this.appContext = appContext
         SettingsStore.init(appContext)
-        MediaLibraryStore.initAsync(appContext)
+        MediaLibraryStore.initAsync(appContext, SettingsStore.movieUri)
         // Keystore + файл истории комнат читаются в IO-акторе, не на Main.
         RoomHistoryRepository.initAsync(appContext)
         // Одна упавшая корутина не должна молча уносить приложение:
@@ -106,6 +151,7 @@ object AppGraph {
             )
         }
         scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + crashHandler)
+        initAttemptHook?.invoke()
         movieSelection = MovieSelectionCoordinator(appContext, scope, pickerProbeTokens, shaProbes)
         val deviceName = Build.MODEL ?: "Android"
         // Стабильный id установки: без него после перезапуска собеседник
@@ -142,6 +188,10 @@ object AppGraph {
                     else -> ""
                 }
             },
+            currentPeerKey = {
+                if (::connection.isInitialized) connection.peer.value?.let(::peerQueueKey) else null
+            },
+            signingRoomId = ::requestedSigningRoom,
         )
         chat.start()
 
@@ -153,7 +203,15 @@ object AppGraph {
             identity = identity,
             transport = transport,
             sessionHistory = RoomHistoryRepository,
-            localMedia = { MovieSelectionStore.info.value },
+            localMedia = {
+                val player = PlaybackController.peek()
+                val uri = MovieSelectionStore.uri.value?.toString()
+                if (PlaybackController.isPreparedFor(player, uri, MovieSelectionStore.contentGeneration.value)) {
+                    MovieSelectionStore.info.value
+                } else {
+                    null
+                }
+            },
             requireApproval = true,
         )
 
@@ -164,10 +222,26 @@ object AppGraph {
             connection.lastPayload.collect { payload ->
                 val roomId = payload?.let { runCatching { RoomId.of(it) }.getOrNull() }
                 if (roomId != null) chat.switchRoom(roomId)
+                // Хост эмитит Hosting до создания payload: раннее уведомление
+                // несло бы чужой/пустой id сессии. Обновляем сервис с реальным id.
+                if (roomId != null &&
+                    connection.status.value !in setOf(
+                        ConnectionStatus.Idle,
+                        ConnectionStatus.RoomClosed,
+                        ConnectionStatus.Failed,
+                    )
+                ) {
+                    startService(connection.status.value)
+                }
             }
         }
 
-        val syncSigning = ChatMessageSigning(identity) { requestedChatRoom().orEmpty() }
+        val syncSigning = ChatMessageSigning(identity) {
+            requestedSigningRoom().ifBlank { requestedChatRoom().orEmpty() }
+        }
+        // Хост с разнородными по версии гостями переподписывает исходящие
+        // кадры под домен конкретного пира (legacy 2.4.0/2.4.1 vs 256-бит).
+        transport.configureResigner { message, domain -> syncSigning.resign(message, domain) }
         sync = SyncEngine(
             transport = transport,
             scope = scope,
@@ -179,25 +253,83 @@ object AppGraph {
             signCommand = { syncSigning.sign(it) },
         )
         syncCoordinator = SyncCoordinator(scope, connection, sync).also { it.start() }
+        MediaPreparationCoordinator(
+            scope = scope,
+            isConnected = { connection.status.value == ConnectionStatus.Connected },
+            markPlayed = { MediaLibraryStore.markPlayed(it) },
+            resumePosition = { uri, revision -> SettingsStore.resumePosition(uri, revision) },
+            saveResumePosition = { uri, revision, position -> SettingsStore.setResumePosition(uri, position, revision) },
+            resumePositionFor = { uri, revision, sha256, migrateLegacy ->
+                SettingsStore.resumePosition(uri, revision, sha256, migrateLegacy)
+            },
+            saveResumePositionFor = { uri, revision, sha256, position ->
+                SettingsStore.setResumePosition(uri, position, revision, sha256)
+            },
+        ).start()
+        scope.launch {
+            PlaybackController.player.collectLatest { player ->
+                if (player == null) return@collectLatest
+                dev.trainchat.ui.player.bindPlaybackSyncEvents(player, scope, connection, sync)
+            }
+        }
 
         notifications = ChatNotificationCoordinator(
             context = appContext,
             repository = chat,
             scope = scope,
             peerName = { connection.peer.value?.name },
+            processToken = notificationProcessToken,
+            sessionInstanceId = ::currentSessionId,
         )
         notifications.start()
         NotificationActionGateway.register(
             reply = ::sendFromNotification,
             disconnect = ::disconnectFromNotification,
         )
+        // Отменяем message-уведомление при завершении/закрытии/смене сессии:
+        // устаревший быстрый ответ из него всё равно будет отклонён по session id.
+        scope.launch {
+            connection.status.collect { status ->
+                if (status == ConnectionStatus.Idle ||
+                    status == ConnectionStatus.RoomClosed ||
+                    status == ConnectionStatus.Failed
+                ) {
+                    notifications.onSessionEnded()
+                }
+            }
+        }
 
         // Смена фильма должна сразу обновлять данные у собеседника: иначе
         // предупреждение «Файлы отличаются» остаётся от старого выбора.
+        // A replacement at the same URI waits until the player has prepared the new
+        // verified content generation before the room sees a matching fingerprint.
         scope.launch {
-            MovieSelectionStore.info.collect { info ->
-                if (connection.status.value == ConnectionStatus.Connected) {
-                    bestEffort { transport.send(MediaUpdate(media = info)) }
+            // Статус — пятый вход combine: медиа, подготовленное до Connected
+            // (во время одобрения), публикуется при переходе в Connected, а не теряется.
+            kotlinx.coroutines.flow.combine(
+                MovieSelectionStore.info,
+                MovieSelectionStore.uri,
+                MovieSelectionStore.contentGeneration,
+                PlaybackController.preparedContent,
+                connection.status,
+            ) { info, uri, generation, _, status -> Triple(info, uri, generation) to status }.collect { (triple, status) ->
+                val (info, uri, generation) = triple
+                val player = PlaybackController.peek()
+                val readyToAdvertise = player != null &&
+                    uri != null &&
+                    PlaybackController.isPreparedFor(player, uri.toString(), generation)
+                if (readyToAdvertise && status == ConnectionStatus.Connected) {
+                    bestEffort {
+                        transport.send(
+                            syncSigning.sign(
+                                MediaUpdate(
+                                    media = info,
+                                    requestAnchor = !connection.isHost,
+                                    senderId = deviceId,
+                                ),
+                            ),
+                        )
+                    }
                 }
             }
         }
@@ -207,7 +339,7 @@ object AppGraph {
             LifecycleEventObserver { _, event ->
                 if (event == Lifecycle.Event.ON_STOP && connection.joinRequest.value != null) {
                     DiagnosticsLog.add("подключение отклонено: подтверждение доступно только на экране")
-                    connection.approveJoin(false)
+                    connection.joinRequest.value?.let { connection.approveJoin(it, false) }
                 }
             },
         )
@@ -217,7 +349,7 @@ object AppGraph {
                     .isAtLeast(Lifecycle.State.STARTED)
                 if (request != null && !appIsVisible) {
                     DiagnosticsLog.add("подключение отклонено: подтверждение доступно только на экране")
-                    connection.approveJoin(false)
+                    connection.approveJoin(request, false)
                 }
             }
         }
@@ -232,7 +364,7 @@ object AppGraph {
         // На Android 12+ запуск FGS из фона может быть запрещён системой.
         // Это не должно убивать подписку на статусы и синхронизацию.
         runCatching {
-            ChatSyncService.start(appContext, status)
+            ChatSyncService.start(appContext, status, currentSessionId())
         }.onFailure {
             DiagnosticsLog.add("сервис: запуск отклонён системой: ${it.message}")
         }
@@ -245,8 +377,30 @@ object AppGraph {
     suspend fun applyRemoteState(player: ExoPlayer) = syncCoordinator.applyRemoteState(player)
 
     fun requestOpenChat() {
-        if (!initialized) return
+        if (!initialized) {
+            // Keep the request across the startup-recovery Retry instead of
+            // silently dropping the notification tap.
+            deferredOpenChat = true
+            return
+        }
         _openChatEvents.value += 1
+    }
+
+    /**
+     * Re-post the foreground-service notification after POST_NOTIFICATIONS is
+     * granted or on resume: Android 13+ does not show an FGS notification that
+     * was started before the permission existed until the service is restarted.
+     */
+    fun refreshSessionNotification() {
+        if (!initialized) return
+        val status = connection.status.value
+        if (status == ConnectionStatus.Idle ||
+            status == ConnectionStatus.RoomClosed ||
+            status == ConnectionStatus.Failed
+        ) {
+            return
+        }
+        startService(status)
     }
 
     /** Событие перехода в чат одноразовое: после обработки счётчик сбрасывается. */
@@ -280,6 +434,26 @@ object AppGraph {
         movieSelection.selectPickedMovie(uri)
     }
 
+    fun selectLibraryMovie(
+        uri: android.net.Uri,
+        name: String?,
+        info: dev.trainchat.proto.MediaInfo?,
+        contentRevision: String?,
+    ) {
+        if (!initialized) return
+        movieSelection.selectLibraryMovie(uri, name, info, contentRevision)
+    }
+
+    fun syncSelectedMovie(
+        uri: android.net.Uri,
+        name: String?,
+        info: dev.trainchat.proto.MediaInfo?,
+        contentRevision: String?,
+    ) {
+        if (!initialized) return
+        movieSelection.syncSelectedMovie(uri, name, info, contentRevision)
+    }
+
     fun releaseMovieGrantUnlessSelected(uri: String) {
         if (!initialized) return
         movieSelection.releaseGrantUnlessSelected(uri)
@@ -289,27 +463,69 @@ object AppGraph {
      * Отключение по кнопке в постоянном уведомлении. closeRoom отправляет
      * собеседнику Bye, поэтому сессия завершается у обеих сторон.
      */
-    fun disconnectFromNotification() {
+    fun disconnectFromNotification(sessionId: String? = null) {
         if (!initialized) return
+        val current = currentSessionId()
+        val inactive = connection.status.value in setOf(
+            ConnectionStatus.Idle,
+            ConnectionStatus.RoomClosed,
+            ConnectionStatus.Failed,
+        )
+        if (!isCurrentNotificationSession(sessionId, current, inactive)) {
+            DiagnosticsLog.add("уведомление: устаревшее отключение отклонено")
+            return
+        }
         DiagnosticsLog.add("уведомление: отключение из шторки")
         connection.closeRoom()
     }
 
+    /** Identity of the connected peer for queue ownership (device + signing key). */
+    private fun peerQueueKey(peer: dev.trainchat.proto.DeviceInfo): String = "${peer.id}|${peer.signingKey}"
+
+    /**
+     * Id экземпляра текущей сессии для действий уведомления. Меняется при
+     * каждом новом входе/создании комнаты (даже с тем же кодом) и стабилен
+     * во время reconnect; чужой/устаревший id действие отклоняет.
+     */
+    private fun currentSessionId(): String? = if (::connection.isInitialized) {
+        connection.sessionInstanceId.value
+    } else {
+        null
+    }
+
     /** Быстрый ответ из уведомления. */
-    fun sendFromNotification(text: String, onResult: (Boolean) -> Unit = {}) {
-        if (!initialized) {
+    @Suppress("LongParameterList", "ComplexCondition")
+    fun sendFromNotification(
+        roomId: String,
+        processToken: String,
+        sessionInstanceId: String?,
+        text: String,
+        onResult: (Boolean) -> Unit = {},
+    ) {
+        val status = if (::connection.isInitialized) connection.status.value else ConnectionStatus.Idle
+        val inactive = status == ConnectionStatus.Idle ||
+            status == ConnectionStatus.RoomClosed ||
+            status == ConnectionStatus.Failed
+        if (!initialized ||
+            !dev.trainchat.notify.NotificationReplyContext.isCurrentProcess(
+                processToken,
+                notificationProcessToken,
+            ) ||
+            roomId.isBlank() ||
+            !isCurrentNotificationSession(sessionInstanceId, currentSessionId(), inactive) ||
+            status != ConnectionStatus.Connected ||
+            !chat.isChatReady() ||
+            chat.currentRoomId != roomId
+        ) {
+            DiagnosticsLog.add("уведомление: устаревший быстрый ответ отклонён")
             onResult(false)
             return
         }
         scope.launch {
-            // goAsync() у получателя живёт 10 секунд — не держим дольше.
-            // Отправку не отменяем: отмена посреди записи кадра могла бы
-            // сдвинуть счётчик шифрования и порвать канал. Ждём только
-            // результат, а сама отправка доживает в фоне.
-            val sending = scope.async { chat.send(text) }
-            val sent = kotlinx.coroutines.withTimeoutOrNull(8_000L) {
-                runCatching { sending.await() }.getOrNull()
-            }
+            // Не обрываем ожидание таймером: ранний onResult(false) при живом
+            // send давал дубль после позднего успеха. Задача живёт до результата
+            // и сама снимает только своё уведомление (см. dispatchNotificationReply).
+            val sent = runCatching { chat.sendInRoom(roomId, text) }.getOrNull()
             onResult(sent != null && sent.status != dev.trainchat.chat.MessageStatus.Failed)
         }
     }
@@ -328,6 +544,15 @@ object AppGraph {
         connection.lastPayload.value?.let { runCatching { RoomId.of(it) }.getOrNull() }
     } else {
         null
+    }
+
+    /** Full PSK-derived binding for signed messages/commands (not the 4-byte UI room id). */
+    private fun requestedSigningRoom(): String = if (::connection.isInitialized) {
+        connection.lastPayload.value?.let { payload ->
+            runCatching { RoomId.signingIdOfPsk(payload.psk()) }.getOrNull()
+        }.orEmpty()
+    } else {
+        ""
     }
 
     fun retryChatHistory() {
@@ -371,3 +596,10 @@ object AppGraph {
         return isHost
     }
 }
+
+/** A notification disconnect action is valid only for the exact live session instance. */
+internal fun isCurrentNotificationSession(
+    actionSessionId: String?,
+    currentSessionId: String?,
+    inactive: Boolean,
+): Boolean = !actionSessionId.isNullOrBlank() && actionSessionId == currentSessionId && !inactive

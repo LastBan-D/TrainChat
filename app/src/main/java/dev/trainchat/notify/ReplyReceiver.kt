@@ -3,24 +3,58 @@ package dev.trainchat.notify
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.os.Handler
+import android.os.Looper
 import androidx.core.app.RemoteInput
+import java.util.concurrent.atomic.AtomicBoolean
 
 /** Принимает текст, введённый в уведомлении, и отправляет его в чат. */
 class ReplyReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent) {
+        val target = notificationReplyTarget(intent) ?: return
         val text = notificationReplyText(intent) ?: return
 
         // Держим процесс живым, пока сообщение реально не ушло: иначе система
         // может убить его сразу после возврата из onReceive, и ответ потеряется.
         val pending = goAsync()
+        val finished = AtomicBoolean(false)
+        val finishOnce = {
+            if (finished.compareAndSet(false, true)) pending?.finish()
+        }
+        // goAsync() имеет ограниченное окно (~10 с). Долгая отправка не должна
+        // превращаться в «ошибку» и дубль при повторе: отправка продолжает
+        // жить в scope приложения и сама обновит/снимет своё уведомление.
+        Handler(Looper.getMainLooper()).postDelayed(finishOnce, RECEIVER_TIMEOUT_MS)
         dispatchNotificationReply(
             context = context,
+            roomId = target.roomId,
+            processToken = target.processToken,
+            sessionInstanceId = target.sessionInstanceId,
             text = text,
-            send = NotificationActionGateway::sendReply,
-            finish = pending::finish,
+            send = { sourceRoom, token, sessionId, reply, result ->
+                NotificationActionGateway.sendReply(sourceRoom, token, sessionId, reply, result)
+            },
+            finish = finishOnce,
         )
     }
+
+    private companion object {
+        const val RECEIVER_TIMEOUT_MS = 9_000L
+    }
+}
+
+internal data class NotificationReplyTarget(
+    val roomId: String,
+    val processToken: String,
+    val sessionInstanceId: String,
+)
+
+internal fun notificationReplyTarget(intent: Intent): NotificationReplyTarget? {
+    val roomId = intent.getStringExtra(ChatNotifier.EXTRA_ROOM_ID)?.takeIf(String::isNotBlank) ?: return null
+    val processToken = intent.getStringExtra(ChatNotifier.EXTRA_PROCESS_TOKEN)?.takeIf(String::isNotBlank) ?: return null
+    val sessionId = intent.getStringExtra(ChatNotifier.EXTRA_SESSION_ID)?.takeIf(String::isNotBlank) ?: return null
+    return NotificationReplyTarget(roomId, processToken, sessionId)
 }
 
 internal fun notificationReplyText(intent: Intent): String? {
@@ -31,15 +65,27 @@ internal fun notificationReplyText(intent: Intent): String? {
 /** Android-independent reply completion seam for delivery and retry behavior. */
 internal fun dispatchNotificationReply(
     context: Context,
+    roomId: String,
+    processToken: String,
+    sessionInstanceId: String?,
     text: String,
-    send: (String, (Boolean) -> Unit) -> Unit,
+    send: (String, String, String?, String, (Boolean) -> Unit) -> Unit,
     finish: () -> Unit,
 ) {
+    // Capture which notification is being answered: a newer message shown
+    // while this reply is in flight must not be cancelled by this reply.
+    val notificationInstance = ChatNotifier.currentInstance()
     try {
-        send(text) { delivered ->
+        send(roomId, processToken, sessionInstanceId, text) { delivered ->
             // При ошибке уведомление оставляем: пользователь должен видеть,
             // что ответ не доставлен, и повторить.
-            if (delivered) ChatNotifier.cancel(context)
+            if (delivered) {
+                if (notificationInstance != null) {
+                    ChatNotifier.cancelIfCurrent(context, notificationInstance)
+                } else {
+                    ChatNotifier.cancel(context)
+                }
+            }
             finish()
         }
     } catch (_: Throwable) {

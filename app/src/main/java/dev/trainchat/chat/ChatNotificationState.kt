@@ -6,4 +6,5 @@ import kotlinx.coroutines.flow.StateFlow
 interface ChatNotificationState {
     val messages: StateFlow<List<ChatMessage>>
     val unread: StateFlow<Int>
+    val currentRoomId: String?
 }

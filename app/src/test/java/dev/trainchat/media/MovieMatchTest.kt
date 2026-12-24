@@ -73,4 +73,27 @@ class MovieMatchTest {
     fun `returns null without peer media`() {
         assertNull(autoMatchMovie(listOf(old), remote = null, localSelection = null))
     }
+
+    @Test
+    fun `known different sha does not fall back to matching size and duration`() {
+        assertNull(
+            autoMatchMovie(
+                movies = listOf(old),
+                remote = MediaInfo(name = "other.mp4", sizeBytes = 1_000_000L, durationMs = 60_000L, sha256 = "zzz"),
+                localSelection = null,
+            ),
+        )
+    }
+
+    @Test
+    fun `access lost entries are excluded from auto match`() {
+        val lost = old.copy(accessLost = true)
+        assertNull(
+            autoMatchMovie(
+                movies = listOf(lost),
+                remote = MediaInfo(name = "TrainChatTest.mp4", sha256 = "aaa"),
+                localSelection = null,
+            ),
+        )
+    }
 }

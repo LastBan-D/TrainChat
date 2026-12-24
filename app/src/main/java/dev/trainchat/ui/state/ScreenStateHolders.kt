@@ -5,7 +5,7 @@ import android.net.Uri
 import androidx.media3.exoplayer.ExoPlayer
 import dev.trainchat.chat.ChatRepository
 import dev.trainchat.chat.SwitchableTransport
-import dev.trainchat.connect.ConnectionManager
+import dev.trainchat.connect.ConnectionStateView
 import dev.trainchat.data.LastSession
 import dev.trainchat.data.RoomHistoryEntry
 import dev.trainchat.data.RoomHistoryRepository
@@ -17,7 +17,7 @@ import dev.trainchat.sync.SyncEngine
 import kotlinx.coroutines.flow.StateFlow
 
 class HomeStateHolder(
-    val connection: ConnectionManager,
+    val connection: ConnectionStateView,
     val chat: ChatRepository,
     val lastSession: StateFlow<LastSession?>,
     private val savedSessionUsable: () -> Boolean,
@@ -26,7 +26,7 @@ class HomeStateHolder(
 }
 
 class RoomsStateHolder(
-    val connection: ConnectionManager,
+    val connection: ConnectionStateView,
     val history: StateFlow<List<RoomHistoryEntry>>,
     private val onClearHistory: () -> Unit,
 ) {
@@ -34,20 +34,35 @@ class RoomsStateHolder(
 }
 
 class LibraryStateHolder(
-    val connection: ConnectionManager,
+    val connection: ConnectionStateView,
     private val releaseMovieGrant: (String) -> Unit,
     private val onEnsureMovieSha: (Uri) -> Unit,
     private val onSelectPickedMovie: (Uri) -> Unit,
+    private val onSelectLibraryMovie: (Uri, String?, dev.trainchat.proto.MediaInfo?, String?) -> Unit = { _, _, _, _ -> },
+    private val onSyncSelectedMovie: (Uri, String?, dev.trainchat.proto.MediaInfo?, String?) -> Unit = { _, _, _, _ -> },
 ) {
     fun releaseMovieGrantUnlessSelected(uri: String) = releaseMovieGrant(uri)
     fun ensureMovieSha(uri: Uri) = onEnsureMovieSha(uri)
     fun selectPickedMovie(uri: Uri) = onSelectPickedMovie(uri)
+    fun selectLibraryMovie(
+        uri: Uri,
+        name: String?,
+        info: dev.trainchat.proto.MediaInfo?,
+        contentRevision: String?,
+    ) = onSelectLibraryMovie(uri, name, info, contentRevision)
+
+    fun syncSelectedMovie(
+        uri: Uri,
+        name: String?,
+        info: dev.trainchat.proto.MediaInfo?,
+        contentRevision: String?,
+    ) = onSyncSelectedMovie(uri, name, info, contentRevision)
 }
 
 /** Узкий UI-адаптер: все данные чата и соединения приходят из composition root. */
 class ChatStateStore(
     val repository: ChatRepository,
-    private val connection: ConnectionManager,
+    private val connection: ConnectionStateView,
     val transport: SwitchableTransport,
 ) {
     val messages get() = repository.messages
@@ -55,6 +70,8 @@ class ChatStateStore(
     val peerTyping get() = repository.peerTyping
     val historyIssue get() = repository.historyIssue
     val historyRoom get() = repository.historyRoom
+    val hasOlder get() = repository.hasOlder
+    val loadingOlder get() = repository.loadingOlder
     val peer get() = connection.peer
     val participants get() = connection.participants
     val connectionStatus get() = connection.status
@@ -62,35 +79,50 @@ class ChatStateStore(
     val deliveryResult get() = transport.deliveryResult
 
     fun isReady(): Boolean = historyRoom.value != null && repository.isChatReady()
+    suspend fun loadOlder(): Boolean = repository.loadOlder()
     fun closeRoom() = connection.closeRoom()
 }
 
 /** Связанные с плеером зависимости экрана; транспорт и граф не читаются из UI. */
 class PlayerStateHolder(
     val chat: ChatStateStore,
-    val connection: ConnectionManager,
+    val connection: ConnectionStateView,
     val sync: SyncEngine,
     private val applyRemote: suspend (ExoPlayer) -> Unit,
 ) {
     val selectedUri get() = MovieSelectionStore.uri
     val selectedName get() = MovieSelectionStore.name
     val selectedMedia get() = MovieSelectionStore.info
+    val contentGeneration get() = MovieSelectionStore.contentGeneration
+    val contentRevision get() = MovieSelectionStore.contentRevision
     val playerGeneration get() = PlaybackController.generation
     val keepScreenOn get() = SettingsStore.keepScreenOnInPlayer
 
     fun player(context: Context): ExoPlayer = PlaybackController.get(context)
     fun markPlayed(uri: Uri) = MediaLibraryStore.markPlayed(uri)
-    fun resumePosition(uri: String): Long = SettingsStore.resumePosition(uri)
-    fun saveResumePosition(uri: String, positionMs: Long) = SettingsStore.setResumePosition(uri, positionMs)
+    fun resumePosition(
+        uri: String,
+        revision: String? = contentRevision.value,
+        sha256: String? = selectedMedia.value?.sha256,
+    ): Long = SettingsStore.resumePosition(uri, revision, sha256)
+
+    fun saveResumePosition(
+        uri: String,
+        ms: Long,
+        rev: String? = contentRevision.value,
+        sha256: String? = selectedMedia.value?.sha256,
+    ) {
+        SettingsStore.setResumePosition(uri, ms, rev, sha256)
+    }
     suspend fun applyRemoteState(player: ExoPlayer) = applyRemote(player)
 }
 
 /** Состояние и действия Join-экрана, собранные в месте создания маршрута. */
-data class JoinStateHolder(val connection: ConnectionManager)
+data class JoinStateHolder(val connection: ConnectionStateView)
 
 /** Настройки экрана получают действия через holder, а не через AppGraph. */
 class SettingsStateHolder(
-    private val connection: ConnectionManager,
+    private val connection: ConnectionStateView,
     private val chat: ChatRepository,
 ) {
     val connectionStatus get() = connection.status

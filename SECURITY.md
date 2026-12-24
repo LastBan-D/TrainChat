@@ -1,81 +1,41 @@
-# Безопасность TrainChat
+# TrainChat security
 
-## Как сообщать об уязвимостях
+## Reporting vulnerabilities
 
-Репозиторий публичный. Для закрытого сообщения используйте
-**Security → Report a vulnerability**, если кнопка доступна, или
-свяжитесь с владельцем через контакты в его профиле. Доступность
-закрытой формы зависит от настроек репозитория. [LastBan-D](https://github.com/LastBan-D)
+TrainChat 2.4.2 is the final planned update. Active development ends with this release, and there is no scheduled response or patch timeline. Contact the [repository owner](https://github.com/LastBan-D) privately if they list a contact method. Keep sensitive details out of public issues.
 
-Не публикуйте детали открыто до обсуждения и выпуска исправления.
+Include in the report:
 
-В сообщении укажите:
+- app version (`versionName` in Settings);
+- device and Android version;
+- reproduction steps and expected/actual behavior;
+- if possible, logs (`adb logcat`) and scenario (one phone, hotspot, or shared network).
 
-- версию приложения (`versionName` из настроек);
-- устройство и версию Android;
-- шаги для воспроизведения и ожидаемое/фактическое поведение;
-- по возможности — логи (`adb logcat`) и сценарий (один телефон, hotspot,
-  общая сеть).
+## What counts as a vulnerability
 
-## Что считается уязвимостью
+- reading another person's messages, room history, or files without the room key;
+- bypassing encryption (PSK + ECDH, AES-GCM) or participant authentication;
+- impersonating the author of a message/edit/deletion/reaction without the installation signing key (protocol v4);
+- joining a room without host approval;
+- remote code execution or access to app data outside its sandbox;
+- disclosing the history key from Keystore or the PSK without the user's knowledge;
+- bypassing `FLAG_SECURE` or the sensitive clipboard on the QR screen.
 
-- чтение чужих сообщений, истории комнаты или файлов без ключа комнаты;
-- обход шифрования (PSK + ECDH, AES-GCM) либо аутентификации участников;
-- подмена автора сообщения/правки/удаления/реакции без ключа подписи
-  установки (протокол v4);
-- подключение к комнате без подтверждения хоста;
-- удалённое выполнение кода или доступ к данным приложения вне его песочницы;
-- раскрытие ключа истории из Keystore или PSK без ведома пользователя;
-- обход `FLAG_SECURE`/чувствительного клипборда на QR-экране.
+## Trust model
 
-## Модель доверия
+- In protocol v4, authorship of messages, edits, deletions, reactions, and photo chunks is confirmed with the installation key (EC P-256). On approval, the host binds the installation token, `deviceId`, and key. The host keeps approval and binding in memory until the room ends or is recreated. A guest's binding to the first valid sender key is kept in the current transport session and reset when that session ends.
+- Before authentication, the host limits occupied slots to at most 4 connections total and 2 from one IP. The first frame has a 2 s timeout; the normal timeout applies after the handshake. This limits rapid reconnects and slow pre-auth slot holding.
+- The host is the room's trust point: it approves installations and relays messages. A compromised host is outside this model.
+- Protocol v4 is required. A 2.3.3 peer (v3) cannot connect, so downgrade does not disable signature checks.
+- Protocol v4 compatibility with 2.4.0/2.4.1: 2.4.2 sends two proofs in `Hello` — the legacy `keyProof` signed in the 32-bit `RoomId.ofPsk` domain (verified by 2.4.1) and `keyProofV2` signed in the 256-bit domain over `helloPayloadV2` including media metadata. When `keyProofV2` is present it is mandatory: an invalid `keyProofV2` is rejected and never falls back to the legacy proof. The signing domain is fixed for the session: 2.4.2↔2.4.2 uses the 256-bit domain, while peers at 2.4.0/2.4.1 use the legacy 32-bit domain and the transport re-signs outgoing local frames in the peer's domain.
+- QR v5 contains the host's public signing key. The guest checks that the key from `Hello` matches the QR key (stage 0, R0-06). For older QR codes without a key, TOFU pins the host key to the room. The `Hello` signature is bound to the handshake transcript (`SecureChannel` channel binding), so a recorded `Hello` from another session or a repeated `Hello` after Ready is rejected.
+- `ChatAck`, `PlaybackCommand`, `MediaUpdate`, and `ReadyState` are attributed: acknowledgements, playback commands and `MediaUpdate` are signed with the installation key and checked against the session key. `MessageSession` does not apply `MediaUpdate` or `Welcome` to `_peer.media`: a host `Welcome` is ignored, every `MediaUpdate` reaches the transport where its signature is verified, and only then are the roster and `session.peer` media updated. Host-side unsigned `MediaUpdate` frames are dropped, and the media carried in a legacy `Hello` without `keyProofV2` is not trusted (`null` until an authenticated host `Welcome` or a signed `MediaUpdate`). The host media observed by a guest comes only from the authenticated `Welcome` or a signed `MediaUpdate`. The single compatibility exception is a peer fixed as legacy (2.4.0/2.4.1, `Hello` without `keyProofV2`): host and guest accept an unsigned `MediaUpdate` from that older peer as an advisory frame attributed to the authenticated session, because those versions did not sign `MediaUpdate`. A read receipt is accepted only from its `to` recipient and cannot downgrade `Read`; guest `MediaUpdate` messages are not relayed as host media; command and anchor `positionMs` values are limited to 0…7 days.
+- Media identity claims are advisory UI and synchronization guards, not proof that a peer possesses the media. A signature authenticates which paired peer sent `MediaUpdate`, not that the claimed file exists on that device: an approved paired peer can still claim metadata matching the host's media (including a SHA-256 learned from `Welcome`) to pass the media-match check and send playback commands. Matching catches accidental mismatches; room approval and signed playback commands remain the security boundary for who may control playback.
+- A photo is bound to its author and header key. A message with an existing ID cannot be restarted by a different `senderId`/`senderKey`; pending assembly and chunks from another author/key are rejected.
 
-- В протоколе v4 авторство сообщения, правки, удаления, реакции и части
-  фото подтверждается ключом установки (EC P-256). Хост при подтверждении
-  связывает токен установки, `deviceId` и ключ. Хост хранит одобрение и
-  привязку в памяти до завершения или пересоздания комнаты. Привязка
-  гостя к первому валидному ключу отправителя хранится в текущей сессии
-  транспорта и сбрасывается при выходе из неё.
-- До аутентификации хост ограничивает число одновременно занятых слотов:
-  не больше 4 соединений всего и 2 с одного IP; первый кадр ждётся 2 с,
-  после handshake действует обычный таймаут. Это ограничивает частоту
-  переподключений и медленные pre-auth удержания слотов.
-- Хост — точка доверия комнаты: он одобряет установки и ретранслирует
-  сообщения. Компрометация хоста выходит за рамки модели.
-- Протокол v4 обязателен: собеседник 2.3.3 (v3) не подключается, поэтому
-  понижение версии не отключает проверку подписи.
-- QR v5 содержит публичный ключ подписи хоста. Гость проверяет, что ключ из
-  `Hello` совпадает с ключом из QR (этап 0, R0-06); для старых QR без ключа
-  действует TOFU-закрепление ключа хоста за комнатой. Подпись `Hello`
-  привязана к транскрипту рукопожатия (`SecureChannel` channel binding),
-  поэтому записанный `Hello` из другой сессии или повторный `Hello` после
-  Ready отклоняется.
-- `ChatAck`, `PlaybackCommand`, `MediaUpdate`, `ReadyState` атрибутированы:
-  ack и команды воспроизведения подписываются ключом установки и проверяются
-  по ключу сессии; read receipt принимается только адресатом (`to`) и не
-  понижает `Read`; гостевые `MediaUpdate` не ретранслируются как медиа хоста;
-  `positionMs` команд и якорей ограничен диапазоном 0…7 суток.
-- Фото привязывается к автору и ключу заголовка: сообщение с существующим id
-  нельзя перезапустить от другого `senderId`/`senderKey`, pending-сборка и
-  чанки с чужим автором/ключом отклоняются.
+## What is not a vulnerability
 
-## Сроки ответа
-
-- подтверждение получения — в течение **7 дней**;
-- оценка и план исправления — по согласованию, обычно в течение следующих
-  7–14 дней;
-- критические уязвимости (доступ к чужим данным без ключа) чинятся в
-  приоритетном порядке, релиз — ближайшим патчем.
-
-## Что не считается уязвимостью
-
-- **DoS и прочее нарушение доступности в локальной сети при общем PSK
-  комнаты.** Все участники комнаты знают её ключ — это известное
-  ограничение модели (участник с PSK и так имеет доступ к каналу);
-  pre-auth лимитер снижает лишь скорость исчерпания слотов, но не делает
-  публичный Wi-Fi изолированным от DoS.
-- Потеря устройства или компрометация экрана/системы пользователя:
-  приложение не защищает от владельца самого телефона.
-- Отказ в обслуживании через истечение батареи/перегрев — не применимо к
-  сетевому слою.
-- Социальная инженерия и физический доступ к устройству.
+- **Denial of service and other availability problems on the local network when the room PSK is shared.** Every room participant knows its key. This is a known model limitation (a participant with the PSK already has access to the channel). The pre-auth limiter only slows slot exhaustion; it does not protect public Wi-Fi from DoS.
+- Device loss or compromise of the user's screen/system: the app cannot protect against the phone's owner.
+- Denial of service caused by battery depletion or overheating; this does not apply to the network layer.
+- Social engineering and physical access to a device.

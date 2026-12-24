@@ -245,6 +245,32 @@ class SecureChannelTest {
     }
 
     @Test
+    fun `close during handshake keeps channel closed and never publishes ready`() = runTest {
+        val hanging = object : FrameChannel {
+            override val incoming: Flow<ByteArray> = flow { kotlinx.coroutines.awaitCancellation() }
+            override suspend fun send(payload: ByteArray) = Unit
+        }
+        val guest = SecureChannel(
+            hanging,
+            psk.copyOf(),
+            Role.GUEST,
+            backgroundScope,
+            workDispatcher = UnconfinedTestDispatcher(testScheduler),
+        )
+        val handshakeJob = launch { runCatching { guest.handshake() } }
+        runCurrent()
+        assertEquals(SecureChannelState.Handshaking, guest.state.value)
+
+        guest.close()
+        runCurrent()
+        assertEquals(SecureChannelState.Closed, guest.state.value)
+
+        handshakeJob.cancel()
+        runCurrent()
+        assertEquals("поздний handshake не должен переводить Closed в Ready/Failed", SecureChannelState.Closed, guest.state.value)
+    }
+
+    @Test
     fun `corrupt frame fails the channel closed instead of hanging`() = runTest {
         val pair = FakeLinkPair.create()
         val host = SecureChannel(pair.a, psk.copyOf(), Role.HOST, backgroundScope, workDispatcher = UnconfinedTestDispatcher(testScheduler))

@@ -1,0 +1,30 @@
+{
+  "type": "debug instrumentation",
+  "test": "dev.trainchat.PairingQrAcceptanceTest",
+  "app": {
+    "bytes": 71224478,
+    "sha256": "7654f06449764fad2b4a8adc0fdf7ad06fce24b642217fac868407419a38ee8c"
+  },
+  "tests": {
+    "bytes": 2977658,
+    "sha256": "d6baf1fc35b75f0ce3e48d54486d3adfc95954b3fee46316325b65d6111e3218"
+  },
+  "results": {
+    "host": {
+      "api": 31,
+      "test": "dev.trainchat.PairingQrAcceptanceTest",
+      "render_and_decode": "passed",
+      "round_trip": true,
+      "payload_sha256": "5173121042e00cdee8ebae1c9564a83df6ba5c30f83bd490fe0ce015093f8c75",
+      "payload": "5|8988|AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=|U3ludGhldGljIGFjY2VwdGFuY2Ugcm9vbQ|||MTkyLjAuMi4x|"
+    },
+    "guest": {
+      "api": 36,
+      "test": "dev.trainchat.PairingQrAcceptanceTest",
+      "render_and_decode": "passed",
+      "round_trip": true,
+      "payload_sha256": "5173121042e00cdee8ebae1c9564a83df6ba5c30f83bd490fe0ce015093f8c75",
+      "payload": "5|8988|AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=|U3ludGhldGljIGFjY2VwdGFuY2Ugcm9vbQ|||MTkyLjAuMi4x|"
+    }
+  }
+}

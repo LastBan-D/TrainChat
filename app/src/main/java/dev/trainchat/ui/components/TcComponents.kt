@@ -26,8 +26,10 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -363,15 +365,23 @@ fun MovieThumbnail(
     uri: Uri,
     modifier: Modifier = Modifier,
     contentDescription: String? = null,
+    contentRevision: String? = null,
 ) {
     val context = LocalContext.current
+    // Observe only this URI's invalidation counter: invalidating another movie
+    // must not restart this thumbnail's load.
+    val versionFlow = remember(uri) { ThumbnailLoader.version(uri) }
+    val thumbnailVersion by versionFlow.collectAsState()
     val bitmap by produceState(
-        initialValue = ThumbnailLoader.cached(uri),
+        initialValue = ThumbnailLoader.cached(uri, contentRevision),
         uri,
+        contentRevision,
+        thumbnailVersion,
     ) {
-        if (value == null) {
-            value = ThumbnailLoader.load(context, uri)
-        }
+        // Always reload on key/version change: cache invalidation must not keep
+        // displaying the previous bitmap captured in state.
+        value = ThumbnailLoader.cached(uri, contentRevision)
+        value = ThumbnailLoader.load(context, uri, contentRevision)
     }
     if (bitmap != null) {
         Image(

@@ -122,6 +122,8 @@ fun AppNavHost() {
             releaseMovieGrant = AppGraph::releaseMovieGrantUnlessSelected,
             onEnsureMovieSha = AppGraph::ensureMovieSha,
             onSelectPickedMovie = AppGraph::selectPickedMovie,
+            onSelectLibraryMovie = AppGraph::selectLibraryMovie,
+            onSyncSelectedMovie = AppGraph::syncSelectedMovie,
         )
     }
     val settingsState = remember { SettingsStateHolder(AppGraph.connection, AppGraph.chat) }
@@ -151,7 +153,10 @@ fun AppNavHost() {
     var playerFullscreen by remember { mutableStateOf(false) }
     val notificationPermission = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
-    ) { granted -> showNotificationDenied = !granted }
+    ) { granted ->
+        showNotificationDenied = !granted
+        if (granted) AppGraph.refreshSessionNotification()
+    }
 
     // Запрашиваем уведомления только после подключения: три permission-диалога
     // при первом запуске мешали диалогу Nearby Wi-Fi.
@@ -249,10 +254,13 @@ fun AppNavHost() {
             AppGraph.markPendingOpenChat(false)
             restoreRequested = false
             navController.navigate(Routes.CHAT) { launchSingleTop = true }
-        } else if (connectionStatus == ConnectionStatus.Failed) {
+        } else if (connectionStatus == ConnectionStatus.Failed ||
+            connectionStatus == ConnectionStatus.RoomClosed
+        ) {
+            // Terminal restore outcome: never auto-open Chat on a later room.
             AppGraph.markPendingOpenChat(false)
             restoreRequested = false
-            goHome()
+            if (connectionStatus == ConnectionStatus.Failed) goHome()
         }
     }
 
@@ -275,6 +283,8 @@ fun AppNavHost() {
         val decision = decideSessionEnd(sessionWasActive, connectionStatus)
         sessionWasActive = decision.newSessionWasActive
         if (decision.navigateHome) {
+            AppGraph.markPendingOpenChat(false)
+            restoreRequested = false
             if (decision.showRoomClosedToast) {
                 Toast.makeText(context, roomClosedText, Toast.LENGTH_SHORT).show()
                 // RoomClosed нужен был только для сообщения и перехода на главный.
@@ -472,16 +482,16 @@ fun AppNavHost() {
 
     joinRequest?.let { request ->
         AlertDialog(
-            onDismissRequest = { AppGraph.connection.approveJoin(false) },
+            onDismissRequest = { AppGraph.connection.approveJoin(request, false) },
             title = { Text(stringResource(R.string.dialog_join_request_title)) },
             text = { Text(stringResource(R.string.dialog_join_request_message, request.peer.name)) },
             confirmButton = {
-                TextButton(onClick = { AppGraph.connection.approveJoin(true) }) {
+                TextButton(onClick = { AppGraph.connection.approveJoin(request, true) }) {
                     Text(stringResource(R.string.action_approve))
                 }
             },
             dismissButton = {
-                TextButton(onClick = { AppGraph.connection.approveJoin(false) }) {
+                TextButton(onClick = { AppGraph.connection.approveJoin(request, false) }) {
                     Text(stringResource(R.string.action_reject))
                 }
             },

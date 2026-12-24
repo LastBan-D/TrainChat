@@ -35,6 +35,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -42,6 +43,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.withContext
 
 /**
  * Подключение по локальной сети с бесконечным переподключением.
@@ -75,7 +77,7 @@ class ConnectionManager(
     },
     private val localAddressEntries: () -> List<LocalAddresses.Entry> = LocalAddresses::entries,
     private val sessionHistory: SessionHistory = SessionHistory.None,
-) {
+) : ConnectionStateView {
 
     private val appContext = context.applicationContext
 
@@ -134,30 +136,38 @@ class ConnectionManager(
     )
 
     private val _status = MutableStateFlow(ConnectionStatus.Idle)
-    val status: StateFlow<ConnectionStatus> = _status.asStateFlow()
+    override val status: StateFlow<ConnectionStatus> = _status.asStateFlow()
 
     private val _pairing = MutableStateFlow<PairingPayload?>(null)
     val pairing: StateFlow<PairingPayload?> = _pairing.asStateFlow()
 
+    /**
+     * Identity of this connection attempt instance. A new join/create gets a
+     * fresh value even for the same room code; internal reconnect keeps it, so
+     * stale notification actions cannot close a newly re-entered room.
+     */
+    private val _sessionInstanceId = MutableStateFlow<String?>(null)
+    val sessionInstanceId: StateFlow<String?> = _sessionInstanceId.asStateFlow()
+
     /** Последний QR, с которым работали: нужен для истории комнат. */
     private val _lastPayload = MutableStateFlow<PairingPayload?>(null)
-    val lastPayload: StateFlow<PairingPayload?> = _lastPayload.asStateFlow()
+    override val lastPayload: StateFlow<PairingPayload?> = _lastPayload.asStateFlow()
 
     private val _peer = MutableStateFlow<DeviceInfo?>(null)
-    val peer: StateFlow<DeviceInfo?> = _peer.asStateFlow()
+    override val peer: StateFlow<DeviceInfo?> = _peer.asStateFlow()
 
     private val _error = MutableStateFlow<String?>(null)
-    val error: StateFlow<String?> = _error.asStateFlow()
+    override val error: StateFlow<String?> = _error.asStateFlow()
 
     private val _failure = MutableStateFlow<ConnectionFailure?>(null)
-    val failure: StateFlow<ConnectionFailure?> = _failure.asStateFlow()
+    override val failure: StateFlow<ConnectionFailure?> = _failure.asStateFlow()
 
     val joinRequest: StateFlow<JoinRequest?> = peerApproval.current
 
     private val _localAddresses = MutableStateFlow<List<String>>(emptyList())
     val localAddresses: StateFlow<List<String>> = _localAddresses.asStateFlow()
 
-    val participants: StateFlow<List<Participant>>
+    override val participants: StateFlow<List<Participant>>
         get() = transport.participants
 
     @Volatile
@@ -166,10 +176,16 @@ class ConnectionManager(
     /** Поколение попытки: ответы старых корутин не портят новое состояние. */
     private var generation = 0
 
-    val isHost: Boolean
+    override val isHost: Boolean
         get() = roleOfSession == Role.HOST
 
-    val localParticipantId: String
+    /** Media advertised by the authenticated host-side peer with this id. */
+    fun mediaForPeer(peerId: String): MediaInfo? = transport.mediaForPeer(peerId)
+
+    /** Authenticated peer readiness requests for a fresh playback anchor. */
+    val anchorRequests get() = transport.anchorRequests
+
+    override val localParticipantId: String
         get() = localDeviceId
 
     /**
@@ -189,6 +205,7 @@ class ConnectionManager(
         bindHost: String? = null,
     ) {
         reset()
+        _sessionInstanceId.value = java.util.UUID.randomUUID().toString()
         roleOfSession = Role.HOST
         val attemptGeneration = generation
         job = scope.launch {
@@ -228,13 +245,14 @@ class ConnectionManager(
         }
     }
 
-    fun join(payload: PairingPayload) = connectAsGuest(payload, manualHost = null)
+    override fun join(payload: PairingPayload) = connectAsGuest(payload, manualHost = null)
 
     /** Резервный путь: адрес хоста введён вручную. */
-    fun joinAt(payload: PairingPayload, address: String) = connectAsGuest(payload, manualHost = address.trim())
+    override fun joinAt(payload: PairingPayload, address: String) = connectAsGuest(payload, manualHost = address.trim())
 
     private fun connectAsGuest(payload: PairingPayload, manualHost: String?) {
         reset()
+        _sessionInstanceId.value = java.util.UUID.randomUUID().toString()
         _lastPayload.value = payload
         roleOfSession = Role.GUEST
         val attemptGeneration = generation
@@ -257,18 +275,18 @@ class ConnectionManager(
 
                     override fun fail(error: Throwable) = this@ConnectionManager.fail(error)
 
-                    override suspend fun onConnected(link: Link): CloseReason? {
+                    override suspend fun onConnected(link: Link, onEstablished: () -> Unit): CloseReason? {
                         val psk = payload.psk()
-                        return finishConnection(link, psk, Role.GUEST, attemptGeneration) {
+                        return finishConnection(link, psk, Role.GUEST, attemptGeneration, {
                             isCurrent() && roleOfSession == Role.GUEST
-                        }
+                        }, onEstablished)
                     }
                 },
             )
         }
     }
 
-    fun setLocalReady(ready: Boolean) {
+    override fun setLocalReady(ready: Boolean) {
         transport.setLocalReady(ready)
     }
 
@@ -277,11 +295,16 @@ class ConnectionManager(
         peerApproval.decide(accepted)
     }
 
+    /** Ответ именно на показанный запрос: устаревший диалог не решает за текущий. */
+    fun approveJoin(request: JoinRequest, accepted: Boolean) {
+        peerApproval.decide(request, accepted)
+    }
+
     /**
      * Пользовательское закрытие комнаты: сначала отправляем собеседнику `Bye`,
      * чтобы он не пытался переподключаться к уже закрытой комнате.
      */
-    fun closeRoom() {
+    override fun closeRoom() {
         generation++
         val attemptGeneration = generation
         sessionHistory.clearLastSessionAsync()
@@ -323,6 +346,7 @@ class ConnectionManager(
         val peersToCancel = synchronized(peerJobs) { peerJobs.toList() }
         peersToCancel.forEach { it.cancel() }
         peerJobs.clear()
+        preAuthLimiter.reset()
         approvedGuests = java.util.concurrent.ConcurrentHashMap()
         tcpServer?.close()
         tcpServer = null
@@ -333,9 +357,13 @@ class ConnectionManager(
 
         peerApproval.cancel()
         _pairing.value = null
+        // Завершённая/закрытая сессия больше не является активной попыткой:
+        // экран «Присоединиться» не должен подставлять payload прошлой комнаты.
+        _lastPayload.value = null
         _peer.value = null
         _localAddresses.value = emptyList()
         roleOfSession = null
+        _sessionInstanceId.value = null
         clearFailure()
         _status.value = ConnectionStatus.Idle
     }
@@ -361,6 +389,11 @@ class ConnectionManager(
      * если они всё ещё принадлежат этой попытке: поздний `finally` старого
      * `finishConnection` не должен сносить уже установленную новую сессию.
      */
+    @VisibleForTesting
+    internal fun setStatusForTest(status: ConnectionStatus) {
+        _status.value = status
+    }
+
     @VisibleForTesting
     internal fun closeEstablished(established: Established?) {
         if (established == null) return
@@ -391,6 +424,7 @@ class ConnectionManager(
         onHandshakeFinished: () -> Unit = {},
     ) {
         var established: Established? = null
+        var joined = false
         var liveness: Job? = null
         var peerWatch: Job? = null
         try {
@@ -400,6 +434,7 @@ class ConnectionManager(
                     psk = psk,
                     role = Role.HOST,
                     isStillWanted = { attemptGeneration == generation && roleOfSession == Role.HOST },
+                    onHandshakeFinished = onHandshakeFinished,
                 )
             } finally {
                 // Рукопожатие завершено (успехом или отказом): pre-auth слот
@@ -416,6 +451,7 @@ class ConnectionManager(
                 bestEffort { session.send(Bye(reason = CloseReason.IdentityConflict)) }
                 throw ConnectionRejectedException("Устройство с таким id уже подключено")
             }
+            joined = true
             // Гость может отправить первое сообщение сразу после Welcome.
             // К этому моменту транспорт хоста уже подписан на сессию.
             session.send(Welcome(deviceName = deviceName.take(32), media = localMedia()))
@@ -448,39 +484,51 @@ class ConnectionManager(
         } catch (error: Throwable) {
             DiagnosticsLog.add("хост: ошибка сессии: ${error.message}")
         } finally {
-            liveness?.cancel()
-            // Коллектор `session.peer` живёт в общем scope приложения;
-            // без отмены при каждом реконнекте оставался бы мёртвый
-            // collector и сама сессия до конца жизни процесса.
-            peerWatch?.cancel()
-            val closeReason = established?.session?.peerClosed?.value
-            established?.let { active ->
-                transport.remove(active.session)
-                // Поздний finally старой хост-попытки не должен рассылать
-                // «гость вышел» участникам уже новой комнаты.
-                if (attemptGeneration == generation) {
-                    transport.broadcastSystem(dev.trainchat.proto.SystemEventKind.Leave, active.session.peer.value?.name)
+            // disconnect() cancels peer jobs: teardown must still close the
+            // session, channel (zero keys) and host socket so a silent peer
+            // cannot keep FDs/resources alive forever.
+            withContext(NonCancellable) {
+                liveness?.cancel()
+                // Коллектор `session.peer` живёт в общем scope приложения;
+                // без отмены при каждом реконнекте оставался бы мёртвый
+                // collector и сама сессия до конца жизни процесса.
+                peerWatch?.cancel()
+                val closeReason = established?.session?.peerClosed?.value
+                established?.let { active ->
+                    transport.remove(active.session)
+                    // Поздний finally старой хост-попытки не должен рассылать
+                    // «гость вышел» участникам уже новой комнаты. Leave шлём
+                    // только тому, кто реально вошёл в состав (Join был выше).
+                    if (attemptGeneration == generation && joined) {
+                        transport.broadcastSystem(dev.trainchat.proto.SystemEventKind.Leave, active.session.peer.value?.name)
+                    }
+                    bestEffort { active.session.close() }
+                    bestEffort { active.channel.close() }
                 }
-                bestEffort { active.session.close() }
-                bestEffort { active.channel.close() }
-            }
-            bestEffort { link.close() }
-            if (attemptGeneration == generation && roleOfSession == Role.HOST) {
-                val remainingGuest = transport.participants.value.firstOrNull { !it.isHost }
-                _peer.value = remainingGuest?.let {
-                    DeviceInfo(role = Role.GUEST, name = it.name, id = it.id)
-                }
-                if (transport.participants.value.size <= 1) {
-                    val noOtherPeerJobs = synchronized(peerJobs) { peerJobs.size <= 1 }
-                    if (closeReason == CloseReason.RoomClosed && noOtherPeerJobs) {
-                        // Гость нажал «Отключиться»: в сценарии двух телефонов
-                        // комната закрывается у обоих, а не остаётся висеть
-                        // у ведущего в режиме ожидания. Если параллельно ещё
-                        // идёт handshake другого гостя, не обрываем его.
-                        DiagnosticsLog.add("хост: гость закрыл комнату, завершаем сессию")
-                        endSessionLocally()
-                    } else {
-                        _status.value = ConnectionStatus.Hosting
+                bestEffort { link.close() }
+                if (attemptGeneration == generation && roleOfSession == Role.HOST) {
+                    // Попытка без установленной сессии (битый PSK и т.п.) не владеет
+                    // слотом пира: не пересоздаём _peer подключённого гостя из ростера,
+                    // иначе теряются media/signingKey. У завершённой сессии берём
+                    // DeviceInfo действующего пира из его сессии.
+                    if (established != null) {
+                        val remainingGuest = transport.participants.value.firstOrNull { !it.isHost }
+                        _peer.value = remainingGuest?.let {
+                            transport.peerInfo(it.id) ?: DeviceInfo(role = Role.GUEST, name = it.name, id = it.id)
+                        }
+                    }
+                    if (transport.participants.value.size <= 1) {
+                        val noOtherPeerJobs = synchronized(peerJobs) { peerJobs.size <= 1 }
+                        if (closeReason == CloseReason.RoomClosed && noOtherPeerJobs) {
+                            // Гость нажал «Отключиться»: в сценарии двух телефонов
+                            // комната закрывается у обоих, а не остаётся висеть
+                            // у ведущего в режиме ожидания. Если параллельно ещё
+                            // идёт handshake другого гостя, не обрываем его.
+                            DiagnosticsLog.add("хост: гость закрыл комнату, завершаем сессию")
+                            endSessionLocally()
+                        } else {
+                            _status.value = ConnectionStatus.Hosting
+                        }
                     }
                 }
             }
@@ -496,6 +544,7 @@ class ConnectionManager(
         role: Role,
         attemptGeneration: Int,
         isStillWanted: () -> Boolean = { true },
+        onEstablished: () -> Unit = {},
     ): CloseReason? {
         var established: Established? = null
         var liveness: Job? = null
@@ -530,6 +579,7 @@ class ConnectionManager(
                 }
             }
             _status.value = ConnectionStatus.Connected
+            onEstablished()
             if (isStillWanted()) saveSession(role, stage = "connected")
             DiagnosticsLog.add("соединение установлено")
 
@@ -539,10 +589,12 @@ class ConnectionManager(
             }
             return session.peerClosed.value
         } finally {
-            liveness?.cancel()
-            peerWatch?.cancel()
-            closeEstablished(established)
-            bestEffort { link.close() }
+            withContext(NonCancellable) {
+                liveness?.cancel()
+                peerWatch?.cancel()
+                closeEstablished(established)
+                bestEffort { link.close() }
+            }
         }
     }
 
@@ -633,7 +685,27 @@ class ConnectionManager(
     private fun fail(error: Throwable) {
         if (error is CancellationException) throw error
         val kind = ConnectionFailurePolicy.classify(error)
-        setFailure(kind = kind, message = error.message ?: error::class.simpleName.orEmpty())
+        // Тексты ConnectionRejectedException захардкожены (часто русские, для диагностики);
+        // на карточку ошибки — локализованный ресурс, иначе EN-локаль показывает русский.
+        val message = when (error) {
+            is ConnectionRejectedException -> appContext.getString(R.string.connection_handshake_failed)
+            is ProtocolHandshakeTimeoutException -> appContext.getString(R.string.connection_handshake_timeout)
+            is WifiSetupException -> {
+                DiagnosticsLog.add("ошибка Wi-Fi [${error.kind}]: ${error.message}")
+                appContext.getString(ConnectionFailurePolicy.wifiFailureMessageRes(error.kind))
+            }
+            else -> {
+                // Raw technical text stays in diagnostics only; user-facing
+                // cards always show a localized resource for the failure kind.
+                DiagnosticsLog.add("ошибка [$kind]: ${error.message ?: error::class.simpleName}")
+                appContext.getString(R.string.connection_failed_generic)
+            }
+        }
+        setFailure(kind = kind, message = message)
+        // Ошибка после start() (например, сбой Android Keystore в signingKey)
+        // не должна оставлять слушающий сокет/порт открытыми до следующего reset.
+        tcpServer?.close()
+        tcpServer = null
         hotspot.stop()
         wifiConnector.release()
         closeChannel()

@@ -7,6 +7,7 @@ import dev.trainchat.proto.ChatEdit
 import dev.trainchat.proto.ChatImageChunk
 import dev.trainchat.proto.ChatMessageWire
 import dev.trainchat.proto.DeviceInfo
+import dev.trainchat.proto.MediaUpdate
 import dev.trainchat.proto.Message
 import dev.trainchat.proto.PlaybackCommand
 import dev.trainchat.proto.Reaction
@@ -26,14 +27,27 @@ internal class SignedMessageVerifier {
     }
 
     @Suppress("ReturnCount")
-    fun verifyFromHost(message: Message, roomId: String, host: DeviceInfo?): Message? {
+    fun verifyFromHost(
+        message: Message,
+        roomId: String,
+        host: DeviceInfo?,
+        fallbackRoomId: String? = null,
+    ): Message? {
         val signed = signedFields(message, roomId)
             ?: return if (message is PlaybackCommand) null else message
         if (signed.signature.isNullOrBlank()) return null
         val id = signed.senderId.orEmpty()
         val key = signed.senderKey.orEmpty()
         if (id.isBlank() || key.isBlank()) return null
-        if (!MessageSigner.verify(key, signed.payload, signed.signature)) return null
+        var valid = MessageSigner.verify(key, signed.payload, signed.signature)
+        if (!valid && fallbackRoomId != null && id != host?.id) {
+            // В смешанной комнате ретранслированный гость мог подписать кадр
+            // своим legacy-доменом (compat 2.4.1). Медиа/команды хоста так
+            // не принимаются: для host.id действует только его домен.
+            val alternate = signedFields(message, fallbackRoomId) ?: return null
+            valid = MessageSigner.verify(key, alternate.payload, alternate.signature)
+        }
+        if (!valid) return null
         if (host != null && id == host.id && key != host.signingKey) return null
         val pinned = pinnedKeys.putIfAbsent(id, key)
         if (pinned != null && pinned != key) return null
@@ -53,6 +67,7 @@ internal class SignedMessageVerifier {
         is ChatImageChunk -> SignedFields(message.senderId, message.senderKey, message.signature, canonicalPayload(roomId, message))
         is ChatAck -> SignedFields(message.senderId, message.senderKey, message.signature, canonicalPayload(roomId, message))
         is PlaybackCommand -> SignedFields(message.senderId, message.senderKey, message.signature, canonicalPayload(roomId, message))
+        is MediaUpdate -> SignedFields(message.senderId, message.senderKey, message.signature, canonicalPayload(roomId, message))
         else -> null
     }
 

@@ -60,6 +60,17 @@ class PreAuthLimiterTest {
     }
 
     @Test
+    fun `reset clears leaked pre-auth slots between hosting attempts`() {
+        val limiter = PreAuthLimiter(maxTotal = 1, maxPerIp = 1)
+        assertTrue(limiter.tryAcquire("10.0.0.1"))
+        assertFalse(limiter.tryAcquire("10.0.0.2"))
+        limiter.reset()
+        assertEquals(0, limiter.activeCount())
+        assertEquals(0, limiter.activeFor("10.0.0.1"))
+        assertTrue(limiter.tryAcquire("10.0.0.2"))
+    }
+
+    @Test
     fun `unknown addresses are grouped together`() {
         val limiter = PreAuthLimiter(maxTotal = 4, maxPerIp = 2)
         assertTrue(limiter.tryAcquire(null))

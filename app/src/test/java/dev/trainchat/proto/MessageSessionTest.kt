@@ -5,6 +5,7 @@ import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -73,6 +74,26 @@ class MessageSessionTest {
         runCurrent()
 
         assertEquals(MessageSessionState.Failed, session.state.value)
+    }
+
+    @Test
+    fun `peer closing socket before hello is a transient failure`() = runTest {
+        val pair = FakeLinkPair.create()
+        val session = MessageSession(
+            channel = pair.a,
+            local = DeviceInfo(Role.HOST, "Pixel 7"),
+            scope = backgroundScope,
+            workDispatcher = UnconfinedTestDispatcher(testScheduler),
+        )
+        session.start()
+        runCurrent()
+        assertEquals(MessageSessionState.Handshaking, session.state.value)
+
+        pair.a.close()
+        runCurrent()
+
+        assertEquals(MessageSessionState.Failed, session.state.value)
+        assertTrue("EOF до Hello должен ретраиться, а не быть терминальным отказом", session.isTransientHandshakeFailure)
     }
 
     @Test
@@ -176,7 +197,7 @@ class MessageSessionTest {
     }
 
     @Test
-    fun `welcome after handshake sets welcomeReceived on both sides`() = runTest {
+    fun `welcome is accepted only from host role`() = runTest {
         val pair = FakeLinkPair.create()
         val host = MessageSession(
             channel = pair.a,
@@ -199,21 +220,23 @@ class MessageSessionTest {
         assertFalse(host.welcomeReceived.value)
         assertFalse(guest.welcomeReceived.value)
 
-        // Welcome шлёт ConnectionManager после рукопожатия: здесь проверяем
-        // приём подтверждения обеими сторонами.
-        guest.send(Welcome(deviceName = "Galaxy S23"))
+        // Гость не может перезаписать имя/медиа хоста, прислав Welcome на хост:
+        // Welcome — подтверждение хоста, хост его игнорирует.
+        guest.send(Welcome(deviceName = "Fake host"))
         host.send(Welcome(deviceName = "Pixel 7"))
         runCurrent()
 
-        assertTrue(host.welcomeReceived.value)
+        assertFalse(host.welcomeReceived.value)
+        assertEquals("Galaxy S23", host.peer.value?.name)
         assertTrue(guest.welcomeReceived.value)
+        assertEquals("Pixel 7", guest.peer.value?.name)
         // Само подтверждение не роняет и не переключает сессию.
         assertEquals(MessageSessionState.Ready, host.state.value)
         assertEquals(MessageSessionState.Ready, guest.state.value)
     }
 
     @Test
-    fun `media update refreshes peer media after handshake`() = runTest {
+    fun `media update changes peer media only after transport verification`() = runTest {
         val pair = FakeLinkPair.create()
         val host = MessageSession(
             channel = pair.a,
@@ -234,19 +257,72 @@ class MessageSessionTest {
         assertEquals(MessageSessionState.Ready, host.state.value)
         assertNull(host.peer.value?.media)
 
+        val received = mutableListOf<Message>()
+        val collector = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            host.messages.collect { received += it }
+        }
         val media = MediaInfo(
             name = "film.mp4",
             sizeBytes = 1_000_000L,
             durationMs = 60_000L,
             sha256 = "abc",
         )
-        guest.send(MediaUpdate(media = media))
+        // MediaUpdate(requestAnchor=false) тоже обязан дойти до транспорта:
+        // именно там проверяется подпись, а не в MessageSession.
+        guest.send(MediaUpdate(media = media, requestAnchor = false))
         runCurrent()
 
-        // MediaUpdate обновляет медиа у уже известного собеседника.
-        assertEquals(media, host.peer.value?.media)
+        assertEquals(listOf<Message>(MediaUpdate(media = media, requestAnchor = false)), received)
+        assertNull("неподписанный MediaUpdate не меняет медиа до проверки", host.peer.value?.media)
         assertEquals("Galaxy S23", host.peer.value?.name)
         assertEquals(MessageSessionState.Ready, host.state.value)
+
+        // Транспорт после успешной проверки подписи публикует медиа в сессию.
+        host.updatePeerMedia(media)
+        assertEquals(media, host.peer.value?.media)
+        collector.cancel()
+    }
+
+    @Test
+    fun `welcome refreshes media changed during approval`() = runTest {
+        val pair = FakeLinkPair.create()
+        val old = MediaInfo(
+            name = "old.mp4",
+            sizeBytes = 1_000_000L,
+            durationMs = 60_000L,
+            sha256 = "a".repeat(64),
+        )
+        val host = MessageSession(
+            channel = pair.a,
+            local = DeviceInfo(Role.HOST, "Pixel 7", media = old, id = "host"),
+            scope = backgroundScope,
+            workDispatcher = UnconfinedTestDispatcher(testScheduler),
+        )
+        val guest = MessageSession(
+            channel = pair.b,
+            local = DeviceInfo(Role.GUEST, "Galaxy S23", id = "guest"),
+            scope = backgroundScope,
+            workDispatcher = UnconfinedTestDispatcher(testScheduler),
+        )
+
+        host.start()
+        guest.start()
+        runCurrent()
+        // Hello несёт снимок медиа на момент подключения.
+        assertEquals(old, guest.peer.value?.media)
+        val helloSigningKey = guest.peer.value?.signingKey
+        assertTrue(!helloSigningKey.isNullOrBlank())
+
+        // За время одобрения хост подготовил/сменил другое видео.
+        val new = old.copy(name = "new.mp4", sha256 = "b".repeat(64))
+        host.send(Welcome(deviceName = "Pixel 7", media = new))
+        runCurrent()
+
+        assertTrue(guest.welcomeReceived.value)
+        assertEquals(new, guest.peer.value?.media)
+        assertEquals("Pixel 7", guest.peer.value?.name)
+        assertEquals("host", guest.peer.value?.id)
+        assertEquals(helloSigningKey, guest.peer.value?.signingKey)
     }
 
     @Test

@@ -1,0 +1,97 @@
+package dev.trainchat.service
+
+import android.app.Notification
+import android.content.Intent
+import androidx.test.core.app.ApplicationProvider
+import dev.trainchat.connect.ConnectionStatus
+import dev.trainchat.notify.SessionActionReceiver
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+
+/** Table-driven coverage of every foreground notification status branch. */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+class ChatSyncServiceStatusCoverageTest {
+
+    private val expectedTexts = mapOf(
+        ConnectionStatus.StartingHotspot to dev.trainchat.R.string.service_status_starting_hotspot,
+        ConnectionStatus.Hosting to dev.trainchat.R.string.service_status_hosting,
+        ConnectionStatus.Searching to dev.trainchat.R.string.service_status_searching,
+        ConnectionStatus.Connecting to dev.trainchat.R.string.service_status_connecting,
+        ConnectionStatus.Handshaking to dev.trainchat.R.string.service_status_handshaking,
+        ConnectionStatus.WaitingApproval to dev.trainchat.R.string.service_status_waiting_approval,
+        ConnectionStatus.Reconnecting to dev.trainchat.R.string.service_status_reconnecting,
+        ConnectionStatus.Connected to dev.trainchat.R.string.service_status_connected,
+        ConnectionStatus.Idle to dev.trainchat.R.string.service_status_working,
+        ConnectionStatus.RoomClosed to dev.trainchat.R.string.service_status_working,
+        ConnectionStatus.Failed to dev.trainchat.R.string.service_status_working,
+    )
+
+    @Test
+    fun `every connection status produces the documented foreground text`() {
+        for ((status, textRes) in expectedTexts) {
+            val controller = Robolectric.buildService(ChatSyncService::class.java).create()
+            val service = controller.get()
+            val intent = Intent(ApplicationProvider.getApplicationContext(), ChatSyncService::class.java)
+                .putExtra(ChatSyncService.EXTRA_STATUS, status.name)
+                .putExtra(SessionActionReceiver.EXTRA_SESSION_ID, "session-$status")
+
+            val result = service.onStartCommand(intent, 0, 1)
+
+            assertEquals("$status must return START_NOT_STICKY", android.app.Service.START_NOT_STICKY, result)
+            val notification = shadowOf(service).lastForegroundNotification
+            assertNotNull("$status must show a foreground notification", notification)
+            assertEquals(
+                "$status notification text",
+                service.getString(textRes),
+                notification?.extras?.getCharSequence(Notification.EXTRA_TEXT)?.toString(),
+            )
+            assertEquals("$status disconnect action", 1, notification?.actions?.size)
+            val disconnectIntent = shadowOf(notification!!.actions.single().actionIntent).savedIntent
+            assertEquals("session-$status", disconnectIntent.data?.lastPathSegment)
+            assertEquals("session-$status", disconnectIntent.getStringExtra(SessionActionReceiver.EXTRA_SESSION_ID))
+            controller.destroy()
+        }
+    }
+
+    @Test
+    fun `unknown or missing status falls back to generic working text with unknown session path`() {
+        for (statusName in listOf(null, "NOT_A_STATUS")) {
+            val controller = Robolectric.buildService(ChatSyncService::class.java).create()
+            val service = controller.get()
+            val intent = Intent(ApplicationProvider.getApplicationContext(), ChatSyncService::class.java)
+            if (statusName != null) intent.putExtra(ChatSyncService.EXTRA_STATUS, statusName)
+
+            service.onStartCommand(intent, 0, 1)
+
+            val notification = shadowOf(service).lastForegroundNotification
+            assertNotNull(notification)
+            assertEquals(
+                "fallback notification text for $statusName",
+                service.getString(dev.trainchat.R.string.service_status_working),
+                notification?.extras?.getCharSequence(Notification.EXTRA_TEXT)?.toString(),
+            )
+            assertEquals("disconnect action must be present", 1, notification?.actions?.size)
+            assertEquals(
+                "missing session id must fall back to unknown path",
+                "unknown",
+                shadowOf(notification!!.actions.single().actionIntent).savedIntent.data?.lastPathSegment,
+            )
+            controller.destroy()
+        }
+    }
+
+    @Test
+    fun `startForegroundOrStop reports success when foreground start succeeds`() {
+        var called = false
+        assertTrue(startForegroundOrStop(start = { called = true }, stop = { error("must not stop") }))
+        assertTrue(called)
+    }
+}

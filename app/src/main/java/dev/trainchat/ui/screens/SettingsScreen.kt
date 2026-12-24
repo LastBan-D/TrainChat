@@ -82,7 +82,7 @@ fun SettingsScreen(
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(stringResource(R.string.settings_audio_offset_title), modifier = Modifier.weight(1f))
                             Text(
-                                text = "$audioOffset мс",
+                                text = stringResource(R.string.format_milliseconds, audioOffset),
                                 style = MaterialTheme.typography.labelLarge,
                                 color = MaterialTheme.colorScheme.primary,
                             )

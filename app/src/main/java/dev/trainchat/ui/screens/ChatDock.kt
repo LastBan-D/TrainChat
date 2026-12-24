@@ -42,9 +42,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import dev.trainchat.R
 import dev.trainchat.chat.ChatMessage
 import dev.trainchat.chat.ChatRepository
@@ -64,6 +67,29 @@ internal enum class ChatDockState {
     }
 }
 
+/**
+ * Marks incoming messages read only while the chat is actually visible and the
+ * app is RESUMED. Shared by the full chat screen and the expanded player dock so
+ * a backgrounded app never notifies about a message the user already saw.
+ */
+@Suppress("FunctionNaming")
+@Composable
+internal fun MarkReadWhenResumed(
+    messages: List<ChatMessage>,
+    repository: ChatRepository,
+    visible: Boolean,
+) {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(messages.size, lifecycle, visible) {
+        if (!visible) return@LaunchedEffect
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            if (messages.any { !it.isMine }) {
+                repository.markRead()
+            }
+        }
+    }
+}
+
 @Composable
 internal fun ChatDock(
     messages: List<ChatMessage>,
@@ -80,6 +106,9 @@ internal fun ChatDock(
     var draft by rememberSaveable { mutableStateOf("") }
     var lastRoom by rememberSaveable { mutableStateOf<String?>(null) }
     var dragTotal by remember { mutableFloatStateOf(0f) }
+    var sendFailed by remember { mutableStateOf(false) }
+    var sendInFlight by remember { mutableStateOf(false) }
+    val sendFailedText = stringResource(R.string.chat_send_failed)
 
     LaunchedEffect(historyRoom) {
         val room = historyRoom ?: return@LaunchedEffect
@@ -88,6 +117,26 @@ internal fun ChatDock(
     }
     val scope = rememberCoroutineScope()
     val photoLabel = stringResource(R.string.common_photo)
+    val hasOlder by repository.hasOlder.collectAsState()
+    val loadingOlder by repository.loadingOlder.collectAsState()
+    val olderHistoryIssue by repository.olderHistoryIssue.collectAsState()
+    val loadOlderText = stringResource(R.string.chat_load_older)
+    val loadingOlderText = stringResource(R.string.chat_loading_older)
+    val olderHistoryErrorText = stringResource(R.string.chat_older_history_error)
+    val retryOlderText = stringResource(R.string.common_retry)
+    fun requestOlder() {
+        if ((!hasOlder && !olderHistoryIssue) || loadingOlder) return
+        scope.launch {
+            val beforeSize = repository.messages.value.size
+            val anchorIndex = listState.firstVisibleItemIndex
+            val anchorOffset = listState.firstVisibleItemScrollOffset
+            val loaded = if (olderHistoryIssue) repository.retryOlder() else repository.loadOlder()
+            if (loaded) {
+                val added = (repository.messages.value.size - beforeSize).coerceAtLeast(0)
+                if (added > 0) listState.scrollToItem(anchorIndex + added, anchorOffset)
+            }
+        }
+    }
 
     // Как в ChatScreen: следуем за новыми сообщениями, пока пользователь не
     // отлистал вверх. Иначе док дёргал список вниз при каждом сообщении.
@@ -97,6 +146,11 @@ internal fun ChatDock(
         if (!ChatAutoscrollPolicy.shouldScroll(messages.size, followBottom)) return@LaunchedEffect
         listState.animateScrollToItem(messages.lastIndex)
     }
+    MarkReadWhenResumed(
+        messages = messages,
+        repository = repository,
+        visible = state == ChatDockState.Half || state == ChatDockState.Full,
+    )
 
     Surface(
         modifier = modifier,
@@ -145,11 +199,18 @@ internal fun ChatDock(
                         text = if (unread > 0) stringResource(R.string.common_chat_unread, unread) else stringResource(R.string.common_chat),
                         style = MaterialTheme.typography.titleMedium,
                     )
+                    val lastMessage = messages.lastOrNull()
+                    val lastPreview = when {
+                        lastMessage == null -> stringResource(R.string.common_no_messages)
+                        lastMessage.text.isNotBlank() -> lastMessage.text
+                        lastMessage.imageBase64 != null -> photoLabel
+                        else -> stringResource(R.string.common_message)
+                    }
                     Text(
                         text = if (!connected) {
                             stringResource(R.string.player_chat_offline)
                         } else {
-                            messages.lastOrNull()?.text ?: stringResource(R.string.common_no_messages)
+                            lastPreview
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = if (connected) {
@@ -182,6 +243,37 @@ internal fun ChatDock(
                     contentPadding = androidx.compose.foundation.layout.PaddingValues(12.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
+                    if (hasOlder || loadingOlder || olderHistoryIssue) {
+                        item(key = "dock-older-history") {
+                            Box(
+                                modifier = Modifier.fillMaxWidth(),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                if (loadingOlder) {
+                                    Text(
+                                        text = loadingOlderText,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                } else if (olderHistoryIssue) {
+                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                        Text(
+                                            text = olderHistoryErrorText,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.error,
+                                        )
+                                        TextButton(onClick = ::requestOlder) {
+                                            Text(retryOlderText, style = MaterialTheme.typography.labelSmall)
+                                        }
+                                    }
+                                } else {
+                                    TextButton(onClick = ::requestOlder) {
+                                        Text(loadOlderText, style = MaterialTheme.typography.labelSmall)
+                                    }
+                                }
+                            }
+                        }
+                    }
                     items(messages, key = { it.id }) { message ->
                         if (message.isSystem) {
                             Text(
@@ -251,6 +343,14 @@ internal fun ChatDock(
                         )
                     }
                 }
+                if (sendFailed) {
+                    Text(
+                        text = sendFailedText,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -259,21 +359,40 @@ internal fun ChatDock(
                 ) {
                     ChatComposer(
                         draft = draft,
-                        onDraftChange = { draft = it },
+                        onDraftChange = {
+                            draft = it
+                            if (sendFailed) sendFailed = false
+                        },
                         modifier = Modifier.weight(1f),
                         placeholder = stringResource(if (connected) R.string.common_message else R.string.common_no_connection),
                         compact = true,
                     )
                     IconButton(
                         onClick = {
+                            // Черновик чистится только после отправки: без флага
+                            // второе нажатие до завершения первой отправки
+                            // отправляло тот же текст повторно.
+                            if (sendInFlight) return@IconButton
                             val text = draft
                             if (text.isNotBlank() && connected) {
-                                draft = ""
-                                followBottom = true
-                                scope.launch { repository.send(text) }
+                                sendInFlight = true
+                                sendFailed = false
+                                scope.launch {
+                                    try {
+                                        val sent = repository.send(text)
+                                        if (sent == null) {
+                                            sendFailed = true
+                                        } else {
+                                            if (draft == text) draft = ""
+                                            followBottom = true
+                                        }
+                                    } finally {
+                                        sendInFlight = false
+                                    }
+                                }
                             }
                         },
-                        enabled = draft.isNotBlank() && connected,
+                        enabled = draft.isNotBlank() && connected && !sendInFlight,
                     ) {
                         Icon(Icons.AutoMirrored.Filled.Send, contentDescription = stringResource(R.string.common_send))
                     }

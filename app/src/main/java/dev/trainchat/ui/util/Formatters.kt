@@ -1,15 +1,17 @@
 package dev.trainchat.ui.util
 
+import android.content.res.Resources
+import dev.trainchat.R
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-fun formatFileSize(bytes: Long?): String? {
+fun formatFileSize(resources: Resources, bytes: Long?): String? {
     if (bytes == null || bytes < 0) return null
     return when {
-        bytes >= 1_000_000_000L -> String.format(Locale.getDefault(), "%.1f ГБ", bytes / 1_000_000_000.0)
-        bytes >= 1_000_000L -> String.format(Locale.getDefault(), "%.0f МБ", bytes / 1_000_000.0)
-        else -> "${bytes / 1_000} КБ"
+        bytes >= 1_000_000_000L -> resources.getString(R.string.format_gigabytes, bytes / 1_000_000_000.0)
+        bytes >= 1_000_000L -> resources.getString(R.string.format_megabytes, bytes / 1_000_000.0)
+        else -> resources.getString(R.string.format_kilobytes, bytes / 1_000)
     }
 }
 
@@ -30,29 +32,13 @@ fun formatPosition(ms: Long): String {
     }
 }
 
-/**
- * Русское склонение по числу: `pluralRu(5, "сеанс", "сеанса", "сеансов")`
- * → `"сеансов"`. Учитывает исключения 11–14.
- */
-fun pluralRu(count: Int, one: String, few: String, many: String): String {
-    val n = kotlin.math.abs(count)
-    val mod100 = n % 100
-    val mod10 = n % 10
-    return when {
-        mod100 in 11..14 -> many
-        mod10 == 1 -> one
-        mod10 in 2..4 -> few
-        else -> many
-    }
-}
-
-fun formatRelativeTime(epochMillis: Long): String {
+fun formatRelativeTime(resources: Resources, epochMillis: Long): String {
     val delta = System.currentTimeMillis() - epochMillis
     return when {
-        delta < 60_000L -> "только что"
-        delta < 3_600_000L -> "${delta / 60_000L} мин назад"
-        delta < 86_400_000L -> "${delta / 3_600_000L} ч назад"
-        delta < 7L * 86_400_000L -> "${delta / 86_400_000L} дн назад"
-        else -> SimpleDateFormat("d MMM", Locale.getDefault()).format(Date(epochMillis))
+        delta < 60_000L -> resources.getString(R.string.format_just_now)
+        delta < 3_600_000L -> resources.getString(R.string.format_minutes_ago, delta / 60_000L)
+        delta < 86_400_000L -> resources.getString(R.string.format_hours_ago, delta / 3_600_000L)
+        delta < 7L * 86_400_000L -> resources.getString(R.string.format_days_ago, delta / 86_400_000L)
+        else -> SimpleDateFormat("d MMM", resources.configuration.locales[0]).format(Date(epochMillis))
     }
 }

@@ -1,5 +1,6 @@
 package dev.trainchat.chat
 
+import dev.trainchat.model.hasIncompleteImage
 import dev.trainchat.proto.ChatAck
 import dev.trainchat.proto.ChatDelete
 import dev.trainchat.proto.ChatEdit
@@ -17,6 +18,9 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+/** Immutable room identity carried across every suspending inbound operation. */
+internal data class ChatSessionSnapshot(val roomId: String?, val generation: Int)
 
 /**
  * Приём входящих кадров чата: дедупликация, подтверждения, фото, правки,
@@ -40,26 +44,34 @@ internal class ChatInbox(
     private val signAck: suspend (ChatAck) -> ChatAck = { it },
     private val systemText: (SystemEventKind, String?) -> String = ::defaultSystemText,
 ) {
+    @Suppress("TooManyFunctions")
     internal interface Host {
         val messages: List<ChatMessage>
 
-        fun append(message: ChatMessage)
+        fun captureSession(): ChatSessionSnapshot?
 
-        fun updateStatus(id: String, status: MessageStatus)
+        fun isCurrentSession(session: ChatSessionSnapshot): Boolean
 
-        fun editText(id: String, text: String)
+        /** Finds a record in the bounded window or in the paged store. */
+        suspend fun findMessage(session: ChatSessionSnapshot, id: String): ChatMessage? = messages.firstOrNull { it.id == id }
 
-        fun addReaction(messageId: String, emoji: String)
+        suspend fun append(session: ChatSessionSnapshot, message: ChatMessage): Boolean
 
-        fun removeMessage(id: String)
+        suspend fun updateStatus(session: ChatSessionSnapshot, id: String, status: MessageStatus): Boolean
 
-        fun setUnread(count: Int)
+        suspend fun editText(session: ChatSessionSnapshot, id: String, text: String): Boolean
 
-        fun incrementUnread()
+        suspend fun addReaction(session: ChatSessionSnapshot, messageId: String, emoji: String, key: String): Boolean
 
-        fun setPeerTyping(active: Boolean)
+        suspend fun removeMessage(session: ChatSessionSnapshot, id: String): Boolean
 
-        fun replaceImage(messageId: String, base64: String)
+        fun setUnread(session: ChatSessionSnapshot, count: Int)
+
+        fun incrementUnread(session: ChatSessionSnapshot)
+
+        fun setPeerTyping(session: ChatSessionSnapshot, active: Boolean)
+
+        suspend fun replaceImage(session: ChatSessionSnapshot, messageId: String, base64: String): Boolean
     }
 
     private val seen = BoundedDedupSet(maxTrackedIds)
@@ -77,22 +89,25 @@ internal class ChatInbox(
     fun start(): Job = scope.launch(start = CoroutineStart.UNDISPATCHED) { receiveMessages() }
 
     private suspend fun receiveMessages() {
-        transport.incoming.collect { message ->
+        transport.incomingEvents.collect { event ->
             if (!isReady()) return@collect
+            val session = host.captureSession() ?: return@collect
+            if (event.roomId != null && event.roomId != session.roomId) return@collect
+            val message = event.message
             when (message) {
-                is ChatMessageWire -> onIncoming(message)
-                is ChatAck -> onAck(message)
-                is ChatImageChunk -> onImageChunk(message)
+                is ChatMessageWire -> onIncoming(session, message)
+                is ChatAck -> onAck(session, message)
+                is ChatImageChunk -> onImageChunk(session, message)
                 is Typing -> if (
                     (message.senderId?.length ?: 0) <= MAX_ID_CHARS &&
                     (message.senderName?.length ?: 0) <= dev.trainchat.proto.MAX_DEVICE_NAME_CHARS
                 ) {
-                    onTyping(message.active)
+                    onTyping(session, message.active)
                 }
-                is ChatEdit -> onEdit(message)
-                is ChatDelete -> onDelete(message.id, message.senderId)
-                is Reaction -> onReaction(message)
-                is SystemEvent -> onSystem(message)
+                is ChatEdit -> onEdit(session, message)
+                is ChatDelete -> onDelete(session, message.id, message.senderId, message.senderKey)
+                is Reaction -> onReaction(session, message)
+                is SystemEvent -> onSystem(session, message)
                 else -> Unit
             }
         }
@@ -122,6 +137,15 @@ internal class ChatInbox(
         pendingImages.remove(id)
     }
 
+    /** Локальная реакция: ключ в том же формате, что у входящих («автор|сообщение|эмодзи»). */
+    fun hasLocalReaction(messageId: String, emoji: String): Boolean = "$localId|$messageId|$emoji" in seenReactions
+
+    fun rememberLocalReaction(messageId: String, emoji: String): Boolean = seenReactions.add("$localId|$messageId|$emoji")
+
+    fun forgetLocalReaction(messageId: String, emoji: String) {
+        seenReactions.remove("$localId|$messageId|$emoji")
+    }
+
     fun close() {
         typingExpireJob?.cancel()
     }
@@ -133,78 +157,94 @@ internal class ChatInbox(
     fun reactionCount(): Int = seenReactions.size()
 
     @Suppress("ReturnCount", "CyclomaticComplexMethod")
-    private suspend fun onIncoming(wire: ChatMessageWire) {
+    private suspend fun onIncoming(session: ChatSessionSnapshot, wire: ChatMessageWire) {
         if (wire.id.isBlank() || wire.id.length > MAX_ID_CHARS) return
         if (wire.text.length > MAX_WIRE_TEXT_CHARS) return
         if (wire.replyTo != null && (wire.replyTo.isBlank() || wire.replyTo.length > MAX_ID_CHARS)) return
         if ((wire.senderId?.length ?: 0) > MAX_ID_CHARS) return
         if (wire.senderName != null && wire.senderName.length > dev.trainchat.proto.MAX_DEVICE_NAME_CHARS) return
         if (wire.senderKey != null && wire.senderKey.length > MAX_SENDER_KEY_CHARS) return
+        // A frame cannot be both a complete inline photo and a chunked header:
+        // accepting both would leave an orphan assembler slot until timeout.
+        if (wire.imageBase64 != null && wire.imageChunks != null) return
+        if (wire.imageChunks != null && wire.imageChunks !in 1..MAX_IMAGE_CHUNKS) return
+        val chunkCount = wire.imageChunks
+        if (chunkCount != null && (wire.senderId.isNullOrBlank() || wire.senderKey.isNullOrBlank())) return
         if (wire.imageBase64 != null && !withContext(imageDispatcher) { imageValidator(wire.imageBase64) }) return
+        if (!host.isCurrentSession(session)) return
 
-        val isNew = seen.add(wire.id)
         // Ищем всегда: id мог быть вытеснен из seen лимитом, а сообщение
         // всё ещё лежать в памяти — повтор не должен создать вторую строку.
-        val existing = host.messages.firstOrNull { it.id == wire.id }
-        val fresh = isNew && existing == null
+        val existing = host.findMessage(session, wire.id)
+        val fresh = wire.id !in seen && existing == null
 
         // Повтор уже доставленного сообщения игнорируем. Исключение — фото,
         // которое не собралось: retry должен иметь право заново создать слоты.
         if (!fresh) {
-            if (existing == null || existing.imageBase64 != null) return
-            // Чужой заголовок с тем же id (другой senderId или ключ) не может
-            // перезапустить сборку pending-фото и прикрепить своё изображение.
+            if (existing == null || existing.isMine) return
+            // A retry is confirmed only for the matching durable record in the current room/session.
             if (wire.senderId.isNullOrBlank() || wire.senderId != existing.senderId) return
             if (wire.senderKey != existing.senderKey) return
+            if (existing.text != wire.text || existing.replyTo != wire.replyTo) return
+            if (chunkCount == null) {
+                if (existing.imageBase64 != null) return
+                // Дублю отвечаем сохранённым статусом: если прочтение уже было
+                // помечено, а его ack потерялся, retry собеседника восстановит Read.
+                sendAck(
+                    session,
+                    wire.id,
+                    existing.senderId,
+                    read = existing.status == MessageStatus.Read && !existing.hasIncompleteImage,
+                )
+                return
+            }
+            if (existing.imageBase64 != null) {
+                sendAck(
+                    session,
+                    wire.id,
+                    existing.senderId,
+                    read = existing.status == MessageStatus.Read && !existing.hasIncompleteImage,
+                )
+                return
+            }
+            // The photo header was stored before the chunks finished; continue reassembly below.
         }
-
-        val chunkCount = wire.imageChunks?.takeIf { it in 1..MAX_IMAGE_CHUNKS }
 
         if (fresh) {
-            if (wire.senderId != localId) receivedThisSession.add(wire.id)
-            host.append(
-                ChatMessage(
-                    id = wire.id,
-                    text = wire.text,
-                    sentAtMillis = safePeerTimestamp(wire.sentAtMillis),
-                    // E: «моё» определяется тем, что сообщение создано
-                    // локально, а не полем senderId из сети. Иначе гость
-                    // мог подставить чужой id и выдать себя за собеседника.
-                    isMine = false,
-                    status = MessageStatus.Delivered,
-                    replyTo = wire.replyTo,
-                    imageBase64 = wire.imageBase64,
-                    senderId = wire.senderId,
-                    senderName = wire.senderName?.sanitizePeerName(),
-                    senderKey = wire.senderKey,
-                ),
+            val message = ChatMessage(
+                id = wire.id,
+                text = wire.text,
+                sentAtMillis = safePeerTimestamp(wire.sentAtMillis),
+                // E: «моё» определяется тем, что сообщение создано
+                // локально, а не полем senderId из сети. Иначе гость
+                // мог подставить чужой id и выдать себя за собеседника.
+                isMine = false,
+                status = MessageStatus.Delivered,
+                replyTo = wire.replyTo,
+                imageBase64 = wire.imageBase64,
+                senderId = wire.senderId,
+                senderName = wire.senderName?.sanitizePeerName(),
+                senderKey = wire.senderKey,
+                imagePending = chunkCount != null && wire.imageBase64 == null,
             )
-            host.incrementUnread()
-            bestEffort {
-                transport.send(
-                    signAck(
-                        ChatAck(
-                            id = wire.id,
-                            read = false,
-                            senderId = localId,
-                            to = wire.senderId,
-                        ),
-                    ),
-                )
-            }
-        } else if (chunkCount == null) {
-            // Уже известное сообщение без валидного описания фото не чиним.
-            return
+            // Принимаем и подтверждаем только после устойчивой записи.
+            if (!host.append(session, message)) return
+            seen.add(wire.id)
+            if (wire.senderId != localId) receivedThisSession.add(wire.id)
+            host.incrementUnread(session)
+            if (chunkCount == null) sendDeliveredAck(session, wire.id, wire.senderId)
         }
 
-        if (chunkCount != null && (isNew || existing?.imageBase64 == null)) {
+        if (chunkCount != null && (fresh || existing?.imageBase64 == null)) {
             if (wire.senderId.isNullOrBlank() || wire.senderKey.isNullOrBlank()) return
+            // Заголовок уже записан без изображения: неполное фото нельзя
+            // подтверждать прочитанным, пока сборка не завершена.
             pendingImages.begin(wire.id, chunkCount, wire.senderId, wire.senderKey)
         }
     }
 
     @Suppress("ReturnCount")
-    private fun onAck(ack: ChatAck) {
+    private suspend fun onAck(session: ChatSessionSnapshot, ack: ChatAck) {
         if (ack.id.isBlank() || ack.id.length > MAX_ID_CHARS) return
         if (ack.senderId.isNullOrBlank()) return
         // Read receipt принимается только адресатом: ack должен быть прямо
@@ -212,51 +252,58 @@ internal class ChatInbox(
         if (ack.to != localId) return
         // Подтверждать можно только собственные сообщения: иначе участник
         // помечает прочитанными чужие и сбивает статусы у всех.
-        val message = host.messages.firstOrNull { it.id == ack.id } ?: return
+        val message = host.findMessage(session, ack.id) ?: return
         if (!message.isMine) return
         // Статус не понижается: поздний delivered-ack не откатывает Read.
         val next = if (ack.read) MessageStatus.Read else MessageStatus.Delivered
         if (message.status == MessageStatus.Read && next != MessageStatus.Read) return
         if (message.status == MessageStatus.Failed) return
-        host.updateStatus(ack.id, next)
+        host.updateStatus(session, ack.id, next)
     }
 
-    private fun onTyping(active: Boolean) {
-        host.setPeerTyping(active)
+    private fun onTyping(session: ChatSessionSnapshot, active: Boolean) {
+        host.setPeerTyping(session, active)
         typingExpireJob?.cancel()
         if (active) {
             typingExpireJob = scope.launch {
                 delay(TYPING_EXPIRE_MS)
-                host.setPeerTyping(false)
+                host.setPeerTyping(session, false)
             }
         }
     }
 
-    private fun onEdit(edit: ChatEdit) {
+    @Suppress("ReturnCount")
+    private suspend fun onEdit(session: ChatSessionSnapshot, edit: ChatEdit) {
         if (edit.id.isBlank() || edit.id.length > MAX_ID_CHARS) return
         if (edit.text.isBlank() || edit.text.length > MAX_WIRE_TEXT_CHARS) return
         if (edit.senderId != null && edit.senderId.length > MAX_ID_CHARS) return
-        val message = host.messages.firstOrNull { it.id == edit.id } ?: return
+        val message = host.findMessage(session, edit.id) ?: return
         if (message.isMine || message.isSystem) return
         // Правку подтверждает только автор: legacy-сообщения без senderId
         // из сети не редактируются, иначе любой участник переписал бы их всем.
         if (message.senderId.isNullOrBlank() || edit.senderId != message.senderId) return
-        host.editText(edit.id, edit.text)
+        // Авторство подтверждается всегда ключом подписи. Legacy-записи без
+        // сохранённого senderKey нельзя безопасно связать с отправителем:
+        // подделав deviceId, любой одобренный гость переписал бы чужую историю.
+        if (message.senderKey.isNullOrBlank() || edit.senderKey != message.senderKey) return
+        host.editText(session, edit.id, edit.text)
     }
 
-    private fun onDelete(id: String, senderId: String?) {
+    private suspend fun onDelete(session: ChatSessionSnapshot, id: String, senderId: String?, senderKey: String? = null) {
         if (id.isBlank() || id.length > MAX_ID_CHARS) return
         if (senderId != null && senderId.length > MAX_ID_CHARS) return
-        val message = host.messages.firstOrNull { it.id == id } ?: return
+        val message = host.findMessage(session, id) ?: return
         // Служебные сообщения («X присоединился») созданы без senderId:
         // иначе любой участник мог бы удалить или переписать их всем.
         if (message.isMine || message.isSystem) return
-        // Удаление подтверждает только автор; без автора из сети — не удаляем.
+        // Удаление подтверждает только автор; keyless legacy-записи из сети не удаляем.
         if (message.senderId.isNullOrBlank() || senderId != message.senderId) return
-        host.removeMessage(id)
+        if (message.senderKey.isNullOrBlank() || senderKey != message.senderKey) return
+        host.removeMessage(session, id)
     }
 
-    private fun onReaction(reaction: Reaction) {
+    @Suppress("ReturnCount")
+    private suspend fun onReaction(session: ChatSessionSnapshot, reaction: Reaction) {
         if (reaction.messageId.isBlank() || reaction.messageId.length > MAX_ID_CHARS) return
         if (reaction.emoji.isBlank() || reaction.emoji.length > 8) return
         if (reaction.senderName != null && reaction.senderName.length > dev.trainchat.proto.MAX_DEVICE_NAME_CHARS) return
@@ -266,15 +313,24 @@ internal class ChatInbox(
         if (senderId.length > MAX_ID_CHARS) return
         // Сначала ищем сообщение: реакция на неизвестный id не должна занимать
         // слот дедуп-множества, иначе флуд несуществующими id снова растит память.
-        val message = host.messages.firstOrNull { it.id == reaction.messageId } ?: return
+        val message = host.findMessage(session, reaction.messageId) ?: return
         // Один участник — один голос: иначе повтор той же реакции бесконечно
         // накручивает счётчик.
         val key = "$senderId|${reaction.messageId}|${reaction.emoji}"
-        if (!seenReactions.add(key)) return
-        host.addReaction(reaction.messageId, reaction.emoji)
+        if (key in seenReactions || key in message.reactionKeys) return
+        // Ограничение хранимых реакций защищает запись от неограниченного роста:
+        // каждая новая реакция переписывает весь зашифрованный чанк.
+        if (message.reactionKeys.size >= ChatRepository.MAX_REACTION_KEYS ||
+            message.reactions.size >= ChatRepository.MAX_REACTION_KEYS
+        ) {
+            return
+        }
+        if (host.addReaction(session, reaction.messageId, reaction.emoji, key)) {
+            seenReactions.add(key)
+        }
     }
 
-    private fun onSystem(event: SystemEvent) {
+    private suspend fun onSystem(session: ChatSessionSnapshot, event: SystemEvent) {
         val actor = event.actorName
             ?.takeIf { it.length <= dev.trainchat.proto.MAX_DEVICE_NAME_CHARS }
             ?.sanitizePeerName()
@@ -282,6 +338,7 @@ internal class ChatInbox(
         val text = systemText(event.kind, actor)
         if (text.isEmpty()) return
         host.append(
+            session,
             ChatMessage(
                 id = newId(),
                 text = text,
@@ -294,15 +351,38 @@ internal class ChatInbox(
         )
     }
 
-    private suspend fun onImageChunk(chunk: ChatImageChunk) {
-        val message = host.messages.firstOrNull { it.id == chunk.messageId } ?: return
+    private suspend fun onImageChunk(session: ChatSessionSnapshot, chunk: ChatImageChunk) {
+        val message = host.findMessage(session, chunk.messageId) ?: return
         // Последняя линия защиты: фото прикрепляется только к сообщению
         // того же автора и ключа, и только если фото ещё не собрано.
         if (message.imageBase64 != null) return
         if (chunk.senderId.isNullOrBlank() || chunk.senderId != message.senderId) return
         if (chunk.senderKey.isNullOrBlank() || chunk.senderKey != message.senderKey) return
         val assembled = pendingImages.add(chunk) ?: return
-        host.replaceImage(chunk.messageId, assembled)
+        if (host.replaceImage(session, chunk.messageId, assembled)) {
+            // Пока фото не было собрано, пользователь видел только заголовок:
+            // Read допустим лишь для уже полной записи, а не для собранной сейчас.
+            val wasIncomplete = message.hasIncompleteImage
+            sendAck(
+                session,
+                chunk.messageId,
+                message.senderId,
+                read = message.status == MessageStatus.Read && !wasIncomplete,
+            )
+        }
+    }
+
+    private suspend fun sendDeliveredAck(session: ChatSessionSnapshot, id: String, authorId: String?) {
+        sendAck(session, id, authorId, read = false)
+    }
+
+    private suspend fun sendAck(session: ChatSessionSnapshot, id: String, authorId: String?, read: Boolean) {
+        if (!host.isCurrentSession(session) || authorId.isNullOrBlank()) return
+        bestEffort {
+            transport.send(
+                signAck(ChatAck(id = id, read = read, senderId = localId, to = authorId)),
+            )
+        }
     }
 
     private fun safePeerTimestamp(timestamp: Long): Long {

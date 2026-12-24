@@ -55,6 +55,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -66,7 +67,6 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import dev.trainchat.R
-import dev.trainchat.data.SettingsStore
 import dev.trainchat.media.LibraryMovie
 import dev.trainchat.media.MediaLibraryStore
 import dev.trainchat.media.MediaPermissions
@@ -109,20 +109,29 @@ fun LibraryScreen(
     val notFoundText = stringResource(R.string.lib_error_not_found)
     val noMediaPermissionText = stringResource(R.string.lib_error_no_permission)
 
+    val picker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            // Всё разрешение имени/параметров — в app-scope (A6b): закрытие
+            // экрана больше не оставляет «Фильм» в настройках, а заглушка в
+            // MovieLibrary.info не уходит собеседнику.
+            state.selectPickedMovie(uri)
+        }
+    }
     fun select(movie: LibraryMovie) {
-        state.releaseMovieGrantUnlessSelected(movie.uri)
+        if (movie.accessLost) {
+            // A retained SAF entry without a persisted grant needs a fresh picker grant.
+            picker.launch(arrayOf("video/*"))
+            return
+        }
         val info = MediaInfo(
             name = movie.name,
             sizeBytes = movie.sizeBytes,
             durationMs = movie.durationMs,
             sha256 = movie.sha256,
         )
-        MovieSelectionStore.select(movie.asUri(), movie.name, info)
-        SettingsStore.movieUri = movie.uri
-        SettingsStore.movieName = movie.name
-        // Запись без хеша (старая, прерванный probe) досчитываем в фоне:
-        // иначе предупреждение «Файлы отличаются» и выбор по хешу не работают.
-        if (movie.sha256 == null) state.ensureMovieSha(movie.asUri())
+        state.selectLibraryMovie(movie.asUri(), movie.name, info, movie.contentRevision)
     }
 
     fun startScan(silent: Boolean = false) {
@@ -173,26 +182,18 @@ fun LibraryScreen(
         }
     }
 
-    val picker = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument(),
-    ) { uri ->
-        if (uri != null) {
-            // Всё разрешение имени/параметров — в app-scope (A6b): закрытие
-            // экрана больше не оставляет «Фильм» в настройках, а заглушка в
-            // MovieLibrary.info не уходит собеседнику.
-            state.selectPickedMovie(uri)
-        }
-    }
-
     // Возврат в приложение: обновляем список из MediaStore, если доступ уже
     // выдан (в том числе частичный). Новый запрос разрешений здесь не
     // запускается — только по кнопке «Сканировать».
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     DisposableEffect(lifecycle) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME && hasMediaAccess(context)) {
-                showMediaSettings = false
-                startScan(silent = true)
+            if (event == Lifecycle.Event.ON_RESUME) {
+                MediaLibraryStore.refreshAccessState()
+                if (hasMediaAccess(context)) {
+                    showMediaSettings = false
+                    startScan(silent = true)
+                }
             }
         }
         lifecycle.addObserver(observer)
@@ -205,13 +206,33 @@ fun LibraryScreen(
         // Один и тот же файл может лежать в нескольких папках (WhatsApp,
         // Download, Movies). Показываем его один раз — самый свежий экземпляр.
         // Пока SHA-256 не посчитан, сверяем по размеру и длительности.
-        .distinctBy { movie ->
-            movie.sha256 ?: if (movie.sizeBytes != null && movie.durationMs != null) {
-                "s:${movie.sizeBytes}|${movie.durationMs}"
-            } else {
-                "n:${movie.name}"
-            }
+        .distinctBy { movie -> movie.sha256?.takeIf { it.isNotBlank() } ?: "uri:${movie.uri}" }
+
+    val selectedMovie = movies.firstOrNull { it.uri == selectedUri?.toString() }
+    LaunchedEffect(
+        selectedMovie?.contentRevision,
+        selectedMovie?.sha256,
+        selectedMovie?.sizeBytes,
+        selectedMovie?.name,
+        selectedMovie?.accessLost,
+    ) {
+        val movie = selectedMovie ?: return@LaunchedEffect
+        if (movie.accessLost) {
+            state.releaseMovieGrantUnlessSelected(movie.uri)
+            return@LaunchedEffect
         }
+        state.syncSelectedMovie(
+            movie.asUri(),
+            movie.name,
+            MediaInfo(
+                name = movie.name,
+                sizeBytes = movie.sizeBytes,
+                durationMs = movie.durationMs,
+                sha256 = movie.sha256,
+            ),
+            movie.contentRevision,
+        )
+    }
 
     // Если в комнате уже выбран фильм, автоматически подбираем его локально:
     // сначала по SHA-256, затем по размеру и длительности.
@@ -223,11 +244,25 @@ fun LibraryScreen(
     val peerInfo by state.connection.peer.collectAsState()
     val remoteMedia = peerInfo?.media
     LaunchedEffect(remoteMedia?.sha256, remoteMedia?.sizeBytes, remoteMedia?.durationMs, movies) {
-        autoMatchMovie(
+        val matched = autoMatchMovie(
             movies = movies,
             remote = remoteMedia,
             localSelection = MovieSelectionStore.uri.value?.toString(),
-        )?.let { select(it) }
+        ) ?: return@LaunchedEffect
+        // Auto-match must never launch the system picker on its own: only bind
+        // a currently accessible entry directly to the selected movie.
+        if (matched.accessLost) return@LaunchedEffect
+        state.selectLibraryMovie(
+            matched.asUri(),
+            matched.name,
+            MediaInfo(
+                name = matched.name,
+                sizeBytes = matched.sizeBytes,
+                durationMs = matched.durationMs,
+                sha256 = matched.sha256,
+            ),
+            matched.contentRevision,
+        )
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -382,6 +417,7 @@ private fun MovieGridCard(
                         .fillMaxWidth()
                         .aspectRatio(16f / 9f),
                     contentDescription = movie.name,
+                    contentRevision = movie.contentRevision,
                 )
                 formatDuration(movie.durationMs)?.let { duration ->
                     Text(
@@ -404,6 +440,14 @@ private fun MovieGridCard(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+            if (movie.accessLost) {
+                Text(
+                    text = stringResource(R.string.lib_error_movie_access),
+                    modifier = Modifier.padding(start = 10.dp, end = 10.dp, bottom = 10.dp),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
         }
     }
 }
@@ -439,6 +483,7 @@ private fun MovieListRow(
                     .aspectRatio(16f / 9f)
                     .clip(RoundedCornerShape(10.dp)),
                 contentDescription = movie.name,
+                contentRevision = movie.contentRevision,
             )
             Column(modifier = Modifier.weight(1f)) {
                 Text(
@@ -449,7 +494,7 @@ private fun MovieListRow(
                 )
                 val meta = listOfNotNull(
                     formatDuration(movie.durationMs),
-                    formatFileSize(movie.sizeBytes),
+                    formatFileSize(LocalResources.current, movie.sizeBytes),
                 ).joinToString(" · ")
                 if (meta.isNotBlank()) {
                     Text(
@@ -464,6 +509,13 @@ private fun MovieListRow(
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.primary,
                         fontWeight = FontWeight.Medium,
+                    )
+                }
+                if (movie.accessLost) {
+                    Text(
+                        text = stringResource(R.string.lib_error_movie_access),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error,
                     )
                 }
             }

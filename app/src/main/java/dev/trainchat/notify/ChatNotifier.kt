@@ -4,6 +4,7 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import androidx.core.app.NotificationCompat
 import androidx.core.app.Person
 import androidx.core.app.RemoteInput
@@ -26,9 +27,29 @@ object ChatNotifier {
 
     const val KEY_REPLY = "dev.trainchat.REPLY_TEXT"
     const val ACTION_REPLY = "dev.trainchat.action.REPLY"
+    const val EXTRA_ROOM_ID = "dev.trainchat.ROOM_ID"
+    const val EXTRA_PROCESS_TOKEN = "dev.trainchat.PROCESS_TOKEN"
+    const val EXTRA_SESSION_ID = "dev.trainchat.SESSION_ID"
 
-    fun show(context: Context, messages: List<ChatMessage>, peerName: String) {
+    /** Identity of the currently shown message notification (session + newest incoming). */
+    data class Instance(val sessionInstanceId: String?, val latestMessageId: String?)
+
+    @Volatile
+    private var shown: Instance? = null
+
+    fun currentInstance(): Instance? = shown
+
+    fun show(
+        context: Context,
+        messages: List<ChatMessage>,
+        peerName: String,
+        roomId: String?,
+        processToken: String,
+        sessionInstanceId: String? = null,
+    ) {
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
+        val latestIncomingId = messages.lastOrNull { !it.isMine && !it.isSystem }?.id
+        shown = Instance(sessionInstanceId, latestIncomingId)
 
         val me = Person.Builder().setName(context.getString(R.string.notification_me)).build()
         val peer = Person.Builder().setName(peerName).build()
@@ -51,27 +72,35 @@ object ChatNotifier {
             )
         }
 
-        val replyIntent = PendingIntent.getBroadcast(
-            context,
-            0,
-            Intent(context, ReplyReceiver::class.java).setAction(ACTION_REPLY),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE,
-        )
-
-        val replyLabel = context.getString(R.string.common_reply)
-        val remoteInput = RemoteInput.Builder(KEY_REPLY)
-            .setLabel(replyLabel)
-            .build()
-
-        val replyAction = NotificationCompat.Action.Builder(
-            R.drawable.ic_launcher_foreground,
-            replyLabel,
-            replyIntent,
-        )
-            .addRemoteInput(remoteInput)
-            .setSemanticAction(NotificationCompat.Action.SEMANTIC_ACTION_REPLY)
-            .setShowsUserInterface(false)
-            .build()
+        val replyAction = roomId?.takeIf { !sessionInstanceId.isNullOrBlank() }?.let { sourceRoom ->
+            val sourceSession = sessionInstanceId.orEmpty()
+            val replyIntent = PendingIntent.getBroadcast(
+                context,
+                0,
+                Intent(context, ReplyReceiver::class.java)
+                    .setAction(ACTION_REPLY)
+                    .setData(
+                        Uri.Builder()
+                            .scheme("trainchat")
+                            .authority("notification-reply")
+                            .appendPath(sourceRoom)
+                            .appendPath(processToken)
+                            .appendPath(sourceSession)
+                            .build(),
+                    )
+                    .putExtra(EXTRA_ROOM_ID, sourceRoom)
+                    .putExtra(EXTRA_PROCESS_TOKEN, processToken)
+                    .putExtra(EXTRA_SESSION_ID, sourceSession),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE,
+            )
+            val replyLabel = context.getString(R.string.common_reply)
+            val remoteInput = RemoteInput.Builder(KEY_REPLY).setLabel(replyLabel).build()
+            NotificationCompat.Action.Builder(R.drawable.ic_launcher_foreground, replyLabel, replyIntent)
+                .addRemoteInput(remoteInput)
+                .setSemanticAction(NotificationCompat.Action.SEMANTIC_ACTION_REPLY)
+                .setShowsUserInterface(false)
+                .build()
+        }
 
         val openIntent = PendingIntent.getActivity(
             context,
@@ -92,20 +121,26 @@ object ChatNotifier {
             builder
                 .setStyle(style)
                 .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
-                .addAction(replyAction)
+                .apply { replyAction?.let(::addAction) }
         } else {
             builder
                 .setContentTitle(peerName)
                 .setContentText(context.getString(R.string.notification_new_message))
                 .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
-                .addAction(replyAction)
+                .apply { replyAction?.let(::addAction) }
         }
 
         manager.notify(NOTIFICATION_ID, builder.build())
     }
 
     fun cancel(context: Context) {
+        shown = null
         context.getSystemService(NotificationManager::class.java)
             ?.cancel(NOTIFICATION_ID)
+    }
+
+    /** Cancels only when [expected] is still the shown notification (not a newer message). */
+    fun cancelIfCurrent(context: Context, expected: Instance?) {
+        if (expected != null && shown == expected) cancel(context)
     }
 }

@@ -91,6 +91,124 @@ class SettingsStoreTest {
     }
 
     @Test
+    fun `explicit host signing key replaces a stale tofu pin`() {
+        val roomId = "rotate-pin-room-${System.nanoTime()}"
+        assertTrue(SettingsStore.pinHostKeyIfAbsent(roomId, "old-key"))
+        assertTrue(SettingsStore.pinHostKey(roomId, "new-key"))
+        assertEquals("new-key", SettingsStore.pinnedHostKey(roomId))
+        assertTrue(SettingsStore.pinHostKeyIfAbsent(roomId, "new-key"))
+        assertFalse(SettingsStore.pinHostKeyIfAbsent(roomId, "another-key"))
+    }
+
+    @Test
+    fun `resume position is keyed by content revision so a replaced file starts over`() {
+        val uri = "content://videos/replaced-${System.nanoTime()}"
+        SettingsStore.setResumePosition(uri, 1_200_000L, "revision-1")
+        assertEquals(1_200_000L, SettingsStore.resumePosition(uri, "revision-1"))
+        assertEquals(0L, SettingsStore.resumePosition(uri, "revision-2"))
+        SettingsStore.setResumePosition(uri, 30_000L, "revision-2")
+        assertEquals(30_000L, SettingsStore.resumePosition(uri, "revision-2"))
+        assertEquals(1_200_000L, SettingsStore.resumePosition(uri, "revision-1"))
+    }
+
+    @Test
+    fun `same revision replacement does not inherit position when sha changes`() {
+        val uri = "content://videos/same-revision-${System.nanoTime()}"
+        val sha1 = "a".repeat(64)
+        val sha2 = "b".repeat(64)
+        SettingsStore.setResumePosition(uri, 120_000L, "revision-1", sha1)
+        assertEquals(120_000L, SettingsStore.resumePosition(uri, "revision-1", sha1))
+        assertEquals(0L, SettingsStore.resumePosition(uri, "revision-1", sha2))
+        SettingsStore.setResumePosition(uri, 45_000L, "revision-1", sha2)
+        assertEquals(45_000L, SettingsStore.resumePosition(uri, "revision-1", sha2))
+        assertEquals(120_000L, SettingsStore.resumePosition(uri, "revision-1", sha1))
+    }
+
+    @Test
+    fun `legacy 2_4_1 uri-only resume migrates to the revision key and removes the old key`() {
+        val uri = "content://videos/legacy-2541-${System.nanoTime()}"
+        val prefs = ApplicationProvider.getApplicationContext<android.content.Context>()
+            .getSharedPreferences("trainchat", android.content.Context.MODE_PRIVATE)
+        val legacyKey = resumeKeyForTests(uri)
+        prefs.edit().putLong(legacyKey, 60_000L).commit()
+        assertTrue(prefs.contains(legacyKey))
+
+        assertEquals(60_000L, SettingsStore.resumePosition(uri, "revision-1"))
+        assertFalse("migrated legacy key must be removed", prefs.contains(legacyKey))
+        assertTrue(prefs.contains(resumeKeyForTests(uri, "revision-1")))
+        assertEquals(60_000L, SettingsStore.resumePosition(uri, "revision-1"))
+
+        val second = "content://videos/legacy-write-${System.nanoTime()}"
+        val secondLegacy = resumeKeyForTests(second)
+        prefs.edit().putLong(secondLegacy, 10_000L).commit()
+        SettingsStore.setResumePosition(second, 20_000L, "revision-1")
+        assertFalse("writing a revision key removes the legacy URI-only key", prefs.contains(secondLegacy))
+        assertEquals(20_000L, SettingsStore.resumePosition(second, "revision-1"))
+    }
+
+    @Test
+    fun `legacy uri-only resume migrates to sha identity and migrateLegacy false protects replacement`() {
+        val uri = "content://videos/legacy-sha-${System.nanoTime()}"
+        val prefs = ApplicationProvider.getApplicationContext<android.content.Context>()
+            .getSharedPreferences("trainchat", android.content.Context.MODE_PRIVATE)
+        val legacyKey = resumeKeyForTests(uri)
+        prefs.edit().putLong(legacyKey, 90_000L).commit()
+        val sha = "c".repeat(64)
+
+        assertEquals(
+            0L,
+            SettingsStore.resumePosition(uri, "revision-1", sha, migrateLegacy = false),
+        )
+        assertTrue("migrateLegacy=false must not touch the legacy key", prefs.contains(legacyKey))
+
+        assertEquals(90_000L, SettingsStore.resumePosition(uri, "revision-1", sha))
+        assertFalse(prefs.contains(legacyKey))
+        assertTrue(prefs.contains(resumeKeyForTests(uri, "revision-1", sha)))
+    }
+
+    @Test
+    fun `host pin reads legacy short id and migrates to full signing id on write`() {
+        val prefs = ApplicationProvider.getApplicationContext<android.content.Context>()
+            .getSharedPreferences("trainchat", android.content.Context.MODE_PRIVATE)
+        val fullId = "0123456789abcdef" + "f".repeat(48)
+        val shortKey = "host_pin_${fullId.take(8)}"
+        prefs.edit().putString(shortKey, "legacy-key").commit()
+
+        assertEquals("legacy-key", SettingsStore.pinnedHostKey(fullId))
+        assertTrue(SettingsStore.pinHostKeyIfAbsent(fullId, "legacy-key"))
+        assertTrue(prefs.contains("host_pin_$fullId"))
+        assertFalse("legacy pin must be removed after migration", prefs.contains(shortKey))
+        assertEquals("legacy-key", SettingsStore.pinnedHostKey(fullId))
+        assertFalse(SettingsStore.pinHostKeyIfAbsent(fullId, "other-key"))
+
+        prefs.edit().putString(shortKey, "stale-key").commit()
+        assertTrue(SettingsStore.pinHostKey(fullId, "rotated-key"))
+        assertEquals("rotated-key", SettingsStore.pinnedHostKey(fullId))
+        assertFalse(prefs.contains(shortKey))
+    }
+
+    private fun resumeKeyForTests(
+        uri: String,
+        revision: String? = null,
+        sha256: String? = null,
+    ): String {
+        val material = buildString {
+            append(uri)
+            if (!revision.isNullOrBlank()) {
+                append('\n')
+                append(revision)
+            }
+            if (!sha256.isNullOrBlank()) {
+                append("\nsha256:")
+                append(sha256)
+            }
+        }
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(material.toByteArray(Charsets.UTF_8))
+        return "resume_" + digest.joinToString("") { "%02x".format(it.toInt() and 0xFF) }
+    }
+
+    @Test
     fun `audio offset survives a store re-read`() {
         SettingsStore.audioOffsetMs = 120L
         assertEquals(120L, SettingsStore.audioOffsetMs)

@@ -99,6 +99,31 @@ class SyncEngine(
     @Volatile
     var backgroundPaused: Boolean = false
 
+    /**
+     * Гость локально поставлен на паузу (выдернуты наушники/потерян аудиофокус):
+     * до подтверждения хоста (anchor playing=false) или явного Play ложный
+     * playing=true anchor не должен снова включать звук.
+     */
+    @Volatile
+    private var localPauseHold: Boolean = false
+
+    fun holdLocalPause() {
+        val anchor = _remoteAnchor.value
+        val confirmedPause = anchor != null && !anchor.playing
+        if (localChangeAtNanos != Long.MIN_VALUE &&
+            confirmedPause &&
+            anchorReceivedAtNanos > localChangeAtNanos
+        ) {
+            // The host already confirmed the pause after our local action.
+            return
+        }
+        localPauseHold = true
+    }
+
+    fun clearLocalPauseHold() {
+        localPauseHold = false
+    }
+
     fun start() {
         if (job != null) return
         job = scope.launch(start = CoroutineStart.UNDISPATCHED) {
@@ -125,9 +150,19 @@ class SyncEngine(
         playbackActive.value = false
         offsets.reset()
         pendingPings.clear()
+        // Keep localPauseHold and localChangeAtNanos across stop()/reconnect:
+        // a local audio pause or action must stay protected from stale anchors
+        // until the host confirms pause/play or the user explicitly plays.
         _remoteAnchor.value = null
         anchorReceivedAtNanos = Long.MIN_VALUE
-        localChangeAtNanos = Long.MIN_VALUE
+    }
+
+    /** Drop a stale anchor after media/room/player changes until a fresh one arrives. */
+    fun invalidateRemoteAnchor() {
+        // Do not clear localPauseHold/localChangeAtNanos here: a stale paused
+        // anchor arriving after the context change must not release the hold.
+        _remoteAnchor.value = null
+        anchorReceivedAtNanos = Long.MIN_VALUE
     }
 
     /** Хост: сообщить всем текущую позицию. */
@@ -167,7 +202,9 @@ class SyncEngine(
     }
 
     /** Есть якорь, полученный после последнего локального действия. */
-    fun anchorIsFresh(): Boolean = _remoteAnchor.value != null && anchorReceivedAtNanos > localChangeAtNanos
+    fun anchorIsFresh(): Boolean = !localPauseHold &&
+        _remoteAnchor.value != null &&
+        anchorReceivedAtNanos > localChangeAtNanos
 
     /**
      * Гость: посчитать, что делать с текущей позицией.
@@ -239,6 +276,18 @@ class SyncEngine(
         when (message) {
             is PlaybackAnchorMessage -> if (!isHost()) {
                 if (message.positionMs !in 0L..MAX_POSITION_MS) return
+                // While holding a local pause, a stale host anchor with playing=true
+                // (published before the host processes our PAUSE) must not resume audio.
+                if (localPauseHold && message.playing) return
+                // An anchor published by the host before it received our local
+                // pause/seek may arrive after that local action. Compare by host
+                // clock (localNanos + estimated offset) and discard it; if the
+                // offset is not known yet (or overflows), fail closed after a
+                // local action instead of trusting an unverifiable anchor.
+                if (!isAnchorFreshAfterLocalAction(message.hostTimeNanos, localChangeAtNanos, offsets.offsetNanos())) {
+                    return
+                }
+                if (localPauseHold && !message.playing) localPauseHold = false
                 anchorReceivedAtNanos = clockNanos()
                 _remoteAnchor.value = message
             }
@@ -296,4 +345,21 @@ class SyncEngine(
         const val POWER_SAVE_DEAD_ZONE_MS = 120L
         const val PENDING_PING_TTL_NANOS = 60_000_000_000L
     }
+}
+
+/**
+ * True when an anchor is not older than the last local action by host clock.
+ * Without a local action any anchor is acceptable. After a local action an
+ * unknown or overflowing offset cannot prove freshness, so the anchor is
+ * rejected (fail closed).
+ */
+internal fun isAnchorFreshAfterLocalAction(
+    anchorHostTimeNanos: Long,
+    localChangeAtNanos: Long,
+    offsetNanos: Long?,
+): Boolean {
+    if (localChangeAtNanos == Long.MIN_VALUE) return true
+    val offset = offsetNanos ?: return false
+    val localChangeHostTime = runCatching { Math.addExact(localChangeAtNanos, offset) }.getOrNull() ?: return false
+    return anchorHostTimeNanos >= localChangeHostTime
 }

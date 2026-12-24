@@ -3,7 +3,9 @@ package dev.trainchat.net
 import dev.trainchat.transport.FrameReader
 import dev.trainchat.transport.FrameWriter
 import dev.trainchat.transport.Link
+import java.io.InputStream
 import java.net.Socket
+import java.net.SocketTimeoutException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -41,7 +43,15 @@ class TcpLink(
 
     internal val localIp: String? = socket.localAddress?.hostAddress
 
-    private val reader = FrameReader(socket.getInputStream())
+    // Чтение оборачивается на уровне отдельной операции: если read
+    // стартовал под handshake-таймаутом, а дедлайн уже сняли, повторяем
+    // именно эту операцию. FrameReader при этом сохраняет уже прочитанные
+    // байты заголовка и payload частичного кадра.
+    private val reader = FrameReader(
+        DeadlineLiftedInputStream(socket.getInputStream()) {
+            runCatching { socket.soTimeout }.getOrDefault(-1)
+        },
+    )
     private val writer = FrameWriter(socket.getOutputStream())
     private val writeMutex = Mutex()
 
@@ -65,12 +75,11 @@ class TcpLink(
                 while (true) {
                     val frame = reader.readFrame() ?: break
                     if (firstFrame) {
-                        // Первый кадр получен — переходим к обычному
-                        // таймауту рукопожатия, дальше читаем без спешки.
+                        // Первый кадр получен — переходим к таймауту
+                        // рукопожатия. 0 означает «без ограничения», поэтому
+                        // дедлайн первого кадра не должен оставаться в силе.
                         firstFrame = false
-                        if (followUpReadTimeoutMs > 0) {
-                            runCatching { socket.soTimeout = followUpReadTimeoutMs }
-                        }
+                        runCatching { socket.soTimeout = followUpReadTimeoutMs }
                     }
                     frames.send(frame)
                 }
@@ -122,4 +131,33 @@ class TcpLink(
             // уже закрыт
         }
     }
+}
+
+/**
+ * [InputStream], который повторяет отдельную операцию чтения, если она
+ * завершилась по таймауту, унаследованному от уже снятого handshake-дедлайна
+ * (`soTimeout == 0`). Повтор той же операции не теряет состояние
+ * частично прочитанного кадра: таймаут не всплывает между байтами одного
+ * кадра. Пока таймаут действует, исключение пробрасывается как раньше.
+ */
+internal class DeadlineLiftedInputStream(
+    private val delegate: InputStream,
+    private val readTimeoutMs: () -> Int,
+) : InputStream() {
+
+    override fun read(): Int = retryPastDeadline { delegate.read() }
+
+    override fun read(buffer: ByteArray, offset: Int, length: Int): Int = retryPastDeadline { delegate.read(buffer, offset, length) }
+
+    private inline fun <T> retryPastDeadline(read: () -> T): T {
+        while (true) {
+            try {
+                return read()
+            } catch (timeout: SocketTimeoutException) {
+                if (readTimeoutMs() != 0) throw timeout
+            }
+        }
+    }
+
+    override fun close() = delegate.close()
 }

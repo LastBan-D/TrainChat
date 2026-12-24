@@ -10,6 +10,15 @@
     <string name="common_message">Message</string>
     <string name="common_no_messages">No messages yet</string>
     <string name="common_peer">Peer</string>
+    <string name="common_video_name">Video</string>
+    <string name="format_kilobytes">%1$d KB</string>
+    <string name="format_megabytes">%1$.0f MB</string>
+    <string name="format_gigabytes">%1$.1f GB</string>
+    <string name="format_milliseconds">%1$d ms</string>
+    <string name="format_just_now">just now</string>
+    <string name="format_minutes_ago">%1$d min ago</string>
+    <string name="format_hours_ago">%1$d hr ago</string>
+    <string name="format_days_ago">%1$d d ago</string>
     <string name="common_peer_name">Peer: %1$s</string>
     <string name="common_choose_movie">Select a movie</string>
     <string name="common_photo">Photo</string>
@@ -104,6 +113,7 @@
     <string name="chat_empty_hint">Send the first message to start the conversation.</string>
     <string name="chat_empty_title">No messages yet</string>
     <string name="chat_send_greeting">Send "Hello!"</string>
+    <string name="chat_greeting_text">Hello!</string>
     <string name="chat_date_today">Today</string>
     <string name="chat_date_yesterday">Yesterday</string>
     <string name="chat_reply_you">You</string>
@@ -137,6 +147,8 @@
     <string name="player_sync_pending">Synchronization…</string>
     <string name="player_sync_ok">In sync</string>
     <string name="player_sync_media_mismatch">Different files</string>
+    <string name="player_sync_media_checking">Checking media</string>
+    <string name="player_participants_count">Participants: %1$d</string>
     <string name="player_sync_catching">Catching up</string>
     <string name="player_sync_drift">%1$s · %2$s%3$d ms</string>
     <string name="player_cd_pause">Pause</string>
@@ -151,6 +163,7 @@
     <string name="player_open_full_chat">Open full chat</string>
     <string name="player_open_chat">Open chat</string>
     <string name="join_camera_denied">You can\'t scan QR without a camera. Connect manually or allow the camera.</string>
+    <string name="join_camera_unavailable">Camera unavailable. Enter the room code manually below.</string>
     <string name="join_camera_permission_title">Need access to camera</string>
     <string name="join_camera_permission_body">Allow the camera to scan QR. You can enter manually using the room code.</string>
     <string name="join_history_warning">Messages are stored separately for each room.</string>
@@ -179,8 +192,8 @@
     <string name="rooms_recent_title">Recent rooms</string>
     <string name="rooms_empty_history">The rooms you connected to will appear here.</string>
     <string name="rooms_reconnect_hint">Click on the room to reconnect.</string>
-    <string name="rooms_key_label">"·#%1$s"</string>
-    <string name="rooms_key_suffix">"(room #%1$s)"</string>
+    <string name="rooms_key_label">" · #%1$s"</string>
+    <string name="rooms_key_suffix">" (room #%1$s)"</string>
     <string name="rooms_reconnect_host">You hosted “%1$s”%2$s. Create a new room; the old QR code is no longer valid.\n\nMessages are stored separately for each room.</string>
     <string name="rooms_reconnect_guest">Reconnect to “%1$s”%2$s manually. The device must be on the same network.\n\nMessages are stored separately for each room.</string>
     <string name="rooms_you_host">You are the host</string>
@@ -233,6 +246,7 @@
     <string name="diag_row_messages">Messages</string>
     <string name="diag_row_unread">Unread</string>
     <string name="diag_no_connection_hint">If there is no connection: both phones must be on the same Wi-Fi network. Check that the access point is turned on and the second phone is connected to it.</string>
+    <string name="diag_log_shared_note">The technical connection log is attached to the shared report and is not shown on screen.</string>
     <string name="diag_log_title">Log</string>
     <string name="diag_log_empty">Empty for now</string>
     <string name="diag_share_log">Share log</string>
@@ -299,6 +313,7 @@
     <string name="chat_history_read_error">Failed to read chat history</string>
     <string name="chat_history_save_error">Chat history not saved</string>
     <string name="chat_history_clear_error">Failed to clear chat history</string>
+    <string name="chat_send_failed">Could not save the message. Your draft was kept.</string>
     <string name="rooms_history_read_error">Failed to read room history</string>
     <string name="rooms_history_save_error">Room history not saved</string>
     <string name="rooms_history_clear_error">Failed to clear room history</string>
@@ -342,4 +357,17 @@
     <string name="connection_join_rejected_by_host">The host rejected the connection</string>
     <string name="connection_room_closed_by_host">The host closed the room</string>
     <string name="connection_wifi_give_up">Could not connect to the room\'s network. Check that the host\'s hotspot is nearby</string>
+    <string name="connection_handshake_failed">Could not establish the connection. Check the room QR code</string>
+    <string name="connection_handshake_timeout">Handshake timed out. Check that your peer is nearby</string>
+    <string name="chat_load_older">Load older messages</string>
+    <string name="chat_loading_older">Loading…</string>
+    <string name="chat_older_history_error">Could not load older messages</string>
+    <string name="startup_recovery_title">Could not start the app</string>
+    <string name="startup_recovery_message">Could not prepare storage and keys. Your data is safe — please try again.</string>
+    <string name="connection_wifi_permission">No Wi-Fi access. Allow it in settings</string>
+    <string name="connection_wifi_location_off">Turn on location services to create the hotspot</string>
+    <string name="connection_wifi_off">Turn on Wi-Fi and try again</string>
+    <string name="connection_wifi_invalid">Could not configure the room network. Check the room details</string>
+    <string name="connection_wifi_failed">Could not configure Wi-Fi. Please try again</string>
+    <string name="connection_failed_generic">Could not connect. Please try again</string>
 </resources>

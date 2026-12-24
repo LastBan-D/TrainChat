@@ -23,6 +23,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -55,7 +56,9 @@ fun CreateRoomScreen(onBack: () -> Unit) {
     val addresses by connection.localAddresses.collectAsState()
     var notice by remember { mutableStateOf<String?>(null) }
     var confirmClose by remember { mutableStateOf(false) }
-    var pendingHotspot by remember { mutableStateOf(false) }
+    var confirmCloseRoom by remember { mutableStateOf(false) }
+    // Survives rotation while the system Wi-Fi permission dialog is open.
+    var pendingHotspot by rememberSaveable { mutableStateOf(false) }
     var showCode by remember { mutableStateOf(false) }
     val roomIsActive = payload != null ||
         status == ConnectionStatus.StartingHotspot ||
@@ -149,7 +152,8 @@ fun CreateRoomScreen(onBack: () -> Unit) {
             if (status == ConnectionStatus.Failed) {
                 item {
                     CreateFailedCard(
-                        message = failure?.message ?: error ?: stringResource(R.string.create_failed_fallback),
+                        message = failure?.message
+                            ?: stringResource(R.string.connection_failed_generic),
                         needsPermission = failure?.kind in setOf(
                             ConnectionFailureKind.PERMISSION,
                             ConnectionFailureKind.LOCATION_OFF,
@@ -178,7 +182,7 @@ fun CreateRoomScreen(onBack: () -> Unit) {
             if (payload != null || status == ConnectionStatus.Hosting || status == ConnectionStatus.Connected) {
                 item {
                     FilledTonalButton(
-                        onClick = { confirmClose = true },
+                        onClick = { confirmCloseRoom = true },
                         modifier = Modifier.fillMaxWidth().height(48.dp),
                     ) {
                         Text(stringResource(R.string.action_close_room))
@@ -201,6 +205,24 @@ fun CreateRoomScreen(onBack: () -> Unit) {
             },
             dismissButton = {
                 TextButton(onClick = { confirmClose = false }) { Text(stringResource(R.string.common_cancel)) }
+            },
+        )
+    }
+
+    if (confirmCloseRoom && roomIsActive) {
+        AlertDialog(
+            onDismissRequest = { confirmCloseRoom = false },
+            title = { Text(stringResource(R.string.dialog_close_room_title)) },
+            text = { Text(stringResource(R.string.dialog_close_room_message)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmCloseRoom = false
+                    connection.closeRoom()
+                    onBack()
+                }) { Text(stringResource(R.string.action_close_room)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmCloseRoom = false }) { Text(stringResource(R.string.common_cancel)) }
             },
         )
     }

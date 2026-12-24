@@ -10,6 +10,7 @@ import java.io.ByteArrayOutputStream
  * неизменяемые сетевые поля; `senderId` входит в payload, чтобы отправитель
  * не мог выдать своё сообщение за чужое после ретрансляции.
  */
+@Suppress("TooManyFunctions")
 object MessageSigner {
 
     private const val TAG = "trainchat/sig/v1"
@@ -27,6 +28,35 @@ object MessageSigner {
         authToken,
         role,
         channelBinding,
+    )
+
+    /**
+     * V2 Hello payload (2.4.2+): тот же legacy-формат и те же поля, плюс
+     * метаданные медиа, чтобы начальное медиа в Hello было аутентифицировано
+     * 256-битным доменом. Legacy [helloPayload] не меняется — старые пиры
+     * проверяют свою подпись по прежним байтам.
+     */
+    fun helloPayloadV2(
+        roomId: String,
+        deviceId: String,
+        authToken: String,
+        role: String,
+        channelBinding: String = "",
+        mediaName: String? = null,
+        mediaSizeBytes: Long? = null,
+        mediaDurationMs: Long? = null,
+        mediaSha256: String? = null,
+    ): ByteArray = build(
+        "hello_v2",
+        roomId,
+        deviceId,
+        authToken,
+        role,
+        channelBinding,
+        mediaName,
+        mediaSizeBytes?.toString(),
+        mediaDurationMs?.toString(),
+        mediaSha256,
     )
 
     fun chatPayload(
@@ -101,6 +131,25 @@ object MessageSigner {
         action: String,
         positionMs: Long,
     ): ByteArray = build("playback_command", roomId, senderId, action, positionMs.toString())
+
+    fun mediaUpdatePayload(
+        roomId: String,
+        senderId: String,
+        name: String?,
+        sizeBytes: Long?,
+        durationMs: Long?,
+        sha256: String?,
+        requestAnchor: Boolean,
+    ): ByteArray = build(
+        "media_update",
+        roomId,
+        senderId,
+        name,
+        sizeBytes?.toString(),
+        durationMs?.toString(),
+        sha256,
+        requestAnchor.toString(),
+    )
 
     fun verify(
         publicKeyBase64: String?,

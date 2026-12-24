@@ -218,7 +218,12 @@ internal class HostServer(
                     }
                 }
                 peerJobs.add(peerJob)
-                peerJob.invokeOnCompletion { peerJobs.remove(peerJob) }
+                // Слот освобождается и при отмене job до первой диспетчеризации:
+                // finally/тело корутины в этом случае не выполняются.
+                peerJob.invokeOnCompletion {
+                    releaseSlot()
+                    peerJobs.remove(peerJob)
+                }
             }
         } catch (cancelled: CancellationException) {
             throw cancelled

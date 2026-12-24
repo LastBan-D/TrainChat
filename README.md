@@ -3,161 +3,85 @@
 [![CI](https://github.com/LastBan-D/TrainChat/actions/workflows/ci.yml/badge.svg)](https://github.com/LastBan-D/TrainChat/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/LastBan-D/TrainChat?label=release)](https://github.com/LastBan-D/TrainChat/releases/latest)
 [![License: MIT](https://img.shields.io/badge/license-MIT-yellow)](LICENSE)
-[![Android API 31+](https://img.shields.io/badge/API-31%2B-brightgreen)](#совместимость)
+[![Android API 31+](https://img.shields.io/badge/API-31%2B-brightgreen)](#compatibility)
 
-TrainChat синхронизирует просмотр локального видео на двух телефонах и даёт
-чат **без интернета** по локальному Wi-Fi. Нужны Android 12+ и один и тот же
-файл видео в памяти **обоих** устройств: картинка не передаётся по сети.
+TrainChat synchronizes local video playback on two phones and provides chat **without internet access** over local Wi-Fi. **Android 12 or later** and the same video file stored on **both** devices are required; video is not sent over the network.
 
-**[Скачать APK](https://github.com/LastBan-D/TrainChat/releases/latest)** —
-достаточно открыть страницу последнего релиза на телефоне.
+**[Download the APK](https://github.com/LastBan-D/TrainChat/releases/latest)** — open the latest release page on your phone.
 
-## Быстрый старт
+## Quick start
 
-1. Установите APK на оба телефона и подключите их к одной Wi-Fi-сети
-   (роутер или точка доступа, которую поднимет хост).
-2. На первом телефоне нажмите «Создать комнату» и покажите QR. На втором
-   выберите «Присоединиться» и отсканируйте QR — хост подтвердит вход.
-3. Выберите один и тот же фильм в библиотеке на обоих телефонах. Дальше
-   плеер синхронизирует паузу и перемотку, а чат работает сбоку.
+1. Install the APK on both phones and connect them to the same Wi-Fi network (a router or hotspot hosted by the host phone).
+2. Tap **Start** on both phones. On the first, choose **Create a room** and show the QR code. On the second, choose **Join** and scan the QR code or enter the room code manually. The host approves the request.
+3. Choose the same movie from the library on both phones. Playback synchronizes pause and seek, with chat alongside it.
 
-## Скриншоты
+## Screenshots
 
-Сняты на эмуляторе API 36.
+Home and Player show the English interface on an API 36 debug emulator. Library and Settings show the Russian interface. The Player screenshot shows the Chat panel in its disconnected state.
 
-| Главная | Комната |
+| Home | Player and chat |
 |---|---|
-| ![Главная](docs/screenshots/home.png) | ![Комната](docs/screenshots/rooms.png) |
+| ![Home](docs/screenshots/home-en.png) | ![Player with chat panel](docs/screenshots/player-chat-en.png) |
 
-| Библиотека | Настройки |
+| Library | Settings |
 |---|---|
-| ![Библиотека](docs/screenshots/library.png) | ![Настройки](docs/screenshots/settings.png) |
+| ![Library](docs/screenshots/library.png) | ![Settings](docs/screenshots/settings.png) |
 
-## Установка
+## Installation
 
-1. Скачайте APK со страницы [последнего релиза](https://github.com/LastBan-D/TrainChat/releases/latest).
-2. Разрешите установку из неизвестных источников для приложения, из которого
-   открывается APK (браузер или файловый менеджер спросят разово).
-3. Установите APK и откройте приложение. Для обновления устанавливайте новый
-   APK поверх старого, не удаляя приложение: история чата сохранится.
+1. Download the APK from the [latest release](https://github.com/LastBan-D/TrainChat/releases/latest).
+2. Allow installation from unknown sources for the app that opens the APK (your browser or file manager will prompt once).
+3. Install and open the app. To keep your app data when updating, install the new APK over the existing installation.
 
-Debug-сборка и установка через Gradle — в разделе «Тесты и сборка».
+See “Tests and build” for a debug build and Gradle installation instructions.
 
-## Использование
+## Usage
 
-1. Один из телефонов создаёт комнату: поднимается локальная точка доступа
-   (`LocalOnlyHotspot`) или выбирается общая существующая сеть.
-2. На экране комнаты показывается QR с адресом, портом, ключом (PSK)
-   и параметрами сети; есть и ввод кода комнаты вручную.
-3. Гость подключается: система присоединит телефон к точке доступа,
-   хост подтверждает вход.
-4. Каждый выбирает фильм в библиотеке — файл должен лежать в памяти обоих
-   устройств, по сети он не передаётся.
-5. Дальше — плеер с синхронизацией позиции и чат: текст, ответы, фото,
-   статусы доставки и прочтения.
-6. В фоне работают уведомления: постоянное уведомление о соединении и
-   уведомления о сообщениях с быстрым ответом из шторки.
+1. One phone creates a room: it starts a local hotspot (`LocalOnlyHotspot`) or uses an existing shared network.
+2. The room screen shows a QR code containing the address, port, key (PSK), and network parameters. The room code can also be entered manually.
+3. The guest connects. Android joins the hotspot and the host approves the guest.
+4. Each person selects the movie from the library. The file must be stored on both devices; it is not transferred over the network.
+5. Playback synchronizes the position and the chat supports text, replies, photos, and delivery and read statuses.
+6. Notifications work in the background: a persistent connection notification and message notifications with a quick reply from the notification shade.
 
-Для работы нужны разрешения на Wi-Fi и камеру (сканер QR); они
-запрашиваются при создании комнаты или входе, а не при старте.
+Android may request Wi-Fi permissions when you create or join a room. The QR scanner needs camera access. You can enter the room code manually if the camera is unavailable.
 
-## Совместимость
+## Language support
 
-- `minSdk 31` — Android 12 и выше; `targetSdk 36`.
-- Проверено на AVD Android API 31 и 36; API 32–35 и физические устройства
-  этой приёмкой не покрыты.
-- Автопоиск в общей сети несовместим между версиями 2.3.2 и 2.3.3 —
-  обновляйте оба устройства; ручной адрес хоста работает.
-- Протокол 2.4 несовместим с опубликованной 2.3.3: для комнаты 2.4
-  обновить нужно оба устройства.
+TrainChat supports Russian and English, with Russian as the fallback. On Android 13 and later, choose the language for TrainChat in Android's app language settings. On Android 12, TrainChat follows the system language. Project documentation in this branch is written in English.
 
-## Опубликованный релиз
+## Compatibility
 
-### 2.3.3
+- `minSdk 31` — Android 12 or later; `targetSdk 36`.
+- Checked on Android API 31 and 36 AVDs. APIs 32–35 and physical devices were not covered by this acceptance run.
+- Automatic discovery on a shared network is incompatible between versions 2.3.2 and 2.3.3. Update both devices; entering the host address manually works.
+- Protocol 2.4 is incompatible with the published 2.3.3 release. Both devices must be updated for a 2.4 room.
 
-- библиотека склеивает один файл, доступный по разным URI (дедуп по
-  `sha256`, иначе имя + размер);
-- «Недавние комнаты» — отдельная строка на комнату с коротким ключом;
-- чат открывается на последнем сообщении; панель в плеере без связи явно
-  показывает «Нет связи» и блокирует отправку;
-- список комнат и последняя сессия сохраняются в фоновом IO-акторе; история
-  сообщений каждой комнаты хранится отдельно в зашифрованном файле;
-- UDP-поиск хоста аутентифицируется HMAC с привязкой к адресу ответа;
-- QR-экран защищён от скриншотов, а код комнаты копируется в
-  чувствительный клипборд и автоматически очищается;
-- release с R8 и усечением ресурсов занимает около 8,3 МБ;
-- инструментированные проверки релизной матрицы выполняются на AVD API 31 и 36;
-  это не подтверждает совместимость с каждым промежуточным API/OEM.
+## Release and maintenance
 
-**Несовместимость:** автопоиск в общей сети не работает между 2.3.2 и 2.3.3 —
-обновляйте оба устройства; ручной адрес работает. Гостю 2.3.2 при
-переподключении нужно подтверждение заново (в 2.3.3 — секрет установки).
-История комнаты 2.3.2 после обновления сохраняется.
+TrainChat 2.4.2 (38) is the final planned bug-fix update. Active development ends with this release. Users should expect no further routine fixes. GitHub Releases is the sole distribution channel. The 2.4.2 candidate is ready for release after local verification and the owner's removal of the R-03 signed-artifact gate; 2.4.1 (37) is the current published release. Under the owner decision of 2026-12-23, hosted CI and CodeQL Kotlin analysis are recommended post-release checks for 2.4.2 and remain gates for future releases, not blockers for the 2.4.2 tag. See the [2.4.2 release notes](docs/releases/2.4.2.md) for fixes, compatibility and verification status.
 
-## Релиз 2.4.1
+To update from 2.4.1, install the signed APK from the [latest GitHub release](https://github.com/LastBan-D/TrainChat/releases/latest) over the existing installation. Android verifies the shared signing certificate. Use compatible 2.4.x versions and the same local video on both devices.
 
-Релиз 2.4.1 (`versionCode 37`, опубликован 16.12.2026) — исправления по
-итогам пост-релизного аудита: сохранение ключа хоста при переподключении из
-«Недавних комнат», надёжная отправка состава участников после `Welcome`,
-защита от гонки `send`/`close`, маскирование IPv6 в диагностике, отключённый
-`profileable` в release, полная RU/EN-локализация уведомлений/сервиса/событий,
-Keystore вне Main и обновлённые CI-проверки. Протокол v4 и формат комнат
-2.4.0 не менялись; 2.4.1 совместим с 2.4.0. Подробности —
-[заметки релиза](docs/releases/2.4.1.md), [аудит](docs/reviews/2026-12-16-post-release-audit.md)
-и [CHANGELOG.md](CHANGELOG.md).
+## Limitations
 
-## Релиз 2.4.0
+- Watching together and chat work without internet access: both phones must be on the same local network (the host's hotspot or a shared router). Manually checking for a new version in Settings contacts GitHub and requires internet access.
+- Video stays on each device. Use the same local video file on both phones for synchronized viewing. The player displays a warning when it detects different files.
+- Each room's history is stored separately and encrypted with a key in Keystore. Opening a room loads the latest page and older pages load on demand; loaded page text/photos remain in memory until the room is switched. If the history cannot be read, the original file is preserved and new messages are kept in a separate encrypted pending file for that room until a retry succeeds; **Retry** is available in the room. A pending read action applies only to messages present when the user marked the room read; messages received afterwards stay unread. Clearing history removes pending and staging data for the supported scope. [2.4.2 notes](docs/releases/2.4.2.md) · [History review](docs/reviews/2026-12-20-release-readiness.md#current-review-of-242)
+- In 2.4.2, a selected document keeps its persisted read grant even if its library row is removed or evicted. The app releases the grant once both the library and the selection let it go. If Android revokes access, the library row offers a new picker grant.
+- The sync listener follows the active player across screens, including when playback is controlled through SystemUI from Chat or Library. Media matching also checks the prepared content generation. Replacement while Player is off-screen remains an open acceptance case. [Follow-up review](docs/reviews/2026-12-22-follow-up-review.md)
+- A version 2.3.1 file without a room identifier is not migrated because its messages cannot safely be assigned to a specific room.
+- Android 12 or later. On Android 13 or later, Wi-Fi permissions are requested when creating or joining a room, not at startup.
 
-Релиз 2.4.0 (`versionCode 36`, опубликован 16.12.2026) включает историю сообщений для каждой комнаты,
-английский интерфейс с выбором языка через настройки Android, ручную проверку
-версии GitHub и локальную диагностику без телеметрии. История каждой комнаты
-зашифрована; сохраняется до явной очистки пользователем. Подробности и
-ограничения — в [заметках релиза](docs/releases/2.4.0.md) и
-[аудите плана](docs/reviews/2026-12-15-full-plan-audit.md).
+## Permissions
 
-Протокол v4 добавляет подписи сообщений, правок, удалений, реакций и
-частей фото. Для соединения по v4 оба участника используют сборку с v4.
-Обновляйте оба устройства; установка поверх 2.3.3 сохраняет историю
-комнаты. Файл истории предыдущей версии переносится в хранилище комнаты при первом её
-открытии. Формат 2.3.1 без идентификатора комнаты автоматически не
-восстанавливается, чтобы не показать сообщения в неправильной комнате.
+The merged manifest requests 16 Android permissions and one app-specific signature permission for AndroidX receiver registration. The Android permissions cover local networking, user-initiated version checks, notifications, foreground services, QR scanning, and access to local videos. The source manifest explicitly removes the `WAKE_LOCK` permission contributed by Media3. [Source manifest](app/src/main/AndroidManifest.xml) · [Release APK verification](.github/scripts/verify-release-apk.sh)
 
-История предыдущих версий — [CHANGELOG.md](CHANGELOG.md).
+## Tests and build
 
-## Ограничения
-
-- Совместный просмотр и чат работают без интернета: оба телефона должны быть
-  в одной локальной сети (точка доступа хоста или общий роутер). Ручная
-  проверка новой версии в настройках запрашивает GitHub и требует интернет.
-- Видео не передаётся: один и тот же файл должен быть в памяти обоих
-  устройств. Разные файлы плеер не синхронизирует.
-- История каждой комнаты хранится отдельно и зашифрована ключом в Keystore.
-- Сообщения и фото не вытесняются по количеству или сроку; они остаются на устройстве до очистки истории пользователем. Доступный объём ограничен свободным местом устройства; очень большая активная история потребляет память.
-  Файл версии 2.3.1 без идентификатора комнаты не мигрирует: его сообщения
-  нельзя безопасно отнести к конкретной комнате.
-- Android 12+; на Android 13+ Wi-Fi-разрешения запрашиваются при создании
-  комнаты или входе, а не при старте.
-
-## Разрешения
-
-В merged-манифесте 16 разрешений (в исходнике 17 узлов, `WAKE_LOCK`
-удаляется через `tools:node="remove"`; сверено с `AndroidManifest.xml`):
-`INTERNET` (локальные сокеты и ручная проверка GitHub по нажатию пользователя), `ACCESS_NETWORK_STATE`,
-`CHANGE_NETWORK_STATE` (нужен `requestNetwork()` на HyperOS),
-`ACCESS_WIFI_STATE`, `CHANGE_WIFI_STATE`, `NEARBY_WIFI_DEVICES`
-(Android 13+, `neverForLocation`), `ACCESS_COARSE_LOCATION` /
-`ACCESS_FINE_LOCATION` (maxSdk 32), `POST_NOTIFICATIONS`,
-`FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_MEDIA_PLAYBACK`,
-`FOREGROUND_SERVICE_SPECIAL_USE`, `CAMERA` (сканер QR), `READ_MEDIA_VIDEO`,
-`READ_MEDIA_VISUAL_USER_SELECTED` (Android 14+, частичный доступ) и
-`READ_EXTERNAL_STORAGE` (maxSdk 32). `WAKE_LOCK` приложению не нужен:
-media3 приносит его в merged-манифест, и узел в исходнике удаляет его.
-Разрешения на Wi-Fi запрашиваются при создании комнаты/входе, а не при старте.
-
-## Тесты и сборка
+Run these commands from the repository root.
 
 ```powershell
-cd <repo>
 .\gradlew.bat :app:testDebugUnitTest
 .\gradlew.bat :app:lintDebug
 .\gradlew.bat :app:ktlintCheck
@@ -166,75 +90,36 @@ cd <repo>
 .\gradlew.bat :app:assembleRelease
 ```
 
-Инструментированные тесты (Compose UI на настоящем Android) — на
-подключённом устройстве или эмуляторе:
+Run Android instrumentation on a connected device or emulator.
 
 ```powershell
-.\gradlew.bat :app:connectedDebugAndroidTest
+.\gradlew.bat :app:connectedDebugAndroidTest --no-configuration-cache
 ```
 
-Требования: JDK 21+ (локально проверено на JBR 25; CI — Temurin 21),
-Android SDK 37.1 (`compileSdk 37`, minor 1), Java 17 (`jvmTarget`).
-Release-сборка требует конфигурацию подписи вне репозитория: по умолчанию
-`%USERPROFILE%\.trainchat\secrets\keystore.properties` (Windows) или
-`~/.trainchat/secrets/keystore.properties`; без неё Gradle падает.
-Готовые сборки — [GitHub Releases](https://github.com/LastBan-D/TrainChat/releases).
-Установка отладочной сборки:
-`adb install -r app\build\outputs\apk\debug\app-debug.apk`.
-Для проверки без физических устройств нужен Android Emulator 36.5+
-и включённая виртуализация (AMD SVM / Hyper-V). См. [SETUP.md](SETUP.md).
+Use JDK 21, Android SDK 37.1 (`compileSdk 37`, minor 1), and Build Tools 37.0.0. Gradle targets JVM 21 for Kotlin and Java. Release builds use an external signing configuration. Install a debug build with `adb install -r app\build\outputs\apk\debug\app-debug.apk`. [Environment and signing setup](SETUP.md)
 
-Триггеры CI, Dependency Review и CodeQL перечислены в
-[CONTRIBUTING.md](CONTRIBUTING.md#проверки-ci). CodeQL сейчас не анализирует
-Kotlin 2.5.0: внешний блокер и условие возобновления описаны в
-[аудите плана](docs/reviews/2026-12-15-full-plan-audit.md) (поиск по «CodeQL»)
-и в комментарии `.github/workflows/codeql.yml`.
+CI triggers, Dependency Review, and CodeQL are listed in [CONTRIBUTING.md](CONTRIBUTING.md#ci-checks). The build uses Kotlin 2.4.21, which is within the pinned CodeQL extractor's supported range. Under the owner decision of 2026-12-23 (R-03 removed, HOLD lifted), hosted CI and CodeQL Kotlin analysis are recommended post-release checks for 2.4.2, not blockers for the 2.4.2 tag; they remain gates for future releases. See [CONTRIBUTING.md](CONTRIBUTING.md#ci-checks) and [PLAN.md](PLAN.md#owner-decision-2026-12-23-r-03-removed-hold-lifted).
 
-## Как это устроено
+## How it works
 
-- **Общая Wi-Fi-сеть**: оба телефона в одной сети (точка доступа или роутер).
-  Хост находится автоматически по UDP, обмен идёт по TCP; скорость зависит
-  от Wi-Fi, пиковая пропускная способность не измерялась.
-- **Подключение по QR**: v4 содержит порт, PSK, имя, SSID/пароль точки
-  доступа и адрес хоста. Гость использует `WifiNetworkSpecifier`; при отказе
-  от разрешений можно работать в уже настроенной общей сети.
-- **Шифрование**: PSK + эфемерный ECDH P-256 → HKDF-SHA256 →
-  AES-256-GCM на каждый кадр, на стандартном JCA.
-- **Личности устройств**: у каждой установки свой EC P-256 ключ подписи
-  (в Keystore); `Hello` доказывает владение ключом, сообщения, правки,
-  удаления, реакции и части фото подписаны. Хост при подтверждении
-  привязывает ключ к установке; подмена id без ключа отбрасывается.
-- **Мессенджер**: текст, ответы, редактирование, удаление, копирование,
-  фото с подписью, «печатает…», статусы доставки и прочтения.
-- **История** каждой комнаты переживает перезапуск в отдельном зашифрованном
-  файле; ключ хранится в Android Keystore.
-- **Фильм не передаётся по сети** при просмотре — играется с диска.
-- **Синхронизация**: хост публикует якорь позиции, гость корректирует
-  скорость/позицию. На двух эмуляторах API 36 зачётная серия 14.12.2026
-  дала p95 19–67 мс в четырёх прогонах (калиброванный и исторический
-  расчёт совпали); на физических устройствах не измерялся. Методика,
-  границы стенда и трассы — в [отчёте](docs/reviews/playback-2026-12-14-final/README.md).
-- **Отдельная кнопка чата** в плеере, бейджи, полный экран.
-- **Уведомления в фоне**: foreground-сервис + `MessagingStyle` + быстрый
-  ответ; канал и уведомление — `PRIVATE` (текст не показывается на экране
-  блокировки).
-- **Батарея**: liveness-проверка каждые 3 с (таймаут 9 с). UDP-поиск
-  используется только когда адрес хоста неизвестен: в общей сети — всегда,
-  с точкой доступа — если не удалось узнать шлюз.
+- **Shared Wi-Fi:** both phones use one network (hotspot or router). The host is discovered over UDP and communication uses TCP. Speed depends on Wi-Fi; peak throughput has not been measured.
+- **QR connection:** The app generates v5 pairing codes with the room address, port, shared key, host signing public key, and hotspot details when applicable. The guest uses `WifiNetworkSpecifier` to join a hotspot. An existing shared network is also supported.
+- **Encryption:** PSK + ephemeral ECDH P-256 → HKDF-SHA256 → AES-256-GCM for each frame, using standard JCA.
+- **Device identities:** each installation has its own EC P-256 signing key in Keystore. `Hello` proves key ownership; messages, edits, deletions, reactions, and photo chunks are signed. On approval, the host binds the key to the installation; an ID without its key is rejected.
+- **Messenger:** text, replies, edits, deletion, copying, captioned photos, typing status, delivery status, and read status.
+- **History:** each room persists across restarts in encrypted bounded chunks, encrypted photo attachments and an encrypted index; migration from older snapshot formats is staged and verified, and the key is stored in Android Keystore.
+- **Video:** played from local storage, not sent over the network.
+- **Synchronization:** the host publishes a position anchor and the guest adjusts playback speed or position. The qualifying 2026-12-14 run on two API 36 emulators had p95 of 19–67 ms across four runs (calibrated and historical calculations matched); physical devices were not measured. Method, test limits, and traces are in the [report](docs/reviews/playback-2026-12-14-final/README.md).
+- **Chat controls:** a separate chat button, badges, and full-screen mode in the player.
+- **Background notifications:** foreground service + `MessagingStyle` + quick reply; the channel and notification are `PRIVATE` (message text is hidden on the lock screen).
+- **Connection monitoring:** the liveness loop runs every 5 seconds and uses an 18-second threshold for missing replies. UDP discovery finds the host when its address is unknown.
 
-Разработка, выпуск и документация описаны в [едином плане](PLAN.md).
-Подробности: [итоги ревью 12.12](docs/reviews/2026-12-12-deep-review.md).
-Окружение: [SETUP.md](SETUP.md).
+See the [project plan](PLAN.md) for priorities, the [release checklist](RELEASE.md) for publication, and the [release readiness review](docs/reviews/2026-12-20-release-readiness.md) for candidate test results.
 
-## Замечание о репозитории
+## Repository note
 
-В истории git остаётся один старый APK (`dist/TrainChat-0.5.0-wifi-apk`,
-~50 МБ): он попал в коммиты до появления правил о бинарниках. Текущий
-`.gitignore` APK не отслеживает, но для чистого клона `.git` всё ещё весит
-больше, чем код. Переписывание истории сознательно не делается — оно ломает
-хеши существующих клонов и теги; при необходимости историю можно урезать
-отдельным решением (например, `git filter-repo`).
+Git history contains one old APK (`dist/TrainChat-0.5.0-wifi-apk`, about 50 MB), committed before binary-file rules were introduced. The current `.gitignore` excludes APKs, but `.git` in a fresh clone is still larger than the source. History rewriting is intentionally avoided because it invalidates hashes in existing clones and tags. If needed, history can be trimmed in a separate decision (for example, with `git filter-repo`).
 
-## Лицензия
+## License
 
-MIT — см. [LICENSE](LICENSE).
+MIT — see [LICENSE](LICENSE).

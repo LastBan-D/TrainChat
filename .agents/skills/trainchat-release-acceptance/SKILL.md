@@ -1,0 +1,15 @@
+---
+name: trainchat-release-acceptance
+description: Verify or collect TrainChat signed release-candidate evidence from the build record, APK/AAB, two-device acceptance matrix, upgrade and soak reports, and hosted CI. Use for release readiness and pre-tag validation.
+---
+
+# Verify a signed TrainChat candidate
+
+Read the current release gate in [PLAN.md](../../../PLAN.md), the commands in [RELEASE.md](../../../RELEASE.md), and the [AVD and fixture setup](../../../SETUP.md#release-acceptance-environment). Use [acceptance_policy.json](../../../tools/acceptance_policy.json) for measurement thresholds. Take the version, required rows, and current status from these sources for the candidate under review.
+
+1. **Identify the candidate.** Record the source commit, version name/code, production certificate fingerprint, and APK SHA-256. For new evidence, follow the isolated `tools/release_build_record.py build` command in [release preparation](../../../RELEASE.md#0-preparation) from the verified clean checkout. It writes the production APK/AAB, R8 mapping, debug APK pair and build record in one run. For existing evidence, verify the recorded identities against the actual artifacts. Report a dirty checkout or mismatched artifacts as blockers for final acceptance. A separate clean checkout can be used when the verified commit already exists.
+2. **Collect upgrade and device evidence.** Use disposable API 31 and 36 AVDs on shared emulated Wi-Fi and record the serial and role of each. Restore a clean pair before each compatible upgrade order, the legacy migration, and the signed matrix. Run `tools/release_acceptance.py` for upgrades and `tools/release_matrix.py` for the matrix, with the documented synthetic fixtures, published baselines, candidate APK, and same-commit debug APKs. Check preserved data on both devices after upgrade. Keep fixture and diagnostic outputs tied to their own artifact identities.
+3. **Validate the complete matrix.** Use the matrix runner's documented `--combine` path when aggregating reports for the same candidate and commit. Check the validator's exit status and the individual row results. L-01 requires both the signed soak and passing debug storage/migration measurements on each supported acceptance API. For C-01 and N-01, verify the required QR and stale-notification fixtures. Compare against the policy and keep any missing, failed, or out-of-budget evidence visible.
+4. **Verify artifacts and hosted checks.** Follow the APK/AAB verification in `RELEASE.md`. Check hosted build, instrumentation, and CodeQL evidence on the final commit, plus the required PR checks. Run the documented `tools/release_manifest.py create` invocation for pre-tag validation, with the build record and acceptance report. Stop before the subsequent tagging and publication commands unless the user has authorized those actions.
+
+Report the candidate version, commit, and APK SHA-256, with links or paths to the build record, matrix, and CI runs. State the disposition for each open or failed gate and keep the candidate on HOLD while any required evidence is unresolved. Identify device coverage boundaries from the actual run.

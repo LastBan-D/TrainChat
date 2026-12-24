@@ -15,6 +15,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainCoroutineDispatcher
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
@@ -65,7 +66,7 @@ class MessageSession(
     private val local: DeviceInfo,
     private val scope: CoroutineScope,
     private val clock: () -> Long = { System.nanoTime() },
-    private val handshakeTimeout: Duration = 5.seconds,
+    private val handshakeTimeout: Duration = 8.seconds,
     private val protocolVersion: Int = PROTOCOL_VERSION,
     private val workDispatcher: CoroutineDispatcher =
         (scope.coroutineContext[ContinuationInterceptor] as? CoroutineDispatcher)
@@ -79,6 +80,12 @@ class MessageSession(
     private val channelBinding: ByteArray = ByteArray(0),
     /** Ожидаемый ключ хоста из QR (v5): несовпадение отклоняет подключение. */
     private val pinnedPeerSigningKey: String? = null,
+    /**
+     * Legacy 32-bit signing domain (`RoomId.ofPsk`). Используется только в
+     * compat-режиме с пирами 2.4.0/2.4.1, у которых нет 256-битного proof.
+     * По умолчанию совпадает с [roomId] (так живут тесты и старые вызовы).
+     */
+    private val legacyRoomId: String = roomId,
 ) {
     private val channelBindingBase64: String =
         if (channelBinding.isEmpty()) "" else java.util.Base64.getEncoder().encodeToString(channelBinding)
@@ -110,10 +117,53 @@ class MessageSession(
 
     private val handshake = CompletableDeferred<DeviceInfo>()
     private var job: Job? = null
+
+    @Volatile
     private var failure: String? = null
+
+    /** EOF/таймаут до Hello — временный сбой, а не отказ протокола. */
+    @Volatile
+    private var transientHandshakeFailure: Boolean = false
+
+    /** Last handshake/session failure reason, used to classify timeouts vs rejections. */
+    val failureReason: String?
+        get() = failure
+
+    /** True, если handshake прервался временно (обрыв/тишина до Hello). */
+    val isTransientHandshakeFailure: Boolean
+        get() = transientHandshakeFailure
+
+    /**
+     * Домен подписи, зафиксированный для этой сессии после проверки Hello:
+     * 256-битный [roomId] для 2.4.2+ или legacy [legacySigningRoomId] для
+     * совместимости с 2.4.0/2.4.1.
+     */
+    @Volatile
+    var negotiatedSigningRoomId: String = roomId
+        private set
+
+    /** Legacy-домен этой комнаты (32 бита) для compat-проверок. */
+    val legacySigningRoomId: String
+        get() = legacyRoomId.ifBlank { roomId }
+
+    /** True, когда собеседник доказал только legacy-домен (2.4.0/2.4.1). */
+    @Volatile
+    var peerUsesLegacySigningDomain: Boolean = false
+        private set
+
+    /**
+     * Обновить медиа собеседника только после проверки подписи в транспорте.
+     * Сетевые MediaUpdate/Welcome сами по себе `_peer.media` не меняют.
+     */
+    fun updatePeerMedia(media: MediaInfo?) {
+        _peer.value = _peer.value?.copy(media = media?.boundedForWire())
+    }
 
     /** Ранний RoomParticipants до Welcome: не теряем, отдаём сразу после Welcome. */
     private var pendingRoster: RoomParticipants? = null
+
+    /** Welcome, пришедший до публикации пира в run(): применяем при назначении _peer. */
+    private var pendingWelcome: Welcome? = null
 
     fun start() {
         if (job != null) return
@@ -125,8 +175,12 @@ class MessageSession(
     }
 
     suspend fun close() {
-        job?.cancelAndJoin()
-        _state.value = MessageSessionState.Closed
+        // Teardown must complete even when called from a cancelled peer job's
+        // finally: otherwise cancelAndJoin throws and leaves the channel open.
+        withContext(NonCancellable) {
+            job?.cancelAndJoin()
+            _state.value = MessageSessionState.Closed
+        }
     }
 
     private suspend fun run() {
@@ -134,25 +188,49 @@ class MessageSession(
 
         // Hello подписывается ключом установки: authToken гостя привязан к
         // комнате, поэтому proof доказывает и владение ключом, и установку.
+        // keyProof остаётся в legacy-домене для пиров 2.4.0/2.4.1; keyProofV2
+        // (256-битный домен) сигнализирует 2.4.2+ и проверяется приоритетно.
         val helloAuthToken = local.authToken
             .takeIf { local.role == Role.GUEST && it.isNotBlank() }
-        val (helloSigningKey, helloKeyProof) = withContext(workDispatcher) {
-            identity.publicKeyBase64() to identity.sign(
-                MessageSigner.helloPayload(
+        val legacyDomain = legacySigningRoomId
+        val (helloSigningKey, helloKeyProof, helloKeyProofV2) = withContext(workDispatcher) {
+            val legacyPayload = MessageSigner.helloPayload(
+                roomId = legacyDomain,
+                deviceId = local.id,
+                authToken = helloAuthToken.orEmpty(),
+                role = local.role.name,
+                channelBinding = channelBindingBase64,
+            )
+            val legacyProof = identity.sign(legacyPayload)
+            val boundedMedia = local.media?.boundedForWire()
+            val v2Proof = identity.sign(
+                MessageSigner.helloPayloadV2(
                     roomId = roomId,
                     deviceId = local.id,
                     authToken = helloAuthToken.orEmpty(),
                     role = local.role.name,
                     channelBinding = channelBindingBase64,
+                    mediaName = boundedMedia?.name,
+                    mediaSizeBytes = boundedMedia?.sizeBytes,
+                    mediaDurationMs = boundedMedia?.durationMs,
+                    mediaSha256 = boundedMedia?.sha256,
                 ),
             )
+            Triple(identity.publicKeyBase64(), legacyProof, v2Proof)
         }
 
         try {
             coroutineScope {
                 val inbound = launch(workDispatcher) {
-                    channel.incoming.collect { frame -> handleFrame(frame) }
+                    try {
+                        channel.incoming.collect { frame -> handleFrame(frame) }
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Throwable) {
+                        // Обрыв/ошибка канала до Hello — временный сетевой сбой.
+                    }
                     if (!handshake.isCompleted) {
+                        transientHandshakeFailure = true
                         failure = "peer closed before Hello"
                         handshake.completeExceptionally(HandshakeException(failure!!))
                     }
@@ -168,9 +246,10 @@ class MessageSession(
                             // читал бы любой подключившийся до одобрения. Гостю токен
                             // хоста не нужен — approve/reconnect работают по токену гостя.
                             authToken = helloAuthToken,
-                            media = local.media,
+                            media = local.media?.boundedForWire(),
                             signingKey = helloSigningKey,
                             keyProof = helloKeyProof,
+                            keyProofV2 = helloKeyProofV2,
                         ),
                     )
                 }
@@ -184,13 +263,20 @@ class MessageSession(
                 }
 
                 if (peer == null) {
-                    failure = failure ?: "handshake timeout"
+                    if (failure == null) {
+                        transientHandshakeFailure = true
+                        failure = "handshake timeout"
+                    }
                     _state.value = MessageSessionState.Failed
                     inbound.cancel()
                     return@coroutineScope
                 }
 
                 _peer.value = peer
+                pendingWelcome?.let {
+                    pendingWelcome = null
+                    applyWelcome(it)
+                }
                 _state.value = MessageSessionState.Ready
 
                 inbound.join()
@@ -203,6 +289,7 @@ class MessageSession(
         }
     }
 
+    @Suppress("CyclomaticComplexMethod", "LongMethod")
     private suspend fun handleFrame(frame: ByteArray) {
         val message = try {
             MessageCodec.decode(frame)
@@ -241,21 +328,45 @@ class MessageSession(
                     return
                 }
                 // v4 требует доказательства владения ключом: иначе авторство
-                // снова доказывалось бы строкой id из сети.
+                // снова доказывалось бы строкой id из сети. 2.4.2+ присылает
+                // keyProofV2 (256-битный домен); старые 2.4.0/2.4.1 — только
+                // keyProof в 32-битном legacy-домене. Если keyProofV2 есть,
+                // он обязателен: невалидный v2-proof не откатывает к legacy.
                 val peerKey = message.signingKey.orEmpty()
                 val proof = message.keyProof.orEmpty()
+                val proofV2 = message.keyProofV2.orEmpty()
+                val legacyDomain = legacySigningRoomId
+                val boundedHelloMedia = message.media?.boundedForWire()
                 val identityValid = peerKey.isNotBlank() &&
-                    MessageSigner.verify(
-                        publicKeyBase64 = peerKey,
-                        payload = MessageSigner.helloPayload(
-                            roomId = roomId,
-                            deviceId = message.deviceId.orEmpty(),
-                            authToken = message.authToken.orEmpty(),
-                            role = message.role.name,
-                            channelBinding = channelBindingBase64,
-                        ),
-                        signatureBase64 = proof,
-                    )
+                    if (proofV2.isNotBlank()) {
+                        MessageSigner.verify(
+                            publicKeyBase64 = peerKey,
+                            payload = MessageSigner.helloPayloadV2(
+                                roomId = roomId,
+                                deviceId = message.deviceId.orEmpty(),
+                                authToken = message.authToken.orEmpty(),
+                                role = message.role.name,
+                                channelBinding = channelBindingBase64,
+                                mediaName = boundedHelloMedia?.name,
+                                mediaSizeBytes = boundedHelloMedia?.sizeBytes,
+                                mediaDurationMs = boundedHelloMedia?.durationMs,
+                                mediaSha256 = boundedHelloMedia?.sha256,
+                            ),
+                            signatureBase64 = proofV2,
+                        )
+                    } else {
+                        MessageSigner.verify(
+                            publicKeyBase64 = peerKey,
+                            payload = MessageSigner.helloPayload(
+                                roomId = legacyDomain,
+                                deviceId = message.deviceId.orEmpty(),
+                                authToken = message.authToken.orEmpty(),
+                                role = message.role.name,
+                                channelBinding = channelBindingBase64,
+                            ),
+                            signatureBase64 = proof,
+                        )
+                    }
                 val pinnedMismatch = pinnedPeerSigningKey != null &&
                     (peerKey != pinnedPeerSigningKey || peerKey.length > MAX_SIGNING_KEY_CHARS)
                 if (!identityValid || pinnedMismatch) {
@@ -271,11 +382,16 @@ class MessageSession(
                     handshake.completeExceptionally(HandshakeException(failure!!))
                     return
                 }
+                peerUsesLegacySigningDomain = proofV2.isBlank()
+                negotiatedSigningRoomId = if (proofV2.isNotBlank()) roomId else legacyDomain
                 handshake.complete(
                     DeviceInfo(
                         role = message.role,
                         name = message.deviceName.take(MAX_DEVICE_NAME_CHARS),
-                        media = message.media,
+                        // Медиа из legacy-Hello (2.4.0/2.4.1) не покрыто подписью:
+                        // остаётся null до подписанного MediaUpdate/Welcome. В v2
+                        // Hello медиа входит в helloPayloadV2 и аутентифицировано.
+                        media = if (proofV2.isNotBlank()) boundedHelloMedia else null,
                         id = message.deviceId.orEmpty().take(MAX_DEVICE_ID_CHARS),
                         // Токен из Hello роли HOST не сохраняем: старые версии
                         // присылали install-секрет хоста, и гость не должен
@@ -304,15 +420,16 @@ class MessageSession(
             }
 
             is Welcome -> {
-                _welcomeReceived.value = true
-                pendingRoster?.let {
-                    pendingRoster = null
-                    _roster.emit(it)
-                }
+                // Welcome — подтверждение хоста; гость не может перезаписать
+                // имя/медиа хоста, прислав Welcome на хост.
+                if (local.role != Role.GUEST) return
+                if (_peer.value != null) applyWelcome(message) else pendingWelcome = message
             }
 
             is MediaUpdate -> {
-                _peer.value = _peer.value?.copy(media = message.media)
+                // Медиа меняет только подписанный MediaUpdate после проверки в
+                // транспорте: здесь лишь эмитим кадр, включая requestAnchor=false.
+                _messages.emit(message)
             }
 
             is Bye -> {
@@ -328,6 +445,23 @@ class MessageSession(
             is RoomParticipants -> handleRoster(message)
 
             else -> _messages.emit(message)
+        }
+    }
+
+    /**
+     * Актуальное медиа хоста из Welcome применяем до публикации готовности:
+     * Hello нёс снимок на момент подключения, за одобрение медиа могло смениться.
+     * copy() сохраняет id/signingKey/authToken из Hello.
+     */
+    private suspend fun applyWelcome(message: Welcome) {
+        _peer.value = _peer.value?.copy(
+            name = message.deviceName.take(MAX_DEVICE_NAME_CHARS),
+            media = message.media?.boundedForWire(),
+        )
+        _welcomeReceived.value = true
+        pendingRoster?.let {
+            pendingRoster = null
+            _roster.emit(it)
         }
     }
 
@@ -350,3 +484,12 @@ internal const val MAX_AUTH_TOKEN_CHARS = 64
 
 /** X.509 DER P-256 ≈ 91 байт → base64 ≈ 124 символа; запас на будущее. */
 internal const val MAX_SIGNING_KEY_CHARS = 512
+
+/** Медиа-метаданные приходят из сети: не даём раздувать кадры/состояние. */
+internal const val MAX_MEDIA_NAME_CHARS = 160
+internal const val MAX_MEDIA_HASH_CHARS = 128
+
+internal fun MediaInfo.boundedForWire(): MediaInfo = copy(
+    name = name?.take(MAX_MEDIA_NAME_CHARS),
+    sha256 = sha256?.take(MAX_MEDIA_HASH_CHARS),
+)
