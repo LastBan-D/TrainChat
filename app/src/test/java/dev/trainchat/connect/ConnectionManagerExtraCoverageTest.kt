@@ -2,6 +2,7 @@ package dev.trainchat.connect
 
 import android.Manifest
 import android.content.Context
+import android.content.ContextWrapper
 import android.net.wifi.WifiManager
 import androidx.test.core.app.ApplicationProvider
 import dev.trainchat.R
@@ -11,6 +12,7 @@ import dev.trainchat.crypto.SoftwareDeviceIdentity
 import dev.trainchat.data.InstallTokenCipher
 import dev.trainchat.data.SettingsStore
 import dev.trainchat.diag.DiagnosticsLog
+import dev.trainchat.proto.Bye
 import dev.trainchat.proto.CloseReason
 import dev.trainchat.proto.MediaInfo
 import dev.trainchat.proto.Role
@@ -30,7 +32,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.runCurrent
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -54,7 +56,7 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], shadows = [GuestConnectorBranchesTest.ScriptedConnectivityManager::class])
 class ConnectionManagerExtraCoverageTest {
-    private val context: Context get() = ApplicationProvider.getApplicationContext()
+    private val context: ContextWrapper get() = ApplicationProvider.getApplicationContext()
 
     @Before
     fun setUp() {

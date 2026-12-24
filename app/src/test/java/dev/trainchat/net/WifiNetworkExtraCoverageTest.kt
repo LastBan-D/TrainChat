@@ -43,7 +43,7 @@ import org.robolectric.annotation.Implements
     ],
 )
 class WifiNetworkExtraCoverageTest {
-    private val context: Context get() = ApplicationProvider.getApplicationContext()
+    private val context: ContextWrapper get() = ApplicationProvider.getApplicationContext()
 
     @Before
     fun setUp() {

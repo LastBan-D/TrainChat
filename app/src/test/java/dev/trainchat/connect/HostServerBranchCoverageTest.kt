@@ -1,7 +1,7 @@
 package dev.trainchat.connect
 
 import android.Manifest
-import android.content.Context
+import android.content.ContextWrapper
 import androidx.test.core.app.ApplicationProvider
 import dev.trainchat.crypto.PairingPayload
 import dev.trainchat.net.LocalAddresses
@@ -32,7 +32,7 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], shadows = [dev.trainchat.net.WifiBranchCoverageTest.ScriptedWifiManager::class])
 class HostServerBranchCoverageTest {
-    private val context: Context get() = ApplicationProvider.getApplicationContext()
+    private val context: ContextWrapper get() = ApplicationProvider.getApplicationContext()
 
     @Before
     fun setUp() {
