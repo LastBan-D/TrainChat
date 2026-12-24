@@ -390,7 +390,7 @@ class BoundedRoomStoreBranchCoverageTest {
                     cipher = cipher,
                     legacyWriter = AtomicFileWriter(),
                 )
-                stagedSave = raceStore.save("room-a", listOf(message(99, isMine = false)))
+                stagedSave = raceStore.replaceAll("room-a", listOf(message(99, isMine = false)))
                 File(raceRoot, "room-${digest("room-a")}").copyRecursively(roomDir("room-a"), overwrite = true)
             },
         )
