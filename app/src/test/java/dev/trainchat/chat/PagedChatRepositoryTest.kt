@@ -815,7 +815,7 @@ class PagedChatRepositoryTest {
             val roomB = fresh.openRoom("room-b", 100) as HistoryLoad.Loaded
             assertEquals(listOf("new-1"), roomB.messages.map { it.id })
         } finally {
-            ioExecutor.shutdownNow()
+            shutdownAndWait(ioExecutor)
             Dispatchers.resetMain()
         }
     }
@@ -891,7 +891,7 @@ class PagedChatRepositoryTest {
             assertNotNull(reopened.findById("room-a", "first-1"))
         } finally {
             repoScope.cancel()
-            ioExecutor.shutdownNow()
+            shutdownAndWait(ioExecutor)
             Dispatchers.resetMain()
         }
     }
@@ -1556,10 +1556,11 @@ class PagedChatRepositoryTest {
             assertEquals(false, storedPhoto?.imagePending)
             val page = raw.openRoom("room-a", 10) as HistoryLoad.Loaded
             assertEquals(2, page.totalCount)
+            repository.flushNow()
             repository.close()
         } finally {
             repoScope.cancel()
-            ioExecutor.shutdownNow()
+            shutdownAndWait(ioExecutor)
             Dispatchers.resetMain()
         }
     }
@@ -1687,10 +1688,11 @@ class PagedChatRepositoryTest {
                     raw.findById("room-a", "queued-1")?.status == MessageStatus.Sent
             }
             assertEquals(MessageStatus.Sent, raw.findById("room-a", "queued-1")?.status)
+            repository.flushNow()
             repository.close()
         } finally {
             repoScope.cancel()
-            ioExecutor.shutdownNow()
+            shutdownAndWait(ioExecutor)
             Dispatchers.resetMain()
         }
     }
@@ -2396,6 +2398,11 @@ class PagedChatRepositoryTest {
             }
             sent += message
         }
+    }
+
+    private fun shutdownAndWait(executor: java.util.concurrent.ExecutorService) {
+        executor.shutdownNow()
+        assertTrue("storage executor did not terminate", executor.awaitTermination(5, TimeUnit.SECONDS))
     }
 
     private suspend fun TestScope.awaitReal(timeoutMs: Long = 5_000L, condition: () -> Boolean) {
