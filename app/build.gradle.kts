@@ -162,6 +162,17 @@ android {
                 isIncludeNoLocationClasses = true
                 excludes = listOf("jdk.internal.*")
             }
+            // Robolectric/Compose suite is CPU-heavy; split it across worker JVMs
+            // and give each one enough heap instead of running every class serially.
+            test.maxParallelForks = (Runtime.getRuntime().availableProcessors() / 2).coerceAtLeast(1)
+            test.maxHeapSize = "2g"
+            test.testLogging {
+                events("failed", "skipped")
+                if (providers.gradleProperty("ciTestProgress").isPresent) {
+                    events("started")
+                }
+                exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
+            }
         }
     }
 

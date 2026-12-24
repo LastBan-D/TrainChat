@@ -51,7 +51,7 @@ jobs:
         run: bash .github/scripts/check-gradle-resolution.sh
 
       - name: Unit tests
-        run: bash ./gradlew :app:createDebugUnitTestCoverageReport --no-daemon
+        run: bash ./gradlew :app:createDebugUnitTestCoverageReport --no-daemon -PciTestProgress
 
       - name: Require unit-test coverage (all six JaCoCo counters)
         run: >-
