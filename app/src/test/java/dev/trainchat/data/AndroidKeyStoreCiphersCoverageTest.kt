@@ -323,7 +323,8 @@ class AndroidKeyStoreCiphersCoverageTest {
 
         override fun engineGetCertificateChain(alias: String): Array<Certificate>? = null
         override fun engineGetCertificate(alias: String): Certificate? = null
-        override fun engineGetCreationDate(alias: String): java.util.Date? = if (alias in FakeAndroidKeyStore.entries) java.util.Date(0L) else null
+        override fun engineGetCreationDate(alias: String): java.util.Date? =
+            if (alias in FakeAndroidKeyStore.entries) java.util.Date(0L) else null
 
         override fun engineSetKeyEntry(alias: String, key: Key, password: CharArray, chain: Array<Certificate>) {
             FakeAndroidKeyStore.entries[alias] = key as? SecretKey ?: throw KeyStoreException("not a secret key")

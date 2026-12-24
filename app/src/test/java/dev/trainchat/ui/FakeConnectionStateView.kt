@@ -80,4 +80,7 @@ internal fun resetCoverageUiEnvironment() {
 
 internal fun samplePeer(name: String = "Аня") = DeviceInfo(role = Role.GUEST, name = name)
 
-internal fun sampleFailure(kind: ConnectionFailureKind = ConnectionFailureKind.OTHER, message: String = "Сбой сети") = ConnectionFailure(kind = kind, message = message)
+internal fun sampleFailure(
+    kind: ConnectionFailureKind = ConnectionFailureKind.OTHER,
+    message: String = "Сбой сети",
+) = ConnectionFailure(kind = kind, message = message)

@@ -144,11 +144,10 @@ class ChatRepositoryBranchCoverageTest {
             onMarkAllRead?.invoke()
             if (failMarkAllRead) return false
             records(roomId).replaceAll { message ->
-                if (!message.isMine &&
+                val readable = !message.isMine &&
                     !message.isSystem &&
-                    message.status != MessageStatus.Read &&
-                    !message.imagePending
-                ) {
+                    message.status != MessageStatus.Read
+                if (readable && !message.imagePending) {
                     message.copy(status = MessageStatus.Read)
                 } else {
                     message
@@ -162,7 +161,11 @@ class ChatRepositoryBranchCoverageTest {
             return super.markRead(roomId, ids)
         }
 
-        override fun findRetryableMine(roomId: String, sinceMillis: Long, recipientKey: String?): List<ChatMessage> = records(roomId).filter {
+        override fun findRetryableMine(
+            roomId: String,
+            sinceMillis: Long,
+            recipientKey: String?,
+        ): List<ChatMessage> = records(roomId).filter {
             it.isMine &&
                 it.status != MessageStatus.Read &&
                 (it.sentAtMillis >= sinceMillis || (recipientKey != null && it.recipientKey == recipientKey))

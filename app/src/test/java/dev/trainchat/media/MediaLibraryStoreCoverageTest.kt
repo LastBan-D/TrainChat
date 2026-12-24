@@ -192,7 +192,10 @@ class MediaLibraryStoreCoverageTest {
         MediaLibraryStore.addAll(
             listOf(LibraryMovie(otherDocUri, "B", sizeBytes = 100, durationMs = 7_000, contentRevision = null)),
         )
-        assertNull("duration change without revision must clear hash", MediaLibraryStore.movies.value.first { it.uri == otherDocUri }.sha256)
+        assertNull(
+            "duration change without revision must clear hash",
+            MediaLibraryStore.movies.value.first { it.uri == otherDocUri }.sha256,
+        )
 
         MediaLibraryStore.add(
             LibraryMovie(docUri, "C", sizeBytes = 100, durationMs = 5_000, sha256 = "c-sha", contentRevision = "rev-c"),
@@ -200,7 +203,11 @@ class MediaLibraryStoreCoverageTest {
         MediaLibraryStore.addAll(
             listOf(LibraryMovie(docUri, "C", sizeBytes = 100, durationMs = 7_000, contentRevision = "rev-c")),
         )
-        assertEquals("known revision keeps hash on duration change", "c-sha", MediaLibraryStore.movies.value.first { it.uri == docUri }.sha256)
+        assertEquals(
+            "known revision keeps hash on duration change",
+            "c-sha",
+            MediaLibraryStore.movies.value.first { it.uri == docUri }.sha256,
+        )
     }
 
     @Test

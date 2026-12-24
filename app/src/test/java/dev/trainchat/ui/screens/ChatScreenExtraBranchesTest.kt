@@ -701,7 +701,11 @@ class ChatScreenExtraBranchesTest {
             return true
         }
 
-        override fun findRetryableMine(roomId: String, sinceMillis: Long, recipientKey: String?): List<ChatMessage> = rooms[roomId].orEmpty().filter {
+        override fun findRetryableMine(
+            roomId: String,
+            sinceMillis: Long,
+            recipientKey: String?,
+        ): List<ChatMessage> = rooms[roomId].orEmpty().filter {
             it.isMine &&
                 it.status in setOf(
                     MessageStatus.Failed,

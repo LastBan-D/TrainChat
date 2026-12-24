@@ -47,7 +47,11 @@ class ReplyReceiverBranchCoverageTest {
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(10_000))
     }
 
-    private fun targetIntent(room: String? = "room-1", token: String? = "token-1", session: String? = "sess-1") = Intent(ChatNotifier.ACTION_REPLY).apply {
+    private fun targetIntent(
+        room: String? = "room-1",
+        token: String? = "token-1",
+        session: String? = "sess-1",
+    ) = Intent(ChatNotifier.ACTION_REPLY).apply {
         room?.let { putExtra(ChatNotifier.EXTRA_ROOM_ID, it) }
         token?.let { putExtra(ChatNotifier.EXTRA_PROCESS_TOKEN, it) }
         session?.let { putExtra(ChatNotifier.EXTRA_SESSION_ID, it) }

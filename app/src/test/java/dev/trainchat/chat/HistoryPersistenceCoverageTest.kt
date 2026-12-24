@@ -28,6 +28,7 @@ import org.junit.Test
  * Direct behavioural coverage of [HistoryPersistence]: pending overlays, room
  * switching, activation, paging, flush/clear and unread bookkeeping.
  */
+@Suppress("LargeClass")
 @OptIn(ExperimentalCoroutinesApi::class, FlowPreview::class)
 class HistoryPersistenceCoverageTest {
 
@@ -193,7 +194,8 @@ class HistoryPersistenceCoverageTest {
         override fun markAllRead(roomId: String): Boolean {
             if (failMarkAllRead) throw IllegalStateException("markAllRead failed")
             records[roomId]?.replaceAll { message ->
-                if (!message.isMine && !message.isSystem && message.status != MessageStatus.Read && !message.hasIncompleteImage) {
+                val readable = !message.isMine && !message.isSystem && message.status != MessageStatus.Read
+                if (readable && !message.hasIncompleteImage) {
                     message.copy(status = MessageStatus.Read)
                 } else {
                     message
@@ -207,7 +209,11 @@ class HistoryPersistenceCoverageTest {
             return super.markRead(roomId, ids)
         }
 
-        override fun findRetryableMine(roomId: String, sinceMillis: Long, recipientKey: String?): List<ChatMessage> = records[roomId].orEmpty().filter { it.isMine }
+        override fun findRetryableMine(
+            roomId: String,
+            sinceMillis: Long,
+            recipientKey: String?,
+        ): List<ChatMessage> = records[roomId].orEmpty().filter { it.isMine }
 
         override fun unreadCount(roomId: String): Int? = unreadCountOverride
 
@@ -700,7 +706,10 @@ class HistoryPersistenceCoverageTest {
             val generation = h.persistence.generation
             assertFalse(h.persistence.commitPaged("room-a", generation - 1, listOf(msg("m1")), emptySet()))
             assertFalse(h.persistence.commitPaged("room-b", generation, listOf(msg("m1")), emptySet()))
-            assertFalse("expected room mismatch blocks writes", h.persistence.commitPaged("room-a", generation, listOf(msg("m1")), emptySet()))
+            assertFalse(
+                "expected room mismatch blocks writes",
+                h.persistence.commitPaged("room-a", generation, listOf(msg("m1")), emptySet()),
+            )
             assertTrue(h.store.stored("room-a").isEmpty())
         } finally {
             h.dispose()
@@ -1701,7 +1710,10 @@ class HistoryPersistenceCoverageTest {
                 override fun clear(): Boolean = throw CancellationException("cancelled clear")
             }
             assertTrue(runCatching { h.persistence.read(cancellationStore, "room-a") }.exceptionOrNull() is CancellationException)
-            assertTrue(runCatching { h.persistence.save(cancellationStore, "room-a", emptyList()) }.exceptionOrNull() is CancellationException)
+            assertTrue(
+                runCatching { h.persistence.save(cancellationStore, "room-a", emptyList()) }
+                    .exceptionOrNull() is CancellationException,
+            )
             assertTrue(runCatching { h.persistence.clearStore(cancellationStore) }.exceptionOrNull() is CancellationException)
         } finally {
             h.dispose()

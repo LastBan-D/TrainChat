@@ -179,7 +179,11 @@ class ChatRepositoryCoverageTest {
             return super.markRead(roomId, ids)
         }
 
-        override fun findRetryableMine(roomId: String, sinceMillis: Long, recipientKey: String?): List<ChatMessage> = records(roomId).filter {
+        override fun findRetryableMine(
+            roomId: String,
+            sinceMillis: Long,
+            recipientKey: String?,
+        ): List<ChatMessage> = records(roomId).filter {
             it.isMine &&
                 it.status != MessageStatus.Read &&
                 (

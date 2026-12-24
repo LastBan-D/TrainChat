@@ -55,14 +55,17 @@ class MessageStoreCoverageTest {
                 clazz.getDeclaredField("INSTANCE").apply { isAccessible = true }.get(null)
             }.getOrNull()
             for (field in clazz.declaredFields) {
-                if (field.name != "lastSaveErrorLogAt" && field.name != "suppressedSaveErrors") continue
-                field.isAccessible = true
-                val isStatic = java.lang.reflect.Modifier.isStatic(field.modifiers)
-                val target = if (isStatic) null else instance ?: continue
-                when (field.type) {
-                    Long::class.javaPrimitiveType -> field.setLong(target, 0L)
-                    Int::class.javaPrimitiveType -> field.setInt(target, 0)
-                    else -> continue
+                if (field.name == "lastSaveErrorLogAt" || field.name == "suppressedSaveErrors") {
+                    field.isAccessible = true
+                    val isStatic = java.lang.reflect.Modifier.isStatic(field.modifiers)
+                    val target = if (isStatic) null else instance
+                    if (isStatic || target != null) {
+                        when (field.type) {
+                            Long::class.javaPrimitiveType -> field.setLong(target, 0L)
+                            Int::class.javaPrimitiveType -> field.setInt(target, 0)
+                            else -> Unit
+                        }
+                    }
                 }
             }
         }
@@ -552,5 +555,9 @@ class MessageStoreCoverageTest {
         assertTrue(saveLines.single().contains("AEADBadTagException"))
     }
 
-    private fun encodeStored(roomId: String, messages: List<ChatMessage>, schemaVersion: Int = CURRENT_HISTORY_SCHEMA): StoredHistory = StoredHistory(roomId = roomId, messages = messages, schemaVersion = schemaVersion)
+    private fun encodeStored(
+        roomId: String,
+        messages: List<ChatMessage>,
+        schemaVersion: Int = CURRENT_HISTORY_SCHEMA,
+    ): StoredHistory = StoredHistory(roomId = roomId, messages = messages, schemaVersion = schemaVersion)
 }

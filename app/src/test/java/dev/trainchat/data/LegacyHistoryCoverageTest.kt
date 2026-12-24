@@ -236,7 +236,8 @@ class LegacyHistoryCoverageTest {
 
     @Test
     fun `message objects contain numbers literals arrays and nested objects`() {
-        val valid = """{"messages":[{"id":"a","text":"t","sentAtMillis":1,"isMine":false,"status":"Delivered","x":[[1,2],{"k":"v"},true,false,null,-1.5e2,"s"]}]}"""
+        val valid = """{"messages":[{"id":"a","text":"t","sentAtMillis":1,"isMine":false,""" +
+            """"status":"Delivered","x":[[1,2],{"k":"v"},true,false,null,-1.5e2,"s"]}]}"""
 
         val document = readDocument(valid)
         assertEquals(1, document.messageCount)
@@ -290,14 +291,28 @@ class LegacyHistoryCoverageTest {
     @Test
     fun `valid escapes and unicode hex in message strings are decoded`() {
         val escaped = """quote \" slash \\ \/ \b \f \n \r \t ${unicodeEscape("0041")}${unicodeEscape("0066")}${unicodeEscape("0039")}"""
-        val payload = """{"roomId":"room-a","messages":[{"id":"a","text":"$escaped","sentAtMillis":1,"isMine":false,"status":"Delivered"}]}"""
+        val payload = """{"roomId":"room-a","messages":[{"id":"a","text":"$escaped",""" +
+            """"sentAtMillis":1,"isMine":false,"status":"Delivered"}]}"""
         val collected = mutableListOf<ChatMessage>()
         val document = LegacyHistoryReader(json, ByteArrayInputStream(payload.toByteArray(Charsets.UTF_8)))
             .readDocument { collected += it }
 
         assertEquals(1, document.messageCount)
         assertEquals("room-a", document.roomId)
-        assertEquals("quote \" slash \\ / \b \u000C \n \r \t Af9", collected.single().text)
+        val expected = buildString {
+            append("""quote " slash \ / """)
+            append('\b')
+            append(' ')
+            append('\u000C')
+            append(' ')
+            append('\n')
+            append(' ')
+            append('\r')
+            append(' ')
+            append('\t')
+            append(" Af9")
+        }
+        assertEquals(expected, collected.single().text)
     }
 
     @Test

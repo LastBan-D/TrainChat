@@ -280,24 +280,25 @@ class AndroidMiscBranchCoverageTest {
         while (offset + 9 < source.size) {
             if (source[offset].toInt() and 0xFF != 0xFF) {
                 offset++
-                continue
-            }
-            val marker = source[offset + 1].toInt() and 0xFF
-            if (marker == 0xC0 || marker == 0xC2) {
-                return source.copyOf().also {
-                    val base = offset + 5
-                    it[base] = (height ushr 8).toByte()
-                    it[base + 1] = (height and 0xFF).toByte()
-                    it[base + 2] = (width ushr 8).toByte()
-                    it[base + 3] = (width and 0xFF).toByte()
+            } else {
+                val marker = source[offset + 1].toInt() and 0xFF
+                if (marker == 0xC0 || marker == 0xC2) {
+                    return source.copyOf().also {
+                        val base = offset + 5
+                        it[base] = (height ushr 8).toByte()
+                        it[base + 1] = (height and 0xFF).toByte()
+                        it[base + 2] = (width ushr 8).toByte()
+                        it[base + 3] = (width and 0xFF).toByte()
+                    }
+                }
+                if (marker in 0xD8..0xD9 || marker == 0x01 || marker in 0xD0..0xD7) {
+                    offset += 2
+                } else {
+                    val length =
+                        ((source[offset + 2].toInt() and 0xFF) shl 8) or (source[offset + 3].toInt() and 0xFF)
+                    offset += 2 + length
                 }
             }
-            if (marker in 0xD8..0xD9 || marker == 0x01 || marker in 0xD0..0xD7) {
-                offset += 2
-                continue
-            }
-            val length = ((source[offset + 2].toInt() and 0xFF) shl 8) or (source[offset + 3].toInt() and 0xFF)
-            offset += 2 + length
         }
         error("SOF marker not found in fixture")
     }

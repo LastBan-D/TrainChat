@@ -130,7 +130,8 @@ class BoundedRoomStoreBranchCoverageTest {
 
     private fun readPlain(file: File, cipher: TestCipher): String = cipher.decrypt(file.readBytes()).toString(Charsets.UTF_8)
 
-    private fun rootManifest(room: String, cipher: TestCipher): RoomManifest = json.decodeFromString(readPlain(File(roomDir(room), "manifest.enc"), cipher))
+    private fun rootManifest(room: String, cipher: TestCipher): RoomManifest =
+        json.decodeFromString(readPlain(File(roomDir(room), "manifest.enc"), cipher))
 
     private fun writeRootManifest(room: String, cipher: TestCipher, manifest: RoomManifest) {
         writePlain(File(roomDir(room), "manifest.enc"), json.encodeToString(manifest), cipher)
@@ -145,7 +146,11 @@ class BoundedRoomStoreBranchCoverageTest {
         }
     }
 
-    private fun legacyManifest(room: String, entries: List<IndexEntry>, nextSequence: Long = entries.size.toLong()) = RoomManifest(schemaVersion = 2, roomId = room, nextSequence = nextSequence, entries = entries)
+    private fun legacyManifest(
+        room: String,
+        entries: List<IndexEntry>,
+        nextSequence: Long = entries.size.toLong(),
+    ) = RoomManifest(schemaVersion = 2, roomId = room, nextSequence = nextSequence, entries = entries)
 
     private fun entry(
         id: String,
@@ -167,7 +172,8 @@ class BoundedRoomStoreBranchCoverageTest {
         pendingImage = pendingImage,
     )
 
-    private fun chunkFiles(room: String): List<File> = roomDir(room).listFiles().orEmpty().filter { it.name.startsWith("chunk-") && it.name.endsWith(".enc") }
+    private fun chunkFiles(room: String): List<File> =
+        roomDir(room).listFiles().orEmpty().filter { it.name.startsWith("chunk-") && it.name.endsWith(".enc") }
 
     @Test
     fun `unknown room returns empty from openLatest loadAll and loadOlder without creating storage`() {

@@ -73,7 +73,11 @@ class GithubReleaseCheckerHttpCoverageTest {
     fun `rate limits and server errors map to service unavailable`() {
         for (code in listOf(403, 429, 500, 503, 599)) {
             val (result, connection) = checkWith(code)
-            assertEquals("HTTP $code must be SERVICE_UNAVAILABLE", VersionCheckResult.Failed(VersionCheckResult.Reason.SERVICE_UNAVAILABLE), result)
+            assertEquals(
+                "HTTP $code must be SERVICE_UNAVAILABLE",
+                VersionCheckResult.Failed(VersionCheckResult.Reason.SERVICE_UNAVAILABLE),
+                result,
+            )
             assertTrue("connection must be disconnected for HTTP $code", connection.disconnected)
             assertEquals("GET", connection.requestMethodValue)
             assertEquals(10_000, connection.connectTimeoutMs)

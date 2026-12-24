@@ -76,7 +76,8 @@ class ChatRepositoryExtraCoverageTest {
         }
 
         override fun load(roomId: String): List<ChatMessage> = records(roomId).toList()
-        override fun loadOutcome(roomId: String): HistoryLoad = openOutcome ?: if (failLoad) HistoryLoad.Error else super.loadOutcome(roomId)
+        override fun loadOutcome(roomId: String): HistoryLoad =
+            openOutcome ?: if (failLoad) HistoryLoad.Error else super.loadOutcome(roomId)
         override fun save(roomId: String, messages: List<ChatMessage>): Boolean {
             if (failWrites) return false
             records(roomId).apply {
@@ -121,7 +122,8 @@ class ChatRepositoryExtraCoverageTest {
         override fun markAllRead(roomId: String): Boolean {
             if (failMarkAllRead) return false
             records(roomId).replaceAll {
-                if (!it.isMine && !it.isSystem && it.status != MessageStatus.Read && !it.hasIncompleteImage) {
+                val readable = !it.isMine && !it.isSystem && it.status != MessageStatus.Read
+                if (readable && !it.hasIncompleteImage) {
                     it.copy(status = MessageStatus.Read)
                 } else {
                     it
@@ -138,7 +140,11 @@ class ChatRepositoryExtraCoverageTest {
             }
             return updated.isEmpty() || upsertMessages(roomId, updated)
         }
-        override fun findRetryableMine(roomId: String, sinceMillis: Long, recipientKey: String?): List<ChatMessage> = records(roomId).filter {
+        override fun findRetryableMine(
+            roomId: String,
+            sinceMillis: Long,
+            recipientKey: String?,
+        ): List<ChatMessage> = records(roomId).filter {
             it.isMine &&
                 it.status != MessageStatus.Read &&
                 (

@@ -58,7 +58,8 @@ class ChatNotifierBranchesTest {
     )
 
     @Suppress("DEPRECATION")
-    private fun messageBodies(notification: Notification): List<String> = notification.extras.getParcelableArray(Notification.EXTRA_MESSAGES)
+    private fun messageBodies(notification: Notification): List<String> =
+        notification.extras.getParcelableArray(Notification.EXTRA_MESSAGES)
         .orEmpty()
         .map { (it as Bundle).getCharSequence("text").toString() }
 

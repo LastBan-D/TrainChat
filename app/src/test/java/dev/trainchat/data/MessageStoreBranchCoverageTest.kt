@@ -126,16 +126,19 @@ class MessageStoreBranchCoverageTest {
                 val targetValue: Any? = when (field.name) {
                     "lastSaveErrorLogAt" -> last
                     "suppressedSaveErrors" -> suppressed
-                    else -> continue
+                    else -> null
                 }
-                if (targetValue == null) continue
-                field.isAccessible = true
-                val isStatic = java.lang.reflect.Modifier.isStatic(field.modifiers)
-                val target = if (isStatic) null else instance ?: continue
-                foundInstance = true
-                when (field.type) {
-                    Long::class.javaPrimitiveType -> field.setLong(target, (targetValue as? Long) ?: 0L)
-                    Int::class.javaPrimitiveType -> field.setInt(target, (targetValue as? Int) ?: 0)
+                if (targetValue != null) {
+                    field.isAccessible = true
+                    val isStatic = java.lang.reflect.Modifier.isStatic(field.modifiers)
+                    val target = if (isStatic) null else instance
+                    if (isStatic || target != null) {
+                        foundInstance = true
+                        when (field.type) {
+                            Long::class.javaPrimitiveType -> field.setLong(target, (targetValue as? Long) ?: 0L)
+                            Int::class.javaPrimitiveType -> field.setInt(target, (targetValue as? Int) ?: 0)
+                        }
+                    }
                 }
             }
         }

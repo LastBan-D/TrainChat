@@ -135,6 +135,7 @@ class HistoryPersistenceBranchCoverageTest {
             return true
         }
 
+        @Suppress("ThrowsCount")
         override fun loadPendingChanges(roomId: String): PendingChanges? {
             if (cancelLoadPending) throw CancellationException("cancelled pending load")
             pendingLoadCalls += 1
@@ -211,11 +212,10 @@ class HistoryPersistenceBranchCoverageTest {
         override fun markAllRead(roomId: String): Boolean {
             if (failMarkAllRead) throw IllegalStateException("markAllRead failed")
             records[roomId]?.replaceAll { message ->
-                if (!message.isMine &&
+                val readable = !message.isMine &&
                     !message.isSystem &&
-                    message.status != MessageStatus.Read &&
-                    !message.imagePending
-                ) {
+                    message.status != MessageStatus.Read
+                if (readable && !message.imagePending) {
                     message.copy(status = MessageStatus.Read)
                 } else {
                     message
@@ -229,7 +229,11 @@ class HistoryPersistenceBranchCoverageTest {
             return super.markRead(roomId, ids)
         }
 
-        override fun findRetryableMine(roomId: String, sinceMillis: Long, recipientKey: String?): List<ChatMessage> = records[roomId].orEmpty().filter { it.isMine }
+        override fun findRetryableMine(
+            roomId: String,
+            sinceMillis: Long,
+            recipientKey: String?,
+        ): List<ChatMessage> = records[roomId].orEmpty().filter { it.isMine }
 
         override fun unreadCount(roomId: String): Int? = unreadCountOverride
 

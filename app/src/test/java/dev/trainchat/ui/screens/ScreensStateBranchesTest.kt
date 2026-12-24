@@ -225,7 +225,10 @@ class ScreensStateBranchesTest {
         val connection = FakeConnectionStateView()
         var cleared = false
         var createCalled = false
-        val history = listOf(historyEntry(wasHost = true, name = "Зал", keyByte = 7), historyEntry(wasHost = false, name = "Кухня", keyByte = 11))
+        val history = listOf(
+            historyEntry(wasHost = true, name = "Зал", keyByte = 7),
+            historyEntry(wasHost = false, name = "Кухня", keyByte = 11),
+        )
 
         compose.setContent {
             TrainChatTheme {
@@ -259,7 +262,13 @@ class ScreensStateBranchesTest {
     fun `rooms empty history shows hint without clear action`() {
         compose.setContent {
             TrainChatTheme {
-                RoomsScreen(onCreateRoom = {}, onJoinRoom = {}, onOpenWatch = {}, onOpenChat = {}, state = roomsState(FakeConnectionStateView()))
+                RoomsScreen(
+                    onCreateRoom = {},
+                    onJoinRoom = {},
+                    onOpenWatch = {},
+                    onOpenChat = {},
+                    state = roomsState(FakeConnectionStateView()),
+                )
             }
         }
         compose.onNodeWithText(str(R.string.rooms_empty_history)).assertIsDisplayed()

@@ -104,7 +104,11 @@ class MessageStoreDefaultsCoverageTest {
             return true
         }
 
-        override fun findRetryableMine(roomId: String, sinceMillis: Long, recipientKey: String?): List<ChatMessage> = records[roomId].orEmpty().filter { it.isMine }
+        override fun findRetryableMine(
+            roomId: String,
+            sinceMillis: Long,
+            recipientKey: String?,
+        ): List<ChatMessage> = records[roomId].orEmpty().filter { it.isMine }
     }
 
     @Test
