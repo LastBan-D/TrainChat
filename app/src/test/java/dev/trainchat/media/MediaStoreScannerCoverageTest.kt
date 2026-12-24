@@ -136,8 +136,13 @@ class MediaStoreScannerCoverageTest {
 
     private class ScanProvider : ContentProvider() {
         var columnNames: Array<String> = arrayOf(
-            Media._ID, Media.DISPLAY_NAME, Media.DURATION, Media.SIZE, Media.DATE_ADDED,
-            Media.DATE_MODIFIED, Media.GENERATION_MODIFIED,
+            Media._ID,
+            Media.DISPLAY_NAME,
+            Media.DURATION,
+            Media.SIZE,
+            Media.DATE_ADDED,
+            Media.DATE_MODIFIED,
+            Media.GENERATION_MODIFIED,
         )
         var externalRows: List<Array<Any?>> = emptyList()
         var internalRows: List<Array<Any?>> = emptyList()

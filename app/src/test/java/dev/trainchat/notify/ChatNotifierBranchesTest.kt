@@ -48,15 +48,19 @@ class ChatNotifierBranchesTest {
         image: String? = null,
         isSystem: Boolean = false,
     ) = ChatMessage(
-        id = id, text = text, sentAtMillis = 1_700_000_000_000L,
-        isMine = isMine, status = MessageStatus.Delivered, imageBase64 = image, isSystem = isSystem,
+        id = id,
+        text = text,
+        sentAtMillis = 1_700_000_000_000L,
+        isMine = isMine,
+        status = MessageStatus.Delivered,
+        imageBase64 = image,
+        isSystem = isSystem,
     )
 
     @Suppress("DEPRECATION")
-    private fun messageBodies(notification: Notification): List<String> =
-        notification.extras.getParcelableArray(Notification.EXTRA_MESSAGES)
-            .orEmpty()
-            .map { (it as Bundle).getCharSequence("text").toString() }
+    private fun messageBodies(notification: Notification): List<String> = notification.extras.getParcelableArray(Notification.EXTRA_MESSAGES)
+        .orEmpty()
+        .map { (it as Bundle).getCharSequence("text").toString() }
 
     @Test
     fun `show text mode uses private messaging style with reply action and photo fallback`() {

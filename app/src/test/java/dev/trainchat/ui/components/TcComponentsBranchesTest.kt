@@ -122,8 +122,10 @@ class TcComponentsBranchesTest {
         compose.setContent {
             TrainChatTheme {
                 TcEmptyState(
-                    title = "Пусто", message = "Добавьте элемент",
-                    actionLabel = str(R.string.common_add_movie), onAction = { actionCalls++ },
+                    title = "Пусто",
+                    message = "Добавьте элемент",
+                    actionLabel = str(R.string.common_add_movie),
+                    onAction = { actionCalls++ },
                 )
             }
         }

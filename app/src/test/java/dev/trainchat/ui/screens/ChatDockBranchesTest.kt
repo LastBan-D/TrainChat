@@ -86,8 +86,12 @@ class ChatDockBranchesTest {
     }
 
     private fun msg(text: String = "Привет", image: String? = null) = ChatMessage(
-        id = "m-${text}-${image}", text = text, sentAtMillis = 1_700_000_000_000L,
-        isMine = false, status = MessageStatus.Delivered, imageBase64 = image,
+        id = "m-$text-$image",
+        text = text,
+        sentAtMillis = 1_700_000_000_000L,
+        isMine = false,
+        status = MessageStatus.Delivered,
+        imageBase64 = image,
     )
 
     @Test

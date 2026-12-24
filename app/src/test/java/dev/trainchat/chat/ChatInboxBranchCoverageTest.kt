@@ -29,8 +29,7 @@ class ChatInboxBranchCoverageTest {
 
         override val messages: List<ChatMessage> get() = records
         override fun captureSession(): ChatSessionSnapshot? = harness.session
-        override fun isCurrentSession(session: ChatSessionSnapshot): Boolean =
-            harness.current && session == harness.session
+        override fun isCurrentSession(session: ChatSessionSnapshot): Boolean = harness.current && session == harness.session
 
         override suspend fun append(session: ChatSessionSnapshot, message: ChatMessage): Boolean {
             records += message
@@ -39,8 +38,7 @@ class ChatInboxBranchCoverageTest {
             return true
         }
 
-        override suspend fun updateStatus(session: ChatSessionSnapshot, id: String, status: MessageStatus): Boolean =
-            true
+        override suspend fun updateStatus(session: ChatSessionSnapshot, id: String, status: MessageStatus): Boolean = true
 
         override suspend fun editText(session: ChatSessionSnapshot, id: String, text: String): Boolean = true
 
@@ -61,8 +59,7 @@ class ChatInboxBranchCoverageTest {
     private inner class DefaultFindHost(harness: Harness) : BaseHost(harness)
 
     private inner class RecordingHost(harness: Harness) : BaseHost(harness) {
-        override suspend fun findMessage(session: ChatSessionSnapshot, id: String): ChatMessage? =
-            records.firstOrNull { it.id == id }
+        override suspend fun findMessage(session: ChatSessionSnapshot, id: String): ChatMessage? = records.firstOrNull { it.id == id }
     }
 
     private inner class Harness(

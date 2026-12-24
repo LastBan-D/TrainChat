@@ -37,15 +37,25 @@ class GithubReleaseCheckerHttpCoverageTest {
         val headers = mutableMapOf<String, String>()
 
         override fun connect() = Unit
-        override fun disconnect() { disconnected = true }
+        override fun disconnect() {
+            disconnected = true
+        }
         override fun usingProxy() = false
         override fun getResponseCode() = statusCode
         override fun getInputStream() = ByteArrayInputStream(payload.toByteArray(Charsets.UTF_8))
-        override fun setRequestMethod(method: String) { requestMethodValue = method }
+        override fun setRequestMethod(method: String) {
+            requestMethodValue = method
+        }
         override fun getRequestMethod(): String = requestMethodValue ?: "GET"
-        override fun setConnectTimeout(timeout: Int) { connectTimeoutMs = timeout }
-        override fun setReadTimeout(timeout: Int) { readTimeoutMs = timeout }
-        override fun setRequestProperty(key: String, value: String) { headers[key] = value }
+        override fun setConnectTimeout(timeout: Int) {
+            connectTimeoutMs = timeout
+        }
+        override fun setReadTimeout(timeout: Int) {
+            readTimeoutMs = timeout
+        }
+        override fun setRequestProperty(key: String, value: String) {
+            headers[key] = value
+        }
     }
 
     private fun checkWith(

@@ -123,7 +123,10 @@ class GuestConnectorBranchesTest {
         val connector = GuestConnector(
             wifiConnector = WifiConnector(context),
             backoff = backoff(),
-            openLink = { _, _, _ -> linkAttempts++; fakeLink() },
+            openLink = { _, _, _ ->
+                linkAttempts++
+                fakeLink()
+            },
         )
         val lifecycle = LifecycleStub(wifiGiveUpAt = 1)
 
@@ -157,7 +160,10 @@ class GuestConnectorBranchesTest {
         val connector = GuestConnector(
             wifiConnector = WifiConnector(context),
             backoff = backoff(),
-            openLink = { address, _, _ -> targets += address; fakeLink() },
+            openLink = { address, _, _ ->
+                targets += address
+                fakeLink()
+            },
         )
         connector.run(payload(wifi = true, hostAddress = "10.0.0.7"), manualHost = null, lifecycle = LifecycleStub())
         assertEquals(listOf("192.168.49.1"), targets)
@@ -205,7 +211,10 @@ class GuestConnectorBranchesTest {
         val connector = GuestConnector(
             wifiConnector = WifiConnector(context),
             backoff = backoff(),
-            openLink = { address, _, _ -> targets += address; fakeLink() },
+            openLink = { address, _, _ ->
+                targets += address
+                fakeLink()
+            },
             discover = { _, _, _ ->
                 discoveries++
                 if (discoveries == 2) DiscoveredHost("10.0.0.9", "Host") else null

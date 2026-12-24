@@ -86,49 +86,47 @@ class QrScannerCoverageTest {
         return method.invoke(null, image) as String?
     }
 
-    private fun imageProxy(width: Int, height: Int, plane: ImageProxy.PlaneProxy?): ImageProxy =
-        Proxy.newProxyInstance(
-            ImageProxy::class.java.classLoader,
-            arrayOf(ImageProxy::class.java),
-        ) { instance, method, args ->
-            when (method.name) {
-                "getPlanes" -> if (plane == null) emptyArray<ImageProxy.PlaneProxy>() else arrayOf(plane)
-                "getWidth" -> width
-                "getHeight" -> height
-                "toString" -> "FakeImageProxy"
-                "hashCode" -> System.identityHashCode(instance)
-                "equals" -> instance === args?.firstOrNull()
-                else -> when (method.returnType) {
-                    Boolean::class.javaPrimitiveType -> false
-                    Int::class.javaPrimitiveType -> 0
-                    Long::class.javaPrimitiveType -> 0L
-                    Float::class.javaPrimitiveType -> 0f
-                    Double::class.javaPrimitiveType -> 0.0
-                    else -> null
-                }
+    private fun imageProxy(width: Int, height: Int, plane: ImageProxy.PlaneProxy?): ImageProxy = Proxy.newProxyInstance(
+        ImageProxy::class.java.classLoader,
+        arrayOf(ImageProxy::class.java),
+    ) { instance, method, args ->
+        when (method.name) {
+            "getPlanes" -> if (plane == null) emptyArray<ImageProxy.PlaneProxy>() else arrayOf(plane)
+            "getWidth" -> width
+            "getHeight" -> height
+            "toString" -> "FakeImageProxy"
+            "hashCode" -> System.identityHashCode(instance)
+            "equals" -> instance === args?.firstOrNull()
+            else -> when (method.returnType) {
+                Boolean::class.javaPrimitiveType -> false
+                Int::class.javaPrimitiveType -> 0
+                Long::class.javaPrimitiveType -> 0L
+                Float::class.javaPrimitiveType -> 0f
+                Double::class.javaPrimitiveType -> 0.0
+                else -> null
             }
-        } as ImageProxy
+        }
+    } as ImageProxy
 
-    private fun planeProxy(data: ByteArray, rowStride: Int): ImageProxy.PlaneProxy =
-        Proxy.newProxyInstance(
-            ImageProxy.PlaneProxy::class.java.classLoader,
-            arrayOf(ImageProxy.PlaneProxy::class.java),
-        ) { instance, method, args ->
-            when (method.name) {
-                "getBuffer" -> ByteBuffer.wrap(data)
-                "getRowStride" -> rowStride
-                "getPixelStride" -> 1
-                "toString" -> "FakePlaneProxy"
-                "hashCode" -> System.identityHashCode(instance)
-                "equals" -> instance === args?.firstOrNull()
-                else -> when (method.returnType) {
-                    Boolean::class.javaPrimitiveType -> false
-                    Int::class.javaPrimitiveType -> 0
-                    Long::class.javaPrimitiveType -> 0L
-                    Float::class.javaPrimitiveType -> 0f
-                    Double::class.javaPrimitiveType -> 0.0
-                    else -> null
-                }
+    private fun planeProxy(data: ByteArray, rowStride: Int): ImageProxy.PlaneProxy = Proxy.newProxyInstance(
+        ImageProxy.PlaneProxy::class.java.classLoader,
+        arrayOf(ImageProxy.PlaneProxy::class.java),
+    ) { instance, method, args ->
+        when (method.name) {
+            "getBuffer" -> ByteBuffer.wrap(data)
+            "getRowStride" -> rowStride
+            "getPixelStride" -> 1
+            "toString" -> "FakePlaneProxy"
+            "hashCode" -> System.identityHashCode(instance)
+            "equals" -> instance === args?.firstOrNull()
+            else -> when (method.returnType) {
+                Boolean::class.javaPrimitiveType -> false
+                Int::class.javaPrimitiveType -> 0
+                Long::class.javaPrimitiveType -> 0L
+                Float::class.javaPrimitiveType -> 0f
+                Double::class.javaPrimitiveType -> 0.0
+                else -> null
             }
-        } as ImageProxy.PlaneProxy
+        }
+    } as ImageProxy.PlaneProxy
 }

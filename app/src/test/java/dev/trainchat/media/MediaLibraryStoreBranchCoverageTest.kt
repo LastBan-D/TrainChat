@@ -25,7 +25,10 @@ import org.robolectric.annotation.Config
 class MediaLibraryStoreBranchCoverageTest {
     private val context: Context get() = ApplicationProvider.getApplicationContext()
     private val prefs get() = context.getSharedPreferences("trainchat_library", Context.MODE_PRIVATE)
-    private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+    private val json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+    }
 
     private val mediaUri = "content://media/external/video/media/11"
     private val docUri = "content://com.example.documents/document/11"

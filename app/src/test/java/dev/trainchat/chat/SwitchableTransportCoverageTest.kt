@@ -112,9 +112,13 @@ class SwitchableTransportCoverageTest {
         val hostChannel = if (legacyGuestHello) StripV2Proof(link.a) else link.a
         val guestChannel = if (legacyHostHello) StripV2Proof(link.b) else link.b
         val hostSession = MessageSession(
-            channel = if (failingGuestSend != null) FailingChannel(hostChannel).apply {
-                failure = failingGuestSend
-            } else hostChannel,
+            channel = if (failingGuestSend != null) {
+                FailingChannel(hostChannel).apply {
+                    failure = failingGuestSend
+                }
+            } else {
+                hostChannel
+            },
             local = DeviceInfo(role = Role.HOST, name = "Host", id = "host"),
             scope = backgroundScope,
             workDispatcher = dispatcher,
@@ -211,10 +215,14 @@ class SwitchableTransportCoverageTest {
         val guest = SwitchableTransport(backgroundScope).apply { configureLocal("guest", "Guest") }
         guest.attach(guestSession)
         hostSession.send(Welcome(deviceName = "Host"))
-        hostSession.send(RoomParticipants(listOf(
-            Participant("host", "Host", isHost = true),
-            Participant("guest", "Guest", isHost = false),
-        )))
+        hostSession.send(
+            RoomParticipants(
+                listOf(
+                    Participant("host", "Host", isHost = true),
+                    Participant("guest", "Guest", isHost = false),
+                ),
+            ),
+        )
         runCurrent()
         guest.setLocalReady(true)
         runCurrent()
@@ -296,10 +304,12 @@ class SwitchableTransportCoverageTest {
 
         hostSession.send(MediaUpdate(media = MediaInfo(name = "fake.mp4"), senderId = "host"))
         hostSession.send(ChatMessageWire(id = "forged", text = "hi", sentAtMillis = 1L, senderId = "host"))
-        hostSession.send(sign(
-            ChatMessageWire(id = "signed", text = "hi", sentAtMillis = 1L, senderId = "host"),
-            "wrong-room",
-        ))
+        hostSession.send(
+            sign(
+                ChatMessageWire(id = "signed", text = "hi", sentAtMillis = 1L, senderId = "host"),
+                "wrong-room",
+            ),
+        )
         runCurrent()
 
         assertTrue(received.none { it is MediaUpdate })
@@ -666,5 +676,4 @@ class SwitchableTransportCoverageTest {
             assertTrue(error.message?.contains("Нет подключения") == true)
         }
     }
-
 }

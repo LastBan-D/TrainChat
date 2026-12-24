@@ -302,8 +302,7 @@ class AndroidMiscBranchCoverageTest {
         error("SOF marker not found in fixture")
     }
 
-    private fun writeImage(name: String, bytes: ByteArray): File =
-        File(folder.root, name).apply { writeBytes(bytes) }
+    private fun writeImage(name: String, bytes: ByteArray): File = File(folder.root, name).apply { writeBytes(bytes) }
 
     private fun decoded(encoded: String?): Bitmap {
         val bytes = Base64.decode(checkNotNull(encoded), Base64.NO_WRAP)

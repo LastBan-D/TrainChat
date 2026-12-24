@@ -28,7 +28,10 @@ import org.robolectric.annotation.Config
 class RoomHistoryRepositoryBranchCoverageTest {
     private lateinit var context: Context
     private lateinit var cipher: FakeCipher
-    private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+    private val json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+    }
 
     private class FakeCipher : RoomHistoryCipher {
         private var key: Byte = 0x5A
@@ -193,10 +196,9 @@ class RoomHistoryRepositoryBranchCoverageTest {
         assertEquals(listOf(entry(pskByte = 2)), RoomHistoryRepository.entries.value)
     }
 
-    private fun readEntriesFromDisk(): List<RoomHistoryEntry> =
-        json.decodeFromString<RoomHistoryFile>(
-            cipher.decrypt(historyFile.readBytes()).toString(Charsets.UTF_8),
-        ).entries
+    private fun readEntriesFromDisk(): List<RoomHistoryEntry> = json.decodeFromString<RoomHistoryFile>(
+        cipher.decrypt(historyFile.readBytes()).toString(Charsets.UTF_8),
+    ).entries
 
     @Test
     fun `clear after lost key resets the cipher and removes data`() {

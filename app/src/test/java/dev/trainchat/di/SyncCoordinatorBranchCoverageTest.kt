@@ -284,8 +284,7 @@ class SyncCoordinatorBranchCoverageTest {
         assertTrue("intent is based on playWhenReady, not buffered frames", playbackIntent(player))
     }
 
-    private fun Fixture.receivedAnchorOrNull(): PlaybackAnchorMessage? =
-        generateSequence { sent.tryReceive().getOrNull() }.filterIsInstance<PlaybackAnchorMessage>().firstOrNull()
+    private fun Fixture.receivedAnchorOrNull(): PlaybackAnchorMessage? = generateSequence { sent.tryReceive().getOrNull() }.filterIsInstance<PlaybackAnchorMessage>().firstOrNull()
 
     private class Fixture(
         val coordinatorScope: CoroutineScope,

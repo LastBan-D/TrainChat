@@ -58,8 +58,11 @@ class CreateRoomQrCardCoverageTest {
     }
 
     private fun payload(wifiSsid: String? = null, hostAddress: String? = null) = PairingPayload(
-        port = 5555, pskBase64 = psk, displayName = "Зал",
-        wifiSsid = wifiSsid, wifiPassword = if (wifiSsid != null) "пароль" else null,
+        port = 5555,
+        pskBase64 = psk,
+        displayName = "Зал",
+        wifiSsid = wifiSsid,
+        wifiPassword = if (wifiSsid != null) "пароль" else null,
         hostAddress = hostAddress,
     )
 

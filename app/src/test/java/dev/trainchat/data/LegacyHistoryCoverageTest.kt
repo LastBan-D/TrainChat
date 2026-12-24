@@ -28,12 +28,11 @@ class LegacyHistoryCoverageTest {
         return document
     }
 
-    private fun readHeader(text: String, expectedRoomId: String? = null): LegacyDocument =
-        LegacyHistoryReader(
-            json,
-            ByteArrayInputStream(text.toByteArray(Charsets.UTF_8)),
-            expectedRoomId = expectedRoomId,
-        ).readHeaderOnly()
+    private fun readHeader(text: String, expectedRoomId: String? = null): LegacyDocument = LegacyHistoryReader(
+        json,
+        ByteArrayInputStream(text.toByteArray(Charsets.UTF_8)),
+        expectedRoomId = expectedRoomId,
+    ).readHeaderOnly()
 
     private fun assertCorrupt(text: String) {
         assertThrows("expected corrupt for: $text", CiphertextCorruptedException::class.java) {

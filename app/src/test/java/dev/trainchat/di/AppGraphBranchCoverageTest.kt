@@ -274,9 +274,13 @@ class AppGraphBranchCoverageTest {
             text = "Привет",
             onResult = { delivery.complete(it) },
         )
-        assertEquals("unconnected transport must report a failed send", false, kotlinx.coroutines.runBlocking {
-            kotlinx.coroutines.withTimeout(5_000) { delivery.await() }
-        })
+        assertEquals(
+            "unconnected transport must report a failed send",
+            false,
+            kotlinx.coroutines.runBlocking {
+                kotlinx.coroutines.withTimeout(5_000) { delivery.await() }
+            },
+        )
     }
 
     @Test

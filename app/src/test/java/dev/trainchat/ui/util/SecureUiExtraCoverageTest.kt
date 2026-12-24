@@ -33,8 +33,7 @@ class SecureUiExtraCoverageTest {
     private val label get() = context.getString(R.string.join_room_code_label)
 
     private fun contextWithoutClipboard(): Context = object : ContextWrapper(context) {
-        override fun getSystemService(name: String): Any? =
-            if (name == Context.CLIPBOARD_SERVICE) null else super.getSystemService(name)
+        override fun getSystemService(name: String): Any? = if (name == Context.CLIPBOARD_SERVICE) null else super.getSystemService(name)
     }
 
     private fun forceTimestamp(clip: ClipData, timestamp: Long) {

@@ -63,7 +63,9 @@ class MessageStoreDefaultsCoverageTest {
         override fun clearPending(roomId: String): Boolean = clearPendingResult
     }
 
-    private class DefaultPagedStore : SimpleStore(), PagedMessageStore {
+    private class DefaultPagedStore :
+        SimpleStore(),
+        PagedMessageStore {
         override var supportsPaging: Boolean = true
         var openResult: HistoryLoad? = null
         var upsertCalls = 0
@@ -79,8 +81,7 @@ class MessageStoreDefaultsCoverageTest {
         }
 
         override fun loadOlder(roomId: String, beforeCursor: Long, limit: Int): HistoryLoad = HistoryLoad.Empty
-        override fun findById(roomId: String, id: String): ChatMessage? =
-            records[roomId]?.firstOrNull { it.id == id }
+        override fun findById(roomId: String, id: String): ChatMessage? = records[roomId]?.firstOrNull { it.id == id }
 
         override fun upsertMessages(roomId: String, messages: List<ChatMessage>): Boolean {
             upsertCalls += 1
@@ -103,8 +104,7 @@ class MessageStoreDefaultsCoverageTest {
             return true
         }
 
-        override fun findRetryableMine(roomId: String, sinceMillis: Long, recipientKey: String?): List<ChatMessage> =
-            records[roomId].orEmpty().filter { it.isMine }
+        override fun findRetryableMine(roomId: String, sinceMillis: Long, recipientKey: String?): List<ChatMessage> = records[roomId].orEmpty().filter { it.isMine }
     }
 
     @Test

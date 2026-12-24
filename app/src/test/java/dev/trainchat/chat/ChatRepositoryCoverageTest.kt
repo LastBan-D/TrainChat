@@ -68,8 +68,7 @@ class ChatRepositoryCoverageTest {
 
         override fun load(roomId: String): List<ChatMessage> = rooms[roomId].orEmpty()
 
-        override fun loadOutcome(roomId: String): HistoryLoad =
-            if (failLoad) HistoryLoad.Error else super.loadOutcome(roomId)
+        override fun loadOutcome(roomId: String): HistoryLoad = if (failLoad) HistoryLoad.Error else super.loadOutcome(roomId)
 
         override fun save(roomId: String, messages: List<ChatMessage>): Boolean {
             if (failSave) return false
@@ -115,7 +114,10 @@ class ChatRepositoryCoverageTest {
 
         override fun save(roomId: String, messages: List<ChatMessage>): Boolean {
             if (failWrites) return false
-            records(roomId).apply { clear(); addAll(messages) }
+            records(roomId).apply {
+                clear()
+                addAll(messages)
+            }
             return true
         }
 
@@ -177,12 +179,13 @@ class ChatRepositoryCoverageTest {
             return super.markRead(roomId, ids)
         }
 
-        override fun findRetryableMine(roomId: String, sinceMillis: Long, recipientKey: String?): List<ChatMessage> =
-            records(roomId).filter {
-                it.isMine && it.status != MessageStatus.Read && (
+        override fun findRetryableMine(roomId: String, sinceMillis: Long, recipientKey: String?): List<ChatMessage> = records(roomId).filter {
+            it.isMine &&
+                it.status != MessageStatus.Read &&
+                (
                     it.sentAtMillis >= sinceMillis || (recipientKey != null && it.recipientKey == recipientKey)
                     )
-            }
+        }
 
         override fun findReadReceiptTargets(roomId: String): List<Pair<String, String>> = storedReadTargets
 
@@ -297,13 +300,19 @@ class ChatRepositoryCoverageTest {
         imageChunks = imageChunks,
     )
 
-    private fun seed(id: String, isMine: Boolean = false, status: MessageStatus = MessageStatus.Delivered,
-                     senderId: String? = if (isMine) "me" else "peer",
-                     sentAtMillis: Long = 1_000L,
-                     imageBase64: String? = null, imagePending: Boolean = false,
-                     isSystem: Boolean = false, recipientKey: String? = null,
-                     reactions: Map<String, Int> = emptyMap(),
-                     reactionKeys: List<String> = emptyList()): ChatMessage = ChatMessage(
+    private fun seed(
+        id: String,
+        isMine: Boolean = false,
+        status: MessageStatus = MessageStatus.Delivered,
+        senderId: String? = if (isMine) "me" else "peer",
+        sentAtMillis: Long = 1_000L,
+        imageBase64: String? = null,
+        imagePending: Boolean = false,
+        isSystem: Boolean = false,
+        recipientKey: String? = null,
+        reactions: Map<String, Int> = emptyMap(),
+        reactionKeys: List<String> = emptyList(),
+    ): ChatMessage = ChatMessage(
         id = id,
         text = "seed $id",
         sentAtMillis = sentAtMillis,
@@ -324,15 +333,21 @@ class ChatRepositoryCoverageTest {
         val transport = TestTransport()
         val scope = CoroutineScope(SupervisorJob())
         try {
-            assertNotNull(runCatching {
-                ChatRepository(transport, scope, maxTrackedIds = 0)
-            }.exceptionOrNull())
-            assertNotNull(runCatching {
-                ChatRepository(transport, scope, localId = " ")
-            }.exceptionOrNull())
-            assertNotNull(runCatching {
-                ChatRepository(transport, scope, localId = "x".repeat(129))
-            }.exceptionOrNull())
+            assertNotNull(
+                runCatching {
+                    ChatRepository(transport, scope, maxTrackedIds = 0)
+                }.exceptionOrNull(),
+            )
+            assertNotNull(
+                runCatching {
+                    ChatRepository(transport, scope, localId = " ")
+                }.exceptionOrNull(),
+            )
+            assertNotNull(
+                runCatching {
+                    ChatRepository(transport, scope, localId = "x".repeat(129))
+                }.exceptionOrNull(),
+            )
         } finally {
             scope.cancel()
         }
@@ -809,8 +824,13 @@ class ChatRepositoryCoverageTest {
     fun `retry redelivers message addressed to current peer even across sessions`() = runTest {
         val store = PagedMemoryStore().apply {
             rooms["room-a"] = mutableListOf(
-                seed("queued", isMine = true, status = MessageStatus.Failed,
-                    sentAtMillis = 1_000L, recipientKey = "guest-key"),
+                seed(
+                    "queued",
+                    isMine = true,
+                    status = MessageStatus.Failed,
+                    sentAtMillis = 1_000L,
+                    recipientKey = "guest-key",
+                ),
             )
         }
         val f = fixture(store = store, peerKey = "guest-key")
@@ -1011,7 +1031,10 @@ class ChatRepositoryCoverageTest {
 
     @Test
     fun `failed pending write rejects mutations while remaining in pending mode`() = runTest {
-        val store = MemoryStore().apply { failLoad = true; failPending = true }
+        val store = MemoryStore().apply {
+            failLoad = true
+            failPending = true
+        }
         val f = fixture(store = store)
         try {
             f.startRoom()

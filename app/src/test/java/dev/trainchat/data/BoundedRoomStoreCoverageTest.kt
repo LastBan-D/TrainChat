@@ -9,10 +9,10 @@ import javax.crypto.AEADBadTagException
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
-import org.junit.After
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -151,11 +151,9 @@ class BoundedRoomStoreCoverageTest {
         file.writeBytes(cipher.encrypt(text.toByteArray(Charsets.UTF_8)))
     }
 
-    private fun readPlain(file: File, cipher: TestCipher): String =
-        cipher.decrypt(file.readBytes()).toString(Charsets.UTF_8)
+    private fun readPlain(file: File, cipher: TestCipher): String = cipher.decrypt(file.readBytes()).toString(Charsets.UTF_8)
 
-    private fun rootManifest(room: String, cipher: TestCipher): RoomManifest =
-        json.decodeFromString(readPlain(File(roomDir(room), "manifest.enc"), cipher))
+    private fun rootManifest(room: String, cipher: TestCipher): RoomManifest = json.decodeFromString(readPlain(File(roomDir(room), "manifest.enc"), cipher))
 
     private fun writeRootManifest(room: String, cipher: TestCipher, manifest: RoomManifest) {
         writePlain(File(roomDir(room), "manifest.enc"), json.encodeToString(manifest), cipher)
@@ -163,27 +161,23 @@ class BoundedRoomStoreCoverageTest {
 
     private fun shardFile(room: String, ref: IndexShardRef): File = File(roomDir(room), "index-${ref.id}.enc")
 
-    private fun readShard(room: String, ref: IndexShardRef, cipher: TestCipher): StoredIndexShard =
-        json.decodeFromString(readPlain(shardFile(room, ref), cipher))
+    private fun readShard(room: String, ref: IndexShardRef, cipher: TestCipher): StoredIndexShard = json.decodeFromString(readPlain(shardFile(room, ref), cipher))
 
     private fun writeShard(room: String, cipher: TestCipher, ref: IndexShardRef, shard: StoredIndexShard) {
         writePlain(shardFile(room, ref), json.encodeToString(shard), cipher)
     }
 
-    private fun entries(room: String, cipher: TestCipher): List<IndexEntry> =
-        rootManifest(room, cipher).indexShards.flatMap { readShard(room, it, cipher).entries }
+    private fun entries(room: String, cipher: TestCipher): List<IndexEntry> = rootManifest(room, cipher).indexShards.flatMap { readShard(room, it, cipher).entries }
 
     private fun chunkFile(room: String, chunkId: String): File = File(roomDir(room), "chunk-$chunkId.enc")
 
-    private fun readChunk(room: String, chunkId: String, cipher: TestCipher): StoredChunk =
-        json.decodeFromString(readPlain(chunkFile(room, chunkId), cipher))
+    private fun readChunk(room: String, chunkId: String, cipher: TestCipher): StoredChunk = json.decodeFromString(readPlain(chunkFile(room, chunkId), cipher))
 
     private fun writeChunk(room: String, chunkId: String, cipher: TestCipher, chunk: StoredChunk) {
         writePlain(chunkFile(room, chunkId), json.encodeToString(chunk), cipher)
     }
 
-    private fun legacyManifest(room: String, entries: List<IndexEntry>, nextSequence: Long = entries.size.toLong()) =
-        RoomManifest(schemaVersion = 2, roomId = room, nextSequence = nextSequence, entries = entries)
+    private fun legacyManifest(room: String, entries: List<IndexEntry>, nextSequence: Long = entries.size.toLong()) = RoomManifest(schemaVersion = 2, roomId = room, nextSequence = nextSequence, entries = entries)
 
     private fun entry(
         id: String,
@@ -391,10 +385,12 @@ class BoundedRoomStoreCoverageTest {
         roomDir("room-a").mkdirs()
         val emptyRoot = RoomManifest(schemaVersion = 3, roomId = "room-a", nextSequence = 0L)
         writePlain(File(roomDir("room-a"), "manifest.enc"), json.encodeToString(emptyRoot), cipher)
-        legacyFile.writeBytes(cipher.encrypt(
-            json.encodeToString(StoredHistory(roomId = "room-a", messages = listOf(message(0))))
-                .toByteArray(Charsets.UTF_8),
-        ))
+        legacyFile.writeBytes(
+            cipher.encrypt(
+                json.encodeToString(StoredHistory(roomId = "room-a", messages = listOf(message(0))))
+                    .toByteArray(Charsets.UTF_8),
+            ),
+        )
 
         assertEquals(HistoryLoad.Empty, store(cipher).openRoom("room-a", 10))
         assertEquals(emptyRoot, rootManifest("room-a", cipher))
@@ -667,14 +663,19 @@ class BoundedRoomStoreCoverageTest {
             entry("missing", 12L, chunkId, mine = true, sentAtMillis = 5_000L),
             entry("already-read", 13L, chunkId, mine = true, sentAtMillis = 5_000L),
         )
-        writeChunk("room-a", chunkId, cipher, StoredChunk(
-            roomId = "room-a",
-            messages = listOf(
-                StoredMessage(stored.copy(id = "legacy", status = MessageStatus.Sent, isMine = true, sentAtMillis = 5_000L)),
-                StoredMessage(stored.copy(id = "recent-flag", status = MessageStatus.Failed, isMine = true, sentAtMillis = 100L, recipientKey = "peer-9")),
-                StoredMessage(stored.copy(id = "already-read", status = MessageStatus.Read, isMine = true)),
+        writeChunk(
+            "room-a",
+            chunkId,
+            cipher,
+            StoredChunk(
+                roomId = "room-a",
+                messages = listOf(
+                    StoredMessage(stored.copy(id = "legacy", status = MessageStatus.Sent, isMine = true, sentAtMillis = 5_000L)),
+                    StoredMessage(stored.copy(id = "recent-flag", status = MessageStatus.Failed, isMine = true, sentAtMillis = 100L, recipientKey = "peer-9")),
+                    StoredMessage(stored.copy(id = "already-read", status = MessageStatus.Read, isMine = true)),
+                ),
             ),
-        ))
+        )
         writeRootManifest("room-a", cipher, legacyManifest("room-a", rows, nextSequence = 20L))
 
         assertEquals(
@@ -1042,15 +1043,17 @@ class BoundedRoomStoreCoverageTest {
         assertEquals(0, direct.unreadCount("absent"))
         assertEquals(0, direct.unreadIncompleteCount("absent"))
 
-        assertTrue(store(cipher).save(
-            "room-a",
-            listOf(
-                message(0, isMine = false, status = MessageStatus.Delivered),
-                message(1, isMine = false, status = MessageStatus.Read),
-                message(2, status = MessageStatus.Delivered, imagePending = true, imageBase64 = null),
-                message(3, isMine = true, status = MessageStatus.Sent),
+        assertTrue(
+            store(cipher).save(
+                "room-a",
+                listOf(
+                    message(0, isMine = false, status = MessageStatus.Delivered),
+                    message(1, isMine = false, status = MessageStatus.Read),
+                    message(2, status = MessageStatus.Delivered, imagePending = true, imageBase64 = null),
+                    message(3, isMine = true, status = MessageStatus.Sent),
+                ),
             ),
-        ))
+        )
         assertEquals(2, direct.unreadCount("room-a"))
         assertEquals(1, direct.unreadIncompleteCount("room-a"))
 
@@ -1066,23 +1069,32 @@ class BoundedRoomStoreCoverageTest {
         assertTrue(store(cipher).save("room-a", listOf(message(0))))
         val chunkId = entries("room-a", cipher).single().chunkId
         val base = readChunk("room-a", chunkId, cipher).messages.single().message.copy(isMine = true)
-        writeChunk("room-a", chunkId, cipher, StoredChunk(
-            roomId = "room-a",
-            messages = listOf(
-                StoredMessage(base.copy(id = "old-flagged", status = MessageStatus.Failed, sentAtMillis = 100L, recipientKey = "peer-1")),
-                StoredMessage(base.copy(id = "read-row", status = MessageStatus.Read, sentAtMillis = 9_000L)),
-            ),
-        ))
-        writeRootManifest("room-a", cipher, legacyManifest(
+        writeChunk(
             "room-a",
-            listOf(
-                entry("old-flagged", 0L, chunkId, mine = true, sentAtMillis = 100L)
-                    .copy(failed = true, recipientKey = "peer-1"),
-                entry("read-row", 1L, chunkId, mine = true, sentAtMillis = 9_000L)
-                    .copy(read = true),
+            chunkId,
+            cipher,
+            StoredChunk(
+                roomId = "room-a",
+                messages = listOf(
+                    StoredMessage(base.copy(id = "old-flagged", status = MessageStatus.Failed, sentAtMillis = 100L, recipientKey = "peer-1")),
+                    StoredMessage(base.copy(id = "read-row", status = MessageStatus.Read, sentAtMillis = 9_000L)),
+                ),
             ),
-            nextSequence = 2L,
-        ))
+        )
+        writeRootManifest(
+            "room-a",
+            cipher,
+            legacyManifest(
+                "room-a",
+                listOf(
+                    entry("old-flagged", 0L, chunkId, mine = true, sentAtMillis = 100L)
+                        .copy(failed = true, recipientKey = "peer-1"),
+                    entry("read-row", 1L, chunkId, mine = true, sentAtMillis = 9_000L)
+                        .copy(read = true),
+                ),
+                nextSequence = 2L,
+            ),
+        )
 
         assertEquals(emptyList<String>(), direct.findRetryableMine("room-a", sinceMillis = 1_000L).map { it.id })
         assertEquals(
@@ -1197,11 +1209,15 @@ class BoundedRoomStoreCoverageTest {
         val chunkId = entries("room-a", cipher).first().chunkId
         val base = readChunk("room-a", chunkId, cipher).messages.map { it.message }
         writeChunk("room-a", chunkId, cipher, StoredChunk(roomId = "room-a", messages = listOf(StoredMessage(base[0]))))
-        writeRootManifest("room-a", cipher, legacyManifest(
+        writeRootManifest(
             "room-a",
-            entries("room-a", cipher).map { it.copy(unread = true) },
-            nextSequence = 2L,
-        ))
+            cipher,
+            legacyManifest(
+                "room-a",
+                entries("room-a", cipher).map { it.copy(unread = true) },
+                nextSequence = 2L,
+            ),
+        )
         val chunksBefore = roomDir("room-a").listFiles().orEmpty().count { it.name.startsWith("chunk-") }
 
         assertTrue(direct.markRead("room-a", setOf("m1")))
@@ -1317,23 +1333,32 @@ class BoundedRoomStoreCoverageTest {
         assertTrue(store(cipher).save("room-a", listOf(message(0))))
         val chunkId = entries("room-a", cipher).single().chunkId
         val base = readChunk("room-a", chunkId, cipher).messages.single().message.copy(isMine = true)
-        writeChunk("room-a", chunkId, cipher, StoredChunk(
-            roomId = "room-a",
-            messages = listOf(
-                StoredMessage(base.copy(id = "sending", status = MessageStatus.Sending, sentAtMillis = 100L, recipientKey = "peer-2")),
-                StoredMessage(base.copy(id = "sent", status = MessageStatus.Sent, sentAtMillis = 200L, recipientKey = "peer-2")),
-                StoredMessage(base.copy(id = "delivered", status = MessageStatus.Delivered, sentAtMillis = 300L, recipientKey = "peer-2")),
-            ),
-        ))
-        writeRootManifest("room-a", cipher, legacyManifest(
+        writeChunk(
             "room-a",
-            listOf(
-                entry("sending", 0L, chunkId, mine = true, sentAtMillis = 100L).copy(sending = true, recipientKey = "peer-2"),
-                entry("sent", 1L, chunkId, mine = true, sentAtMillis = 200L).copy(sent = true, recipientKey = "peer-2"),
-                entry("delivered", 2L, chunkId, mine = true, sentAtMillis = 300L).copy(delivered = true, recipientKey = "peer-2"),
+            chunkId,
+            cipher,
+            StoredChunk(
+                roomId = "room-a",
+                messages = listOf(
+                    StoredMessage(base.copy(id = "sending", status = MessageStatus.Sending, sentAtMillis = 100L, recipientKey = "peer-2")),
+                    StoredMessage(base.copy(id = "sent", status = MessageStatus.Sent, sentAtMillis = 200L, recipientKey = "peer-2")),
+                    StoredMessage(base.copy(id = "delivered", status = MessageStatus.Delivered, sentAtMillis = 300L, recipientKey = "peer-2")),
+                ),
             ),
-            nextSequence = 3L,
-        ))
+        )
+        writeRootManifest(
+            "room-a",
+            cipher,
+            legacyManifest(
+                "room-a",
+                listOf(
+                    entry("sending", 0L, chunkId, mine = true, sentAtMillis = 100L).copy(sending = true, recipientKey = "peer-2"),
+                    entry("sent", 1L, chunkId, mine = true, sentAtMillis = 200L).copy(sent = true, recipientKey = "peer-2"),
+                    entry("delivered", 2L, chunkId, mine = true, sentAtMillis = 300L).copy(delivered = true, recipientKey = "peer-2"),
+                ),
+                nextSequence = 3L,
+            ),
+        )
 
         assertEquals(
             listOf("sending", "sent", "delivered"),

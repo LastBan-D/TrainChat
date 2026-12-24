@@ -69,8 +69,7 @@ class AndroidKeyStoreCiphersCoverageTest {
 
     private val fixedLegacyIv = ByteArray(EncryptedFileFormat.IV_BYTES) { 0x11 }
 
-    private fun rawGcm(key: SecretKey, plain: ByteArray, aad: ByteArray? = null): ByteArray =
-        rawGcmWithIv(key, fixedLegacyIv, plain, aad)
+    private fun rawGcm(key: SecretKey, plain: ByteArray, aad: ByteArray? = null): ByteArray = rawGcmWithIv(key, fixedLegacyIv, plain, aad)
 
     private fun rawGcmWithIv(key: SecretKey, iv: ByteArray, plain: ByteArray, aad: ByteArray? = null): ByteArray {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
@@ -324,8 +323,7 @@ class AndroidKeyStoreCiphersCoverageTest {
 
         override fun engineGetCertificateChain(alias: String): Array<Certificate>? = null
         override fun engineGetCertificate(alias: String): Certificate? = null
-        override fun engineGetCreationDate(alias: String): java.util.Date? =
-            if (alias in FakeAndroidKeyStore.entries) java.util.Date(0L) else null
+        override fun engineGetCreationDate(alias: String): java.util.Date? = if (alias in FakeAndroidKeyStore.entries) java.util.Date(0L) else null
 
         override fun engineSetKeyEntry(alias: String, key: Key, password: CharArray, chain: Array<Certificate>) {
             FakeAndroidKeyStore.entries[alias] = key as? SecretKey ?: throw KeyStoreException("not a secret key")
@@ -340,8 +338,7 @@ class AndroidKeyStoreCiphersCoverageTest {
             FakeAndroidKeyStore.entries.remove(alias)
         }
 
-        override fun engineAliases(): Enumeration<String> =
-            java.util.Collections.enumeration(FakeAndroidKeyStore.entries.keys)
+        override fun engineAliases(): Enumeration<String> = java.util.Collections.enumeration(FakeAndroidKeyStore.entries.keys)
 
         override fun engineContainsAlias(alias: String): Boolean = alias in FakeAndroidKeyStore.entries
         override fun engineSize(): Int = FakeAndroidKeyStore.entries.size

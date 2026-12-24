@@ -199,8 +199,7 @@ class ChatMiscBranchCoverageTest {
         }
 
         override fun markAllRead(roomId: String): Boolean = true
-        override fun findRetryableMine(roomId: String, sinceMillis: Long, recipientKey: String?): List<ChatMessage> =
-            records.filter { it.isMine }
+        override fun findRetryableMine(roomId: String, sinceMillis: Long, recipientKey: String?): List<ChatMessage> = records.filter { it.isMine }
     }
 
     @Test

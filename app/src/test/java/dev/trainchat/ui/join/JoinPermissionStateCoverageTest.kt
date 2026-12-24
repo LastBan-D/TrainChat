@@ -317,9 +317,7 @@ class JoinPermissionStateCoverageTest {
     @Test
     fun `open app settings ignores activity launch failures`() {
         val failing = object : ContextWrapper(application) {
-            override fun startActivity(intent: Intent?) {
-                throw SecurityException("settings unavailable")
-            }
+            override fun startActivity(intent: Intent?): Unit = throw SecurityException("settings unavailable")
         }
         launchState(context = failing)
         state().openAppSettings()

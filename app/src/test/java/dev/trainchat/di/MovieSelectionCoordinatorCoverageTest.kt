@@ -112,7 +112,10 @@ class MovieSelectionCoordinatorCoverageTest {
         val uri = folder.newFile("a.mp4").toUri()
         val key = uri.toString()
         var reads = 0
-        val coordinator = coordinator(readSha = { reads++; "forced-hash" })
+        val coordinator = coordinator(readSha = {
+            reads++
+            "forced-hash"
+        })
 
         coordinator.ensureMovieSha(uri)
         assertEquals("unknown uri must not be probed", 0, reads)
@@ -210,7 +213,10 @@ class MovieSelectionCoordinatorCoverageTest {
         MediaLibraryStore.add(LibraryMovie(key, "A", accessLost = true))
         val hash = CompletableDeferred<String>()
         var reads = 0
-        val coordinator = coordinator(readSha = { reads++; hash.await() })
+        val coordinator = coordinator(readSha = {
+            reads++
+            hash.await()
+        })
 
         coordinator.selectLibraryMovie(uri, "A", MediaInfo(name = "A", sha256 = "old-hash"), "rev-1")
         runCurrent()
@@ -240,7 +246,10 @@ class MovieSelectionCoordinatorCoverageTest {
         val other = folder.newFile("b.mp4").toUri()
         MediaLibraryStore.add(LibraryMovie(uri.toString(), "A"))
         var reads = 0
-        val coordinator = coordinator(readSha = { reads++; "revalidated-$reads" })
+        val coordinator = coordinator(readSha = {
+            reads++
+            "revalidated-$reads"
+        })
         MovieSelectionStore.select(
             uri,
             "A",

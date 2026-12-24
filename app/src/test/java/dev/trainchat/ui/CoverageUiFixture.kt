@@ -14,8 +14,8 @@ import dev.trainchat.media.MovieSelectionStore
 import dev.trainchat.proto.DeviceInfo
 import dev.trainchat.proto.Participant
 import dev.trainchat.proto.Role
-import kotlinx.coroutines.flow.MutableStateFlow
 import javax.crypto.spec.SecretKeySpec
+import kotlinx.coroutines.flow.MutableStateFlow
 
 /** Deterministic connection view for Compose coverage tests. */
 internal class FakeConnectionStateView(
@@ -80,5 +80,4 @@ internal fun resetCoverageUiEnvironment() {
 
 internal fun samplePeer(name: String = "Аня") = DeviceInfo(role = Role.GUEST, name = name)
 
-internal fun sampleFailure(kind: ConnectionFailureKind = ConnectionFailureKind.OTHER, message: String = "Сбой сети") =
-    ConnectionFailure(kind = kind, message = message)
+internal fun sampleFailure(kind: ConnectionFailureKind = ConnectionFailureKind.OTHER, message: String = "Сбой сети") = ConnectionFailure(kind = kind, message = message)

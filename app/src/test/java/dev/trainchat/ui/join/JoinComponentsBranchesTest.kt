@@ -41,8 +41,12 @@ class JoinComponentsBranchesTest {
         compose.setContent {
             TrainChatTheme {
                 ManualAddressForm(
-                    manualIp = "192.168.1.10", manualAddressAllowed = true, hasPayload = true,
-                    fieldModifier = Modifier, onChange = {}, onJoin = { joined = true },
+                    manualIp = "192.168.1.10",
+                    manualAddressAllowed = true,
+                    hasPayload = true,
+                    fieldModifier = Modifier,
+                    onChange = {},
+                    onJoin = { joined = true },
                 )
             }
         }
@@ -57,8 +61,12 @@ class JoinComponentsBranchesTest {
         compose.setContent {
             TrainChatTheme {
                 ManualAddressForm(
-                    manualIp = "bad host!", manualAddressAllowed = true, hasPayload = true,
-                    fieldModifier = Modifier, onChange = {}, onJoin = {},
+                    manualIp = "bad host!",
+                    manualAddressAllowed = true,
+                    hasPayload = true,
+                    fieldModifier = Modifier,
+                    onChange = {},
+                    onJoin = {},
                 )
             }
         }
@@ -71,8 +79,12 @@ class JoinComponentsBranchesTest {
         compose.setContent {
             TrainChatTheme {
                 ManualAddressForm(
-                    manualIp = "192.168.1.10", manualAddressAllowed = false, hasPayload = true,
-                    fieldModifier = Modifier, onChange = {}, onJoin = {},
+                    manualIp = "192.168.1.10",
+                    manualAddressAllowed = false,
+                    hasPayload = true,
+                    fieldModifier = Modifier,
+                    onChange = {},
+                    onJoin = {},
                 )
             }
         }
@@ -167,8 +179,11 @@ class JoinComponentsBranchesTest {
         compose.setContent {
             TrainChatTheme {
                 JoinErrorCard(
-                    message = "Нет доступа", needsPermission = true, retryEnabled = true,
-                    onOpenSettings = { settings = true }, onRetry = { retry = true },
+                    message = "Нет доступа",
+                    needsPermission = true,
+                    retryEnabled = true,
+                    onOpenSettings = { settings = true },
+                    onRetry = { retry = true },
                 )
             }
         }
@@ -184,8 +199,11 @@ class JoinComponentsBranchesTest {
         compose.setContent {
             TrainChatTheme {
                 JoinErrorCard(
-                    message = "Отказ", needsPermission = false, retryEnabled = false,
-                    onOpenSettings = {}, onRetry = {},
+                    message = "Отказ",
+                    needsPermission = false,
+                    retryEnabled = false,
+                    onOpenSettings = {},
+                    onRetry = {},
                 )
             }
         }

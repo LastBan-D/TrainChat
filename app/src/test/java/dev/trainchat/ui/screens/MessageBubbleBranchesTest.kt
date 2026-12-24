@@ -43,9 +43,14 @@ class MessageBubbleBranchesTest {
         imageBase64: String? = null,
         reactions: Map<String, Int> = emptyMap(),
     ) = ChatMessage(
-        id = "m1", text = text, sentAtMillis = 1_700_000_000_000L,
-        isMine = isMine, status = status, senderName = senderName,
-        imageBase64 = imageBase64, reactions = reactions,
+        id = "m1",
+        text = text,
+        sentAtMillis = 1_700_000_000_000L,
+        isMine = isMine,
+        status = status,
+        senderName = senderName,
+        imageBase64 = imageBase64,
+        reactions = reactions,
     )
 
     private fun render(
@@ -84,7 +89,9 @@ class MessageBubbleBranchesTest {
         val node = compose.onNode(hasText(text)).fetchSemanticsNode()
         return if (node.config.contains(SemanticsProperties.StateDescription)) {
             node.config[SemanticsProperties.StateDescription]
-        } else null
+        } else {
+            null
+        }
     }
 
     @Test
@@ -170,8 +177,11 @@ class MessageBubbleBranchesTest {
         var reacted: String? = null
         var deleted = false
         render(
-            onCopy = { copied = true }, onEdit = { edited = true }, onRetry = { retried = true },
-            onReact = { reacted = it }, onDelete = { deleted = true },
+            onCopy = { copied = true },
+            onEdit = { edited = true },
+            onRetry = { retried = true },
+            onReact = { reacted = it },
+            onDelete = { deleted = true },
         )
         openMenu()
         compose.onNodeWithText(str(R.string.common_copy)).performClick()

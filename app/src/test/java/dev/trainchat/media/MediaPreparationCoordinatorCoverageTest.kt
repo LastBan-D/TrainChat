@@ -128,7 +128,10 @@ class MediaPreparationCoordinatorCoverageTest {
             markPlayed = {},
             resumePosition = { _, _ -> 0L },
             saveResumePosition = { _, _, _ -> },
-            resumePositionFor = { _, _, _, allow -> migrated += allow; 0L },
+            resumePositionFor = { _, _, _, allow ->
+                migrated += allow
+                0L
+            },
             saveResumePositionFor = { _, _, _, _ -> },
         ).start()
         runCurrent()
@@ -153,7 +156,10 @@ class MediaPreparationCoordinatorCoverageTest {
             scope = backgroundScope,
             isConnected = { false },
             markPlayed = {},
-            resumePosition = { _, _ -> resumes += 30_000L; 30_000L },
+            resumePosition = { _, _ ->
+                resumes += 30_000L
+                30_000L
+            },
             saveResumePosition = { _, _, pos -> saves += pos },
             playbackPosition = { 30_000L },
             playbackDuration = { 600_000L },

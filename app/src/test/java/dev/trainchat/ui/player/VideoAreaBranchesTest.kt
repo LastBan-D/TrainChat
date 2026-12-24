@@ -59,40 +59,39 @@ class VideoAreaBranchesTest {
      * looper (release() blocks waiting for its playback thread), so the UI
      * branch tests use a lightweight Player/ExoPlayer proxy instead.
      */
-    private fun fakeExoPlayer(): ExoPlayer =
-        Proxy.newProxyInstance(
-            ExoPlayer::class.java.classLoader,
-            arrayOf(ExoPlayer::class.java),
-        ) { instance, method, args ->
-            when (method.name) {
-                "getApplicationLooper" -> Looper.getMainLooper()
-                "getPlaybackState" -> Player.STATE_IDLE
-                "getPlaybackSuppressionReason" -> Player.PLAYBACK_SUPPRESSION_REASON_NONE
-                "getPlaybackParameters" -> PlaybackParameters.DEFAULT
-                "getCurrentTracks" -> Tracks.EMPTY
-                "getMediaMetadata" -> MediaMetadata.EMPTY
-                "getVideoSize" -> VideoSize.UNKNOWN
-                "getDeviceInfo" -> DeviceInfo.UNKNOWN
-                "getAvailableCommands" -> Player.Commands.EMPTY
-                "getPlayerError" -> null
-                "getVolume" -> 1f
-                "isPlaying", "isLoading", "getShuffleModeEnabled", "isPlayingAd" -> false
-                "getDuration", "getCurrentPosition", "getBufferedPosition",
-                "getContentPosition", "getTotalBufferedDuration",
-                -> 0L
-                "toString" -> "FakeExoPlayer"
-                "hashCode" -> System.identityHashCode(instance)
-                "equals" -> instance === args?.firstOrNull()
-                else -> when (method.returnType) {
-                    Boolean::class.javaPrimitiveType -> false
-                    Int::class.javaPrimitiveType -> 0
-                    Long::class.javaPrimitiveType -> 0L
-                    Float::class.javaPrimitiveType -> 0f
-                    Double::class.javaPrimitiveType -> 0.0
-                    else -> null
-                }
+    private fun fakeExoPlayer(): ExoPlayer = Proxy.newProxyInstance(
+        ExoPlayer::class.java.classLoader,
+        arrayOf(ExoPlayer::class.java),
+    ) { instance, method, args ->
+        when (method.name) {
+            "getApplicationLooper" -> Looper.getMainLooper()
+            "getPlaybackState" -> Player.STATE_IDLE
+            "getPlaybackSuppressionReason" -> Player.PLAYBACK_SUPPRESSION_REASON_NONE
+            "getPlaybackParameters" -> PlaybackParameters.DEFAULT
+            "getCurrentTracks" -> Tracks.EMPTY
+            "getMediaMetadata" -> MediaMetadata.EMPTY
+            "getVideoSize" -> VideoSize.UNKNOWN
+            "getDeviceInfo" -> DeviceInfo.UNKNOWN
+            "getAvailableCommands" -> Player.Commands.EMPTY
+            "getPlayerError" -> null
+            "getVolume" -> 1f
+            "isPlaying", "isLoading", "getShuffleModeEnabled", "isPlayingAd" -> false
+            "getDuration", "getCurrentPosition", "getBufferedPosition",
+            "getContentPosition", "getTotalBufferedDuration",
+            -> 0L
+            "toString" -> "FakeExoPlayer"
+            "hashCode" -> System.identityHashCode(instance)
+            "equals" -> instance === args?.firstOrNull()
+            else -> when (method.returnType) {
+                Boolean::class.javaPrimitiveType -> false
+                Int::class.javaPrimitiveType -> 0
+                Long::class.javaPrimitiveType -> 0L
+                Float::class.javaPrimitiveType -> 0f
+                Double::class.javaPrimitiveType -> 0.0
+                else -> null
             }
-        } as ExoPlayer
+        }
+    } as ExoPlayer
 
     private fun render(
         uri: Uri?,

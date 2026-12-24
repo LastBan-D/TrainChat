@@ -57,8 +57,7 @@ class SwitchableTransportBranchCoverageTest {
         return hostSession to guestSession
     }
 
-    private fun TestScope.hostTransport(): SwitchableTransport =
-        SwitchableTransport(backgroundScope).apply { configureLocal("host", "Host") }
+    private fun TestScope.hostTransport(): SwitchableTransport = SwitchableTransport(backgroundScope).apply { configureLocal("host", "Host") }
 
     private fun TestScope.collect(transport: SwitchableTransport): MutableList<Message> {
         val received = mutableListOf<Message>()

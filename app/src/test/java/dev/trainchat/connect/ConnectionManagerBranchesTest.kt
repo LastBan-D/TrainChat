@@ -80,8 +80,7 @@ class ConnectionManagerBranchesTest {
         hostAddress = "127.0.0.1",
     )
 
-    private suspend fun ConnectionManager.awaitPairing(): PairingPayload =
-        withTimeout(5_000) { pairing.first { it != null } }!!
+    private suspend fun ConnectionManager.awaitPairing(): PairingPayload = withTimeout(5_000) { pairing.first { it != null } }!!
 
     private suspend fun ConnectionManager.awaitStatus(expected: ConnectionStatus) {
         withTimeout(5_000) { status.first { it == expected } }

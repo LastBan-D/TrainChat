@@ -316,8 +316,7 @@ class SettingsScreenExtraBranchesTest {
     }
 
     private class FakeCipher : RoomHistoryCipher {
-        override fun encrypt(plain: ByteArray): ByteArray =
-            ByteArray(28) { 0x5A } + plain.map { (it.toInt() xor 0x5A).toByte() }
+        override fun encrypt(plain: ByteArray): ByteArray = ByteArray(28) { 0x5A } + plain.map { (it.toInt() xor 0x5A).toByte() }
 
         override fun decrypt(bytes: ByteArray): ByteArray {
             if (bytes.isEmpty() || bytes[0] != 0x5A.toByte()) {

@@ -72,41 +72,40 @@ class PlayerScreenBranchesTest {
      * on CI, so PlayerScreen must receive a lightweight proxy through the
      * process-wide PlaybackController seam.
      */
-    private fun fakeExoPlayer(): ExoPlayer =
-        Proxy.newProxyInstance(
-            ExoPlayer::class.java.classLoader,
-            arrayOf(ExoPlayer::class.java),
-        ) { instance, method, args ->
-            when (method.name) {
-                "getApplicationLooper" -> Looper.getMainLooper()
-                "getPlaybackState" -> Player.STATE_IDLE
-                "getPlaybackSuppressionReason" -> Player.PLAYBACK_SUPPRESSION_REASON_NONE
-                "getPlaybackParameters" -> PlaybackParameters.DEFAULT
-                "getCurrentTracks" -> Tracks.EMPTY
-                "getMediaMetadata" -> MediaMetadata.EMPTY
-                "getVideoSize" -> VideoSize.UNKNOWN
-                "getDeviceInfo" -> DeviceInfo.UNKNOWN
-                "getAvailableCommands" -> Player.Commands.EMPTY
-                "getPlayerError" -> null
-                "getVolume" -> 1f
-                "isReleased" -> false
-                "isPlaying", "isLoading", "getShuffleModeEnabled", "isPlayingAd" -> false
-                "getDuration", "getCurrentPosition", "getBufferedPosition",
-                "getContentPosition", "getTotalBufferedDuration",
-                -> 0L
-                "toString" -> "PlayerScreenFakeExoPlayer"
-                "hashCode" -> System.identityHashCode(instance)
-                "equals" -> instance === args?.firstOrNull()
-                else -> when (method.returnType) {
-                    Boolean::class.javaPrimitiveType -> false
-                    Int::class.javaPrimitiveType -> 0
-                    Long::class.javaPrimitiveType -> 0L
-                    Float::class.javaPrimitiveType -> 0f
-                    Double::class.javaPrimitiveType -> 0.0
-                    else -> null
-                }
+    private fun fakeExoPlayer(): ExoPlayer = Proxy.newProxyInstance(
+        ExoPlayer::class.java.classLoader,
+        arrayOf(ExoPlayer::class.java),
+    ) { instance, method, args ->
+        when (method.name) {
+            "getApplicationLooper" -> Looper.getMainLooper()
+            "getPlaybackState" -> Player.STATE_IDLE
+            "getPlaybackSuppressionReason" -> Player.PLAYBACK_SUPPRESSION_REASON_NONE
+            "getPlaybackParameters" -> PlaybackParameters.DEFAULT
+            "getCurrentTracks" -> Tracks.EMPTY
+            "getMediaMetadata" -> MediaMetadata.EMPTY
+            "getVideoSize" -> VideoSize.UNKNOWN
+            "getDeviceInfo" -> DeviceInfo.UNKNOWN
+            "getAvailableCommands" -> Player.Commands.EMPTY
+            "getPlayerError" -> null
+            "getVolume" -> 1f
+            "isReleased" -> false
+            "isPlaying", "isLoading", "getShuffleModeEnabled", "isPlayingAd" -> false
+            "getDuration", "getCurrentPosition", "getBufferedPosition",
+            "getContentPosition", "getTotalBufferedDuration",
+            -> 0L
+            "toString" -> "PlayerScreenFakeExoPlayer"
+            "hashCode" -> System.identityHashCode(instance)
+            "equals" -> instance === args?.firstOrNull()
+            else -> when (method.returnType) {
+                Boolean::class.javaPrimitiveType -> false
+                Int::class.javaPrimitiveType -> 0
+                Long::class.javaPrimitiveType -> 0L
+                Float::class.javaPrimitiveType -> 0f
+                Double::class.javaPrimitiveType -> 0.0
+                else -> null
             }
-        } as ExoPlayer
+        }
+    } as ExoPlayer
 
     @Before
     fun setUp() {
@@ -220,8 +219,10 @@ class PlayerScreenBranchesTest {
     @Test
     fun `selected movie with mismatched peer media renders named mismatch banner`() {
         MovieSelectionStore.select(
-            android.net.Uri.parse("content://movie/1"), "Наш фильм",
-            MediaInfo(name = "Наш фильм", sha256 = "a".repeat(64)), "rev1",
+            android.net.Uri.parse("content://movie/1"),
+            "Наш фильм",
+            MediaInfo(name = "Наш фильм", sha256 = "a".repeat(64)),
+            "rev1",
         )
         val connection = FakeConnectionStateView(
             status = ConnectionStatus.Connected,

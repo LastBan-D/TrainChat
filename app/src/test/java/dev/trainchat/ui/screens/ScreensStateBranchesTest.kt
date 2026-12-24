@@ -277,8 +277,13 @@ class ScreensStateBranchesTest {
         compose.setContent {
             TrainChatTheme {
                 HomeScreen(
-                    onCreateRoom = {}, onJoinRoom = {}, onLibrary = {}, onRooms = {},
-                    onWatch = {}, onOpenChat = {}, onRestoreSession = { restored = true },
+                    onCreateRoom = {},
+                    onJoinRoom = {},
+                    onLibrary = {},
+                    onRooms = {},
+                    onWatch = {},
+                    onOpenChat = {},
+                    onRestoreSession = { restored = true },
                     state = holder,
                 )
             }
@@ -302,8 +307,12 @@ class ScreensStateBranchesTest {
         compose.setContent {
             TrainChatTheme {
                 HomeScreen(
-                    onCreateRoom = {}, onJoinRoom = {}, onLibrary = {}, onRooms = {},
-                    onWatch = { watchClicked = true }, onOpenChat = { chatClicked = true },
+                    onCreateRoom = {},
+                    onJoinRoom = {},
+                    onLibrary = {},
+                    onRooms = {},
+                    onWatch = { watchClicked = true },
+                    onOpenChat = { chatClicked = true },
                     onRestoreSession = {},
                     state = holder,
                 )
@@ -416,12 +425,21 @@ class ScreensStateBranchesTest {
         var openedPlayer = false
         val movies = listOf(
             LibraryMovie(
-                uri = "content://media/external/video/media/1", name = "Матрица", addedAt = 100L, lastPlayedAt = 500L,
-                sha256 = "aaa", accessLost = false, sizeBytes = 1_000_000L, durationMs = 6_000_000L,
+                uri = "content://media/external/video/media/1",
+                name = "Матрица",
+                addedAt = 100L,
+                lastPlayedAt = 500L,
+                sha256 = "aaa",
+                accessLost = false,
+                sizeBytes = 1_000_000L,
+                durationMs = 6_000_000L,
             ),
             LibraryMovie(
-                uri = "content://movie/2", name = "Призрак", addedAt = 200L,
-                sha256 = "bbb", accessLost = true,
+                uri = "content://movie/2",
+                name = "Призрак",
+                addedAt = 200L,
+                sha256 = "bbb",
+                accessLost = true,
             ),
         )
         MediaLibraryStore.addAll(movies)

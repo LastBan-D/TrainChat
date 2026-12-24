@@ -357,8 +357,7 @@ class ChatDockExtraBranchesTest {
             return true
         }
 
-        override fun findRetryableMine(roomId: String, sinceMillis: Long, recipientKey: String?): List<ChatMessage> =
-            rooms[roomId].orEmpty().filter { it.isMine && it.status != MessageStatus.Read }
+        override fun findRetryableMine(roomId: String, sinceMillis: Long, recipientKey: String?): List<ChatMessage> = rooms[roomId].orEmpty().filter { it.isMine && it.status != MessageStatus.Read }
     }
 
     private companion object {

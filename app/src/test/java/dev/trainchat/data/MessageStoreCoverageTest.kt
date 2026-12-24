@@ -552,6 +552,5 @@ class MessageStoreCoverageTest {
         assertTrue(saveLines.single().contains("AEADBadTagException"))
     }
 
-    private fun encodeStored(roomId: String, messages: List<ChatMessage>, schemaVersion: Int = CURRENT_HISTORY_SCHEMA): StoredHistory =
-        StoredHistory(roomId = roomId, messages = messages, schemaVersion = schemaVersion)
+    private fun encodeStored(roomId: String, messages: List<ChatMessage>, schemaVersion: Int = CURRENT_HISTORY_SCHEMA): StoredHistory = StoredHistory(roomId = roomId, messages = messages, schemaVersion = schemaVersion)
 }

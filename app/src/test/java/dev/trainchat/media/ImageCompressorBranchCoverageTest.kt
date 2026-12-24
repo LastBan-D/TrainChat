@@ -89,7 +89,8 @@ class ImageCompressorBranchCoverageTest {
         )
         val payload = exifHeader + tiff
         val app1 = byteArrayOf(
-            0xFF.toByte(), 0xE1.toByte(),
+            0xFF.toByte(),
+            0xE1.toByte(),
             ((payload.size + 2) ushr 8).toByte(),
             ((payload.size + 2) and 0xFF).toByte(),
         ) + payload

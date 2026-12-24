@@ -72,8 +72,7 @@ class ChatRepositoryBranchCoverageTest {
         var onSavePending: ((String, PendingChanges) -> Boolean?)? = null
         var onMarkAllRead: (() -> Unit)? = null
 
-        private fun records(roomId: String): MutableList<ChatMessage> =
-            rooms.getOrPut(roomId) { mutableListOf() }
+        private fun records(roomId: String): MutableList<ChatMessage> = rooms.getOrPut(roomId) { mutableListOf() }
 
         override fun load(roomId: String): List<ChatMessage> = records(roomId).toList()
 
@@ -123,8 +122,7 @@ class ChatRepositoryBranchCoverageTest {
             )
         }
 
-        override fun findById(roomId: String, id: String): ChatMessage? =
-            rooms[roomId]?.firstOrNull { it.id == id }
+        override fun findById(roomId: String, id: String): ChatMessage? = rooms[roomId]?.firstOrNull { it.id == id }
 
         override fun upsertMessages(roomId: String, messages: List<ChatMessage>): Boolean {
             if (failWrites) return false
@@ -146,7 +144,9 @@ class ChatRepositoryBranchCoverageTest {
             onMarkAllRead?.invoke()
             if (failMarkAllRead) return false
             records(roomId).replaceAll { message ->
-                if (!message.isMine && !message.isSystem && message.status != MessageStatus.Read &&
+                if (!message.isMine &&
+                    !message.isSystem &&
+                    message.status != MessageStatus.Read &&
                     !message.imagePending
                 ) {
                     message.copy(status = MessageStatus.Read)
@@ -162,11 +162,11 @@ class ChatRepositoryBranchCoverageTest {
             return super.markRead(roomId, ids)
         }
 
-        override fun findRetryableMine(roomId: String, sinceMillis: Long, recipientKey: String?): List<ChatMessage> =
-            records(roomId).filter {
-                it.isMine && it.status != MessageStatus.Read &&
-                    (it.sentAtMillis >= sinceMillis || (recipientKey != null && it.recipientKey == recipientKey))
-            }
+        override fun findRetryableMine(roomId: String, sinceMillis: Long, recipientKey: String?): List<ChatMessage> = records(roomId).filter {
+            it.isMine &&
+                it.status != MessageStatus.Read &&
+                (it.sentAtMillis >= sinceMillis || (recipientKey != null && it.recipientKey == recipientKey))
+        }
 
         override fun findReadReceiptTargets(roomId: String): List<Pair<String, String>> = storedReadTargets
 
@@ -197,8 +197,7 @@ class ChatRepositoryBranchCoverageTest {
 
         override fun load(roomId: String): List<ChatMessage> = rooms[roomId].orEmpty()
 
-        override fun loadOutcome(roomId: String): HistoryLoad =
-            if (failLoad) HistoryLoad.Error else super.loadOutcome(roomId)
+        override fun loadOutcome(roomId: String): HistoryLoad = if (failLoad) HistoryLoad.Error else super.loadOutcome(roomId)
 
         override fun save(roomId: String, messages: List<ChatMessage>): Boolean {
             if (failSave) return false

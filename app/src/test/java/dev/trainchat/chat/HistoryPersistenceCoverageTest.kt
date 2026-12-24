@@ -56,7 +56,9 @@ class HistoryPersistenceCoverageTest {
         reactions = reactions,
     )
 
-    private open class CoverageStore : PagedMessageStore, StoredUnreadMetadata {
+    private open class CoverageStore :
+        PagedMessageStore,
+        StoredUnreadMetadata {
         override var supportsPaging: Boolean = true
         val records = mutableMapOf<String, MutableList<ChatMessage>>()
         var pending: PendingChanges = PendingChanges()
@@ -170,8 +172,7 @@ class HistoryPersistenceCoverageTest {
             )
         }
 
-        override fun findById(roomId: String, id: String): ChatMessage? =
-            records[roomId]?.firstOrNull { it.id == id }
+        override fun findById(roomId: String, id: String): ChatMessage? = records[roomId]?.firstOrNull { it.id == id }
 
         override fun upsertMessages(roomId: String, messages: List<ChatMessage>): Boolean {
             if (failUpsert) throw IllegalStateException("upsert failed")
@@ -206,8 +207,7 @@ class HistoryPersistenceCoverageTest {
             return super.markRead(roomId, ids)
         }
 
-        override fun findRetryableMine(roomId: String, sinceMillis: Long, recipientKey: String?): List<ChatMessage> =
-            records[roomId].orEmpty().filter { it.isMine }
+        override fun findRetryableMine(roomId: String, sinceMillis: Long, recipientKey: String?): List<ChatMessage> = records[roomId].orEmpty().filter { it.isMine }
 
         override fun unreadCount(roomId: String): Int? = unreadCountOverride
 

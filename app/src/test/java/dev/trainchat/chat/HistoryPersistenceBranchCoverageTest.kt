@@ -60,7 +60,9 @@ class HistoryPersistenceBranchCoverageTest {
         reactionKeys = reactionKeys,
     )
 
-    private open class CoverageStore : PagedMessageStore, StoredUnreadMetadata {
+    private open class CoverageStore :
+        PagedMessageStore,
+        StoredUnreadMetadata {
         override var supportsPaging: Boolean = true
         val records = mutableMapOf<String, MutableList<ChatMessage>>()
         var pending: PendingChanges = PendingChanges()
@@ -188,8 +190,7 @@ class HistoryPersistenceBranchCoverageTest {
             )
         }
 
-        override fun findById(roomId: String, id: String): ChatMessage? =
-            records[roomId]?.firstOrNull { it.id == id }
+        override fun findById(roomId: String, id: String): ChatMessage? = records[roomId]?.firstOrNull { it.id == id }
 
         override fun upsertMessages(roomId: String, messages: List<ChatMessage>): Boolean {
             if (failUpsert) throw IllegalStateException("upsert failed")
@@ -210,7 +211,9 @@ class HistoryPersistenceBranchCoverageTest {
         override fun markAllRead(roomId: String): Boolean {
             if (failMarkAllRead) throw IllegalStateException("markAllRead failed")
             records[roomId]?.replaceAll { message ->
-                if (!message.isMine && !message.isSystem && message.status != MessageStatus.Read &&
+                if (!message.isMine &&
+                    !message.isSystem &&
+                    message.status != MessageStatus.Read &&
                     !message.imagePending
                 ) {
                     message.copy(status = MessageStatus.Read)
@@ -226,8 +229,7 @@ class HistoryPersistenceBranchCoverageTest {
             return super.markRead(roomId, ids)
         }
 
-        override fun findRetryableMine(roomId: String, sinceMillis: Long, recipientKey: String?): List<ChatMessage> =
-            records[roomId].orEmpty().filter { it.isMine }
+        override fun findRetryableMine(roomId: String, sinceMillis: Long, recipientKey: String?): List<ChatMessage> = records[roomId].orEmpty().filter { it.isMine }
 
         override fun unreadCount(roomId: String): Int? = unreadCountOverride
 

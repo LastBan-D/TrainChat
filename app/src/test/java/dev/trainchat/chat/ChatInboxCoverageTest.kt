@@ -104,8 +104,7 @@ class ChatInboxCoverageTest {
         override fun isCurrentSession(session: ChatSessionSnapshot): Boolean = harness.currentSession &&
             session == harness.session
 
-        override suspend fun findMessage(session: ChatSessionSnapshot, id: String): ChatMessage? =
-            records.firstOrNull { it.id == id }
+        override suspend fun findMessage(session: ChatSessionSnapshot, id: String): ChatMessage? = records.firstOrNull { it.id == id }
 
         override suspend fun append(session: ChatSessionSnapshot, message: ChatMessage): Boolean {
             if (!appendResult) return false
@@ -594,18 +593,24 @@ class ChatInboxCoverageTest {
     @Test
     fun `duplicate and limit reactions are rejected`() = runTest {
         val h = harness().apply { start() }
-        h.host.seed(peerMessage(
-            reactionKeys = listOf("peer|m1|👍"),
-            reactions = mapOf("👍" to 1),
-        ))
-        h.host.seed(peerMessage(
-            id = "full-keys",
-            reactionKeys = (0 until ChatRepository.MAX_REACTION_KEYS - 1).map { "k$it" } + "peer|full-keys|🎉",
-        ))
-        h.host.seed(peerMessage(
-            id = "full-counts",
-            reactions = (0 until ChatRepository.MAX_REACTION_KEYS).associate { "e$it" to 1 },
-        ))
+        h.host.seed(
+            peerMessage(
+                reactionKeys = listOf("peer|m1|👍"),
+                reactions = mapOf("👍" to 1),
+            ),
+        )
+        h.host.seed(
+            peerMessage(
+                id = "full-keys",
+                reactionKeys = (0 until ChatRepository.MAX_REACTION_KEYS - 1).map { "k$it" } + "peer|full-keys|🎉",
+            ),
+        )
+        h.host.seed(
+            peerMessage(
+                id = "full-counts",
+                reactions = (0 until ChatRepository.MAX_REACTION_KEYS).associate { "e$it" to 1 },
+            ),
+        )
 
         h.deliver(Reaction(messageId = "m1", emoji = "👍", senderId = "peer"))
         h.deliver(Reaction(messageId = "full-keys", emoji = "🎉", senderId = "peer"))

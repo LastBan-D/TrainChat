@@ -76,11 +76,13 @@ class ChatRepositoryExtraCoverageTest {
         }
 
         override fun load(roomId: String): List<ChatMessage> = records(roomId).toList()
-        override fun loadOutcome(roomId: String): HistoryLoad =
-            openOutcome ?: if (failLoad) HistoryLoad.Error else super.loadOutcome(roomId)
+        override fun loadOutcome(roomId: String): HistoryLoad = openOutcome ?: if (failLoad) HistoryLoad.Error else super.loadOutcome(roomId)
         override fun save(roomId: String, messages: List<ChatMessage>): Boolean {
             if (failWrites) return false
-            records(roomId).apply { clear(); addAll(messages) }
+            records(roomId).apply {
+                clear()
+                addAll(messages)
+            }
             return true
         }
         override fun clear(): Boolean = true
@@ -136,12 +138,13 @@ class ChatRepositoryExtraCoverageTest {
             }
             return updated.isEmpty() || upsertMessages(roomId, updated)
         }
-        override fun findRetryableMine(roomId: String, sinceMillis: Long, recipientKey: String?): List<ChatMessage> =
-            records(roomId).filter {
-                it.isMine && it.status != MessageStatus.Read && (
+        override fun findRetryableMine(roomId: String, sinceMillis: Long, recipientKey: String?): List<ChatMessage> = records(roomId).filter {
+            it.isMine &&
+                it.status != MessageStatus.Read &&
+                (
                     it.sentAtMillis >= sinceMillis || (recipientKey != null && it.recipientKey == recipientKey)
                     )
-            }
+        }
         override fun findReadReceiptTargets(roomId: String): List<Pair<String, String>> = storedReadTargets
         override fun unreadCount(roomId: String): Int? = unreadCountResult
         override fun loadPendingChanges(roomId: String): PendingChanges = pending ?: PendingChanges()

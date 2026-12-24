@@ -229,6 +229,7 @@ class AppNavHostBranchCoverageTest {
         val request = JoinRequest(DeviceInfo(role = Role.GUEST, name = peerName))
         val approvalField = ConnectionManager::class.java.getDeclaredField("peerApproval").apply { isAccessible = true }
         val approval = approvalField.get(AppGraph.connection)
+
         @Suppress("UNCHECKED_CAST")
         val requestFlow = approval.javaClass.getDeclaredField("request").apply { isAccessible = true }
             .get(approval) as MutableStateFlow<JoinRequest?>

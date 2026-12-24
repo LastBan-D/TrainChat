@@ -68,28 +68,44 @@ class SigningAndVerifierCoverageTest {
 
     private fun verifyWithDomain(domain: String, message: Message): Boolean = when (message) {
         is ChatMessageWire -> MessageSigner.verify(
-            message.senderKey.orEmpty(), canonicalPayload(domain, message), message.signature,
+            message.senderKey.orEmpty(),
+            canonicalPayload(domain, message),
+            message.signature,
         )
         is ChatEdit -> MessageSigner.verify(
-            message.senderKey.orEmpty(), canonicalPayload(domain, message), message.signature,
+            message.senderKey.orEmpty(),
+            canonicalPayload(domain, message),
+            message.signature,
         )
         is ChatDelete -> MessageSigner.verify(
-            message.senderKey.orEmpty(), canonicalPayload(domain, message), message.signature,
+            message.senderKey.orEmpty(),
+            canonicalPayload(domain, message),
+            message.signature,
         )
         is Reaction -> MessageSigner.verify(
-            message.senderKey.orEmpty(), canonicalPayload(domain, message), message.signature,
+            message.senderKey.orEmpty(),
+            canonicalPayload(domain, message),
+            message.signature,
         )
         is ChatImageChunk -> MessageSigner.verify(
-            message.senderKey.orEmpty(), canonicalPayload(domain, message), message.signature,
+            message.senderKey.orEmpty(),
+            canonicalPayload(domain, message),
+            message.signature,
         )
         is ChatAck -> MessageSigner.verify(
-            message.senderKey.orEmpty(), canonicalPayload(domain, message), message.signature,
+            message.senderKey.orEmpty(),
+            canonicalPayload(domain, message),
+            message.signature,
         )
         is PlaybackCommand -> MessageSigner.verify(
-            message.senderKey.orEmpty(), canonicalPayload(domain, message), message.signature,
+            message.senderKey.orEmpty(),
+            canonicalPayload(domain, message),
+            message.signature,
         )
         is MediaUpdate -> MessageSigner.verify(
-            message.senderKey.orEmpty(), canonicalPayload(domain, message), message.signature,
+            message.senderKey.orEmpty(),
+            canonicalPayload(domain, message),
+            message.signature,
         )
         else -> false
     }
@@ -159,11 +175,22 @@ class SigningAndVerifierCoverageTest {
                 info = peerInfo,
             )
             val wire = ChatMessageWire(
-                id = "m1", text = "hello", sentAtMillis = 1_000L,
-                senderId = "alice", senderKey = localKey,
-                signature = SoftwareDeviceIdentity.sign(canonicalPayload(domain, ChatMessageWire(
-                    id = "m1", text = "hello", sentAtMillis = 1_000L, senderId = "alice",
-                ))),
+                id = "m1",
+                text = "hello",
+                sentAtMillis = 1_000L,
+                senderId = "alice",
+                senderKey = localKey,
+                signature = SoftwareDeviceIdentity.sign(
+                    canonicalPayload(
+                        domain,
+                        ChatMessageWire(
+                            id = "m1",
+                            text = "hello",
+                            sentAtMillis = 1_000L,
+                            senderId = "alice",
+                        ),
+                    ),
+                ),
             )
 
             assertFalse(verifier.verifyFromPeer(peer, Ping(1L, 2L), domain))
@@ -184,7 +211,11 @@ class SigningAndVerifierCoverageTest {
         val verifier = SignedMessageVerifier()
         val host = DeviceInfo(role = Role.HOST, name = "Host", id = "host", signingKey = localKey)
         val wire = ChatMessageWire(
-            id = "m1", text = "hello", sentAtMillis = 1_000L, senderId = "guest", senderKey = localKey,
+            id = "m1",
+            text = "hello",
+            sentAtMillis = 1_000L,
+            senderId = "guest",
+            senderKey = localKey,
         )
         val signed = wire.copy(signature = SoftwareDeviceIdentity.sign(canonicalPayload(domain, wire)))
 
@@ -203,7 +234,11 @@ class SigningAndVerifierCoverageTest {
         val verifier = SignedMessageVerifier()
         val host = DeviceInfo(role = Role.HOST, name = "Host", id = "host", signingKey = localKey)
         val wire = ChatMessageWire(
-            id = "m1", text = "hello", sentAtMillis = 1_000L, senderId = "guest", senderKey = localKey,
+            id = "m1",
+            text = "hello",
+            sentAtMillis = 1_000L,
+            senderId = "guest",
+            senderKey = localKey,
         )
         val legacySigned = wire.copy(signature = SoftwareDeviceIdentity.sign(canonicalPayload(legacyDomain, wire)))
 
@@ -216,7 +251,11 @@ class SigningAndVerifierCoverageTest {
         val verifier = SignedMessageVerifier()
         val host = DeviceInfo(role = Role.HOST, name = "Host", id = "host", signingKey = localKey)
         val hostWire = ChatMessageWire(
-            id = "m1", text = "hello", sentAtMillis = 1_000L, senderId = "host", senderKey = localKey,
+            id = "m1",
+            text = "hello",
+            sentAtMillis = 1_000L,
+            senderId = "host",
+            senderKey = localKey,
         )
         val signed = hostWire.copy(signature = SoftwareDeviceIdentity.sign(canonicalPayload(domain, hostWire)))
 
@@ -236,7 +275,11 @@ class SigningAndVerifierCoverageTest {
             Base64.getEncoder().encodeToString(sign())
         }
         val guestA = ChatMessageWire(
-            id = "m2", text = "hi", sentAtMillis = 1_000L, senderId = "guest", senderKey = localKey,
+            id = "m2",
+            text = "hi",
+            sentAtMillis = 1_000L,
+            senderId = "guest",
+            senderKey = localKey,
         )
         val signedGuestA = guestA.copy(signature = SoftwareDeviceIdentity.sign(canonicalPayload(domain, guestA)))
         val guestB = guestA.copy(senderKey = otherKey)
@@ -257,7 +300,11 @@ class SigningAndVerifierCoverageTest {
         val verifier = SignedMessageVerifier()
         val host = DeviceInfo(role = Role.HOST, name = "Host", id = "host", signingKey = localKey)
         val hostWire = ChatMessageWire(
-            id = "m1", text = "hello", sentAtMillis = 1_000L, senderId = "host", senderKey = localKey,
+            id = "m1",
+            text = "hello",
+            sentAtMillis = 1_000L,
+            senderId = "host",
+            senderKey = localKey,
         )
         val legacySigned = hostWire.copy(signature = SoftwareDeviceIdentity.sign(canonicalPayload(legacyDomain, hostWire)))
 

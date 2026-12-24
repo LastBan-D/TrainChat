@@ -104,8 +104,7 @@ class MessageStoreBranchCoverageTest {
         .digest(value.toByteArray(Charsets.UTF_8))
         .joinToString("") { "%02x".format(it.toInt() and 0xFF) }
 
-    private fun roomManifestFile(room: String): File =
-        File(File(roomDirectory, "room-${digest(room)}"), "manifest.enc")
+    private fun roomManifestFile(room: String): File = File(File(roomDirectory, "room-${digest(room)}"), "manifest.enc")
 
     private fun seedBounded(room: String, messages: List<ChatMessage>): FakeCipher {
         val cipher = FakeCipher()

@@ -201,8 +201,7 @@ class PlaybackSyncEventsCoverageTest {
         return uri.toString() to MovieSelectionStore.contentGeneration.value
     }
 
-    private fun positionInfo(positionMs: Long): Player.PositionInfo =
-        Player.PositionInfo(null, 0, null, 0, positionMs, positionMs, -1, -1)
+    private fun positionInfo(positionMs: Long): Player.PositionInfo = Player.PositionInfo(null, 0, null, 0, positionMs, positionMs, -1, -1)
 
     @Test
     fun `host play events publish anchors with current intent and position`() = runTest {
