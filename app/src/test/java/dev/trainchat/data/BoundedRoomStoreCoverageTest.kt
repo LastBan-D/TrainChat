@@ -19,6 +19,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
+@Suppress("LargeClass")
 class BoundedRoomStoreCoverageTest {
     @get:Rule
     val folder = TemporaryFolder()
@@ -154,8 +155,10 @@ class BoundedRoomStoreCoverageTest {
 
     private fun readPlain(file: File, cipher: TestCipher): String = cipher.decrypt(file.readBytes()).toString(Charsets.UTF_8)
 
-    private fun rootManifest(room: String, cipher: TestCipher): RoomManifest =
-        json.decodeFromString(readPlain(File(roomDir(room), "manifest.enc"), cipher))
+    private fun rootManifest(room: String, cipher: TestCipher): RoomManifest {
+        val plain = readPlain(File(roomDir(room), "manifest.enc"), cipher)
+        return json.decodeFromString(plain)
+    }
 
     private fun writeRootManifest(room: String, cipher: TestCipher, manifest: RoomManifest) {
         writePlain(File(roomDir(room), "manifest.enc"), json.encodeToString(manifest), cipher)
@@ -163,20 +166,26 @@ class BoundedRoomStoreCoverageTest {
 
     private fun shardFile(room: String, ref: IndexShardRef): File = File(roomDir(room), "index-${ref.id}.enc")
 
-    private fun readShard(room: String, ref: IndexShardRef, cipher: TestCipher): StoredIndexShard =
-        json.decodeFromString(readPlain(shardFile(room, ref), cipher))
+    private fun readShard(room: String, ref: IndexShardRef, cipher: TestCipher): StoredIndexShard {
+        val plain = readPlain(shardFile(room, ref), cipher)
+        return json.decodeFromString(plain)
+    }
 
     private fun writeShard(room: String, cipher: TestCipher, ref: IndexShardRef, shard: StoredIndexShard) {
         writePlain(shardFile(room, ref), json.encodeToString(shard), cipher)
     }
 
-    private fun entries(room: String, cipher: TestCipher): List<IndexEntry> =
-        rootManifest(room, cipher).indexShards.flatMap { readShard(room, it, cipher).entries }
+    private fun entries(room: String, cipher: TestCipher): List<IndexEntry> {
+        val manifest = rootManifest(room, cipher)
+        return manifest.indexShards.flatMap { readShard(room, it, cipher).entries }
+    }
 
     private fun chunkFile(room: String, chunkId: String): File = File(roomDir(room), "chunk-$chunkId.enc")
 
-    private fun readChunk(room: String, chunkId: String, cipher: TestCipher): StoredChunk =
-        json.decodeFromString(readPlain(chunkFile(room, chunkId), cipher))
+    private fun readChunk(room: String, chunkId: String, cipher: TestCipher): StoredChunk {
+        val plain = readPlain(chunkFile(room, chunkId), cipher)
+        return json.decodeFromString(plain)
+    }
 
     private fun writeChunk(room: String, chunkId: String, cipher: TestCipher, chunk: StoredChunk) {
         writePlain(chunkFile(room, chunkId), json.encodeToString(chunk), cipher)

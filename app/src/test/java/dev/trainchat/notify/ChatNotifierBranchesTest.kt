@@ -58,10 +58,10 @@ class ChatNotifierBranchesTest {
     )
 
     @Suppress("DEPRECATION")
-    private fun messageBodies(notification: Notification): List<String> =
-        notification.extras.getParcelableArray(Notification.EXTRA_MESSAGES)
-        .orEmpty()
-        .map { (it as Bundle).getCharSequence("text").toString() }
+    private fun messageBodies(notification: Notification): List<String> {
+        val extras = notification.extras.getParcelableArray(Notification.EXTRA_MESSAGES)
+        return extras.orEmpty().map { (it as Bundle).getCharSequence("text").toString() }
+    }
 
     @Test
     fun `show text mode uses private messaging style with reply action and photo fallback`() {

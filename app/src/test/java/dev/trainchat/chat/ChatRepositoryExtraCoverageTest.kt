@@ -76,8 +76,10 @@ class ChatRepositoryExtraCoverageTest {
         }
 
         override fun load(roomId: String): List<ChatMessage> = records(roomId).toList()
-        override fun loadOutcome(roomId: String): HistoryLoad =
-            openOutcome ?: if (failLoad) HistoryLoad.Error else super.loadOutcome(roomId)
+        override fun loadOutcome(roomId: String): HistoryLoad {
+            if (openOutcome != null) return openOutcome
+            return if (failLoad) HistoryLoad.Error else super.loadOutcome(roomId)
+        }
         override fun save(roomId: String, messages: List<ChatMessage>): Boolean {
             if (failWrites) return false
             records(roomId).apply {

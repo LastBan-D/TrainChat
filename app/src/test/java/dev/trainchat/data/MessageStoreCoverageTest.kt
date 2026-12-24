@@ -45,6 +45,7 @@ class MessageStoreCoverageTest {
         folder.root.deleteRecursively()
     }
 
+    @Suppress("NestedBlockDepth")
     private fun resetSaveFailureThrottle() {
         val classes = listOfNotNull(
             EncryptedMessageStore::class.java,

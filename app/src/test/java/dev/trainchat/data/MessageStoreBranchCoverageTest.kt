@@ -112,6 +112,7 @@ class MessageStoreBranchCoverageTest {
         return cipher
     }
 
+    @Suppress("NestedBlockDepth")
     private fun updateSaveThrottle(last: Long?, suppressed: Int?) {
         val classes = listOfNotNull(
             EncryptedMessageStore::class.java,

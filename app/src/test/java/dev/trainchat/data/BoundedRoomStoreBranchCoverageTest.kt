@@ -130,8 +130,10 @@ class BoundedRoomStoreBranchCoverageTest {
 
     private fun readPlain(file: File, cipher: TestCipher): String = cipher.decrypt(file.readBytes()).toString(Charsets.UTF_8)
 
-    private fun rootManifest(room: String, cipher: TestCipher): RoomManifest =
-        json.decodeFromString(readPlain(File(roomDir(room), "manifest.enc"), cipher))
+    private fun rootManifest(room: String, cipher: TestCipher): RoomManifest {
+        val plain = readPlain(File(roomDir(room), "manifest.enc"), cipher)
+        return json.decodeFromString(plain)
+    }
 
     private fun writeRootManifest(room: String, cipher: TestCipher, manifest: RoomManifest) {
         writePlain(File(roomDir(room), "manifest.enc"), json.encodeToString(manifest), cipher)
@@ -172,8 +174,10 @@ class BoundedRoomStoreBranchCoverageTest {
         pendingImage = pendingImage,
     )
 
-    private fun chunkFiles(room: String): List<File> =
-        roomDir(room).listFiles().orEmpty().filter { it.name.startsWith("chunk-") && it.name.endsWith(".enc") }
+    private fun chunkFiles(room: String): List<File> {
+        val files = roomDir(room).listFiles().orEmpty()
+        return files.filter { it.name.startsWith("chunk-") && it.name.endsWith(".enc") }
+    }
 
     @Test
     fun `unknown room returns empty from openLatest loadAll and loadOlder without creating storage`() {

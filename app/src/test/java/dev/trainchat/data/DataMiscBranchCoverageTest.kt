@@ -104,8 +104,10 @@ class DataMiscBranchCoverageTest {
         )
     }
 
-    private fun readHeader(text: String): LegacyDocument =
-        LegacyHistoryReader(json, ByteArrayInputStream(text.toByteArray(Charsets.UTF_8))).readHeaderOnly()
+    private fun readHeader(text: String): LegacyDocument {
+        val input = ByteArrayInputStream(text.toByteArray(Charsets.UTF_8))
+        return LegacyHistoryReader(json, input).readHeaderOnly()
+    }
 
     private fun readDocument(text: String): Pair<LegacyDocument, List<ChatMessage>> {
         val collected = mutableListOf<ChatMessage>()
