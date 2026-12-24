@@ -195,7 +195,11 @@ class MovieSelectionCoordinatorBranchCoverageTest {
         MovieSelectionStore.select(uri, "A", contentRevision = "rev-1")
         SettingsStore.movieUri = key
         val gate = CompletableDeferred<String>()
-        val coordinator = coordinator(readSha = { gate.await() })
+        var reads = 0
+        val coordinator = coordinator(readSha = {
+            reads++
+            if (reads == 1) gate.await() else "fresh-hash"
+        })
 
         coordinator.ensureMovieSha(uri, force = true)
         runCurrent()
@@ -203,12 +207,16 @@ class MovieSelectionCoordinatorBranchCoverageTest {
         gate.complete("stale-hash")
         runCurrent()
 
-        assertNull(MediaLibraryStore.movies.value.single().sha256)
-        assertNull(MovieSelectionStore.info.value?.sha256)
+        assertEquals("stale read must be retried once", 2, reads)
+        assertEquals("fresh-hash", MediaLibraryStore.movies.value.single().sha256)
+        assertEquals("fresh-hash", MovieSelectionStore.info.value?.sha256)
 
+        MovieSelectionStore.clear()
+        MovieSelectionStore.select(uri, "A", contentRevision = "rev-2")
+        SettingsStore.movieUri = key
         val cachedGate = CompletableDeferred<String>()
         val cached = coordinator(readSha = { cachedGate.await() })
-        cached.ensureMovieSha(uri)
+        cached.ensureMovieSha(uri, force = true)
         runCurrent()
         MediaLibraryStore.addAll(
             listOf(LibraryMovie(key, "A", addedAt = 2, contentRevision = "rev-1", sha256 = "cached")),

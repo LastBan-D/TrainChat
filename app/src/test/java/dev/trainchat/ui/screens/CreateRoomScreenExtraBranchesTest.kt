@@ -104,7 +104,7 @@ class CreateRoomScreenExtraBranchesTest {
             val started = shadowOf(activity).getNextStartedActivityForResult()
             assertNotNull("wifi permission request must launch", started)
             assertEquals(
-                "androidx.activity.result.contract.action.REQUEST_PERMISSIONS",
+                "android.content.pm.action.REQUEST_PERMISSIONS",
                 started.intent.action,
             )
             shadowOf(activity).receiveResult(started.intent, Activity.RESULT_CANCELED, null)

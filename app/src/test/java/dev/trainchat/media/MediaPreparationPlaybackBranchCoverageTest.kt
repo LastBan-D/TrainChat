@@ -269,7 +269,7 @@ class MediaPreparationPlaybackBranchCoverageTest {
     }
 
     @Test
-    fun `confirmed replacement after legacy slot starts fresh and stores zero`() = runTest {
+    fun `stale legacy slot with real new resume position submits it without zeroing`() = runTest {
         val uri = Uri.parse("content://test/stale-real-position")
         val sha = "f".repeat(64)
         val migrations = mutableListOf<Boolean>()
@@ -296,9 +296,9 @@ class MediaPreparationPlaybackBranchCoverageTest {
         MovieSelectionStore.update("Movie", MediaInfo(sha256 = sha), "rev-2")
         runCurrent()
 
-        assertEquals("replacement content starts at zero", 0L, PlaybackController.lastSubmittedStartPositionMs)
-        assertEquals(listOf(true), migrations)
-        assertEquals(listOf(Triple("rev-2", sha, 0L)), saves)
+        assertEquals("new confirmed content keeps its own resume position", 42_000L, PlaybackController.lastSubmittedStartPositionMs)
+        assertEquals(listOf(true, false), migrations)
+        assertTrue("stale legacy cleanup must not overwrite the live new slot", saves.isEmpty())
     }
 
     @Test

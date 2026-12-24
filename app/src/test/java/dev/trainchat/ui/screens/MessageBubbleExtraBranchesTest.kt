@@ -44,6 +44,7 @@ class MessageBubbleExtraBranchesTest {
     private fun str(id: Int, vararg args: Any) = ApplicationProvider.getApplicationContext<Context>().getString(id, *args)
 
     private fun message(
+        id: String = "m1",
         text: String = "Привет",
         isMine: Boolean = true,
         status: MessageStatus = MessageStatus.Read,
@@ -51,7 +52,7 @@ class MessageBubbleExtraBranchesTest {
         imageBase64: String? = null,
         reactions: Map<String, Int> = emptyMap(),
     ) = ChatMessage(
-        id = "m1",
+        id = id,
         text = text,
         sentAtMillis = 1_700_000_000_000L,
         isMine = isMine,
@@ -127,7 +128,7 @@ class MessageBubbleExtraBranchesTest {
 
     @Test
     fun `invalid photo payload keeps caption and renders no image`() {
-        render(message(text = "Битая картинка", imageBase64 = "A"))
+        render(message(id = "broken-photo", text = "Битая картинка", imageBase64 = "A"))
         compose.onNodeWithText("Битая картинка").assertIsDisplayed()
         compose.waitForIdle()
         compose.onAllNodesWithContentDescription(str(R.string.common_photo)).assertCountEquals(0)

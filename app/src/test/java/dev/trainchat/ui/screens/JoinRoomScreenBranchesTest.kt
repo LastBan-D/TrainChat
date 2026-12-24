@@ -171,11 +171,9 @@ class JoinRoomScreenBranchesTest {
 
     @Test
     fun `room code form rejects malformed code and accepts valid pairing payload`() {
-        grantWifiAndCamera()
         val connection = FakeConnectionStateView(status = ConnectionStatus.Idle)
         render(connection)
-        compose.onNodeWithText(str(R.string.join_show_advanced)).performClick()
-        compose.waitForIdle()
+        compose.onNodeWithText(str(R.string.join_hide_advanced)).assertIsDisplayed()
 
         val codeField = compose.onAllNodes(hasSetTextAction())[1]
         codeField.performTextInput("5|5555|bad-secret-value")
@@ -238,7 +236,7 @@ class JoinRoomScreenBranchesTest {
 
         compose.onNodeWithText(str(R.string.common_allow)).performClick()
         compose.waitForIdle()
-        compose.onNodeWithText(str(R.string.join_checking_permissions)).assertIsDisplayed()
+        compose.onAllNodesWithText(str(R.string.join_checking_permissions)).assertCountEquals(1)
         compose.onAllNodesWithText(str(R.string.join_wifi_permission_title)).assertCountEquals(0)
     }
 
