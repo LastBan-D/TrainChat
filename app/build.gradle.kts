@@ -167,10 +167,11 @@ android {
             test.maxParallelForks = (Runtime.getRuntime().availableProcessors() / 2).coerceAtLeast(1)
             test.maxHeapSize = "2g"
             test.testLogging {
-                events("failed", "skipped")
+                val loggedEvents = mutableListOf("failed", "skipped")
                 if (providers.gradleProperty("ciTestProgress").isPresent) {
-                    events("started")
+                    loggedEvents += listOf("started", "passed")
                 }
+                events(*loggedEvents.toTypedArray())
                 exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
             }
         }

@@ -12,6 +12,13 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.media3.common.DeviceInfo
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackParameters
+import androidx.media3.common.Player
+import androidx.media3.common.Tracks
+import androidx.media3.common.VideoSize
+import androidx.media3.exoplayer.ExoPlayer
 import androidx.test.core.app.ApplicationProvider
 import dev.trainchat.R
 import dev.trainchat.chat.ChatRepository
@@ -27,6 +34,7 @@ import dev.trainchat.ui.samplePeer
 import dev.trainchat.ui.state.ChatStateStore
 import dev.trainchat.ui.state.PlayerStateHolder
 import dev.trainchat.ui.theme.TrainChatTheme
+import java.lang.reflect.Proxy
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -55,11 +63,57 @@ class PlayerScreenBranchesTest {
     private lateinit var repository: ChatRepository
     private fun str(id: Int, vararg args: Any) = ApplicationProvider.getApplicationContext<Context>().getString(id, *args)
 
+    private val playerInstanceField = PlaybackController::class.java.getDeclaredField("instance").apply {
+        isAccessible = true
+    }
+
+    /**
+     * Real ExoPlayer.release() hangs under the paused Compose/Robolectric looper
+     * on CI, so PlayerScreen must receive a lightweight proxy through the
+     * process-wide PlaybackController seam.
+     */
+    private fun fakeExoPlayer(): ExoPlayer =
+        Proxy.newProxyInstance(
+            ExoPlayer::class.java.classLoader,
+            arrayOf(ExoPlayer::class.java),
+        ) { instance, method, args ->
+            when (method.name) {
+                "getApplicationLooper" -> Looper.getMainLooper()
+                "getPlaybackState" -> Player.STATE_IDLE
+                "getPlaybackSuppressionReason" -> Player.PLAYBACK_SUPPRESSION_REASON_NONE
+                "getPlaybackParameters" -> PlaybackParameters.DEFAULT
+                "getCurrentTracks" -> Tracks.EMPTY
+                "getMediaMetadata" -> MediaMetadata.EMPTY
+                "getVideoSize" -> VideoSize.UNKNOWN
+                "getDeviceInfo" -> DeviceInfo.UNKNOWN
+                "getAvailableCommands" -> Player.Commands.EMPTY
+                "getPlayerError" -> null
+                "getVolume" -> 1f
+                "isReleased" -> false
+                "isPlaying", "isLoading", "getShuffleModeEnabled", "isPlayingAd" -> false
+                "getDuration", "getCurrentPosition", "getBufferedPosition",
+                "getContentPosition", "getTotalBufferedDuration",
+                -> 0L
+                "toString" -> "PlayerScreenFakeExoPlayer"
+                "hashCode" -> System.identityHashCode(instance)
+                "equals" -> instance === args?.firstOrNull()
+                else -> when (method.returnType) {
+                    Boolean::class.javaPrimitiveType -> false
+                    Int::class.javaPrimitiveType -> 0
+                    Long::class.javaPrimitiveType -> 0L
+                    Float::class.javaPrimitiveType -> 0f
+                    Double::class.javaPrimitiveType -> 0.0
+                    else -> null
+                }
+            }
+        } as ExoPlayer
+
     @Before
     fun setUp() {
         SettingsStore.init(ApplicationProvider.getApplicationContext<Context>())
         MovieSelectionStore.clear()
         resetPlayerState()
+        playerInstanceField.set(null, fakeExoPlayer())
         scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
         transport = SwitchableTransport(scope)
         repository = ChatRepository(transport = transport, scope = scope, expectedRoom = { "player-room" }).apply {
