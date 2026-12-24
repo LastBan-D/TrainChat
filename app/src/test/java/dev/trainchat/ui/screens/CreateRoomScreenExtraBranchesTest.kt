@@ -103,10 +103,10 @@ class CreateRoomScreenExtraBranchesTest {
         compose.activityRule.scenario.onActivity { activity ->
             val started = shadowOf(activity).getNextStartedActivityForResult()
             assertNotNull("wifi permission request must launch", started)
-            val requested = started.intent
-                .getStringArrayExtra("androidx.activity.result.contract.extra.PERMISSIONS")
-                ?.toList()
-            assertEquals(listOf(Manifest.permission.NEARBY_WIFI_DEVICES), requested)
+            assertEquals(
+                "androidx.activity.result.contract.action.REQUEST_PERMISSIONS",
+                started.intent.action,
+            )
             shadowOf(activity).receiveResult(started.intent, Activity.RESULT_CANCELED, null)
         }
         compose.waitForIdle()

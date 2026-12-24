@@ -127,7 +127,7 @@ class MessageBubbleExtraBranchesTest {
 
     @Test
     fun `invalid photo payload keeps caption and renders no image`() {
-        render(message(text = "Битая картинка", imageBase64 = "!!!not-base64!!!"))
+        render(message(text = "Битая картинка", imageBase64 = "A"))
         compose.onNodeWithText("Битая картинка").assertIsDisplayed()
         compose.waitForIdle()
         compose.onAllNodesWithContentDescription(str(R.string.common_photo)).assertCountEquals(0)

@@ -199,7 +199,7 @@ class MovieSelectionCoordinatorBranchCoverageTest {
 
         coordinator.ensureMovieSha(uri, force = true)
         runCurrent()
-        MediaLibraryStore.addAll(listOf(LibraryMovie(key, "A", addedAt = 2, contentRevision = "rev-1")))
+        MediaLibraryStore.addAll(listOf(LibraryMovie(key, "A", addedAt = 1, contentRevision = "rev-2")))
         gate.complete("stale-hash")
         runCurrent()
 
@@ -555,7 +555,7 @@ class MovieSelectionCoordinatorBranchCoverageTest {
 
         assertEquals(uri, MovieSelectionStore.uri.value)
         assertNull(MovieSelectionStore.name.value)
-        assertNull(MovieSelectionStore.info.value)
+        assertEquals(MediaInfo(), MovieSelectionStore.info.value)
         assertNull(SettingsStore.movieName)
         assertEquals(key, SettingsStore.movieUri)
         assertFalse(MovieSelectionStore.probing.value)
@@ -628,7 +628,7 @@ class MovieSelectionCoordinatorBranchCoverageTest {
         coordinator.releaseGrantUnlessSelected("content://absent/movie")
         assertFalse(MovieSelectionStore.accessLost.value)
 
-        val present = "content://com.example.documents/document/present"
+        val present = "content://media/external/video/media/present"
         MediaLibraryStore.add(LibraryMovie(present, "Present", accessLost = false))
         coordinator.releaseGrantUnlessSelected(present)
         assertFalse(MovieSelectionStore.accessLost.value)
@@ -656,11 +656,11 @@ class MovieSelectionCoordinatorBranchCoverageTest {
             mergeCachedInfo(MediaInfo(), previous, emptyFile),
         )
         assertEquals(
-            MediaInfo(name = "Incoming", sizeBytes = 10, durationMs = 7, sha256 = "cached-sha"),
+            MediaInfo(name = "Incoming", sizeBytes = 64, durationMs = 7, sha256 = "cached-sha"),
             mergeCachedInfo(
-                MediaInfo(name = "Incoming", sizeBytes = 10, durationMs = 7),
+                MediaInfo(name = "Incoming", sizeBytes = 64, durationMs = 7),
                 previous,
-                MovieFileState(size = 10, modifiedAt = 100, revision = "rev-1"),
+                MovieFileState(size = 64, modifiedAt = 100, revision = "rev-1"),
             ),
         )
         assertEquals(

@@ -250,6 +250,8 @@ class PlayerScreenExtraBranchesTest {
         )
         render(connection)
         compose.onNodeWithText(str(R.string.player_mismatch_generic)).assertIsDisplayed()
+        compose.onNodeWithContentDescription(str(R.string.common_more)).performClick()
+        compose.waitForIdle()
         compose.onNodeWithText(str(R.string.common_open_library)).assertIsDisplayed()
     }
 }

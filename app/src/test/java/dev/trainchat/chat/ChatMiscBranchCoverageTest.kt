@@ -44,6 +44,7 @@ class ChatMiscBranchCoverageTest {
         isMine = isMine,
         status = status,
         senderId = senderId,
+        isSystem = isSystem,
         imagePending = imagePending,
     )
 

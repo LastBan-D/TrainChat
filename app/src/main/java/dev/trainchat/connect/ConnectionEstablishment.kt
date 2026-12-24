@@ -16,8 +16,12 @@ import dev.trainchat.transport.Link
 import dev.trainchat.util.bestEffort
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.coroutines.ContinuationInterceptor
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.MainCoroutineDispatcher
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
@@ -55,6 +59,11 @@ internal class ConnectionEstablishment(
     private val approvalMutex: Mutex,
     private val setStatus: (ConnectionStatus) -> Unit,
 ) {
+    private val workDispatcher: CoroutineDispatcher =
+        (scope.coroutineContext[ContinuationInterceptor] as? CoroutineDispatcher)
+            ?.takeUnless { it is MainCoroutineDispatcher }
+            ?: Dispatchers.IO
+
     suspend fun establish(
         link: Link,
         psk: ByteArray,
@@ -79,6 +88,7 @@ internal class ConnectionEstablishment(
             psk = psk,
             role = role,
             scope = scope,
+            workDispatcher = workDispatcher,
         )
         // Снимок карты на момент попытки: disconnect() заменяет карту целиком,
         // и поздний ответ старого рукопожатия не должен попасть в новую.

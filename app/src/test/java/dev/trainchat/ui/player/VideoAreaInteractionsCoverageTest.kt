@@ -162,6 +162,7 @@ class VideoAreaInteractionsCoverageTest {
         compose.onRoot().performTouchInput {
             click(Offset(width * 0.5f, width * 9f / 32f))
         }
+        compose.mainClock.advanceTimeBy(600)
         compose.waitForIdle()
         assertEquals(1, taps)
         assertTrue(seeks.isEmpty())

@@ -13,6 +13,7 @@ import kotlinx.serialization.json.Json
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -235,24 +236,20 @@ class BoundedRoomStoreBranchCoverageTest {
     }
 
     @Test
-    fun `upsertMessages reuses an unchanged index shard for an identical edit`() {
+    fun `markRead reuses unchanged index shards and rewrites touched ones`() {
         val cipher = TestCipher()
-        val original = message(0, isMine = false, status = MessageStatus.Delivered)
-        assertTrue(store(cipher).save("room-a", listOf(original)))
-        val indexesBefore = roomDir("room-a").listFiles().orEmpty()
-            .filter { it.name.startsWith("index-") }
-            .map { it.name }
-            .toSet()
+        val messages = (0 until 130).map { message(it) }
+        assertTrue(store(cipher).save("room-a", messages))
         val direct = bounded(cipher)
+        val before = rootManifest("room-a", cipher).indexShards.associate { it.bucket to it.id }
+        assertEquals(setOf(0L, 1L), before.keys)
 
-        assertTrue(direct.upsertMessages("room-a", listOf(original)))
+        assertTrue(direct.markRead("room-a", setOf("m1")))
 
-        val indexesAfter = roomDir("room-a").listFiles().orEmpty()
-            .filter { it.name.startsWith("index-") }
-            .map { it.name }
-            .toSet()
-        assertEquals(indexesBefore, indexesAfter)
-        assertEquals(original, direct.findById("room-a", "m0"))
+        val after = rootManifest("room-a", cipher).indexShards.associate { it.bucket to it.id }
+        assertEquals("untouched shard must keep its id", before[1L], after[1L])
+        assertNotEquals("rewritten shard must get a fresh id", before[0L], after[0L])
+        assertEquals(MessageStatus.Read, direct.findById("room-a", "m1")?.status)
     }
 
     @Test
@@ -386,7 +383,15 @@ class BoundedRoomStoreBranchCoverageTest {
         val direct = bounded(
             cipher,
             onStagingCreated = {
-                stagedSave = store(cipher).save("room-a", listOf(message(99, isMine = false)))
+                val raceRoot = File(folder.root, "race-root")
+                val raceStore = BoundedRoomStore(
+                    root = raceRoot,
+                    legacyFile = File(folder.root, "race.enc"),
+                    cipher = cipher,
+                    legacyWriter = AtomicFileWriter(),
+                )
+                stagedSave = raceStore.save("room-a", listOf(message(99, isMine = false)))
+                File(raceRoot, "room-${digest("room-a")}").copyRecursively(roomDir("room-a"), overwrite = true)
             },
         )
 

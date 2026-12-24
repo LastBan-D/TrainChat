@@ -9,12 +9,15 @@ import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.onAllNodes
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
 import androidx.test.core.app.ApplicationProvider
 import dev.trainchat.R
 import dev.trainchat.media.LibraryMovie
@@ -108,7 +111,7 @@ class LibraryScreenBranchesTest {
     @Test
     fun `selected accessible movie syncs metadata and renders selected marker in list`() {
         val selected = movie(
-            uri = "content://movie/1",
+            uri = "content://media/external/video/media/1",
             name = "Матрица",
             addedAt = 100L,
             lastPlayedAt = 500L,
@@ -182,7 +185,7 @@ class LibraryScreenBranchesTest {
     @Test
     fun `grid renders duration and lost marker and access lost click opens picker without selecting`() {
         val accessible = movie(
-            uri = "content://movie/1",
+            uri = "content://media/external/video/media/1",
             name = "Матрица",
             addedAt = 100L,
             durationMs = 3_725_000L,
@@ -365,10 +368,11 @@ class LibraryScreenBranchesTest {
 
     @Test
     fun `scan with full access runs scanner and reports not found for empty media store`() {
-        shadowOf(app).grantPermissions(Manifest.permission.READ_MEDIA_VIDEO)
-        shadowOf(compose.activity).grantPermissions(Manifest.permission.READ_MEDIA_VIDEO)
         val holder = LibraryStateHolder(FakeConnectionStateView(), {}, {}, {})
         render(holder)
+        shadowOf(app).grantPermissions(Manifest.permission.READ_MEDIA_VIDEO)
+        shadowOf(compose.activity).grantPermissions(Manifest.permission.READ_MEDIA_VIDEO)
+        compose.waitForIdle()
         compose.onNodeWithText(str(R.string.lib_scan)).performClick()
         waitForText(str(R.string.lib_error_not_found))
         compose.onNodeWithText(str(R.string.lib_error_not_found)).assertIsDisplayed()
@@ -413,7 +417,7 @@ class LibraryScreenBranchesTest {
         compose.onNodeWithText("Новый фильм").assertIsDisplayed()
         compose.onAllNodesWithText("Старый фильм").assertCountEquals(0)
 
-        compose.onNodeWithText(str(R.string.lib_search_hint)).performTextInput("нет такого")
+        compose.onAllNodes(hasSetTextAction())[0].performTextReplacement("нет такого")
         compose.waitForIdle()
         compose.onNodeWithText(str(R.string.common_search_no_results)).assertIsDisplayed()
         compose.onNodeWithText(str(R.string.common_search_reset)).assertIsDisplayed()

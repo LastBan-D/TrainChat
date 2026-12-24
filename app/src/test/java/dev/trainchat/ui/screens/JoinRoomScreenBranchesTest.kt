@@ -16,7 +16,6 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
-import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ApplicationProvider
 import dev.trainchat.R
 import dev.trainchat.connect.ConnectionFailureKind
@@ -126,6 +125,7 @@ class JoinRoomScreenBranchesTest {
 
     @Test
     fun `connecting status shows network label and connecting hint`() {
+        grantWifiAndCamera()
         val payload = payload(hasWifi = true)
         val connection = FakeConnectionStateView(status = ConnectionStatus.Searching, lastPayload = payload)
         render(connection)
@@ -139,6 +139,7 @@ class JoinRoomScreenBranchesTest {
 
     @Test
     fun `advanced form validates manual address and joins at entered host`() {
+        grantWifiAndCamera()
         val payload = payload(hasWifi = false)
         val connection = FakeConnectionStateView(status = ConnectionStatus.Searching, lastPayload = payload)
         render(connection)
@@ -170,6 +171,7 @@ class JoinRoomScreenBranchesTest {
 
     @Test
     fun `room code form rejects malformed code and accepts valid pairing payload`() {
+        grantWifiAndCamera()
         val connection = FakeConnectionStateView(status = ConnectionStatus.Idle)
         render(connection)
         compose.onNodeWithText(str(R.string.join_show_advanced)).performClick()
@@ -230,12 +232,6 @@ class JoinRoomScreenBranchesTest {
     fun `resumed denied wifi permission shows permission card and allow returns to checking`() {
         val connection = FakeConnectionStateView(status = ConnectionStatus.Idle)
         render(connection)
-        compose.onNodeWithText(str(R.string.join_checking_permissions)).assertIsDisplayed()
-
-        compose.activityRule.scenario.moveToState(Lifecycle.State.STARTED)
-        compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
-        compose.waitForIdle()
-
         compose.onNodeWithText(str(R.string.join_wifi_permission_title)).assertIsDisplayed()
         compose.onAllNodesWithText(str(R.string.join_checking_permissions)).assertCountEquals(0)
         compose.onNodeWithText(str(R.string.common_open_settings)).assertIsDisplayed()

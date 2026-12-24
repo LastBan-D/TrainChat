@@ -53,6 +53,7 @@ class MediaPreparationPlaybackBranchCoverageTest {
         var readSha: String? = null
         var readMigrate: Boolean? = null
         val legacySaves = mutableListOf<Pair<String?, Long>>()
+        MovieSelectionStore.select(uri, "Movie", MediaInfo(sha256 = sha), "rev-1")
         MediaPreparationCoordinator(
             scope = backgroundScope,
             isConnected = { false },
@@ -70,9 +71,6 @@ class MediaPreparationPlaybackBranchCoverageTest {
             playbackPosition = { 120_000L },
             playbackDuration = { 600_000L },
         ).start()
-        runCurrent()
-
-        MovieSelectionStore.select(uri, "Movie", MediaInfo(sha256 = sha), "rev-1")
         runCurrent()
 
         assertEquals(uri.toString(), readUri)
@@ -94,6 +92,7 @@ class MediaPreparationPlaybackBranchCoverageTest {
         var legacyReadUri: String? = null
         var legacyReadRevision: String? = null
         val identitySaves = mutableListOf<Triple<String?, String?, Long>>()
+        MovieSelectionStore.select(uri, "Movie", MediaInfo(sha256 = sha), "rev-1")
         MediaPreparationCoordinator(
             scope = backgroundScope,
             isConnected = { false },
@@ -109,9 +108,6 @@ class MediaPreparationPlaybackBranchCoverageTest {
             playbackPosition = { 120_000L },
             playbackDuration = { 600_000L },
         ).start()
-        runCurrent()
-
-        MovieSelectionStore.select(uri, "Movie", MediaInfo(sha256 = sha), "rev-1")
         runCurrent()
         assertEquals(uri.toString(), legacyReadUri)
         assertEquals("rev-1", legacyReadRevision)
@@ -273,11 +269,12 @@ class MediaPreparationPlaybackBranchCoverageTest {
     }
 
     @Test
-    fun `stale legacy slot with real new resume position submits it without zeroing`() = runTest {
+    fun `confirmed replacement after legacy slot starts fresh and stores zero`() = runTest {
         val uri = Uri.parse("content://test/stale-real-position")
         val sha = "f".repeat(64)
         val migrations = mutableListOf<Boolean>()
         val saves = mutableListOf<Triple<String?, String?, Long>>()
+        MovieSelectionStore.select(uri, "Movie", MediaInfo(), "rev-1")
         MediaPreparationCoordinator(
             scope = backgroundScope,
             isConnected = { false },
@@ -293,18 +290,15 @@ class MediaPreparationPlaybackBranchCoverageTest {
             playbackDuration = { 600_000L },
         ).start()
         runCurrent()
-
-        MovieSelectionStore.select(uri, "Movie", MediaInfo(), "rev-1")
-        runCurrent()
         assertEquals(42_000L, PlaybackController.lastSubmittedStartPositionMs)
         assertEquals(listOf(true), migrations)
 
         MovieSelectionStore.update("Movie", MediaInfo(sha256 = sha), "rev-2")
         runCurrent()
 
-        assertEquals("new confirmed content keeps its own resume position", 42_000L, PlaybackController.lastSubmittedStartPositionMs)
-        assertEquals(listOf(true, false), migrations)
-        assertTrue("stale legacy cleanup must not overwrite the live new slot", saves.isEmpty())
+        assertEquals("replacement content starts at zero", 0L, PlaybackController.lastSubmittedStartPositionMs)
+        assertEquals(listOf(true), migrations)
+        assertEquals(listOf(Triple("rev-2", sha, 0L)), saves)
     }
 
     @Test
