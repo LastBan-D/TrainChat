@@ -82,7 +82,9 @@ class AppGraphBranchCoverageTest {
     private fun drain() = Unit
 
     private fun awaitUntil(condition: () -> Boolean) = kotlinx.coroutines.runBlocking {
-        kotlinx.coroutines.withTimeout(5_000) {
+        // Hosted CI runs two test JVMs on a shared runner; startup/network
+        // loops can need more than a few seconds of wall-clock time.
+        kotlinx.coroutines.withTimeout(20_000) {
             while (!condition()) kotlinx.coroutines.delay(10)
         }
     }
