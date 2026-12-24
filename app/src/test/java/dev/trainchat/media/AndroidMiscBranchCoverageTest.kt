@@ -19,6 +19,7 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileNotFoundException
 import javax.crypto.spec.SecretKeySpec
+import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -149,7 +150,7 @@ class AndroidMiscBranchCoverageTest {
     }
 
     @Test
-    fun `media probe reads display name and size from query results`() {
+    fun `media probe reads display name and size from query results`() = runBlocking {
         registerProvider(
             "test.probe.full",
             ProbeProvider(
@@ -171,7 +172,7 @@ class AndroidMiscBranchCoverageTest {
     }
 
     @Test
-    fun `media probe returns null for empty missing-column and nameless results`() {
+    fun `media probe returns null for empty missing-column and nameless results`() = runBlocking {
         registerProvider(
             "test.probe.empty",
             ProbeProvider(
@@ -216,7 +217,7 @@ class AndroidMiscBranchCoverageTest {
     }
 
     @Test
-    fun `sha256 returns null when input stream cannot be opened`() {
+    fun `sha256 returns null when input stream cannot be opened`() = runBlocking {
         registerProvider(
             "test.probe.sha",
             ProbeProvider(

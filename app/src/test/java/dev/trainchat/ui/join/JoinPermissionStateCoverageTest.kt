@@ -91,7 +91,7 @@ class JoinPermissionStateCoverageTest {
         onCameraDenied: () -> Unit = {},
         onWifiGranted: () -> Unit = {},
     ): RecordingRegistry {
-        val registry = RecordingRegistry()
+        val resultRegistry = RecordingRegistry()
         lifecycleOwner = TestLifecycleOwner().apply {
             registry.currentState = Lifecycle.State.STARTED
         }
@@ -99,7 +99,7 @@ class JoinPermissionStateCoverageTest {
             CompositionLocalProvider(
                 LocalContext provides context,
                 LocalLifecycleOwner provides lifecycleOwner,
-                LocalActivityResultRegistryOwner provides RegistryOwner(registry),
+                LocalActivityResultRegistryOwner provides RegistryOwner(resultRegistry),
             ) {
                 TrainChatTheme {
                     val state = rememberJoinPermissionState(
@@ -111,7 +111,7 @@ class JoinPermissionStateCoverageTest {
             }
         }
         compose.waitForIdle()
-        return registry
+        return resultRegistry
     }
 
     private fun state(): JoinPermissionState {

@@ -214,10 +214,7 @@ class PlaybackSyncEventsCoverageTest {
         runCurrent()
         assertEquals(1, f.player.listeners.size)
 
-        f.player.listener().onPlayWhenReadyChanged(
-            playWhenReady = false,
-            reason = Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM,
-        )
+        f.player.listener().onPlayWhenReadyChanged(false, Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM)
         runCurrent()
         assertEquals(
             listOf<Message>(PlaybackAnchorMessage(positionMs = 4_200L, hostTimeNanos = 100L, playing = false)),
@@ -365,10 +362,7 @@ class PlaybackSyncEventsCoverageTest {
         f.sync.holdLocalPause()
         val job = startBind(f)
 
-        f.player.listener().onPlayWhenReadyChanged(
-            playWhenReady = true,
-            reason = Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST,
-        )
+        f.player.listener().onPlayWhenReadyChanged(true, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
         runCurrent()
 
         assertFalse("explicit local play must lift background pause", f.sync.backgroundPaused)
@@ -394,10 +388,7 @@ class PlaybackSyncEventsCoverageTest {
         f.player.activePrepared(prepared = false)
         val job = startBind(f)
 
-        f.player.listener().onPlayWhenReadyChanged(
-            playWhenReady = true,
-            reason = Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST,
-        )
+        f.player.listener().onPlayWhenReadyChanged(true, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
         runCurrent()
 
         assertFalse(f.sync.backgroundPaused)
@@ -414,10 +405,7 @@ class PlaybackSyncEventsCoverageTest {
         f.player.activePrepared(prepared = true)
         val job = startBind(f)
 
-        f.player.listener().onPlayWhenReadyChanged(
-            playWhenReady = false,
-            reason = Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST,
-        )
+        f.player.listener().onPlayWhenReadyChanged(false, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
         runCurrent()
         assertEquals(
             listOf<Message>(PlaybackCommand(action = PlaybackAction.PAUSE, positionMs = 2_500L, senderId = "local")),
@@ -426,10 +414,7 @@ class PlaybackSyncEventsCoverageTest {
 
         f.sync.backgroundPaused = true
         f.player.currentPosition = 3_000L
-        f.player.listener().onPlayWhenReadyChanged(
-            playWhenReady = false,
-            reason = Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST,
-        )
+        f.player.listener().onPlayWhenReadyChanged(false, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
         runCurrent()
         assertEquals("background-paused guest must not send another PAUSE", 1, f.transport.sent.size)
         assertTrue(f.sync.backgroundPaused)
@@ -446,16 +431,10 @@ class PlaybackSyncEventsCoverageTest {
         RemoteControlGuard.markRemoteChange(3_000L, RemoteControlGuard.Kind.PLAY_STATE)
         val job = startBind(f)
 
-        f.player.listener().onPlayWhenReadyChanged(
-            playWhenReady = false,
-            reason = Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY,
-        )
+        f.player.listener().onPlayWhenReadyChanged(false, Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY)
         runCurrent()
         f.player.currentPosition = 3_100L
-        f.player.listener().onPlayWhenReadyChanged(
-            playWhenReady = false,
-            reason = Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS,
-        )
+        f.player.listener().onPlayWhenReadyChanged(false, Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS)
         runCurrent()
 
         assertEquals(
@@ -479,17 +458,11 @@ class PlaybackSyncEventsCoverageTest {
         RemoteControlGuard.markRemoteChange(1_500L, RemoteControlGuard.Kind.PLAY_STATE)
         val job = startBind(f)
 
-        f.player.listener().onPlayWhenReadyChanged(
-            playWhenReady = true,
-            reason = Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST,
-        )
+        f.player.listener().onPlayWhenReadyChanged(true, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
         runCurrent()
         assertTrue("remote echo must be suppressed once", f.transport.sent.isEmpty())
 
-        f.player.listener().onPlayWhenReadyChanged(
-            playWhenReady = true,
-            reason = Player.PLAY_WHEN_READY_CHANGE_REASON_REMOTE,
-        )
+        f.player.listener().onPlayWhenReadyChanged(true, Player.PLAY_WHEN_READY_CHANGE_REASON_REMOTE)
         runCurrent()
         assertEquals(
             listOf<Message>(PlaybackCommand(action = PlaybackAction.PLAY, positionMs = 1_500L, senderId = "local")),
@@ -497,10 +470,7 @@ class PlaybackSyncEventsCoverageTest {
         )
 
         f.player.playWhenReady = false
-        f.player.listener().onPlayWhenReadyChanged(
-            playWhenReady = false,
-            reason = Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM,
-        )
+        f.player.listener().onPlayWhenReadyChanged(false, Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM)
         runCurrent()
         assertEquals("non-local reason must not send command", 1, f.transport.sent.size)
         job.cancelAndJoin()
