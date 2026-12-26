@@ -74,13 +74,20 @@ internal class SessionHandshake(private val scope: CoroutineScope, private val i
     }
 
     @Suppress("ThrowsCount")
-    private suspend fun awaitHello(session: MessageSession) {
+    internal suspend fun awaitHello(session: MessageSession) {
         val ready = try {
             withTimeout(10.seconds) {
-                session.state.first { it == MessageSessionState.Ready || it == MessageSessionState.Failed }
+                // StateFlow can skip Ready when the host immediately sends Bye.
+                session.state.first {
+                    it == MessageSessionState.Ready || it == MessageSessionState.Failed || it == MessageSessionState.Closed
+                }
             }
         } catch (timeout: TimeoutCancellationException) {
             throw ProtocolHandshakeTimeoutException(timeout)
+        }
+        if (ready == MessageSessionState.Closed) {
+            session.peerClosed.value?.let { throw PeerClosedException(it) }
+            throw ProtocolHandshakeTimeoutException(IOException("connection closed during Hello"))
         }
         if (ready != MessageSessionState.Ready) {
             // A slow Hello or a peer that closed the socket before Hello is a
