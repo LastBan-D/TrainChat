@@ -151,22 +151,35 @@ class HistoryDiagnosticsMeasurementTest {
         compose.onNode(hasScrollToIndexAction()).performTouchInput { swipeDown() }
         compose.waitForIdle()
         var pages = 0
-        while (repository.hasOlder.value && pages < 100) {
-            val before = repository.messages.value.size
+        val visited = mutableSetOf<String>()
+        while (true) {
+            val window = repository.messages.value
+            check(window.size in 1..ChatRepository.HISTORY_WINDOW_SIZE)
+            val first = window.first().id.removePrefix("diag-").toInt()
+            window.forEachIndexed { index, message ->
+                check(message.id == "diag-${first + index}") { "$surface: gap after $first at $index" }
+                visited.add(message.id)
+            }
+            if (!repository.hasOlder.value) break
+            val manual = surface == "player_chat_dock" || repository.hasNewer.value
             compose.onNode(hasScrollToIndexAction()).performScrollToIndex(0)
-            // Chat loads automatically near the top. The dock has an explicit button.
-            if (surface == "player_chat_dock") {
+            // Once the window slides, Chat also uses the explicit older button.
+            if (manual) {
                 compose.onNodeWithText(loadOlderText).performClick()
             }
-            compose.waitUntil(timeoutMillis = 10_000) { repository.messages.value.size > before }
+            compose.waitUntil(timeoutMillis = 10_000) {
+                !repository.loadingOlder.value && repository.messages.value.firstOrNull()?.id != window.first().id
+            }
+            check(repository.messages.value.first().id.removePrefix("diag-").toInt() < first)
             pages++
             samples.put(Debug.getPss())
         }
         val loaded = repository.messages.value
-        check(loaded.size == messageCount && !repository.hasOlder.value)
+        check(loaded.first().id == "diag-0" && visited.size == messageCount && "diag-${messageCount - 1}" in visited)
         return JSONObject()
             .put("surface", surface)
             .put("pages_loaded", pages)
+            .put("visited_messages", visited.size)
             .put("retained_messages", loaded.size)
             .put("retained_text_chars", loaded.sumOf { it.text.length })
             .put("retained_photo_base64_bytes", loaded.sumOf { it.imageBase64?.length ?: 0 })
