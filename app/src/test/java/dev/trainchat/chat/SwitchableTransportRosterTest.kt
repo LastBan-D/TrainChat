@@ -1,8 +1,6 @@
 package dev.trainchat.chat
 
 import dev.trainchat.proto.DeviceInfo
-import dev.trainchat.proto.MediaInfo
-import dev.trainchat.proto.MediaUpdate
 import dev.trainchat.proto.MessageSession
 import dev.trainchat.proto.MessageSessionState
 import dev.trainchat.proto.Participant
@@ -48,9 +46,11 @@ class SwitchableTransportRosterTest {
                 Participant(id = "guest-id", name = "Guest", isHost = false),
             )
             hostSession.send(RoomParticipants(roster))
-            hostSession.send(MediaUpdate(media = MediaInfo(name = "roster-barrier")))
+            // Второй Welcome — барьер после состава: к его обработке roster уже
+            // в буфере/replay, а медиа из непроверенного MediaUpdate не ждём.
+            hostSession.send(Welcome(deviceName = "Host"))
             withTimeout(10_000) {
-                guestSession.peer.first { it?.media?.name == "roster-barrier" }
+                guestSession.welcomeReceived.first { it }
             }
 
             // Поздняя подписка: `messages` уже потерял кадр, но roster с replay=1
@@ -103,9 +103,8 @@ class SwitchableTransportRosterTest {
             )
             hostSession.send(RoomParticipants(roster))
             hostSession.send(Welcome(deviceName = "Host"))
-            hostSession.send(MediaUpdate(media = MediaInfo(name = "roster-barrier")))
             withTimeout(10_000) {
-                guestSession.peer.first { it?.media?.name == "roster-barrier" }
+                guestSession.welcomeReceived.first { it }
             }
 
             guestTransport.configureLocal("guest-id", "Guest")

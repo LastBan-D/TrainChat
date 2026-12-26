@@ -115,7 +115,7 @@ class UiSmokeTest {
         joinState = JoinStateHolder(connection)
         settingsState = SettingsStateHolder(connection, repository)
         homeState = HomeStateHolder(connection, repository, RoomHistoryRepository.lastSession) { false }
-        libraryState = LibraryStateHolder(connection, {}, {}, {})
+        libraryState = LibraryStateHolder(connection, {}, {}, { _, _ -> })
         roomsState = RoomsStateHolder(connection, RoomHistoryRepository.entries, {})
     }
 

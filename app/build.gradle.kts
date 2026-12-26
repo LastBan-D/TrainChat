@@ -1,5 +1,6 @@
 import java.io.FileInputStream
 import java.util.Properties
+import org.gradle.testing.jacoco.plugins.JacocoTaskExtension
 
 plugins {
     alias(libs.plugins.android.application)
@@ -85,10 +86,8 @@ android {
         applicationId = "dev.trainchat"
         minSdk = 31
         targetSdk = 36
-        versionCode = 37
-        versionName = "2.4.1"
-        // Инструментированные тесты (app/src/androidTest) гоняются на
-        // эмуляторе; runner нужен androidx.test:runner на androidTest-classpath.
+        versionCode = 38
+        versionName = "2.4.2"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -158,6 +157,27 @@ android {
 
     testOptions {
         unitTests.isIncludeAndroidResources = true
+        unitTests.all { test ->
+            // Robolectric's SandboxClassLoader defines classes without a ProtectionDomain,
+            // so JaCoCo's agent skips them unless inclnolocationclasses=true. The JDK-only
+            // exclusion prevents instrumentation of generated reflection accessors on JDK 9+.
+            test.extensions.configure<JacocoTaskExtension> {
+                isIncludeNoLocationClasses = true
+                excludes = listOf("jdk.internal.*")
+            }
+            // Robolectric/Compose suite is CPU-heavy; split it across worker JVMs
+            // and give each one enough heap instead of running every class serially.
+            test.maxParallelForks = (Runtime.getRuntime().availableProcessors() / 2).coerceAtLeast(1)
+            test.maxHeapSize = "2g"
+            test.testLogging {
+                val loggedEvents = mutableListOf("failed", "skipped")
+                if (providers.gradleProperty("ciTestProgress").isPresent) {
+                    loggedEvents += listOf("started", "passed")
+                }
+                events(*loggedEvents.toTypedArray())
+                exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
+            }
+        }
     }
 
     buildFeatures {
@@ -209,9 +229,6 @@ dependencies {
     testImplementation(libs.robolectric)
     debugImplementation(libs.androidx.compose.ui.test.manifest)
 
-    // Инструментированные тесты: Compose UI на настоящем устройстве/эмуляторе.
-    // BOM нужен явно: androidTestImplementation не наследует platform() из
-    // implementation, и ui-test-junit4 остаётся без версии.
     androidTestImplementation(platform(libs.androidx.compose.bom))
     androidTestImplementation(libs.androidx.test.ext.junit)
     androidTestImplementation(libs.androidx.test.runner)

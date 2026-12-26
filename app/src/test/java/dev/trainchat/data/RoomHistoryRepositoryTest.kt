@@ -420,6 +420,32 @@ class RoomHistoryRepositoryTest {
     }
 
     @Test
+    fun `clear removes the legacy session left after failed migration`() {
+        val prefs = context.getSharedPreferences("trainchat", Context.MODE_PRIVATE)
+        assertTrue(
+            prefs.edit()
+                .putString("session_role", "host")
+                .putString("session_payload", payload().encode())
+                .putLong("session_at", 100L)
+                .commit(),
+        )
+        cipher.failWrites = true
+        RoomHistoryRepository.init(context)
+        assertTrue(prefs.contains("session_payload"))
+
+        cipher.failWrites = false
+        RoomHistoryRepository.clearAsync()
+        RoomHistoryRepository.awaitWritesForTests()
+
+        assertFalse(prefs.contains("session_role"))
+        assertFalse(prefs.contains("session_payload"))
+        assertFalse(prefs.contains("session_at"))
+        RoomHistoryRepository.resetForTests(cipher)
+        RoomHistoryRepository.init(context)
+        assertNull(RoomHistoryRepository.lastSession.value)
+    }
+
+    @Test
     fun `hotspot session after guest clears saved session on disk`() {
         RoomHistoryRepository.init(context)
         RoomHistoryRepository.saveSessionAsync("guest", payload())
@@ -666,11 +692,20 @@ class RoomHistoryRepositoryTest {
         repository.awaitWritesForTests()
         val session = repository.lastSession.value
         historyFile.copyTo(backup)
+        val prefs = context.getSharedPreferences("trainchat", Context.MODE_PRIVATE)
+        assertTrue(
+            prefs.edit()
+                .putString("session_role", "guest")
+                .putString("session_payload", payload().encode())
+                .putLong("session_at", 100L)
+                .commit(),
+        )
 
         repository.clearAsync()
         repository.awaitWritesForTests()
         assertEquals(RoomHistoryIssue.Clear, repository.issue.value)
         assertTrue(backup.isFile)
+        assertFalse("a partial clear must not leave the legacy session available for import", prefs.contains("session_payload"))
         assertEquals(RoomHistoryFile(emptyList(), null), readHistoryFile())
 
         failBackupDelete = false

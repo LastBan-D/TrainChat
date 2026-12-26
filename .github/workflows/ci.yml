@@ -51,13 +51,24 @@ jobs:
         run: bash .github/scripts/check-gradle-resolution.sh
 
       - name: Unit tests
-        run: bash ./gradlew :app:createDebugUnitTestCoverageReport --no-daemon
+        run: bash ./gradlew :app:createDebugUnitTestCoverageReport --no-daemon -PciTestProgress
 
-      - name: Require unit-test line coverage
-        run: python3 tools/check_coverage.py app/build/reports/coverage/test/debug/report.xml --minimum-line-coverage 27
+      - name: Require unit-test coverage (all six JaCoCo counters)
+        run: >-
+          python3 tools/check_coverage.py app/build/reports/coverage/test/debug/report.xml
+          --by-package
+          --minimum-line-coverage 80
+          --minimum-branch-coverage 80
+          --minimum-instruction-coverage 80
+          --minimum-method-coverage 80
+          --minimum-class-coverage 80
+          --minimum-complexity-coverage 80
 
       - name: Python tools tests
         run: python3 -m unittest discover -s tools
+
+      - name: Check string resources
+        run: python3 tools/check_locales.py
 
       - name: Lint
         run: bash ./gradlew :app:lintDebug --no-daemon
@@ -169,6 +180,16 @@ jobs:
           name: instrumentation-results-${{ matrix.api-level }}-${{ github.run_attempt }}
           path: |
             app/build/outputs/androidTest-results/**
+            app/build/outputs/acceptance/l01-api-*-instrumentation.txt
             baselineprofile/build/outputs/androidTest-results/**
             baselineprofile/build/outputs/connected_android_test_additional_output/**
             baselineprofile/build/reports/androidTests/**
+
+      # Acceptance JSON is evidence of a passing run only; never publish
+      # it when the acceptance job failed.
+      - name: Upload instrumentation acceptance evidence
+        if: success()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: instrumentation-acceptance-${{ matrix.api-level }}-${{ github.run_attempt }}
+          path: app/build/outputs/acceptance/**

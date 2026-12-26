@@ -7,6 +7,7 @@ import java.net.InetSocketAddress
 import java.net.NetworkInterface
 import java.net.ServerSocket
 import java.net.Socket
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -37,9 +38,16 @@ class TcpServer(
         get() = serverSocket?.localPort ?: port
 
     /** Открыть слушающий сокет один раз; дальше вызывать [accept]. */
-    suspend fun start() = withContext(Dispatchers.IO) {
+    suspend fun start() {
         close()
-        serverSocket = bind(bindAddress)
+        val server = withOwnedHandoff<ServerSocket, ServerSocket> { register ->
+            withContext(Dispatchers.IO) {
+                val bound = bind(bindAddress)
+                register(bound)
+                bound
+            }
+        }
+        serverSocket = server
     }
 
     @Suppress("TooGenericExceptionCaught") // При любой ошибке bind сокет нужно закрыть и сохранить исходную причину.
@@ -62,11 +70,23 @@ class TcpServer(
     }
 
     /** Принять следующего гостя. Не закрывает слушающий сокет. */
-    suspend fun accept(): Link = withContext(Dispatchers.IO) {
-        val server = serverSocket ?: error("TCP-сервер не запущен")
-        val socket = server.accept()
-        socket.tcpNoDelay = true
-        TcpLink(socket, firstFrameReadTimeoutMs, handshakeReadTimeoutMs)
+    @Suppress("TooGenericExceptionCaught") // Любая ошибка создания Link должна закрыть сокет.
+    suspend fun accept(): Link = withOwnedHandoff<Socket, Link> { register ->
+        withContext(Dispatchers.IO) {
+            val server = serverSocket ?: error("TCP-сервер не запущен")
+            val socket = server.accept()
+            // Владение фиксируется до первой операции, которая может
+            // упасть: при отмене на выходе из withContext сокет закроет
+            // withOwnedHandoff, а не потеряет его вместе с результатом.
+            register(socket)
+            try {
+                socket.tcpNoDelay = true
+                TcpLink(socket, firstFrameReadTimeoutMs, handshakeReadTimeoutMs)
+            } catch (error: Throwable) {
+                runCatching { socket.close() }
+                throw error
+            }
+        }
     }
 
     /** Прерывает ожидание подключения при закрытии комнаты. */
@@ -88,23 +108,59 @@ object TcpClient {
         port: Int,
         timeoutMs: Int = 10_000,
         network: Network? = null,
-    ): Link = withContext(Dispatchers.IO) {
-        val socket = Socket()
-        try {
-            socket.tcpNoDelay = true
-            // Для LocalOnlyHotspot трафик должен идти именно в эту сеть,
-            // иначе Android может выбрать cellular/VPN.
-            network?.bindSocket(socket)
-            socket.connect(InetSocketAddress(host, port), timeoutMs)
-        } catch (error: Throwable) {
+    ): Link = connectWith(host, port, timeoutMs, network) { Socket() }
+
+    /**
+     * Шов для тестов владения сокетом. Если корутину отменят на выходе из
+     * [withContext], результат блока не попадёт вызывающему коду, поэтому
+     * зарегистрированный сокет обязан быть закрыт до потери владения.
+     */
+    internal suspend fun connectWith(
+        host: String,
+        port: Int,
+        timeoutMs: Int = 10_000,
+        network: Network? = null,
+        socketFactory: () -> Socket,
+    ): Link = withOwnedHandoff<Socket, Link> { register ->
+        withContext(Dispatchers.IO) {
+            val socket = socketFactory()
+            register(socket)
             try {
-                socket.close()
-            } catch (_: Exception) {
-                // уже закрыт
+                socket.tcpNoDelay = true
+                // Для LocalOnlyHotspot трафик должен идти именно в эту сеть,
+                // иначе Android может выбрать cellular/VPN.
+                network?.bindSocket(socket)
+                socket.connect(InetSocketAddress(host, port), timeoutMs)
+            } catch (error: Throwable) {
+                runCatching { socket.close() }
+                throw error
             }
-            throw error
+            TcpLink(socket)
         }
-        TcpLink(socket)
+    }
+}
+
+/**
+ * Передаёт владение созданным ресурсом вызывающему коду ровно один раз.
+ *
+ * [block] регистрирует ресурс сразу после создания. Если блок завершится
+ * ошибкой или корутину отменят при возврате значения с другого диспетчера,
+ * зарегистрированный ресурс закрывается. После успешного возврата владение
+ * переходит вызывающему, и повторное закрытие здесь не выполняется.
+ */
+internal suspend fun <R : AutoCloseable, T> withOwnedHandoff(
+    block: suspend (register: (R) -> Unit) -> T,
+): T {
+    val owned = AtomicReference<R?>(null)
+    var handedOff = false
+    try {
+        val value = block { resource -> owned.set(resource) }
+        handedOff = true
+        return value
+    } finally {
+        if (!handedOff) {
+            owned.getAndSet(null)?.let { runCatching { it.close() } }
+        }
     }
 }
 

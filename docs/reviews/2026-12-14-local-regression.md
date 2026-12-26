@@ -1,132 +1,109 @@
-# История, Android и синхронизация — 14.12.2026
-
-Локальное дерево на базе `707d3b7` с переносами G3, затем локальная
-интеграция в ветку `plan/2.4-stage2` от `origin/master` (`2b0ef4c`).
-14.12 выполнены G3.1, автоматическая и ручная часть G3.2 и зачётная серия G1.
-Windows, JBR 25.0.4.1, Gradle 9.9.3. Результаты получены на рабочем дереве
-до интеграции; сборка из чистой копии итоговой ветки проверена отдельно.
-Данные не относятся к релизной подписи.
-
-## G3.1. Почему падала проверка порядка
-
-В исходном прогоне после seed ожидались ID с началами `52ed…`, `3540…`,
-а считались `3540…`, `52ed…`. Меток времени в том XML нет.
-Для воспроизведения в прежнем тесте заданы `clock = { 2000L }` и два
-последовательных ID `z`, `a`. Первая запись заблокирована до отправки
-второго сообщения и постановки перехода в C в очередь. Результат до правки
-ожидания — `expected:<[seed, z, a]> but was:<[seed, a, z]>`.
-
+# History, Android and synchronization - 12/14/2026
+Local tree based on `707d3b7` with G3 transfers, then local
+integration into the `plan/2.4-stage2` branch from `origin/master` (`2b0ef4c`).
+14.12 completed G3.1, automatic and manual part G3.2 and qualifying series G1.
+Windows, JBR 25.0.4.1, Gradle 9.9.3. The results were obtained on the working tree
+before integration; assembly from a clean copy of the final branch has been verified separately.
+Data does not relate to the release signature.
+## G3.1. Why did the ordering check fail?
+fail? In the initial run, after the seed, IDs with the beginnings `52ed…`, `3540…`,
+were expected, and `3540…`, `52ed…` were considered. There are no timestamps in that XML.
+To reproduce in the previous test, `clock = { 2000L }` and two
+consecutive IDs `z`, `a` are specified. The first entry is blocked until
+sends the second message and queues the transition to C. The result before editing
+waiting is `expected:<[seed, z, a]> but was:<[seed, a, z]>`.
 [ChatRepository](../../app/src/main/java/dev/trainchat/chat/ChatRepository.kt)
-при добавлении и объединении истории сортирует по времени, затем по ID.
-В контролируемом случае порядок уже виден в памяти при заблокированной первой
-записи. Для объяснения инверсии не требуется ошибка диска. Время исходного
-сбоя восстановить нельзя, но механизм воспроизведён на тех же переходах.
-
-| Время после seed (1000 мс) | Отправка | В памяти, при чтении новым хранилищем и при возврате в A |
+when adding and merging history, it sorts by time, then by ID.
+In the controlled case, the order is already visible in memory when the first
+record is locked. A disk error is not required to explain the inversion. The time of the original
+failure cannot be restored, but the mechanism is reproduced using the same transitions.
+| Time after seed (1000 ms) | Submit | In memory, when read by new storage and when returned to A |
 |---|---|---|
 | 2000, 2001 | z, a | seed, z, a |
 | 2000, 2000 | z, a | seed, a, z |
 | 2000, 2000 | a, z | seed, a, z |
-
 [HistoryRecoveryTest](../../app/src/test/java/dev/trainchat/data/HistoryRecoveryTest.kt)
-проверяет все строки, включая активную C, пустой экран и пустые истории B и C.
-Отмена перехода также использует управляемые часы. В
+tests all rows, including active C, blank screen, and empty histories B and C.
+Undo transition also uses a managed clock. In
 [ChatRepositoryTest](../../app/src/test/java/dev/trainchat/chat/ChatRepositoryTest.kt)
-отдельно проверена доставка получателю в обратном порядке ID при равном времени.
-Соседние проверки с заранее заданными метками и одиночными ID оставлены как есть.
-Формат данных, порядок сортировки, блокировка записи и проверки точного списка сохранены.
-
-## G3.2. Проверки
-
-- `:app:connectedDebugAndroidTest --no-configuration-cache` — API 31 (Android 12)
-  и API 36 (Android 16), по 8 из 8. На каждом прошли шесть MainActivitySmokeTest,
-  включая libraryToolbarOpensSystemDocumentPicker, и два ReleasedHistoryMigrationTest.
-  По XML ошибок, падений и пропусков нет.
-- Первая проверка ktlint указала на три переноса строк в новых тестах.
-  После форматирования прошли ktlintCheck, detekt и lintDebug.
-- Для повтора серии из PLAN.md использовать фильтр
-  `--tests '*HistoryRecoveryTest.*DuringSave*'`. Каждый запуск включает три строки таблицы.
-
-- 20 запусков по 3 теста и три полных по 420. Все XML проверены, ошибок и пропусков нет.
-  Добавлены две проверки равных меток и одна проверка получателя. Python — 7 из 7.
-- В первом прогоне 14.12 на API 36 упал `mediaPermissionDeniedShowsRetryError`:
-  `UiObject2.click()` нажимал «Запретить» до появления input-канала диалога
-  (`NO_INPUT_CHANNEL`), диалог оставался открытым. Помощник `denyPermissionDialog`
-  теперь повторяет нажатие, пока окно разрешений не закроется. После чистой
-  установки обоих пакетов итоговый повтор дал 8/8 на API 31 и 36. Причина
-  первого падения — гонка теста, а не поведение приложения.
-
-## G1. Локальный повтор на двух API 36
-
-TrainChat_API36b — хост, TrainChat_API36 — гость. Методика и видео из
-[прогона 13.12](playback-2026-12-13-local/README.md). SHA-256 APK
+, delivery to the recipient in reverse order of ID with equal time is separately checked.
+Adjacent checks with predefined labels and single IDs are left as is.
+Data format, sort order, write lock and exact list checks are preserved.
+## G3.2. Tests
+- `:app:connectedDebugAndroidTest --no-configuration-cache` - API 31 (Android 12)
+and API 36 (Android 16), 8 out of 8. Each passed six MainActivitySmokeTest,
+including libraryToolbarOpensSystemDocumentPicker, and two ReleasedHistoryMigrationTest.
+There are no errors, crashes or omissions in XML.
+- The first ktlint check indicated three line breaks in the new tests.
+After formatting, ktlintCheck, detekt and lintDebug passed.
+- To repeat the series from PLAN.md, use filter
+`--tests '*HistoryRecoveryTest.*DuringSave*'`. Each run includes three rows of the table.
+- 20 runs of 3 tests and three full runs of 420. All XML is checked, there are no errors or omissions.
+Added two equal label checks and one recipient check. Python - 7 of 7.
+- In the first run of 14.12 on API 36, `mediaPermissionDeniedShowsRetryError`:
+`UiObject2.click()` crashed until the dialog input channel appeared
+(`NO_INPUT_CHANNEL`), the dialogue remained open. The `denyPermissionDialog`
+assistant now repeats the click until the permission window closes. After a clean
+installation of both packages, the final replay gave 8/8 on APIs 31 and 36. The reason
+for the first crash was test race, not application behavior.
+## G1. Local replay on two APIs 36
+TrainChat_API36b - host, TrainChat_API36 - guest. Methodology and video from
+[run 12/13](playback-2026-12-13-local/README.md). SHA-256 APK
 `a563c6d0c8e4bd398ed97250aaefe4dbc06a6b2ca87daae16321e150ec57fac5`.
-XML и трассы локально в `C:\Temp\tc-g31-1412`. Первые прогоны совпали по времени с JVM-тестами.
-
-| Прогон | Пар | p95 исходный / калиброванный, мс | Наклон хост / гость | Устойчивая серия после seek | После остановки, мс |
+XML and traces locally in `C:\Temp\tc-g31-1412`. The first runs coincided in time with the JVM tests.
+| Run | Mode | p95 raw / calibrated, ms | Host/guest slope | Sustainable series after seek | After stopping, ms |
 |---|---:|---|---|---|---:|
-| normal-1 | 138 | 65 / 65 | 0.999915 / 1.000081 | 0.37 с | -12 |
-| power-saving-1 | 138 | 213 / 213 | 1.000299 / 0.999906 | не подтверждена | -4 |
-| normal-2 | 137 | 70 / 70 | 0.999946 / 0.999969 | 0.41 с | -18 |
-| power-saving-2 | 138 | 26 / 26 | 1.000056 / 1.000048 | 0.34 с | -24 |
+| normal-1 | 138 | 65 / 65 | 0.999915 / 1.000081 | 0.37 s | -12 |
+| power-saving-1 | 138 | 213 / 213 | 1.000299 / 0.999906 | not confirmed | -4 |
+| normal-2 | 137 | 70 / 70 | 0.999946 / 0.999969 | 0.41 s | -18 |
+| power-saving-2 | 138 | 26 / 26 | 1.000056 / 1.000048 | 0.34 s | -24 |
+In power-saving-1 at about 15.7 s, the guest position was delayed by 25321 ms
+during buffering, then the lag remained about 210 ms before the pause.
+The solution in guest-sync.tsv does not prove the use of rewind. Medians at the
+pause in the historical series: −28 / −117 / −64 / −62 ms; the table column
+above shows the values ​​after stopping both players. After the series,
+was added to collect Player.Listener events in the instrumental APK; the old series
+has been stopped, so `host-events.tsv` and `guest-events.tsv` for it
+are missing.
+### Test series
+Series 14.12 after stopping JVM tests and Gradle was performed on the same pair.
+The bench limits are fixed before the first run: RTT ≤ 50 ms, slope
+0.9990–1.0010, p95 calibration remainder ≤ 15 ms, at least 120 sample pairs.
+All four runs are valid, p95 67 / 28 / 36 / 19 ms, criterion G1 fulfilled.
+Metadata, calibrations, traces and events - in
+[test series report](playback-2026-12-14-final/README.md).
 
-В power-saving-1 около 15,7 с позиция гостя задержалась на 25321 мс
-при буферизации, затем отставание держалось около 210 мс до паузы.
-Решение в guest-sync.tsv не доказывает применение перемотки. Медианы на
-паузе в исторической серии: −28 / −117 / −64 / −62 мс; в колонке таблицы
-выше приведены значения после остановки обоих плееров. После серии добавлен
-сбор событий Player.Listener в инструментальный APK; старая серия
-остановлена, поэтому `host-events.tsv` и `guest-events.tsv` для неё
-отсутствуют.
-
-### Зачётная серия
-
-Серия 14.12 после остановки JVM-тестов и Gradle выполнена на той же паре.
-Границы стенда зафиксированы до первого прогона: RTT ≤ 50 мс, наклон
-0,9990–1,0010, p95 остатка калибровки ≤ 15 мс, не меньше 120 пар отсчётов.
-Все четыре прогона пригодны, p95 67 / 28 / 36 / 19 мс, критерий G1 выполнен.
-Метаданные, калибровки, трассы и события — в
-[отчёте зачётной серии](playback-2026-12-14-final/README.md).
-
-APK зачётной серии — `625e8b92a005a2d8e7bd89f7dccd8f6823ba6e72774c8d3d672ea52653f33483`
-(текущая пересборка debug). Хеш отличается от `a563…`, поэтому результаты
-старого и нового APK не смешиваются.
-
-## G2. Локальная интеграция
-
-Ветка `plan/2.4-stage2` создана от `origin/master` (`2b0ef4c`); локальные
-изменения перенесены cherry-pick и разделены на коммиты:
-
-| Коммит | Содержание |
+APK test series - `625e8b92a005a2d8e7bd89f7dccd8f6823ba6e72774c8d3d672ea52653f33483`
+(current debug rebuild). The hash is different from `a563…`, so the results of the
+old and new APK are not mixed.
+## G2. Local integration
+Fork `plan/2.4-stage2` created from `origin/master` (`2b0ef4c`); local
+changes are cherry-picked and divided into commits:
+| Commit | Contents |
 |---|---|
-| `411785d` | разделение подключения, истории, экранов и плеера, unit- и androidTest |
-| `23ef3dc` | суффикс `-dev` и SHA в имени артефактов CI |
-| `7830492` | `tools/playback_probe`, анализатор p95 и тесты |
-| `9daa53e` | `PLAN.md`, отчёты, доказательства и материалы выпуска |
-| `4f7fe9a` | атрибут TSV для `git diff --check` |
-| далее | два docs-коммита с результатами проверки |
-
-Старые `PLAN-2026-12-13.md`, `PLAN-2026-12-14.md` и `PLAN-DEEPSEEK.md`
-удалены; `PLAN-NEXT.md` заменён на `PLAN.md`. `keystore.properties`, `*.jks`,
-`local.properties`, `build/`, `dist/` и временные отчёты в diff не попали.
-`git diff --check origin/master...HEAD` — без ошибок, итог 453 файла.
-
-Чистая копия HEAD в `C:\Temp\TrainChat-clean`: 420 unit-тестов с `--rerun`
-(0 failures/errors/skipped), lint, ktlint, detekt, `assembleDebug` и
-`assembleDebugAndroidTest` успешно. SHA-256 debug APK совпал с рабочим
-деревом — `625e8b92…f33483`. На итоговой ветке instrumentation дала 8/8
-на API 31 и 8/8 на API 36. Push и PR не выполнялись: нужно решение
-владельца; upstream у локальной ветки снят.
-
-## Артефакты
-
-- [Доказательства G3.1, G3.2 и исторической серии G1](2026-12-14-evidence/README.md)
-  — XML, калибровки, `playback.tsv`, метаданные; перенесены из временного
-  `C:\Temp\tc-g31-1412`, каталог открывается из чистой копии.
-- [Зачётная серия G1](playback-2026-12-14-final/README.md) — четыре прогона
-  с границами стенда, `metadata.json`, калибровками и событиями плеера.
-- Исходный сбой G3.1 — [before.xml](2026-12-14-evidence/before.xml).
-- G3.2 — [API 31](<2026-12-14-evidence/TEST-TrainChat_API31(AVD) - 12.xml>)
-  и [API 36](<2026-12-14-evidence/TEST-TrainChat_API36(AVD) - 16.xml>).
-- `normal-3` в старом каталоге — прерванная попытка без `playback.tsv`;
-  в зачёт не входит.
+| `411785d` | separation of connection, history, screens and player, unit- and androidTest |
+| `23ef3dc` | suffix `-dev` and SHA in the name of CI artifacts |
+| `7830492` | `tools/playback_probe`, p95 analyzer and tests |
+| `9daa53e` | `PLAN.md`, reports, evidence and release materials |
+| `4f7fe9a` | TSV attribute for `git diff --check` |
+| next | two docs commits with test results |
+Old `PLAN-2026-12-13.md`, `PLAN-2026-12-14.md` and `PLAN-DEEPSEEK.md`
+deleted; `PLAN-NEXT.md` has been replaced by `PLAN.md`. `keystore.properties`, `*.jks`,
+`local.properties`, `build/`, `dist/` and temporary reports were not included in the diff.
+`git diff --check origin/master...HEAD` - without errors, a total of 453 files.
+A clean copy of HEAD in `C:\Temp\TrainChat-clean`: 420 unit tests with `--rerun`
+(0 failures/errors/skipped), lint, ktlint, detekt, `assembleDebug` and
+`assembleDebugAndroidTest` successful. SHA-256 debug APK matched the working
+tree - `625e8b92…f33483`. On the final branch, instrumentation gave 8/8
+on API 31 and 8/8 on API 36. Push and PR were not executed: the owner's decision is needed; upstream from the local branch has been removed.
+## Artifacts
+- [Evidence G3.1, G3.2 and historical series G1](2026-12-14-evidence/README.md)
+- XML, calibrations, `playback.tsv`, metadata; transferred from the temporary
+`C:\Temp\tc-g31-1412`, the catalog is opened from a clean copy.
+- [Test series G1](playback-2026-12-14-final/README.md) - four runs of
+with stand boundaries, `metadata.json`, calibrations and player events.
+- Initial G3.1 failure - [before.xml](2026-12-14-evidence/before.xml).
+- G3.2 - [API 31](<2026-12-14-evidence/TEST-TrainChat_API31(AVD) - 12.xml>)
+and [API 36](<2026-12-14-evidence/TEST-TrainChat_API36(AVD) - 16.xml>).
+- `normal-3` in the old directory - aborted attempt without `playback.tsv`;
+is not included in the count.

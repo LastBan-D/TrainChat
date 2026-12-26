@@ -28,12 +28,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import dev.trainchat.R
+import dev.trainchat.data.SettingsStore
 import dev.trainchat.di.AppGraph
 import dev.trainchat.diag.DiagnosticsLog
 import dev.trainchat.net.LocalAddresses
+import dev.trainchat.ui.components.connectionPresentation
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -46,17 +50,21 @@ fun DiagnosticsScreen(onBack: () -> Unit) {
     val error by AppGraph.connection.error.collectAsState()
     val messages by AppGraph.chat.messages.collectAsState()
     val unread by AppGraph.chat.unread.collectAsState()
-    val log by DiagnosticsLog.entries.collectAsState()
     var localInterfaceCount by remember { mutableStateOf(0) }
 
     var offsetMs by remember { mutableStateOf<Long?>(null) }
     var samples by remember { mutableStateOf(0) }
+    val clockOffset = offsetMs?.let { stringResource(R.string.format_milliseconds, it) }
+        ?: stringResource(R.string.diag_no_samples)
 
-    LaunchedEffect(Unit) {
-        while (true) {
-            offsetMs = AppGraph.sync.offsetMs()
-            samples = AppGraph.sync.sampleCount()
-            delay(1_000)
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                offsetMs = AppGraph.sync.offsetMs()
+                samples = AppGraph.sync.sampleCount()
+                delay(1_000)
+            }
         }
     }
 
@@ -64,10 +72,12 @@ fun DiagnosticsScreen(onBack: () -> Unit) {
     // Main раз в секунду вместе с обновлением метрик; вынесли в IO и
     // уменьшили частоту до 5 с: адреса меняются редко, а экран перестал
     // подтормаживать.
-    LaunchedEffect(Unit) {
-        while (true) {
-            localInterfaceCount = withContext(Dispatchers.IO) { LocalAddresses.entries().size }
-            delay(5_000)
+    LaunchedEffect(lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                localInterfaceCount = withContext(Dispatchers.IO) { LocalAddresses.entries().size }
+                delay(5_000)
+            }
         }
     }
 
@@ -91,7 +101,7 @@ fun DiagnosticsScreen(onBack: () -> Unit) {
 
             InfoCard(
                 rows = listOf(
-                    stringResource(R.string.diag_row_connection) to status.name,
+                    stringResource(R.string.diag_row_connection) to connectionPresentation(status).title,
                     stringResource(R.string.diag_row_peer) to if (status == dev.trainchat.connect.ConnectionStatus.Connected) {
                         stringResource(R.string.diag_peer_connected)
                     } else {
@@ -105,11 +115,14 @@ fun DiagnosticsScreen(onBack: () -> Unit) {
 
             InfoCard(
                 rows = listOf(
-                    stringResource(R.string.diag_row_clock_offset) to (offsetMs?.let { "$it мс" } ?: stringResource(R.string.diag_no_samples)),
+                    stringResource(R.string.diag_row_clock_offset) to clockOffset,
                     stringResource(R.string.diag_row_samples) to samples.toString(),
                     stringResource(R.string.diag_row_messages) to messages.size.toString(),
                     stringResource(R.string.diag_row_unread) to unread.toString(),
-                    stringResource(R.string.diag_row_audio_offset) to "${dev.trainchat.data.SettingsStore.audioOffsetMs} мс",
+                    stringResource(R.string.diag_row_audio_offset) to stringResource(
+                        R.string.format_milliseconds,
+                        SettingsStore.audioOffsetMs,
+                    ),
                 ),
             )
 
@@ -124,23 +137,13 @@ fun DiagnosticsScreen(onBack: () -> Unit) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Text(text = stringResource(R.string.diag_log_title), style = MaterialTheme.typography.titleSmall)
                     Spacer(Modifier.height(8.dp))
-                    if (log.isEmpty()) {
-                        Text(
-                            text = stringResource(R.string.diag_log_empty),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    } else {
-                        log.takeLast(40).forEach { line ->
-                            Text(
-                                text = line,
-                                style = MaterialTheme.typography.bodySmall.copy(
-                                    fontFamily = FontFamily.Monospace,
-                                ),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
+                    // Technical log lines stay in the shared report artifact and
+                    // out of the user-facing screen (avoids untranslated mixed-language text).
+                    Text(
+                        text = stringResource(R.string.diag_log_shared_note),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
             }
 
@@ -180,6 +183,7 @@ private fun InfoCard(rows: List<Pair<String, String>>) {
                     )
                     Text(
                         text = value,
+                        modifier = Modifier.weight(1f),
                         style = MaterialTheme.typography.bodyMedium,
                     )
                 }

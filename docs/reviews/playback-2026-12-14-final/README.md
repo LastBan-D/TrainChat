@@ -1,67 +1,50 @@
-# G1. Зачётная серия синхронизации 14.12.2026
-
-Относится к разделу G1 плана. База: `707d3b79324976c2086f8aab2273cbc74e3c4793`
-плюс незакоммиченный diff рабочего дерева (G3), код синхронизации не менялся.
-Стенд — два эмулятора API 36: `TrainChat_API36b` — хост, `TrainChat_API36` —
-гость. Физические телефоны не участвовали.
-
-## Стенд
-
-| Параметр | Значение |
+#G1. Test synchronization series 12/14/2026
+Refers to section G1 of the plan. Base: `707d3b79324976c2086f8aab2273cbc74e3c4793`
+plus uncommitted working tree diff (G3), synchronization code has not changed.
+Stand - two API 36 emulators: `TrainChat_API36b` - host, `TrainChat_API36` -
+guest. Physical phones did not participate.
+## Stand
+| Parameter | Value |
 |---|---|
-| Модель | `sdk_gphone64_x86_64`, Android 16 (API 36) |
-| Видео | `C:/Temp/trainchat-plan-14/clip.mp4`, SHA-256 `91af68da819a9c0caab06c6c21414e6ebdb378ff28fee90e1f937165bc1007c6` |
-| Порог корректирующей перемотки | 120 мс |
-| Режимы | `normal` и `power-saving` (настройка TrainChat) |
-| Android low_power / zen | `0` / `0` на обоих эмуляторах перед серией |
-| Сценарий | старт, seek +10 с через 14 с, пауза через 8 с, остановка через 3 с |
+| Model | `sdk_gphone64_x86_64`, Android 16 (API 36) |
+| Video | `C:/Temp/trainchat-plan-14/clip.mp4`, SHA-256 `91af68da819a9c0caab06c6c21414e6ebdb378ff28fee90e1f937165bc1007c6` |
+| Corrective rewind threshold | 120 ms |
+| Modes | `normal` and `power-saving` (TrainChat setup) |
+| Android low_power/zen | `0` / `0` on both emulators before the series |
+| Script | start, seek +10 s after 14 s, pause after 8 s, stop after 3 s |
+Threshold p95 calibrated discrepancy - 100 ms. The series criterion is four
+suitable runs in a row.
+## Suitability limits of the stand
 
-Порог p95 калиброванного расхождения — 100 мс. Критерий серии — четыре
-пригодных прогона подряд.
-
-## Границы пригодности стенда
-
-Зафиксированы до первой зачётной серии по контрольным калибровкам прошлых
-прогонов на той же паре:
-
-| Показатель | Граница | Обоснование |
+Recorded before the first test series according to control calibrations of past
+runs on the same pair:
+| Indicator | Border | Rationale |
 |---|---:|---|
-| Минимальный RTT совмещения часов | ≤ 50 мс | в прогонах 13–14.12 лучший RTT 27–31 мс |
-| Наклон медиачасов при `speed = 1.0` | 0,9990–1,0010 | на API 36 было 0,9999–1,00005; API 31 с наклоном 0,88 в приёмку не входит |
-| p95 остатка калибровки | ≤ 15 мс | прошлые значения 5,4–5,9 мс, запас до порога 100 мс |
-| Минимум пар отсчётов в стабильной выборке | 120 | прошлые 137–138 |
-
-Если прогон выходит за границы стенда, он сохраняется как неуспешная попытка
-с причиной и повторяется. Если пригодный прогон даёт p95 > 100 мс, серия
-считается неуспешной и после диагностики повторяется целиком.
-
-## Результаты
-
-| Прогон | Режим | Пар | p95 исходный / калиброванный, мс | Наклон хост / гость | RTT, мс | Первая серия / устойчивая | Пауза, мс |
+| Minimum RTT of clock alignment | ≤ 50 ms | in runs 13–14.12 best RTT 27–31 ms |
+| Media clock tilt at `speed = 1.0` | 0.9990–1.0010 | at API 36 it was 0.9999–1.00005; API 31 with a slope of 0.88 is not included in acceptance |
+| p95 calibration balance | ≤ 15 ms | past values ​​5.4–5.9 ms, margin to threshold 100 ms |
+| Minimum pairs of samples in a stable sample | 120 | past 137–138 |
+If a run exceeds the boundaries of the stand, it is saved as an unsuccessful attempt
+with a reason and repeated. If a valid run gives p95 > 100 ms, the
+series is considered unsuccessful and, after diagnostics, is repeated in its entirety.
+## Results
+| Run | Mode | Count | p95 raw / calibrated, ms | Host/guest slope | RTT, ms | First series / sustainable | Pause, ms |
 |---|---|---:|---:|---|---:|---|---:|
-| normal-1 | обычный | 138 | 67 / 67 | 0,999999 / 0,999867 | 29,1 / 29,5 | 0,31 с / не подтверждена | −9 |
-| power-saving-1 | энергосбережение | 138 | 28 / 28 | 1,000077 / 0,999985 | 29,4 / 28,7 | 0,33 с / 0,33 с | +33 |
-| normal-2 | обычный | 138 | 36 / 36 | 0,999916 / 0,999953 | 29,9 / 28,8 | 0,31 с / не подтверждена | +3 |
-| power-saving-2 | энергосбережение | 138 | 19 / 19 | 1,000160 / 1,000108 | 28,9 / 28,4 | 0,40 с / не подтверждена | +8 |
-
-Все четыре прогона пригодны: RTT совмещения часов 28,4–29,9 мс при границе
-50 мс, наклоны 0,999867–1,000160 при допуске 0,9990–1,0010, p95 остатка
-калибровки 5,4–5,8 мс при границе 15 мс, пар отсчётов 138 при минимуме 120.
-Калиброванный p95 во всех прогонах ниже 100 мс; критерий G1 выполнен.
-Историческая и калиброванная оценки совпали.
-
-Устойчивая серия после перемотки подтверждена не во всех прогонах: в
-normal-1, normal-2 и power-saving-2 после первой серии в допуске
-расхождение снова выходило за 100 мс до паузы. На p95 это не влияет —
-превышения короткие, — но для диагностики поведения после seek записаны
-`playback.tsv` и события плеера (`*-events.tsv`).
-
-APK всех четырёх прогонов: SHA-256
+| normal-1 | regular | 138 | 67 / 67 | 0.999999 / 0.999867 | 29.1 / 29.5 | 0.31 s / not confirmed | −9 |
+| power-saving-1 | energy saving | 138 | 28 / 28 | 1.000077 / 0.999985 | 29.4 / 28.7 | 0.33s / 0.33s | +33 |
+| normal-2 | regular | 138 | 36 / 36 | 0.999916 / 0.999953 | 29.9 / 28.8 | 0.31 s / not confirmed | +3 |
+| power-saving-2 | energy saving | 138 | 19 / 19 | 1.000160 / 1.000108 | 28.9 / 28.4 | 0.40 s / not confirmed | +8 |
+All four runs are good: clock alignment RTT 28.4–29.9 ms at
+50 ms boundary, slopes 0.999867–1.000160 at 0.9990–1.0010 tolerance, p95 remainder
+calibration 5.4–5.8 ms at 15 ms boundary, 138 sample pairs at 120 minimum.
+Calibrated p95 in all runs below 100 ms; criterion G1 is fulfilled. pauses. This does not affect p95 -
+the excesses are short, but to diagnose behavior after seek,
+`playback.tsv` and player events (`*-events.tsv`).
+APK of all four runs are recorded: SHA-256
 `625e8b92a005a2d8e7bd89f7dccd8f6823ba6e72774c8d3d672ea52653f33483`.
-Метаданные (`metadata.json`) содержат SHA репозитория `707d3b7`, хеш видео,
-API и попытки совмещения часов.
-
-## Повтор
+Metadata (`metadata.json`) contain repository SHA `707d3b7`, video hash,
+API and attempts to combine clocks.
+## Repeat
 
 ```powershell
 $env:ANDROID_HOME = 'C:\Android\Sdk'
@@ -70,5 +53,5 @@ python -B tools/playback_probe/run.py --host emulator-5558 --guest emulator-5554
 python -B tools/playback_trace.py docs/reviews/playback-2026-12-14-final/normal-1/playback.tsv --calibration docs/reviews/playback-2026-12-14-final/normal-1/host-calibration.tsv docs/reviews/playback-2026-12-14-final/normal-1/guest-calibration.tsv
 ```
 
-Для второго прогона повторить с `normal-2`, для энергосбережения — с
-`--mode power-saving` и каталогами `power-saving-1/2`.
+For the second run, repeat with `normal-2`, for energy saving - with
+`--mode power-saving` and catalogs `power-saving-1/2`.

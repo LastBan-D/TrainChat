@@ -1,18 +1,14 @@
-## Что сделано
+## What changed
+<!-- Briefly describe the bugs fixed / features added. Link to the task or plan. -->
 
-<!-- Кратко: какие дефекты исправлены / что добавлено. Ссылка на задачу или план. -->
-
-## Как проверено
-
-<!-- Какие проверки прогнаны и с каким результатом. -->
-
-- [ ] `:app:testDebugUnitTest` — зелёные
+## How it was verified
+<!-- List checks run and their results. -->
+- [ ] `:app:testDebugUnitTest` — passed
 - [ ] `:app:lintDebug` — 0 errors
-- [ ] `:app:assembleDebug` — собирается
+- [ ] `:app:assembleDebug` — passed
 
-## Чек-лист
-
-- [ ] Коммиты с обязательным префиксом (`fix:`/`docs:`/`test:`/`ci:`), см. [CONTRIBUTING.md](https://github.com/LastBan-D/TrainChat/blob/master/CONTRIBUTING.md)
-- [ ] Зависимости не менялись **или** обновлены `*.lockfile` и `gradle/verification-metadata.xml`
-- [ ] `keystore.properties`, `*.jks` и другие секреты не попали в диф
-- [ ] Документация (README/CHANGELOG/заметки релиза) обновлена, если меняется поведение
+## Checklist
+- [ ] Commit subjects use a required prefix (`fix:`/`docs:`/`test:`/`ci:`); see [CONTRIBUTING.md](https://github.com/LastBan-D/TrainChat/blob/master/CONTRIBUTING.md)
+- [ ] Dependencies did not change, **or** `*.lockfile` and `gradle/verification-metadata.xml` were updated
+- [ ] `keystore.properties`, `*.jks`, or other secrets are not included in the diff
+- [ ] Documentation (README/CHANGELOG/release notes) was updated if behavior changed

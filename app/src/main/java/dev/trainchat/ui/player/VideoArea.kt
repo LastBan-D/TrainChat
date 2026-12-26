@@ -27,24 +27,35 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import dev.trainchat.R
+import dev.trainchat.media.PlaybackController
+import dev.trainchat.ui.theme.PlayerControlsScrim
 import dev.trainchat.ui.util.formatPosition
 
 /**
@@ -58,6 +69,8 @@ import dev.trainchat.ui.util.formatPosition
 @Composable
 internal fun VideoArea(
     player: ExoPlayer,
+    playerToken: Long,
+    frameGeneration: Long,
     uri: android.net.Uri?,
     mismatchLabel: String?,
     playerError: String?,
@@ -72,14 +85,19 @@ internal fun VideoArea(
     onRetryError: () -> Unit,
     landscape: Boolean,
     modifier: Modifier = Modifier,
+    onScrub: () -> Unit = {},
 ) {
-    Column(modifier = modifier) {
+    val rendered = rememberFirstVideoFrame(player, uri, frameGeneration)
+    val videoLabel = stringResource(R.string.common_video_name)
+    Column(modifier = modifier.semantics { testTagsAsResourceId = true }) {
         Box(
-            modifier = if (landscape) {
-                Modifier.fillMaxWidth().weight(1f)
-            } else {
-                Modifier.fillMaxWidth().aspectRatio(16f / 9f)
-            },
+            modifier = (
+                if (landscape) {
+                    Modifier.fillMaxWidth().weight(1f)
+                } else {
+                    Modifier.fillMaxWidth().aspectRatio(16f / 9f)
+                }
+                ).videoFrameMarker(rendered && uri != null, playerToken, frameGeneration, videoLabel),
             contentAlignment = Alignment.Center,
         ) {
             if (uri == null) {
@@ -88,20 +106,27 @@ internal fun VideoArea(
                     TextButton(onClick = onOpenLibrary) { Text(stringResource(R.string.common_open_library)) }
                 }
             } else {
-                AndroidView(
-                    modifier = Modifier.fillMaxSize(),
-                    factory = { ctx ->
-                        PlayerView(ctx).apply {
-                            this.player = player
-                            useController = false
-                            resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-                        }
-                    },
-                )
+                key(player) {
+                    AndroidView(
+                        modifier = Modifier.fillMaxSize(),
+                        factory = { ctx ->
+                            PlayerView(ctx).apply {
+                                useController = false
+                                resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                            }
+                        },
+                        update = { view ->
+                            if (view.player !== player) view.player = player
+                        },
+                        onRelease = { view ->
+                            if (view.player === player) view.player = null
+                        },
+                    )
+                }
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .pointerInput(Unit) {
+                        .pointerInput(player) {
                             detectTapGestures(
                                 onTap = { onTap() },
                                 onDoubleTap = { offset ->
@@ -179,9 +204,47 @@ internal fun VideoArea(
                 ticker = ticker,
                 onTogglePlay = onTogglePlay,
                 onSeek = onSeek,
+                onScrub = onScrub,
             )
         }
     }
+}
+
+private fun Modifier.videoFrameMarker(
+    rendered: Boolean,
+    playerToken: Long,
+    generation: Long,
+    label: String,
+): Modifier {
+    if (!rendered) return this
+    // Токен экземпляра плеера и поколение контента разделены: новый marker
+    // сам по себе не доказывает замену ExoPlayer.
+    return testTag("trainchat_video_frame_${playerToken}_$generation").semantics { contentDescription = label }
+}
+
+@Composable
+private fun rememberFirstVideoFrame(
+    player: ExoPlayer,
+    uri: android.net.Uri?,
+    frameGeneration: Long,
+): Boolean {
+    var rendered by remember(player, uri, frameGeneration) {
+        mutableStateOf(
+            PlaybackController.peek() === player &&
+                PlaybackController.renderedFrameGeneration == frameGeneration &&
+                player.currentMediaItem?.localConfiguration?.uri == uri,
+        )
+    }
+    DisposableEffect(player, uri, frameGeneration) {
+        val listener = object : Player.Listener {
+            override fun onRenderedFirstFrame() {
+                rendered = true
+            }
+        }
+        player.addListener(listener)
+        onDispose { player.removeListener(listener) }
+    }
+    return rendered
 }
 
 @Suppress("DEPRECATION")
@@ -190,6 +253,7 @@ private fun PlayerControls(
     ticker: PlaybackTicker,
     onTogglePlay: () -> Unit,
     onSeek: (Long) -> Unit,
+    onScrub: () -> Unit,
 ) {
     // Единственное место, читающее тик в теле: инвалидация каждые 500 мс
     // остаётся внутри панели управления и не задевает остальной экран.
@@ -201,12 +265,18 @@ private fun PlayerControls(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(Color.Black.copy(alpha = 0.72f))
+            .background(PlayerControlsScrim)
             .padding(horizontal = 12.dp, vertical = 4.dp),
     ) {
+        val locale = LocalResources.current.configuration.locales[0]
+        val positionLabel = stringResource(R.string.player_position_label, formatPosition(sliderValue.toLong(), locale))
         Slider(
+            modifier = Modifier.semantics { contentDescription = positionLabel },
             value = sliderValue.coerceIn(0f, durationMs.toFloat().coerceAtLeast(1f)),
-            onValueChange = { scrub = it },
+            onValueChange = {
+                scrub = it
+                onScrub()
+            },
             onValueChangeFinished = {
                 if (scrub >= 0f) onSeek(scrub.toLong())
                 scrub = -1f
@@ -216,7 +286,7 @@ private fun PlayerControls(
         )
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
-                text = formatPosition(positionMs),
+                text = formatPosition(positionMs, locale),
                 color = Color.White,
                 style = MaterialTheme.typography.labelSmall,
             )
@@ -246,7 +316,7 @@ private fun PlayerControls(
             }
             Spacer(Modifier.weight(1f))
             Text(
-                text = formatPosition(durationMs),
+                text = formatPosition(durationMs, locale),
                 color = Color.White,
                 style = MaterialTheme.typography.labelSmall,
             )

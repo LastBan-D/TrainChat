@@ -1,5 +1,6 @@
 package dev.trainchat.ui.screens
 
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.Base64
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -29,6 +30,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -147,28 +149,8 @@ internal fun MessageBubble(
                     }
 
                     message.imageBase64?.let { encoded ->
-                        val bitmap by produceState(
-                            initialValue = photoCache.get(message.id),
-                            message.id,
-                            encoded,
-                        ) {
-                            if (value == null) {
-                                value = withContext(Dispatchers.IO) {
-                                    runCatching {
-                                        val bytes = Base64.decode(encoded, Base64.DEFAULT)
-                                        val options = BitmapFactory.Options().apply {
-                                            inSampleSize = 2
-                                        }
-                                        BitmapFactory.decodeByteArray(
-                                            bytes,
-                                            0,
-                                            bytes.size,
-                                            options,
-                                        )
-                                    }.getOrNull()?.also { photoCache.put(message.id, it) }
-                                }
-                            }
-                        }
+                        val photo = rememberDecodedPhoto(message.id, encoded)
+                        val bitmap = photo.bitmap
                         if (bitmap != null) {
                             Image(
                                 bitmap = bitmap.asImageBitmap(),
@@ -179,6 +161,8 @@ internal fun MessageBubble(
                                     .clickable { showPhoto = true },
                                 contentScale = ContentScale.Crop,
                             )
+                        } else {
+                            Text(photoPlaceholder(photo.failed))
                         }
                         if (showPhoto && bitmap != null) {
                             Dialog(
@@ -316,7 +300,13 @@ internal fun MessageBubble(
         AlertDialog(
             onDismissRequest = { confirmDelete = false },
             title = { Text(stringResource(R.string.common_confirm_delete_message_title)) },
-            text = { Text(stringResource(R.string.common_confirm_delete_message_body)) },
+            text = {
+                Text(
+                    stringResource(
+                        if (message.isMine) R.string.common_confirm_delete_message_body else R.string.chat_delete_local_body,
+                    ),
+                )
+            },
             confirmButton = {
                 TextButton(onClick = {
                     confirmDelete = false
@@ -330,6 +320,20 @@ internal fun MessageBubble(
             },
         )
     }
+}
+
+private fun decodeChatPhoto(encoded: String): Bitmap? {
+    val bytes = Base64.decode(encoded, Base64.DEFAULT)
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+    val longSide = maxOf(bounds.outWidth, bounds.outHeight)
+    var sampleSize = 1
+    while (longSide > sampleSize * 1_280L) {
+        sampleSize *= 2
+    }
+    val options = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+    return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
 }
 
 @Composable
@@ -347,6 +351,7 @@ private fun messageStateDescription(message: ChatMessage): String = if (!message
 
 @Composable
 private fun statusLabel(message: ChatMessage): String = when {
+    !message.isMine && message.imagePending && message.status == MessageStatus.Failed -> stringResource(R.string.chat_photo_load_failed)
     !message.isMine -> ""
     message.status == MessageStatus.Sending -> "…"
     message.status == MessageStatus.Failed -> stringResource(R.string.chat_status_not_sent)
@@ -355,9 +360,31 @@ private fun statusLabel(message: ChatMessage): String = when {
     else -> stringResource(R.string.chat_status_read)
 }
 
-/** Кэш декодированных фото в байтах, а не в количестве: иначе 16 крупных фото — это OOM. */
-private val photoCache = object : android.util.LruCache<String, android.graphics.Bitmap>(
+private data class PhotoCacheKey(val messageId: String, val encoded: String)
+
+private data class DecodedPhoto(val bitmap: Bitmap?, val failed: Boolean = false)
+
+@Composable
+private fun photoPlaceholder(failed: Boolean): String = stringResource(
+    if (failed) R.string.chat_photo_load_failed else R.string.chat_photo_loading,
+)
+
+@Composable
+private fun rememberDecodedPhoto(messageId: String, encoded: String): DecodedPhoto {
+    val photoKey = PhotoCacheKey(messageId, encoded)
+    return key(photoKey) {
+        produceState(DecodedPhoto(photoCache.get(photoKey))) {
+            if (value.bitmap != null) return@produceState
+            val bitmap = withContext(Dispatchers.IO) {
+                runCatching { decodeChatPhoto(encoded) }.getOrNull()?.also { photoCache.put(photoKey, it) }
+            }
+            value = DecodedPhoto(bitmap, failed = bitmap == null)
+        }.value
+    }
+}
+
+private val photoCache = object : android.util.LruCache<PhotoCacheKey, Bitmap>(
     4 * 1024 * 1024,
 ) {
-    override fun sizeOf(key: String, value: android.graphics.Bitmap): Int = value.byteCount
+    override fun sizeOf(key: PhotoCacheKey, value: Bitmap): Int = value.byteCount + key.encoded.length * Char.SIZE_BYTES
 }

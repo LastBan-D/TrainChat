@@ -16,6 +16,7 @@ import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotSame
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -67,6 +68,102 @@ class ChatSigningTest {
                 ),
                 signatureBase64 = wire.signature,
             ),
+        )
+    }
+
+    @Test
+    fun `outgoing chat signs with full 256-bit signing domain when configured`() = runTest {
+        val domain = "ab".repeat(32)
+        val transport = RecordingTransport()
+        val repository = ChatRepository(
+            transport = transport,
+            scope = backgroundScope,
+            clock = { 1_000L },
+            newId = { "m1" },
+            localId = "alice",
+            localName = "Alice",
+            imageDispatcher = UnconfinedTestDispatcher(testScheduler),
+            imageValidator = { true },
+            signingRoomId = { domain },
+        )
+        repository.switchRoom("room-a")
+
+        repository.send("привет")
+
+        val wire = transport.sent.filterIsInstance<ChatMessageWire>().single()
+        val senderId = "alice"
+        val payload = MessageSigner.chatPayload(
+            roomId = domain,
+            senderId = senderId,
+            id = "m1",
+            sentAtMillis = 1_000L,
+            replyTo = null,
+            text = "привет",
+            imageBase64 = null,
+            imageChunks = null,
+        )
+        assertTrue(
+            "подпись должна сходиться с 64-hex доменом",
+            MessageSigner.verify(wire.senderKey, payload, wire.signature),
+        )
+        val shortPayload = MessageSigner.chatPayload(
+            roomId = "room-a",
+            senderId = senderId,
+            id = "m1",
+            sentAtMillis = 1_000L,
+            replyTo = null,
+            text = "привет",
+            imageBase64 = null,
+            imageChunks = null,
+        )
+        assertTrue(
+            "короткий 32-битный домен не должен принимать эту подпись",
+            !MessageSigner.verify(wire.senderKey, shortPayload, wire.signature),
+        )
+    }
+
+    @Test
+    fun `resigner re-signs local messages for legacy domain and skips foreign ones`() = runTest {
+        val domain = "cd".repeat(32)
+        val legacy = domain.take(8)
+        val signing = ChatMessageSigning(SoftwareDeviceIdentity, UnconfinedTestDispatcher(testScheduler)) { domain }
+        val wire = ChatMessageWire(
+            id = "m1",
+            text = "hello",
+            sentAtMillis = 1L,
+            senderId = "alice",
+            senderKey = SoftwareDeviceIdentity.publicKeyBase64(),
+        )
+        val signed = signing.sign(wire)
+        assertTrue(
+            MessageSigner.verify(
+                signed.senderKey,
+                canonicalPayload(domain, signed),
+                signed.signature,
+            ),
+        )
+
+        val legacySigned = signing.resign(signed, legacy) as ChatMessageWire
+        assertTrue(
+            "legacy-пир проверяет подпись в 32-битном домене",
+            MessageSigner.verify(
+                legacySigned.senderKey,
+                canonicalPayload(legacy, legacySigned),
+                legacySigned.signature,
+            ),
+        )
+        assertTrue(
+            "та же подпись не должна сходиться в 256-битном домене",
+            !MessageSigner.verify(
+                legacySigned.senderKey,
+                canonicalPayload(domain, legacySigned),
+                legacySigned.signature,
+            ),
+        )
+        assertNull("дефолтный домен не требует переподписи", signing.resign(signed, domain))
+        assertNull(
+            "чужое сообщение не переподписывается ключом хоста",
+            signing.resign(signed.copy(senderKey = "someone-else"), legacy),
         )
     }
 

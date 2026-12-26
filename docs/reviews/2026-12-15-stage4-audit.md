@@ -1,41 +1,31 @@
-# Аудит закрытия этапа 4 — 15.12.2026
+# Stage 4 closing audit - 12/15/2026
+## Summary
+Implementations R4-01...R4-05 and automated checks have been completed. At the current initial state, 475 unit/Robolectric tests, 10 instrumented tests for API 31 and 10 for API 36, `lintDebug`, `ktlintCheck` and `detekt` have been completed. Additionally, API 36 cold-start macrobenchmark was completed on the current code. Results are limited to AVD: physical/OEM device not tested.
+Plan items are closed with the following caveats: Accessibility Scanner not installed in AVD and manual TalkBack audio not tested; performance reflects high frame-overrun in the emulator and is not proof of smoothness. The semantics are verified by Compose UI tests and uploading the Android accessibility tree; obvious contrast violations are verified by calculation and test.
+## Changing the upper location
 
-## Итог
-
-Реализации R4-01…R4-05 и автоматизированные проверки завершены. На текущем исходном состоянии прошли 475 unit/Robolectric тестов, 10 instrumented-тестов на API 31 и 10 на API 36, `lintDebug`, `ktlintCheck` и `detekt`. Дополнительно выполнен API 36 cold-start macrobenchmark на текущем коде. Результаты ограничены AVD: физическое/OEM-устройство не проверялось.
-
-Пункты плана закрыты с указанными оговорками: Accessibility Scanner в AVD не установлен и ручное озвучивание TalkBack не проверялось; производительность отображает высокий frame-overrun в эмуляторе и не является доказательством плавности. Семантика проверена Compose UI-тестами и выгрузкой Android accessibility tree; явные нарушения контраста проверены расчётом и тестом.
-
-## Изменение верхнего расположения
-
-На скриншоте пользователя показан системный Android DocumentsUI picker: заголовок `sdk_gphone64_x86_64` и кнопка «Назад» принадлежат ОС и отображаются вне оконного layout приложения. TrainChat не может сдвинуть панели этого системного приложения. В самом приложении устранён дублирующий `statusBarsPadding()` в слоте верхней панели, из-за которого маршрут истории резервировал inset дважды; верхний отступ главного содержимого уменьшен с 12 до 4 dp. Проверка на API 31 подтвердила, что элементы верхней панели остаются ниже status bar и доступны.
-
-## Результаты по задачам
-
-| ID | Результат |
+The user's screenshot shows the system Android DocumentsUI picker: the `sdk_gphone64_x86_64` header and the "Back" button belong to the OS and are displayed outside the application window layout. TrainChat cannot move the panels of this system application. In the application itself, a duplicate `statusBarsPadding()` in the top panel slot has been eliminated, which caused the history route to reserve the inset twice; main content top padding reduced from 12 dp to 4 dp. Testing on API 31 confirmed that the top bar elements remain below the status bar and are accessible.
+## Results for tasks
+| ID | Result |
 |---|---|
-| R4-01 | Семантика и доступность: добавлены описания кнопок и нестандартных действий сообщений, статусы отправки вынесены в `stateDescription`; пустой click у `combinedClickable` заменён открытием меню действий по нажатию/долгому нажатию. `AccessibilityContrastTest` проверяет пары цветов в светлой/тёмной темах и белый текст на чёрном scrim плеера: все проверенные пары проходят WCAG AA ≥4.5:1. UI smoke test проверяет подписи навигации и отсутствие переполнения видимых labels при масштабе шрифта 200%; accessibility tree Home сохранён. Ручная речь TalkBack и Scanner не оценивались.
-| R4-02 | Удаление сообщения и отключение чата требуют подтверждения; Back/выход из активной комнаты объясняет, что комната продолжит работу. Поиск библиотеки показывает пустое состояние и сброс. `navigateSingle()` использует single-top, отправка сообщения защищена `submitInFlight`. UI smoke test проходит для сброса поиска и подтверждения удаления.
-| R4-03 | Добавлены Android resources и plural forms для оставшихся видимых сообщений/ошибок и числа видео; lint не выявил hardcoded text или ошибок ресурсов. Существующие Empty/Loading/Error состояния сохранены. Верхние поля ввода используют saveable state. Проверены API 36 при 200% масштабе текста, landscape и tablet override; отдельный контейнер ограничен 960 dp и центрируется, системные insets применяются Scaffold. Скриншоты сохранены в evidence.
-| R4-04 | Baseline Profile присутствует (15,546 строк, сгенерирован ранее на этапе 2). Текущий `coldStartup` benchmark на API 36 AVD, 5 итераций: `timeToInitialDisplayMs` медиана 848.9 мс (min 795.1, max 1493.5); `frameDurationCpuMs` P90 277.4 мс; `frameOverrunMs` P90 407.1 мс. Это хуже кадрового бюджета и не позволяет утверждать отсутствие jank. Этап 3 уже включал 20 мин 24 с на двух AVD без ANR/FATAL; прирост PSS составил около 1.2 MB и 3.6 MB, отдельный heap/leak profiler не использовался. В текущем изменении добавлены UI и строки, нет новых фоновых медиапотоков. Эти данные закрывают измерение, но не аппаратную оценку производительности.
-| R4-05 | `DiagnosticsLog` маскирует IPv4/MAC и сетевые поля с метками `ssid/network/interface/peer/host/device/name`; добавлен regression unit test. Остальные механизмы уже были в коде и перепроверены: install token шифруется Android Keystore AES-GCM, clipboard очищается по таймеру, Join использует FLAG_SECURE, playback/chat notification channels помечены private. В рамках этапа 4 эти свойства не меняли.
-
-## Проверки и артефакты
-
-| Проверка | Результат |
+| R4-01 | Semantics and accessibility: descriptions of buttons and non-standard message actions have been added, sending statuses have been moved to `stateDescription`; The empty click of `combinedClickable` has been replaced by opening the action menu by clicking/long pressing. `AccessibilityContrastTest` tests color pairs in light/dark themes and white text on a black scrim player: all tested pairs pass WCAG AA ≥4.5:1. UI smoke test checks navigation labels and visible labels for no overflow at font scale 200%; accessibility tree Home saved. Manual speech TalkBack and Scanner were not evaluated.
+| R4-02 | Deleting a message and disabling chat requires confirmation; Back/exit from the active room explains that the room will continue to operate. Library search shows empty state and reset. `navigateSingle()` uses single-top, message sending is protected by `submitInFlight`. A UI smoke test is run to reset the search and confirm deletion.
+| R4-03 | Added Android resources and plural forms for remaining visible messages/errors and number of videos; lint did not detect any hardcoded text or resource errors. Existing Empty/Loading/Error states are preserved. The top input fields use saveable state. API 36 tested at 200% text scale, landscape and tablet override; a separate container is limited to 960 dp and is centered, system insets are applied by Scaffold. Screenshots saved in evidence.
+| R4-04 | Baseline Profile is present (15,546 lines, generated earlier in step 2). Current `coldStartup` benchmark on API 36 AVD, 5 iterations: `timeToInitialDisplayMs` median 848.9 ms (min 795.1, max 1493.5); `frameDurationCpuMs` P90 277.4 ms; `frameOverrunMs` P90 407.1 ms. This is worse than the personnel budget and does not allow us to assert the absence of jank. Stage 3 already included 20 min 24 s on two AVDs without ANR/FATAL; the PSS increase was about 1.2 MB and 3.6 MB, a separate heap/leak profiler was not used. The current change adds UI and lines, no new background media streams. This data covers the measurement, but not the hardware performance evaluation.
+| R4-05 | `DiagnosticsLog` masks IPv4/MAC and network fields labeled `ssid/network/interface/peer/host/device/name`; added regression unit test. The remaining mechanisms were already in the code and double-checked: install token is encrypted by Android Keystore AES-GCM, clipboard is cleared by timer, Join uses FLAG_SECURE, playback/chat notification channels are marked private. These properties were not changed during Stage 4.
+## Checks and artifacts
+| Check | Result |
 |---|---|
-| `:app:testDebugUnitTest` | 475 тестов; 0 failures, 0 errors. Включает 14 `UiSmokeTest`, тесты контраста и маскирования диагностических данных. |
-| `:app:connectedDebugAndroidTest` | 10/10 API 31 и 10/10 API 36. API 31 и API 36 — AVD. XML API 36 сохранён рядом; API 31 результат прошёл при финальном прогоне, итоговый XML затем был заменён прогоном API 36. |
-| `:app:lintDebug :app:ktlintCheck :app:detekt --no-parallel --max-workers=2` | Успешно. Lint без ошибок; остались существующие Android compatibility warnings/hints. |
-| `:baselineprofile:connectedBenchmarkReleaseAndroidTest` | Успешно после передачи `androidx.benchmark.suppressErrors=EMULATOR`; cold-start test прошёл, profile-generation test skipped по условию test runner. Benchmark специально предупреждает, что AVD цифры не представляют физические устройства. |
-| UI адаптивность | API 36: portrait при масштабе 100% и 200%, landscape, tablet override. Окно/плотность эмулятора возвращены к исходным значениям. |
-| `git diff --check` | Пройдено; Git сообщил только предупреждения о переводе LF в CRLF для нескольких изменённых файлов. |
+| `:app:testDebugUnitTest` | 475 tests; 0 failures, 0 errors. Includes 14 `UiSmokeTest`, diagnostic contrast and masking tests. |
+| `:app:connectedDebugAndroidTest` | 10/10 API 31 and 10/10 API 36. API 31 and API 36 - AVD. XML API 36 saved nearby; API 31 results passed the final run, the resulting XML was then replaced by API run 36. |
+| `:app:lintDebug :app:ktlintCheck :app:detekt --no-parallel --max-workers=2` | Successfully. Lint without errors; The existing Android compatibility warnings/hints remain. |
+| `:baselineprofile:connectedBenchmarkReleaseAndroidTest` | Successful after transfer `androidx.benchmark.suppressErrors=EMULATOR`; cold-start test passed, profile-generation test skipped according to test runner condition. Benchmark specifically warns that AVD numbers do not represent physical devices. |
+| UI adaptability | API 36: portrait at 100% and 200% scale, landscape, tablet override. The emulator window/density has been returned to its original values. |
+| `git diff --check` | Passed; Git only reported warnings about converting LF to CRLF for a few changed files. |
+Screenshots: [home](evidence/2026-12-15-stage4/home.png), [200% font](evidence/2026-12-15-stage4/font-scale-200.png), [landscape](evidence/2026-12-15-stage4/landscape.png), [tablet](evidence/2026-12-15-stage4/tablet.png). Automated artifacts: [instrumented API 36](evidence/2026-12-15-stage4/instrumented-api36.xml), [cold-start JSON](evidence/2026-12-15-stage4/cold-start-api36.json), [benchmark XML](evidence/2026-12-15-stage4/benchmark-api36.xml), [accessibility tree Home](evidence/2026-12-15-stage4/accessibility-tree-home.xml).
+## Limitations
 
-Скриншоты: [home](evidence/2026-12-15-stage4/home.png), [200% font](evidence/2026-12-15-stage4/font-scale-200.png), [landscape](evidence/2026-12-15-stage4/landscape.png), [tablet](evidence/2026-12-15-stage4/tablet.png). Автоматизированные артефакты: [instrumented API 36](evidence/2026-12-15-stage4/instrumented-api36.xml), [cold-start JSON](evidence/2026-12-15-stage4/cold-start-api36.json), [benchmark XML](evidence/2026-12-15-stage4/benchmark-api36.xml), [accessibility tree Home](evidence/2026-12-15-stage4/accessibility-tree-home.xml).
-
-## Ограничения
-
-- Системный DocumentsUI picker на пользовательском скриншоте управляется Android. В приложении исправлены реальные insets/отступы, но системное окно и его toolbar не принадлежат TrainChat.
-- Ручной прогон TalkBack по Chat/Player/Library/Join и Accessibility Scanner не выполнен: Scanner package отсутствует в AVD. Автоматические семантические проверки прошли, но это не заменяет прослушивание TalkBack.
-- Frame timing и startup измерены на API 36 AVD; у эмулятора высокий frame-overrun. Реальное устройство и отдельный leak profiler не использовались.
-- Изменения выполнены в debug/source tree; release APK не пересобирался и не является новым кандидатом на публикацию. Debug application ID получил суффикс `.debug`, чтобы проверять его рядом с установленной подписанной версией без удаления её данных.
+- System DocumentsUI picker on a custom screenshot is controlled by Android. The application has corrected real insets/indents, but the system window and its toolbar do not belong to TrainChat.
+- Manual running of TalkBack on Chat/Player/Library/Join and Accessibility Scanner failed: Scanner package is missing in AVD. Automatic semantic checks passed, but this does not replace listening to TalkBack.
+- Frame timing and startup measured on API 36 AVD; The emulator has a high frame-overrun. The real device and a separate leak profiler were not used.
+- Changes made in debug/source tree; release APK has not been rebuilt and is not a new candidate for publication. Debug application ID received the suffix `.debug` in order to check it next to the installed signed version without deleting its data.

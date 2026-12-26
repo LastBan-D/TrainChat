@@ -22,6 +22,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -29,16 +30,19 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
-import androidx.media3.common.MediaItem
-import androidx.media3.common.MediaMetadata
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import dev.trainchat.R
 import dev.trainchat.connect.ConnectionStatus
+import dev.trainchat.media.PlaybackController
 import dev.trainchat.service.PlaybackService
 import dev.trainchat.ui.player.PlaybackSyncBridge
 import dev.trainchat.ui.player.PlaybackTicker
@@ -52,16 +56,19 @@ import kotlinx.coroutines.isActive
 @Composable
 private fun rememberPlaybackTicker(player: ExoPlayer, state: PlayerStateHolder): PlaybackTicker {
     val ticker = remember { PlaybackTicker() }
-    LaunchedEffect(player) {
-        while (isActive) {
-            ticker.positionMs.value = player.currentPosition.coerceAtLeast(0L)
-            ticker.durationMs.value = player.duration.takeIf { it > 0 } ?: 0L
-            ticker.syncErrorMs.value = if (state.connection.isHost) {
-                null
-            } else {
-                state.sync.errorMsFor(ticker.positionMs.value)
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(player, lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (isActive) {
+                ticker.positionMs.value = player.currentPosition.coerceAtLeast(0L)
+                ticker.durationMs.value = player.duration.takeIf { it > 0 } ?: 0L
+                ticker.syncErrorMs.value = if (state.connection.isHost) {
+                    null
+                } else {
+                    state.sync.errorMsFor(ticker.positionMs.value)
+                }
+                delay(500)
             }
-            delay(500)
         }
     }
     return ticker
@@ -83,16 +90,21 @@ fun PlayerScreen(
     val uri by state.selectedUri.collectAsState()
     val movieName by state.selectedName.collectAsState()
     val unread by state.chat.unread.collectAsState()
-    val historyVisible = canShowChatHistory(state.chat.repository)
+    val frameGeneration by PlaybackController.frameGeneration.collectAsState()
+    val playerToken by PlaybackController.playerToken.collectAsState()
+    val playbackFailed by PlaybackController.playbackError.collectAsState()
+    val historyVisible = canShowChatHistory(state.chat.repository, state.chat.lastPayload)
     val storedMessages by state.chat.messages.collectAsState()
     val messages = if (historyVisible) storedMessages else emptyList()
     val peer by state.connection.peer.collectAsState()
     val connectionStatus by state.connection.status.collectAsState()
     val participants by state.connection.participants.collectAsState()
     val localMedia by state.selectedMedia.collectAsState()
-    val mediaMismatch = localMedia != null &&
-        peer?.media != null &&
-        !localMedia!!.sameAs(peer!!.media!!)
+    val mediaCompatibility = dev.trainchat.proto.mediaCompatibility(localMedia, peer?.media)
+    val mediaMismatch = mediaCompatibility == dev.trainchat.proto.MediaCompatibility.Mismatch
+    // Any missing side or incomplete metadata means synchronization is not
+    // allowed; do not claim «In sync» just because one side is still null.
+    val mediaInsufficient = mediaCompatibility == dev.trainchat.proto.MediaCompatibility.InsufficientMetadata
     val mismatchLabel = if (mediaMismatch) {
         val namedPeer = peer?.media?.name?.takeIf { it.isNotBlank() }
         if (namedPeer != null) {
@@ -110,6 +122,9 @@ fun PlayerScreen(
     // и колбэков плеера не учитывает смену конфигурации
     // (LocalContextGetResourceValueCall).
     val playerFileErrorText = stringResource(R.string.player_error_file)
+    LaunchedEffect(playbackFailed) {
+        playerError = if (playbackFailed) playerFileErrorText else null
+    }
     var chatState by rememberSaveable { mutableStateOf(ChatDockState.Peek) }
     var controlsVisible by rememberSaveable { mutableStateOf(true) }
     var fullscreen by rememberSaveable { mutableStateOf(false) }
@@ -127,7 +142,8 @@ fun PlayerScreen(
     val sync = state.sync
     val activity = context as? android.app.Activity
 
-    LaunchedEffect(isPlaying, controlsVisible, menuVisible) {
+    var controlInteraction by remember { mutableIntStateOf(0) }
+    LaunchedEffect(isPlaying, controlsVisible, menuVisible, controlInteraction) {
         if (controlsVisible && isPlaying && !menuVisible) {
             delay(3500)
             controlsVisible = false
@@ -139,13 +155,14 @@ fun PlayerScreen(
         onDispose { onFullscreenChange(false) }
     }
 
-    BackHandler {
+    val handleBack = {
         when {
             fullscreen -> fullscreen = false
             connectionStatus != ConnectionStatus.Idle && chatState != ChatDockState.Hidden -> chatState = ChatDockState.Hidden
             else -> onBack()
         }
     }
+    BackHandler(onBack = handleBack)
 
     DisposableEffect(fullscreen) {
         val controller = activity?.window?.let {
@@ -163,7 +180,7 @@ fun PlayerScreen(
         }
     }
 
-    PlaybackSyncBridge(player, playbackTicker, state.connection, sync) { playerError = playerFileErrorText }
+    PlaybackSyncBridge(player, playbackTicker) { playerError = playerFileErrorText }
 
     DisposableEffect(isPlaying) {
         view.keepScreenOn = isPlaying && state.keepScreenOn
@@ -176,47 +193,12 @@ fun PlayerScreen(
     // Тик позиции живёт в rememberPlaybackTicker(player) выше: корень
     // не читает позицию, чтобы бегущие секунды не инвалидировали весь экран.
 
-    LaunchedEffect(uri, player) {
-        val selected = uri ?: return@LaunchedEffect
-        playerError = null
-        val freshMedia = player.currentMediaItem?.localConfiguration?.uri != selected
-        if (freshMedia) {
-            val title = state.selectedName.value?.takeIf { it.isNotBlank() }
-            player.setMediaItem(
-                MediaItem.Builder()
-                    .setUri(selected)
-                    .setMediaMetadata(MediaMetadata.Builder().setTitle(title).build())
-                    .build(),
-            )
-            player.prepare()
-        }
-        state.markPlayed(selected)
+    // Медиа-элемент и подготовку привязывает app-lifetime MediaPreparationCoordinator:
+    // смена фильма в Chat/Library или через SystemUI не зависит от видимости Player.
 
-        // Продолжаем с места только в одиночном просмотре: в комнате
-        // позицией управляет хост.
-        if (connectionStatus != ConnectionStatus.Connected && player.currentPosition < 2_000L) {
-            val saved = state.resumePosition(selected.toString())
-            val duration = player.duration
-            if (saved > 5_000L && (duration <= 0 || saved < duration - 5_000L)) {
-                player.seekTo(saved)
-            }
-        }
-    }
-
-    DisposableEffect(uri, player) {
+    DisposableEffect(player) {
         onDispose {
-            val selected = uri ?: return@onDispose
-            if (player.isReleased) return@onDispose
-            val duration = player.duration
-            val position = player.currentPosition
-            val save = if (duration > 0 && position < duration - 5_000L) position else 0L
-            state.saveResumePosition(selected.toString(), save)
-        }
-    }
-
-    LaunchedEffect(sync) {
-        sync.remoteAnchor.collect { anchor ->
-            if (anchor != null) state.applyRemoteState(player)
+            if (PlaybackController.peek() === player && !player.isReleased) PlaybackController.saveProgress()
         }
     }
 
@@ -253,13 +235,6 @@ fun PlayerScreen(
             .background(Color.Black),
     ) {
         val landscape = maxWidth > maxHeight
-        val chatHeight = when (chatState) {
-            ChatDockState.Hidden -> 64.dp
-            ChatDockState.Peek -> 160.dp
-            ChatDockState.Half -> maxHeight * 0.45f
-            ChatDockState.Full -> maxHeight * 0.82f
-        }
-
         val videoPanel: @Composable (Modifier) -> Unit = { videoModifier ->
             if (controlsVisible) {
                 PlayerTopBar(
@@ -268,8 +243,9 @@ fun PlayerScreen(
                     participantCount = if (participants.size > 2) participants.size else 0,
                     syncError = playbackTicker.syncErrorMs,
                     mediaMismatch = mediaMismatch,
+                    mediaInsufficient = mediaInsufficient,
                     isHost = state.connection.isHost,
-                    onBack = onBack,
+                    onBack = handleBack,
                     onMenu = {
                         controlsVisible = true
                         menuVisible = true
@@ -318,27 +294,32 @@ fun PlayerScreen(
             }
             VideoArea(
                 player = player,
+                playerToken = playerToken,
+                frameGeneration = frameGeneration,
                 uri = uri,
                 mismatchLabel = mismatchLabel,
                 playerError = playerError,
                 ticker = playbackTicker,
                 controlsVisible = controlsVisible,
                 onTap = { controlsVisible = !controlsVisible },
+                onScrub = { controlInteraction++ },
                 onTogglePlay = {
+                    controlInteraction++
                     controlsVisible = true
                     if (player.isPlaying || (player.playWhenReady && player.playbackState != Player.STATE_ENDED)) player.pause() else player.play()
                 },
                 onSeek = {
+                    controlInteraction++
                     controlsVisible = true
                     player.seekTo(it)
                 },
                 onOpenLibrary = onOpenLibrary,
                 onRetryError = {
                     playerError = null
-                    player.prepare()
+                    if (!PlaybackController.retry(player)) player.prepare()
                     player.play()
                 },
-                landscape = true,
+                landscape = landscape || fullscreen,
                 modifier = videoModifier,
             )
         }
@@ -355,7 +336,7 @@ fun PlayerScreen(
             )
         }
         if (landscape) {
-            Row(modifier = Modifier.fillMaxSize()) {
+            Row(modifier = Modifier.fillMaxSize().imePadding()) {
                 Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
                     videoPanel(Modifier.weight(1f))
                 }
@@ -364,11 +345,19 @@ fun PlayerScreen(
                 }
             }
         } else {
-            Column(modifier = Modifier.fillMaxSize()) {
-                videoPanel(Modifier.fillMaxWidth().weight(1f))
-                val animatedChatHeight by animateDpAsState(chatHeight, label = "chat-height")
-                if (inRoom) {
-                    chatPanel(Modifier.fillMaxWidth().height(animatedChatHeight).imePadding())
+            BoxWithConstraints(modifier = Modifier.fillMaxSize().imePadding()) {
+                val chatHeight = when (chatState) {
+                    ChatDockState.Hidden -> 32.dp + 44.dp * LocalDensity.current.fontScale
+                    ChatDockState.Peek -> 160.dp
+                    ChatDockState.Half -> maxHeight * 0.45f
+                    ChatDockState.Full -> maxHeight * 0.82f
+                }
+                Column(modifier = Modifier.fillMaxSize()) {
+                    videoPanel(Modifier.fillMaxWidth().weight(1f))
+                    val animatedChatHeight by animateDpAsState(chatHeight, label = "chat-height")
+                    if (inRoom) {
+                        chatPanel(Modifier.fillMaxWidth().height(animatedChatHeight))
+                    }
                 }
             }
         }

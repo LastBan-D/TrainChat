@@ -1,88 +1,80 @@
-# Окружение разработки
+# Development environment
 
-Установлено на этом ПК 7 декабря 2026.
+## Required tools
 
-## Что и где
-
-| Компонент | Путь / версия |
+| Component | Version |
 |---|---|
-| Android Studio | `C:\Android\android-studio` (Rabbit 2, 2026.2.2 Patch 3) |
-| JDK (JBR) | `C:\Android\android-studio\jbr` — OpenJDK 25.0.4.1 |
-| Android SDK | `C:\Android\Sdk` |
-| Platform-Tools (adb) | `C:\Android\Sdk\platform-tools` — 37.0.3 |
-| Android Platform | `C:\Android\Sdk\platforms\android-37.1` |
-| Build-Tools | `C:\Android\Sdk\build-tools\37.0.0` |
-| Command-line tools | `C:\Android\Sdk\cmdline-tools\latest` |
-| Gradle | `C:\Android\gradle-9.9.3` + wrapper 9.9.3 в проекте |
-| Проект | `C:\Dev\TrainChat` |
-| Git | `C:\Program Files\Git` (2.56) |
+| JDK | 21 (CI uses Temurin 21) |
+| Android SDK platform | 37.1 |
+| Android SDK Build Tools | 37.0.0 |
+| Gradle | 9.9.3 through the project wrapper |
+| Emulator | 36.5+ with API 31 and 36 system images for instrumentation |
+| Python | 3.11 or later for repository checks and release tooling |
 
-## Переменные окружения (уровень пользователя)
+Install Android Platform Tools for `adb`. Android Studio or the Android SDK command-line tools can install the SDK components. On Windows, use Git Bash for the APK verifier and FFmpeg with ffprobe, the libx264 encoder and AAC support for synthetic media fixtures.
 
-```
-JAVA_HOME         = C:\Android\android-studio\jbr
-ANDROID_HOME      = C:\Android\Sdk
-ANDROID_SDK_ROOT  = C:\Android\Sdk
-Path += C:\Android\Sdk\platform-tools
-Path += C:\Android\Sdk\cmdline-tools\latest\bin
-Path += C:\Android\android-studio\bin
-Path += C:\Android\gradle-9.9.3\bin
-```
+## Windows environment
 
-Новые терминалы подхватят PATH автоматически. В текущей сессии OpenCode
-переменные выставляются вручную:
+Set the paths for your installation in PowerShell. The following example uses Temurin under your user profile.
 
 ```powershell
-$env:JAVA_HOME = "C:\Android\android-studio\jbr"
+$env:JAVA_HOME = "$env:USERPROFILE\.jdks\temurin-21"
 $env:ANDROID_HOME = "C:\Android\Sdk"
+$env:Path = "$env:JAVA_HOME\bin;$env:ANDROID_HOME\platform-tools;$env:Path"
+java -version
+adb version
+python --version
 ```
 
-## Частые команды
+## Common commands
 
 ```powershell
-# Собрать debug APK
+# Build a debug APK
 cd C:\Dev\TrainChat
 .\gradlew.bat :app:assembleDebug
 # APK: app\build\outputs\apk\debug\app-debug.apk
 
-# Тесты и lint
+# Tests and lint
 .\gradlew.bat :app:testDebugUnitTest --rerun-tasks
 .\gradlew.bat :app:lintDebug --rerun-tasks
+python -m unittest discover -s tools
+python tools/check_locales.py
 
-# Release APK (секреты в %USERPROFILE%\.trainchat\secrets\)
+# Release APK (secrets in %USERPROFILE%\.trainchat\secrets\)
 .\gradlew.bat :app:assembleRelease
 # APK: app\build\outputs\apk\release\app-release.apk
 
-# Установить на подключённый телефон
+# Install on a connected phone
 adb install -r app\build\outputs\apk\debug\app-debug.apk
 
-# Список подключённых устройств
+# List connected devices
 adb devices -l
 
-# Логи приложения
-adb logcat --pid=$(adb shell pidof -s dev.trainchat)
-
-# Запустить Android Studio
-C:\Android\android-studio\bin\studio64.exe
+# Debug app logs after launch
+adb logcat --pid=$(adb shell pidof -s dev.trainchat.debug)
 ```
 
-## Release-подпись
+## Release acceptance environment
 
-Gradle читает `%USERPROFILE%\.trainchat\secrets\keystore.properties`
-по умолчанию. Хранилище JKS и этот файл держите вне каталога проекта;
-ограничьте ACL каталога своей учётной записью и храните офлайн-копии отдельно.
-Скопируйте `keystore.properties.example` в защищённый каталог, укажите
-абсолютный путь к JKS в `storeFile` и заполните значения. Для другого
-расположения задайте `TRAINCHAT_KEYSTORE_PROPERTIES` с путём к properties-файлу.
+- Follow the [AVD and fixture procedure in the current plan](PLAN.md#3-provision-and-run-disposable-avds) for package versions, synthetic media generation, shared-network checks and resumable evidence.
+- Start disposable AVDs with API 31 and API 36 Google APIs system images. Use English (United States) and a shared emulated Wi-Fi network. Confirm both show a `device` status in `adb devices -l` and record their serials and host/guest roles.
+- Before each upgrade order, legacy migration or signed matrix run, start from a clean pair or restore a clean snapshot made before installing TrainChat. The runners check that the production package `dev.trainchat` is absent before starting. Use the same signed APK for all runs against the candidate.
+- Prepare a small synthetic PNG or JPEG and two playable local videos with different filenames and contents. Use a shared video long enough for playback and repeated seeks (for example, 60 seconds). Set the fixture paths in PowerShell, adapting these example names to your files.
 
-## Заметки
+```powershell
+New-Item -ItemType Directory -Force -Path dist | Out-Null
+$photo = (Resolve-Path .\dist\fixtures\acceptance-photo.png).Path
+$video = (Resolve-Path .\dist\fixtures\shared-video.mp4).Path
+$differentVideo = (Resolve-Path .\dist\fixtures\different-video.mp4).Path
+```
 
-- `winget` в системе отсутствует (Windows 11 IoT LTSC), поэтому всё ставилось
-  прямыми архивами: Android Studio zip, cmdline-tools, platform-tools, Gradle.
-- Для прогона E2E нужны два эмулятора: включите AMD SVM в BIOS,
-  Windows Hypervisor Platform и установите Emulator 36.5+. На двух
-  эмуляторах API 36 отработаны полные прогоны 2.3.2 и 2.3.3.
-- Физические телефоны: 2.3.1 проверена на Samsung SM-A566B и Xiaomi
-  2412DPC0AG (локальная сеть, без интернета), кроме сценария 5
-  (отключение из шторки у гостя).
-- `local.properties` содержит `sdk.dir=C:\Android\Sdk` и не коммитится.
+- Prepare the signed baseline APKs and keep the JSON from each run in `dist`. The [release procedure](RELEASE.md#2-publication) lists the expected APK names, upgrade orders and matrix command. Acceptance thresholds live in [`tools/acceptance_policy.json`](tools/acceptance_policy.json); for future releases the final clean-commit build record is created with `tools/release_build_record.py build` and validated together with the matrix by `tools/release_manifest.py create`. For 2.4.2, R-03 is excluded by the owner decision of 2026-12-23, so no build record or matrix is required; use the simplified tag procedure in [RELEASE.md](RELEASE.md#242-only-tag-procedure-r-03-excluded-owner-decision-2026-12-23).
+
+## Release signing
+
+By default, Gradle reads `%USERPROFILE%\.trainchat\secrets\keystore.properties`. Keep the JKS keystore and this file outside the project directory; restrict the directory ACL to your account and store offline copies separately. Copy `keystore.properties.example` to the protected directory, set the absolute JKS path in `storeFile`, and fill in the values. To use another location, set `TRAINCHAT_KEYSTORE_PROPERTIES` to the properties file path.
+
+## Notes
+
+- For two-emulator end-to-end tests on Windows, enable hardware virtualization and Windows Hypervisor Platform.
+- Android Studio can write your local SDK path to the ignored `local.properties` file.

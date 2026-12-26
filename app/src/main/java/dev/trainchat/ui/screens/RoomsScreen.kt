@@ -37,7 +37,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -61,6 +63,7 @@ fun RoomsScreen(
     state: RoomsStateHolder,
 ) {
     val status by state.connection.status.collectAsState()
+    val failure by state.connection.failure.collectAsState()
     val peer by state.connection.peer.collectAsState()
     val participants by state.connection.participants.collectAsState()
     val isHost = state.connection.isHost
@@ -145,7 +148,7 @@ fun RoomsScreen(
                             style = MaterialTheme.typography.titleMedium,
                         )
                         Text(
-                            text = state.connection.error.value
+                            text = failure?.message
                                 ?: stringResource(R.string.rooms_error_fallback),
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onErrorContainer,
@@ -300,18 +303,19 @@ private fun ActiveRoomCard(
             if (others.isNotEmpty()) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     others.forEach { participant ->
+                        val name = participant.name.ifBlank { stringResource(R.string.common_peer) }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             TcAvatar(
-                                name = participant.name,
+                                name = name,
                                 isHost = participant.isHost,
                                 size = 32.dp,
                             )
                             Text(
-                                text = participant.name,
+                                text = name,
                                 modifier = Modifier.weight(1f),
                                 style = MaterialTheme.typography.bodyMedium,
                             )
@@ -390,13 +394,14 @@ private fun HistoryRow(entry: RoomHistoryEntry, roomKey: String?, onClick: () ->
                 )
                 val role = if (entry.wasHost) stringResource(R.string.rooms_was_host) else stringResource(R.string.rooms_was_guest)
                 val roomLabel = if (roomKey != null) stringResource(R.string.rooms_key_label, roomKey) else ""
+                val lastConnected = formatRelativeTime(LocalResources.current, entry.lastConnectedAt)
                 Text(
-                    text = stringResource(R.string.rooms_history_meta, role, roomLabel, formatRelativeTime(entry.lastConnectedAt)),
+                    text = stringResource(R.string.rooms_history_meta, role, roomLabel, lastConnected),
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            Text("›", style = MaterialTheme.typography.titleLarge)
+            Text("›", modifier = Modifier.clearAndSetSemantics { }, style = MaterialTheme.typography.titleLarge)
         }
     }
 }

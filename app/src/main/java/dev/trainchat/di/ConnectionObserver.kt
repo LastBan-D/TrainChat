@@ -42,7 +42,6 @@ internal class ConnectionObserver(
                     ConnectionStatus.Connected -> {
                         // История комнаты читается только после установки связи:
                         // чужой QR или неудачный join не должны её затирать.
-                        chat.activateRoom()
                         startService(status)
                         sync.start()
                         connection.lastPayload.value?.takeIf { !it.hasWifi }?.let { payload ->
@@ -55,8 +54,9 @@ internal class ConnectionObserver(
                         // Всё, что не ушло во время обрыва, досылаем после reconnect.
                         // Границу захватываем в val: поле может смениться
                         // следующей эмиссией статуса раньше старта корутины.
+                        // Retry/resend стартуют после публикации истории этого поколения.
                         val since = sessionStartedAtMillis
-                        scope.launch { chat.retryFailed(sinceMillis = since) }
+                        chat.activateRoomAndResume(sinceMillis = since)
                     }
 
                     ConnectionStatus.StartingHotspot,

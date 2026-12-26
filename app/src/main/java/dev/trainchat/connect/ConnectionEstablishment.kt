@@ -16,14 +16,20 @@ import dev.trainchat.transport.Link
 import dev.trainchat.util.bestEffort
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.coroutines.ContinuationInterceptor
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.MainCoroutineDispatcher
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 /** Одобренный гость: id и ключ подписи привязываются к токену установки. */
@@ -53,12 +59,18 @@ internal class ConnectionEstablishment(
     private val approvalMutex: Mutex,
     private val setStatus: (ConnectionStatus) -> Unit,
 ) {
+    private val workDispatcher: CoroutineDispatcher =
+        (scope.coroutineContext[ContinuationInterceptor] as? CoroutineDispatcher)
+            ?.takeUnless { it is MainCoroutineDispatcher }
+            ?: Dispatchers.IO
+
     suspend fun establish(
         link: Link,
         psk: ByteArray,
         role: Role,
         isStillWanted: () -> Boolean = { true },
         pinnedHostSigningKey: String? = null,
+        onHandshakeFinished: () -> Unit = {},
     ): ConnectionManager.Established {
         if (role == Role.GUEST || transport.participants.value.size <= 1) {
             setStatus(ConnectionStatus.Handshaking)
@@ -76,17 +88,19 @@ internal class ConnectionEstablishment(
             psk = psk,
             role = role,
             scope = scope,
+            workDispatcher = workDispatcher,
         )
         // Снимок карты на момент попытки: disconnect() заменяет карту целиком,
         // и поздний ответ старого рукопожатия не должен попасть в новую.
         val hostingApprovals = approvedGuests()
-        val roomId = dev.trainchat.crypto.RoomId.ofPsk(psk)
+        val roomId = dev.trainchat.crypto.RoomId.signingIdOfPsk(psk)
         // v5-QR/история несут ключ хоста: проверяем строго в MessageSession.
         // Legacy QR и записи истории 2.4.0 без ключа — TOFU-пиннинг в
         // SettingsStore; ключ из v5 тоже сохраняем туда как fallback для
-        // старых записей истории.
+        // старых записей истории. Пин привязан к полному signing-id (256 бит),
+        // а не к 32-битному UI roomId; SettingsStore сам читает legacy-ключ.
         val storedPin = if (role == Role.GUEST) {
-            dev.trainchat.data.SettingsStore.pinnedHostKey(roomId)
+            withContext(workDispatcher) { dev.trainchat.data.SettingsStore.pinnedHostKey(roomId) }
         } else {
             null
         }
@@ -103,16 +117,31 @@ internal class ConnectionEstablishment(
                     signingKey = identity.publicKeyBase64(),
                 )
             }
+            // PSK/Hello validation is complete: release the pre-auth slot now,
+            // before a possibly long approval wait (the guest is authenticated).
+            onHandshakeFinished()
 
             if (role == Role.HOST) {
                 approveHostGuest(session, isStillWanted, hostingApprovals)
             } else {
                 // MessageSession уже проверил ожидаемый ключ (QR/история/пин).
                 // Теперь закрепляем фактически подтверждённый ключ в SettingsStore:
-                // это защищает старые записи истории без hostSigningKey и
-                // переживает переподключение из «Недавних комнат».
+                // явный ключ из свежего v5 QR заменяет устаревший TOFU-pin (хост мог
+                // перегенерировать signing key при том же PSK), а legacy TOFU без
+                // ключа по-прежнему не допускает молчаливой смены ключа.
                 val observed = session.peer.value?.signingKey.orEmpty()
-                if (!dev.trainchat.data.SettingsStore.pinHostKeyIfAbsent(roomId, observed)) {
+                // Гонка с закрытием/новой попыткой: устаревшая попытка не
+                // должна писать pin в настройки после смены комнаты.
+                val pinned = withContext(workDispatcher) {
+                    if (!isStillWanted()) throw ConnectionRejectedException("Комната закрыта")
+                    if (pinnedHostSigningKey != null) {
+                        dev.trainchat.data.SettingsStore.pinHostKey(roomId, observed, isCurrent = isStillWanted)
+                    } else {
+                        dev.trainchat.data.SettingsStore.pinHostKeyIfAbsent(roomId, observed, isCurrent = isStillWanted)
+                    }
+                }
+                if (!pinned) {
+                    if (!isStillWanted()) throw ConnectionRejectedException("Комната закрыта")
                     throw ConnectionRejectedException("Ключ хоста не совпал с сохранённым для этой комнаты")
                 }
                 awaitGuestWelcome(session, isStillWanted) { attachedGuestSession = it }
@@ -120,12 +149,16 @@ internal class ConnectionEstablishment(
 
             return ConnectionManager.Established(session = session, channel = channel)
         } catch (cancelled: CancellationException) {
-            attachedGuestSession?.let { transport.detach(it) }
-            bestEffort { channel.close() }
+            withContext(NonCancellable) {
+                attachedGuestSession?.let { transport.detach(it) }
+                bestEffort { channel.close() }
+            }
             throw cancelled
         } catch (error: Throwable) {
-            attachedGuestSession?.let { transport.detach(it) }
-            bestEffort { channel.close() }
+            withContext(NonCancellable) {
+                attachedGuestSession?.let { transport.detach(it) }
+                bestEffort { channel.close() }
+            }
             throw error
         }
     }
@@ -150,7 +183,7 @@ internal class ConnectionEstablishment(
                     return@withLock
                 }
                 val decided = peerApproval.await(
-                    join = JoinRequest(peer = session.peer.value ?: DeviceInfo(role = Role.GUEST, name = "Гость")),
+                    join = JoinRequest(peer = session.peer.value ?: DeviceInfo(role = Role.GUEST, name = "")),
                     state = session.state,
                     timeoutMs = APPROVAL_TIMEOUT_MS,
                 ) {
@@ -221,11 +254,6 @@ internal class ConnectionEstablishment(
         } ?: false
         if (!welcomed) {
             when (val reason = session.peerClosed.value) {
-                // Хост не успел подтвердить: это временная ситуация,
-                // гость должен повторить, а не считать комнату закрытой.
-                CloseReason.ApprovalTimeout ->
-                    throw IOException("Хост не подтвердил подключение вовремя")
-
                 null ->
                     // Хост не ответил вовремя — возможно, проблема сети.
                     throw IOException("Хост не подтвердил подключение")

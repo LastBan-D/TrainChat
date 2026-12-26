@@ -40,7 +40,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -181,8 +183,8 @@ fun HomeScreen(
                                 overflow = TextOverflow.Ellipsis,
                             )
                             val meta = listOfNotNull(
-                                formatDuration(movieInfo?.durationMs),
-                                formatFileSize(movieInfo?.sizeBytes),
+                                formatDuration(movieInfo?.durationMs, LocalResources.current.configuration.locales[0]),
+                                formatFileSize(LocalResources.current, movieInfo?.sizeBytes),
                             ).joinToString(" · ")
                             if (meta.isNotBlank()) {
                                 Text(
@@ -230,7 +232,7 @@ fun HomeScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
-                        Text("›", style = MaterialTheme.typography.headlineMedium)
+                        Text("›", modifier = Modifier.clearAndSetSemantics { }, style = MaterialTheme.typography.headlineMedium)
                     }
                 }
             }

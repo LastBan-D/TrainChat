@@ -18,6 +18,10 @@ class ConnectionFailurePolicyTest {
             ConnectionFailureKind.HANDSHAKE,
             ConnectionFailurePolicy.classify(ConnectionRejectedException("bad pairing")),
         )
+        assertEquals(
+            ConnectionFailureKind.HANDSHAKE,
+            ConnectionFailurePolicy.classify(ProtocolHandshakeTimeoutException(java.io.IOException("timeout"))),
+        )
         assertEquals(ConnectionFailureKind.OTHER, ConnectionFailurePolicy.classify(IllegalStateException("unexpected")))
     }
 

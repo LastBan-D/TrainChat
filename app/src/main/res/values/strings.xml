@@ -12,6 +12,16 @@
     <string name="common_message">Сообщение</string>
     <string name="common_no_messages">Пока нет сообщений</string>
     <string name="common_peer">Собеседник</string>
+    <string name="common_video_name">Видео</string>
+    <string name="format_bytes">%1$d Б</string>
+    <string name="format_kilobytes">%1$d КБ</string>
+    <string name="format_megabytes">%1$.0f МБ</string>
+    <string name="format_gigabytes">%1$.1f ГБ</string>
+    <string name="format_milliseconds">%1$d мс</string>
+    <string name="format_just_now">только что</string>
+    <string name="format_minutes_ago">%1$d мин назад</string>
+    <string name="format_hours_ago">%1$d ч назад</string>
+    <string name="format_days_ago">%1$d дн назад</string>
     <string name="common_peer_name">Собеседник: %1$s</string>
     <string name="common_choose_movie">Выберите фильм</string>
     <string name="common_photo">Фото</string>
@@ -112,6 +122,7 @@
     <string name="chat_empty_hint">Напишите первым — сообщение появится у собеседника.</string>
     <string name="chat_empty_title">Пока нет сообщений</string>
     <string name="chat_send_greeting">Отправить «Привет!»</string>
+    <string name="chat_greeting_text">Привет!</string>
     <string name="chat_date_today">Сегодня</string>
     <string name="chat_date_yesterday">Вчера</string>
     <string name="chat_reply_you">Вы</string>
@@ -126,6 +137,10 @@
     <string name="chat_delete_failed">Не удалось удалить сообщение. Повторить?</string>
     <string name="chat_reaction_failed">Реакция не отправлена. Повторить?</string>
     <string name="chat_photo_failed">Не удалось подготовить или отправить фото.</string>
+    <string name="chat_photo_loading">Загрузка фото…</string>
+    <string name="chat_photo_load_failed">Не удалось открыть фото.</string>
+    <string name="chat_delete_local_body">Сообщение будет удалено на этом устройстве.</string>
+    <string name="chat_resend_failed">Не удалось отправить сообщение повторно.</string>
     <plurals name="chat_delivery_failed">
         <item quantity="one">Не доставлено %1$d участнику комнаты.</item>
         <item quantity="few">Не доставлено %1$d участникам комнаты.</item>
@@ -147,12 +162,15 @@
     <string name="player_sync_pending">Синхронизация…</string>
     <string name="player_sync_ok">Синхронно</string>
     <string name="player_sync_media_mismatch">Разные файлы</string>
+    <string name="player_sync_media_checking">Проверка метаданных</string>
+    <string name="player_participants_count">Участники: %1$d</string>
     <string name="player_sync_catching">Догоняем</string>
     <string name="player_sync_drift">%1$s · %2$s%3$d мс</string>
     <string name="player_cd_pause">Пауза</string>
     <string name="player_cd_play">Играть</string>
-    <string name="player_seek_back">−10</string>
-    <string name="player_seek_forward">+10</string>
+    <string name="player_position_label">Позиция видео, %1$s</string>
+    <string name="player_seek_back">−10 с</string>
+    <string name="player_seek_forward">+10 с</string>
     <string name="player_chat_offline">Нет связи — отправка недоступна</string>
     <string name="player_chat_offline_hint">Нет связи. Отправка станет доступна после подключения.</string>
     <string name="player_dock_open">Открыть</string>
@@ -163,6 +181,7 @@
 
     <!-- Присоединение к комнате. -->
     <string name="join_camera_denied">Без камеры QR не отсканировать. Подключитесь вручную или разрешите камеру.</string>
+    <string name="join_camera_unavailable">Камера недоступна. Введите код комнаты вручную ниже.</string>
     <string name="join_camera_permission_title">Нужен доступ к камере</string>
     <string name="join_camera_permission_body">Разрешите камеру для сканирования QR. Можно войти вручную по коду комнаты.</string>
     <string name="join_history_warning">История сообщений хранится отдельно для каждой комнаты.</string>
@@ -223,6 +242,7 @@
     <string name="create_failed_title">Не удалось создать комнату</string>
     <string name="create_failed_fallback">Попробуйте общую сеть или проверьте разрешения.</string>
     <string name="create_qr_caption">Покажите этот код гостю</string>
+    <string name="create_qr_failed">Не удалось создать QR-код. Используйте код комнаты.</string>
     <string name="create_key_label">Ключ: %1$s</string>
     <string name="create_wifi_label">Wi-Fi: %1$s</string>
     <string name="create_copy_code">Скопировать код комнаты</string>
@@ -251,6 +271,7 @@
     <string name="diag_row_messages">Сообщений</string>
     <string name="diag_row_unread">Непрочитанных</string>
     <string name="diag_no_connection_hint">Если соединения нет: оба телефона должны быть в одной Wi-Fi-сети. Проверьте, что точка доступа включена и второй телефон к ней подключён.</string>
+    <string name="diag_log_shared_note">Технический журнал соединения прикладывается к общему отчёту и не показывается на экране.</string>
     <string name="diag_log_title">Журнал</string>
     <string name="diag_log_empty">Пока пусто</string>
     <string name="diag_share_log">Поделиться журналом</string>
@@ -296,7 +317,7 @@
     <string name="settings_power_saving_title">Экономия батареи</string>
     <string name="settings_power_saving_subtitle">Реже якоря и пинги во время просмотра</string>
     <string name="settings_pause_background_title">Пауза в фоне</string>
-    <string name="settings_pause_background_subtitle">Останавливать видео при сворачивании приложения</string>
+    <string name="settings_pause_background_subtitle">При сворачивании приложения хост ставит на паузу всю комнату, гость — только своё видео</string>
     <string name="settings_section_security">Безопасность</string>
     <string name="settings_crypto_title">Переписка защищена</string>
     <string name="settings_crypto_body">AES-256-GCM. Ключ выводится из QR-кода или кода комнаты и эфемерных ключей ECDH и не передаётся по сети.</string>
@@ -325,6 +346,7 @@
     <string name="chat_history_read_error">Не удалось прочитать историю чата</string>
     <string name="chat_history_save_error">История чата не сохранена</string>
     <string name="chat_history_clear_error">Не удалось очистить историю чата</string>
+    <string name="chat_send_failed">Не удалось сохранить сообщение. Черновик оставлен.</string>
     <string name="rooms_history_read_error">Не удалось прочитать историю комнат</string>
     <string name="rooms_history_save_error">История комнат не сохранена</string>
     <string name="rooms_history_clear_error">Не удалось очистить историю комнат</string>
@@ -370,4 +392,20 @@
     <string name="connection_join_rejected_by_host">Ведущий отклонил подключение</string>
     <string name="connection_room_closed_by_host">Ведущий закрыл комнату</string>
     <string name="connection_wifi_give_up">Не удалось подключиться к сети комнаты. Проверьте, что точка доступа хоста рядом</string>
+    <string name="connection_handshake_failed">Не удалось установить соединение. Проверьте QR-код комнаты</string>
+    <string name="connection_handshake_timeout">Истекло время рукопожатия. Проверьте, что собеседник рядом</string>
+    <string name="chat_load_older">Загрузить более ранние</string>
+    <string name="chat_load_newer">Более новые</string>
+    <string name="chat_jump_to_latest">К последним</string>
+    <string name="chat_newer_history_error">Не удалось загрузить более новые сообщения</string>
+    <string name="chat_loading_older">Загрузка…</string>
+    <string name="chat_older_history_error">Не удалось загрузить ранние сообщения</string>
+    <string name="startup_recovery_title">Не удалось запустить приложение</string>
+    <string name="startup_recovery_message">Не получилось подготовить хранилище и ключи. Данные не потеряны — попробуйте ещё раз.</string>
+    <string name="connection_wifi_permission">Нет доступа к Wi-Fi. Разрешите его в настройках</string>
+    <string name="connection_wifi_location_off">Включите определение местоположения, чтобы создать точку доступа</string>
+    <string name="connection_wifi_off">Включите Wi-Fi и повторите попытку</string>
+    <string name="connection_wifi_invalid">Не удалось настроить сеть комнаты. Проверьте данные комнаты</string>
+    <string name="connection_wifi_failed">Не удалось настроить Wi-Fi. Попробуйте ещё раз</string>
+    <string name="connection_failed_generic">Не удалось подключиться. Попробуйте ещё раз</string>
 </resources>

@@ -32,9 +32,23 @@ class GithubReleaseCheckerTest {
         val current = GithubReleaseChecker.check("2.4.0") {
             GithubRelease("v2.4.0", "https://github.com/LastBan-D/TrainChat/releases/tag/v2.4.0")
         }
+        val older = GithubReleaseChecker.check("2.4.2") {
+            GithubRelease("v2.4.1", "https://github.com/LastBan-D/TrainChat/releases/tag/v2.4.1")
+        }
 
         assertTrue(newer is VersionCheckResult.UpdateAvailable)
         assertTrue(current is VersionCheckResult.UpToDate)
+        assertTrue(older is VersionCheckResult.UpToDate)
+    }
+
+    @Test
+    fun `overflow in any installed or available version component is invalid`() = runBlocking {
+        val releaseUrl = "https://github.com/LastBan-D/TrainChat/releases/tag/v2.4.2"
+        val invalid = VersionCheckResult.Failed(VersionCheckResult.Reason.INVALID_RESPONSE)
+        for (version in listOf("2147483648.4.2", "2.2147483648.2", "2.4.2147483648")) {
+            assertEquals(invalid, GithubReleaseChecker.check(version) { error("loader must not be called") })
+            assertEquals(invalid, GithubReleaseChecker.check("2.4.1") { GithubRelease(version, releaseUrl) })
+        }
     }
 
     @Test

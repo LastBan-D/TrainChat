@@ -180,6 +180,28 @@ class MainActivitySmokeTest {
         }
     }
 
+    // Opt in on a disposable emulator with TrainGrant.mp4 in DocumentsUI Recents.
+    @Test
+    fun persistedDocumentReadSurvivesRestart() {
+        val phase = InstrumentationRegistry.getArguments().getString("safPhase")
+        org.junit.Assume.assumeTrue(phase == "pick" || phase == "verify")
+        val resolver = compose.activity.contentResolver
+        if (phase == "pick") {
+            openTab(appText(R.string.common_library))
+            waitForText(appText(R.string.lib_search_hint))
+            val device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
+            checkNotNull(device.wait(Until.findObject(By.desc(appText(R.string.common_add_movie))), 10_000)).click()
+            checkNotNull(device.wait(Until.findObject(By.text("TrainGrant.mp4")), 20_000)).click()
+        }
+        compose.waitUntil(20_000) {
+            dev.trainchat.data.SettingsStore.movieName == "TrainGrant.mp4" &&
+                dev.trainchat.media.MovieSelectionStore.uri.value != null
+        }
+        val uri = checkNotNull(dev.trainchat.media.MovieSelectionStore.uri.value)
+        assertTrue(resolver.persistedUriPermissions.any { it.uri == uri && it.isReadPermission })
+        checkNotNull(resolver.openInputStream(uri)).use { assertTrue(it.read() >= 0) }
+    }
+
     @Test
     fun createRoomOpensAndReturns() {
         compose.onNodeWithText(appText(R.string.common_start)).performClick()

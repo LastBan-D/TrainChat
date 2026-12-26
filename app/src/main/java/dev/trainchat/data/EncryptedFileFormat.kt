@@ -28,8 +28,9 @@ internal object EncryptedFileFormat {
 
     private val MAGIC = byteArrayOf('T'.code.toByte(), 'C'.code.toByte(), 'F'.code.toByte())
 
-    /** Текущая версия контейнера. */
+    /** v2 for legacy history and room lists. v3 authenticates the logical path of each chat artifact. */
     const val VERSION: Int = 2
+    const val ARTIFACT_VERSION: Int = 3
 
     const val IV_BYTES: Int = 12
     const val TAG_BYTES: Int = 16
@@ -47,9 +48,9 @@ internal object EncryptedFileFormat {
 
     fun aad(context: String): ByteArray = "trainchat/file/v2/$context".toByteArray(Charsets.UTF_8)
 
-    fun wrap(iv: ByteArray, ciphertext: ByteArray): ByteArray {
+    fun wrap(iv: ByteArray, ciphertext: ByteArray, version: Int = VERSION): ByteArray {
         require(iv.size == IV_BYTES) { "IV должен быть $IV_BYTES байт" }
-        return MAGIC + byteArrayOf(VERSION.toByte()) + iv + ciphertext
+        return MAGIC + byteArrayOf(version.toByte()) + iv + ciphertext
     }
 
     /** Первые три байта совпали с magic — формат наш, даже если версия чужая. */
@@ -60,8 +61,13 @@ internal object EncryptedFileFormat {
 
     fun isCurrent(bytes: ByteArray): Boolean = hasMagic(bytes) && bytes.size >= HEADER_BYTES && version(bytes) == VERSION
 
-    /** Разбор заголовка текущего формата: IV и шифротекст. */
-    fun parseCurrent(bytes: ByteArray): Body {
+    fun isArtifact(bytes: ByteArray): Boolean = hasMagic(bytes) && bytes.size >= HEADER_BYTES && version(bytes) == ARTIFACT_VERSION
+
+    fun artifactAad(path: String): ByteArray = "trainchat/file/v$ARTIFACT_VERSION/$CHAT_HISTORY/$path".toByteArray(Charsets.UTF_8)
+
+    /** Validates the current container header without copying the ciphertext body. */
+    @Suppress("ThrowsCount")
+    fun validateCurrentHeader(bytes: ByteArray) {
         if (!hasMagic(bytes)) throw CiphertextCorruptedException("нет magic-заголовка")
         if (bytes.size < HEADER_BYTES) throw CiphertextCorruptedException("файл обрезан")
         val version = version(bytes)
@@ -69,6 +75,11 @@ internal object EncryptedFileFormat {
             throw CiphertextCorruptedException("неизвестная версия файла: $version")
         }
         if (bytes.size < MIN_BYTES) throw CiphertextCorruptedException("файл обрезан")
+    }
+
+    /** Разбор заголовка текущего формата: IV и шифротекст. */
+    fun parseCurrent(bytes: ByteArray): Body {
+        validateCurrentHeader(bytes)
         return Body(
             iv = bytes.copyOfRange(HEADER_BYTES, HEADER_BYTES + IV_BYTES),
             ciphertext = bytes.copyOfRange(HEADER_BYTES + IV_BYTES, bytes.size),

@@ -3,6 +3,7 @@ package dev.trainchat.integration
 import dev.trainchat.chat.ChatRepository
 import dev.trainchat.chat.SwitchableTransport
 import dev.trainchat.crypto.SecureChannel
+import dev.trainchat.crypto.SecureChannelException
 import dev.trainchat.crypto.SecureChannelState
 import dev.trainchat.diag.DiagnosticsLog
 import dev.trainchat.proto.DeviceInfo
@@ -17,6 +18,7 @@ import dev.trainchat.transport.Link
 import java.util.Base64
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -316,23 +318,16 @@ class VirtualPhonesIntegrationTest {
             workDispatcher = dispatcher,
         )
 
-        val guestJob = launch {
-            try {
-                guest.handshake()
-            } catch (_: Exception) {
-                // ожидаемый отказ из-за чужого PSK
-            }
-        }
-        var hostFailed = false
-        try {
-            host.handshake()
-        } catch (_: Exception) {
-            hostFailed = true
-        }
+        val guestResult = async { runCatching { guest.handshake() } }
+        val hostError = runCatching { host.handshake() }.exceptionOrNull()
+        val guestError = guestResult.await().exceptionOrNull()
 
-        assertTrue(hostFailed)
+        assertTrue(hostError is SecureChannelException)
+        assertTrue(guestError is SecureChannelException)
+        assertEquals("неверный PSK или тип кадра рукопожатия", hostError?.cause?.message)
+        assertEquals("хост отклонил ключ шифрования", guestError?.cause?.message)
         assertEquals(SecureChannelState.Failed, host.state.value)
-        guestJob.cancel()
+        assertEquals(SecureChannelState.Failed, guest.state.value)
     }
 
     @Test

@@ -5,6 +5,9 @@ import dev.trainchat.proto.ChatDelete
 import dev.trainchat.proto.ChatEdit
 import dev.trainchat.proto.ChatImageChunk
 import dev.trainchat.proto.ChatMessageWire
+import dev.trainchat.proto.CloseReason
+import dev.trainchat.proto.DeviceInfo
+import dev.trainchat.proto.MediaInfo
 import dev.trainchat.proto.Message
 import dev.trainchat.proto.MessageSession
 import dev.trainchat.proto.Participant
@@ -15,6 +18,8 @@ import dev.trainchat.proto.RoomParticipants
 import dev.trainchat.proto.SystemEvent
 import dev.trainchat.proto.SystemEventKind
 import dev.trainchat.proto.Typing
+import dev.trainchat.proto.boundedForWire
+import dev.trainchat.proto.mediaSyncAllowed
 import dev.trainchat.util.bestEffort
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.coroutines.ContinuationInterceptor
@@ -33,6 +38,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -42,7 +48,10 @@ import kotlinx.coroutines.withContext
  * Транспорт комнаты. На хосте держит несколько сессий и ретранслирует
  * чат/события между гостями; на госте — одну сессию до хоста.
  */
-class SwitchableTransport(private val scope: CoroutineScope) : RoomTransport {
+class SwitchableTransport(
+    private val scope: CoroutineScope,
+    private val localMedia: (() -> MediaInfo?)? = null,
+) : RoomTransport {
 
     data class DeliveryIssue(
         val messageType: String,
@@ -50,8 +59,14 @@ class SwitchableTransport(private val scope: CoroutineScope) : RoomTransport {
         val atMillis: Long = System.currentTimeMillis(),
     )
 
-    private val _incoming = MutableSharedFlow<Message>(extraBufferCapacity = 256)
-    override val incoming: Flow<Message> = _incoming.asSharedFlow()
+    private val _incoming = MutableSharedFlow<RoomIncomingEvent>(extraBufferCapacity = 256)
+    override val incomingEvents: Flow<RoomIncomingEvent> = _incoming.asSharedFlow()
+    override val incoming: Flow<Message> = incomingEvents.map { it.message }
+
+    private val _anchorRequests = MutableSharedFlow<Unit>(extraBufferCapacity = 16)
+
+    /** Emits when an authenticated peer advertises readiness and asks for a fresh anchor. */
+    val anchorRequests: Flow<Unit> = _anchorRequests.asSharedFlow()
 
     private val _participants = MutableStateFlow<List<Participant>>(emptyList())
     val participants: StateFlow<List<Participant>> = _participants.asStateFlow()
@@ -87,9 +102,30 @@ class SwitchableTransport(private val scope: CoroutineScope) : RoomTransport {
     @Volatile
     private var localReady: Boolean = false
 
-    /** Комната, к которой привязаны подписи; выставляет ChatRepository. */
+    /** Атомарная привязка кадров к комнате: (UI roomId, полный signing room). */
+    private data class RoomBinding(val roomId: String, val signingRoomId: String)
+
     @Volatile
-    private var roomId: String = ""
+    private var binding = RoomBinding("", "")
+
+    /** Комната для маршрутизации событий; выставляет ChatRepository. */
+    private val roomId: String
+        get() = binding.roomId
+
+    /** Полная 256-битная привязка для проверки подписей (fallback — [roomId]). */
+    private val signingRoomId: String
+        get() = binding.signingRoomId
+
+    /**
+     * Доподписывает исходящее локальное сообщение под домен конкретного пира
+     * (compat 2.4.0/2.4.1). Возвращает null, если сообщение не наше/не подписывается.
+     */
+    @Volatile
+    private var resigner: (suspend (Message, String) -> Message?)? = null
+
+    fun configureResigner(resigner: suspend (Message, String) -> Message?) {
+        this.resigner = resigner
+    }
 
     /**
      * Проверка подписи — ECDSA + SHA-256. В проде scope живёт на Main,
@@ -102,7 +138,22 @@ class SwitchableTransport(private val scope: CoroutineScope) : RoomTransport {
             ?: Dispatchers.Default
 
     override fun setRoomId(roomId: String) {
-        this.roomId = roomId
+        // Новая комната не наследует signing-домен старой: окно между двумя
+        // сеттерами не должно принимать кадры старой комнаты как новые.
+        binding = RoomBinding(roomId, "")
+    }
+
+    fun setSigningRoomId(roomId: String) {
+        binding = binding.copy(signingRoomId = roomId)
+    }
+
+    fun setRoomBinding(roomId: String, signingRoomId: String) {
+        binding = RoomBinding(roomId, signingRoomId)
+    }
+
+    private fun sessionSigningRoom(session: MessageSession?, fallback: String): String {
+        val negotiated = session?.negotiatedSigningRoomId
+        return negotiated?.takeIf { it.isNotBlank() } ?: fallback
     }
 
     fun configureLocal(id: String, name: String) {
@@ -124,21 +175,31 @@ class SwitchableTransport(private val scope: CoroutineScope) : RoomTransport {
      * id гостя больше не переписывается: подпись покрывает `senderId`, и
      * подмена id сделала бы подписанные сообщения неотличимыми от чужих.
      *
-     * @return false — id занят другой установкой; тот же ключ означает
-     *   переподключение той же установки, и устаревшая сессия снимается.
+     * @return false при конфликте id или несовместимых доменах подписи гостей.
      */
+    fun attachHostPeer(newSession: MessageSession, announce: Boolean = true): Boolean = tryAttachHostPeer(newSession, announce) == null
+
     @Synchronized
-    fun attachHostPeer(newSession: MessageSession, announce: Boolean = true): Boolean {
-        val raw = newSession.peer.value ?: return false
+    internal fun tryAttachHostPeer(newSession: MessageSession, announce: Boolean): CloseReason? {
+        val raw = newSession.peer.value ?: return CloseReason.IdentityConflict
         val claimed = raw.id.trim()
-        if (claimed.isEmpty() || claimed == localId) return false
-        val conflicts = roster.snapshot().filter { it.info.id == claimed }
+        if (claimed.isEmpty() || claimed == localId) return CloseReason.IdentityConflict
+        // A relay cannot re-sign another guest's frames. Check before evicting
+        // a previous session so a rejected upgrade leaves the roster intact.
+        val peers = roster.snapshot()
+        if (peers.any { it.info.id != claimed && it.session.peerUsesLegacySigningDomain != newSession.peerUsesLegacySigningDomain }) {
+            return CloseReason.JoinRejected
+        }
+        val conflicts = peers.filter { it.info.id == claimed }
         if (conflicts.isNotEmpty()) {
             val sameInstall = raw.signingKey.isNotBlank() &&
                 conflicts.all { it.info.signingKey == raw.signingKey }
-            if (!sameInstall) return false
+            if (!sameInstall) return CloseReason.IdentityConflict
             // Полуоткрытая старая сессия того же устройства: новая её заменяет.
-            conflicts.forEach { remove(it.session) }
+            conflicts.forEach {
+                remove(it.session)
+                scope.launch { it.session.close() }
+            }
         }
         hostMode = true
         // ConnectionManager передаёт announce = false и публикует roster
@@ -146,17 +207,18 @@ class SwitchableTransport(private val scope: CoroutineScope) : RoomTransport {
         // и гость отбрасывал состав. Прямые вызовы (тесты/утилиты) сохраняют
         // прежнее поведение по умолчанию.
         addPeer(newSession, assignedId = claimed, announce = announce)
-        return true
+        return null
     }
 
     @Synchronized
-    fun remove(session: MessageSession) {
+    fun remove(session: MessageSession): Boolean {
         val toRemove = roster.remove(session)
         jobs.remove(session)?.cancel()
         // Нет такой сессии — нечего публиковать: иначе поздний finally
         // старой попытки дёргает `publishParticipants()` в новой комнате.
-        if (toRemove.isEmpty()) return
+        if (toRemove.isEmpty()) return false
         if (hostMode) publishParticipants()
+        return true
     }
 
     @Synchronized
@@ -213,7 +275,7 @@ class SwitchableTransport(private val scope: CoroutineScope) : RoomTransport {
             atMillis = System.currentTimeMillis(),
         )
         scope.launch {
-            _incoming.emit(event)
+            emitIncoming(event)
             bestEffort { sendToPeers(event, router.broadcast(roster.snapshot())) }
         }
     }
@@ -234,12 +296,18 @@ class SwitchableTransport(private val scope: CoroutineScope) : RoomTransport {
         // Kotlin toList() читает size и первый элемент раздельно при одном peer.
         val snapshot = roster.snapshot()
         if (snapshot.isEmpty()) error("Нет подключения к комнате")
-        sendToPeers(message, snapshot)
+        val targets = if (hostMode && message is PlaybackAnchorMessage && localMedia != null) {
+            val local = localMedia.invoke()
+            snapshot.filter { mediaSyncAllowed(local, it.info.media) }
+        } else {
+            snapshot
+        }
+        if (targets.isNotEmpty()) sendToPeers(message, targets)
     }
 
     private fun addPeer(session: MessageSession, assignedId: String? = null, announce: Boolean = true) {
         val raw = session.peer.value
-            ?: dev.trainchat.proto.DeviceInfo(role = dev.trainchat.proto.Role.GUEST, name = "Гость")
+            ?: dev.trainchat.proto.DeviceInfo(role = dev.trainchat.proto.Role.GUEST, name = "")
         val info = raw.copy(
             name = raw.name.take(dev.trainchat.proto.MAX_DEVICE_NAME_CHARS),
             id = assignedId ?: raw.id,
@@ -266,20 +334,54 @@ class SwitchableTransport(private val scope: CoroutineScope) : RoomTransport {
         if (hostMode && announce) publishParticipants()
     }
 
+    @Suppress("CyclomaticComplexMethod", "ReturnCount", "LongMethod", "ComplexCondition")
     private suspend fun handle(peer: TransportPeer, message: Message) {
+        // A room switch can happen while a frame waits in the inbound channel.
+        // Keep the room used for signature verification on the emitted event so
+        // ChatInbox can discard it after a later room switch.
+        val bound = binding
+        val verifiedRoom = bound.roomId
+        val verifiedSigningRoom = bound.signingRoomId.ifBlank { verifiedRoom }
         if (!hostMode) {
             if (message is RoomParticipants) {
                 _participants.value = message.participants
                 return
             }
-            val accepted = verifier.verifyFromHost(message, roomId, roster.snapshot().firstOrNull()?.info) ?: return
-            _incoming.emit(accepted)
+            val hostPeer = roster.snapshot().firstOrNull()
+            val hostDomain = sessionSigningRoom(hostPeer?.session, verifiedSigningRoom)
+            val legacyDomain = hostPeer?.session?.legacySigningRoomId
+                ?.takeIf { it.isNotBlank() && it != hostDomain }
+            val accepted = if (hostPeer != null &&
+                message is dev.trainchat.proto.MediaUpdate &&
+                message.signature.isNullOrBlank() &&
+                hostPeer.session.peerUsesLegacySigningDomain
+            ) {
+                // 2.4.0/2.4.1 не подписывали MediaUpdate: в compat-режиме
+                // принимаем advisory-кадр старого хоста с атрибуцией из сессии.
+                message.copy(
+                    senderId = hostPeer.info.id,
+                    senderKey = hostPeer.info.signingKey.takeIf { it.isNotBlank() },
+                )
+            } else {
+                verifier.verifyFromHost(
+                    message = message,
+                    roomId = hostDomain,
+                    host = hostPeer?.info,
+                    fallbackRoomId = legacyDomain,
+                ) ?: return
+            }
+            if (accepted is dev.trainchat.proto.MediaUpdate) {
+                // Подпись хоста проверена: только теперь обновляем медиа сессии.
+                hostPeer?.session?.updatePeerMedia(accepted.media)
+            }
+            emitIncoming(accepted, verifiedRoom)
             return
         }
+        val peerDomain = sessionSigningRoom(peer.session, verifiedSigningRoom)
 
         when (message) {
             is ChatMessageWire -> {
-                val accepted = verifier.verifyFromPeer(peer, message, roomId)
+                val accepted = verifier.verifyFromPeer(peer, message, peerDomain)
                 if (!accepted) return
                 // Идентичность всегда берём из аутентифицированной сессии:
                 // подставленный гостем senderId иначе выдал бы его за другого.
@@ -288,58 +390,58 @@ class SwitchableTransport(private val scope: CoroutineScope) : RoomTransport {
                     senderName = peer.info.name,
                     senderKey = peer.info.signingKey.takeIf { it.isNotBlank() },
                 )
-                _incoming.emit(enriched)
+                emitIncoming(enriched, verifiedRoom)
                 relay(peer, enriched)
             }
 
             is ChatEdit -> {
-                val accepted = verifier.verifyFromPeer(peer, message, roomId)
+                val accepted = verifier.verifyFromPeer(peer, message, peerDomain)
                 if (!accepted) return
                 val enriched = message.copy(
                     senderId = peer.info.id,
                     senderKey = peer.info.signingKey.takeIf { it.isNotBlank() },
                 )
-                _incoming.emit(enriched)
+                emitIncoming(enriched, verifiedRoom)
                 relay(peer, enriched)
             }
 
             is ChatDelete -> {
-                val accepted = verifier.verifyFromPeer(peer, message, roomId)
+                val accepted = verifier.verifyFromPeer(peer, message, peerDomain)
                 if (!accepted) return
                 val enriched = message.copy(
                     senderId = peer.info.id,
                     senderKey = peer.info.signingKey.takeIf { it.isNotBlank() },
                 )
-                _incoming.emit(enriched)
+                emitIncoming(enriched, verifiedRoom)
                 relay(peer, enriched)
             }
 
             is Typing -> {
                 val enriched = message.copy(senderId = peer.info.id, senderName = peer.info.name)
-                _incoming.emit(enriched)
+                emitIncoming(enriched, verifiedRoom)
                 relay(peer, enriched)
             }
 
             is Reaction -> {
-                val accepted = verifier.verifyFromPeer(peer, message, roomId)
+                val accepted = verifier.verifyFromPeer(peer, message, peerDomain)
                 if (!accepted) return
                 val enriched = message.copy(
                     senderId = peer.info.id,
                     senderName = peer.info.name,
                     senderKey = peer.info.signingKey.takeIf { it.isNotBlank() },
                 )
-                _incoming.emit(enriched)
+                emitIncoming(enriched, verifiedRoom)
                 relay(peer, enriched)
             }
 
             is ChatAck -> {
-                val accepted = verifier.verifyFromPeer(peer, message, roomId)
+                val accepted = verifier.verifyFromPeer(peer, message, peerDomain)
                 if (!accepted) return
                 val enriched = message.copy(
                     senderId = peer.info.id,
                     senderKey = peer.info.signingKey.takeIf { it.isNotBlank() },
                 )
-                _incoming.emit(enriched)
+                emitIncoming(enriched, verifiedRoom)
                 relay(peer, enriched)
             }
 
@@ -347,13 +449,13 @@ class SwitchableTransport(private val scope: CoroutineScope) : RoomTransport {
                 // Заголовок фото уже ушёл всем; без ретрансляции чанков
                 // второй гость получал карточку без картинки. Автора берём
                 // из сессии, чтобы чанк нельзя было подмешать в чужое фото.
-                val accepted = verifier.verifyFromPeer(peer, message, roomId)
+                val accepted = verifier.verifyFromPeer(peer, message, peerDomain)
                 if (!accepted) return
                 val enriched = message.copy(
                     senderId = peer.info.id,
                     senderKey = peer.info.signingKey.takeIf { it.isNotBlank() },
                 )
-                _incoming.emit(enriched)
+                emitIncoming(enriched, verifiedRoom)
                 relay(peer, enriched)
             }
 
@@ -365,8 +467,21 @@ class SwitchableTransport(private val scope: CoroutineScope) : RoomTransport {
 
             is dev.trainchat.proto.MediaUpdate -> {
                 // Медиа гостя обновляет только его карточку у хоста и не
-                // ретранслируется другим как «медиа хоста».
-                roster.update(peer.session) { it.copy(info = it.info.copy(media = message.media)) }
+                // ретранслируется другим как «медиа хоста». Требуем подпись:
+                // неподписанное обновление могло подменить медиа-идентичность.
+                // Исключение — compat-пир 2.4.0/2.4.1: он подписей не слал.
+                val legacyUnsigned = message.signature.isNullOrBlank() &&
+                    peer.session.peerUsesLegacySigningDomain
+                val accepted = legacyUnsigned || verifier.verifyFromPeer(peer, message, peerDomain)
+                if (!accepted) return
+                val enriched = message.copy(
+                    senderId = peer.info.id,
+                    senderKey = peer.info.signingKey.takeIf { it.isNotBlank() },
+                )
+                val boundedMedia = enriched.media?.boundedForWire()
+                roster.update(peer.session) { it.copy(info = it.info.copy(media = boundedMedia)) }
+                peer.session.updatePeerMedia(boundedMedia)
+                if (enriched.requestAnchor) _anchorRequests.tryEmit(Unit)
             }
 
             is dev.trainchat.proto.ReadyState -> {
@@ -377,13 +492,13 @@ class SwitchableTransport(private val scope: CoroutineScope) : RoomTransport {
             }
 
             is PlaybackCommand -> {
-                val accepted = verifier.verifyFromPeer(peer, message, roomId)
+                val accepted = verifier.verifyFromPeer(peer, message, peerDomain)
                 if (!accepted) return
                 val enriched = message.copy(
                     senderId = peer.info.id,
                     senderKey = peer.info.signingKey.takeIf { it.isNotBlank() },
                 )
-                _incoming.emit(enriched)
+                emitIncoming(enriched, verifiedRoom)
             }
 
             // Якоря публикует только хост; входящий от гостя игнорируем.
@@ -393,6 +508,17 @@ class SwitchableTransport(private val scope: CoroutineScope) : RoomTransport {
             else -> Unit
         }
     }
+
+    private suspend fun emitIncoming(message: Message, forRoom: String = roomId) {
+        _incoming.emit(RoomIncomingEvent(forRoom.takeIf { it.isNotBlank() }, message))
+    }
+
+    /** Authenticated peer media is needed to gate host commands per sender. */
+    fun mediaForPeer(peerId: String): MediaInfo? = roster.snapshot().firstOrNull { it.info.id == peerId }?.info?.media
+
+    /** Живой DeviceInfo действующей сессии пира (медиа/ключ из сессии, не из ростера). */
+    fun peerInfo(peerId: String): DeviceInfo? = roster.snapshot().firstOrNull { it.info.id == peerId }
+        ?.let { it.session.peer.value ?: it.info }
 
     private suspend fun relay(origin: TransportPeer, message: Message) {
         sendToPeers(message, router.relay(roster.snapshot(), origin))
@@ -404,9 +530,14 @@ class SwitchableTransport(private val scope: CoroutineScope) : RoomTransport {
         val deliveredPeerIds = linkedSetOf<String>()
         var lastError: Throwable? = null
         val failedPeerIds = linkedSetOf<String>()
+        val fallbackDomain = signingRoomId.ifBlank { roomId }
         snapshot.forEach { peer ->
             try {
-                peer.session.send(message)
+                // Хост с разнородными по версии гостями подписывает кадр под
+                // домен каждого пира (compat-режим фиксируется на сессию).
+                val peerDomain = sessionSigningRoom(peer.session, fallbackDomain)
+                val outgoing = resigner?.invoke(message, peerDomain) ?: message
+                peer.session.send(outgoing)
                 deliveredPeerIds += peer.info.id
             } catch (cancelled: CancellationException) {
                 throw cancelled

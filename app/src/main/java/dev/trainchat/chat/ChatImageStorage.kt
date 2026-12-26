@@ -24,7 +24,7 @@ private fun isBase64Character(character: Char): Boolean = when (character) {
     else -> false
 }
 
-private fun detectImageMime(bytes: ByteArray): String? = when {
+internal fun detectImageMime(bytes: ByteArray): String? = when {
     bytes.size >= 3 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xD8.toByte() && bytes[2] == 0xFF.toByte() -> "image/jpeg"
     bytes.size >= 8 &&
         bytes.take(8).map { it.toInt() and 0xFF } ==
@@ -40,8 +40,8 @@ internal fun isSafeChatImageBounds(mime: String?, width: Int, height: Int): Bool
     height in 1..MAX_CHAT_IMAGE_SIDE &&
     width.toLong() * height in 1..MAX_CHAT_IMAGE_PIXELS
 
-private const val MAX_CHAT_IMAGE_SIDE = 10_000
-private const val MAX_CHAT_IMAGE_PIXELS = 40_000_000L
+private const val MAX_CHAT_IMAGE_SIDE = 4_096
+private const val MAX_CHAT_IMAGE_PIXELS = 8_000_000L
 private val SAFE_IMAGE_MIME_TYPES = setOf("image/jpeg", "image/png", "image/webp")
 
 /**

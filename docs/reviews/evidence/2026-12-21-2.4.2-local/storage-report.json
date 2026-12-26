@@ -1,0 +1,326 @@
+{
+  "type": "debug instrumentation",
+  "test": "dev.trainchat.data.LargeHistoryMeasurementTest",
+  "app": {
+    "bytes": 71224478,
+    "sha256": "7654f06449764fad2b4a8adc0fdf7ad06fce24b642217fac868407419a38ee8c"
+  },
+  "tests": {
+    "bytes": 2977658,
+    "sha256": "d6baf1fc35b75f0ce3e48d54486d3adfc95954b3fee46316325b65d6111e3218"
+  },
+  "comparison_budget_mib": 64,
+  "policy": {
+    "message_counts": [
+      1000,
+      2500,
+      5000
+    ],
+    "photos_per_message": 10,
+    "open_seconds": 5.0,
+    "write_seconds": {
+      "1000": 25.0,
+      "2500": 25.0,
+      "5000": 40.0
+    },
+    "read_seconds": {
+      "1000": 25.0,
+      "2500": 25.0,
+      "5000": 40.0
+    },
+    "pss_delta_mib": 128.0,
+    "file_mib": 64.0,
+    "migration": {
+      "message_counts": [
+        5000
+      ],
+      "formats": [
+        "2.3.3-single-file",
+        "2.4.1-per-room"
+      ],
+      "seconds": 60.0,
+      "pss_delta_mib": 160.0
+    },
+    "adb_watchdog_seconds": 600
+  },
+  "results": {
+    "host": {
+      "api": 31,
+      "migration": [
+        {
+          "encrypted_bytes": 51096944,
+          "format": "2.3.3-single-file",
+          "message_count": 5000,
+          "messages_verified": true,
+          "migration": {
+            "elapsed_ms": 16099.3814,
+            "initial_pss_kib": 98961,
+            "outcome": "completed",
+            "sample_count": 472,
+            "sampled_peak_pss_kib": 213141
+          },
+          "photo_count": 500,
+          "photos_verified": true,
+          "source_bytes": 51096944,
+          "source_removed": true,
+          "verify_error": null
+        },
+        {
+          "encrypted_bytes": 51096945,
+          "format": "2.4.1-per-room",
+          "message_count": 5000,
+          "messages_verified": true,
+          "migration": {
+            "elapsed_ms": 14372.372,
+            "initial_pss_kib": 98273,
+            "outcome": "completed",
+            "sample_count": 433,
+            "sampled_peak_pss_kib": 215981
+          },
+          "photo_count": 500,
+          "photos_verified": true,
+          "source_bytes": 51096945,
+          "source_removed": true,
+          "verify_error": null
+        }
+      ],
+      "workloads": [
+        {
+          "encrypted_bytes": 10378772,
+          "message_count": 1000,
+          "messages_verified": true,
+          "open": {
+            "elapsed_ms": 128.3155,
+            "initial_pss_kib": 97838,
+            "outcome": "completed",
+            "sample_count": 5,
+            "sampled_peak_pss_kib": 99822
+          },
+          "open_verified": true,
+          "photo_base64_chars": 98464,
+          "photo_count": 100,
+          "photos_verified": true,
+          "read": {
+            "elapsed_ms": 1109.1928,
+            "initial_pss_kib": 97282,
+            "outcome": "completed",
+            "sample_count": 29,
+            "sampled_peak_pss_kib": 112108
+          },
+          "within_storage_budget": true,
+          "write": {
+            "elapsed_ms": 2773.2202,
+            "initial_pss_kib": 93937,
+            "outcome": "completed",
+            "sample_count": 86,
+            "sampled_peak_pss_kib": 171433
+          },
+          "write_verified": true
+        },
+        {
+          "encrypted_bytes": 25960179,
+          "message_count": 2500,
+          "messages_verified": true,
+          "open": {
+            "elapsed_ms": 211.9443,
+            "initial_pss_kib": 98704,
+            "outcome": "completed",
+            "sample_count": 7,
+            "sampled_peak_pss_kib": 100968
+          },
+          "open_verified": true,
+          "photo_base64_chars": 98464,
+          "photo_count": 250,
+          "photos_verified": true,
+          "read": {
+            "elapsed_ms": 2263.7618,
+            "initial_pss_kib": 96727,
+            "outcome": "completed",
+            "sample_count": 60,
+            "sampled_peak_pss_kib": 110243
+          },
+          "within_storage_budget": true,
+          "write": {
+            "elapsed_ms": 6192.5234,
+            "initial_pss_kib": 104426,
+            "outcome": "completed",
+            "sample_count": 198,
+            "sampled_peak_pss_kib": 109324
+          },
+          "write_verified": true
+        },
+        {
+          "encrypted_bytes": 51929110,
+          "message_count": 5000,
+          "messages_verified": true,
+          "open": {
+            "elapsed_ms": 309.9661,
+            "initial_pss_kib": 96835,
+            "outcome": "completed",
+            "sample_count": 9,
+            "sampled_peak_pss_kib": 101367
+          },
+          "open_verified": true,
+          "photo_base64_chars": 98464,
+          "photo_count": 500,
+          "photos_verified": true,
+          "read": {
+            "elapsed_ms": 4515.5831,
+            "initial_pss_kib": 97159,
+            "outcome": "completed",
+            "sample_count": 122,
+            "sampled_peak_pss_kib": 120883
+          },
+          "within_storage_budget": true,
+          "write": {
+            "elapsed_ms": 12634.2408,
+            "initial_pss_kib": 102354,
+            "outcome": "completed",
+            "sample_count": 399,
+            "sampled_peak_pss_kib": 110743
+          },
+          "write_verified": true
+        }
+      ]
+    },
+    "guest": {
+      "api": 36,
+      "migration": [
+        {
+          "encrypted_bytes": 51044944,
+          "format": "2.3.3-single-file",
+          "message_count": 5000,
+          "messages_verified": true,
+          "migration": {
+            "elapsed_ms": 20213.931,
+            "initial_pss_kib": 98033,
+            "outcome": "completed",
+            "sample_count": 635,
+            "sampled_peak_pss_kib": 213357
+          },
+          "photo_count": 500,
+          "photos_verified": true,
+          "source_bytes": 51044944,
+          "source_removed": true,
+          "verify_error": null
+        },
+        {
+          "encrypted_bytes": 51044945,
+          "format": "2.4.1-per-room",
+          "message_count": 5000,
+          "messages_verified": true,
+          "migration": {
+            "elapsed_ms": 18189.4508,
+            "initial_pss_kib": 99321,
+            "outcome": "completed",
+            "sample_count": 566,
+            "sampled_peak_pss_kib": 209053
+          },
+          "photo_count": 500,
+          "photos_verified": true,
+          "source_bytes": 51044945,
+          "source_removed": true,
+          "verify_error": null
+        }
+      ],
+      "workloads": [
+        {
+          "encrypted_bytes": 10368372,
+          "message_count": 1000,
+          "messages_verified": true,
+          "open": {
+            "elapsed_ms": 273.4122,
+            "initial_pss_kib": 98752,
+            "outcome": "completed",
+            "sample_count": 6,
+            "sampled_peak_pss_kib": 102134
+          },
+          "open_verified": true,
+          "photo_base64_chars": 98360,
+          "photo_count": 100,
+          "photos_verified": true,
+          "read": {
+            "elapsed_ms": 1796.0121,
+            "initial_pss_kib": 100482,
+            "outcome": "completed",
+            "sample_count": 37,
+            "sampled_peak_pss_kib": 122778
+          },
+          "within_storage_budget": true,
+          "write": {
+            "elapsed_ms": 3363.5019,
+            "initial_pss_kib": 99847,
+            "outcome": "completed",
+            "sample_count": 102,
+            "sampled_peak_pss_kib": 137936
+          },
+          "write_verified": true
+        },
+        {
+          "encrypted_bytes": 25934179,
+          "message_count": 2500,
+          "messages_verified": true,
+          "open": {
+            "elapsed_ms": 186.4469,
+            "initial_pss_kib": 98973,
+            "outcome": "completed",
+            "sample_count": 6,
+            "sampled_peak_pss_kib": 100587
+          },
+          "open_verified": true,
+          "photo_base64_chars": 98360,
+          "photo_count": 250,
+          "photos_verified": true,
+          "read": {
+            "elapsed_ms": 3323.8127,
+            "initial_pss_kib": 99528,
+            "outcome": "completed",
+            "sample_count": 102,
+            "sampled_peak_pss_kib": 105416
+          },
+          "within_storage_budget": true,
+          "write": {
+            "elapsed_ms": 8285.8821,
+            "initial_pss_kib": 106839,
+            "outcome": "completed",
+            "sample_count": 221,
+            "sampled_peak_pss_kib": 116625
+          },
+          "write_verified": true
+        },
+        {
+          "encrypted_bytes": 51877110,
+          "message_count": 5000,
+          "messages_verified": true,
+          "open": {
+            "elapsed_ms": 348.3128,
+            "initial_pss_kib": 100221,
+            "outcome": "completed",
+            "sample_count": 11,
+            "sampled_peak_pss_kib": 102685
+          },
+          "open_verified": true,
+          "photo_base64_chars": 98360,
+          "photo_count": 500,
+          "photos_verified": true,
+          "read": {
+            "elapsed_ms": 6177.2689,
+            "initial_pss_kib": 100361,
+            "outcome": "completed",
+            "sample_count": 193,
+            "sampled_peak_pss_kib": 108253
+          },
+          "within_storage_budget": true,
+          "write": {
+            "elapsed_ms": 15470.2226,
+            "initial_pss_kib": 102680,
+            "outcome": "completed",
+            "sample_count": 489,
+            "sampled_peak_pss_kib": 103944
+          },
+          "write_verified": true
+        }
+      ]
+    }
+  }
+}

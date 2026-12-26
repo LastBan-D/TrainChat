@@ -4,7 +4,7 @@ import android.util.Base64
 import dev.trainchat.data.RoomHistoryEntry
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
-import org.junit.Assert.assertTrue
+import org.junit.Assert.assertNull
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -82,9 +82,11 @@ class RecentRoomsTest {
     @Test
     fun `broken psk does not crash row building`() {
         val broken = entry("bad", pskByte = 1, at = 1).copy(pskBase64 = "!!!")
-        val rows = buildRecentRoomRows(listOf(broken))
+        val valid = entry("ok", pskByte = 1, at = 2)
+        val rows = buildRecentRoomRows(listOf(broken, valid))
 
-        assertEquals(1, rows.size)
-        assertTrue(rows.single().roomKey == null || rows.single().roomKey!!.isNotEmpty())
+        assertEquals(2, rows.size)
+        assertNull(rows.single { it.entry.id == "bad" }.roomKey)
+        assertEquals(buildRecentRoomRows(listOf(valid)).single(), rows.single { it.entry.id == "ok" })
     }
 }

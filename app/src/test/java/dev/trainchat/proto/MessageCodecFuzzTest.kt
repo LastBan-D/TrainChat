@@ -1,7 +1,8 @@
 package dev.trainchat.proto
 
-import java.security.SecureRandom
+import kotlin.random.Random
 import kotlinx.serialization.SerializationException
+import org.junit.Assert.assertEquals
 import org.junit.Assert.fail
 import org.junit.Test
 
@@ -10,13 +11,14 @@ class MessageCodecFuzzTest {
 
     @Test
     fun `random bytes never crash decoder`() {
-        val random = SecureRandom()
+        val random = Random(20261226)
         repeat(5_000) {
             val bytes = ByteArray(random.nextInt(96))
             random.nextBytes(bytes)
 
             try {
-                MessageCodec.decode(bytes)
+                val message = MessageCodec.decode(bytes)
+                assertEquals(message, MessageCodec.decode(MessageCodec.encode(message)))
             } catch (_: SerializationException) {
                 // ожидаемо
             } catch (_: IllegalArgumentException) {

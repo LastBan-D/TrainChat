@@ -4,6 +4,7 @@ import android.app.Notification
 import android.content.Intent
 import androidx.test.core.app.ApplicationProvider
 import dev.trainchat.connect.ConnectionStatus
+import dev.trainchat.notify.SessionActionReceiver
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -66,7 +67,11 @@ class ChatSyncServiceTest {
             service.getString(dev.trainchat.R.string.service_status_reconnecting),
             notification?.extras?.getCharSequence(Notification.EXTRA_TEXT)?.toString(),
         )
-        assertEquals(1, notification?.actions?.size)
+        val disconnect = checkNotNull(notification).actions.single().actionIntent
+        assertTrue(disconnect.isImmutable)
+        val broadcast = shadowOf(disconnect).savedIntent
+        assertEquals(SessionActionReceiver.ACTION_DISCONNECT, broadcast.action)
+        assertEquals(SessionActionReceiver::class.java.name, broadcast.component?.className)
         controller.destroy()
     }
 }

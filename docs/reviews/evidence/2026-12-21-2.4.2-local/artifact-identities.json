@@ -1,0 +1,21 @@
+{
+  "source_context": "uncommitted working tree on release/2.4.1 at 248811d",
+  "debug_app": {
+    "bytes": 71224478,
+    "sha256": "7654f06449764fad2b4a8adc0fdf7ad06fce24b642217fac868407419a38ee8c"
+  },
+  "debug_tests": {
+    "bytes": 2977658,
+    "sha256": "d6baf1fc35b75f0ce3e48d54486d3adfc95954b3fee46316325b65d6111e3218"
+  },
+  "roles": {
+    "host": {
+      "serial": "emulator-5554",
+      "api": 31
+    },
+    "guest": {
+      "serial": "emulator-5556",
+      "api": 36
+    }
+  }
+}

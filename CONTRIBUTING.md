@@ -1,16 +1,16 @@
-# Участие в разработке TrainChat
+# Contributing to TrainChat
 
-Спасибо за интерес к проекту! Здесь — короткие правила для контрибьюторов.
+TrainChat 2.4.2 is the final planned update. Active development and routine fixes end with this release. These instructions support reproducing builds and verification results.
 
-## Окружение
+## Environment
 
-- **JDK 21+** (локально проверено на JBR 25; CI использует Temurin 21).
+- **JDK 21+** (locally checked with JBR 25; CI uses Temurin 21).
 - Android SDK 37.1 (`compileSdk 37`, minor 1), `targetSdk 36`, `minSdk 31`.
-- Подробности установки — в [SETUP.md](SETUP.md).
+- Installation details are in [SETUP.md](SETUP.md).
 
-## Сборка, тесты, lint
+## Build, tests, and lint
 
-Перед каждым коммитом прогните (из корня репозитория):
+Before each commit, run from the repository root:
 
 ```powershell
 .\gradlew.bat :app:testDebugUnitTest
@@ -21,64 +21,52 @@
 .\gradlew.bat :app:assembleRelease
 ```
 
-- тесты должны быть зелёные: 0 failures, 0 errors;
-- lint — 0 errors; новые предупреждения не добавляются;
-- ktlint и detekt — без новых нарушений;
-- `assembleRelease` проверяет R8 и подпись на временном ключе в CI, локально
-  нужен `keystore.properties` (см. `RELEASE.md`).
+- Tests must pass: 0 failures, 0 errors.
+- Lint must report 0 errors; do not add new warnings.
+- ktlint and detekt must have no new findings.
+- In CI, `assembleRelease` checks R8 and signs with a temporary key. Locally it requires `keystore.properties` (see `RELEASE.md`).
 
-## Проверки CI
+## CI checks
 
-Четыре workflow запускаются по разным правилам; сверяйте их с YAML, а не с
-описанием в старых заметках.
+The four workflows run under different conditions. Check the YAML files rather than relying on descriptions in older notes.
 
-| Workflow | Файл | Триггеры |
+| Workflow | File | Triggers |
 |---|---|---|
-| CI | `.github/workflows/ci.yml` | push в `master` и `feature/**`; любой pull request |
-| Dependency Review | `.github/workflows/dependency-review.yml` | любой pull request |
-| CodeQL | `.github/workflows/codeql.yml` | push и pull request в `master`; расписание по понедельникам 05:27 UTC |
-| Verify release tag | `.github/workflows/verify-tag.yml` | push тега `v*`; событие `release: published` (проверка production-подписи опубликованного APK) |
+| CI | `.github/workflows/ci.yml` | push to `master` and `feature/**`; any pull request |
+| Dependency Review | `.github/workflows/dependency-review.yml` | any pull request |
+| CodeQL | `.github/workflows/codeql.yml` | push and pull request to `master`; Mondays at 05:27 UTC |
+| Verify release tag | `.github/workflows/verify-tag.yml` | push of `v*` tag; `release: published` event (checks the production signature of the published APK and verifies the tag manifest or the plain 2.4.2 annotation) |
 
-Ветки `plan/**` не покрыты push-триггерами: их проверяет только PR.
-Изменение триггеров или семейств веток согласуется с владельцем и
-`PLAN.md`, а не делается обычной правкой документации. CodeQL сейчас не
-анализирует Kotlin 2.5.0 — это внешний блокер (github/codeql#23167),
-обязательные проверки из-за него не отключаются.
+Branches `plan/**` have no push triggers; they are checked only by pull requests. Changes to triggers or branch patterns must be agreed with the owner and recorded in `PLAN.md`. Kotlin Gradle plugin/compiler is pinned to 2.4.21, within the pinned CodeQL extractor's supported Kotlin `<2.4.30` range. The workflow uses manual `:app:assembleDebug --no-build-cache` so Kotlin compilation is traced. For 2.4.2, under the owner decision of 2026-12-23 removing R-03 and lifting HOLD, hosted CI and CodeQL Kotlin analysis are recommended post-release checks, not release blockers; a successful hosted Kotlin analysis on the final candidate SHA remains a gate for future releases (R8-05). `release_manifest.py verify-tag` accepts the plain-text 2.4.2 tag annotation (source commit, version, certificate, APK SHA-256/bytes and AAB/mapping record) only for 2.4.2; future releases require the JSON manifest. See [PLAN.md](PLAN.md#owner-decision-2026-12-23-r-03-removed-hold-lifted).
 
-## Правила коммитов
+## Commit rules
 
-Префикс темы — обязательный, из набора:
+A subject prefix is required:
 
-- `fix:` — исправление дефекта;
-- `docs:` — только документация (README, PLAN, CHANGELOG, заметки релизов);
-- `test:` — только тесты;
-- `ci:` — только CI/workflow/метаданные сборки.
+- `fix:` — bug fix;
+- `docs:` — documentation only (README, PLAN, CHANGELOG, release notes);
+- `test:` — tests only;
+- `ci:` — CI/workflows/build metadata only.
 
-Примеры: `fix: карантин истории больше не воскрешает файл после очистки`,
-`docs: даты к записям 2.3.2/2.3.3 в CHANGELOG`.
+Examples: `fix: prevent history quarantine from restoring a cleared file`, `docs: add dates to the 2.3.2/2.3.3 CHANGELOG entries`.
 
-Смысловая часть — по-русски, одной строку, без «WIP» в master.
+Write the descriptive part in English, on one line, and do not use “WIP” in master.
 
-## Pull request
+## Pull requests
 
-В описании PR укажите:
+Include in the PR description:
 
-- что изменено и почему (ссылка на задачу/разбор в `PLAN.md` или на ревью);
-- какие проверки прогнаны (тесты, lint, assembleDebug — с результатом);
-- если меняется протокол или формат истории — как обеспечена
-  совместимость со старыми версиями;
-- если меняются зависимости — обновлены ли `*.lockfile` и
-  `gradle/verification-metadata.xml` (иначе сборка на чистой машине
-  падает; см. `RELEASE.md`).
+- what changed and why (link to a task/review in `PLAN.md` or a review report);
+- which checks were run (tests, lint, assembleDebug, with results);
+- if the protocol or history format changes, how compatibility with older versions is handled;
+- if dependencies changed, whether `*.lockfile` and `gradle/verification-metadata.xml` were updated (otherwise a clean build fails; see `RELEASE.md`).
 
-## Чего нельзя коммитить
+## Do not commit
 
-- `keystore.properties` и `*.jks` — ключи подписи release; в git идёт
-  только `keystore.properties.example` с плейсхолдерами;
-- `local.properties`, `.env*`, ключи (`*.p12`, `*.pem`, `*.key`),
-  `*.hprof` — всё уже в `.gitignore`;
-- APK/AAB и каталоги `build/`/`dist/`.
+- `keystore.properties` and `*.jks` — release signing keys; only `keystore.properties.example` with placeholders belongs in git;
+- `local.properties`, `.env*`, keys (`*.p12`, `*.pem`, `*.key`), or `*.hprof` — all are already in `.gitignore`;
+- APK/AAB files or `build/` and `dist/` directories.
 
-## Лицензия
+## License
 
-Контрибуции принимаются на условиях [MIT](LICENSE).
+Contributions are accepted under the [MIT](LICENSE) license.

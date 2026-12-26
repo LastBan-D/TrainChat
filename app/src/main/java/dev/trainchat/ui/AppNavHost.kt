@@ -12,10 +12,12 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
@@ -122,6 +124,8 @@ fun AppNavHost() {
             releaseMovieGrant = AppGraph::releaseMovieGrantUnlessSelected,
             onEnsureMovieSha = AppGraph::ensureMovieSha,
             onSelectPickedMovie = AppGraph::selectPickedMovie,
+            onSelectLibraryMovie = AppGraph::selectLibraryMovie,
+            onSyncSelectedMovie = AppGraph::syncSelectedMovie,
         )
     }
     val settingsState = remember { SettingsStateHolder(AppGraph.connection, AppGraph.chat) }
@@ -151,7 +155,10 @@ fun AppNavHost() {
     var playerFullscreen by remember { mutableStateOf(false) }
     val notificationPermission = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
-    ) { granted -> showNotificationDenied = !granted }
+    ) { granted ->
+        showNotificationDenied = !granted
+        if (granted) AppGraph.refreshSessionNotification()
+    }
 
     // Запрашиваем уведомления только после подключения: три permission-диалога
     // при первом запуске мешали диалогу Nearby Wi-Fi.
@@ -249,10 +256,13 @@ fun AppNavHost() {
             AppGraph.markPendingOpenChat(false)
             restoreRequested = false
             navController.navigate(Routes.CHAT) { launchSingleTop = true }
-        } else if (connectionStatus == ConnectionStatus.Failed) {
+        } else if (connectionStatus == ConnectionStatus.Failed ||
+            connectionStatus == ConnectionStatus.RoomClosed
+        ) {
+            // Terminal restore outcome: never auto-open Chat on a later room.
             AppGraph.markPendingOpenChat(false)
             restoreRequested = false
-            goHome()
+            if (connectionStatus == ConnectionStatus.Failed) goHome()
         }
     }
 
@@ -275,6 +285,8 @@ fun AppNavHost() {
         val decision = decideSessionEnd(sessionWasActive, connectionStatus)
         sessionWasActive = decision.newSessionWasActive
         if (decision.navigateHome) {
+            AppGraph.markPendingOpenChat(false)
+            restoreRequested = false
             if (decision.showRoomClosedToast) {
                 Toast.makeText(context, roomClosedText, Toast.LENGTH_SHORT).show()
                 // RoomClosed нужен был только для сообщения и перехода на главный.
@@ -314,7 +326,7 @@ fun AppNavHost() {
         },
     ) { innerPadding ->
         Box(
-            modifier = Modifier.fillMaxSize().padding(innerPadding),
+            modifier = Modifier.fillMaxSize().padding(innerPadding).consumeWindowInsets(innerPadding),
             contentAlignment = Alignment.TopCenter,
         ) {
             NavHost(
@@ -346,7 +358,13 @@ fun AppNavHost() {
 
                 composable(Routes.LIBRARY) {
                     LibraryScreen(
-                        onOpenPlayer = { navigateSingle(Routes.WATCH) },
+                        onOpenPlayer = {
+                            if (navController.previousBackStackEntry?.destination?.route == Routes.WATCH) {
+                                navController.popBackStack()
+                            } else {
+                                navigateSingle(Routes.WATCH)
+                            }
+                        },
                         state = libraryState,
                     )
                 }
@@ -406,11 +424,7 @@ fun AppNavHost() {
 
     if (showNotificationRationale) {
         AlertDialog(
-            onDismissRequest = {
-                SettingsStore.notificationPermissionAsked = true
-                showNotificationRationale = false
-                showNotificationDenied = true
-            },
+            onDismissRequest = { showNotificationRationale = false },
             title = { Text(stringResource(R.string.notifications_permission_title)) },
             text = { Text(stringResource(R.string.notifications_permission_body)) },
             confirmButton = {
@@ -424,9 +438,7 @@ fun AppNavHost() {
             },
             dismissButton = {
                 TextButton(onClick = {
-                    SettingsStore.notificationPermissionAsked = true
                     showNotificationRationale = false
-                    showNotificationDenied = true
                 }) {
                     Text(stringResource(R.string.common_cancel))
                 }
@@ -460,11 +472,13 @@ fun AppNavHost() {
                 }
             },
             dismissButton = {
-                TextButton(onClick = {
-                    showNotificationDenied = false
-                    openNotificationSettings()
-                }) {
-                    Text(stringResource(R.string.common_open_settings))
+                if (canRequestAgain) {
+                    TextButton(onClick = {
+                        showNotificationDenied = false
+                        openNotificationSettings()
+                    }) {
+                        Text(stringResource(R.string.common_open_settings))
+                    }
                 }
             },
         )
@@ -472,16 +486,19 @@ fun AppNavHost() {
 
     joinRequest?.let { request ->
         AlertDialog(
-            onDismissRequest = { AppGraph.connection.approveJoin(false) },
+            onDismissRequest = { AppGraph.connection.approveJoin(request, false) },
             title = { Text(stringResource(R.string.dialog_join_request_title)) },
-            text = { Text(stringResource(R.string.dialog_join_request_message, request.peer.name)) },
+            text = {
+                val name = request.peer.name.ifBlank { stringResource(R.string.common_peer) }
+                Text(stringResource(R.string.dialog_join_request_message, name))
+            },
             confirmButton = {
-                TextButton(onClick = { AppGraph.connection.approveJoin(true) }) {
+                TextButton(onClick = { AppGraph.connection.approveJoin(request, true) }) {
                     Text(stringResource(R.string.action_approve))
                 }
             },
             dismissButton = {
-                TextButton(onClick = { AppGraph.connection.approveJoin(false) }) {
+                TextButton(onClick = { AppGraph.connection.approveJoin(request, false) }) {
                     Text(stringResource(R.string.action_reject))
                 }
             },
@@ -496,9 +513,7 @@ private fun HistoryStatus() {
     val roomsIssue by RoomHistoryRepository.issue.collectAsState()
     if (chatIssue == null && roomsIssue == null) return
 
-    // Scaffold уже применяет status bar inset к своему topBar slot. Повторный
-    // statusBarsPadding здесь сдвигал баннер ошибки и следующий экран вниз.
-    Column {
+    Column(modifier = Modifier.statusBarsPadding()) {
         val chatMessage = when (chatIssue) {
             HistoryIssue.Read -> R.string.chat_history_read_error
             HistoryIssue.Save, HistoryIssue.Switch -> R.string.chat_history_save_error

@@ -13,35 +13,80 @@ import kotlin.math.abs
  */
 object RemoteControlGuard {
 
+    /** Вид события плеера: у каждого свой одноразовый токен подавления. */
+    enum class Kind { PLAY_STATE, SEEK }
+
     private const val SUPPRESS_WINDOW_NANOS = 800_000_000L
     private const val POSITION_TOLERANCE_MS = 1_500L
 
     @Volatile
-    private var suppressUntilNanos: Long = 0L
+    private var playSuppressUntilNanos: Long = 0L
 
     @Volatile
-    private var expectedPositionMs: Long = -1L
+    private var seekSuppressUntilNanos: Long = 0L
+
+    @Volatile
+    private var playExpectedPositionMs: Long = -1L
+
+    @Volatile
+    private var seekExpectedPositionMs: Long = -1L
+
+    /** Подменяемые часы для тестов без Thread.sleep. */
+    @VisibleForTesting
+    var nanoTimeProvider: () -> Long = { System.nanoTime() }
 
     /** @param positionMs позиция, которую мы только что применили удалённо. */
-    fun markRemoteChange(positionMs: Long) {
-        expectedPositionMs = positionMs
-        suppressUntilNanos = System.nanoTime() + SUPPRESS_WINDOW_NANOS
+    fun markRemoteChange(positionMs: Long, kind: Kind = Kind.SEEK) {
+        val until = nanoTimeProvider() + SUPPRESS_WINDOW_NANOS
+        when (kind) {
+            Kind.PLAY_STATE -> {
+                playExpectedPositionMs = positionMs
+                playSuppressUntilNanos = until
+            }
+            Kind.SEEK -> {
+                seekExpectedPositionMs = positionMs
+                seekSuppressUntilNanos = until
+            }
+        }
     }
 
     /**
+     * Токены раздельны по [kind]: одно удалённое применение может дать два события
+     * (playState + seek), и каждое гасится своим токеном. Токен одноразовый —
+     * собственная перемотка пользователя в пределах ±1,5 с от удалённой позиции
+     * в том же окне не теряется.
+     *
      * @param positionMs позиция события; null — проверка только по времени.
      */
-    fun shouldSuppress(positionMs: Long? = null): Boolean {
-        if (System.nanoTime() >= suppressUntilNanos) return false
-        val expected = expectedPositionMs
-        if (positionMs == null || expected < 0) return true
-        return abs(positionMs - expected) <= POSITION_TOLERANCE_MS
+    fun shouldSuppress(positionMs: Long? = null, kind: Kind = Kind.SEEK): Boolean {
+        val until = if (kind == Kind.PLAY_STATE) playSuppressUntilNanos else seekSuppressUntilNanos
+        if (nanoTimeProvider() >= until) return false
+        val expected = if (kind == Kind.PLAY_STATE) playExpectedPositionMs else seekExpectedPositionMs
+        val suppress = positionMs == null ||
+            expected < 0 ||
+            abs(positionMs - expected) <= POSITION_TOLERANCE_MS
+        if (suppress) {
+            when (kind) {
+                Kind.PLAY_STATE -> {
+                    playSuppressUntilNanos = 0L
+                    playExpectedPositionMs = -1L
+                }
+                Kind.SEEK -> {
+                    seekSuppressUntilNanos = 0L
+                    seekExpectedPositionMs = -1L
+                }
+            }
+        }
+        return suppress
     }
 
     /** Сброс состояния между тестами: в приложении окно подавления живёт до таймаута. */
     @VisibleForTesting
     fun clear() {
-        suppressUntilNanos = 0L
-        expectedPositionMs = -1L
+        playSuppressUntilNanos = 0L
+        seekSuppressUntilNanos = 0L
+        playExpectedPositionMs = -1L
+        seekExpectedPositionMs = -1L
+        nanoTimeProvider = { System.nanoTime() }
     }
 }

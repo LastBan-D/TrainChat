@@ -6,6 +6,7 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.Uri
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
@@ -42,7 +43,8 @@ class ChatSyncService : Service() {
         val status = intent.getStringExtra(EXTRA_STATUS)
             ?.let { runCatching { ConnectionStatus.valueOf(it) }.getOrNull() }
             ?: ConnectionStatus.Idle
-        val notification = buildNotification(status)
+        val sessionId = intent.getStringExtra(SessionActionReceiver.EXTRA_SESSION_ID)
+        val notification = buildNotification(status, sessionId)
 
         // Система может запретить foreground-старт (приложение ушло в фон
         // между startForegroundService и onStartCommand). Без try процесс
@@ -70,18 +72,29 @@ class ChatSyncService : Service() {
         return START_NOT_STICKY
     }
 
-    private fun buildNotification(status: ConnectionStatus): Notification {
+    private fun buildNotification(status: ConnectionStatus, sessionId: String?): Notification {
         val open = PendingIntent.getActivity(
             this,
             0,
             Intent(this, MainActivity::class.java).putExtra(MainActivity.EXTRA_OPEN_CHAT, true),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
+        // Идентичность PendingIntent — action+data (extras не учитываются):
+        // id сессии в data делает действие комнаты A отдельным от комнаты B,
+        // иначе FLAG_UPDATE_CURRENT перезаписывал бы старое действие новым.
         val disconnect = PendingIntent.getBroadcast(
             this,
             1,
             Intent(this, SessionActionReceiver::class.java)
-                .setAction(SessionActionReceiver.ACTION_DISCONNECT),
+                .setAction(SessionActionReceiver.ACTION_DISCONNECT)
+                .setData(
+                    Uri.Builder()
+                        .scheme("trainchat")
+                        .authority("notification-disconnect")
+                        .appendPath(sessionId?.takeIf { it.isNotBlank() } ?: "unknown")
+                        .build(),
+                )
+                .putExtra(SessionActionReceiver.EXTRA_SESSION_ID, sessionId),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
 
@@ -113,11 +126,12 @@ class ChatSyncService : Service() {
         private const val NOTIFICATION_ID = 2001
         const val EXTRA_STATUS = "connection_status"
 
-        fun start(context: Context, status: ConnectionStatus) {
+        fun start(context: Context, status: ConnectionStatus, sessionId: String? = null) {
             ContextCompat.startForegroundService(
                 context,
                 Intent(context, ChatSyncService::class.java)
-                    .putExtra(EXTRA_STATUS, status.name),
+                    .putExtra(EXTRA_STATUS, status.name)
+                    .putExtra(SessionActionReceiver.EXTRA_SESSION_ID, sessionId),
             )
         }
 

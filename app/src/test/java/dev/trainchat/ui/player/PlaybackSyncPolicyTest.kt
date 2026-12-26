@@ -1,5 +1,9 @@
 package dev.trainchat.ui.player
 
+import dev.trainchat.proto.MediaCompatibility
+import dev.trainchat.proto.MediaInfo
+import dev.trainchat.proto.mediaCompatibility
+import dev.trainchat.proto.mediaSyncAllowed
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -36,5 +40,21 @@ class PlaybackSyncPolicyTest {
     fun `seek route follows host and guest roles`() {
         assertEquals(PlaybackSeekRoute.HostAnchor, playbackSeekRoute(isHost = true))
         assertEquals(PlaybackSeekRoute.GuestCommand, playbackSeekRoute(isHost = false))
+    }
+
+    @Test
+    fun `remote sync policy blocks mismatched known fingerprints and missing metadata`() {
+        val sameTitleA = MediaInfo(name = "movie.mp4", sizeBytes = 10, sha256 = "a".repeat(64))
+        val sameTitleB = MediaInfo(name = "movie.mp4", sizeBytes = 10, sha256 = "b".repeat(64))
+        val legacyA = MediaInfo(name = "movie.mp4", sizeBytes = 10)
+        val legacyB = MediaInfo(name = "movie.mp4", sizeBytes = 10)
+
+        assertEquals(MediaCompatibility.Mismatch, mediaCompatibility(sameTitleA, sameTitleB))
+        assertFalse(mediaSyncAllowed(sameTitleA, sameTitleB))
+        assertEquals(MediaCompatibility.Match, mediaCompatibility(sameTitleA, sameTitleA.copy(name = "renamed")))
+        assertFalse(mediaSyncAllowed(legacyA, legacyB))
+        assertFalse(mediaSyncAllowed(legacyA, legacyB.copy(sizeBytes = 11)))
+        assertFalse(mediaSyncAllowed(null, legacyA))
+        assertFalse(mediaSyncAllowed(MediaInfo(), MediaInfo()))
     }
 }

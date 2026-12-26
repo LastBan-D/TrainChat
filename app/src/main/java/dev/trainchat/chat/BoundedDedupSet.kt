@@ -20,6 +20,9 @@ internal class BoundedDedupSet(private val limit: Int) {
     }
 
     @Synchronized
+    fun remove(value: String): Boolean = items.remove(value)
+
+    @Synchronized
     operator fun contains(value: String): Boolean = items.contains(value)
 
     @Synchronized

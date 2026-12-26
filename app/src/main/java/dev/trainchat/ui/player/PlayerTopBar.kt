@@ -25,10 +25,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.trainchat.R
 import dev.trainchat.connect.ConnectionStatus
+import dev.trainchat.ui.theme.PlayerTopBarScrim
 
 @Composable
 internal fun PlayerTopBar(
@@ -40,6 +43,7 @@ internal fun PlayerTopBar(
     syncError: State<Long?>,
     isHost: Boolean,
     mediaMismatch: Boolean,
+    mediaInsufficient: Boolean = false,
     onBack: () -> Unit,
     onMenu: () -> Unit,
     onChat: () -> Unit,
@@ -53,6 +57,9 @@ internal fun PlayerTopBar(
     val syncLabel = when {
         status == ConnectionStatus.Connected && mediaMismatch ->
             stringResource(R.string.player_sync_media_mismatch)
+
+        status == ConnectionStatus.Connected && mediaInsufficient ->
+            stringResource(R.string.player_sync_media_checking)
 
         status == ConnectionStatus.Connected && !isHost && syncErrorMs == null ->
             // Якоря/смещения ещё нет: честно показываем, что данных нет,
@@ -70,7 +77,7 @@ internal fun PlayerTopBar(
         modifier = Modifier
             .fillMaxWidth()
             // Стабильный контраст поверх светлых кадров видео и на обоих темах.
-            .background(Color.Black.copy(alpha = 0.92f))
+            .background(PlayerTopBarScrim)
             .padding(horizontal = 4.dp, vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -86,21 +93,28 @@ internal fun PlayerTopBar(
             overflow = TextOverflow.Ellipsis,
         )
         if (hasRoom && participantCount > 0) {
-            Icon(
-                Icons.Filled.Person,
-                contentDescription = null,
-                tint = Color.White,
-                modifier = Modifier.size(16.dp),
-            )
-            Text(
-                text = participantCount.toString(),
-                style = MaterialTheme.typography.labelSmall,
-                color = Color.White,
-                modifier = Modifier.padding(start = 2.dp, end = 6.dp),
-            )
+            val participantsLabel = stringResource(R.string.player_participants_count, participantCount)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.clearAndSetSemantics { contentDescription = participantsLabel },
+            ) {
+                Icon(
+                    Icons.Filled.Person,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.size(16.dp),
+                )
+                Text(
+                    text = participantCount.toString(),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color.White,
+                    modifier = Modifier.padding(start = 2.dp, end = 6.dp),
+                )
+            }
         }
         if (hasRoom) {
-            val driftLabel = if (status == ConnectionStatus.Connected && !mediaMismatch && syncErrorMs != null) {
+            val driftEligible = status == ConnectionStatus.Connected && !mediaMismatch && !mediaInsufficient
+            val driftLabel = if (driftEligible && syncErrorMs != null) {
                 val value = syncErrorMs
                 val sign = if (value > 0) "+" else ""
                 stringResource(R.string.player_sync_drift, syncLabel, sign, value)

@@ -4,8 +4,8 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.pm.PackageManager
 import androidx.test.core.app.ApplicationProvider
-import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -34,9 +34,6 @@ class SessionActionReceiverManifestTest {
             )
         }
         assertFalse("SessionActionReceiver должен быть android:exported=false", info.exported)
-        assertEquals(
-            SessionActionReceiver.ACTION_DISCONNECT,
-            "dev.trainchat.action.DISCONNECT",
-        )
+        assertTrue(info.enabled)
     }
 }

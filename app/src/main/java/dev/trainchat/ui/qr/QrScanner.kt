@@ -14,6 +14,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -36,13 +37,17 @@ import java.util.concurrent.atomic.AtomicBoolean
  * не зависело от заброшенной библиотеки.
  */
 @Composable
+@Suppress("TooGenericExceptionCaught", "FunctionNaming") // provider/bind/decode failures degrade to manual entry
 fun QrScanner(
     modifier: Modifier = Modifier,
-    onResult: (String) -> Unit,
+    onResult: (String) -> Boolean,
+    onError: (String?) -> Unit = {},
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
-    var handled by remember { mutableStateOf(false) }
+    val acceptResult by rememberUpdatedState(onResult)
+    val reportError by rememberUpdatedState(onError)
+    val resultPending = remember { AtomicBoolean(false) }
     var cameraProvider by remember { mutableStateOf<ProcessCameraProvider?>(null) }
     val decodeExecutor = remember { Executors.newSingleThreadExecutor() }
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
@@ -69,7 +74,12 @@ fun QrScanner(
             providerFuture.addListener({
                 // Экран мог уйти, пока резолвился provider — не привязываем камеру.
                 if (disposed.get()) return@addListener
-                val provider = providerFuture.get()
+                val provider = try {
+                    providerFuture.get()
+                } catch (error: Exception) {
+                    if (!disposed.get()) reportError(error.message)
+                    return@addListener
+                }
                 cameraProvider = provider
                 val preview = Preview.Builder().build().also {
                     it.surfaceProvider = previewView.surfaceProvider
@@ -79,25 +89,27 @@ fun QrScanner(
                     .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                     .build()
 
+                var lastReported: String? = null
                 analysis.setAnalyzer(decodeExecutor) { image ->
-                    // Кадр пришёл во время/после shutdown — просто закрываем его.
-                    if (disposed.get()) {
-                        image.close()
-                        return@setAnalyzer
-                    }
-                    if (!handled) {
-                        val text = decode(image)
-                        if (text != null) {
-                            mainHandler.post {
-                                // onResult не должен вызваться после dispose
-                                if (!disposed.get() && !handled) {
-                                    handled = true
-                                    onResult(text)
+                    // Кадр закрываем всегда: исключение при декодировании иначе
+                    // оставит ImageProxy открытым и анализ встанет навсегда.
+                    try {
+                        if (!disposed.get() && !resultPending.get()) {
+                            val text = decode(image)
+                            if (text != null && text != lastReported && resultPending.compareAndSet(false, true)) {
+                                lastReported = text
+                                mainHandler.post {
+                                    if (!disposed.get() && !acceptResult(text)) {
+                                        resultPending.set(false)
+                                    }
                                 }
                             }
                         }
+                    } catch (_: Exception) {
+                        // Битый кадр пропускаем; onError не дёргаем (спам на каждый кадр).
+                    } finally {
+                        image.close()
                     }
-                    image.close()
                 }
 
                 provider.unbindAll()
@@ -108,8 +120,10 @@ fun QrScanner(
                         preview,
                         analysis,
                     )
-                } catch (_: Exception) {
-                    // камера занята или нет разрешения — экран останется пустым
+                } catch (error: Exception) {
+                    // Камера недоступна — экран непустой: вызывающий покажет ошибку
+                    // и ручной ввод кода вместо пустой карточки.
+                    if (!disposed.get()) reportError(error.message)
                 }
                 // Страховка на будущее: сегодня listener и dispose — один
                 // main-поток (ранний return выше уже достаточен). Если

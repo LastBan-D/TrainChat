@@ -2,7 +2,6 @@ package dev.trainchat.data
 
 import android.content.Context
 import android.content.SharedPreferences
-import androidx.core.content.edit
 import dev.trainchat.connect.SessionHistory
 import dev.trainchat.crypto.PairingPayload
 import dev.trainchat.diag.DiagnosticsLog
@@ -158,6 +157,7 @@ object RoomHistoryRepository : SessionHistory {
     private var clearPending = false
 
     private lateinit var file: File
+    private lateinit var legacyPrefs: SharedPreferences
 
     private val _issue = MutableStateFlow<RoomHistoryIssue?>(null)
     val issue: StateFlow<RoomHistoryIssue?> = _issue.asStateFlow()
@@ -181,6 +181,7 @@ object RoomHistoryRepository : SessionHistory {
             // Флаг ставится в самом конце: до этого init не считается
             // завершённым, иначе параллельный вызов увидит lateinit `file`.
             file = File(appContext.filesDir, FILE_NAME)
+            legacyPrefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             val loaded = load()
             _entries.value = loaded.entries
             _lastSession.value = loaded.lastSession
@@ -196,7 +197,7 @@ object RoomHistoryRepository : SessionHistory {
             if (loaded.rewrite) {
                 writeLocked(loaded.entries, loaded.lastSession)
             }
-            migrateLegacyPrefs(appContext)
+            migrateLegacyPrefs(legacyPrefs)
             initialized = true
             _loaded.value = true
         }
@@ -369,13 +370,19 @@ object RoomHistoryRepository : SessionHistory {
     private fun writeLocked(entries: List<RoomHistoryEntry>, lastSession: LastSession?): Boolean {
         if (readFailed && !clearPending) return false
         val written = try {
-            if (clearPending && lostKey) {
-                cipher.resetKey()
-                lostKey = false
+            // Clear legacy preferences first so a restart cannot import them
+            // after the empty snapshot has already been committed.
+            if (clearPending && !dropLegacyPrefs(legacyPrefs)) {
+                false
+            } else {
+                if (clearPending && lostKey) {
+                    cipher.resetKey()
+                    lostKey = false
+                }
+                val plain = json.encodeToString(RoomHistoryFile(entries, lastSession)).toByteArray(Charsets.UTF_8)
+                writer.writeAtomic(file, cipher.encrypt(plain)) &&
+                    (!clearPending || writer.clearCopies(file))
             }
-            val plain = json.encodeToString(RoomHistoryFile(entries, lastSession)).toByteArray(Charsets.UTF_8)
-            writer.writeAtomic(file, cipher.encrypt(plain)) &&
-                (!clearPending || writer.clearCopies(file))
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
@@ -396,9 +403,7 @@ object RoomHistoryRepository : SessionHistory {
      * Перенос из 2.3.1: старые ключи читаются напрямую из prefs, а удаляются
      * только после успешной зашифрованной записи — при сбое сессия не теряется.
      */
-    private fun migrateLegacyPrefs(context: Context) {
-        val prefs: SharedPreferences =
-            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private fun migrateLegacyPrefs(prefs: SharedPreferences) {
         val payload = prefs.getString(LEGACY_KEY_PAYLOAD, null)
         val role = prefs.getString(LEGACY_KEY_ROLE, null)
         val savedAt = prefs.getLong(LEGACY_KEY_AT, 0L)
@@ -406,7 +411,7 @@ object RoomHistoryRepository : SessionHistory {
         // A7: при любом неполном наборе удаляем ВСЕ три ключа. Раньше
         // early return оставлял «хвосты» session_* в открытых prefs навсегда.
         if (payload == null || role == null || savedAt <= 0L) {
-            dropLegacyPrefs(prefs)
+            if (payload != null || role != null || prefs.contains(LEGACY_KEY_AT)) dropLegacyPrefs(prefs)
             return
         }
 
@@ -427,19 +432,14 @@ object RoomHistoryRepository : SessionHistory {
         // а миграция повторится при следующем запуске.
     }
 
-    private fun dropLegacyPrefs(prefs: SharedPreferences) {
-        if (!prefs.contains(LEGACY_KEY_ROLE) &&
-            !prefs.contains(LEGACY_KEY_PAYLOAD) &&
-            !prefs.contains(LEGACY_KEY_AT)
-        ) {
-            return
+    private fun dropLegacyPrefs(prefs: SharedPreferences): Boolean = prefs.edit()
+        .remove(LEGACY_KEY_ROLE)
+        .remove(LEGACY_KEY_PAYLOAD)
+        .remove(LEGACY_KEY_AT)
+        .commit()
+        .also { removed ->
+            if (!removed) DiagnosticsLog.add("история комнат: не удалось удалить старые настройки сессии")
         }
-        prefs.edit {
-            remove(LEGACY_KEY_ROLE)
-            remove(LEGACY_KEY_PAYLOAD)
-            remove(LEGACY_KEY_AT)
-        }
-    }
 
     /** Только для unit-тестов: эмулировать потерянное состояние в памяти. */
     internal fun clearLastSessionInMemoryForTests() {

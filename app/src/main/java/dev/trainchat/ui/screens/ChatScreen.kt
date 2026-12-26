@@ -57,12 +57,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.repeatOnLifecycle
 import dev.trainchat.R
 import dev.trainchat.chat.ChatMessage
 import dev.trainchat.chat.MessageStatus
 import dev.trainchat.connect.ConnectionStatus
 import dev.trainchat.media.ImageCompressor
+import dev.trainchat.ui.chat.NewerHistoryControls
+import dev.trainchat.ui.chat.loadHistoryKeepingAnchor
 import dev.trainchat.ui.chat.rememberChatAutoscroll
 import dev.trainchat.ui.state.ChatStateStore
 import dev.trainchat.ui.util.canShowChatHistory
@@ -82,9 +83,10 @@ import kotlinx.coroutines.withContext
 fun ChatScreen(
     onBack: () -> Unit,
     state: ChatStateStore,
+    greetingAction: (suspend () -> Unit)? = null,
 ) {
     val repository = state.repository
-    val historyVisible = canShowChatHistory(repository)
+    val historyVisible = canShowChatHistory(repository, state.lastPayload)
     val storedMessages by repository.messages.collectAsState()
     val messages = if (historyVisible) storedMessages else emptyList()
     val peerTyping by repository.peerTyping.collectAsState()
@@ -92,6 +94,10 @@ fun ChatScreen(
     val participants by state.participants.collectAsState()
     val connectionState by state.connectionStatus.collectAsState()
     val deliveryIssue by state.deliveryIssue.collectAsState()
+    val hasOlder by repository.hasOlder.collectAsState()
+    val hasNewer by repository.hasNewer.collectAsState()
+    val loadingOlder by repository.loadingOlder.collectAsState()
+    val olderHistoryIssue by repository.olderHistoryIssue.collectAsState()
 
     val historyRoom by repository.historyRoom.collectAsState()
     // В Bundle сохраняем только строки/идентификаторы: ChatMessage содержит
@@ -105,6 +111,7 @@ fun ChatScreen(
     var menuOpen by remember { mutableStateOf(false) }
     var confirmDisconnect by remember { mutableStateOf(false) }
     var submitInFlight by remember { mutableStateOf(false) }
+    var greetingInFlight by remember { mutableStateOf(false) }
 
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -117,14 +124,27 @@ fun ChatScreen(
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val retryActionText = stringResource(R.string.common_retry)
     val editFailedText = stringResource(R.string.chat_edit_failed)
+    val resendFailedText = stringResource(R.string.chat_resend_failed)
     val deleteFailedText = stringResource(R.string.chat_delete_failed)
     val reactionFailedText = stringResource(R.string.chat_reaction_failed)
     val photoFailedText = stringResource(R.string.chat_photo_failed)
+    val sendFailedText = stringResource(R.string.chat_send_failed)
+    val loadOlderText = stringResource(R.string.chat_load_older)
+    val loadingOlderText = stringResource(R.string.chat_loading_older)
+    val showOlderHeader = hasOlder || loadingOlder || olderHistoryIssue
+    val olderHistoryErrorText = stringResource(R.string.chat_older_history_error)
+    val newerHistoryErrorText = stringResource(R.string.chat_newer_history_error)
+    fun requestOlder() {
+        if ((!hasOlder && !olderHistoryIssue) || loadingOlder) return
+        scope.launch {
+            loadHistoryKeepingAnchor(repository, listState, retry = olderHistoryIssue)
+        }
+    }
     val chatActionsLabel = stringResource(R.string.common_message_actions)
     val attachmentLabel = stringResource(R.string.common_message_attachment)
     val sendLabel = stringResource(R.string.common_send_message)
     val editLabel = stringResource(R.string.common_apply_edit)
-    val greetingText = stringResource(R.string.chat_send_greeting)
+    val greetingText = stringResource(R.string.chat_greeting_text)
     val deliveryFailedText = pluralStringResource(
         R.plurals.chat_delivery_failed,
         deliveryIssue?.failedPeerIds?.size ?: 0,
@@ -173,8 +193,8 @@ fun ChatScreen(
     // первого кадра экрана.
     var initialScrollDone by remember { mutableStateOf(false) }
     val lastMessageId = messages.lastOrNull()?.id
-    LaunchedEffect(messages.size, lastMessageId) {
-        if (messages.isEmpty()) return@LaunchedEffect
+    LaunchedEffect(messages.size, lastMessageId, hasNewer) {
+        if (messages.isEmpty() || hasNewer) return@LaunchedEffect
         if (!initialScrollDone) {
             initialScrollDone = true
             followBottom = true
@@ -182,7 +202,7 @@ fun ChatScreen(
             // повторяем, если список не доехал до конца (большая история).
             repeat(3) {
                 withFrameNanos { }
-                runCatching { listState.scrollToItem(messages.lastIndex) }
+                listState.scrollToItem(messages.lastIndex + if (showOlderHeader) 1 else 0)
                 if (!listState.canScrollForward) return@LaunchedEffect
             }
             return@LaunchedEffect
@@ -193,13 +213,21 @@ fun ChatScreen(
         // Даём кадр на layout нового элемента: без этого прокрутка успевает
         // дойти только до прежнего «дна», и сообщение остаётся ниже.
         withFrameNanos { }
-        runCatching { listState.animateScrollToItem(messages.lastIndex) }
+        if (followBottom) listState.animateScrollToItem(messages.lastIndex + if (showOlderHeader) 1 else 0)
+    }
+
+    val canLoadOlder = hasOlder && !hasNewer && !loadingOlder
+    LaunchedEffect(listState.firstVisibleItemIndex, canLoadOlder, initialScrollDone) {
+        if (initialScrollDone && canLoadOlder && listState.firstVisibleItemIndex <= 1) {
+            requestOlder()
+        }
     }
 
     val photoPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.PickVisualMedia(),
     ) { uri ->
-        if (uri != null) {
+        if (uri != null && editingId == null) {
+            val room = photoRoom
             scope.launch {
                 val encoded = try {
                     withContext(Dispatchers.IO) {
@@ -210,29 +238,29 @@ fun ChatScreen(
                 } catch (_: Exception) {
                     null
                 }
-                if (encoded != null && photoRoom == repository.historyRoom.value && repository.isChatReady()) {
+                if (editingId != null || photoRoom != room || room != repository.historyRoom.value) return@launch
+                if (encoded != null && repository.isChatReady()) {
                     val caption = draft
                     val replyId = replyToId
-                    draft = ""
-                    replyToId = null
-                    followBottom = true
-                    if (repository.sendImage(encoded, caption = caption, replyTo = replyId) == null) {
-                        snackbarHostState.showSnackbar(photoFailedText)
+                    val sent = repository.sendImage(encoded, caption = caption, replyTo = replyId)
+                    if (sent == null) {
+                        snackbarHostState.showSnackbar(sendFailedText)
+                    } else {
+                        if (draft == caption) draft = ""
+                        if (replyToId == replyId) replyToId = null
+                        followBottom = true
+                        if (hasNewer) repository.openRecentHistory()
                     }
                 } else if (encoded == null) {
                     snackbarHostState.showSnackbar(photoFailedText)
+                } else {
+                    snackbarHostState.showSnackbar(sendFailedText)
                 }
             }
         }
     }
 
-    LaunchedEffect(messages.size, lifecycle) {
-        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            if (messages.any { !it.isMine }) {
-                repository.markRead()
-            }
-        }
-    }
+    MarkReadWhenResumed(messages = messages, repository = repository, visible = true)
 
     LaunchedEffect(draft) {
         if (draft.isNotBlank() && editing == null) {
@@ -325,7 +353,7 @@ fun ChatScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     IconButton(
-                        enabled = historyVisible,
+                        enabled = historyVisible && editingId == null,
                         onClick = {
                             photoRoom = repository.historyRoom.value
                             photoPicker.launch(
@@ -353,24 +381,35 @@ fun ChatScreen(
                             val text = draft
                             val replyId = replyToId
                             val editingMessage = editing
-                            draft = ""
-                            replyToId = null
-                            editingId = null
-                            followBottom = true
 
                             scope.launch {
                                 try {
                                     if (editingMessage != null) {
-                                        if (!repository.edit(editingMessage.id, text)) {
+                                        val edited = repository.edit(editingMessage.id, text)
+                                        if (edited) {
+                                            if (draft == text) draft = ""
+                                            if (editingId == editingMessage.id) editingId = null
+                                        } else {
                                             val result = snackbarHostState.showSnackbar(editFailedText, retryActionText)
                                             if (result == androidx.compose.material3.SnackbarResult.ActionPerformed &&
-                                                !repository.edit(editingMessage.id, text)
+                                                repository.edit(editingMessage.id, text)
                                             ) {
+                                                if (draft == text) draft = ""
+                                                if (editingId == editingMessage.id) editingId = null
+                                            } else if (result == androidx.compose.material3.SnackbarResult.ActionPerformed) {
                                                 snackbarHostState.showSnackbar(editFailedText)
                                             }
                                         }
                                     } else {
-                                        repository.send(text, replyTo = replyId)
+                                        val sent = repository.send(text, replyTo = replyId)
+                                        if (sent == null) {
+                                            snackbarHostState.showSnackbar(sendFailedText)
+                                        } else {
+                                            if (draft == text) draft = ""
+                                            if (replyToId == replyId) replyToId = null
+                                            followBottom = true
+                                            if (hasNewer) repository.openRecentHistory()
+                                        }
                                     }
                                 } finally {
                                     submitInFlight = false
@@ -412,6 +451,25 @@ fun ChatScreen(
                     )
                 }
             }
+            if (hasNewer) {
+                NewerHistoryControls(
+                    loading = loadingOlder,
+                    onNewer = {
+                        scope.launch {
+                            followBottom = false
+                            if (!loadHistoryKeepingAnchor(repository, listState, newer = true)) {
+                                snackbarHostState.showSnackbar(newerHistoryErrorText)
+                            }
+                        }
+                    },
+                    onRecent = {
+                        scope.launch {
+                            followBottom = true
+                            if (!repository.openRecentHistory()) snackbarHostState.showSnackbar(newerHistoryErrorText)
+                        }
+                    },
+                )
+            }
             if (messages.isEmpty()) {
                 Box(
                     modifier = Modifier
@@ -432,7 +490,22 @@ fun ChatScreen(
                         )
                         if (connectionState == ConnectionStatus.Connected) {
                             TextButton(
-                                onClick = { scope.launch { repository.send(greetingText) } },
+                                onClick = {
+                                    if (greetingInFlight) return@TextButton
+                                    greetingInFlight = true
+                                    scope.launch {
+                                        try {
+                                            if (greetingAction != null) {
+                                                greetingAction()
+                                            } else if (repository.send(greetingText) == null) {
+                                                snackbarHostState.showSnackbar(sendFailedText)
+                                            }
+                                        } finally {
+                                            greetingInFlight = false
+                                        }
+                                    }
+                                },
+                                enabled = !greetingInFlight,
                                 modifier = Modifier.padding(top = 4.dp),
                             ) {
                                 Text(stringResource(R.string.chat_send_greeting))
@@ -450,6 +523,37 @@ fun ChatScreen(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                     contentPadding = PaddingValues(vertical = 12.dp),
                 ) {
+                    if (showOlderHeader) {
+                        item(key = "older-history") {
+                            Box(
+                                modifier = Modifier.fillMaxWidth(),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                if (loadingOlder) {
+                                    Text(
+                                        text = loadingOlderText,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                } else if (olderHistoryIssue) {
+                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                        Text(
+                                            text = olderHistoryErrorText,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.error,
+                                        )
+                                        TextButton(onClick = ::requestOlder) {
+                                            Text(retryActionText)
+                                        }
+                                    }
+                                } else {
+                                    TextButton(onClick = ::requestOlder) {
+                                        Text(loadOlderText)
+                                    }
+                                }
+                            }
+                        }
+                    }
                     itemsIndexed(messages, key = { _, message -> message.id }) { index, message ->
                         val previous = messages.getOrNull(index - 1)
                         if (previous == null || !sameDay(previous.sentAtMillis, message.sentAtMillis)) {
@@ -478,13 +582,18 @@ fun ChatScreen(
                                 message = message,
                                 replied = message.replyTo?.let { byId[it] },
                                 timeFormat = timeFormat,
-                                onReply = { replyToId = message.id },
+                                onReply = {
+                                    if (editingId != null) draft = ""
+                                    editingId = null
+                                    replyToId = message.id
+                                },
                                 onCopy = {
                                     copySensitiveClipboard(context, message.text)
                                     copiedText = message.text
                                 },
                                 onEdit = if (message.isMine && message.imageBase64 == null) {
                                     {
+                                        replyToId = null
                                         editingId = message.id
                                         draft = message.text
                                     }
@@ -495,7 +604,7 @@ fun ChatScreen(
                                     {
                                         scope.launch {
                                             if (!repository.retry(message.id)) {
-                                                snackbarHostState.showSnackbar(editFailedText)
+                                                snackbarHostState.showSnackbar(resendFailedText)
                                             }
                                         }
                                     }

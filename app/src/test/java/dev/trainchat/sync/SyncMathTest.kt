@@ -26,6 +26,7 @@ class SyncMathTest {
         estimator.add(4)
 
         assertEquals(3, estimator.sampleCount())
+        assertEquals(3L, estimator.offsetNanos())
     }
 
     @Test
@@ -35,7 +36,13 @@ class SyncMathTest {
 
     @Test
     fun `small error is ignored`() {
-        assertEquals(DriftDecision.Keep, DriftController().decide(30))
+        val controller = DriftController()
+        for (sign in listOf(-1L, 1L)) {
+            assertEquals(DriftDecision.Keep, controller.decide(sign * 39))
+            assertTrue(controller.decide(sign * 40) is DriftDecision.AdjustSpeed)
+            assertTrue(controller.decide(sign * 120) is DriftDecision.AdjustSpeed)
+            assertEquals(DriftDecision.Seek, controller.decide(sign * 121))
+        }
     }
 
     @Test
@@ -57,6 +64,8 @@ class SyncMathTest {
         val decision = DriftController(seekThresholdMs = 10_000).decide(9_000)
 
         val speed = (decision as DriftDecision.AdjustSpeed).speed
-        assertTrue(speed <= 1.05)
+        assertEquals(1.05, speed, 0.000001)
+        val slow = DriftController(seekThresholdMs = 10_000).decide(-9_000)
+        assertEquals(0.95, (slow as DriftDecision.AdjustSpeed).speed, 0.000001)
     }
 }

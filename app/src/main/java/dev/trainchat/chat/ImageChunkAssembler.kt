@@ -33,13 +33,21 @@ internal class ImageChunkAssembler(
     private val pending = mutableMapOf<String, PendingImage>()
     private var pendingChars = 0
     val size: Int get() = pending.size
+
+    fun contains(id: String): Boolean = id in pending
     val pendingCharacterCount: Int get() = pendingChars
 
     /**
      * Начать сборку фото. Повторный заголовок с тем же id не может сменить
      * автора/ключ: чужой pending отклоняется, а не перезаписывается.
      */
-    fun begin(id: String, count: Int, senderId: String?, senderKey: String?): Boolean {
+    fun begin(
+        id: String,
+        count: Int,
+        senderId: String?,
+        senderKey: String?,
+        onTimeout: suspend () -> Unit = {},
+    ): Boolean {
         val existing = pending[id]
         if (existing != null && !existing.matches(count, senderId, senderKey)) {
             return false
@@ -50,7 +58,10 @@ internal class ImageChunkAssembler(
         pending[id] = image
         image.timeout = scope.launch {
             delay(IMAGE_TRANSFER_TIMEOUT_MS)
-            if (pending.remove(id, image)) pendingChars -= image.storedChars
+            if (pending.remove(id, image)) {
+                pendingChars -= image.storedChars
+                onTimeout()
+            }
         }
         return true
     }
@@ -105,7 +116,7 @@ internal class ImageChunkAssembler(
         return assembled
     }
 
-    private companion object {
+    companion object {
         const val IMAGE_TRANSFER_TIMEOUT_MS = 120_000L
     }
 }

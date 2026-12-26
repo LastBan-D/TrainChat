@@ -14,6 +14,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -66,6 +68,7 @@ class SecureChannel(
     override val incoming: Flow<ByteArray> = frames.receiveAsFlow()
 
     private val sendMutex = Mutex()
+    private val lifecycleMutex = Mutex()
     private var sendKey: ByteArray = ByteArray(0)
     private var receiveKey: ByteArray = ByteArray(0)
     private var sendCounter: Long = 0
@@ -79,25 +82,44 @@ class SecureChannel(
     fun channelBinding(): ByteArray = if (_state.value == SecureChannelState.Ready) binding.copyOf() else ByteArray(0)
 
     suspend fun handshake() {
-        _state.value = SecureChannelState.Handshaking
+        lifecycleMutex.withLock {
+            if (_state.value == SecureChannelState.Closed) throw java.io.IOException("канал закрыт")
+            check(_state.value == SecureChannelState.Idle) { "рукопожатие уже начато" }
+            _state.value = SecureChannelState.Handshaking
+        }
         try {
             // Криптография — не для главного потока.
             val keys = withTimeout(timeout) {
                 withContext(workDispatcher) { exchange() }
             }
-            sendKey = keys.first
-            receiveKey = keys.second
-            _state.value = SecureChannelState.Ready
-            DiagnosticsLog.add("шифрование: канал готов (${role.name})")
-            decryptJob = scope.launch(workDispatcher) { decryptLoop() }
+            lifecycleMutex.withLock {
+                // close() мог выполниться, пока шёл ECDH: не публикуем Ready
+                // после Closed и не оставляем ключи в куче.
+                if (_state.value != SecureChannelState.Handshaking) {
+                    keys.first.fill(0)
+                    keys.second.fill(0)
+                    binding.fill(0)
+                    throw java.io.IOException("канал закрыт во время рукопожатия")
+                }
+                sendKey = keys.first
+                receiveKey = keys.second
+                _state.value = SecureChannelState.Ready
+                DiagnosticsLog.add("шифрование: канал готов (${role.name})")
+                decryptJob = scope.launch(workDispatcher) { decryptLoop() }
+            }
         } catch (timeoutError: TimeoutCancellationException) {
-            _state.value = SecureChannelState.Failed
+            currentCoroutineContext().ensureActive()
+            lifecycleMutex.withLock {
+                if (_state.value != SecureChannelState.Closed) _state.value = SecureChannelState.Failed
+            }
             DiagnosticsLog.add("шифрование: таймаут ${timeout.inWholeSeconds} с (${role.name})")
             throw SecureChannelException("таймаут рукопожатия", timeoutError)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Throwable) {
-            _state.value = SecureChannelState.Failed
+            lifecycleMutex.withLock {
+                if (_state.value != SecureChannelState.Closed) _state.value = SecureChannelState.Failed
+            }
             val detail = errorChain(error)
             DiagnosticsLog.add("шифрование: ошибка (${role.name}): $detail")
             throw SecureChannelException("рукопожатие не удалось: $detail", error)
@@ -121,18 +143,22 @@ class SecureChannel(
     }
 
     suspend fun close() {
-        _state.value = SecureChannelState.Closed
-        // Дожидаемся расшифровки: иначе она может читать ключ, который мы
-        // уже занулили, и после Closed выставит Failed.
-        decryptJob?.cancelAndJoin()
-        frames.close()
-        // Ключи больше не нужны: зануляем, чтобы не оставались в куче.
-        // Лок держим, чтобы не перепутать с идущей отправкой.
+        // Cancellation-safe teardown: zeroing keys must run even when the
+        // caller is a cancelled coroutine (peer job finally).
         withContext(kotlinx.coroutines.NonCancellable) {
-            sendMutex.withLock {
-                sendKey.fill(0)
-                receiveKey.fill(0)
-                binding.fill(0)
+            lifecycleMutex.withLock {
+                _state.value = SecureChannelState.Closed
+                // Дожидаемся расшифровки: иначе она может читать ключ, который мы
+                // уже занулили, и после Closed выставит Failed.
+                decryptJob?.cancelAndJoin()
+                frames.close()
+                // Ключи больше не нужны: зануляем, чтобы не оставались в куче.
+                // Лок держим, чтобы не перепутать с идущей отправкой.
+                sendMutex.withLock {
+                    sendKey.fill(0)
+                    receiveKey.fill(0)
+                    binding.fill(0)
+                }
             }
         }
     }
@@ -273,9 +299,7 @@ class SecureChannel(
             // Уже закрыты в failClosed(); дальше кадры не читаем.
         } finally {
             // Закрываем очередь всегда: иначе MessageSession не узнает об обрыве.
-            if (_state.value == SecureChannelState.Ready) {
-                _state.value = SecureChannelState.Closed
-            }
+            _state.compareAndSet(SecureChannelState.Ready, SecureChannelState.Closed)
             frames.close()
         }
     }
@@ -288,7 +312,7 @@ class SecureChannel(
      * слот сессии висел бы зря.
      */
     private suspend fun failClosed(error: Throwable) {
-        _state.value = SecureChannelState.Failed
+        _state.compareAndSet(SecureChannelState.Ready, SecureChannelState.Failed)
         DiagnosticsLog.add(
             "шифрование: битый кадр (${role.name}): ${errorChain(error)} — канал закрыт",
         )
