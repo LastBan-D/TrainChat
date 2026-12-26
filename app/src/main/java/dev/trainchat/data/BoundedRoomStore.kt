@@ -1260,12 +1260,13 @@ internal class BoundedRoomStore(
     ): StoredMessage {
         val image = message.imageBase64
         if (image == null) return StoredMessage(message = message.copy(imageBase64 = null), attachmentFile = null)
-        val digest = sha256Hex(image.toByteArray(Charsets.UTF_8))
+        val imageBytes = image.toByteArray(Charsets.UTF_8)
+        val digest = sha256Hex(imageBytes)
         val name = "att-$digest.enc"
         val target = File(File(dir, ATTACHMENTS), name)
         val existed = target.exists() || File(target.parentFile, target.name + ".tmp").exists()
         if (!target.exists()) {
-            val bytes = cipher.encryptArtifact(artifactPath(dir, "$ATTACHMENTS/$name"), image.toByteArray(Charsets.UTF_8))
+            val bytes = cipher.encryptArtifact(artifactPath(dir, "$ATTACHMENTS/$name"), imageBytes)
             if (!AtomicFileWriter().writeAtomic(target, bytes)) throw IOException("attachment write failed")
             RoomStoreDiagnostics.attachmentWritten()
             if (!existed) newlyWrittenAttachments += name
@@ -1455,7 +1456,7 @@ internal class BoundedRoomStore(
 
     private fun sha256Hex(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256")
         .digest(bytes)
-        .joinToString("") { "%02x".format(it) }
+        .toHexString()
 
     private fun newChunkId(): String = UUID.randomUUID().toString().replace("-", "")
 

@@ -353,7 +353,10 @@ class LargeHistoryMeasurementTest {
 
     private fun photoFor(base: String, photoIndex: Int): String {
         val suffix = (photoIndex + 1).toString(36).padStart(12, '0')
-        return base.dropLast(suffix.length) + suffix
+        return buildString(base.length) {
+            append(base, 0, base.length - suffix.length)
+            append(suffix)
+        }
     }
 
     private fun createPhoto(): String {
