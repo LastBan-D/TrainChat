@@ -2,7 +2,7 @@
 
 Entries from 2.3.2 onward are added after checks on two emulators (physical devices are a separate decision). Release notes are in `docs/releases/`, review reports are in `docs/reviews/`, and the release procedure is in `RELEASE.md`.
 
-## 2.4.2 — bounded history and release hardening (candidate under verification)
+## 2.4.2 — bounded history and release hardening
 
 TrainChat 2.4.2 (38) is the final planned bug-fix update. Active development ends with this release. See the [release notes](docs/releases/2.4.2.md) and [acceptance plan](PLAN.md#5-release-decision-and-handoff).
 

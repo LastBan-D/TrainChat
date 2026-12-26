@@ -59,7 +59,7 @@ TrainChat supports Russian and English, with Russian as the fallback. On Android
 
 ## Release and maintenance
 
-TrainChat 2.4.2 (38) is the final planned bug-fix update. Active development ends with this release. Users should expect no further routine fixes. GitHub Releases is the sole distribution channel. The revised 2.4.2 candidate is undergoing verification after the December 25 review; 2.4.1 (37) is the current published release. Under the owner decision of 2026-12-23, hosted CI and CodeQL Kotlin analysis are recommended post-release checks for 2.4.2 and remain gates for future releases, not blockers for the 2.4.2 tag. See the [2.4.2 release notes](docs/releases/2.4.2.md) for fixes, compatibility and verification status.
+TrainChat 2.4.2 (38) is the final planned bug-fix update. Active development ends with this release. Users should expect no further routine fixes. GitHub Releases is the sole distribution channel. Download the signed APK from [GitHub Releases](https://github.com/LastBan-D/TrainChat/releases). The upgrade baseline is 2.4.1 (37). See the [release notes](docs/releases/2.4.2.md) for compatibility and verification details.
 
 To update from 2.4.1, install the signed APK from the [latest GitHub release](https://github.com/LastBan-D/TrainChat/releases/latest) over the existing installation. Android verifies the shared signing certificate. Use compatible 2.4.x versions and the same local video on both devices.
 
