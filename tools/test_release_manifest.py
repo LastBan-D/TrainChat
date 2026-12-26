@@ -755,10 +755,11 @@ class PublicationManifestTest(unittest.TestCase):
         from release_build_record import FRESHNESS_TOLERANCE_SECONDS, fresh_artifact
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "gradle.log"
-            path.write_text("BUILD SUCCESSFUL\n", encoding="utf-8")
+            payload = b"BUILD SUCCESSFUL\n"
+            path.write_bytes(payload)
             started = 1_700_000_000.0
             os.utime(path, (started - FRESHNESS_TOLERANCE_SECONDS / 2,) * 2)
-            self.assertEqual(18, fresh_artifact(path, started)["bytes"])
+            self.assertEqual(len(payload), fresh_artifact(path, started)["bytes"])
             os.utime(path, (started - 10,) * 2)
             with self.assertRaisesRegex(ValueError, "predates the build record"):
                 fresh_artifact(path, started)
@@ -949,13 +950,14 @@ class PublicationManifestTest(unittest.TestCase):
         from release_build_record import build_log_artifact
         with tempfile.TemporaryDirectory() as directory:
             log = Path(directory) / "gradle.log"
-            log.write_text("BUILD SUCCESSFUL\n", encoding="utf-8")
+            payload = b"BUILD SUCCESSFUL\r\n"
+            log.write_bytes(payload)
             resolved = str(log.resolve())
             if os.name == "nt":
                 self.assertRegex(resolved, r"^[A-Za-z]:\\")
             started = datetime.now().timestamp() - 10
             finished = datetime.now().timestamp() + 10
-            self.assertEqual(18, build_log_artifact(resolved, started, finished)["bytes"])
+            self.assertEqual(len(payload), build_log_artifact(resolved, started, finished)["bytes"])
 
     def test_fresh_artifact_rejects_future_modification_time(self):
         from release_build_record import FRESHNESS_TOLERANCE_SECONDS, fresh_artifact
