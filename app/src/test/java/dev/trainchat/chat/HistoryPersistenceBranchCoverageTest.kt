@@ -176,6 +176,10 @@ class HistoryPersistenceBranchCoverageTest {
             )
         }
 
+        var relativeOutcome: HistoryLoad = HistoryLoad.Error
+
+        override fun loadRelative(roomId: String, anchorId: String, limit: Int, newer: Boolean): HistoryLoad = relativeOutcome
+
         override fun loadOlder(roomId: String, beforeCursor: Long, limit: Int): HistoryLoad {
             loadOlderCalls += 1
             if (cancelOlder) throw CancellationException("cancelled older load")
@@ -1008,6 +1012,56 @@ class HistoryPersistenceBranchCoverageTest {
             assertFalse(byId["peer-photo"]?.imagePending == true)
             assertEquals("NEW", byId["peer-photo-new"]?.imageBase64)
             assertEquals(MessageStatus.Read, byId["peer-photo-new"]?.status)
+        } finally {
+            h.dispose()
+        }
+    }
+
+    @Test
+    fun `pending pages skip deletions and stored edits in both directions`() = runTest {
+        val store = CoverageStore().apply {
+            seed("room-a", msg("stored"))
+            openOutcomeOverride = HistoryLoad.Error
+        }
+        val h = harness(store = store)
+        try {
+            h.activate()
+            val generation = h.persistence.generation
+            store.openOutcomeOverride = null
+            store.pending = PendingChanges(
+                messages = listOf("a", "b", "c", "deleted", "stored", "d", "e").map { msg(it) },
+                deletedIds = setOf("deleted"),
+                readIds = setOf("b", "d"),
+            )
+            suspend fun newer(id: String, limit: Int) = h.persistence.loadNewerPage("room-a", generation, id, limit)
+            suspend fun older(id: String, limit: Int) = h.persistence.loadOlderPage("room-a", generation, null, limit, id)
+
+            val forward = newer("c", 1) as HistoryLoad.Loaded
+            assertEquals("d", forward.messages.single().id)
+            assertEquals(MessageStatus.Read, forward.messages.single().status)
+            assertTrue(forward.hasNewer)
+            val last = newer("d", 3) as HistoryLoad.Loaded
+            assertEquals("e", last.messages.single().id)
+            assertFalse(last.hasNewer)
+            assertEquals(HistoryLoad.Error, newer("unknown", 2))
+            assertEquals(HistoryLoad.Error, newer("stored", 2))
+            store.relativeOutcome = HistoryLoad.Empty
+            assertEquals(HistoryLoad.Empty, newer("e", 2))
+            val tail = newer("stored", 6) as HistoryLoad.Loaded
+            assertEquals(listOf("a", "b", "c", "d", "e"), tail.messages.map { it.id })
+            store.relativeOutcome = HistoryLoad.Loaded(listOf(msg("stored")))
+            val mixed = newer("previous", 2) as HistoryLoad.Loaded
+            assertEquals(listOf("stored", "a"), mixed.messages.map { it.id })
+            assertTrue(mixed.hasNewer)
+            store.relativeOutcome = HistoryLoad.Empty
+            val backward = older("d", 2) as HistoryLoad.Loaded
+            assertEquals(listOf("b", "c"), backward.messages.map { it.id })
+            assertEquals(MessageStatus.Read, backward.messages.first().status)
+            assertTrue(backward.hasOlder)
+            val first = older("b", 3) as HistoryLoad.Loaded
+            assertEquals(listOf("stored", "a"), first.messages.map { it.id })
+            store.openOutcomeOverride = HistoryLoad.Error
+            assertEquals(HistoryLoad.Error, older("a", 3))
         } finally {
             h.dispose()
         }
