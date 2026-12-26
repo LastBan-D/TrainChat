@@ -55,6 +55,8 @@ internal class ChatInbox(
         /** Finds a record in the bounded window or in the paged store. */
         suspend fun findMessage(session: ChatSessionSnapshot, id: String): ChatMessage? = messages.firstOrNull { it.id == id }
 
+        suspend fun wasDiscarded(session: ChatSessionSnapshot, id: String): Boolean? = false
+
         suspend fun append(session: ChatSessionSnapshot, message: ChatMessage): Boolean
 
         suspend fun updateStatus(session: ChatSessionSnapshot, id: String, status: MessageStatus): Boolean
@@ -70,6 +72,8 @@ internal class ChatInbox(
         fun incrementUnread(session: ChatSessionSnapshot)
 
         fun setPeerTyping(session: ChatSessionSnapshot, active: Boolean)
+
+        suspend fun expireImage(session: ChatSessionSnapshot, id: String) = Unit
 
         suspend fun replaceImage(session: ChatSessionSnapshot, messageId: String, base64: String): Boolean
     }
@@ -147,8 +151,11 @@ internal class ChatInbox(
     }
 
     fun close() {
+        pendingImages.clear()
         typingExpireJob?.cancel()
     }
+
+    fun assembling(id: String): Boolean = pendingImages.contains(id)
 
     fun pendingImageCount(): Int = pendingImages.size
 
@@ -176,6 +183,16 @@ internal class ChatInbox(
         // Ищем всегда: id мог быть вытеснен из seen лимитом, а сообщение
         // всё ещё лежать в памяти — повтор не должен создать вторую строку.
         val existing = host.findMessage(session, wire.id)
+        if (existing == null) {
+            when (host.wasDiscarded(session, wire.id)) {
+                true -> {
+                    sendDeliveredAck(session, wire.id, wire.senderId)
+                    return
+                }
+                null -> return
+                false -> Unit
+            }
+        }
         val fresh = wire.id !in seen && existing == null
 
         // Повтор уже доставленного сообщения игнорируем. Исключение — фото,
@@ -187,7 +204,7 @@ internal class ChatInbox(
             if (wire.senderKey != existing.senderKey) return
             if (existing.text != wire.text || existing.replyTo != wire.replyTo) return
             if (chunkCount == null) {
-                if (existing.imageBase64 != null) return
+                if (wire.imageBase64 != existing.imageBase64) return
                 // Дублю отвечаем сохранённым статусом: если прочтение уже было
                 // помечено, а его ack потерялся, retry собеседника восстановит Read.
                 sendAck(
@@ -210,6 +227,14 @@ internal class ChatInbox(
             // The photo header was stored before the chunks finished; continue reassembly below.
         }
 
+        // Reserve capacity before writing a header so every accepted row has a timeout.
+        if (chunkCount != null) {
+            val accepted = pendingImages.begin(wire.id, chunkCount, wire.senderId, wire.senderKey) {
+                host.expireImage(session, wire.id)
+            }
+            if (!accepted) return
+        }
+
         if (fresh) {
             val message = ChatMessage(
                 id = wire.id,
@@ -228,18 +253,14 @@ internal class ChatInbox(
                 imagePending = chunkCount != null && wire.imageBase64 == null,
             )
             // Принимаем и подтверждаем только после устойчивой записи.
-            if (!host.append(session, message)) return
+            if (!host.append(session, message)) {
+                if (chunkCount != null) pendingImages.remove(wire.id)
+                return
+            }
             seen.add(wire.id)
             if (wire.senderId != localId) receivedThisSession.add(wire.id)
             host.incrementUnread(session)
             if (chunkCount == null) sendDeliveredAck(session, wire.id, wire.senderId)
-        }
-
-        if (chunkCount != null && (fresh || existing?.imageBase64 == null)) {
-            if (wire.senderId.isNullOrBlank() || wire.senderKey.isNullOrBlank()) return
-            // Заголовок уже записан без изображения: неполное фото нельзя
-            // подтверждать прочитанным, пока сборка не завершена.
-            pendingImages.begin(wire.id, chunkCount, wire.senderId, wire.senderKey)
         }
     }
 
@@ -352,13 +373,18 @@ internal class ChatInbox(
     }
 
     private suspend fun onImageChunk(session: ChatSessionSnapshot, chunk: ChatImageChunk) {
+        if (chunk.messageId.isBlank() || chunk.messageId.length > MAX_ID_CHARS) return
         val message = host.findMessage(session, chunk.messageId) ?: return
         // Последняя линия защиты: фото прикрепляется только к сообщению
         // того же автора и ключа, и только если фото ещё не собрано.
-        if (message.imageBase64 != null) return
+        if (message.imageBase64 != null || !pendingImages.contains(chunk.messageId)) return
         if (chunk.senderId.isNullOrBlank() || chunk.senderId != message.senderId) return
         if (chunk.senderKey.isNullOrBlank() || chunk.senderKey != message.senderKey) return
-        val assembled = pendingImages.add(chunk) ?: return
+        val assembled = pendingImages.add(chunk)
+        if (assembled == null) {
+            if (!pendingImages.contains(chunk.messageId)) host.expireImage(session, chunk.messageId)
+            return
+        }
         if (host.replaceImage(session, chunk.messageId, assembled)) {
             // Пока фото не было собрано, пользователь видел только заголовок:
             // Read допустим лишь для уже полной записи, а не для собранной сейчас.
@@ -369,6 +395,8 @@ internal class ChatInbox(
                 message.senderId,
                 read = message.status == MessageStatus.Read && !wasIncomplete,
             )
+        } else {
+            host.expireImage(session, chunk.messageId)
         }
     }
 

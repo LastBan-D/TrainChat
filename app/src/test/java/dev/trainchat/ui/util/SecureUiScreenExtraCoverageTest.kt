@@ -4,6 +4,7 @@ import android.content.Context
 import android.view.WindowManager
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.test.core.app.ActivityScenario
@@ -46,6 +47,29 @@ class SecureUiScreenExtraCoverageTest {
     fun tearDown() {
         AppGraph.resetForTests()
         MediaLibraryStore.resetForTests()
+    }
+
+    @Test
+    fun `secure flag remains until the last overlapping screen leaves`() {
+        val first = mutableStateOf(true)
+        val second = mutableStateOf(true)
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            lateinit var window: android.view.Window
+            scenario.onActivity { activity ->
+                window = activity.window
+                activity.setContent {
+                    if (first.value) SecureScreen(disableAutofill = true)
+                    if (second.value) SecureScreen()
+                }
+            }
+            compose.waitForIdle()
+            first.value = false
+            compose.waitForIdle()
+            assertTrue(window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0)
+            second.value = false
+            compose.waitForIdle()
+            assertEquals(0, window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE)
+        }
     }
 
     @Test

@@ -3,7 +3,7 @@ package dev.trainchat.notify
 import android.content.Context
 import dev.trainchat.chat.ChatMessage
 import dev.trainchat.chat.ChatNotificationState
-import dev.trainchat.chat.MessageStatus
+import dev.trainchat.model.isUnreadIncoming
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
@@ -40,7 +40,7 @@ class ChatNotificationCoordinator(
         NotificationChannels.create(context)
 
         scope.launch {
-            repository.messages.collect { messages ->
+            repository.notificationMessages.collect { messages ->
                 latestMessages = messages
                 latestIncoming()?.let { latest ->
                     if (!appVisible && latest.id != lastNotifiedId) notify(messages, latest)
@@ -80,11 +80,10 @@ class ChatNotificationCoordinator(
 
     private fun shouldNotify(latest: ChatMessage): Boolean = latest.id != lastNotifiedId && isStillUnread(latest)
 
-    private fun isStillUnread(latest: ChatMessage): Boolean = unreadCount > 0 || latest.status != MessageStatus.Read
+    private fun isStillUnread(latest: ChatMessage): Boolean = unreadCount > 0 || latest.isUnreadIncoming
 
     private fun notify(messages: List<ChatMessage>, latest: ChatMessage) {
-        lastNotifiedId = latest.id
-        ChatNotifier.show(
+        val shown = ChatNotifier.show(
             context,
             messages,
             peerName = resolvePeerName(context, peerName()),
@@ -92,6 +91,7 @@ class ChatNotificationCoordinator(
             processToken = processToken,
             sessionInstanceId = sessionInstanceId(),
         )
+        if (shown) lastNotifiedId = latest.id
     }
 }
 

@@ -164,8 +164,24 @@ class ImageCompressorBranchCoverageTest {
     }
 
     @Test
-    fun `90 and 270 degree exif orientation swaps width and height`() {
-        for (orientation in listOf(ExifInterface.ORIENTATION_ROTATE_90, ExifInterface.ORIENTATION_ROTATE_270)) {
+    fun `oversized jpeg is resized when lower quality alone cannot meet budget`() {
+        val uri = registerFile("resize.jpg", bitmapBytes(320, 320))
+        val encoded = checkNotNull(ImageCompressor.toBase64Jpeg(context, uri, maxBytes = 2_000))
+        assertTrue(Base64.decode(encoded, Base64.NO_WRAP).size <= 2_000)
+        val result = decoded(encoded)
+        assertTrue(result.width in 1 until 320)
+        result.recycle()
+    }
+
+    @Test
+    fun `quarter turns and diagonal flips swap width and height`() {
+        val orientations = listOf(
+            ExifInterface.ORIENTATION_ROTATE_90,
+            ExifInterface.ORIENTATION_ROTATE_270,
+            ExifInterface.ORIENTATION_TRANSPOSE,
+            ExifInterface.ORIENTATION_TRANSVERSE,
+        )
+        for (orientation in orientations) {
             val uri = registerFile(
                 "rotate-$orientation.jpg",
                 jpegWithExifOrientation(bitmapBytes(40, 20), orientation),

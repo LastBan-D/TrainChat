@@ -16,6 +16,10 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.Implementation
+import org.robolectric.annotation.Implements
+import org.robolectric.shadow.api.Shadow
+import org.robolectric.shadows.ShadowClipboardManager
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -72,6 +76,59 @@ class SecureUiClipboardBackgroundTest {
     }
 
     @Test
+    @Config(shadows = [FocusRestrictedClipboard::class])
+    fun `background cleanup waits until clipboard ownership is readable`() {
+        val manager = context.getSystemService(ClipboardManager::class.java)
+        val clipboard = Shadow.extract<FocusRestrictedClipboard>(manager)
+        copySensitiveClipboard(context, "room-code-with-psk")
+
+        clipboard.readsBlocked = true
+        assertNull(manager.primaryClip)
+        clearSensitiveClipboardOnBackground(context)
+
+        clipboard.readsBlocked = false
+        assertEquals("room-code-with-psk", manager.primaryClip?.getItemAt(0)?.text)
+        retrySensitiveClipboardCleanup()
+        assertNull(manager.primaryClip)
+    }
+
+    @Test
+    @Config(shadows = [FocusRestrictedClipboard::class])
+    fun `background cleanup and expired timer preserve an unobserved replacement`() {
+        val manager = context.getSystemService(ClipboardManager::class.java)
+        val clipboard = Shadow.extract<FocusRestrictedClipboard>(manager)
+        val looper = shadowOf(Looper.getMainLooper())
+        copySensitiveClipboard(context, "room-code-with-psk")
+        looper.idle()
+
+        clipboard.readsBlocked = true
+        manager.setPrimaryClip(ClipData.newPlainText("Other app", "notes"))
+        clearSensitiveClipboardOnBackground(context)
+        looper.idleFor(Duration.ofSeconds(61))
+
+        clipboard.readsBlocked = false
+        retrySensitiveClipboardCleanup()
+        assertEquals("notes", manager.primaryClip?.getItemAt(0)?.text)
+    }
+
+    @Test
+    @Config(shadows = [FocusRestrictedClipboard::class])
+    fun `background cleanup preserves a replacement observed before reads are blocked`() {
+        val manager = context.getSystemService(ClipboardManager::class.java)
+        val clipboard = Shadow.extract<FocusRestrictedClipboard>(manager)
+        copySensitiveClipboard(context, "room-code-with-psk")
+        manager.setPrimaryClip(ClipData.newPlainText("Other app", "notes"))
+        shadowOf(Looper.getMainLooper()).idle()
+
+        clipboard.readsBlocked = true
+        clearSensitiveClipboardOnBackground(context)
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(61))
+
+        clipboard.readsBlocked = false
+        assertEquals("notes", manager.primaryClip?.getItemAt(0)?.text)
+    }
+
+    @Test
     @Config(sdk = [31])
     fun `api 31 clip still carries sensitive extra and clears on background`() {
         val manager = context.getSystemService(ClipboardManager::class.java)
@@ -87,5 +144,13 @@ class SecureUiClipboardBackgroundTest {
         clearSensitiveClipboardOnBackground(context)
 
         assertNull(manager.primaryClip)
+    }
+
+    @Implements(ClipboardManager::class)
+    class FocusRestrictedClipboard : ShadowClipboardManager() {
+        var readsBlocked = false
+
+        @Implementation
+        override fun getPrimaryClip(): ClipData? = if (readsBlocked) null else super.getPrimaryClip()
     }
 }

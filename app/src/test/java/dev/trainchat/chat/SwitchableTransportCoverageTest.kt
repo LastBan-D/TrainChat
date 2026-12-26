@@ -180,6 +180,24 @@ class SwitchableTransportCoverageTest {
     }
 
     @Test
+    fun `host admits only mutually compatible guest domains until the room empties`() = runTest {
+        for (legacyFirst in listOf(true, false)) {
+            val host = transport()
+            val first = connect("first", legacyGuestHello = legacyFirst).first
+            val second = connect("second", legacyGuestHello = !legacyFirst).first
+            val third = connect("third", legacyGuestHello = legacyFirst).first
+            assertTrue(host.attachHostPeer(first))
+            assertFalse(host.attachHostPeer(second))
+            assertTrue(host.attachHostPeer(third))
+            assertEquals(listOf("host", "first", "third"), host.participants.value.map { it.id })
+            host.remove(first)
+            assertFalse(host.attachHostPeer(second))
+            host.remove(third)
+            assertTrue(host.attachHostPeer(second))
+        }
+    }
+
+    @Test
     fun `attachHostPeer rejects blank local and conflicting identities`() = runTest {
         val transport = transport()
         val (blankHost, _) = connect(id = " ")

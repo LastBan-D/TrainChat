@@ -71,8 +71,9 @@ class AppGraphCoverageTest {
         AppGraph.requestOpenChat()
         assertEquals("request before init must be deferred", 0, AppGraph.openChatEvents.value)
 
-        AppGraph.initAttemptHook = { error("injected startup failure") }
-        assertEquals("failed init must throw", true, runCatching { AppGraph.init(context) }.isFailure)
+        val failure = IllegalStateException("injected startup failure")
+        AppGraph.initAttemptHook = { throw failure }
+        assertEquals(failure, runCatching { AppGraph.init(context) }.exceptionOrNull())
         assertFalse(AppGraph.isInitialized)
 
         AppGraph.initAttemptHook = null
@@ -169,6 +170,7 @@ class AppGraphCoverageTest {
         AppGraph.syncSelectedMovie(library, "Фильм", null, null)
         AppGraph.ensureMovieSha(library)
         AppGraph.releaseMovieGrantUnlessSelected(library.toString())
+        awaitUntil { MovieSelectionStore.accessLost.value }
 
         assertEquals(library, MovieSelectionStore.uri.value)
         assertEquals("Фильм", MovieSelectionStore.name.value)

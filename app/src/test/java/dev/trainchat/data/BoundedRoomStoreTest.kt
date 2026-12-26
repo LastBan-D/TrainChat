@@ -5,6 +5,7 @@ import dev.trainchat.model.ChatMessage
 import dev.trainchat.model.MessageStatus
 import java.io.File
 import java.security.MessageDigest
+import java.util.concurrent.FutureTask
 import javax.crypto.AEADBadTagException
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
@@ -12,6 +13,7 @@ import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -24,6 +26,23 @@ class BoundedRoomStoreTest {
     private val json = Json {
         encodeDefaults = false
         ignoreUnknownKeys = true
+    }
+
+    @Test
+    fun `valid photo from another room cannot replace an attachment`() {
+        val root = File(folder.root, "chat-history")
+        val cipher = TestCipher()
+        val writer = store(root, cipher)
+        assertTrue(writer.save("room-a", listOf(message(0))))
+        val original = root.walkTopDown().single { it.name.startsWith("att-") }
+        val saved = original.readBytes()
+        assertTrue(writer.save("room-b", listOf(message(10))))
+        val other = root.walkTopDown().single { it.name.startsWith("att-") && it != original }
+        original.writeBytes(other.readBytes())
+        assertEquals(HistoryLoad.Error, store(root, cipher).openRoom("room-a", 10))
+        assertEquals(message(10), store(root, cipher).findById("room-b", "m10"))
+        original.writeBytes(saved)
+        assertEquals(message(0), store(root, cipher).findById("room-a", "m0"))
     }
 
     @Test
@@ -77,6 +96,85 @@ class BoundedRoomStoreTest {
         assertTrue(all.none { it.id == "m5" || it.id == "m120" })
         assertEquals("m130", all.last().id)
         assertEquals(all, reopened.loadOutcome(room).let { (it as HistoryLoad.Loaded).messages })
+    }
+
+    @Test
+    fun `cleanup failure preserves a committed replacement after reopening`() {
+        val root = File(folder.root, "chat-history")
+        val room = "room-a"
+        val cipher = TestCipher()
+        var failScan = false
+        var cancelScan = false
+        val history = store(
+            root,
+            cipher,
+            listFiles = { dir ->
+                if (cancelScan && dir.name.startsWith("room-")) throw kotlinx.coroutines.CancellationException("cleanup")
+                if (failScan && dir.name.startsWith("room-")) throw SecurityException("injected cleanup failure")
+                dir.listFiles()
+            },
+        )
+        assertTrue(history.save(room, listOf(message(0))))
+
+        failScan = true
+        val replacement = message(1).copy(imageBase64 = "replacement-image")
+        assertTrue(history.save(room, listOf(replacement)))
+        assertEquals(listOf(replacement), history.load(room))
+        assertEquals(listOf(replacement), store(root, cipher).load(room))
+
+        cancelScan = true
+        val latest = listOf(message(10))
+        assertThrows(kotlinx.coroutines.CancellationException::class.java) { history.save(room, latest) }
+        assertEquals(latest, store(root, cipher).load(room))
+    }
+
+    @Test
+    fun `manifest rename failure leaves a complete recoverable snapshot`() {
+        val root = File(folder.root, "chat-history")
+        val room = "room-a"
+        val cipher = TestCipher()
+        val history = BoundedRoomStore(
+            root = root,
+            legacyFile = File(folder.root, "history.enc"),
+            cipher = cipher,
+            legacyWriter = AtomicFileWriter(),
+            manifestWriter = AtomicFileWriter(rename = { _, _ -> false }),
+        )
+        val messages = listOf(message(0), message(1))
+
+        assertFalse(history.replaceAll(room, messages))
+        assertEquals(messages, store(root, cipher).load(room))
+    }
+
+    @Test
+    fun `successful edit reclaims files from a prior failed manifest replacement`() {
+        val root = File(folder.root, "chat-history")
+        val room = "room-a"
+        val cipher = TestCipher()
+        var failRename = false
+        val history = BoundedRoomStore(
+            root = root,
+            legacyFile = File(folder.root, "history.enc"),
+            cipher = cipher,
+            legacyWriter = AtomicFileWriter(),
+            manifestWriter = AtomicFileWriter(rename = { from, to ->
+                !failRename && AtomicFileWriter.atomicReplace(from, to)
+            }),
+        )
+        val original = message(0)
+        assertTrue(history.replaceAll(room, listOf(original)))
+        failRename = true
+        assertFalse(history.upsertMessages(room, listOf(original.copy(text = "abandoned", imageBase64 = "unused"))))
+
+        failRename = false
+        val edited = original.copy(text = "committed")
+        assertTrue(history.upsertMessages(room, listOf(edited)))
+        assertEquals(listOf(edited), store(root, cipher).load(room))
+        val roomDir = root.listFiles()!!.single { it.name.startsWith("room-") }
+        val files = roomDir.walkTopDown().filter { it.isFile }.map { it.name }.toList()
+        assertEquals(1, files.count { it.startsWith("chunk-") })
+        assertEquals(1, files.count { it.startsWith("index-") })
+        assertEquals(1, files.count { it.startsWith("att-") })
     }
 
     @Test
@@ -415,7 +513,10 @@ class BoundedRoomStoreTest {
         assertTrue(store.savePending("room-a", listOf(message(2))))
         assertTrue(root.walkTopDown().any { it.name.startsWith("att-") })
         assertTrue(store.clear())
-        assertFalse(root.exists() && root.walkTopDown().any { it.isFile })
+        assertEquals(
+            setOf("discarded-${digest("room-a")}.enc", "discarded-${digest("room-b")}.enc"),
+            root.walkTopDown().filter(File::isFile).map(File::getName).toSet(),
+        )
     }
 
     @Test
@@ -505,7 +606,26 @@ class BoundedRoomStoreTest {
 
         failing = false
         assertTrue(store.clear())
-        assertFalse(root.walkTopDown().any { it.isFile })
+        assertEquals(listOf("discarded-${digest("room-a")}.enc"), root.walkTopDown().filter(File::isFile).map(File::getName).toList())
+    }
+
+    @Test
+    fun `clear remembers message ids from unopened legacy history and pending records`() {
+        val root = File(folder.root, "chat-history")
+        val legacyFile = File(folder.root, "history.enc")
+        val cipher = TestCipher()
+        val store = store(root, cipher, legacyFile)
+        legacyFile.writeBytes(cipher.encrypt(encodeHistory("legacy-room", listOf(message(1)))))
+        assertTrue(store.savePending("pending-room", listOf(message(2))))
+
+        assertTrue(store.clear())
+
+        val reopened = store(root, cipher, legacyFile)
+        assertEquals(true, reopened.wasDiscarded("legacy-room", "m1"))
+        assertEquals(true, reopened.wasDiscarded("pending-room", "m2"))
+        assertEquals(false, reopened.wasDiscarded("pending-room", "m1"))
+        assertTrue(reopened.load("legacy-room").isEmpty())
+        assertTrue(reopened.loadPending("pending-room").orEmpty().isEmpty())
     }
 
     @Test
@@ -559,7 +679,7 @@ class BoundedRoomStoreTest {
         File(staging, "manifest.enc").writeText("staged")
 
         assertTrue(store.clear())
-        assertFalse(root.walkTopDown().any { it.isFile })
+        assertEquals(listOf("discarded-${digest("room-a")}.enc"), root.walkTopDown().filter(File::isFile).map(File::getName).toList())
     }
 
     @Test
@@ -662,7 +782,8 @@ class BoundedRoomStoreTest {
             }
         }
         val first = EncryptedMessageStore(file = legacyFile, cipher = cipher, roomDirectory = root)
-        val worker = Thread { runCatching { first.openRoom(room, 10) } }
+        val migration = FutureTask { first.openRoom(room, 10) }
+        val worker = Thread(migration)
         worker.start()
         try {
             assertTrue("migration did not reach decrypt", started.await(5, java.util.concurrent.TimeUnit.SECONDS))
@@ -676,6 +797,8 @@ class BoundedRoomStoreTest {
             release.countDown()
             worker.join(10_000)
         }
+        val result = migration.get(1, java.util.concurrent.TimeUnit.SECONDS) as HistoryLoad.Loaded
+        assertEquals(listOf(message(0)), result.messages)
     }
 
     @Test

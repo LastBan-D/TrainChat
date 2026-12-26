@@ -1,10 +1,15 @@
 package dev.trainchat.media
 
+import android.content.ContentResolver
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import android.net.Uri
+import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
 import dev.trainchat.proto.MediaInfo
+import java.util.concurrent.ConcurrentLinkedQueue
+import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -45,7 +50,31 @@ class MediaLibraryStoreCoverageTest {
     }
 
     @Test
-    fun `persisted access is assumed for media and uninitialized store but checked for saf`() {
+    fun `SAF grant read take and release all run off the main thread`() = runBlocking {
+        val callerIsMain = ConcurrentLinkedQueue<Boolean>()
+        val observed = object : ContextWrapper(context) {
+            override fun getApplicationContext(): Context = this
+
+            override fun getContentResolver(): ContentResolver {
+                callerIsMain.add(Looper.myLooper() == Looper.getMainLooper())
+                return super.getContentResolver()
+            }
+        }
+        val uri = Uri.parse(docUri)
+        MediaLibraryStore.resetForTests()
+        MediaLibraryStore.init(observed)
+        MediaLibraryStore.setSelectedGrant(docUri)
+        MediaLibraryStore.takeReadGrant(uri)
+        assertTrue(MediaLibraryStore.hasPersistedAccess(docUri))
+
+        MediaLibraryStore.setSelectedGrant(null)
+        assertFalse(MediaLibraryStore.hasPersistedAccess(docUri))
+        assertTrue("expected read, take and release calls", callerIsMain.size >= 3)
+        assertFalse("a SAF operation used the main looper", callerIsMain.contains(true))
+    }
+
+    @Test
+    fun `persisted access is assumed for media and uninitialized store but checked for saf`() = runBlocking {
         assertTrue(MediaLibraryStore.hasPersistedAccess(mediaUri))
         assertTrue(MediaLibraryStore.hasPersistedAccess("file:///movie.mp4"))
         assertFalse(MediaLibraryStore.hasPersistedAccess(docUri))
@@ -57,7 +86,7 @@ class MediaLibraryStoreCoverageTest {
     }
 
     @Test
-    fun `refreshAccessState tracks grant loss and restoration for saf entries`() {
+    fun `refreshAccessState tracks grant loss and restoration for saf entries`() = runBlocking {
         MediaLibraryStore.add(LibraryMovie(docUri, "Doc", addedAt = 1))
         MediaLibraryStore.add(LibraryMovie(mediaUri, "Media", addedAt = 2))
         grant(docUri)
@@ -92,7 +121,7 @@ class MediaLibraryStoreCoverageTest {
     }
 
     @Test
-    fun `releaseUnownedGrant only releases after selection and probe grants end`() {
+    fun `releaseUnownedGrant only releases after selection and probe grants end`() = runBlocking {
         grant(docUri)
         MediaLibraryStore.setSelectedGrant(docUri)
         assertTrue(MediaLibraryStore.hasPersistedAccess(docUri))
@@ -104,6 +133,8 @@ class MediaLibraryStoreCoverageTest {
         assertTrue("one probe still holds the grant", MediaLibraryStore.hasPersistedAccess(docUri))
         MediaLibraryStore.releaseProbeGrant(docUri)
         assertFalse("unowned SAF grant is released", MediaLibraryStore.hasPersistedAccess(docUri))
+        MediaLibraryStore.releaseProbeGrant(docUri)
+        assertFalse(MediaLibraryStore.hasPersistedAccess(docUri))
     }
 
     @Test

@@ -68,7 +68,10 @@ class QrScannerCoverageTest {
         compose.setContent {
             TrainChatTheme {
                 if (show.value) {
-                    QrScanner(onResult = { results += it })
+                    QrScanner(onResult = {
+                        results += it
+                        true
+                    })
                 }
             }
         }

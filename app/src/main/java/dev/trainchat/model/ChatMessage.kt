@@ -39,3 +39,7 @@ data class ChatMessage(
 /** True while the record is only a photo caption without the expected image bytes. */
 val ChatMessage.hasIncompleteImage: Boolean
     get() = imagePending && imageBase64 == null
+
+/** A failed incoming transfer can be retried, but is no longer waiting for the user. */
+val ChatMessage.isUnreadIncoming: Boolean
+    get() = !isMine && !isSystem && status != MessageStatus.Read && !(hasIncompleteImage && status == MessageStatus.Failed)

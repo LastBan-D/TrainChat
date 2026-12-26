@@ -2,6 +2,8 @@ package dev.trainchat.data
 
 import androidx.test.core.app.ApplicationProvider
 import java.security.MessageDigest
+import java.security.ProviderException
+import java.security.UnrecoverableKeyException
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 import org.junit.After
@@ -9,6 +11,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -49,6 +52,34 @@ class SettingsStoreCoverageTest {
         val cacheField = SettingsStore::class.java.getDeclaredField("hostScopedTokens")
         cacheField.isAccessible = true
         (cacheField.get(SettingsStore) as MutableMap<String, String>).clear()
+    }
+
+    @Test
+    fun `temporary key failures preserve the exact wrapper and identity on retry`() {
+        val wrapped = InstallTokenCipher.encrypt(validToken)
+        prefs.edit().putString("install_token", wrapped).commit()
+        val unavailable = ProviderException("temporarily unavailable")
+        val wrappedFailure = UnrecoverableKeyException().apply { initCause(unavailable) }
+        for (error in listOf(unavailable, wrappedFailure, OutOfMemoryError("test"))) {
+            InstallTokenCipher.setKeySourceForTesting { throw error }
+            assertEquals(error, assertThrows(error.javaClass) { SettingsStore.installToken() })
+            assertEquals(wrapped, prefs.getString("install_token", null))
+        }
+        InstallTokenCipher.setKeySourceForTesting { SecretKeySpec(ByteArray(32) { it.toByte() }, "AES") }
+        assertEquals(validToken, SettingsStore.installToken())
+    }
+
+    @Test
+    fun `permanently unusable key permits a stable replacement`() {
+        prefs.edit().putString("install_token", InstallTokenCipher.encrypt(validToken)).commit()
+        var attempts = 0
+        InstallTokenCipher.setKeySourceForTesting {
+            if (++attempts == 1) throw UnrecoverableKeyException()
+            SecretKeySpec(ByteArray(32) { 42 }, "AES")
+        }
+        val replacement = SettingsStore.installToken()
+        assertNotEquals(validToken, replacement)
+        assertEquals(replacement, SettingsStore.installToken())
     }
 
     @Test

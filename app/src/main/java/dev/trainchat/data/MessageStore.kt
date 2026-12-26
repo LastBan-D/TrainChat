@@ -14,6 +14,7 @@ import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
+import java.security.GeneralSecurityException
 import java.security.KeyStore
 import javax.crypto.AEADBadTagException
 import javax.crypto.Cipher
@@ -44,6 +45,13 @@ internal data class StoredPendingHistory(
     /** Absent in overlays written before read boundaries were recorded (legacy boolean overlay). */
     val readIds: List<String>? = null,
 )
+
+@kotlinx.serialization.Serializable
+internal data class DiscardedMessages(val roomId: String, val ids: Set<String>)
+
+internal fun historyRoomDigest(roomId: String): String = java.security.MessageDigest.getInstance("SHA-256")
+    .digest(roomId.toByteArray(Charsets.UTF_8))
+    .joinToString("") { "%02x".format(it) }
 
 internal const val CURRENT_HISTORY_SCHEMA = 1
 
@@ -121,6 +129,11 @@ internal interface HistoryFileCipher {
 
     fun decrypt(bytes: ByteArray): ByteArray
 
+    // In-memory test ciphers only implement the original byte-array operations.
+    fun encryptArtifact(path: String, plain: ByteArray): ByteArray = encrypt(plain)
+
+    fun decryptArtifact(path: String, bytes: ByteArray): ByteArray = decrypt(bytes)
+
     /**
      * Streaming decrypt for bounded migration. Default keeps byte-array test ciphers working;
      * the production Keystore cipher decrypts chunks and verifies the GCM tag at EOF.
@@ -142,6 +155,25 @@ internal interface HistoryFileCipher {
 
 /** AES-256-GCM, ключ в Android Keystore; наружу не выходит. */
 internal object AndroidKeyStoreHistoryFileCipher : HistoryFileCipher {
+
+    override fun encryptArtifact(path: String, plain: ByteArray): ByteArray {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, key())
+        cipher.updateAAD(EncryptedFileFormat.artifactAad(path))
+        return EncryptedFileFormat.wrap(cipher.iv, cipher.doFinal(plain), EncryptedFileFormat.ARTIFACT_VERSION)
+    }
+
+    override fun decryptArtifact(path: String, bytes: ByteArray): ByteArray {
+        // Released v2 files remain readable until rewritten. Never retry a v3 tag failure as legacy.
+        if (!EncryptedFileFormat.isArtifact(bytes)) return decrypt(bytes)
+        if (bytes.size < EncryptedFileFormat.MIN_BYTES) throw CiphertextCorruptedException("truncated chat artifact")
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        val header = EncryptedFileFormat.HEADER_BYTES
+        val offset = header + EncryptedFileFormat.IV_BYTES
+        cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, bytes, header, EncryptedFileFormat.IV_BYTES))
+        cipher.updateAAD(EncryptedFileFormat.artifactAad(path))
+        return cipher.doFinal(bytes, offset, bytes.size - offset)
+    }
 
     override fun encrypt(plain: ByteArray): ByteArray {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
@@ -270,7 +302,7 @@ internal object AndroidKeyStoreHistoryFileCipher : HistoryFileCipher {
 
 /**
  * Authentication-checked decrypting stream. [Cipher.doFinal] runs only after the encrypted input
- * reaches EOF, so an AEAD tag failure is reported instead of returning unauthenticated plaintext.
+ * reaches EOF. Callers must consume the entire stream before committing parsed data.
  */
 internal class CipherDecryptingInputStream(
     private val input: InputStream,
@@ -280,6 +312,7 @@ internal class CipherDecryptingInputStream(
     private var output = ByteArray(0)
     private var outputOffset = 0
     private var finished = false
+    private var terminalError: GeneralSecurityException? = null
     private var closed = false
 
     override fun read(): Int {
@@ -291,6 +324,7 @@ internal class CipherDecryptingInputStream(
     override fun read(target: ByteArray, offset: Int, length: Int): Int {
         if (length == 0) return 0
         if (closed) throw IOException("stream closed")
+        terminalError?.let { throw it }
         while (true) {
             if (outputOffset < output.size) {
                 val count = minOf(length, output.size - outputOffset)
@@ -301,8 +335,8 @@ internal class CipherDecryptingInputStream(
             if (finished) return -1
             val read = input.read(inputBuffer)
             if (read < 0) {
+                output = finishDecryption()
                 finished = true
-                output = cipher.doFinal()
                 outputOffset = 0
                 if (output.isEmpty()) return -1
             } else if (read > 0) {
@@ -313,6 +347,13 @@ internal class CipherDecryptingInputStream(
                 }
             }
         }
+    }
+
+    private fun finishDecryption(): ByteArray = try {
+        cipher.doFinal()
+    } catch (error: GeneralSecurityException) {
+        terminalError = error
+        throw error
     }
 
     override fun close() {
@@ -359,6 +400,7 @@ class EncryptedMessageStore internal constructor(
     private val listFiles: (File) -> Array<File>? = { directory -> directory.listFiles() },
     /** Шов регрессии гонки: вызывается, когда staging уже виден перечислению. */
     private val onStagingCreated: (File) -> Unit = {},
+    private val logClockMillis: () -> Long = { System.nanoTime() / 1_000_000L },
 ) : PagedMessageStore,
     StoredUnreadMetadata {
 
@@ -391,6 +433,10 @@ class EncryptedMessageStore internal constructor(
 
     private val lostKeyRooms = mutableSetOf<String>()
     private val failedRooms = mutableSetOf<String>()
+    private val discarded = DiscardedMessageStore(roomDirectory ?: file.absoluteFile.parentFile, cipher)
+
+    @Synchronized
+    override fun wasDiscarded(roomId: String, id: String): Boolean? = discarded.contains(roomId, id)
 
     @Synchronized
     @Suppress("TooGenericExceptionCaught") // Keystore и файловый слой могут вернуть разные типы ошибок.
@@ -483,18 +529,28 @@ class EncryptedMessageStore internal constructor(
     @Suppress("TooGenericExceptionCaught")
     override fun loadOlder(roomId: String, beforeCursor: Long, limit: Int): HistoryLoad {
         val store = bounded ?: return HistoryLoad.Empty
-        return try {
-            store.loadOlder(roomId, beforeCursor, limit)
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (error: Exception) {
-            DiagnosticsLog.add("история: не удалось прочитать предыдущую страницу (${error.javaClass.simpleName})")
-            generateSequence(error as Throwable?) { it.cause }
-                .filterIsInstance<UnsupportedRoomHistoryException>()
-                .firstOrNull()
-                ?.let { HistoryLoad.Unsupported(it.version) }
-                ?: HistoryLoad.Error
-        }
+        return guardedPage { store.loadOlder(roomId, beforeCursor, limit) }
+    }
+
+    @Synchronized
+    override fun loadRelative(roomId: String, anchorId: String, limit: Int, newer: Boolean): HistoryLoad {
+        val store = bounded ?: return HistoryLoad.Empty
+        return guardedPage(newer = newer) { store.loadRelative(roomId, anchorId, limit, newer) }
+    }
+
+    @Suppress("TooGenericExceptionCaught")
+    private fun guardedPage(newer: Boolean = false, load: () -> HistoryLoad): HistoryLoad = try {
+        load()
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (error: Exception) {
+        val page = if (newer) "следующую страницу" else "предыдущую страницу"
+        DiagnosticsLog.add("история: не удалось прочитать $page (${error.javaClass.simpleName})")
+        generateSequence(error as Throwable?) { it.cause }
+            .filterIsInstance<UnsupportedRoomHistoryException>()
+            .firstOrNull()
+            ?.let { HistoryLoad.Unsupported(it.version) }
+            ?: HistoryLoad.Error
     }
 
     @Synchronized
@@ -554,6 +610,7 @@ class EncryptedMessageStore internal constructor(
         }
         if (roomId in failedRooms) return false
         return try {
+            if (!discarded.remember(roomId, ids)) return false
             store.deleteMessages(roomId, ids).also { saved ->
                 if (!saved) logSaveFailure(roomId, IOException("bounded delete failed"))
             }
@@ -677,9 +734,20 @@ class EncryptedMessageStore internal constructor(
         if (roomId in failedRooms) return null
         return try {
             store.unreadCount(roomId)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (_: Exception) {
             null
         }
+    }
+
+    @Synchronized
+    override fun unreadIncompleteIds(roomId: String): List<String> = try {
+        bounded?.unreadIncompleteIds(roomId).orEmpty()
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        emptyList()
     }
 
     @Synchronized
@@ -688,6 +756,8 @@ class EncryptedMessageStore internal constructor(
         if (roomId in failedRooms) return null
         return try {
             store.unreadIncompleteCount(roomId)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (_: Exception) {
             null
         }
@@ -733,7 +803,7 @@ class EncryptedMessageStore internal constructor(
             return PendingChanges()
         }
         return try {
-            val pending = writerFor(target).readRecoverable(target) { candidate -> readPendingSnapshot(candidate.readBytes()) }
+            val pending = writerFor(target).readRecoverable(target) { candidate -> readPendingSnapshot(target, candidate.readBytes()) }
             if (pending == null || pending.roomId != roomId) {
                 PendingChanges()
             } else {
@@ -752,9 +822,9 @@ class EncryptedMessageStore internal constructor(
         }
     }
 
-    private fun readPendingSnapshot(bytes: ByteArray): StoredPendingHistory {
+    private fun readPendingSnapshot(target: File, bytes: ByteArray): StoredPendingHistory {
         if (bytes.size < EncryptedFileFormat.LEGACY_MIN_BYTES) throw CiphertextCorruptedException("truncated pending history")
-        val plain = cipher.decrypt(bytes).toString(Charsets.UTF_8)
+        val plain = cipher.decryptArtifact(target.name, bytes).toString(Charsets.UTF_8)
         return try {
             historyJson.decodeFromString<StoredPendingHistory>(plain)
         } catch (_: SerializationException) {
@@ -792,7 +862,7 @@ class EncryptedMessageStore internal constructor(
             markAllRead = changes.markAllRead,
             readIds = changes.readIds?.toList(),
         )
-        val bytes = cipher.encrypt(historyJson.encodeToString(payload).toByteArray(Charsets.UTF_8))
+        val bytes = cipher.encryptArtifact(target.name, historyJson.encodeToString(payload).toByteArray(Charsets.UTF_8))
         writerFor(target).writeAtomic(target, bytes).also { saved ->
             if (!saved) logSaveFailure(roomId, IOException("не удалось заменить ${target.name}"))
         }
@@ -815,12 +885,8 @@ class EncryptedMessageStore internal constructor(
 
     private fun pendingFile(roomId: String): File {
         val directory = roomDirectory ?: file.parentFile ?: File(".")
-        return File(directory, "history-${roomDigest(roomId)}.pending.enc")
+        return File(directory, "history-${historyRoomDigest(roomId)}.pending.enc")
     }
-
-    private fun roomDigest(roomId: String): String = java.security.MessageDigest.getInstance("SHA-256")
-        .digest(roomId.toByteArray(Charsets.UTF_8))
-        .joinToString("") { "%02x".format(it) }
 
     private fun writerFor(t: File): AtomicFileWriter = if (t == file) writer else newWriter()
 
@@ -848,24 +914,27 @@ class EncryptedMessageStore internal constructor(
     }
 
     @Synchronized
-    override fun clear(): Boolean {
-        val bounded = this.bounded
-        if (bounded != null) {
-            if (!bounded.clearAll()) return false
-        } else {
-            val directory = roomDirectory
-            val children = directory?.let(listFiles)
-            // Ошибка перечисления существующего каталога не даёт права сообщить
-            // об успешной очистке: в нём могли остаться зашифрованные сообщения.
-            if (directory != null && children == null && directory.exists()) return false
-            val roomFiles = children.orEmpty()
-                .mapNotNull { child -> ROOM_HISTORY_ARTIFACT.matchEntire(child.name)?.groupValues?.get(1) }
-                .distinct()
-                .map { baseName -> File(directory, baseName) }
-            if (roomFiles.any { target -> !AtomicFileWriter().clear(target) }) return false
-        }
-        if (!writer.clear(file)) return false
+    @Suppress("TooGenericExceptionCaught")
+    override fun clear(): Boolean = try {
+        clearHistory()
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        false
+    }
+
+    private fun clearHistory(): Boolean {
+        val children = roomDirectory?.let(listFiles)
+        if (roomDirectory?.exists() == true && children == null) return false
+        val roomFiles = children.orEmpty()
+            .mapNotNull { child -> ROOM_HISTORY_ARTIFACT.matchEntire(child.name)?.groupValues?.get(1) }
+            .distinct()
+            .map { baseName -> File(roomDirectory, baseName) }
+        if (!(roomFiles + file).all(::rememberDiscardedSnapshot)) return false
+        val cleared = bounded?.clearAll(discarded::remember) ?: roomFiles.all { AtomicFileWriter().clear(it) }
+        if (!cleared || !writer.clear(file)) return false
         if (lostKeyRooms.isNotEmpty()) {
+            if (!discarded.clearBeforeKeyReset(listFiles)) return false
             cipher.resetKey()
         }
         lostKeyRooms.clear()
@@ -873,9 +942,37 @@ class EncryptedMessageStore internal constructor(
         return true
     }
 
+    private fun rememberDiscardedSnapshot(target: File): Boolean {
+        val snapshot = readDiscardedSnapshot(target) ?: return true
+        return discarded.remember(snapshot.roomId, snapshot.ids)
+    }
+
+    @Suppress("TooGenericExceptionCaught")
+    private fun readDiscardedSnapshot(target: File): DiscardedMessages? = try {
+        writerFor(target).readRecoverable(target) { candidate ->
+            if (target.name.endsWith(".pending.enc")) {
+                val pending = readPendingSnapshot(target, candidate.readBytes())
+                pending.roomId?.let { DiscardedMessages(it, pending.messages.mapTo(mutableSetOf()) { it.id } + pending.deletedIds) }
+            } else {
+                val ids = mutableSetOf<String>()
+                val document = candidate.inputStream().use { input ->
+                    cipher.decryptingStream(input).use { plain ->
+                        LegacyHistoryReader(historyJson, plain).readDocument { ids.add(it.id) }
+                    }
+                }
+                document.roomId?.let { DiscardedMessages(it, ids) }
+            }
+        }
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        // Explicit clear must still remove an unreadable or unsupported history.
+        null
+    }
+
     private fun roomFile(roomId: String): File {
         val directory = roomDirectory ?: return file
-        return File(directory, "history-${roomDigest(roomId)}.enc")
+        return File(directory, "history-${historyRoomDigest(roomId)}.enc")
     }
 
     private fun hasRecoverableCopy(target: File): Boolean = target.exists() ||
@@ -883,14 +980,19 @@ class EncryptedMessageStore internal constructor(
         File(target.parentFile, target.name + ".tmp.write").exists() ||
         File(target.parentFile, target.name + ".bak").exists()
 
+    private val logLock = Any()
+    private var lastSaveErrorLogAt: Long? = null
+    private var suppressedSaveErrors = 0
+
     /**
      * Троттлинг: сбой записи может повторяться каждые 3 секунды, и без
      * ограничения диагностика разрастается до тысяч одинаковых строк.
      */
     private fun logSaveFailure(roomId: String, e: Exception) {
-        val now = System.currentTimeMillis()
-        synchronized(LOG_LOCK) {
-            if (now - lastSaveErrorLogAt < SAVE_ERROR_LOG_INTERVAL_MS) {
+        val now = logClockMillis()
+        synchronized(logLock) {
+            val previous = lastSaveErrorLogAt
+            if (previous != null && now - previous < SAVE_ERROR_LOG_INTERVAL_MS) {
                 suppressedSaveErrors++
                 return
             }
@@ -911,12 +1013,5 @@ class EncryptedMessageStore internal constructor(
     private companion object {
         val ROOM_HISTORY_ARTIFACT = Regex("""(history-[0-9a-f]{64}(?:\.pending)?\.enc)(?:\.tmp(?:\.write)?|\.bak)?""")
         const val SAVE_ERROR_LOG_INTERVAL_MS = 60_000L
-        val LOG_LOCK = Any()
-
-        @Volatile
-        var lastSaveErrorLogAt = 0L
-
-        @Volatile
-        var suppressedSaveErrors = 0
     }
 }

@@ -14,6 +14,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -39,12 +40,14 @@ import java.util.concurrent.atomic.AtomicBoolean
 @Suppress("TooGenericExceptionCaught", "FunctionNaming") // provider/bind/decode failures degrade to manual entry
 fun QrScanner(
     modifier: Modifier = Modifier,
-    onResult: (String) -> Unit,
+    onResult: (String) -> Boolean,
     onError: (String?) -> Unit = {},
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
-    var handled by remember { mutableStateOf(false) }
+    val acceptResult by rememberUpdatedState(onResult)
+    val reportError by rememberUpdatedState(onError)
+    val resultPending = remember { AtomicBoolean(false) }
     var cameraProvider by remember { mutableStateOf<ProcessCameraProvider?>(null) }
     val decodeExecutor = remember { Executors.newSingleThreadExecutor() }
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
@@ -74,7 +77,7 @@ fun QrScanner(
                 val provider = try {
                     providerFuture.get()
                 } catch (error: Exception) {
-                    if (!disposed.get()) onError(error.message)
+                    if (!disposed.get()) reportError(error.message)
                     return@addListener
                 }
                 cameraProvider = provider
@@ -86,18 +89,18 @@ fun QrScanner(
                     .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                     .build()
 
+                var lastReported: String? = null
                 analysis.setAnalyzer(decodeExecutor) { image ->
                     // Кадр закрываем всегда: исключение при декодировании иначе
                     // оставит ImageProxy открытым и анализ встанет навсегда.
                     try {
-                        if (!disposed.get() && !handled) {
+                        if (!disposed.get() && !resultPending.get()) {
                             val text = decode(image)
-                            if (text != null) {
+                            if (text != null && text != lastReported && resultPending.compareAndSet(false, true)) {
+                                lastReported = text
                                 mainHandler.post {
-                                    // onResult не должен вызваться после dispose
-                                    if (!disposed.get() && !handled) {
-                                        handled = true
-                                        onResult(text)
+                                    if (!disposed.get() && !acceptResult(text)) {
+                                        resultPending.set(false)
                                     }
                                 }
                             }
@@ -120,7 +123,7 @@ fun QrScanner(
                 } catch (error: Exception) {
                     // Камера недоступна — экран непустой: вызывающий покажет ошибку
                     // и ручной ввод кода вместо пустой карточки.
-                    if (!disposed.get()) onError(error.message)
+                    if (!disposed.get()) reportError(error.message)
                 }
                 // Страховка на будущее: сегодня listener и dispose — один
                 // main-поток (ранний return выше уже достаточен). Если

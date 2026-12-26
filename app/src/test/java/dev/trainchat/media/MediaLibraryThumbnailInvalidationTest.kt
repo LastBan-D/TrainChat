@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import androidx.test.core.app.ApplicationProvider
+import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -53,7 +54,7 @@ class MediaLibraryThumbnailInvalidationTest {
     }
 
     @Test
-    fun `refreshAccessState invalidates thumbnail when persisted grant is lost`() {
+    fun `refreshAccessState invalidates thumbnail when persisted grant is lost`() = runBlocking {
         val uri = Uri.parse(documentUri)
         runCatching {
             context.contentResolver.releasePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)

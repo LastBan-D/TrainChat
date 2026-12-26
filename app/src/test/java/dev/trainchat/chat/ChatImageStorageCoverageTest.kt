@@ -61,15 +61,15 @@ class ChatImageStorageCoverageTest {
     @Test
     fun `isSafeChatImageBounds enforces mime side and pixel limits`() {
         assertTrue(isSafeChatImageBounds("image/jpeg", 1, 1))
-        assertTrue(isSafeChatImageBounds("image/png", 10_000, 4_000))
-        assertTrue(isSafeChatImageBounds("image/webp", 4_000, 10_000))
+        assertTrue(isSafeChatImageBounds("image/png", 4_000, 2_000))
+        assertTrue(isSafeChatImageBounds("image/webp", 1_900, 4_096))
         assertFalse(isSafeChatImageBounds(null, 10, 10))
         assertFalse(isSafeChatImageBounds("image/gif", 10, 10))
         assertFalse(isSafeChatImageBounds("image/png", 0, 10))
-        assertFalse(isSafeChatImageBounds("image/png", 10_001, 10))
+        assertFalse(isSafeChatImageBounds("image/png", 4_097, 10))
         assertFalse(isSafeChatImageBounds("image/png", 10, 0))
-        assertFalse(isSafeChatImageBounds("image/png", 10, 10_001))
-        assertFalse(isSafeChatImageBounds("image/png", 10_000, 4_001))
+        assertFalse(isSafeChatImageBounds("image/png", 10, 4_097))
+        assertFalse(isSafeChatImageBounds("image/png", 4_000, 2_001))
     }
 
     @Test
@@ -88,20 +88,14 @@ class ChatImageStorageCoverageTest {
     }
 
     @Test
-    fun `detectImageMime accepts webp header fallback and rejects unknown bytes`() {
-        val png = Base64.encodeToString(
-            byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A),
-            Base64.NO_WRAP,
-        )
-        val jpeg = Base64.encodeToString(byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte()), Base64.NO_WRAP)
-        val webp = Base64.encodeToString(
-            byteArrayOf(0x52, 0x49, 0x46, 0x46, 0, 0, 0, 0, 0x57, 0x45, 0x42, 0x50),
-            Base64.NO_WRAP,
-        )
-        val unknown = Base64.encodeToString(byteArrayOf(0, 1, 2, 3), Base64.NO_WRAP)
+    fun `detectImageMime identifies supported signatures without decoding image content`() {
+        val png = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A)
+        val jpeg = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte())
+        val webp = byteArrayOf(0x52, 0x49, 0x46, 0x46, 0, 0, 0, 0, 0x57, 0x45, 0x42, 0x50)
+        val unknown = byteArrayOf(0, 1, 2, 3)
 
-        val results = listOf(isSafeChatImage(png), isSafeChatImage(jpeg), isSafeChatImage(webp), isSafeChatImage(unknown))
-        assertEquals(listOf(false, false, true, false), results)
+        val results = listOf(png, jpeg, webp, unknown).map(::detectImageMime)
+        assertEquals(listOf("image/png", "image/jpeg", "image/webp", null), results)
     }
 
     @Test

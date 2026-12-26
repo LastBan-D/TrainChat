@@ -40,14 +40,16 @@ internal class SyncCoordinator(
 
     private fun mediaAllowed(peerId: String? = null, player: ExoPlayer? = PlaybackController.peek()): Boolean {
         val prepared = player != null && preparedForCurrent(player)
+        val local = MovieSelectionStore.info.value
+        if (connection.isHost && peerId == null) return prepared && connection.hasCompatibleGuest(local)
         val remote = if (connection.isHost) {
-            if (peerId != null) connection.mediaForPeer(peerId) else connection.peer.value?.media
+            peerId?.let(connection::mediaForPeer)
         } else {
             connection.peer.value?.media
         }
         return syncMediaAllowed(
             isPrepared = prepared,
-            local = MovieSelectionStore.info.value,
+            local = local,
             remote = remote,
         )
     }

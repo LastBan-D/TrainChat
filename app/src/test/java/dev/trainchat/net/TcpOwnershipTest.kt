@@ -98,6 +98,7 @@ class TcpOwnershipTest {
 
         server.close()
         server.close()
+        assertTrue(runCatching { server.accept() }.exceptionOrNull() is IllegalStateException)
     }
 
     @Test

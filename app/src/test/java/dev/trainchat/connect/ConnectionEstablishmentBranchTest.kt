@@ -15,14 +15,12 @@ import dev.trainchat.transport.FakeLinkPair
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
@@ -88,8 +86,8 @@ class ConnectionEstablishmentBranchTest {
     )
 
     @Test
-    fun `host approval rejection fails both sides with join rejected`() = runBlocking {
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    fun `host approval rejection fails both sides with join rejected`() = runTest {
+        val scope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
         try {
             val pair = FakeLinkPair.create()
             val peerApproval = PeerApproval()
@@ -122,7 +120,6 @@ class ConnectionEstablishmentBranchTest {
             val hostError = hostResult.await().exceptionOrNull()
             assertTrue(hostError is ConnectionRejectedException)
             assertEquals("Подключение гостя отклонено", hostError?.message)
-            pair.simulateDisconnect()
             val guestError = guestResult.await().exceptionOrNull()
             assertTrue(guestError is PeerClosedException)
             assertEquals(CloseReason.JoinRejected, (guestError as PeerClosedException).reason)
@@ -169,10 +166,8 @@ class ConnectionEstablishmentBranchTest {
             val hostError = hostResult.await().exceptionOrNull()
             assertTrue(hostError is IOException)
             assertEquals("Хост не ответил на запрос подключения", hostError?.message)
-            pair.simulateDisconnect()
             val guestError = guestResult.await().exceptionOrNull()
-            assertTrue(guestError is IOException)
-            assertEquals("Хост не подтвердил подключение вовремя", guestError?.message)
+            assertEquals(CloseReason.ApprovalTimeout, (guestError as? PeerClosedException)?.reason)
             assertTrue(hostStatuses.contains(ConnectionStatus.WaitingApproval))
         } finally {
             scope.cancel()
@@ -180,8 +175,8 @@ class ConnectionEstablishmentBranchTest {
     }
 
     @Test
-    fun `approved guest connects once and reconnect reuses stored approval`() = runBlocking {
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    fun `approved guest connects once and reconnect reuses stored approval`() = runTest {
+        val scope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
         try {
             val token = "a".repeat(32)
             val hostKey = SoftwareDeviceIdentity.publicKeyBase64()
@@ -283,8 +278,8 @@ class ConnectionEstablishmentBranchTest {
     }
 
     @Test
-    fun `guest unpinned host key is stored on first trusted connection`() = runBlocking {
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    fun `guest unpinned host key is stored on first trusted connection`() = runTest {
+        val scope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
         try {
             val roomKey = ByteArray(32) { 9 }
             val pair = FakeLinkPair.create()
@@ -318,8 +313,8 @@ class ConnectionEstablishmentBranchTest {
     }
 
     @Test
-    fun `stale guest attempt fails before pinning host key`() = runBlocking {
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    fun `stale guest attempt fails before pinning host key`() = runTest {
+        val scope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
         try {
             val pair = FakeLinkPair.create()
             val host = establishment(
@@ -352,8 +347,8 @@ class ConnectionEstablishmentBranchTest {
     }
 
     @Test
-    fun `host stale before approval and after approval rejects with room closed`() = runBlocking {
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    fun `host stale before approval and after approval rejects with room closed`() = runTest {
+        val scope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
         try {
             // requireApproval = false: the post-handshake stale check closes the room.
             val pair = FakeLinkPair.create()
@@ -377,7 +372,6 @@ class ConnectionEstablishmentBranchTest {
             val hostError = hostResult.await().exceptionOrNull()
             assertTrue(hostError is ConnectionRejectedException)
             assertEquals("Комната закрыта", hostError?.message)
-            pair.simulateDisconnect()
             val guestError = guestResult.await().exceptionOrNull()
             assertTrue(guestError is PeerClosedException)
             assertEquals(CloseReason.RoomClosed, (guestError as PeerClosedException).reason)

@@ -4,19 +4,24 @@ import androidx.annotation.OptIn
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
-import dev.trainchat.connect.ConnectionManager
+import dev.trainchat.connect.ConnectionStateView
 import dev.trainchat.connect.ConnectionStatus
 import dev.trainchat.di.playbackIntent
 import dev.trainchat.diag.DiagnosticsLog
 import dev.trainchat.media.MovieSelectionStore
 import dev.trainchat.media.PlaybackController
 import dev.trainchat.media.RemoteControlGuard
+import dev.trainchat.proto.MediaInfo
 import dev.trainchat.proto.PlaybackAction
 import dev.trainchat.proto.mediaSyncAllowed
 import dev.trainchat.sync.SyncEngine
 import dev.trainchat.util.bestEffort
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 
 /**
@@ -26,13 +31,16 @@ import kotlinx.coroutines.launch
 @OptIn(UnstableApi::class)
 internal suspend fun bindPlaybackSyncEvents(
     player: ExoPlayer,
-    scope: CoroutineScope,
-    connection: ConnectionManager,
+    connection: ConnectionStateView,
     sync: SyncEngine,
-) {
-    fun isActivePlayer(): Boolean = player === PlaybackController.peek() && !player.isReleased
+    hasCompatibleGuest: (MediaInfo?) -> Boolean,
+    activePlayer: () -> ExoPlayer? = PlaybackController::peek,
+    preparedFor: (ExoPlayer, String?, Long) -> Boolean = PlaybackController::isPreparedFor,
+): Unit = coroutineScope {
+    val scope = this
+    fun isActivePlayer(): Boolean = player === activePlayer() && !player.isReleased
 
-    fun isPrepared(): Boolean = PlaybackController.isPreparedFor(
+    fun isPrepared(): Boolean = preparedFor(
         player,
         MovieSelectionStore.uri.value?.toString(),
         MovieSelectionStore.contentGeneration.value,
@@ -47,6 +55,7 @@ internal suspend fun bindPlaybackSyncEvents(
         send = { action, positionMs -> sync.sendCommand(action, positionMs) },
         noteLocalChange = sync::noteLocalChange,
         holdLocalPause = sync::holdLocalPause,
+        clearLocalPause = sync::clearLocalPauseHold,
     )
 
     fun publishState(positionMs: Long, playing: Boolean) {
@@ -55,6 +64,7 @@ internal suspend fun bindPlaybackSyncEvents(
             if (!isActivePlayer()) return@launch
             if (!isPrepared()) return@launch
             if (connection.status.value != ConnectionStatus.Connected) return@launch
+            if (!hasCompatibleGuest(MovieSelectionStore.info.value)) return@launch
             bestEffort { sync.publish(positionMs, playing) }
         }
     }
@@ -101,7 +111,6 @@ internal suspend fun bindPlaybackSyncEvents(
                 if (!sync.backgroundPaused || audioInterruptionPause) {
                     localPauseDispatcher.dispatch(
                         playWhenReady = playWhenReady,
-                        audioInterruptionPause = audioInterruptionPause,
                         mediaAllowed = mediaAllowed(),
                         positionMs = { player.currentPosition },
                     )
@@ -160,44 +169,47 @@ internal suspend fun bindPlaybackSyncEvents(
         awaitCancellation()
     } finally {
         player.removeListener(listener)
+        sync.clearLocalPauseHold()
     }
 }
 
 private const val SEEK_DISCONTINUITY = 1
 
-/**
- * Sends local guest PLAY/PAUSE commands and arms the local audio-pause hold only
- * after the command was actually dispatched successfully; a rejected media
- * context or failed send must not leave the player permanently held.
- */
+/** Keeps a local pause in effect while the request is in flight and until the host confirms it. */
 internal class GuestLocalPauseDispatcher(
     private val scope: CoroutineScope,
-    private val send: suspend (PlaybackAction, Long) -> Unit,
+    private val send: suspend (PlaybackAction, Long) -> Boolean,
     private val noteLocalChange: () -> Unit,
     private val holdLocalPause: () -> Unit,
+    private val clearLocalPause: () -> Unit,
 ) {
+    private var commandGeneration = 0L
+
+    @Suppress("TooGenericExceptionCaught", "SwallowedException")
     fun dispatch(
         playWhenReady: Boolean,
-        audioInterruptionPause: Boolean,
         mediaAllowed: Boolean,
         positionMs: () -> Long,
     ) {
         if (!mediaAllowed) return
+        val generation = ++commandGeneration
         noteLocalChange()
-        scope.launch {
+        if (!playWhenReady) holdLocalPause()
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
             var sent = false
             try {
-                send(
+                ensureActive()
+                sent = send(
                     if (playWhenReady) PlaybackAction.PLAY else PlaybackAction.PAUSE,
                     positionMs(),
                 )
-                sent = true
-            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (_: Throwable) {
-                // best-effort delivery; without a sent PAUSE there is no hold.
+            } catch (_: Exception) {
+                // Transport delivery is best effort.
+            } finally {
+                if (!sent && !playWhenReady && generation == commandGeneration) clearLocalPause()
             }
-            if (sent && audioInterruptionPause) holdLocalPause()
         }
     }
 }

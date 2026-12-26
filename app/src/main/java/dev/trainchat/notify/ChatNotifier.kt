@@ -46,10 +46,13 @@ object ChatNotifier {
         roomId: String?,
         processToken: String,
         sessionInstanceId: String? = null,
-    ) {
-        val manager = context.getSystemService(NotificationManager::class.java) ?: return
+    ): Boolean {
+        val manager = context.getSystemService(NotificationManager::class.java) ?: return false
+        if (!manager.areNotificationsEnabled()) return false
+        if (manager.getNotificationChannel(NotificationChannels.MESSAGES)?.importance == NotificationManager.IMPORTANCE_NONE) {
+            return false
+        }
         val latestIncomingId = messages.lastOrNull { !it.isMine && !it.isSystem }?.id
-        shown = Instance(sessionInstanceId, latestIncomingId)
 
         val me = Person.Builder().setName(context.getString(R.string.notification_me)).build()
         val peer = Person.Builder().setName(peerName).build()
@@ -68,7 +71,11 @@ object ChatNotifier {
             style.addMessage(
                 body,
                 message.sentAtMillis,
-                if (message.isMine) me else peer,
+                if (message.isMine) {
+                    me
+                } else {
+                    message.senderName?.takeIf(String::isNotBlank)?.let { Person.Builder().setName(it).build() } ?: peer
+                },
             )
         }
 
@@ -130,7 +137,13 @@ object ChatNotifier {
                 .apply { replyAction?.let(::addAction) }
         }
 
-        manager.notify(NOTIFICATION_ID, builder.build())
+        try {
+            manager.notify(NOTIFICATION_ID, builder.build())
+        } catch (_: SecurityException) {
+            return false
+        }
+        shown = Instance(sessionInstanceId, latestIncomingId)
+        return true
     }
 
     fun cancel(context: Context) {

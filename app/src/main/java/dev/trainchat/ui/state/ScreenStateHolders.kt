@@ -37,13 +37,13 @@ class LibraryStateHolder(
     val connection: ConnectionStateView,
     private val releaseMovieGrant: (String) -> Unit,
     private val onEnsureMovieSha: (Uri) -> Unit,
-    private val onSelectPickedMovie: (Uri) -> Unit,
+    private val onSelectPickedMovie: (Uri, () -> Unit) -> Unit,
     private val onSelectLibraryMovie: (Uri, String?, dev.trainchat.proto.MediaInfo?, String?) -> Unit = { _, _, _, _ -> },
     private val onSyncSelectedMovie: (Uri, String?, dev.trainchat.proto.MediaInfo?, String?) -> Unit = { _, _, _, _ -> },
 ) {
     fun releaseMovieGrantUnlessSelected(uri: String) = releaseMovieGrant(uri)
     fun ensureMovieSha(uri: Uri) = onEnsureMovieSha(uri)
-    fun selectPickedMovie(uri: Uri) = onSelectPickedMovie(uri)
+    fun selectPickedMovie(uri: Uri, onSelected: () -> Unit = {}) = onSelectPickedMovie(uri, onSelected)
     fun selectLibraryMovie(
         uri: Uri,
         name: String?,
@@ -70,6 +70,7 @@ class ChatStateStore(
     val peerTyping get() = repository.peerTyping
     val historyIssue get() = repository.historyIssue
     val historyRoom get() = repository.historyRoom
+    val lastPayload get() = connection.lastPayload
     val hasOlder get() = repository.hasOlder
     val loadingOlder get() = repository.loadingOlder
     val peer get() = connection.peer

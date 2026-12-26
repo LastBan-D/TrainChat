@@ -2,6 +2,7 @@ package dev.trainchat.media
 
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -14,6 +15,11 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class PlaybackControllerTest {
+
+    @After
+    fun releasePlayer() {
+        PlaybackController.release()
+    }
 
     @Test
     fun `player is created once and released explicitly`() {

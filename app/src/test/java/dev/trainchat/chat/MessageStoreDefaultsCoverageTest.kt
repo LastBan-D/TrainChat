@@ -59,7 +59,12 @@ class MessageStoreDefaultsCoverageTest {
         }
 
         override fun loadPending(roomId: String): List<ChatMessage>? = pendingList
-        override fun savePending(roomId: String, messages: List<ChatMessage>): Boolean = savePendingResult
+        var savedPending: Pair<String, List<ChatMessage>>? = null
+
+        override fun savePending(roomId: String, messages: List<ChatMessage>): Boolean {
+            savedPending = roomId to messages
+            return savePendingResult
+        }
         override fun clearPending(roomId: String): Boolean = clearPendingResult
     }
 
@@ -237,6 +242,7 @@ class MessageStoreDefaultsCoverageTest {
         assertEquals(listOf("p1"), store.loadPendingChanges("room-a")?.messages?.map { it.id })
         store.savePendingResult = true
         assertTrue(store.savePendingChanges("room-a", PendingChanges(messages = listOf(msg("p2")))))
+        assertEquals("room-a" to listOf(msg("p2")), store.savedPending)
         store.savePendingResult = false
         assertFalse(store.savePendingChanges("room-a", PendingChanges()))
 

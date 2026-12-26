@@ -31,6 +31,7 @@ import dev.trainchat.ui.state.LibraryStateHolder
 import dev.trainchat.ui.theme.TrainChatTheme
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -137,7 +138,7 @@ class LibraryScreenBranchesTest {
             FakeConnectionStateView(),
             { released = it },
             {},
-            {},
+            { _, _ -> },
             { uri, name, info, revision ->
                 selectedUri = uri
                 selectedName = name
@@ -182,7 +183,7 @@ class LibraryScreenBranchesTest {
     }
 
     @Test
-    fun `grid renders duration and lost marker and access lost click opens picker without selecting`() {
+    fun `grid opens player only after access lost picker selection succeeds`() {
         val accessible = movie(
             uri = "content://media/external/video/media/1",
             name = "Матрица",
@@ -199,11 +200,12 @@ class LibraryScreenBranchesTest {
         var selectedInfo: MediaInfo? = null
         var selectedRevision: String? = null
         var opened = false
+        var pickerSelection: Pair<Uri, () -> Unit>? = null
         val holder = LibraryStateHolder(
             FakeConnectionStateView(),
             {},
             {},
-            {},
+            { uri, onSelected -> pickerSelection = uri to onSelected },
             { uri, name, info, revision ->
                 selectedUri = uri
                 selectedName = name
@@ -225,13 +227,30 @@ class LibraryScreenBranchesTest {
         compose.waitForIdle()
         assertNull("access-lost movie must not be bound directly", selectedName)
         assertNull(selectedUri)
-        assertTrue("access-lost click still opens the player", opened)
+        assertFalse("player must stay closed while the picker is pending", opened)
         compose.activityRule.scenario.onActivity { activity ->
             val started = shadowOf(activity).getNextStartedActivityForResult()
             assertNotNull("access-lost picker must be launched", started)
             assertEquals(Intent.ACTION_OPEN_DOCUMENT, started.intent.action)
             assertEquals(listOf("video/*"), started.intent.getStringArrayExtra(Intent.EXTRA_MIME_TYPES)?.toList())
+            shadowOf(activity).receiveResult(started.intent, Activity.RESULT_CANCELED, null)
         }
+        compose.waitForIdle()
+        assertFalse("cancel must keep the player closed", opened)
+        assertNull(pickerSelection)
+
+        compose.onNodeWithText("Призрак").performClick()
+        val picked = Uri.parse(lost.uri)
+        compose.activityRule.scenario.onActivity { activity ->
+            val started = shadowOf(activity).getNextStartedActivityForResult()
+            shadowOf(activity).receiveResult(started.intent, Activity.RESULT_OK, Intent().setData(picked))
+        }
+        compose.waitForIdle()
+        assertEquals(picked, pickerSelection?.first)
+        assertFalse("player must stay closed until the selection succeeds", opened)
+        compose.runOnIdle { checkNotNull(pickerSelection).second() }
+        compose.waitForIdle()
+        assertTrue("restored access must open the player", opened)
 
         opened = false
         compose.onNodeWithText("Матрица").performClick()
@@ -260,7 +279,7 @@ class LibraryScreenBranchesTest {
             FakeConnectionStateView(),
             {},
             {},
-            {},
+            { _, _ -> },
             { uri, _, _, _ -> selectedUri = uri },
             { _, _, _, _ -> },
         )
@@ -294,7 +313,7 @@ class LibraryScreenBranchesTest {
             connection,
             {},
             {},
-            {},
+            { _, _ -> },
             { uri, name, info, revision ->
                 selectedUri = uri
                 selectedName = name
@@ -314,8 +333,12 @@ class LibraryScreenBranchesTest {
     @Test
     fun `empty library add button launches picker and forwards picked uri`() {
         var pickedUri: Uri? = null
-        val holder = LibraryStateHolder(FakeConnectionStateView(), {}, {}, { pickedUri = it })
-        render(holder)
+        var opened = false
+        val holder = LibraryStateHolder(FakeConnectionStateView(), {}, {}, { uri, onSelected ->
+            pickedUri = uri
+            onSelected()
+        })
+        render(holder, onOpenPlayer = { opened = true })
         compose.onNodeWithText(str(R.string.lib_empty_title)).assertIsDisplayed()
 
         compose.onNodeWithText(str(R.string.common_add_movie)).performClick()
@@ -329,6 +352,7 @@ class LibraryScreenBranchesTest {
         }
         compose.waitForIdle()
         assertEquals(picked, pickedUri)
+        assertFalse("adding to the library must keep the player closed", opened)
 
         compose.onNodeWithContentDescription(str(R.string.common_add_movie)).performClick()
         compose.waitForIdle()
@@ -343,7 +367,7 @@ class LibraryScreenBranchesTest {
 
     @Test
     fun `scan without permission requests media access and denial shows settings error`() {
-        val holder = LibraryStateHolder(FakeConnectionStateView(), {}, {}, {})
+        val holder = LibraryStateHolder(FakeConnectionStateView(), {}, {}, { _, _ -> })
         render(holder)
         compose.onNodeWithText(str(R.string.lib_scan)).performClick()
         compose.waitForIdle()
@@ -367,7 +391,7 @@ class LibraryScreenBranchesTest {
 
     @Test
     fun `scan with full access runs scanner and reports not found for empty media store`() {
-        val holder = LibraryStateHolder(FakeConnectionStateView(), {}, {}, {})
+        val holder = LibraryStateHolder(FakeConnectionStateView(), {}, {}, { _, _ -> })
         render(holder)
         shadowOf(app).grantPermissions(Manifest.permission.READ_MEDIA_VIDEO)
         shadowOf(compose.activity).grantPermissions(Manifest.permission.READ_MEDIA_VIDEO)
@@ -381,7 +405,7 @@ class LibraryScreenBranchesTest {
 
     @Test
     fun `probing and access lost flags render loading and access error states`() {
-        val holder = LibraryStateHolder(FakeConnectionStateView(), {}, {}, {})
+        val holder = LibraryStateHolder(FakeConnectionStateView(), {}, {}, { _, _ -> })
         render(holder)
         compose.onAllNodesWithText(str(R.string.lib_error_movie_access)).assertCountEquals(0)
 
@@ -407,7 +431,7 @@ class LibraryScreenBranchesTest {
                 movie(uri = "content://movie/3", name = "Средний фильм", addedAt = 200L, lastPlayedAt = 50L),
             ),
         )
-        val holder = LibraryStateHolder(FakeConnectionStateView(), {}, {}, {})
+        val holder = LibraryStateHolder(FakeConnectionStateView(), {}, {}, { _, _ -> })
         render(holder)
         compose.onNodeWithText("Новый фильм").assertIsDisplayed()
 

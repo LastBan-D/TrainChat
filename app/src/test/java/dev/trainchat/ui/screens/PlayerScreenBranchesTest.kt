@@ -41,6 +41,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -178,6 +180,26 @@ class PlayerScreenBranchesTest {
         compose.onNodeWithText(str(R.string.common_choose_movie)).assertIsDisplayed()
         compose.onNodeWithText(str(R.string.common_open_library)).performClick()
         assertTrue("empty player must open library", opened)
+    }
+
+    @Test
+    fun `toolbar back exits fullscreen before leaving the player`() {
+        var exits = 0
+        val fullscreenChanges = mutableListOf<Boolean>()
+        render(onFullscreenChange = { fullscreenChanges += it }, onBack = { exits++ })
+
+        compose.onNodeWithContentDescription(str(R.string.common_more)).performClick()
+        compose.onNodeWithText(str(R.string.player_menu_fullscreen)).performClick()
+        compose.waitForIdle()
+        assertTrue(fullscreenChanges.last())
+
+        compose.onNodeWithText(str(R.string.common_back)).performClick()
+        compose.waitForIdle()
+        assertFalse(fullscreenChanges.last())
+        assertEquals(0, exits)
+
+        compose.onNodeWithText(str(R.string.common_back)).performClick()
+        assertEquals(1, exits)
     }
 
     @Test

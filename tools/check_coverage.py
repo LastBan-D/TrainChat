@@ -31,9 +31,25 @@ def line_coverage(path: Path) -> float:
     return coverage(path, "LINE")
 
 
+def print_package_coverage(path: Path) -> None:
+    packages = ET.parse(path).getroot().findall("package")
+    print("\t".join(("PACKAGE", *COUNTER_TYPES)))
+    for package in sorted(packages, key=lambda element: element.attrib["name"]):
+        counts = {counter.attrib["type"]: counter for counter in package.findall("counter")}
+        percentages = []
+        for kind in COUNTER_TYPES:
+            counter = counts.get(kind)
+            covered = int(counter.attrib["covered"]) if counter is not None else 0
+            missed = int(counter.attrib["missed"]) if counter is not None else 0
+            total = covered + missed
+            percentages.append(f"{covered * 100.0 / total:.2f}%" if total else "n/a")
+        print("\t".join((package.attrib["name"].replace("/", "."), *percentages)))
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("report", type=Path, help="JaCoCo XML report path")
+    parser.add_argument("--by-package", action="store_true", help="print coverage counters per package")
     for counter_type in COUNTER_TYPES:
         parser.add_argument(
             f"--minimum-{counter_type.lower()}-coverage",
@@ -53,6 +69,8 @@ def main() -> int:
         for counter_type, minimum in thresholds.items():
             if minimum is None:
                 continue
+            if not 0 <= minimum <= 100:
+                raise ValueError(f"{counter_type} coverage threshold must be between 0 and 100")
             actual = coverage(args.report, counter_type)
             print(
                 f"JaCoCo unit-test {counter_type.lower()} coverage: "
@@ -60,6 +78,8 @@ def main() -> int:
             )
             if actual < minimum:
                 ok = False
+        if args.by_package:
+            print_package_coverage(args.report)
     except (OSError, ET.ParseError, KeyError, ValueError) as error:
         parser.error(str(error))
     return 0 if ok else 1

@@ -39,6 +39,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -302,18 +303,19 @@ private fun ActiveRoomCard(
             if (others.isNotEmpty()) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     others.forEach { participant ->
+                        val name = participant.name.ifBlank { stringResource(R.string.common_peer) }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             TcAvatar(
-                                name = participant.name,
+                                name = name,
                                 isHost = participant.isHost,
                                 size = 32.dp,
                             )
                             Text(
-                                text = participant.name,
+                                text = name,
                                 modifier = Modifier.weight(1f),
                                 style = MaterialTheme.typography.bodyMedium,
                             )
@@ -399,7 +401,7 @@ private fun HistoryRow(entry: RoomHistoryEntry, roomKey: String?, onClick: () ->
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            Text("›", style = MaterialTheme.typography.titleLarge)
+            Text("›", modifier = Modifier.clearAndSetSemantics { }, style = MaterialTheme.typography.titleLarge)
         }
     }
 }

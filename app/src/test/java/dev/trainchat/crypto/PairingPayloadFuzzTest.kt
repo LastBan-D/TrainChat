@@ -1,6 +1,6 @@
 package dev.trainchat.crypto
 
-import java.security.SecureRandom
+import kotlin.random.Random
 import org.junit.Assert.fail
 import org.junit.Test
 
@@ -12,7 +12,7 @@ class PairingPayloadFuzzTest {
 
     @Test
     fun `random strings never crash decoder`() {
-        val random = SecureRandom()
+        val random = Random(20261226)
         repeat(5_000) {
             val length = random.nextInt(160)
             val builder = StringBuilder(length)
@@ -21,6 +21,7 @@ class PairingPayloadFuzzTest {
             }
             try {
                 PairingPayload.decode(builder.toString())
+                fail("accepted malformed pairing data at sample $it")
             } catch (_: IllegalArgumentException) {
                 // ожидаемо: некорректные данные
             } catch (error: Throwable) {

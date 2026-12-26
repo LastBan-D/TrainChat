@@ -14,6 +14,7 @@ object SettingsStore {
 
     private var prefs: SharedPreferences? = null
     private val lock = Any()
+    private val hostPinLock = Any()
 
     fun init(context: Context) {
         prefs = context.applicationContext.getSharedPreferences("trainchat", Context.MODE_PRIVATE)
@@ -23,51 +24,58 @@ object SettingsStore {
     var audioOffsetMs: Long
         get() = prefs?.getLong(KEY_AUDIO_OFFSET, 0L) ?: 0L
         set(value) {
-            prefs?.edit()?.putLong(KEY_AUDIO_OFFSET, value)?.commit()
+            prefs?.edit()?.putLong(KEY_AUDIO_OFFSET, value)?.apply()
         }
 
     var showTextInNotifications: Boolean
         get() = prefs?.getBoolean(KEY_SHOW_TEXT, false) ?: false
         set(value) {
-            prefs?.edit()?.putBoolean(KEY_SHOW_TEXT, value)?.commit()
+            prefs?.edit()?.putBoolean(KEY_SHOW_TEXT, value)?.apply()
         }
 
     var notificationPermissionAsked: Boolean
         get() = prefs?.getBoolean(KEY_NOTIFICATION_PERMISSION_ASKED, false) ?: false
         set(value) {
-            prefs?.edit()?.putBoolean(KEY_NOTIFICATION_PERMISSION_ASKED, value)?.commit()
+            prefs?.edit()?.putBoolean(KEY_NOTIFICATION_PERMISSION_ASKED, value)?.apply()
         }
 
     var keepScreenOnInPlayer: Boolean
         get() = prefs?.getBoolean(KEY_KEEP_SCREEN_ON, true) ?: true
         set(value) {
-            prefs?.edit()?.putBoolean(KEY_KEEP_SCREEN_ON, value)?.commit()
+            prefs?.edit()?.putBoolean(KEY_KEEP_SCREEN_ON, value)?.apply()
         }
 
     /** Режим экономии: реже якоря/пинги и более грубая коррекция дрейфа. */
     var powerSaving: Boolean
         get() = prefs?.getBoolean(KEY_POWER_SAVING, true) ?: true
         set(value) {
-            prefs?.edit()?.putBoolean(KEY_POWER_SAVING, value)?.commit()
+            prefs?.edit()?.putBoolean(KEY_POWER_SAVING, value)?.apply()
         }
 
     /** Ставить видео на паузу, когда приложение уходит в фон. */
     var pauseInBackground: Boolean
         get() = prefs?.getBoolean(KEY_PAUSE_BACKGROUND, false) ?: false
         set(value) {
-            prefs?.edit()?.putBoolean(KEY_PAUSE_BACKGROUND, value)?.commit()
+            prefs?.edit()?.putBoolean(KEY_PAUSE_BACKGROUND, value)?.apply()
         }
+
+    fun saveMovie(uri: String?, name: String?) {
+        prefs?.edit {
+            putString(KEY_MOVIE_URI, uri)
+            putString(KEY_MOVIE_NAME, name)
+        }
+    }
 
     var movieUri: String?
         get() = prefs?.getString(KEY_MOVIE_URI, null)
         set(value) {
-            prefs?.edit()?.putString(KEY_MOVIE_URI, value)?.commit()
+            prefs?.edit()?.putString(KEY_MOVIE_URI, value)?.apply()
         }
 
     var movieName: String?
         get() = prefs?.getString(KEY_MOVIE_NAME, null)
         set(value) {
-            prefs?.edit()?.putString(KEY_MOVIE_NAME, value)?.commit()
+            prefs?.edit()?.putString(KEY_MOVIE_NAME, value)?.apply()
         }
 
     /**
@@ -89,7 +97,11 @@ object SettingsStore {
         val revision = contentRevision.normalizedResumeRevision()
         val sha = contentSha256.normalizedResumeSha()
         val exactKey = resumeKey(uri, revision, sha)
-        if (store.contains(exactKey)) {
+        val revisionKey = resumeKey(uri, revision)
+        // A SHA-keyed write removes the slot without SHA for the same
+        // revision. If both exist, the slot without SHA was written later.
+        val newerPositionWithoutSha = migrateLegacy && sha != null && store.contains(revisionKey)
+        if (!newerPositionWithoutSha && store.contains(exactKey)) {
             return@synchronized store.getLong(exactKey, 0L).coerceAtLeast(0L)
         }
         if (!migrateLegacy) return@synchronized 0L
@@ -101,7 +113,7 @@ object SettingsStore {
         for (legacyKey in legacyKeys) {
             if (legacyKey == exactKey || !store.contains(legacyKey)) continue
             val oldValue = store.getLong(legacyKey, 0L).coerceAtLeast(0L)
-            store.edit(commit = true) {
+            store.edit {
                 putLong(exactKey, oldValue)
                 legacyKeys.forEach { remove(it) }
             }
@@ -122,9 +134,7 @@ object SettingsStore {
             val sha = contentSha256.normalizedResumeSha()
             val exactKey = resumeKey(uri, revision, sha)
             val weakerKeys = weakerResumeKeys(uri, revision, sha).filter { it != exactKey }
-            // commit = true keeps the synchronous write visible to the next
-            // process/selection decision; KTX avoids the lint warning.
-            store.edit(commit = true) {
+            store.edit {
                 putLong(exactKey, positionMs.coerceAtLeast(0L))
                 weakerKeys.forEach { remove(it) }
             }
@@ -288,29 +298,25 @@ object SettingsStore {
      * Закрепить ключ хоста при первом подключении по legacy QR.
      * @return false — для комнаты уже закреплён другой ключ.
      */
-    fun pinHostKeyIfAbsent(roomId: String, key: String): Boolean {
-        if (key.isBlank()) return false
-        val store = prefs ?: return true
+    fun pinHostKeyIfAbsent(roomId: String, key: String, isCurrent: () -> Boolean = { true }): Boolean = synchronized(hostPinLock) {
+        if (key.isBlank() || !isCurrent()) return@synchronized false
+        val store = prefs ?: return@synchronized true
         val canonicalKey = hostPinKey(roomId)
         val legacyKey = legacyHostPinKey(roomId)
         val existing = store.getString(canonicalKey, null)?.takeIf { it.isNotBlank() }
             ?: legacyKey?.let { store.getString(it, null)?.takeIf { value -> value.isNotBlank() } }
-        if (existing != null) {
-            if (existing != key) return false
-            // Matching pin: (re)write the canonical key and drop any legacy alias.
-            return writeHostPin(store, canonicalKey, legacyKey, key)
-        }
-        return writeHostPin(store, canonicalKey, legacyKey, key)
+        if (existing != null && existing != key) return@synchronized false
+        writeHostPin(store, canonicalKey, legacyKey, key)
     }
 
     /**
      * Explicit key from a fresh v5 QR/history replaces a stale TOFU pin after the
      * Hello proof already verified this key. Returns false only on storage failure.
      */
-    fun pinHostKey(roomId: String, key: String): Boolean {
-        if (key.isBlank()) return false
-        val store = prefs ?: return true
-        return writeHostPin(store, hostPinKey(roomId), legacyHostPinKey(roomId), key)
+    fun pinHostKey(roomId: String, key: String, isCurrent: () -> Boolean = { true }): Boolean = synchronized(hostPinLock) {
+        if (key.isBlank() || !isCurrent()) return@synchronized false
+        val store = prefs ?: return@synchronized true
+        writeHostPin(store, hostPinKey(roomId), legacyHostPinKey(roomId), key)
     }
 
     private fun hostPinKey(roomId: String): String = "host_pin_$roomId"
@@ -331,6 +337,7 @@ object SettingsStore {
         legacyKey: String?,
         key: String,
     ): Boolean {
+        if (store.getString(canonicalKey, null) == key && (legacyKey == null || !store.contains(legacyKey))) return true
         val editor = store.edit().putString(canonicalKey, key)
         if (legacyKey != null) editor.remove(legacyKey)
         return editor.commit()

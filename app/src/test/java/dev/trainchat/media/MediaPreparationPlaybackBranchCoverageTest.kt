@@ -354,7 +354,7 @@ class MediaPreparationPlaybackBranchCoverageTest {
     }
 
     @Test
-    fun `retry and prepared checks reject a released player and release saves selected null hash`() {
+    fun `released player rejects retry and releasing an unbound item preserves resume`() {
         val old = PlaybackController.get(context)
         PlaybackController.release()
         val current = PlaybackController.get(context)
@@ -370,11 +370,11 @@ class MediaPreparationPlaybackBranchCoverageTest {
 
         PlaybackController.release()
 
-        assertEquals(0L, SettingsStore.resumePosition(uri.toString(), "rev-x", null))
+        assertEquals(7_000L, SettingsStore.resumePosition(uri.toString(), "rev-x", null))
     }
 
     @Test
-    fun `release keeps confirmed submitted hash when selected info loses its hash`() {
+    fun `release during hash revalidation preserves resume when duration is unknown`() {
         val player = PlaybackController.get(context)
         val uri = Uri.parse("content://document/confirmed-hash")
         val sha = "1".repeat(64)
@@ -394,6 +394,6 @@ class MediaPreparationPlaybackBranchCoverageTest {
 
         PlaybackController.release()
 
-        assertEquals(0L, SettingsStore.resumePosition(uri.toString(), "rev-1", sha))
+        assertEquals(45_000L, SettingsStore.resumePosition(uri.toString(), "rev-1", sha))
     }
 }

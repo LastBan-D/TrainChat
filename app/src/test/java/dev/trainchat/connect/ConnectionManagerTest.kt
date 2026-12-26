@@ -10,6 +10,7 @@ import dev.trainchat.crypto.SecureChannelState
 import dev.trainchat.data.SettingsStore
 import dev.trainchat.di.ConnectionObserver
 import dev.trainchat.di.isCurrentNotificationSession
+import dev.trainchat.diag.DiagnosticsLog
 import dev.trainchat.net.LocalAddresses
 import dev.trainchat.net.TcpClient
 import dev.trainchat.proto.DeviceInfo
@@ -419,12 +420,12 @@ class ConnectionManagerTest {
             )
             extraManagers += badManager
             val badPsk = Base64.getEncoder().encodeToString(ByteArray(32) { 0x7F })
+            DiagnosticsLog.clear()
             badManager.joinAt(payload.copy(pskBase64 = badPsk), "127.0.0.1")
             withTimeout(10_000) { badManager.status.first { it == ConnectionStatus.Failed } }
-            // Даём finally-обработчику на хосте шанс выполниться: сегодня он
-            // пересоздаёт _peer из Participant и возвращает media == null.
-            runCatching {
-                withTimeout(2_000) { hostManager.peer.first { it?.media == null } }
+            // The host records rejection after cleaning up the rejected session.
+            withTimeout(10_000) {
+                DiagnosticsLog.entries.first { lines -> lines.any { "хост: гость отклонён" in it } }
             }
 
             assertEquals(ConnectionStatus.Connected, hostManager.status.value)

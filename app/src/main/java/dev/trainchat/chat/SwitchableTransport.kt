@@ -5,6 +5,7 @@ import dev.trainchat.proto.ChatDelete
 import dev.trainchat.proto.ChatEdit
 import dev.trainchat.proto.ChatImageChunk
 import dev.trainchat.proto.ChatMessageWire
+import dev.trainchat.proto.CloseReason
 import dev.trainchat.proto.DeviceInfo
 import dev.trainchat.proto.MediaInfo
 import dev.trainchat.proto.Message
@@ -18,6 +19,7 @@ import dev.trainchat.proto.SystemEvent
 import dev.trainchat.proto.SystemEventKind
 import dev.trainchat.proto.Typing
 import dev.trainchat.proto.boundedForWire
+import dev.trainchat.proto.mediaSyncAllowed
 import dev.trainchat.util.bestEffort
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.coroutines.ContinuationInterceptor
@@ -46,7 +48,10 @@ import kotlinx.coroutines.withContext
  * Транспорт комнаты. На хосте держит несколько сессий и ретранслирует
  * чат/события между гостями; на госте — одну сессию до хоста.
  */
-class SwitchableTransport(private val scope: CoroutineScope) : RoomTransport {
+class SwitchableTransport(
+    private val scope: CoroutineScope,
+    private val localMedia: (() -> MediaInfo?)? = null,
+) : RoomTransport {
 
     data class DeliveryIssue(
         val messageType: String,
@@ -170,21 +175,31 @@ class SwitchableTransport(private val scope: CoroutineScope) : RoomTransport {
      * id гостя больше не переписывается: подпись покрывает `senderId`, и
      * подмена id сделала бы подписанные сообщения неотличимыми от чужих.
      *
-     * @return false — id занят другой установкой; тот же ключ означает
-     *   переподключение той же установки, и устаревшая сессия снимается.
+     * @return false при конфликте id или несовместимых доменах подписи гостей.
      */
+    fun attachHostPeer(newSession: MessageSession, announce: Boolean = true): Boolean = tryAttachHostPeer(newSession, announce) == null
+
     @Synchronized
-    fun attachHostPeer(newSession: MessageSession, announce: Boolean = true): Boolean {
-        val raw = newSession.peer.value ?: return false
+    internal fun tryAttachHostPeer(newSession: MessageSession, announce: Boolean): CloseReason? {
+        val raw = newSession.peer.value ?: return CloseReason.IdentityConflict
         val claimed = raw.id.trim()
-        if (claimed.isEmpty() || claimed == localId) return false
-        val conflicts = roster.snapshot().filter { it.info.id == claimed }
+        if (claimed.isEmpty() || claimed == localId) return CloseReason.IdentityConflict
+        // A relay cannot re-sign another guest's frames. Check before evicting
+        // a previous session so a rejected upgrade leaves the roster intact.
+        val peers = roster.snapshot()
+        if (peers.any { it.info.id != claimed && it.session.peerUsesLegacySigningDomain != newSession.peerUsesLegacySigningDomain }) {
+            return CloseReason.JoinRejected
+        }
+        val conflicts = peers.filter { it.info.id == claimed }
         if (conflicts.isNotEmpty()) {
             val sameInstall = raw.signingKey.isNotBlank() &&
                 conflicts.all { it.info.signingKey == raw.signingKey }
-            if (!sameInstall) return false
+            if (!sameInstall) return CloseReason.IdentityConflict
             // Полуоткрытая старая сессия того же устройства: новая её заменяет.
-            conflicts.forEach { remove(it.session) }
+            conflicts.forEach {
+                remove(it.session)
+                scope.launch { it.session.close() }
+            }
         }
         hostMode = true
         // ConnectionManager передаёт announce = false и публикует roster
@@ -192,17 +207,18 @@ class SwitchableTransport(private val scope: CoroutineScope) : RoomTransport {
         // и гость отбрасывал состав. Прямые вызовы (тесты/утилиты) сохраняют
         // прежнее поведение по умолчанию.
         addPeer(newSession, assignedId = claimed, announce = announce)
-        return true
+        return null
     }
 
     @Synchronized
-    fun remove(session: MessageSession) {
+    fun remove(session: MessageSession): Boolean {
         val toRemove = roster.remove(session)
         jobs.remove(session)?.cancel()
         // Нет такой сессии — нечего публиковать: иначе поздний finally
         // старой попытки дёргает `publishParticipants()` в новой комнате.
-        if (toRemove.isEmpty()) return
+        if (toRemove.isEmpty()) return false
         if (hostMode) publishParticipants()
+        return true
     }
 
     @Synchronized
@@ -280,12 +296,18 @@ class SwitchableTransport(private val scope: CoroutineScope) : RoomTransport {
         // Kotlin toList() читает size и первый элемент раздельно при одном peer.
         val snapshot = roster.snapshot()
         if (snapshot.isEmpty()) error("Нет подключения к комнате")
-        sendToPeers(message, snapshot)
+        val targets = if (hostMode && message is PlaybackAnchorMessage && localMedia != null) {
+            val local = localMedia.invoke()
+            snapshot.filter { mediaSyncAllowed(local, it.info.media) }
+        } else {
+            snapshot
+        }
+        if (targets.isNotEmpty()) sendToPeers(message, targets)
     }
 
     private fun addPeer(session: MessageSession, assignedId: String? = null, announce: Boolean = true) {
         val raw = session.peer.value
-            ?: dev.trainchat.proto.DeviceInfo(role = dev.trainchat.proto.Role.GUEST, name = "Гость")
+            ?: dev.trainchat.proto.DeviceInfo(role = dev.trainchat.proto.Role.GUEST, name = "")
         val info = raw.copy(
             name = raw.name.take(dev.trainchat.proto.MAX_DEVICE_NAME_CHARS),
             id = assignedId ?: raw.id,

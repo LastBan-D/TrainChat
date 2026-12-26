@@ -22,6 +22,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -29,15 +30,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import dev.trainchat.R
 import dev.trainchat.connect.ConnectionStatus
-import dev.trainchat.data.SettingsStore
 import dev.trainchat.media.PlaybackController
 import dev.trainchat.service.PlaybackService
 import dev.trainchat.ui.player.PlaybackSyncBridge
@@ -52,16 +56,19 @@ import kotlinx.coroutines.isActive
 @Composable
 private fun rememberPlaybackTicker(player: ExoPlayer, state: PlayerStateHolder): PlaybackTicker {
     val ticker = remember { PlaybackTicker() }
-    LaunchedEffect(player) {
-        while (isActive) {
-            ticker.positionMs.value = player.currentPosition.coerceAtLeast(0L)
-            ticker.durationMs.value = player.duration.takeIf { it > 0 } ?: 0L
-            ticker.syncErrorMs.value = if (state.connection.isHost) {
-                null
-            } else {
-                state.sync.errorMsFor(ticker.positionMs.value)
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(player, lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (isActive) {
+                ticker.positionMs.value = player.currentPosition.coerceAtLeast(0L)
+                ticker.durationMs.value = player.duration.takeIf { it > 0 } ?: 0L
+                ticker.syncErrorMs.value = if (state.connection.isHost) {
+                    null
+                } else {
+                    state.sync.errorMsFor(ticker.positionMs.value)
+                }
+                delay(500)
             }
-            delay(500)
         }
     }
     return ticker
@@ -82,12 +89,11 @@ fun PlayerScreen(
     val view = LocalView.current
     val uri by state.selectedUri.collectAsState()
     val movieName by state.selectedName.collectAsState()
-    val contentRevision by state.contentRevision.collectAsState()
     val unread by state.chat.unread.collectAsState()
     val frameGeneration by PlaybackController.frameGeneration.collectAsState()
     val playerToken by PlaybackController.playerToken.collectAsState()
     val playbackFailed by PlaybackController.playbackError.collectAsState()
-    val historyVisible = canShowChatHistory(state.chat.repository)
+    val historyVisible = canShowChatHistory(state.chat.repository, state.chat.lastPayload)
     val storedMessages by state.chat.messages.collectAsState()
     val messages = if (historyVisible) storedMessages else emptyList()
     val peer by state.connection.peer.collectAsState()
@@ -136,7 +142,8 @@ fun PlayerScreen(
     val sync = state.sync
     val activity = context as? android.app.Activity
 
-    LaunchedEffect(isPlaying, controlsVisible, menuVisible) {
+    var controlInteraction by remember { mutableIntStateOf(0) }
+    LaunchedEffect(isPlaying, controlsVisible, menuVisible, controlInteraction) {
         if (controlsVisible && isPlaying && !menuVisible) {
             delay(3500)
             controlsVisible = false
@@ -148,13 +155,14 @@ fun PlayerScreen(
         onDispose { onFullscreenChange(false) }
     }
 
-    BackHandler {
+    val handleBack = {
         when {
             fullscreen -> fullscreen = false
             connectionStatus != ConnectionStatus.Idle && chatState != ChatDockState.Hidden -> chatState = ChatDockState.Hidden
             else -> onBack()
         }
     }
+    BackHandler(onBack = handleBack)
 
     DisposableEffect(fullscreen) {
         val controller = activity?.window?.let {
@@ -188,19 +196,9 @@ fun PlayerScreen(
     // Медиа-элемент и подготовку привязывает app-lifetime MediaPreparationCoordinator:
     // смена фильма в Chat/Library или через SystemUI не зависит от видимости Player.
 
-    DisposableEffect(uri, player, contentRevision, localMedia?.sha256) {
+    DisposableEffect(player) {
         onDispose {
-            val selected = uri ?: return@onDispose
-            if (player.isReleased) return@onDispose
-            val duration = player.duration
-            val position = player.currentPosition
-            val save = if (duration > 0 && position < duration - 5_000L) position else 0L
-            SettingsStore.setResumePosition(
-                selected.toString(),
-                save,
-                contentRevision,
-                localMedia?.sha256,
-            )
+            if (PlaybackController.peek() === player && !player.isReleased) PlaybackController.saveProgress()
         }
     }
 
@@ -237,13 +235,6 @@ fun PlayerScreen(
             .background(Color.Black),
     ) {
         val landscape = maxWidth > maxHeight
-        val chatHeight = when (chatState) {
-            ChatDockState.Hidden -> 64.dp
-            ChatDockState.Peek -> 160.dp
-            ChatDockState.Half -> maxHeight * 0.45f
-            ChatDockState.Full -> maxHeight * 0.82f
-        }
-
         val videoPanel: @Composable (Modifier) -> Unit = { videoModifier ->
             if (controlsVisible) {
                 PlayerTopBar(
@@ -254,7 +245,7 @@ fun PlayerScreen(
                     mediaMismatch = mediaMismatch,
                     mediaInsufficient = mediaInsufficient,
                     isHost = state.connection.isHost,
-                    onBack = onBack,
+                    onBack = handleBack,
                     onMenu = {
                         controlsVisible = true
                         menuVisible = true
@@ -311,11 +302,14 @@ fun PlayerScreen(
                 ticker = playbackTicker,
                 controlsVisible = controlsVisible,
                 onTap = { controlsVisible = !controlsVisible },
+                onScrub = { controlInteraction++ },
                 onTogglePlay = {
+                    controlInteraction++
                     controlsVisible = true
                     if (player.isPlaying || (player.playWhenReady && player.playbackState != Player.STATE_ENDED)) player.pause() else player.play()
                 },
                 onSeek = {
+                    controlInteraction++
                     controlsVisible = true
                     player.seekTo(it)
                 },
@@ -325,7 +319,7 @@ fun PlayerScreen(
                     if (!PlaybackController.retry(player)) player.prepare()
                     player.play()
                 },
-                landscape = true,
+                landscape = landscape || fullscreen,
                 modifier = videoModifier,
             )
         }
@@ -342,7 +336,7 @@ fun PlayerScreen(
             )
         }
         if (landscape) {
-            Row(modifier = Modifier.fillMaxSize()) {
+            Row(modifier = Modifier.fillMaxSize().imePadding()) {
                 Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
                     videoPanel(Modifier.weight(1f))
                 }
@@ -351,11 +345,19 @@ fun PlayerScreen(
                 }
             }
         } else {
-            Column(modifier = Modifier.fillMaxSize()) {
-                videoPanel(Modifier.fillMaxWidth().weight(1f))
-                val animatedChatHeight by animateDpAsState(chatHeight, label = "chat-height")
-                if (inRoom) {
-                    chatPanel(Modifier.fillMaxWidth().height(animatedChatHeight).imePadding())
+            BoxWithConstraints(modifier = Modifier.fillMaxSize().imePadding()) {
+                val chatHeight = when (chatState) {
+                    ChatDockState.Hidden -> 32.dp + 44.dp * LocalDensity.current.fontScale
+                    ChatDockState.Peek -> 160.dp
+                    ChatDockState.Half -> maxHeight * 0.45f
+                    ChatDockState.Full -> maxHeight * 0.82f
+                }
+                Column(modifier = Modifier.fillMaxSize()) {
+                    videoPanel(Modifier.fillMaxWidth().weight(1f))
+                    val animatedChatHeight by animateDpAsState(chatHeight, label = "chat-height")
+                    if (inRoom) {
+                        chatPanel(Modifier.fillMaxWidth().height(animatedChatHeight))
+                    }
                 }
             }
         }

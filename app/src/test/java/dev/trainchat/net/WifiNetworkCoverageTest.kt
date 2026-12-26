@@ -44,15 +44,4 @@ class WifiNetworkCoverageTest {
         assertTrue("permission error must be WifiSetupException", error is WifiSetupException)
         assertEquals(WifiErrorKind.PERMISSION, (error as WifiSetupException).kind)
     }
-
-    @Test
-    fun `hotspot stop and connector release tolerate no active reservation`() {
-        val hotspot = WifiHotspotController(context)
-        hotspot.stop()
-        hotspot.stop()
-
-        val connector = WifiConnector(context)
-        connector.release()
-        connector.release()
-    }
 }

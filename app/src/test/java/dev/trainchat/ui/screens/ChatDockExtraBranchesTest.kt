@@ -22,6 +22,7 @@ import dev.trainchat.chat.MessageStatus
 import dev.trainchat.chat.PagedMessageStore
 import dev.trainchat.chat.SwitchableTransport
 import dev.trainchat.data.SettingsStore
+import dev.trainchat.test.ChatUiPagedStore
 import dev.trainchat.ui.theme.TrainChatTheme
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -31,6 +32,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.After
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -194,7 +196,7 @@ class ChatDockExtraBranchesTest {
 
     @Test
     fun `load older button loads previous messages in expanded dock`() {
-        val store = PagedStore().apply {
+        val store = ChatUiPagedStore().apply {
             rooms[ROOM] = mutableListOf(
                 message("old-1", "Старое сообщение", isMine = true, status = MessageStatus.Sent, sentAtMillis = 1_000L),
                 message("cur-1", "Текущее сообщение", isMine = true, status = MessageStatus.Sent, sentAtMillis = 5_000L),
@@ -219,7 +221,7 @@ class ChatDockExtraBranchesTest {
 
     @Test
     fun `older page error shows retry and successful retry loads older messages`() {
-        val store = PagedStore().apply {
+        val store = ChatUiPagedStore().apply {
             rooms[ROOM] = mutableListOf(
                 message("old-1", "Старое сообщение", isMine = true, status = MessageStatus.Sent, sentAtMillis = 1_000L),
                 message("cur-1", "Текущее сообщение", isMine = true, status = MessageStatus.Sent, sentAtMillis = 5_000L),
@@ -251,7 +253,7 @@ class ChatDockExtraBranchesTest {
     @Test
     fun `loading older page shows loading text until page resolves`() {
         val gate = CompletableDeferred<Unit>()
-        val store = PagedStore().apply {
+        val store = ChatUiPagedStore().apply {
             rooms[ROOM] = mutableListOf(
                 message("old-1", "Старое сообщение", isMine = true, status = MessageStatus.Sent, sentAtMillis = 1_000L),
                 message("cur-1", "Текущее сообщение", isMine = true, status = MessageStatus.Sent, sentAtMillis = 5_000L),
@@ -279,7 +281,7 @@ class ChatDockExtraBranchesTest {
     }
 
     @Test
-    fun `send failure shows error and editing draft clears it`() {
+    fun `not ready repository shows save error and editing draft clears it`() {
         repository = createRepository(switchRoom = false)
         render(state = ChatDockState.Half, connected = true)
         compose.onNode(hasSetTextAction()).performTextInput("Не отправится")
@@ -295,73 +297,43 @@ class ChatDockExtraBranchesTest {
         compose.onAllNodesWithText(str(R.string.chat_send_failed)).assertCountEquals(0)
     }
 
-    private class PagedStore : PagedMessageStore {
-        val rooms = mutableMapOf<String, MutableList<ChatMessage>>()
-        var openOutcome: HistoryLoad? = null
-        var loadOlderOutcome: HistoryLoad? = null
+    @Test
+    fun `transport failure displays status and retries the stored message`() {
+        repository = createRepository()
+        render(state = ChatDockState.Half, connected = true)
+        compose.onNode(hasSetTextAction()).performTextInput("Не отправится")
+        compose.onNodeWithContentDescription(str(R.string.common_send)).performClick()
+        waitForText(str(R.string.chat_state_failed))
 
-        override fun load(roomId: String): List<ChatMessage> = rooms[roomId].orEmpty()
+        val failed = repository.messages.value.single()
+        assertEquals(MessageStatus.Failed, failed.status)
+        compose.onNodeWithText(str(R.string.common_retry)).performClick()
+        waitForText(str(R.string.chat_state_failed))
+        assertEquals(failed.id, repository.messages.value.single().id)
+        assertEquals(MessageStatus.Failed, repository.messages.value.single().status)
+    }
 
-        override fun save(roomId: String, messages: List<ChatMessage>): Boolean {
-            rooms[roomId] = messages.toMutableList()
-            return true
-        }
-
-        override fun clear(): Boolean = true
-
-        override fun openRoom(roomId: String, limit: Int): HistoryLoad {
-            openOutcome?.let { return it }
-            val all = rooms[roomId].orEmpty()
-            if (all.isEmpty()) return HistoryLoad.Empty
-            val page = all.takeLast(limit)
-            return HistoryLoad.Loaded(
-                messages = page,
-                oldestCursor = page.firstOrNull()?.sentAtMillis,
-                hasOlder = all.size > page.size,
-                totalCount = all.size,
-            )
-        }
-
-        override fun loadOlder(roomId: String, beforeCursor: Long, limit: Int): HistoryLoad {
-            loadOlderOutcome?.let { return it }
-            val all = rooms[roomId].orEmpty()
-            val older = all.filter { it.sentAtMillis < beforeCursor }
-            if (older.isEmpty()) return HistoryLoad.Empty
-            val page = older.takeLast(limit)
-            return HistoryLoad.Loaded(
-                messages = page,
-                oldestCursor = page.firstOrNull()?.sentAtMillis,
-                hasOlder = older.size > page.size,
-                totalCount = all.size,
-            )
-        }
-
-        override fun findById(roomId: String, id: String): ChatMessage? = rooms[roomId]?.firstOrNull { it.id == id }
-
-        override fun upsertMessages(roomId: String, messages: List<ChatMessage>): Boolean {
-            val list = rooms.getOrPut(roomId) { mutableListOf() }
-            messages.forEach { message ->
-                val index = list.indexOfFirst { it.id == message.id }
-                if (index >= 0) list[index] = message else list.add(message)
+    @Test
+    fun `dock can page forward and return to the latest messages`() {
+        val store = ChatUiPagedStore().apply {
+            rooms[ROOM] = MutableList(260) { index ->
+                message("m$index", "Message $index", isMine = true, status = MessageStatus.Sent, sentAtMillis = index.toLong())
             }
-            return true
         }
+        repository = createRepository(store)
+        runBlocking { repeat(3) { assertTrue(repository.loadOlder()) } }
+        render(state = ChatDockState.Full)
 
-        override fun deleteMessages(roomId: String, ids: Set<String>): Boolean {
-            rooms[roomId]?.removeAll { it.id in ids }
-            return true
-        }
+        assertEquals("m209", repository.messages.value.last().id)
+        compose.onNodeWithText(str(R.string.chat_load_newer)).performClick()
+        compose.waitUntil(timeoutMillis = 5_000) { repository.messages.value.lastOrNull()?.id == "m259" }
+        compose.onAllNodesWithText(str(R.string.chat_jump_to_latest)).assertCountEquals(0)
 
-        override fun markAllRead(roomId: String): Boolean {
-            rooms[roomId]?.replaceAll { if (!it.isMine && !it.isSystem) it.copy(status = MessageStatus.Read) else it }
-            return true
-        }
-
-        override fun findRetryableMine(
-            roomId: String,
-            sinceMillis: Long,
-            recipientKey: String?,
-        ): List<ChatMessage> = rooms[roomId].orEmpty().filter { it.isMine && it.status != MessageStatus.Read }
+        runBlocking { assertTrue(repository.loadOlder()) }
+        compose.waitForIdle()
+        compose.onNodeWithText(str(R.string.chat_jump_to_latest)).performClick()
+        compose.waitUntil(timeoutMillis = 5_000) { repository.messages.value.size == 50 }
+        assertEquals("m259", repository.messages.value.last().id)
     }
 
     private companion object {

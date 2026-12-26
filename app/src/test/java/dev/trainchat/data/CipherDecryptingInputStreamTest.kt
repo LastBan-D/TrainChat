@@ -23,8 +23,9 @@ class CipherDecryptingInputStreamTest {
 
         val tampered = ciphertext.copyOf().also { it[it.lastIndex] = (it[it.lastIndex].toInt() xor 1).toByte() }
         val failing = CipherDecryptingInputStream(ByteArrayInputStream(tampered), decryptCipher(key, iv))
-        assertThrows(AEADBadTagException::class.java) {
-            failing.use { it.readBytes() }
+        failing.use {
+            assertThrows(AEADBadTagException::class.java) { it.readBytes() }
+            assertThrows(AEADBadTagException::class.java) { it.read() }
         }
 
         val truncated = ciphertext.copyOf(ciphertext.size - 1)

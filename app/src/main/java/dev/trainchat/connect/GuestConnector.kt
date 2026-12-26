@@ -109,6 +109,7 @@ internal class GuestConnector(
                     }
                 }
 
+                if (address == null && useHotspot) address = network?.let(wifiConnector::gateway)
                 if (address == null) {
                     if (!payload.hasWifi && retryPayloadAddress && payload.hostAddress != null) {
                         address = payload.hostAddress
@@ -166,6 +167,12 @@ internal class GuestConnector(
                     throw cancelled
                 } catch (closed: PeerClosedException) {
                     if (!lifecycle.isCurrent()) return
+                    if (closed.reason == CloseReason.ApprovalTimeout) {
+                        failures++
+                        lifecycle.status(ConnectionStatus.Reconnecting)
+                        delay(backoff.delayFor(failures))
+                        continue
+                    }
                     lifecycle.onClosed(closed.reason)
                     return
                 } catch (error: ConnectionRejectedException) {

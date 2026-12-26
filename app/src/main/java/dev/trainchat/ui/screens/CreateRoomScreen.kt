@@ -124,7 +124,7 @@ fun CreateRoomScreen(onBack: () -> Unit) {
                 )
             }
 
-            if (payload == null && status != ConnectionStatus.Connected) {
+            if (status == ConnectionStatus.Failed || (status == ConnectionStatus.Idle && payload == null)) {
                 createRoomStart(
                     notice = notice,
                     onHotspot = { startHotspot() },
@@ -164,7 +164,7 @@ fun CreateRoomScreen(onBack: () -> Unit) {
                 }
             }
 
-            payload?.let { data ->
+            payload?.takeUnless { status == ConnectionStatus.Failed }?.let { data ->
                 item {
                     CreateRoomQrCard(
                         payload = data,

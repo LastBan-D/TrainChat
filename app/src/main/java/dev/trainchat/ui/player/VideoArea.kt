@@ -38,6 +38,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -53,6 +54,8 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import dev.trainchat.R
+import dev.trainchat.media.PlaybackController
+import dev.trainchat.ui.theme.PlayerControlsScrim
 import dev.trainchat.ui.util.formatPosition
 
 /**
@@ -82,6 +85,7 @@ internal fun VideoArea(
     onRetryError: () -> Unit,
     landscape: Boolean,
     modifier: Modifier = Modifier,
+    onScrub: () -> Unit = {},
 ) {
     val rendered = rememberFirstVideoFrame(player, uri, frameGeneration)
     val videoLabel = stringResource(R.string.common_video_name)
@@ -200,6 +204,7 @@ internal fun VideoArea(
                 ticker = ticker,
                 onTogglePlay = onTogglePlay,
                 onSeek = onSeek,
+                onScrub = onScrub,
             )
         }
     }
@@ -223,7 +228,13 @@ private fun rememberFirstVideoFrame(
     uri: android.net.Uri?,
     frameGeneration: Long,
 ): Boolean {
-    var rendered by remember(player, uri, frameGeneration) { mutableStateOf(false) }
+    var rendered by remember(player, uri, frameGeneration) {
+        mutableStateOf(
+            PlaybackController.peek() === player &&
+                PlaybackController.renderedFrameGeneration == frameGeneration &&
+                player.currentMediaItem?.localConfiguration?.uri == uri,
+        )
+    }
     DisposableEffect(player, uri, frameGeneration) {
         val listener = object : Player.Listener {
             override fun onRenderedFirstFrame() {
@@ -242,6 +253,7 @@ private fun PlayerControls(
     ticker: PlaybackTicker,
     onTogglePlay: () -> Unit,
     onSeek: (Long) -> Unit,
+    onScrub: () -> Unit,
 ) {
     // Единственное место, читающее тик в теле: инвалидация каждые 500 мс
     // остаётся внутри панели управления и не задевает остальной экран.
@@ -253,12 +265,18 @@ private fun PlayerControls(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(Color.Black.copy(alpha = 0.72f))
+            .background(PlayerControlsScrim)
             .padding(horizontal = 12.dp, vertical = 4.dp),
     ) {
+        val locale = LocalResources.current.configuration.locales[0]
+        val positionLabel = stringResource(R.string.player_position_label, formatPosition(sliderValue.toLong(), locale))
         Slider(
+            modifier = Modifier.semantics { contentDescription = positionLabel },
             value = sliderValue.coerceIn(0f, durationMs.toFloat().coerceAtLeast(1f)),
-            onValueChange = { scrub = it },
+            onValueChange = {
+                scrub = it
+                onScrub()
+            },
             onValueChangeFinished = {
                 if (scrub >= 0f) onSeek(scrub.toLong())
                 scrub = -1f
@@ -268,7 +286,7 @@ private fun PlayerControls(
         )
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
-                text = formatPosition(positionMs),
+                text = formatPosition(positionMs, locale),
                 color = Color.White,
                 style = MaterialTheme.typography.labelSmall,
             )
@@ -298,7 +316,7 @@ private fun PlayerControls(
             }
             Spacer(Modifier.weight(1f))
             Text(
-                text = formatPosition(durationMs),
+                text = formatPosition(durationMs, locale),
                 color = Color.White,
                 style = MaterialTheme.typography.labelSmall,
             )

@@ -1,6 +1,7 @@
 package dev.trainchat.ui.player
 
 import dev.trainchat.proto.PlaybackAction
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -12,28 +13,35 @@ import org.junit.Test
 class PlaybackSyncControllerTest {
 
     @Test
-    fun `audio interruption hold is armed only after pause command is sent`() = runTest {
+    fun `pause hold is armed before a suspended send completes`() = runTest {
         val sent = mutableListOf<Pair<PlaybackAction, Long>>()
+        val sentResult = CompletableDeferred<Boolean>()
         var noteCalls = 0
         var holdCalls = 0
         val dispatcher = GuestLocalPauseDispatcher(
             scope = backgroundScope,
-            send = { action, position -> sent += action to position },
+            send = { action, position ->
+                sent += action to position
+                sentResult.await()
+            },
             noteLocalChange = { noteCalls += 1 },
             holdLocalPause = { holdCalls += 1 },
+            clearLocalPause = { holdCalls -= 1 },
         )
 
         dispatcher.dispatch(
             playWhenReady = false,
-            audioInterruptionPause = true,
             mediaAllowed = true,
             positionMs = { 1_234L },
         )
         assertEquals(1, noteCalls)
-        assertEquals("hold must wait for the actual send", 0, holdCalls)
+        assertEquals("hold must already be active before sending", 1, holdCalls)
         runCurrent()
 
         assertEquals(listOf(PlaybackAction.PAUSE to 1_234L), sent)
+        assertEquals(1, holdCalls)
+        sentResult.complete(true)
+        runCurrent()
         assertEquals(1, holdCalls)
     }
 
@@ -44,14 +52,14 @@ class PlaybackSyncControllerTest {
         var holdCalls = 0
         val dispatcher = GuestLocalPauseDispatcher(
             scope = backgroundScope,
-            send = { action, _ -> sent += action },
+            send = { action, _ -> sent.add(action) },
             noteLocalChange = { noteCalls += 1 },
             holdLocalPause = { holdCalls += 1 },
+            clearLocalPause = { holdCalls -= 1 },
         )
 
         dispatcher.dispatch(
             playWhenReady = false,
-            audioInterruptionPause = true,
             mediaAllowed = false,
             positionMs = { 1_000L },
         )
@@ -74,11 +82,11 @@ class PlaybackSyncControllerTest {
             },
             noteLocalChange = {},
             holdLocalPause = { holdCalls += 1 },
+            clearLocalPause = { holdCalls -= 1 },
         )
 
         dispatcher.dispatch(
             playWhenReady = false,
-            audioInterruptionPause = true,
             mediaAllowed = true,
             positionMs = { 500L },
         )
@@ -89,25 +97,29 @@ class PlaybackSyncControllerTest {
     }
 
     @Test
-    fun `ordinary user pause does not arm audio interruption hold`() = runTest {
-        val sent = mutableListOf<PlaybackAction>()
-        var holdCalls = 0
+    fun `failure of an earlier pause does not release a newer hold`() = runTest {
+        val firstResult = CompletableDeferred<Boolean>()
+        var attempts = 0
+        var held = false
         val dispatcher = GuestLocalPauseDispatcher(
             scope = backgroundScope,
-            send = { action, _ -> sent += action },
+            send = { _, _ ->
+                attempts += 1
+                if (attempts == 1) firstResult.await() else true
+            },
             noteLocalChange = {},
-            holdLocalPause = { holdCalls += 1 },
+            holdLocalPause = { held = true },
+            clearLocalPause = { held = false },
         )
 
-        dispatcher.dispatch(
-            playWhenReady = false,
-            audioInterruptionPause = false,
-            mediaAllowed = true,
-            positionMs = { 2_000L },
-        )
+        dispatcher.dispatch(playWhenReady = false, mediaAllowed = true, positionMs = { 1_000L })
+        runCurrent()
+        dispatcher.dispatch(playWhenReady = false, mediaAllowed = true, positionMs = { 2_000L })
+        runCurrent()
+        firstResult.complete(false)
         runCurrent()
 
-        assertEquals(listOf(PlaybackAction.PAUSE), sent)
-        assertEquals(0, holdCalls)
+        assertEquals(2, attempts)
+        assertTrue("the newer successful pause must stay held", held)
     }
 }

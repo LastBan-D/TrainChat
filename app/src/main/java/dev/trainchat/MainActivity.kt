@@ -21,36 +21,52 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
 import dev.trainchat.di.AppGraph
 import dev.trainchat.diag.DiagnosticsLog
 import dev.trainchat.ui.AppNavHost
 import dev.trainchat.ui.theme.TrainChatTheme
+import dev.trainchat.ui.util.retrySensitiveClipboardCleanup
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
 
-    private var initFailed by mutableStateOf(false)
+    private var started by mutableStateOf<Boolean?>(null)
     private var openChatConsumed = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // Same policy as in Application: init failure does not crash the screen,
         // retry on the next entry repeats the attempt.
-        initFailed = !tryInit()
+        startGraph()
         openChatConsumed = savedInstanceState?.getBoolean(KEY_OPEN_CHAT_CONSUMED, false) ?: false
         handleIntent(intent)
         enableEdgeToEdge()
 
         setContent {
             TrainChatTheme {
-                if (initFailed) {
+                if (started == false) {
                     StartupRecoveryScreen(
                         onRetry = {
-                            if (tryInit()) initFailed = false
+                            startGraph()
                         },
                     )
-                } else {
+                } else if (started == true) {
                     AppNavHost()
                 }
+            }
+        }
+    }
+
+    private fun startGraph() {
+        started = null
+        lifecycleScope.launch {
+            val ready = (application as? TrainChatApplication)?.ensureStarted() ?: tryInit()
+            started = ready
+            if (ready && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                AppGraph.setAppVisible(true)
+                AppGraph.refreshSessionNotification()
             }
         }
     }
@@ -93,6 +109,11 @@ class MainActivity : ComponentActivity() {
     override fun onPause() {
         AppGraph.setAppVisible(false)
         super.onPause()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) retrySensitiveClipboardCleanup()
     }
 
     companion object {

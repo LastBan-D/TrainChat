@@ -31,6 +31,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.trainchat.R
 import dev.trainchat.connect.ConnectionStatus
+import dev.trainchat.ui.theme.PlayerTopBarScrim
 
 @Composable
 internal fun PlayerTopBar(
@@ -76,7 +77,7 @@ internal fun PlayerTopBar(
         modifier = Modifier
             .fillMaxWidth()
             // Стабильный контраст поверх светлых кадров видео и на обоих темах.
-            .background(Color.Black.copy(alpha = 0.92f))
+            .background(PlayerTopBarScrim)
             .padding(horizontal = 4.dp, vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

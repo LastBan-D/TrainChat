@@ -6,7 +6,10 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import dev.trainchat.proto.MediaInfo
 import java.security.MessageDigest
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
 /**
@@ -63,18 +66,25 @@ object MediaProbe {
      */
     suspend fun sha256(context: Context, uri: Uri): String? = withContext(Dispatchers.IO) { sha256Blocking(context, uri) }
 
-    private fun sha256Blocking(context: Context, uri: Uri): String? = runCatching {
+    private suspend fun sha256Blocking(context: Context, uri: Uri): String? = try {
+        currentCoroutineContext().ensureActive()
         val digest = MessageDigest.getInstance("SHA-256")
         context.contentResolver.openInputStream(uri)?.use { input ->
             val buffer = ByteArray(64 * 1024)
             while (true) {
+                currentCoroutineContext().ensureActive()
                 val read = input.read(buffer)
                 if (read < 0) break
                 if (read > 0) digest.update(buffer, 0, read)
             }
-        } ?: return null
-        digest.digest().joinToString("") { "%02x".format(it) }
-    }.getOrNull()
+            digest.digest().joinToString("") { "%02x".format(it) }
+        }
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        currentCoroutineContext().ensureActive()
+        null
+    }
 
     private fun queryName(context: Context, uri: Uri): String? = runCatching {
         context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)

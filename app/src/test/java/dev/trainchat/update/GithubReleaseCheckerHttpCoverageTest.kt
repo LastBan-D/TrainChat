@@ -3,7 +3,11 @@ package dev.trainchat.update
 import java.io.ByteArrayInputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -25,7 +29,7 @@ class GithubReleaseCheckerHttpCoverageTest {
         originalFactory?.let { GithubReleaseChecker.connectionFactory = it }
     }
 
-    private class FakeHttpConnection(
+    private open class FakeHttpConnection(
         url: URL,
         private val statusCode: Int,
         private val payload: String = """{"tag_name":"v2.5.0","html_url":"https://github.com/LastBan-D/TrainChat/releases/tag/v2.5.0"}""",
@@ -66,7 +70,57 @@ class GithubReleaseCheckerHttpCoverageTest {
         var created: FakeHttpConnection? = null
         GithubReleaseChecker.connectionFactory = { FakeHttpConnection(it, code, payload).also { created = it } }
         val result = runBlocking { GithubReleaseChecker.check(current) }
-        return result to checkNotNull(created)
+        val connection = checkNotNull(created)
+        assertEquals("https://api.github.com/repos/LastBan-D/TrainChat/releases/latest", connection.url.toString())
+        assertEquals("GET", connection.requestMethodValue)
+        assertEquals(false, connection.instanceFollowRedirects)
+        return result to connection
+    }
+
+    @Test
+    fun `oversized response is rejected and disconnected`() {
+        val json = """{"tag_name":"v3.0.0","html_url":"https://github.com/LastBan-D/TrainChat/releases/tag/v3.0.0"}"""
+        val (result, connection) = checkWith(200, " ".repeat(256 * 1024) + json)
+        assertEquals(VersionCheckResult.Failed(VersionCheckResult.Reason.INVALID_RESPONSE), result)
+        assertTrue(connection.disconnected)
+    }
+
+    @Test
+    fun `response and stream failures both disconnect`() = runBlocking {
+        for (failEarly in listOf(true, false)) {
+            val connection = object : FakeHttpConnection(URL("https://example.org"), 200) {
+                override fun getResponseCode(): Int = if (failEarly) throw java.io.IOException() else 200
+                override fun getInputStream(): ByteArrayInputStream = throw java.io.IOException()
+            }
+            GithubReleaseChecker.connectionFactory = { connection }
+            assertEquals(VersionCheckResult.Failed(VersionCheckResult.Reason.NETWORK), GithubReleaseChecker.check("2.4.2"))
+            assertTrue(connection.disconnected)
+        }
+    }
+
+    @Test
+    fun `cancellation disconnects a blocked response`() = runBlocking {
+        val waiting = CompletableDeferred<Unit>()
+        val released = java.util.concurrent.CountDownLatch(1)
+        val connection = object : FakeHttpConnection(URL("https://example.org"), 200) {
+            override fun getResponseCode(): Int {
+                waiting.complete(Unit)
+                check(released.await(5, java.util.concurrent.TimeUnit.SECONDS))
+                return 200
+            }
+
+            override fun disconnect() {
+                super.disconnect()
+                released.countDown()
+            }
+        }
+        GithubReleaseChecker.connectionFactory = { connection }
+        withTimeout(3_000) {
+            val job = launch { GithubReleaseChecker.check("2.4.2") }
+            waiting.await()
+            job.cancelAndJoin()
+            assertTrue(connection.disconnected)
+        }
     }
 
     @Test

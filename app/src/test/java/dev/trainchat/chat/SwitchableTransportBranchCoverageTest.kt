@@ -205,7 +205,7 @@ class SwitchableTransportBranchCoverageTest {
         assertEquals(1, guest.activePeerJobCountForTest())
         val info = guest.peerInfo("")
         assertNotNull(info)
-        assertEquals("Гость", info?.name)
+        assertEquals("", info?.name)
         assertNull(guest.mediaForPeer(""))
 
         guest.detach(pending)

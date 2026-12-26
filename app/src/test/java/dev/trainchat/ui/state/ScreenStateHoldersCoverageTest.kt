@@ -114,7 +114,10 @@ class ScreenStateHoldersCoverageTest {
             connection = FakeConnectionStateView(),
             releaseMovieGrant = { grants += it },
             onEnsureMovieSha = { shas += it },
-            onSelectPickedMovie = { picked += it },
+            onSelectPickedMovie = { uri, onSelected ->
+                picked += uri
+                onSelected()
+            },
             onSelectLibraryMovie = { uri, name, info, revision -> selected += listOf(uri, name, info, revision) },
             onSyncSelectedMovie = { uri, name, info, revision -> synced += listOf(uri, name, info, revision) },
         )
@@ -132,7 +135,7 @@ class ScreenStateHoldersCoverageTest {
         assertEquals(listOf(listOf<Any?>(uri, "Матрица", info, "rev-1")), selected)
         assertEquals(listOf(listOf<Any?>(uri, "Матрица", info, "rev-1")), synced)
 
-        val defaults = LibraryStateHolder(FakeConnectionStateView(), {}, {}, {})
+        val defaults = LibraryStateHolder(FakeConnectionStateView(), {}, {}, { _, _ -> })
         defaults.selectLibraryMovie(uri, null, null, null)
         defaults.syncSelectedMovie(uri, null, null, null)
     }

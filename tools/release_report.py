@@ -1110,7 +1110,7 @@ def validate_row_checks(row: str, record: dict, roles: dict, policy: dict):
             if not isinstance(marker, str) or not marker or marker in markers:
                 fail(f"M-01: {direction} marker is missing or duplicated")
             markers.add(marker)
-            if entry.get("delivered_label") not in ("✓✓", "✓✓ read"):
+            if entry.get("delivered_label") != "✓✓":
                 fail(f"M-01: {direction} delivery was not observed")
             if entry.get("read_label") != "✓✓ read":
                 fail(f"M-01: {direction} read confirmation was not observed")
@@ -1119,6 +1119,10 @@ def validate_row_checks(row: str, record: dict, roles: dict, policy: dict):
             delivered, read = entry.get("delivered_s"), entry.get("read_s")
             if not non_negative_number(delivered) or not non_negative_number(read) or read < delivered:
                 fail(f"M-01: {direction} read confirmation does not follow delivery")
+            if "chat_opened_s" in entry:
+                opened = entry["chat_opened_s"]
+                if not non_negative_number(opened) or not delivered <= opened <= read:
+                    fail(f"M-01: {direction} Chat opening must follow delivery and precede the read confirmation")
         validate_process_death_pids(checks, row, "chat_process_death_pids")
         if checks.get("chat_restart_screen") != "chat":
             fail("M-01: chat process restart active-screen evidence is missing")

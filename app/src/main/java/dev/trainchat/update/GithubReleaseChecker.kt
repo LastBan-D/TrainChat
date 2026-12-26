@@ -1,10 +1,13 @@
 package dev.trainchat.update
 
+import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
@@ -72,22 +75,56 @@ object GithubReleaseChecker {
 
     private suspend fun fetchLatest(): GithubRelease = withContext(Dispatchers.IO) {
         val connection = connectionFactory(URL("https://api.github.com/repos/LastBan-D/TrainChat/releases/latest"))
-        try {
-            connection.requestMethod = "GET"
-            connection.connectTimeout = 10_000
-            connection.readTimeout = 10_000
-            connection.setRequestProperty("Accept", "application/vnd.github+json")
-            connection.setRequestProperty("User-Agent", "TrainChat-Android")
-            val responseCode = connection.responseCode
-            if (responseCode == 403 || responseCode == 429 || responseCode in 500..599) {
-                throw ReleaseServiceUnavailableException()
+        suspendCancellableCoroutine { continuation ->
+            continuation.invokeOnCancellation {
+                Dispatchers.IO.dispatch(continuation.context) { connection.disconnect() }
             }
-            if (responseCode !in 200..299) throw IOException("GitHub returned HTTP $responseCode")
-            val payload = connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-            parseRelease(payload) ?: throw InvalidReleaseException()
-        } finally {
-            connection.disconnect()
+            val result = runCatching {
+                try {
+                    continuation.context.ensureActive()
+                    requestRelease(connection) { continuation.context.ensureActive() }
+                } finally {
+                    connection.disconnect()
+                }
+            }
+            continuation.resumeWith(result)
         }
+    }
+
+    private const val MAX_RESPONSE_BYTES = 256 * 1024
+
+    private fun requestRelease(connection: HttpURLConnection, checkActive: () -> Unit): GithubRelease {
+        connection.instanceFollowRedirects = false
+        connection.requestMethod = "GET"
+        connection.connectTimeout = 10_000
+        connection.readTimeout = 10_000
+        connection.setRequestProperty("Accept", "application/vnd.github+json")
+        connection.setRequestProperty("User-Agent", "TrainChat-Android")
+        checkResponseCode(connection.responseCode)
+        val payload = readPayload(connection, checkActive)
+        return parseRelease(payload) ?: throw InvalidReleaseException()
+    }
+
+    private fun checkResponseCode(responseCode: Int) {
+        if (responseCode == 403 || responseCode == 429 || responseCode in 500..599) {
+            throw ReleaseServiceUnavailableException()
+        }
+        if (responseCode !in 200..299) throw IOException("GitHub returned HTTP $responseCode")
+    }
+
+    private fun readPayload(connection: HttpURLConnection, checkActive: () -> Unit): String {
+        val out = ByteArrayOutputStream()
+        val buffer = ByteArray(8192)
+        connection.inputStream.use { input ->
+            while (true) {
+                checkActive()
+                val count = input.read(buffer)
+                if (count < 0) break
+                if (out.size() + count > MAX_RESPONSE_BYTES) throw InvalidReleaseException()
+                out.write(buffer, 0, count)
+            }
+        }
+        return out.toString(Charsets.UTF_8.name())
     }
 
     private fun parseVersion(value: String): Version? {

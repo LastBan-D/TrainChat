@@ -271,10 +271,13 @@ class TcpLinkTest {
 
     @Test
     fun `TCP-06 closing a link twice is safe`() = runBlocking {
-        val link = TcpLink(FakeSocket(ScriptedInputStream(Wire.End)))
+        val socket = FakeSocket(ScriptedInputStream(Wire.End))
+        val link = TcpLink(socket)
 
         link.close()
         link.close()
+        assertTrue(socket.isClosed)
+        assertNull(withTimeout(5_000) { link.incoming.firstOrNull() })
     }
 
     private fun resumingReader(

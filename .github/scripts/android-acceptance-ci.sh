@@ -6,6 +6,16 @@ set -euo pipefail
 bash ./gradlew :app:createDebugAndroidTestCoverageReport --no-daemon --no-configuration-cache
 test -f app/build/outputs/androidTest-results/connected/debug/test-result-exit-code.txt
 test "$(cat app/build/outputs/androidTest-results/connected/debug/test-result-exit-code.txt)" = "0"
+# Separate instrumentation processes exercise actual SharedPreferences persistence.
+for phase in save verify; do
+  adb shell am force-stop dev.trainchat.debug
+  result=$(adb shell am instrument -w -e resumePhase "$phase" \
+    -e class dev.trainchat.data.ResumeAfterRestartTest \
+    dev.trainchat.debug.test/androidx.test.runner.AndroidJUnitRunner)
+  printf '%s\n' "$result"
+  grep -Eq '^OK \(1 test\)[[:space:]]*$' <<< "$result"
+done
+
 # Android instrumentation reports measurements in status bundles, but the
 # Gradle task's exit code alone does not enforce storage/time/migration limits.
 l01_dir="app/build/outputs/acceptance"
@@ -20,6 +30,8 @@ python3 tools/check_l01_instrumentation.py --log "$l01_log" --api "$1" \
   --output "$l01_dir/l01-api-$1.json"
 python3 tools/check_l01_instrumentation.py --verify --log "$l01_log" --api "$1" \
   --output "$l01_dir/l01-api-$1.json"
+python3 tools/check_notification_instrumentation.py --serial "$ANDROID_SERIAL" --api "$1" \
+  --output "$l01_dir/n01-api-$1.json"
 python3 tools/process_death_smoke.py --serial "$ANDROID_SERIAL"
 if [ "$1" = "36" ]; then
   bash ./gradlew :app:generateBaselineProfile --no-daemon --no-configuration-cache

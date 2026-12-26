@@ -1,6 +1,6 @@
 # TrainChat 2.4.2 — comprehensive test coverage pass (2026-12-24)
 
-This document records the six-counter JaCoCo coverage pass, behavioral scenario coverage and device/acceptance status for the `integration/2.4.2` branch (PR #13). All verification runs were executed through GitHub Actions CI (`pull_request` workflow); no local Gradle/test builds were used for this pass.
+This historical report describes the coverage pass on `integration/2.4.2` (PR #13). The original run URL and artifact digest are missing. Treat the figures below as reported measurements. For the current procedure see the [coverage matrix](test-coverage-matrix.md#coverage-counters-and-device-limitation).
 
 ## Measurement setup
 
@@ -23,6 +23,8 @@ This document records the six-counter JaCoCo coverage pass, behavioral scenario 
 | `COMPLEXITY` | 3919 | 4167 | 8086 | 51.53% | 1465 | 6630 | 8095 | 81.90% | +2463 |
 
 ## Per-package progress
+
+The original XML is unavailable for reconciliation. The copied package rows sum to 811 missed lines while the overall LINE counter reports 772, so use the XML report from a single run when checking the gate.
 
 | Пакет | LINE | BRANCH | COMPLEXITY | METHOD |
 |---|---:|---:|---:|---:|
@@ -56,15 +58,11 @@ This document records the six-counter JaCoCo coverage pass, behavioral scenario 
 | util | 100.00% (0) | — | 100.00% (0) | 100.00% (0) |
 ## Scenario matrix
 
-`docs/reviews/test-coverage-matrix.md` records 76 scenarios across connection/rooms, chat, sync/player/media, notifications/service/UI, and network/security/compatibility, each with level, test reference and status:
-
-- **70 covered** by automated tests (JVM/Robolectric/Compose assertions in `app/src/test`);
-- **6 pending device** — device/AVD-dependent acceptance rows (no device attached; the repository now contains only JaCoCo-participating JVM/Robolectric tests, `app/src/androidTest` and Python test suites were removed in this pass);
-- **0 not covered** rows left without either coverage or an explicit pending-device reason.
+The [scenario matrix](test-coverage-matrix.md) lists 78 scenarios as of 2026-12-26. Of these, 72 have automated coverage listed across JVM, Compose and Python, and six require device checks. These labels describe the available tests. They do not establish that a specific build passed.
 
 ## Device and acceptance status
 
-No emulator or physical device was attached. The repository's previous `app/src/androidTest` suites, device acceptance scripts (`tools/release_acceptance.py`, `tools/playback_trace.py`, etc.) and Python contract tests (`tools/test_*`) were removed as part of the JaCoCo-only scope requested by the task. Device/AVD-dependent scenario rows in the matrix remain **pending device** and are not claimed as passed; they are outside the current repository test suite.
+No emulator or physical device was attached for this coverage run. Commit `355305f` removed the Android instrumentation sources, Python contract tests, and baseline profile module. Device acceptance scripts such as `tools/release_acceptance.py` and `tools/playback_trace.py` remained in the repository. The suites and emulator workflow were restored during the follow-up review. Device/AVD-dependent scenario results in this report remain **pending device**.
 
 ## New and changed test files
 
@@ -82,13 +80,11 @@ No emulator or physical device was attached. The repository's previous `app/src/
 - `app/src/main/java/dev/trainchat/update/GithubReleaseChecker.kt` — `@VisibleForTesting internal var connectionFactory` defaulting to the production `URL.openConnection()`, allowing HTTP status/payload tests without external network.
 - `app/src/main/java/dev/trainchat/ui/util/SecureUi.kt` — tracked-clip timestamp is captured from the clip after `setPrimaryClip`, matching platform/shadow behavior on clip updates.
 
-No protocol, crypto, storage format, permission, privacy or notification behavior was changed. No existing test was deleted, ignored or weakened; non-JaCoCo suites (`app/src/androidTest`, Python tool tests, `baselineprofile`) were removed as required by the task scope.
+The coverage pass retained the existing JVM assertions and removed the separate Android instrumentation, Python tooling, and baseline profile suites from its revision.
 
-## Anti-gaming verification
+## Test limitations
 
-- No new JaCoCo excludes/filters on project code, no `@Generated`, no dead code, no reflective private-method coverage as a primary strategy; new tests synchronize on coroutines/state/latches instead of real-time sleeps (the only bounded wait is a 300 ms settle for a background encoder failure path in `QrCodeCoverageTest`).
-- All new tests assert observable behavior (state flows, returned values, exceptions, emitted frames, file contents, rendered UI semantics).
-- CI gate `tools/check_coverage.py` enforces all six counters ≥ 80% and passes on the fresh report in the same CI run as the full test suite.
+Some tests inspect private state through reflection or wait for real sockets, threads and timers. A passing coverage gate measures execution and leaves assertion quality and timing reliability for separate review. CI explicitly supplies an 80% minimum for each of the six counters.
 
 ## Residual uncovered zones
 

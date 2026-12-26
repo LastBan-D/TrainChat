@@ -21,7 +21,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -90,7 +89,6 @@ fun JoinRoomScreen(
     LaunchedEffect(status) {
         if (status == ConnectionStatus.RoomClosed) lastPayload = null
     }
-    var scannerKey by rememberSaveable { mutableIntStateOf(0) }
     val scrollScope = rememberCoroutineScope()
     val ipRequester = remember { BringIntoViewRequester() }
     val codeRequester = remember { BringIntoViewRequester() }
@@ -205,7 +203,6 @@ fun JoinRoomScreen(
                     permissions.cameraGranted
                 ) {
                     JoinQrSection(
-                        scannerKey = scannerKey,
                         onDecoded = { payload ->
                             lastPayload = payload
                             scanError = null
@@ -213,7 +210,6 @@ fun JoinRoomScreen(
                         },
                         onError = { message ->
                             scanError = message ?: badCodeText
-                            scannerKey++
                         },
                         onCameraError = {
                             scanError = cameraUnavailableText

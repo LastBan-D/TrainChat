@@ -100,7 +100,7 @@ internal class ConnectionEstablishment(
         // старых записей истории. Пин привязан к полному signing-id (256 бит),
         // а не к 32-битному UI roomId; SettingsStore сам читает legacy-ключ.
         val storedPin = if (role == Role.GUEST) {
-            dev.trainchat.data.SettingsStore.pinnedHostKey(roomId)
+            withContext(workDispatcher) { dev.trainchat.data.SettingsStore.pinnedHostKey(roomId) }
         } else {
             null
         }
@@ -132,13 +132,16 @@ internal class ConnectionEstablishment(
                 val observed = session.peer.value?.signingKey.orEmpty()
                 // Гонка с закрытием/новой попыткой: устаревшая попытка не
                 // должна писать pin в настройки после смены комнаты.
-                if (!isStillWanted()) throw ConnectionRejectedException("Комната закрыта")
-                val pinned = if (pinnedHostSigningKey != null) {
-                    dev.trainchat.data.SettingsStore.pinHostKey(roomId, observed)
-                } else {
-                    dev.trainchat.data.SettingsStore.pinHostKeyIfAbsent(roomId, observed)
+                val pinned = withContext(workDispatcher) {
+                    if (!isStillWanted()) throw ConnectionRejectedException("Комната закрыта")
+                    if (pinnedHostSigningKey != null) {
+                        dev.trainchat.data.SettingsStore.pinHostKey(roomId, observed, isCurrent = isStillWanted)
+                    } else {
+                        dev.trainchat.data.SettingsStore.pinHostKeyIfAbsent(roomId, observed, isCurrent = isStillWanted)
+                    }
                 }
                 if (!pinned) {
+                    if (!isStillWanted()) throw ConnectionRejectedException("Комната закрыта")
                     throw ConnectionRejectedException("Ключ хоста не совпал с сохранённым для этой комнаты")
                 }
                 awaitGuestWelcome(session, isStillWanted) { attachedGuestSession = it }
@@ -180,7 +183,7 @@ internal class ConnectionEstablishment(
                     return@withLock
                 }
                 val decided = peerApproval.await(
-                    join = JoinRequest(peer = session.peer.value ?: DeviceInfo(role = Role.GUEST, name = "Гость")),
+                    join = JoinRequest(peer = session.peer.value ?: DeviceInfo(role = Role.GUEST, name = "")),
                     state = session.state,
                     timeoutMs = APPROVAL_TIMEOUT_MS,
                 ) {
@@ -251,11 +254,6 @@ internal class ConnectionEstablishment(
         } ?: false
         if (!welcomed) {
             when (val reason = session.peerClosed.value) {
-                // Хост не успел подтвердить: это временная ситуация,
-                // гость должен повторить, а не считать комнату закрытой.
-                CloseReason.ApprovalTimeout ->
-                    throw IOException("Хост не подтвердил подключение вовремя")
-
                 null ->
                     // Хост не ответил вовремя — возможно, проблема сети.
                     throw IOException("Хост не подтвердил подключение")

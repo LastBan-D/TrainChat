@@ -67,22 +67,34 @@ object ImageCompressor {
             } else {
                 oriented
             }
-            var quality = 85
-            while (quality >= 35) {
-                val out = ByteArrayOutputStream()
-                scaled.compress(Bitmap.CompressFormat.JPEG, quality, out)
-                val bytes = out.toByteArray()
-                if (bytes.size <= maxBytes) {
-                    return Base64.encodeToString(bytes, Base64.NO_WRAP)
-                }
-                quality -= 10
+            while (true) {
+                encodeWithinBudget(scaled, maxBytes)?.let { return it }
+                if (scaled.width == 1 && scaled.height == 1) return null
+                val smaller = Bitmap.createScaledBitmap(
+                    scaled,
+                    (scaled.width / 2).coerceAtLeast(1),
+                    (scaled.height / 2).coerceAtLeast(1),
+                    true,
+                )
+                if (scaled !== oriented) scaled.recycle()
+                scaled = smaller
             }
-            return null
         } finally {
             if (scaled !== oriented) scaled.recycle()
             if (oriented !== decoded) oriented.recycle()
             decoded.recycle()
         }
+    }
+
+    private fun encodeWithinBudget(bitmap: Bitmap, maxBytes: Int): String? {
+        val out = ByteArrayOutputStream()
+        for (quality in 85 downTo 35 step 10) {
+            out.reset()
+            if (bitmap.compress(Bitmap.CompressFormat.JPEG, quality, out) && out.size() <= maxBytes) {
+                return Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+            }
+        }
+        return null
     }
 
     private fun sampleSize(width: Int, height: Int, maxSide: Int): Int {
@@ -95,7 +107,9 @@ object ImageCompressor {
     }
 
     private fun applyOrientation(context: Context, uri: Uri, source: Bitmap): Bitmap {
-        val exif = context.contentResolver.openInputStream(uri)?.use { ExifInterface(it) } ?: return source
+        val exif = runCatching {
+            context.contentResolver.openInputStream(uri)?.use { ExifInterface(it) }
+        }.getOrNull() ?: return source
 
         val orientation = exif.getAttributeInt(
             ExifInterface.TAG_ORIENTATION,
@@ -103,6 +117,10 @@ object ImageCompressor {
         )
         val matrix = Matrix()
         when (orientation) {
+            ExifInterface.ORIENTATION_TRANSPOSE, ExifInterface.ORIENTATION_TRANSVERSE -> {
+                matrix.postRotate(if (orientation == ExifInterface.ORIENTATION_TRANSPOSE) 90f else -90f)
+                matrix.postScale(-1f, 1f)
+            }
             ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
             ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
             ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)

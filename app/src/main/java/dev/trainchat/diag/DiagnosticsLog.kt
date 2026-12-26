@@ -58,6 +58,7 @@ object DiagnosticsLog {
             .replace(hardwareAddress, "[MAC]")
             .replace(ipv4Address, "[IP]")
             .replace(labeledPrivateValue, "$1$2[скрыто]")
+        formatter.timeZone = java.util.TimeZone.getDefault()
         lines.addLast("${formatter.format(Date())}  $safeMessage")
         while (lines.size > MAX_LINES) lines.removeFirst()
         _entries.value = lines.toList()

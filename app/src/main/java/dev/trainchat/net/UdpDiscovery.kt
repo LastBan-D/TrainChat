@@ -9,10 +9,12 @@ import java.net.InetSocketAddress
 import java.net.SocketTimeoutException
 import java.security.MessageDigest
 import java.security.SecureRandom
+import java.util.concurrent.TimeUnit
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 
@@ -57,7 +59,8 @@ object UdpDiscovery {
             socket.broadcast = true
             socket.soTimeout = 1_000
             val localBind = bindAddress?.let(InetAddress::getByName)
-            socket.bind(if (localBind == null) InetSocketAddress(port) else InetSocketAddress(localBind, port))
+            // Limited broadcasts are delivered to wildcard listeners.
+            socket.bind(InetSocketAddress(port))
 
             val buffer = ByteArray(MAX_PACKET)
             val safeName = hostName.replace('|', ' ').take(32)
@@ -79,6 +82,7 @@ object UdpDiscovery {
                 // отклонит и повторит запрос), но никогда не подставляем
                 // произвольный адрес.
                 val localAddress = localAddressToward(packet.address) ?: continue
+                if (localBind != null && !localBind.isAnyLocalAddress && localAddress != localBind.hostAddress) continue
                 val reply = buildAnswer(psk, nonce, safeName, localAddress)
 
                 val bytes = reply.toByteArray()
@@ -107,10 +111,12 @@ object UdpDiscovery {
             val broadcast = runCatching { InetAddress.getByName("255.255.255.255") }.getOrNull()
                 ?: return@withContext null
 
-            val deadline = System.currentTimeMillis() + timeoutMs
+            val startedAt = System.nanoTime()
+            val timeoutNanos = TimeUnit.MILLISECONDS.toNanos(timeoutMs)
             var nonce: String? = null
 
-            while (System.currentTimeMillis() < deadline) {
+            while (System.nanoTime() - startedAt < timeoutNanos) {
+                currentCoroutineContext().ensureActive()
                 if (nonce == null) {
                     nonce = newNonce()
                     val query = buildQuery(nonce, psk).toByteArray()

@@ -17,48 +17,34 @@ internal class PreAuthLimiter(
     private val maxTotal: Int = MAX_TOTAL,
     private val maxPerIp: Int = MAX_PER_IP,
 ) {
-    private val activeByIp = mutableMapOf<String, Int>()
-    private var activeTotal = 0
+    class Permit internal constructor(internal val address: String)
 
-    /**
-     * Занять слот подключения с адреса [ip].
-     * @return false, если общий или лимит на адрес исчерпан.
-     */
+    private val active = mutableSetOf<Permit>()
+
+    /** Returns a unique permit for this attempt, or null if either limit is exhausted. */
     @Synchronized
-    fun tryAcquire(ip: String?): Boolean {
+    fun tryAcquire(ip: String?): Permit? {
         val key = ip ?: UNKNOWN_IP
-        val current = activeByIp[key] ?: 0
-        if (activeTotal >= maxTotal) return false
-        if (current >= maxPerIp) return false
-        activeByIp[key] = current + 1
-        activeTotal++
-        return true
+        if (active.size >= maxTotal || active.count { it.address == key } >= maxPerIp) return null
+        return Permit(key).also { active.add(it) }
     }
 
     /** Освободить слот, взятый [tryAcquire]. Повторный вызов безопасен. */
     @Synchronized
-    fun release(ip: String?) {
-        val key = ip ?: UNKNOWN_IP
-        val current = activeByIp[key] ?: return
-        if (current <= 1) {
-            activeByIp.remove(key)
-        } else {
-            activeByIp[key] = current - 1
-        }
-        activeTotal = (activeTotal - 1).coerceAtLeast(0)
+    fun release(permit: Permit) {
+        active.remove(permit)
     }
 
     @Synchronized
-    fun activeCount(): Int = activeTotal
+    fun activeCount(): Int = active.size
 
     @Synchronized
-    fun activeFor(ip: String?): Int = activeByIp[ip ?: UNKNOWN_IP] ?: 0
+    fun activeFor(ip: String?): Int = active.count { it.address == (ip ?: UNKNOWN_IP) }
 
     /** Сброс счётчиков при завершении/перезапуске хостинга (disconnect/reset). */
     @Synchronized
     fun reset() {
-        activeByIp.clear()
-        activeTotal = 0
+        active.clear()
     }
 
     companion object {

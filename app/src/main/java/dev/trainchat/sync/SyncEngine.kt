@@ -18,6 +18,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -85,10 +86,11 @@ class SyncEngine(
 
     /** nonce → момент отправки. Поздний Pong не должен пары с чужим пингом. */
     private val pendingPings = mutableMapOf<Long, Long>()
+    private var nextPingNonce = 0L
 
     /** Момент получения последнего якоря и последнего локального действия. */
     private var anchorReceivedAtNanos: Long = Long.MIN_VALUE
-    private var localChangeAtNanos: Long = Long.MIN_VALUE
+    private val localChangeAtNanos = MutableStateFlow(Long.MIN_VALUE)
 
     /**
      * Гость сам поставил паузу из-за ухода в фон. Пока флаг стоит, якорь
@@ -110,9 +112,9 @@ class SyncEngine(
     fun holdLocalPause() {
         val anchor = _remoteAnchor.value
         val confirmedPause = anchor != null && !anchor.playing
-        if (localChangeAtNanos != Long.MIN_VALUE &&
+        if (localChangeAtNanos.value != Long.MIN_VALUE &&
             confirmedPause &&
-            anchorReceivedAtNanos > localChangeAtNanos
+            anchorReceivedAtNanos > localChangeAtNanos.value
         ) {
             // The host already confirmed the pause after our local action.
             return
@@ -137,7 +139,7 @@ class SyncEngine(
         }
     }
 
-    /** Пинги нужны только во время просмотра — иначе это лишние просыпания радио. */
+    /** Калибровка нужна при просмотре и после локального действия без смещения часов. */
     fun setPlaybackActive(active: Boolean) {
         playbackActive.value = active
     }
@@ -150,9 +152,9 @@ class SyncEngine(
         playbackActive.value = false
         offsets.reset()
         pendingPings.clear()
-        // Keep localPauseHold and localChangeAtNanos across stop()/reconnect:
-        // a local audio pause or action must stay protected from stale anchors
-        // until the host confirms pause/play or the user explicitly plays.
+        // A pause command sent on the old connection may never be applied.
+        // Keep the action timestamp so reconnect still rejects stale anchors.
+        clearLocalPauseHold()
         _remoteAnchor.value = null
         anchorReceivedAtNanos = Long.MIN_VALUE
     }
@@ -178,9 +180,9 @@ class SyncEngine(
     }
 
     /** Гость: попросить хоста выполнить действие. */
-    suspend fun sendCommand(action: PlaybackAction, positionMs: Long) {
-        if (isHost()) return
-        if (positionMs !in 0L..MAX_POSITION_MS) return
+    suspend fun sendCommand(action: PlaybackAction, positionMs: Long): Boolean {
+        if (isHost()) return false
+        if (positionMs !in 0L..MAX_POSITION_MS) return false
         transport.send(
             signCommand(
                 PlaybackCommand(
@@ -190,6 +192,7 @@ class SyncEngine(
                 ),
             ),
         )
+        return true
     }
 
     /**
@@ -198,13 +201,13 @@ class SyncEngine(
      * обратно, пока не придёт новый якорь от хоста.
      */
     fun noteLocalChange() {
-        localChangeAtNanos = clockNanos()
+        localChangeAtNanos.value = clockNanos()
     }
 
     /** Есть якорь, полученный после последнего локального действия. */
     fun anchorIsFresh(): Boolean = !localPauseHold &&
         _remoteAnchor.value != null &&
-        anchorReceivedAtNanos > localChangeAtNanos
+        anchorReceivedAtNanos > localChangeAtNanos.value
 
     /**
      * Гость: посчитать, что делать с текущей позицией.
@@ -284,7 +287,7 @@ class SyncEngine(
                 // clock (localNanos + estimated offset) and discard it; if the
                 // offset is not known yet (or overflows), fail closed after a
                 // local action instead of trusting an unverifiable anchor.
-                if (!isAnchorFreshAfterLocalAction(message.hostTimeNanos, localChangeAtNanos, offsets.offsetNanos())) {
+                if (!isAnchorFreshAfterLocalAction(message.hostTimeNanos, localChangeAtNanos.value, offsets.offsetNanos())) {
                     return
                 }
                 if (localPauseHold && !message.playing) localPauseHold = false
@@ -312,20 +315,22 @@ class SyncEngine(
         }
     }
 
+    private fun needsPing(playing: Boolean, localChange: Long): Boolean = playing ||
+        (localChange != Long.MIN_VALUE && offsets.offsetNanos() == null)
+
     private fun startPinging() {
         pingJob = scope.launch {
-            var nonce = 0L
+            val pingNeeded = combine(playbackActive, localChangeAtNanos, ::needsPing)
             while (true) {
-                // Ждём начала воспроизведения, а не опрашиваем флаг таймером.
-                playbackActive.first { it }
+                pingNeeded.first { it }
 
-                while (playbackActive.value) {
+                while (needsPing(playbackActive.value, localChangeAtNanos.value)) {
+                    val nonce = nextPingNonce++
                     val sentAt = clockNanos()
                     pendingPings[nonce] = sentAt
                     bestEffort {
                         transport.send(Ping(nonce = nonce, sentAtNanos = sentAt))
                     }
-                    nonce++
 
                     // Не копим nonce, если Pong потерялся.
                     if (pendingPings.size > 16) {

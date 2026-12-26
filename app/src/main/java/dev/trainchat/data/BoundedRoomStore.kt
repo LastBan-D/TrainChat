@@ -1,9 +1,11 @@
 package dev.trainchat.data
 
 import dev.trainchat.chat.HistoryLoad
+import dev.trainchat.diag.DiagnosticsLog
 import dev.trainchat.model.ChatMessage
 import dev.trainchat.model.MessageStatus
 import dev.trainchat.model.hasIncompleteImage
+import dev.trainchat.model.isUnreadIncoming
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
@@ -114,14 +116,13 @@ internal class BoundedRoomStore(
      * и именно в этой точке параллельная уборка не должна его удалить.
      */
     private val onStagingCreated: (File) -> Unit = {},
+    private val manifestWriter: AtomicFileWriter = AtomicFileWriter(),
 ) {
     private val json = Json {
         ignoreUnknownKeys = true
         encodeDefaults = true
     }
     private val migrationPendingRooms = mutableSetOf<String>()
-    private val pendingLegacySource = mutableMapOf<String, File>()
-    private val pendingLegacyCount = mutableMapOf<String, Int>()
     private var stagingChecked = false
 
     /** Bounded multi-room index cache: retains recently used rooms (not just one). */
@@ -148,7 +149,11 @@ internal class BoundedRoomStore(
         if (File(dir, MANIFEST + ".bak").exists() || hasRecoverableCopy(File(dir, MANIFEST))) {
             throw IOException("room manifest is unavailable")
         }
-        val legacy = resolveLegacySource(roomId) ?: return HistoryLoad.Empty
+        val legacy = resolveLegacySource(roomId)
+        if (legacy == null) {
+            clearMigrationState(roomId)
+            return HistoryLoad.Empty
+        }
         return importLegacy(roomId, legacy, limit)
     }
 
@@ -159,6 +164,27 @@ internal class BoundedRoomStore(
         readIndexedPage(dir, roomId, limit, beforeCursor)?.let { return it }
         val manifest = readManifestIfPresent(roomId, dir) ?: return HistoryLoad.Empty
         return pageFromManifest(roomId, dir, manifest, limit, beforeSequence = beforeCursor)
+    }
+
+    @Synchronized
+    fun loadRelative(roomId: String, anchorId: String, limit: Int, newer: Boolean): HistoryLoad {
+        require(limit > 0) { "page limit must be positive" }
+        val dir = roomDir(roomId)
+        val manifest = readManifestIfPresent(roomId, dir) ?: return HistoryLoad.Empty
+        val anchor = manifest.entries.indexOfFirst { it.id == anchorId }
+        if (anchor < 0) return HistoryLoad.Empty
+        val from = if (newer) anchor + 1 else (anchor - limit).coerceAtLeast(0)
+        val to = if (newer) from + minOf(limit, manifest.entries.size - from) else anchor
+        if (from == to) return HistoryLoad.Empty
+        val selected = manifest.entries.subList(from, to)
+        return HistoryLoad.Loaded(
+            messages = loadEntries(roomId, dir, selected),
+            oldestCursor = selected.first().seq,
+            hasOlder = from > 0,
+            totalCount = manifest.entries.size,
+            unreadCount = manifest.entries.count { it.unread },
+            hasNewer = to < manifest.entries.size,
+        )
     }
 
     @Synchronized
@@ -183,7 +209,7 @@ internal class BoundedRoomStore(
             oldestCursor = all.firstOrNull()?.let { findSequence(roomId, it.id) },
             hasOlder = false,
             totalCount = all.size,
-            unreadCount = all.count { !it.isMine && !it.isSystem && it.status != MessageStatus.Read },
+            unreadCount = all.count { it.isUnreadIncoming },
         )
     }
 
@@ -214,6 +240,7 @@ internal class BoundedRoomStore(
         val entryPositions = entries.withIndex().associate { (index, entry) -> entry.id to index }.toMutableMap()
         val buckets = mutableMapOf<String, MutableList<StoredMessage>>()
         val dirtyBuckets = mutableSetOf<String>()
+        var committed = false
         val writtenChunks = mutableListOf<String>()
         val newlyWrittenAttachments = mutableListOf<String>()
         val staleAttachmentCandidates = mutableSetOf<String>()
@@ -296,19 +323,24 @@ internal class BoundedRoomStore(
                 if (mapped == null) entry else entry.copy(chunkId = mapped)
             }
             val updated = manifest.copy(entries = finalEntries, nextSequence = nextSequence)
-            if (!writeManifest(dir, updated)) throw IOException("manifest commit failed")
+            if (!writeManifest(dir, updated) { committed = true }) throw IOException("manifest commit failed")
             // Only artifacts known to be replaced by this commit are removed; no
             // whole-directory scan is needed for a single-record append or edit.
-            deleteChunks(dir, remap.keys)
-            deleteUnreferencedAttachments(dir, staleAttachmentCandidates, finalEntries)
+            finishCommit {
+                deleteChunks(dir, remap.keys)
+                deleteUnreferencedAttachments(dir, staleAttachmentCandidates, finalEntries)
+            }
             return true
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled
         } catch (_: Exception) {
-            // Fresh chunk ids are unreferenced by the old manifest; committed old chunks stay intact.
-            deleteChunks(dir, writtenChunks)
-            deleteNewAttachments(dir, newlyWrittenAttachments, oldAttachments)
             return false
+        } finally {
+            if (!committed && !hasPendingManifest(dir)) {
+                // Fresh chunk ids are unreferenced by the old manifest; committed old chunks stay intact.
+                deleteChunks(dir, writtenChunks)
+                deleteNewAttachments(dir, newlyWrittenAttachments, oldAttachments)
+            }
         }
     }
 
@@ -328,6 +360,7 @@ internal class BoundedRoomStore(
         val remainingByChunk = remaining.groupBy { it.chunkId }
         val affected = removed.map { it.chunkId }.toSet()
         val rewritten = mutableMapOf<String, String>()
+        var committed = false
         val newlyWritten = mutableListOf<String>()
         val entries = mutableListOf<IndexEntry>()
         try {
@@ -353,15 +386,20 @@ internal class BoundedRoomStore(
             entries.sortBy { it.seq }
             if (entries.size != remaining.size) throw CiphertextCorruptedException("entry index mismatch")
             val updated = manifest.copy(entries = entries)
-            if (!writeManifest(dir, updated)) throw IOException("manifest commit failed")
-            deleteChunks(dir, affected)
-            deleteUnreferencedAttachments(dir, removed.mapNotNullTo(mutableSetOf()) { it.attachmentFile }, entries)
+            if (!writeManifest(dir, updated) { committed = true }) throw IOException("manifest commit failed")
+            finishCommit {
+                deleteChunks(dir, affected)
+                deleteUnreferencedAttachments(dir, removed.mapNotNullTo(mutableSetOf()) { it.attachmentFile }, entries)
+            }
             return true
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled
         } catch (_: Exception) {
-            deleteChunks(dir, newlyWritten)
             return false
+        } finally {
+            if (!committed && !hasPendingManifest(dir)) {
+                deleteChunks(dir, newlyWritten)
+            }
         }
     }
 
@@ -369,6 +407,7 @@ internal class BoundedRoomStore(
     fun markAllRead(roomId: String): Boolean = markRead(roomId, ids = null)
 
     /** [ids] == null — вся комната; иначе только перечисленные (неполные фото не трогаем). */
+    @Suppress("ThrowsCount")
     @Synchronized
     fun markRead(roomId: String, ids: Set<String>?): Boolean {
         if (roomId in migrationPendingRooms) return false
@@ -386,21 +425,21 @@ internal class BoundedRoomStore(
         if (targets.isEmpty()) return true
         val targetsByChunk = targets.groupBy { it.chunkId }
         val rewritten = mutableMapOf<String, String>()
+        var committed = false
         val newlyWritten = mutableListOf<String>()
         try {
             for ((chunkId, entries) in targetsByChunk) {
                 val targetIds = entries.map { it.id }.toSet()
                 val raw = readChunk(dir, roomId, chunkId).messages
-                var changed = false
+                val missingIds = targetIds.toMutableSet()
                 val updatedMessages = raw.map { stored ->
-                    if (stored.message.id in targetIds) {
-                        changed = true
+                    if (missingIds.remove(stored.message.id)) {
                         stored.copy(message = stored.message.copy(status = MessageStatus.Read))
                     } else {
                         stored
                     }
                 }
-                if (!changed) continue
+                if (missingIds.isNotEmpty()) throw CiphertextCorruptedException("chunk lacks indexed unread messages")
                 val newId = newChunkId()
                 rewritten[chunkId] = newId
                 newlyWritten += newId
@@ -426,14 +465,19 @@ internal class BoundedRoomStore(
                 }
             }
             val updated = manifest.copy(entries = updatedEntries)
-            if (!writeManifest(dir, updated)) throw IOException("manifest commit failed")
-            deleteChunks(dir, rewritten.keys)
+            if (!writeManifest(dir, updated) { committed = true }) throw IOException("manifest commit failed")
+            finishCommit {
+                deleteChunks(dir, rewritten.keys)
+            }
             return true
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled
         } catch (_: Exception) {
-            deleteChunks(dir, newlyWritten)
             return false
+        } finally {
+            if (!committed && !hasPendingManifest(dir)) {
+                deleteChunks(dir, newlyWritten)
+            }
         }
     }
 
@@ -523,6 +567,12 @@ internal class BoundedRoomStore(
         return manifest.entries.count { it.unread }
     }
 
+    @Synchronized
+    fun unreadIncompleteIds(roomId: String): List<String> {
+        val manifest = readManifestIfPresent(roomId, roomDir(roomId)) ?: return emptyList()
+        return manifest.entries.filter { it.unread && it.pendingImage }.map { it.id }
+    }
+
     /** Unread incoming records whose photo is still an incomplete header. */
     @Synchronized
     fun unreadIncompleteCount(roomId: String): Int? {
@@ -537,6 +587,8 @@ internal class BoundedRoomStore(
     @Synchronized
     fun replaceAll(roomId: String, messages: List<ChatMessage>): Boolean {
         if (roomId in migrationPendingRooms) return false
+        val ids = HashSet<String>(messages.size)
+        if (messages.any { !ids.add(it.id) }) return false
         val dir = roomDir(roomId)
         val previous = if (dir.exists()) readManifestIfPresent(roomId, dir) else null
         if (dir.exists() && previous == null && hasQuarantinedManifest(dir)) return false
@@ -545,6 +597,7 @@ internal class BoundedRoomStore(
         ensureDir(dir)
         ensureDir(File(dir, ATTACHMENTS))
         val oldAttachments = previous?.entries?.mapNotNullTo(mutableSetOf()) { it.attachmentFile }.orEmpty()
+        var committed = false
         val newChunkIds = mutableListOf<String>()
         val newAttachments = mutableListOf<String>()
         val attachmentSamples = mutableMapOf<String, String>()
@@ -594,20 +647,20 @@ internal class BoundedRoomStore(
                 if (readAttachment(dir, name) != image) throw IOException("replacement attachment verification failed")
             }
             val manifest = RoomManifest(roomId = roomId, nextSequence = sequence, entries = entries)
-            if (!writeManifest(dir, manifest)) throw IOException("manifest commit failed")
-            cleanupUnreferenced(dir, manifest)
-            if (roomId in migrationPendingRooms && (pendingLegacyCount[roomId] ?: 0) <= messages.size) {
-                pendingLegacySource.remove(roomId)?.let { clearLegacySource(it) }
-                pendingLegacyCount.remove(roomId)
-                migrationPendingRooms.remove(roomId)
+            if (!writeManifest(dir, manifest) { committed = true }) throw IOException("manifest commit failed")
+            finishCommit {
+                cleanupUnreferenced(dir, manifest)
             }
             return true
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled
         } catch (_: Exception) {
-            deleteChunks(dir, newChunkIds)
-            deleteNewAttachments(dir, newAttachments, oldAttachments)
             return false
+        } finally {
+            if (!committed && !hasPendingManifest(dir)) {
+                deleteChunks(dir, newChunkIds)
+                deleteNewAttachments(dir, newAttachments, oldAttachments)
+            }
         }
     }
 
@@ -619,11 +672,15 @@ internal class BoundedRoomStore(
     }
 
     @Synchronized
-    fun clearAll(): Boolean {
+    fun clearAll(rememberDiscarded: (String, Collection<String>) -> Boolean = { _, _ -> true }): Boolean {
         if (!root.exists()) return true
         // null означает ошибку перечисления: пустой список здесь означал бы
         // «очищать нечего» и дал бы ложный успех при сохранившихся данных.
         val children = listFiles(root) ?: return false
+        for (dir in children.filter { ROOM_DIRECTORY.matches(it.name) && !STAGING_DIRECTORY.matches(it.name) }) {
+            val manifest = readManifestForClear(dir) ?: continue
+            if (!rememberDiscarded(manifest.roomId, manifest.entries.map { it.id })) return false
+        }
         var ok = true
         for (child in children) {
             val name = child.name
@@ -633,14 +690,28 @@ internal class BoundedRoomStore(
             if (!deleteRecursively(child)) ok = false
         }
         migrationPendingRooms.clear()
-        pendingLegacySource.clear()
-        pendingLegacyCount.clear()
         manifestCache.clear()
         return ok
     }
 
+    @Suppress("TooGenericExceptionCaught")
+    private fun readManifestForClear(dir: File): RoomManifest? = try {
+        val target = File(dir, MANIFEST)
+        val room = sequenceOf(target, manifestWriter.pending(target))
+            .filter(File::isFile)
+            .mapNotNull(::readPageRoot)
+            .firstOrNull { roomDir(it.roomId) == dir }
+        room?.let { readManifestIfPresent(it.roomId, dir) }
+    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        // Explicit clear also removes histories that cannot be read or recovered.
+        null
+    }
+
     @Suppress("ReturnCount", "ThrowsCount", "TooGenericExceptionCaught", "SwallowedException")
     private fun importLegacy(roomId: String, source: File, limit: Int): HistoryLoad {
+        clearMigrationState(roomId)
         val sourceWriter = if (source == legacyFile) legacyWriter else AtomicFileWriter()
         val target = roomDir(roomId)
         val staging = File(root, "room-${roomDigest(roomId)}.staging-${UUID.randomUUID()}")
@@ -686,7 +757,10 @@ internal class BoundedRoomStore(
                     stagingImport.finish()
                     parsed
                 }
-            } ?: return HistoryLoad.Empty
+            } ?: run {
+                deleteRecursively(staging)
+                return HistoryLoad.Empty
+            }
             if (document.roomId != roomId) throw LegacyRoomMismatchException()
             if (target.exists()) {
                 // Another process or an earlier incomplete attempt created the active directory.
@@ -755,8 +829,6 @@ internal class BoundedRoomStore(
             // The legacy source is still authoritative until a later migration
             // commits. Keep mutations disabled instead of reporting false success.
             migrationPendingRooms += roomId
-            pendingLegacySource[roomId] = source
-            pendingLegacyCount[roomId] = document.messageCount
             HistoryLoad.Loaded(
                 messages = messages,
                 migrationPending = true,
@@ -765,7 +837,7 @@ internal class BoundedRoomStore(
                 oldestCursor = null,
                 hasOlder = false,
                 totalCount = document.messageCount,
-                unreadCount = messages.count { !it.isMine && !it.isSystem && it.status != MessageStatus.Read },
+                unreadCount = messages.count { it.isUnreadIncoming },
             )
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled
@@ -782,8 +854,6 @@ internal class BoundedRoomStore(
 
     private fun clearMigrationState(roomId: String) {
         migrationPendingRooms.remove(roomId)
-        pendingLegacySource.remove(roomId)
-        pendingLegacyCount.remove(roomId)
     }
 
     /** Writes chunks and attachments into staging, verifying each stored artifact before continuing. */
@@ -793,6 +863,7 @@ internal class BoundedRoomStore(
         private val dir: File,
     ) {
         private val entries = mutableListOf<IndexEntry>()
+        private val messageIds = mutableSetOf<String>()
         private var sequence = 0L
         private var chunkId = newChunkId()
         private val chunk = mutableListOf<StoredMessage>()
@@ -801,6 +872,9 @@ internal class BoundedRoomStore(
             private set
 
         fun append(message: ChatMessage) {
+            count++
+            // Legacy snapshots with duplicate IDs cannot form a valid index.
+            if (!messageIds.add(message.id)) return
             try {
                 val stored = storeMessage(dir, message, mutableListOf(), emptySet())
                 val attachment = stored.attachmentFile
@@ -816,7 +890,6 @@ internal class BoundedRoomStore(
                 chunk += stored
                 chunkPayload += estimate
                 entries += entryFor(message, sequence++, chunkId, stored.attachmentFile)
-                count++
             } catch (failure: Exception) {
                 throw StagingFailureException(failure)
             } catch (failure: OutOfMemoryError) {
@@ -888,7 +961,8 @@ internal class BoundedRoomStore(
 
     @Suppress("TooGenericExceptionCaught") // Classification of cipher/provider failures must not swallow corruption.
     private fun readPageRoot(file: File): RoomManifest? = try {
-        json.decodeFromString<RoomManifest>(cipher.decrypt(file.readBytes()).toString(Charsets.UTF_8))
+        val path = artifactPath(checkNotNull(file.parentFile), MANIFEST)
+        json.decodeFromString<RoomManifest>(cipher.decryptArtifact(path, file.readBytes()).toString(Charsets.UTF_8))
     } catch (_: SerializationException) {
         null // Let the recoverable reader handle the primary and sidecars.
     } catch (error: Throwable) {
@@ -980,9 +1054,9 @@ internal class BoundedRoomStore(
         }
         val target = File(dir, MANIFEST)
         if (!hasRecoverableCopy(target)) return null
-        val manifest = AtomicFileWriter().readRecoverable(target) { candidate ->
+        val manifest = manifestWriter.readRecoverable(target) { candidate ->
             val bytes = candidate.readBytes()
-            val plain = cipher.decrypt(bytes).toString(Charsets.UTF_8)
+            val plain = cipher.decryptArtifact(artifactPath(dir, MANIFEST), bytes).toString(Charsets.UTF_8)
             val stored = try {
                 json.decodeFromString<RoomManifest>(plain)
             } catch (_: SerializationException) {
@@ -1036,7 +1110,7 @@ internal class BoundedRoomStore(
     private fun readIndexShard(dir: File, roomId: String, reference: IndexShardRef): List<IndexEntry> {
         val file = File(dir, "index-${reference.id}.enc")
         RoomStoreDiagnostics.indexShardRead()
-        val plaintext = cipher.decrypt(file.readBytes())
+        val plaintext = cipher.decryptArtifact(artifactPath(dir, file.name), file.readBytes())
         if (sha256Hex(plaintext) != reference.sha256) throw CiphertextCorruptedException("room index shard digest mismatch")
         val shard = try {
             json.decodeFromString<StoredIndexShard>(plaintext.toString(Charsets.UTF_8))
@@ -1069,11 +1143,11 @@ internal class BoundedRoomStore(
     }
 
     @Suppress("ThrowsCount")
-    private fun writeManifest(dir: File, manifest: RoomManifest): Boolean {
+    private fun writeManifest(dir: File, manifest: RoomManifest, onCommitted: () -> Unit = {}): Boolean {
         val createdShards = mutableListOf<File>()
-        var rootCommitted = false
-        try {
-            val oldRefs = manifest.indexShards.associateBy { it.bucket }
+        val oldRefs = manifest.indexShards.associateBy { it.bucket }
+        val hadPendingManifest = hasPendingManifest(dir)
+        val root = try {
             val oldEntries = manifestCache[roomDigest(manifest.roomId)]?.entries.orEmpty()
                 .groupBy { it.seq / INDEX_ENTRIES_PER_SHARD }
             val refs = manifest.entries.groupBy { it.seq / INDEX_ENTRIES_PER_SHARD }
@@ -1092,40 +1166,57 @@ internal class BoundedRoomStore(
                     } else {
                         val id = newChunkId()
                         val target = File(dir, "index-$id.enc")
-                        val encrypted = cipher.encrypt(payload)
+                        val encrypted = cipher.encryptArtifact(artifactPath(dir, target.name), payload)
                         if (!AtomicFileWriter().writeAtomic(target, encrypted)) throw IOException("index shard write failed")
                         createdShards += target
                         RoomStoreDiagnostics.indexShardWritten()
                         IndexShardRef(bucket, id, entries.size, digest, entries.count { it.unread })
                     }
                 }
-            val root = manifest.copy(
+            val updatedRoot = manifest.copy(
                 schemaVersion = SHARDED_ROOM_SCHEMA_VERSION,
                 entries = emptyList(),
                 indexShards = refs,
             )
-            val bytes = cipher.encrypt(json.encodeToString(root).toByteArray(Charsets.UTF_8))
-            if (!AtomicFileWriter().writeAtomic(File(dir, MANIFEST), bytes)) throw IOException("manifest commit failed")
-            rootCommitted = true
-            RoomStoreDiagnostics.manifestWritten()
-            val newIds = refs.mapTo(mutableSetOf()) { "index-${it.id}.enc" }
-            oldRefs.values.forEach { old ->
-                val name = "index-${old.id}.enc"
-                if (name !in newIds) deleteWithSidecars(File(dir, name))
-            }
-            if (".staging-" !in dir.name) {
-                cacheManifest(root.copy(entries = manifest.entries))
-            }
-            return true
+            val bytes = cipher.encryptArtifact(artifactPath(dir, MANIFEST), json.encodeToString(updatedRoot).toByteArray(Charsets.UTF_8))
+            if (!manifestWriter.writeAtomic(File(dir, MANIFEST), bytes)) throw IOException("manifest commit failed")
+            updatedRoot
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            if (!hasPendingManifest(dir)) createdShards.forEach(::deleteWithSidecars)
             throw cancelled
         } catch (_: Exception) {
-            // Root was not committed: drop freshly written shard files so they
-            // cannot accumulate as orphans. If the root write itself reported
-            // failure after replacement, keep nothing referenced by it only:
-            // rootCommitted distinguishes that case.
-            if (!rootCommitted) createdShards.forEach(::deleteWithSidecars)
+            if (!hasPendingManifest(dir)) createdShards.forEach(::deleteWithSidecars)
             return false
+        }
+
+        // From here even cancellation during cleanup must preserve the new snapshot.
+        onCommitted()
+        val committed = root.copy(entries = manifest.entries)
+        val staging = ".staging-" in dir.name
+        if (!staging) cacheManifest(committed)
+        RoomStoreDiagnostics.manifestWritten()
+        finishCommit {
+            if (hadPendingManifest && !staging) cleanupUnreferenced(dir, committed)
+            val newIds = root.indexShards.mapTo(mutableSetOf()) { it.id }
+            oldRefs.values.forEach { old ->
+                if (old.id !in newIds) deleteWithSidecars(File(dir, "index-${old.id}.enc"))
+            }
+        }
+        return true
+    }
+
+    // A recoverable root can reference fresh shards, chunks and attachments even
+    // when the final rename failed. Keep its artifacts until the next successful commit.
+    private fun hasPendingManifest(dir: File): Boolean = !Files.notExists(manifestWriter.pending(File(dir, MANIFEST)).toPath())
+
+    @Suppress("TooGenericExceptionCaught", "SwallowedException")
+    private inline fun finishCommit(cleanup: () -> Unit) {
+        try {
+            cleanup()
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            DiagnosticsLog.add("история чата: ошибка уборки после записи (${error.javaClass.simpleName})")
         }
     }
 
@@ -1135,7 +1226,7 @@ internal class BoundedRoomStore(
         val file = File(dir, "chunk-$chunkId.enc")
         RoomStoreDiagnostics.chunkRead()
         val bytes = file.readBytes()
-        val plain = cipher.decrypt(bytes).toString(Charsets.UTF_8)
+        val plain = cipher.decryptArtifact(artifactPath(dir, file.name), bytes).toString(Charsets.UTF_8)
         val chunk = try {
             json.decodeFromString<StoredChunk>(plain)
         } catch (_: SerializationException) {
@@ -1154,7 +1245,7 @@ internal class BoundedRoomStore(
         if (!validChunkId(chunkId)) throw IOException("invalid generated chunk id")
         ensureDir(dir)
         val chunk = StoredChunk(roomId = roomId, messages = messages)
-        val bytes = cipher.encrypt(json.encodeToString(chunk).toByteArray(Charsets.UTF_8))
+        val bytes = cipher.encryptArtifact(artifactPath(dir, "chunk-$chunkId.enc"), json.encodeToString(chunk).toByteArray(Charsets.UTF_8))
         if (!AtomicFileWriter().writeAtomic(File(dir, "chunk-$chunkId.enc"), bytes)) {
             throw IOException("chunk write failed")
         }
@@ -1174,7 +1265,7 @@ internal class BoundedRoomStore(
         val target = File(File(dir, ATTACHMENTS), name)
         val existed = target.exists() || File(target.parentFile, target.name + ".tmp").exists()
         if (!target.exists()) {
-            val bytes = cipher.encrypt(image.toByteArray(Charsets.UTF_8))
+            val bytes = cipher.encryptArtifact(artifactPath(dir, "$ATTACHMENTS/$name"), image.toByteArray(Charsets.UTF_8))
             if (!AtomicFileWriter().writeAtomic(target, bytes)) throw IOException("attachment write failed")
             RoomStoreDiagnostics.attachmentWritten()
             if (!existed) newlyWrittenAttachments += name
@@ -1187,7 +1278,11 @@ internal class BoundedRoomStore(
         val file = File(File(dir, ATTACHMENTS), name)
         RoomStoreDiagnostics.attachmentRead()
         val bytes = file.readBytes()
-        return cipher.decrypt(bytes).toString(Charsets.UTF_8)
+        val plaintext = cipher.decryptArtifact(artifactPath(dir, "$ATTACHMENTS/$name"), bytes)
+        if (name != "att-${sha256Hex(plaintext)}.enc") {
+            throw CiphertextCorruptedException("attachment digest mismatch")
+        }
+        return plaintext.toString(Charsets.UTF_8)
     }
 
     private fun encodedEstimate(message: ChatMessage): Int = message.text.length + (message.imageBase64?.length ?: 0) + 256
@@ -1203,7 +1298,7 @@ internal class BoundedRoomStore(
         chunkId = chunkId,
         unread = !message.isMine &&
             !message.isSystem &&
-            (message.status != MessageStatus.Read || message.hasIncompleteImage),
+            (message.isUnreadIncoming || (message.hasIncompleteImage && message.status == MessageStatus.Read)),
         mine = message.isMine,
         failed = message.isMine && message.status == MessageStatus.Failed,
         sending = message.isMine && message.status == MessageStatus.Sending,
@@ -1350,6 +1445,9 @@ internal class BoundedRoomStore(
             throw IOException("cannot create ${directory.name}")
         }
     }
+
+    // A staged room is renamed on commit. Sidecars likewise authenticate as their final target.
+    private fun artifactPath(dir: File, name: String): String = "${dir.name.substringBefore(".staging-")}/$name"
 
     private fun roomDir(roomId: String): File = File(root, "room-${roomDigest(roomId)}")
 

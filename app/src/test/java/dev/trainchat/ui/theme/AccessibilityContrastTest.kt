@@ -42,9 +42,11 @@ class AccessibilityContrastTest {
     }
 
     @Test
-    fun `player top bar white text remains readable over a white video frame`() {
-        val worstCaseScrim = Color.Black.copy(alpha = 0.92f).compositeOver(Color.White)
-        assertTrue(contrastRatio(worstCaseScrim, Color.White) >= 4.5)
+    fun `player overlay white text remains readable over a white video frame`() {
+        listOf(PlayerTopBarScrim, PlayerControlsScrim).forEach { scrim ->
+            val background = scrim.compositeOver(Color.White)
+            assertTrue("scrim $scrim", contrastRatio(background, Color.White) >= 4.5)
+        }
     }
 
     private fun contrastRatio(first: Color, second: Color): Double {

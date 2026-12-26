@@ -15,6 +15,7 @@ import dev.trainchat.proto.MediaInfo
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.job
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -220,12 +221,13 @@ class MovieSelectionCoordinatorCoverageTest {
 
         coordinator.selectLibraryMovie(uri, "A", MediaInfo(name = "A", sha256 = "old-hash"), "rev-1")
         runCurrent()
-        assertTrue(MovieSelectionStore.accessLost.value)
+        assertFalse(MovieSelectionStore.accessLost.value)
         assertNull(MovieSelectionStore.uri.value)
         assertEquals(0, reads)
 
         context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
         coordinator.selectLibraryMovie(uri, "A", MediaInfo(name = "A", sha256 = "old-hash"), "rev-1")
+        MovieSelectionStore.uri.first { it == uri }
         runCurrent()
         assertEquals(1, reads)
         assertNull("cached hash must be cleared before revalidation", MediaLibraryStore.movies.value.single().sha256)
@@ -289,7 +291,8 @@ class MovieSelectionCoordinatorCoverageTest {
         val coordinator = coordinator(inspectFile = { null })
 
         coordinator.restoreLastMovie()
-        MovieSelectionStore.accessLost.first { it }
+        coroutineContext.job.children.toList().forEach { it.join() }
+        assertFalse(MovieSelectionStore.accessLost.value)
         runCurrent()
 
         assertNull(SettingsStore.movieUri)
@@ -347,23 +350,25 @@ class MovieSelectionCoordinatorCoverageTest {
     fun `selectPickedMovie clears selection when unavailable and nothing was selected`() = runTest {
         val missingUri = Uri.parse("content://com.example.documents/document/first-missing")
         val coordinator = coordinator(inspectFile = { null })
+        var selected = false
 
-        coordinator.selectPickedMovie(missingUri)
+        coordinator.selectPickedMovie(missingUri) { selected = true }
         MovieSelectionStore.probing.first { !it }
         runCurrent()
 
         assertNull(MovieSelectionStore.uri.value)
         assertNull(SettingsStore.movieUri)
         assertFalse(MovieSelectionStore.probing.value)
+        assertFalse(selected)
     }
 
     @Test
-    fun `releaseGrantUnlessSelected marks lost access on selection store`() = runTest {
+    fun `releaseGrantUnlessSelected ignores a revoked file without selection`() = runTest {
         val uri = Uri.parse("content://com.example.documents/document/revoked")
         MediaLibraryStore.add(LibraryMovie(uri.toString(), "Revoked", accessLost = true))
         coordinator().releaseGrantUnlessSelected(uri.toString())
 
-        assertTrue(MovieSelectionStore.accessLost.value)
+        assertFalse(MovieSelectionStore.accessLost.value)
     }
 
     @Test

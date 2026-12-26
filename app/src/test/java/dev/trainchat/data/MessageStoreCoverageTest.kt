@@ -35,41 +35,12 @@ class MessageStoreCoverageTest {
     @Before
     fun setUp() {
         DiagnosticsLog.clear()
-        resetSaveFailureThrottle()
     }
 
     @After
     fun tearDown() {
         DiagnosticsLog.clear()
-        resetSaveFailureThrottle()
         folder.root.deleteRecursively()
-    }
-
-    @Suppress("NestedBlockDepth")
-    private fun resetSaveFailureThrottle() {
-        val classes = listOfNotNull(
-            EncryptedMessageStore::class.java,
-            runCatching { Class.forName("dev.trainchat.data.EncryptedMessageStore\$Companion") }.getOrNull(),
-        )
-        for (clazz in classes) {
-            val instance = runCatching {
-                clazz.getDeclaredField("INSTANCE").apply { isAccessible = true }.get(null)
-            }.getOrNull()
-            for (field in clazz.declaredFields) {
-                if (field.name == "lastSaveErrorLogAt" || field.name == "suppressedSaveErrors") {
-                    field.isAccessible = true
-                    val isStatic = java.lang.reflect.Modifier.isStatic(field.modifiers)
-                    val target = if (isStatic) null else instance
-                    if (isStatic || target != null) {
-                        when (field.type) {
-                            Long::class.javaPrimitiveType -> field.setLong(target, 0L)
-                            Int::class.javaPrimitiveType -> field.setInt(target, 0)
-                            else -> Unit
-                        }
-                    }
-                }
-            }
-        }
     }
 
     private fun message(
@@ -102,6 +73,7 @@ class MessageStoreCoverageTest {
         var legacyFormat = false
         var resetKeyCalls = 0
         var encryptCalls = 0
+        var decryptCalls = 0
 
         override fun encrypt(plain: ByteArray): ByteArray {
             encryptCalls += 1
@@ -110,6 +82,7 @@ class MessageStoreCoverageTest {
         }
 
         override fun decrypt(bytes: ByteArray): ByteArray {
+            decryptCalls++
             failDecryptWith?.let { throw it }
             if (bytes.isEmpty() || bytes[0] != key) throw AEADBadTagException("bad ciphertext")
             return bytes.copyOfRange(1, bytes.size)
@@ -335,6 +308,9 @@ class MessageStoreCoverageTest {
         val store = store(cipher, boundedDir = roomDirectory)
 
         assertEquals(HistoryLoad.Error, store.loadOutcome("room-a"))
+        cipher.failDecryptWith = null
+        val reads = cipher.decryptCalls
+        assertTrue(reads > 0)
         assertFalse(store.save("room-a", listOf(message("new"))))
         assertFalse(store.upsertMessages("room-a", listOf(message("new"))))
         assertFalse(store.deleteMessages("room-a", setOf("old")))
@@ -345,6 +321,10 @@ class MessageStoreCoverageTest {
         assertEquals(emptyList<Pair<String, String>>(), store.findReadReceiptTargets("room-a"))
         assertNull(store.unreadCount("room-a"))
         assertNull(store.unreadIncompleteCount("room-a"))
+        assertEquals(reads, cipher.decryptCalls)
+        assertEquals(0, cipher.encryptCalls)
+        assertEquals(listOf(message("seed")), store.load("room-a"))
+        assertTrue(cipher.decryptCalls > reads)
     }
 
     @Test

@@ -146,7 +146,11 @@ class ReplyReceiverBranchCoverageTest {
     @Test
     fun `dispatch cancels any notification when no instance was tracked and finishes on throw`() {
         showNotification()
+        val previous = shadowOf(manager).getAllNotifications().single()
+        val id = manager.activeNotifications.single().id
         ChatNotifier.cancel(context)
+        manager.notify(id, previous)
+        assertEquals(1, shadowOf(manager).getAllNotifications().size)
         assertNull(ChatNotifier.currentInstance())
         var finished = 0
         dispatchNotificationReply(
@@ -159,6 +163,7 @@ class ReplyReceiverBranchCoverageTest {
             finish = { finished++ },
         )
         assertEquals(1, finished)
+        assertTrue(shadowOf(manager).getAllNotifications().isEmpty())
 
         showNotification()
         var throwFinished = 0

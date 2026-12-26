@@ -37,6 +37,7 @@ class MediaReadinessTrackerBranchCoverageTest {
         tracker.onMediaItemTransition(7L, "any")
 
         val request = checkNotNull(tracker.submit(7L, "content://video/a", 1L))
+        assertEquals(request, tracker.submittedRequest(7L))
         tracker.onPlayerError(7L)
         assertTrue(tracker.hasFailed(7L))
         tracker.retirePlayer(7L)
@@ -45,7 +46,7 @@ class MediaReadinessTrackerBranchCoverageTest {
         tracker.retirePlayer(99L)
         assertNull(tracker.submit(7L, "content://video/a", 1L))
         assertNull(tracker.submittedRequest(7L))
-        assertNull(request.takeIf { tracker.hasFailed(7L) })
+        assertFalse(tracker.hasFailed(request.playerToken))
     }
 
     @Test

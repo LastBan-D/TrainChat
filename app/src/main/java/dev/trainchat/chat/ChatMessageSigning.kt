@@ -55,10 +55,10 @@ internal class ChatMessageSigning(
         )
     }
 
-    suspend fun sign(message: ChatAck): ChatAck = withContext(signingDispatcher) {
+    suspend fun sign(message: ChatAck, forRoom: String = roomId()): ChatAck = withContext(signingDispatcher) {
         message.copy(
             senderKey = identity.publicKeyBase64(),
-            signature = identity.sign(canonicalPayload(roomId(), message)),
+            signature = identity.sign(canonicalPayload(forRoom, message)),
         )
     }
 

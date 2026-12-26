@@ -53,13 +53,13 @@ TrainChat supports Russian and English, with Russian as the fallback. On Android
 ## Compatibility
 
 - `minSdk 31` — Android 12 or later; `targetSdk 36`.
-- Checked on Android API 31 and 36 AVDs. APIs 32–35 and physical devices were not covered by this acceptance run.
+- Earlier acceptance runs used Android API 31 and 36 AVDs. Repeat device checks on the release commit. APIs 32–35 and physical devices were not covered by this acceptance run.
 - Automatic discovery on a shared network is incompatible between versions 2.3.2 and 2.3.3. Update both devices; entering the host address manually works.
 - Protocol 2.4 is incompatible with the published 2.3.3 release. Both devices must be updated for a 2.4 room.
 
 ## Release and maintenance
 
-TrainChat 2.4.2 (38) is the final planned bug-fix update. Active development ends with this release. Users should expect no further routine fixes. GitHub Releases is the sole distribution channel. The 2.4.2 candidate is ready for release after local verification and the owner's removal of the R-03 signed-artifact gate; 2.4.1 (37) is the current published release. Under the owner decision of 2026-12-23, hosted CI and CodeQL Kotlin analysis are recommended post-release checks for 2.4.2 and remain gates for future releases, not blockers for the 2.4.2 tag. See the [2.4.2 release notes](docs/releases/2.4.2.md) for fixes, compatibility and verification status.
+TrainChat 2.4.2 (38) is the final planned bug-fix update. Active development ends with this release. Users should expect no further routine fixes. GitHub Releases is the sole distribution channel. The revised 2.4.2 candidate is undergoing verification after the December 25 review; 2.4.1 (37) is the current published release. Under the owner decision of 2026-12-23, hosted CI and CodeQL Kotlin analysis are recommended post-release checks for 2.4.2 and remain gates for future releases, not blockers for the 2.4.2 tag. See the [2.4.2 release notes](docs/releases/2.4.2.md) for fixes, compatibility and verification status.
 
 To update from 2.4.1, install the signed APK from the [latest GitHub release](https://github.com/LastBan-D/TrainChat/releases/latest) over the existing installation. Android verifies the shared signing certificate. Use compatible 2.4.x versions and the same local video on both devices.
 

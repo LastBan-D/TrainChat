@@ -191,7 +191,7 @@ def before(args):
     return record
 
 
-def finish(args):
+def finish(args, *, build_mode="manual"):
     record = json.loads(args.record.read_text(encoding="utf-8"))
     validate_header(record)
     commit = require_clean_checkout()
@@ -215,6 +215,7 @@ def finish(args):
         artifacts["debug_app"] = fresh_artifact(args.debug_app, started_at, finished_at)
         artifacts["debug_tests"] = fresh_artifact(args.debug_tests, started_at, finished_at)
     record["artifacts"] = artifacts
+    record["build_mode"] = build_mode
     record["finished_at"] = finished_dt.isoformat()
     validate_completed_record(record)
     write_record(args.record, record)
@@ -250,8 +251,7 @@ def build(args):
         aab=outputs / "bundle/release/app-release.aab", mapping=outputs / "mapping/release/mapping.txt",
         debug_app=outputs / "apk/debug/app-debug.apk",
         debug_tests=outputs / "apk/androidTest/debug/app-debug-androidTest.apk",
-    ))
-    record["build_mode"] = "isolated-gradle"
+    ), build_mode="isolated-gradle")
     write_record(output, record)
     return record
 

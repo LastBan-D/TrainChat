@@ -417,7 +417,7 @@ class ScreensStateBranchesTest {
 
     @Test
     fun `library shows empty state and search reset`() {
-        val holder = LibraryStateHolder(FakeConnectionStateView(), {}, {}, {})
+        val holder = LibraryStateHolder(FakeConnectionStateView(), {}, {}, { _, _ -> })
         compose.setContent { TrainChatTheme { LibraryScreen(onOpenPlayer = {}, state = holder) } }
 
         compose.onNodeWithText(str(R.string.lib_empty_title)).assertIsDisplayed()
@@ -452,7 +452,7 @@ class ScreensStateBranchesTest {
             ),
         )
         MediaLibraryStore.addAll(movies)
-        val holder = LibraryStateHolder(FakeConnectionStateView(), {}, {}, {})
+        val holder = LibraryStateHolder(FakeConnectionStateView(), {}, {}, { _, _ -> })
 
         compose.setContent { TrainChatTheme { LibraryScreen(onOpenPlayer = { openedPlayer = true }, state = holder) } }
         compose.onNodeWithText("Матрица").assertIsDisplayed()
@@ -470,7 +470,7 @@ class ScreensStateBranchesTest {
     @Test
     fun `library search filters movies by case insensitive name`() {
         MediaLibraryStore.addAll(listOf(LibraryMovie(uri = "content://movie/3", name = "Терминатор", addedAt = 10L)))
-        val holder = LibraryStateHolder(FakeConnectionStateView(), {}, {}, {})
+        val holder = LibraryStateHolder(FakeConnectionStateView(), {}, {}, { _, _ -> })
 
         compose.setContent { TrainChatTheme { LibraryScreen(onOpenPlayer = {}, state = holder) } }
         compose.onNodeWithText(str(R.string.lib_search_hint)).performTextInput("терм")

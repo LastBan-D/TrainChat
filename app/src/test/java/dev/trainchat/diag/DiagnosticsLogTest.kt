@@ -13,6 +13,20 @@ class DiagnosticsLogTest {
         DiagnosticsLog.clear()
     }
 
+    @Test
+    fun timestampsFollowTimezoneChanges() {
+        val original = java.util.TimeZone.getDefault()
+        try {
+            java.util.TimeZone.setDefault(java.util.TimeZone.getTimeZone("UTC"))
+            val first = masked("one").take(2).toInt()
+            java.util.TimeZone.setDefault(java.util.TimeZone.getTimeZone("GMT+05:00"))
+            val second = masked("two").take(2).toInt()
+            assertTrue((second - first + 24) % 24 in 5..6)
+        } finally {
+            java.util.TimeZone.setDefault(original)
+        }
+    }
+
     private fun masked(message: String): String {
         DiagnosticsLog.clear()
         DiagnosticsLog.add(message)

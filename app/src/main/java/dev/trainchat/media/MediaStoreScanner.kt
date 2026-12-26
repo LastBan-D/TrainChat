@@ -31,8 +31,8 @@ object MediaStoreScanner {
         } else {
             emptySet()
         }
+        withContext(Dispatchers.IO) { MediaLibraryStore.reconcileScan(found, stale) }
         MediaLibraryStore.refreshAccessState()
-        MediaLibraryStore.reconcileScan(found, stale)
         return found.isNotEmpty()
     }
 
@@ -94,7 +94,8 @@ object MediaStoreScanner {
 
                     while (cursor.moveToNext() && found.size < limit) {
                         val id = cursor.getLong(idIndex)
-                        val name = resolveMovieName(context, cursor.getString(nameIndex))
+                        val displayName = cursor.getString(nameIndex)
+                        val name = resolveMovieName(context, displayName)
                         val uri = ContentUris.withAppendedId(collection, id)
                         val size = cursor.getLong(sizeIndex).takeIf { it > 0 }
                         val modified = if (modifiedIndex >= 0 && !cursor.isNull(modifiedIndex)) {
@@ -111,6 +112,7 @@ object MediaStoreScanner {
                         found += LibraryMovie(
                             uri = uri.toString(),
                             name = name,
+                            fallbackName = displayName.isNullOrBlank(),
                             durationMs = cursor.getLong(durationIndex).takeIf { it > 0 },
                             sizeBytes = size,
                             addedAt = cursor.getLong(addedIndex) * 1_000L,

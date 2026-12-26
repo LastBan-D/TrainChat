@@ -4,6 +4,7 @@ import org.gradle.testing.jacoco.plugins.JacocoTaskExtension
 
 plugins {
     alias(libs.plugins.android.application)
+    alias(libs.plugins.androidx.baselineprofile)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.kotlin.serialization)
     alias(libs.plugins.ktlint)
@@ -87,6 +88,7 @@ android {
         targetSdk = 36
         versionCode = 38
         versionName = "2.4.2"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
     signingConfigs {
@@ -112,6 +114,7 @@ android {
             applicationIdSuffix = ".debug"
             versionNameSuffix = "-dev"
             enableUnitTestCoverage = true
+            enableAndroidTestCoverage = true
         }
         release {
             // G: R8 + shrinkResources. Правила — в proguard-rules.pro;
@@ -182,6 +185,10 @@ android {
         buildConfig = true
     }
 
+    baselineProfile {
+        saveInSrc = true
+    }
+
     testCoverage {
         jacocoVersion = libs.versions.jacoco.get()
     }
@@ -214,10 +221,17 @@ dependencies {
     implementation(libs.androidx.media3.session)
     implementation(libs.androidx.media3.ui)
     implementation(libs.androidx.profileinstaller)
+    baselineProfile(project(":baselineprofile"))
 
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)
     testImplementation(libs.androidx.compose.ui.test.junit4)
     testImplementation(libs.robolectric)
     debugImplementation(libs.androidx.compose.ui.test.manifest)
+
+    androidTestImplementation(platform(libs.androidx.compose.bom))
+    androidTestImplementation(libs.androidx.test.ext.junit)
+    androidTestImplementation(libs.androidx.test.runner)
+    androidTestImplementation(libs.androidx.test.uiautomator)
+    androidTestImplementation(libs.androidx.compose.ui.test.junit4)
 }

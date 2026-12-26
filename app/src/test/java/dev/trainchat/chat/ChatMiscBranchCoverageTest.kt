@@ -162,6 +162,13 @@ class ChatMiscBranchCoverageTest {
     }
 
     private class MinimalStore : MessageStore {
+        var savedPending: Pair<String, List<ChatMessage>>? = null
+
+        override fun savePending(roomId: String, messages: List<ChatMessage>): Boolean {
+            savedPending = roomId to messages
+            return super.savePending(roomId, messages)
+        }
+
         override fun load(roomId: String): List<ChatMessage> = emptyList()
         override fun save(roomId: String, messages: List<ChatMessage>): Boolean = true
         override fun clear(): Boolean = true
@@ -211,7 +218,9 @@ class ChatMiscBranchCoverageTest {
         val store = MinimalStore()
         assertEquals(PendingChanges(), store.loadPendingChanges("room-a"))
         assertTrue(store.loadPending("room-a").orEmpty().isEmpty())
-        assertFalse(store.savePendingChanges("room-a", PendingChanges(messages = listOf(msg("p1")))))
+        val changes = PendingChanges(messages = listOf(msg("p1")), readIds = setOf("p2"), deletedIds = setOf("p3"))
+        assertFalse(store.savePendingChanges("room-a", changes))
+        assertEquals("room-a" to changes.messages, store.savedPending)
         assertTrue(store.clearPending("room-a"))
     }
 

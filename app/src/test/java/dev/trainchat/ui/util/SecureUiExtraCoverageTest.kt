@@ -139,10 +139,9 @@ class SecureUiExtraCoverageTest {
         clearSensitiveClipboardIfMatches(context, "one")
         assertNull("matching tracked clip must be cleared", manager.primaryClip)
 
-        // activeSensitiveClip is now null; matching clip must still be cleared.
         manager.setPrimaryClip(ClipData.newPlainText(label, "two"))
         clearSensitiveClipboardIfMatches(context, "two")
-        assertNull("matching clip without active record must be cleared", manager.primaryClip)
+        assertEquals("two", manager.primaryClip?.getItemAt(0)?.text)
 
         // Newer active clip with another text must survive older clipping.
         copySensitiveClipboard(context, "alpha", clearAfterMs = 600_000)
@@ -150,11 +149,11 @@ class SecureUiExtraCoverageTest {
         val betaClip = manager.primaryClip!!
         manager.setPrimaryClip(ClipData.newPlainText(label, "alpha"))
         clearSensitiveClipboardIfMatches(context, "alpha")
-        assertNull(manager.primaryClip)
+        assertEquals("alpha", manager.primaryClip?.getItemAt(0)?.text)
 
         manager.setPrimaryClip(betaClip)
         clearSensitiveClipboardOnBackground(context)
-        assertNull("active beta clip must remain tracked after clearing alpha", manager.primaryClip)
+        assertNotNull("a restored clip is no longer tracked after it was replaced", manager.primaryClip)
     }
 
     @Test

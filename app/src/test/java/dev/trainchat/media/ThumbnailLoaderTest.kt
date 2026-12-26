@@ -52,8 +52,10 @@ class ThumbnailLoaderTest {
         }
         val a = Uri.parse("content://test/a")
         val b = Uri.parse("content://test/b")
-        val aVersion = ThumbnailLoader.version(a).value
-        val bVersion = ThumbnailLoader.version(b).value
+        val aFlow = ThumbnailLoader.version(a)
+        val bFlow = ThumbnailLoader.version(b)
+        val aVersion = aFlow.value
+        val bVersion = bFlow.value
 
         val bitmapA = ThumbnailLoader.load(context, a, "rev-1")
         val bitmapB = ThumbnailLoader.load(context, b, "rev-1")
@@ -64,8 +66,8 @@ class ThumbnailLoaderTest {
 
         ThumbnailLoader.invalidate(a)
 
-        assertEquals(aVersion + 1, ThumbnailLoader.version(a).value)
-        assertEquals("other URI version must not change", bVersion, ThumbnailLoader.version(b).value)
+        assertEquals(aVersion + 1, aFlow.value)
+        assertEquals("other URI version must not change", bVersion, bFlow.value)
         assertNull("invalidated URI cache entry is dropped", ThumbnailLoader.cached(a, "rev-1"))
         assertSame("other URI cache entry is preserved", bitmapB, ThumbnailLoader.cached(b, "rev-1"))
 
@@ -103,7 +105,7 @@ class ThumbnailLoaderTest {
         gate.complete(Unit)
         val staleResult = job.await()
 
-        assertSame(stale, staleResult)
+        assertNull("an invalidated load cannot display an old preview", staleResult)
         assertNull("stale bitmap must never be published under the new version", ThumbnailLoader.cached(uri, "rev-1"))
         assertEquals(0, ThumbnailLoader.cacheSizeBytesForTests())
 

@@ -49,6 +49,7 @@ internal class HostServer(
         fun server(server: TcpServer)
         fun room(payload: PairingPayload)
         fun fail(error: Throwable)
+        fun hotspotLost(error: WifiSetupException) = fail(error)
         suspend fun onPeer(link: Link, psk: ByteArray, onHandshakeFinished: () -> Unit)
     }
 
@@ -76,7 +77,7 @@ internal class HostServer(
 
             val hotspotCredentials: HotspotCredentials? = if (createHotspot) {
                 try {
-                    val credentials = withTimeoutOrNull(15.seconds) { hotspot.start() }
+                    val credentials = withTimeoutOrNull(15.seconds) { hotspot.start(lifecycle::hotspotLost) }
                         ?: throw WifiSetupException("Таймаут создания точки доступа")
                     DiagnosticsLog.add("хост: точка доступа запущена")
                     credentials
@@ -195,7 +196,8 @@ internal class HostServer(
                 // Лимит до аутентификации: слот занимается при приёме и
                 // освобождается сразу после рукопожатия, а не по окончании
                 // сессии. Иначе 8 молчащих клиентов закрыли бы комнату.
-                if (!preAuthLimiter.tryAcquire(remote)) {
+                val permit = preAuthLimiter.tryAcquire(remote)
+                if (permit == null) {
                     DiagnosticsLog.add(
                         "хост: отклонено до аутентификации " +
                             "(${preAuthLimiter.activeCount()}/${PreAuthLimiter.MAX_TOTAL}, $remote)",
@@ -204,12 +206,7 @@ internal class HostServer(
                     continue
                 }
                 // Слот освобождается один раз — сразу после рукопожатия.
-                val released = java.util.concurrent.atomic.AtomicBoolean(false)
-                val releaseSlot = {
-                    if (released.compareAndSet(false, true)) {
-                        preAuthLimiter.release(remote)
-                    }
-                }
+                val releaseSlot = { preAuthLimiter.release(permit) }
                 val peerJob = scope.launch {
                     try {
                         lifecycle.onPeer(link, psk, releaseSlot)

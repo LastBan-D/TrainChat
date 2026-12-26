@@ -7,9 +7,11 @@ import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasProgressBarRangeInfo
+import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import dev.trainchat.R
@@ -42,12 +44,12 @@ class QrCodeCoverageTest {
     @Test
     fun `qr code handles too large content`() {
         val description = str(R.string.lib_qr_description)
+        val error = str(R.string.create_qr_failed)
         compose.setContent { TrainChatTheme { QrCode(content = "x".repeat(10_000), sizePx = 64, modifier = Modifier.size(64.dp)) } }
-        compose.waitForIdle()
-        // The encoder runs on Dispatchers.Default; give the failing task time to settle.
-        Thread.sleep(300)
-        compose.waitForIdle()
-        compose.onNode(hasProgressBarRangeInfo(ProgressBarRangeInfo.Indeterminate)).assertIsDisplayed()
+        compose.waitUntil(timeoutMillis = 5_000) {
+            compose.onNodeWithText(error).isDisplayed()
+        }
+        compose.onNode(hasProgressBarRangeInfo(ProgressBarRangeInfo.Indeterminate)).assertDoesNotExist()
         compose.onAllNodesWithContentDescription(description).assertCountEquals(0)
     }
 }

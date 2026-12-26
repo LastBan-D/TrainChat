@@ -36,6 +36,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -54,6 +55,105 @@ import org.junit.rules.TemporaryFolder
 class PagedChatRepositoryTest {
     @get:Rule
     val folder = TemporaryFolder()
+
+    @Test
+    fun `history window stays bounded while paging in both directions and receiving messages`() = runTest {
+        val dispatcher = installMainDispatcher()
+        try {
+            val store = EncryptedMessageStore(
+                file = File(folder.root, "history.enc"),
+                cipher = TestCipher(),
+                roomDirectory = File(folder.root, "chat-history"),
+            )
+            val seeded = List(260) { index ->
+                val message = seedMessage("m$index")
+                if (index == 5) message.copy(imageBase64 = "YWJjZA==") else message
+            }
+            assertTrue(store.save("room-a", seeded))
+            val transport = TestTransport()
+            val repository = ChatRepository(
+                transport,
+                scope = backgroundScope,
+                store = store,
+                isConnected = { true },
+                storageDispatcher = dispatcher,
+            )
+            repository.start()
+            repository.switchRoom("room-a")
+            runCurrent()
+
+            repeat(2) { assertTrue(repository.loadOlder()) }
+            assertEquals(seeded.subList(110, 260), repository.messages.value)
+            transport.deliver(ChatMessageWire(id = "incoming", text = "first", sentAtMillis = 2_000L, senderId = "peer"))
+            runCurrent()
+            assertEquals(150, repository.messages.value.size)
+            assertEquals("m111", repository.messages.value.first().id)
+            assertTrue(repository.loadOlder())
+            assertEquals(seeded.subList(61, 211), repository.messages.value)
+            assertTrue(repository.hasNewer.value)
+
+            transport.deliver(ChatMessageWire(id = "background", text = "second", sentAtMillis = 3_000L, senderId = "peer"))
+            runCurrent()
+            assertEquals(seeded.subList(61, 211), repository.messages.value)
+            assertEquals("background", repository.notificationMessages.value.last().id)
+            assertTrue(repository.loadOlder())
+            assertTrue(repository.loadOlder())
+            assertEquals(seeded.take(150), repository.messages.value)
+            assertFalse(repository.hasOlder.value)
+            assertTrue(repository.loadNewer())
+            assertEquals(seeded.subList(50, 200), repository.messages.value)
+            assertTrue(repository.openRecentHistory())
+            assertEquals("background", repository.messages.value.last().id)
+            assertFalse(repository.hasNewer.value)
+            assertEquals(262, store.load("room-a").size)
+            assertEquals("YWJjZA==", store.findById("room-a", "m5")?.imageBase64)
+        } finally {
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test
+    fun `pending history remains navigable when the base snapshot cannot be read`() = runTest {
+        val dispatcher = installMainDispatcher()
+        try {
+            val durable = EncryptedMessageStore(
+                file = File(folder.root, "history.enc"),
+                cipher = TestCipher(),
+                roomDirectory = File(folder.root, "chat-history"),
+            )
+            val pending = List(220) { index -> seedMessage("m$index") }
+            assertTrue(durable.savePendingChanges("room-a", PendingChanges(messages = pending)))
+            val unavailable = object : PagedMessageStore by durable {
+                override fun openRoom(roomId: String, limit: Int): HistoryLoad = HistoryLoad.Error
+            }
+            val repository = ChatRepository(
+                TestTransport(),
+                scope = backgroundScope,
+                store = unavailable,
+                isConnected = { true },
+                storageDispatcher = dispatcher,
+            )
+            repository.start()
+            repository.switchRoom("room-a")
+            runCurrent()
+
+            assertEquals(pending.takeLast(150), repository.messages.value)
+            assertTrue(repository.loadOlder())
+            assertEquals(pending.subList(20, 170), repository.messages.value)
+            assertEquals(220, repository.totalCount.value)
+            assertTrue(repository.loadOlder())
+            assertEquals(pending.take(150), repository.messages.value)
+            assertFalse(repository.hasOlder.value)
+            assertTrue(repository.loadNewer())
+            assertEquals(pending.subList(50, 200), repository.messages.value)
+            assertTrue(repository.loadNewer())
+            assertEquals(pending.takeLast(150), repository.messages.value)
+            assertFalse(repository.hasNewer.value)
+            assertEquals(pending, durable.loadPendingChanges("room-a")?.messages)
+        } finally {
+            Dispatchers.resetMain()
+        }
+    }
 
     @Test
     fun `repository opens a bounded page loads older records and persists mutations`() = runTest {
@@ -561,6 +661,76 @@ class PagedChatRepositoryTest {
     }
 
     @Test
+    fun `cleared and deleted incoming messages stay gone across reconnect and reopen`() = runTest {
+        val dispatcher = installMainDispatcher()
+        try {
+            val root = File(folder.root, "chat-history")
+            val legacy = File(folder.root, "history.enc")
+            val cipher = TestCipher()
+            val store = EncryptedMessageStore(file = legacy, cipher = cipher, roomDirectory = root)
+            assertTrue(store.save("room-a", List(260) { index -> seedMessage("m$index") }))
+            val transport = TestTransport()
+            val repository = ChatRepository(
+                transport,
+                scope = backgroundScope,
+                store = store,
+                isConnected = { true },
+                storageDispatcher = dispatcher,
+            )
+            repository.start()
+            repository.switchRoom("room-a")
+            runCurrent()
+            assertFalse(repository.messages.value.any { it.id == "m0" })
+
+            val cleared = ChatMessageWire(id = "m0", text = "cleared", sentAtMillis = 2L, senderId = "peer")
+            repository.clear()
+            transport.deliver(cleared)
+            runCurrent()
+            assertTrue(repository.messages.value.isEmpty())
+            assertEquals(0, repository.unread.value)
+
+            val deleted = cleared.copy(id = "deleted", text = "deleted", senderKey = "peer-key")
+            transport.deliver(deleted)
+            runCurrent()
+            assertEquals(listOf("deleted"), repository.messages.value.map { it.id })
+            transport.deliver(ChatDelete(id = deleted.id, senderId = deleted.senderId, senderKey = deleted.senderKey))
+            runCurrent()
+            assertTrue(repository.messages.value.isEmpty())
+            repository.close()
+
+            val reopened = EncryptedMessageStore(file = legacy, cipher = cipher, roomDirectory = root)
+            val reconnectedTransport = TestTransport()
+            val reconnected = ChatRepository(
+                reconnectedTransport,
+                scope = backgroundScope,
+                store = reopened,
+                isConnected = { true },
+                storageDispatcher = dispatcher,
+            )
+            reconnected.start()
+            reconnected.switchRoom("room-a")
+            runCurrent()
+            reconnectedTransport.deliver(cleared)
+            reconnectedTransport.deliver(deleted)
+            reconnectedTransport.deliver(cleared.copy(id = "new"))
+            runCurrent()
+            assertEquals(listOf("new"), reopened.load("room-a").map { it.id })
+            assertEquals(listOf("new"), reconnected.messages.value.map { it.id })
+            assertEquals(1, reconnected.unread.value)
+            assertEquals(listOf("m0", "deleted", "new"), reconnectedTransport.sent.filterIsInstance<ChatAck>().map { it.id })
+
+            reconnected.switchRoom("room-b")
+            runCurrent()
+            reconnectedTransport.deliver(cleared)
+            runCurrent()
+            assertEquals(listOf("m0"), reopened.load("room-b").map { it.id })
+            reconnected.close()
+        } finally {
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test
     fun `pending delete and mark read survive retry and reopen`() = runTest {
         val dispatcher = installMainDispatcher()
         try {
@@ -681,13 +851,6 @@ class PagedChatRepositoryTest {
                     return loaded
                 }
 
-                override fun onOlderHistoryLoaded(
-                    older: List<ChatMessage>,
-                    oldestCursor: Long?,
-                    hasOlder: Boolean,
-                    totalCount: Int,
-                ): List<ChatMessage> = flow.value
-
                 override fun onLoadError(room: String) = Unit
 
                 override fun onHistoryCleared() {
@@ -777,8 +940,7 @@ class PagedChatRepositoryTest {
 
             gated.arm.set(true)
             val mutation = async { repository.send("accepted while switching") }
-            runCurrent()
-            assertTrue("mutation did not reach storage", gated.entered.await(5, TimeUnit.SECONDS))
+            gated.entered.await()
 
             val switch = async { repository.switchRoom("room-b") }
             runCurrent()
@@ -1274,6 +1436,42 @@ class PagedChatRepositoryTest {
             assertEquals(MessageStatus.Read, reopened.findById("room-a", failed.id)?.status)
             assertEquals(MessageStatus.Read, reopened.findById("room-a", photoId)?.status)
             repository.close()
+        } finally {
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test
+    fun `recovered incomplete photo outside latest page expires without a read receipt`() = runTest {
+        val dispatcher = installMainDispatcher()
+        try {
+            val root = File(folder.root, "chat-history")
+            val legacy = File(folder.root, "history.enc")
+            val cipher = TestCipher()
+            val store = EncryptedMessageStore(file = legacy, cipher = cipher, roomDirectory = root)
+            val seeded = (0 until 60).map { seedMessage("m$it").copy(imagePending = it == 0, sentAtMillis = it.toLong()) }
+            assertTrue(store.save("room-a", seeded))
+            val repository = ChatRepository(
+                transport = TestTransport(),
+                scope = backgroundScope,
+                store = store,
+                isConnected = { true },
+                storageDispatcher = dispatcher,
+            )
+            repository.start()
+            repository.switchRoom("room-a")
+            runCurrent()
+            repository.markRead()
+            assertEquals(1, repository.unread.value)
+            assertTrue(repository.messages.value.none { it.id == "m0" })
+            advanceTimeBy(121_000)
+            runCurrent()
+            assertEquals(0, repository.unread.value)
+            repository.close()
+            val reopened = EncryptedMessageStore(file = legacy, cipher = cipher, roomDirectory = root)
+            assertEquals(0, reopened.unreadCount("room-a"))
+            assertEquals(MessageStatus.Failed, reopened.findById("room-a", "m0")?.status)
+            assertTrue(reopened.findReadReceiptTargets("room-a").none { it.first == "m0" })
         } finally {
             Dispatchers.resetMain()
         }
@@ -2436,12 +2634,12 @@ class PagedChatRepositoryTest {
 
     private class GatedPagedStore(private val delegate: PagedMessageStore) : PagedMessageStore by delegate {
         val arm = AtomicBoolean(false)
-        val entered = CountDownLatch(1)
+        val entered = CompletableDeferred<Unit>()
         val release = CountDownLatch(1)
 
         override fun upsertMessages(roomId: String, messages: List<ChatMessage>): Boolean {
             if (arm.compareAndSet(true, false)) {
-                entered.countDown()
+                entered.complete(Unit)
                 release.await(5, TimeUnit.SECONDS)
             }
             return delegate.upsertMessages(roomId, messages)

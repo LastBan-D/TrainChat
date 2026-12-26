@@ -69,11 +69,14 @@ class WifiHotspotController(context: Context) {
 
     private val appContext = context.applicationContext
     private val wifiManager = appContext.getSystemService(WifiManager::class.java)
+    private val lock = Any()
+    private var attempt: Any? = null
     private var reservation: WifiManager.LocalOnlyHotspotReservation? = null
 
     @SuppressLint("MissingPermission")
-    suspend fun start(): HotspotCredentials {
-        reservation?.let { return credentials(it) }
+    @Suppress("LongMethod", "ThrowsCount")
+    suspend fun start(onLost: (WifiSetupException) -> Unit = {}): HotspotCredentials {
+        synchronized(lock) { reservation }?.let { return credentials(it) }
         val manager = wifiManager
             ?: throw WifiSetupException("Wi-Fi менеджер недоступен на этом устройстве")
 
@@ -94,47 +97,72 @@ class WifiHotspotController(context: Context) {
         }
 
         return suspendCancellableCoroutine { continuation ->
+            val owner = Any()
+            val accepted = synchronized(lock) {
+                if (attempt != null) {
+                    false
+                } else {
+                    attempt = owner
+                    true
+                }
+            }
+            if (!accepted) {
+                continuation.resumeWithException(WifiSetupException("Точка доступа уже запускается"))
+                return@suspendCancellableCoroutine
+            }
+            continuation.invokeOnCancellation { release(owner) }
             val callback = object : WifiManager.LocalOnlyHotspotCallback() {
                 override fun onStarted(started: WifiManager.LocalOnlyHotspotReservation) {
-                    reservation = started
-                    val result = runCatching { credentials(started) }
-                    if (!continuation.isActive) {
+                    val retained = synchronized(lock) {
+                        if (attempt != owner || !continuation.isActive) {
+                            false
+                        } else {
+                            reservation = started
+                            true
+                        }
+                    }
+                    if (!retained) {
                         started.close()
-                        reservation = null
+                        if (continuation.isActive) {
+                            continuation.resumeWithException(WifiSetupException("Запуск точки доступа отменён"))
+                        }
                         return
                     }
-                    result.onSuccess { continuation.resume(it) }
+                    runCatching { credentials(started) }.onSuccess { continuation.resume(it) }
                         .onFailure {
-                            started.close()
-                            reservation = null
+                            release(owner)
                             continuation.resumeWithException(
                                 WifiSetupException("Не удалось прочитать параметры точки доступа", it),
                             )
                         }
                 }
 
-                override fun onStopped() {
-                    reservation = null
+                private fun reportFailure(error: WifiSetupException) {
+                    val wasStarted = synchronized(lock) {
+                        if (attempt != owner) return
+                        val wasStarted = reservation != null
+                        reservation = null
+                        attempt = null
+                        wasStarted
+                    }
                     if (continuation.isActive) {
-                        continuation.resumeWithException(
-                            WifiSetupException("Точка доступа была остановлена системой"),
-                        )
+                        continuation.resumeWithException(error)
+                    } else if (wasStarted) {
+                        onLost(error)
                     }
                 }
 
+                override fun onStopped() = reportFailure(WifiSetupException("Точка доступа была остановлена системой"))
+
                 override fun onFailed(reason: Int) {
-                    reservation = null
-                    if (continuation.isActive) {
-                        continuation.resumeWithException(
-                            WifiSetupException("Не удалось создать точку доступа (код $reason)"),
-                        )
-                    }
+                    reportFailure(WifiSetupException("Не удалось создать точку доступа (код $reason)"))
                 }
             }
 
             try {
                 manager.startLocalOnlyHotspot(callback, Handler(Looper.getMainLooper()))
             } catch (error: SecurityException) {
+                release(owner)
                 continuation.resumeWithException(
                     WifiSetupException(
                         "Нет разрешения на создание точки доступа Wi-Fi",
@@ -143,14 +171,10 @@ class WifiHotspotController(context: Context) {
                     ),
                 )
             } catch (error: Throwable) {
+                release(owner)
                 continuation.resumeWithException(
                     WifiSetupException("Не удалось запустить точку доступа", error),
                 )
-            }
-
-            continuation.invokeOnCancellation {
-                reservation?.close()
-                reservation = null
             }
         }
     }
@@ -172,13 +196,21 @@ class WifiHotspotController(context: Context) {
         configuration.ssid
     }
 
-    fun stop() {
+    fun stop() = release()
+
+    private fun release(owner: Any? = null) {
+        val current = synchronized(lock) {
+            if (owner != null && attempt != owner) return
+            val current = reservation
+            reservation = null
+            attempt = null
+            current
+        }
         try {
-            reservation?.close()
+            current?.close()
         } catch (_: Exception) {
             // reservation уже закрыт системой
         }
-        reservation = null
     }
 }
 

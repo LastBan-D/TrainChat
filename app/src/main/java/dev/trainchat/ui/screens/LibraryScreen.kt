@@ -58,6 +58,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -99,6 +101,7 @@ fun LibraryScreen(
 
     var query by rememberSaveable { mutableStateOf("") }
     var view by rememberSaveable { mutableStateOf(LibraryView.List) }
+    var openPlayerAfterPicking by rememberSaveable { mutableStateOf(false) }
     var scanning by remember { mutableStateOf(false) }
     val accessLost by MovieSelectionStore.accessLost.collectAsState()
     var error by remember { mutableStateOf<String?>(null) }
@@ -112,17 +115,26 @@ fun LibraryScreen(
     val picker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument(),
     ) { uri ->
+        val openPlayer = openPlayerAfterPicking
+        openPlayerAfterPicking = false
         if (uri != null) {
             // Всё разрешение имени/параметров — в app-scope (A6b): закрытие
             // экрана больше не оставляет «Фильм» в настройках, а заглушка в
-            // MovieLibrary.info не уходит собеседнику.
-            state.selectPickedMovie(uri)
+            // MovieSelectionStore.info не уходит собеседнику.
+            state.selectPickedMovie(uri) {
+                if (openPlayer) scope.launch { onOpenPlayer() }
+            }
         }
     }
+    fun pickMovie(openPlayer: Boolean = false) {
+        openPlayerAfterPicking = openPlayer
+        picker.launch(arrayOf("video/*"))
+    }
+
     fun select(movie: LibraryMovie) {
         if (movie.accessLost) {
             // A retained SAF entry without a persisted grant needs a fresh picker grant.
-            picker.launch(arrayOf("video/*"))
+            pickMovie(openPlayer = true)
             return
         }
         val info = MediaInfo(
@@ -132,11 +144,13 @@ fun LibraryScreen(
             sha256 = movie.sha256,
         )
         state.selectLibraryMovie(movie.asUri(), movie.name, info, movie.contentRevision)
+        onOpenPlayer()
     }
 
     fun startScan(silent: Boolean = false) {
+        if (scanning) return
+        scanning = true
         scope.launch {
-            scanning = true
             error = null
             try {
                 val found = MediaStoreScanner.refreshLibrary(context) { fullMediaAccess(context) }
@@ -189,7 +203,7 @@ fun LibraryScreen(
     DisposableEffect(lifecycle) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
-                MediaLibraryStore.refreshAccessState()
+                scope.launch { MediaLibraryStore.refreshAccessState() }
                 if (hasMediaAccess(context)) {
                     showMediaSettings = false
                     startScan(silent = true)
@@ -275,7 +289,7 @@ fun LibraryScreen(
                         contentDescription = if (view == LibraryView.Grid) stringResource(R.string.lib_cd_as_list) else stringResource(R.string.lib_cd_as_grid),
                     )
                 }
-                IconButton(onClick = { picker.launch(arrayOf("video/*")) }) {
+                IconButton(onClick = { pickMovie() }) {
                     Icon(Icons.Filled.Add, contentDescription = stringResource(R.string.common_add_movie))
                 }
             },
@@ -351,7 +365,7 @@ fun LibraryScreen(
                     message = stringResource(R.string.lib_empty_message),
                     modifier = Modifier.fillMaxSize(),
                     actionLabel = stringResource(R.string.common_add_movie),
-                    onAction = { picker.launch(arrayOf("video/*")) },
+                    onAction = { pickMovie() },
                 )
 
                 view == LibraryView.Grid -> LazyVerticalGrid(
@@ -364,10 +378,7 @@ fun LibraryScreen(
                         MovieGridCard(
                             movie = movie,
                             selected = movie.uri == selectedUri?.toString(),
-                            onClick = {
-                                select(movie)
-                                onOpenPlayer()
-                            },
+                            onClick = { select(movie) },
                         )
                     }
                 }
@@ -380,10 +391,7 @@ fun LibraryScreen(
                         MovieListRow(
                             movie = movie,
                             selected = movie.uri == selectedUri?.toString(),
-                            onClick = {
-                                select(movie)
-                                onOpenPlayer()
-                            },
+                            onClick = { select(movie) },
                         )
                     }
                 }
@@ -401,7 +409,8 @@ private fun MovieGridCard(
     Card(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick),
+            .clickable(onClick = onClick)
+            .semantics { this.selected = selected },
         shape = RoundedCornerShape(16.dp),
         border = if (selected) {
             BorderStroke(2.dp, MaterialTheme.colorScheme.primary)
@@ -419,7 +428,7 @@ private fun MovieGridCard(
                     contentDescription = movie.name,
                     contentRevision = movie.contentRevision,
                 )
-                formatDuration(movie.durationMs)?.let { duration ->
+                formatDuration(movie.durationMs, LocalResources.current.configuration.locales[0])?.let { duration ->
                     Text(
                         text = duration,
                         modifier = Modifier
@@ -461,7 +470,8 @@ private fun MovieListRow(
     Card(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick),
+            .clickable(onClick = onClick)
+            .semantics { this.selected = selected },
         shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(
             containerColor = if (selected) {
@@ -493,7 +503,7 @@ private fun MovieListRow(
                     overflow = TextOverflow.Ellipsis,
                 )
                 val meta = listOfNotNull(
-                    formatDuration(movie.durationMs),
+                    formatDuration(movie.durationMs, LocalResources.current.configuration.locales[0]),
                     formatFileSize(LocalResources.current, movie.sizeBytes),
                 ).joinToString(" · ")
                 if (meta.isNotBlank()) {

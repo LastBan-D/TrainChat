@@ -19,20 +19,24 @@ HARDCODED_UI_PATTERNS = (
     re.compile(r"SystemEventKind\.\w+\s*->\s*" + CYRILLIC_STRING),
     re.compile(r"setFailure\([^)\n]*" + CYRILLIC_STRING),
     re.compile(r"ClipData\.newPlainText\(\s*" + CYRILLIC_STRING),
+    re.compile(r"\bText\(\s*(?:text\s*=\s*)?" + CYRILLIC_STRING),
+    re.compile(r"\bDeviceInfo\([^)]*?\bname\s*=\s*" + CYRILLIC_STRING),
+    re.compile(r"\blocalName\s*(?::\s*String\s*)?=\s*" + CYRILLIC_STRING),
 )
 
 
 def find_hardcoded_ui_strings(source_root: Path) -> list[str]:
-    """Find Russian literals passed directly to user-visible Android UI APIs."""
+    """Find Russian literals at the Android and Compose call sites listed above."""
     errors: list[str] = []
     for path in sorted(source_root.rglob("*.kt")):
         text = path.read_text(encoding="utf-8")
-        for number, line in enumerate(text.splitlines(), start=1):
-            stripped = line.lstrip()
-            if stripped.startswith("//") or stripped.startswith("*"):
-                continue
-            if any(pattern.search(line) for pattern in HARDCODED_UI_PATTERNS):
-                errors.append(f"hardcoded UI string: {path.relative_to(source_root)}:{number}")
+        source = "\n".join(
+            "" if line.lstrip().startswith(("//", "*", "/*")) else line
+            for line in text.splitlines()
+        )
+        lines = {source.count("\n", 0, match.start()) + 1
+                 for pattern in HARDCODED_UI_PATTERNS for match in pattern.finditer(source)}
+        errors.extend(f"hardcoded UI string: {path.relative_to(source_root)}:{number}" for number in sorted(lines))
     return errors
 
 

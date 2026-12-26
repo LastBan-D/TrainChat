@@ -53,15 +53,17 @@ class FormattersTest {
 
     @Test
     fun `formatFileSize picks unit by magnitude`() {
-        assertEquals("0 КБ", formatFileSize(russianResources, 0L))
+        assertEquals("0 Б", formatFileSize(russianResources, 0L))
         // До 1 КБ — целочисленное деление, поэтому 999 байт не округляется вверх.
-        assertEquals("0 КБ", formatFileSize(russianResources, 999L))
+        assertEquals("999 Б", formatFileSize(russianResources, 999L))
         assertEquals("1 КБ", formatFileSize(russianResources, 1_000L))
         assertEquals("999 КБ", formatFileSize(russianResources, 999_999L))
         assertEquals("1 МБ", formatFileSize(russianResources, 1_000_000L))
         // %.0f округляет 1.5 вверх до 2.
         assertEquals("2 МБ", formatFileSize(russianResources, 1_500_000L))
         // ГБ — единственная ветка с десятичным разделителем.
+        assertEquals("999 МБ", formatFileSize(russianResources, 999_499_999L))
+        assertEquals("1,0 ГБ", formatFileSize(russianResources, 999_500_000L))
         assertEquals("1,0 ГБ", formatFileSize(russianResources, 1_000_000_000L))
     }
 
@@ -128,10 +130,8 @@ class FormattersTest {
     @Test
     fun `formatRelativeTime falls back to short date for old timestamps`() {
         val formatted = formatRelativeTime(russianResources, System.currentTimeMillis() - 30 * 86_400_000L)
-        // Ветка «d MMM» («12 ноя», «12 Nov») вместо «N дн назад».
         assertFalse(formatted.contains("назад"))
-        assertFalse(formatted.contains("только что"))
-        assertTrue("ожидали формат «день месяц»: $formatted", Regex("\\d{1,2} \\S+").matches(formatted))
+        assertTrue("expected a year in $formatted", Regex("""\d{1,2} \S+ \d{4}""").matches(formatted))
     }
 
     @Test

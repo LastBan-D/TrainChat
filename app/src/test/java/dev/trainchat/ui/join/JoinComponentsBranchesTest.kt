@@ -17,6 +17,7 @@ import dev.trainchat.crypto.PairingPayload
 import dev.trainchat.ui.theme.TrainChatTheme
 import java.util.Base64
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -215,11 +216,17 @@ class JoinComponentsBranchesTest {
     fun `decodePairingQr accepts valid payload and never leaks raw decoder details`() {
         val payload = PairingPayload(port = 5555, pskBase64 = psk, displayName = "Зал")
         var decoded: PairingPayload? = null
-        decodePairingQr(payload.encode(), onDecoded = { decoded = it }, onError = { error("must not error") })
+        val accepted = decodePairingQr(payload.encode(), onDecoded = { decoded = it }, onError = { error("must not error") })
+        assertTrue(accepted)
         assertEquals(payload, decoded)
 
         var reportedError: String? = "sentinel"
-        decodePairingQr("5|5555|bad-secret-value", onDecoded = { error("must not decode") }, onError = { reportedError = it })
+        val rejected = decodePairingQr(
+            "5|5555|bad-secret-value",
+            onDecoded = { error("must not decode") },
+            onError = { reportedError = it },
+        )
+        assertFalse(rejected)
         assertNull("malformed QR must report null error (localized by UI)", reportedError)
     }
 

@@ -82,6 +82,8 @@ object PlaybackController {
     /** Bumped for every player/item binding so rendered-frame markers stay distinct. */
     private val _frameGeneration = MutableStateFlow(0L)
     val frameGeneration: StateFlow<Long> = _frameGeneration.asStateFlow()
+    internal var renderedFrameGeneration: Long = -1L
+        private set
 
     /**
      * Идентификатор текущего экземпляра ExoPlayer. Меняется только при создании
@@ -141,7 +143,7 @@ object PlaybackController {
         _frameGeneration.value += 1
         player.setMediaItem(mediaItem)
         lastSubmittedStartPositionMs = startPositionMs.coerceAtLeast(0L)
-        if (startPositionMs > SOLO_RESUME_MIN_MS) player.seekTo(startPositionMs)
+        if (startPositionMs > 0L) player.seekTo(startPositionMs)
         player.prepare()
         true
     }
@@ -199,6 +201,10 @@ object PlaybackController {
     }
 
     private fun readinessListener(player: ExoPlayer, token: Long): Player.Listener = object : Player.Listener {
+        override fun onRenderedFirstFrame() {
+            if (instance === player && token == nextPlayerToken) renderedFrameGeneration = _frameGeneration.value
+        }
+
         override fun onPlaybackStateChanged(playbackState: Int) {
             synchronized(this@PlaybackController) {
                 if (instance !== player) return
@@ -263,7 +269,7 @@ object PlaybackController {
                     }
                 }
             }
-            MediaSession.Builder(appContext, get(appContext))
+            MediaSession.Builder(appContext, PrivateSessionPlayer(get(appContext), appContext.getString(R.string.app_name)))
                 .setSessionActivity(openIntent)
                 .setCallback(callback)
                 .setMediaButtonPreferences(listOf(stopButton))
@@ -274,11 +280,20 @@ object PlaybackController {
 
     fun peek(): ExoPlayer? = instance
 
-    private fun saveSoloResumePosition(player: ExoPlayer) {
-        val submitted = _submittedContent.value
+    internal fun ownsResumePosition(player: ExoPlayer, uri: String, generation: Long): Boolean = synchronized(this) {
+        if (instance !== player || readiness.hasFailed(nextPlayerToken)) return false
+        val request = readiness.submittedRequest(nextPlayerToken) ?: return false
+        request.uri == uri &&
+            request.contentGeneration == generation &&
+            runCatching { player.currentMediaItem?.mediaId == request.mediaId }.getOrDefault(false)
+    }
+
+    internal fun saveProgress() {
+        val player = instance ?: return
+        val submitted = _submittedContent.value ?: return
+        if (!ownsResumePosition(player, submitted.uri, submitted.contentGeneration)) return
         val selectedUri = MovieSelectionStore.uri.value?.toString()
-        val identity = if (submitted != null &&
-            submitted.uri == selectedUri &&
+        val identity = if (submitted.uri == selectedUri &&
             submitted.contentGeneration == MovieSelectionStore.contentGeneration.value
         ) {
             // Same content generation is still selected: use its latest confirmed
@@ -292,15 +307,14 @@ object PlaybackController {
                 sha256 = MovieSelectionStore.info.value?.sha256 ?: previousIdentity?.sha256,
             )
         } else {
-            submittedIdentity
+            submittedIdentity ?: return
         }
-        val uri = identity?.uri ?: selectedUri ?: return
         val duration = runCatching { player.duration }.getOrDefault(0L)
-        val position = runCatching { player.currentPosition }.getOrDefault(0L)
-        val save = if (duration > 0 && position < duration - 5_000L) position else 0L
-        val revision = identity?.contentRevision ?: MovieSelectionStore.contentRevision.value
-        val sha = if (identity != null) identity.sha256 else MovieSelectionStore.info.value?.sha256
-        SettingsStore.setResumePosition(uri, save, revision, sha)
+        if (duration <= 0L) return
+        val position = runCatching { player.currentPosition }.getOrDefault(-1L)
+        if (position < 0L) return
+        val save = if (position < duration - 5_000L) position else 0L
+        SettingsStore.setResumePosition(identity.uri, save, identity.contentRevision, identity.sha256)
     }
 
     /** Освобождает ExoPlayer и MediaSession; повторный вызов безопасен. */
@@ -312,7 +326,7 @@ object PlaybackController {
             oldSession = session
             session = null
             oldPlayer = instance
-            if (oldPlayer != null) saveSoloResumePosition(oldPlayer)
+            saveProgress()
             instance = null
             readiness.retirePlayer(nextPlayerToken)
             _submittedContent.value = null
@@ -328,6 +342,4 @@ object PlaybackController {
         runCatching { oldSession?.release() }
         runCatching { oldPlayer?.release() }
     }
-
-    private const val SOLO_RESUME_MIN_MS = 5_000L
 }

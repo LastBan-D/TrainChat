@@ -1,9 +1,12 @@
 package dev.trainchat.proto
 
+import dev.trainchat.crypto.DeviceIdentity
 import dev.trainchat.transport.FakeLinkPair
+import dev.trainchat.transport.FrameChannel
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -25,6 +28,47 @@ import org.junit.Test
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class MessageSessionTest {
+
+    @Test
+    fun `only transport failures before hello are transient`() = runTest {
+        for (error in listOf(java.io.IOException(), IllegalStateException())) {
+            val channel = object : FrameChannel {
+                override val incoming = flow<ByteArray> { throw error }
+                override suspend fun send(payload: ByteArray) = Unit
+            }
+            val session = MessageSession(
+                channel = channel,
+                local = DeviceInfo(Role.HOST, "Host"),
+                scope = backgroundScope,
+                workDispatcher = UnconfinedTestDispatcher(testScheduler),
+            )
+            session.start()
+            runCurrent()
+            assertEquals(MessageSessionState.Failed, session.state.value)
+            assertEquals(error is java.io.IOException, session.isTransientHandshakeFailure)
+            session.close()
+        }
+    }
+
+    @Test
+    fun `local signing failure immediately fails the session without retry`() = runTest {
+        val session = MessageSession(
+            channel = FakeLinkPair.create().a,
+            local = DeviceInfo(Role.GUEST, "Guest"),
+            scope = backgroundScope,
+            workDispatcher = UnconfinedTestDispatcher(testScheduler),
+            identity = object : DeviceIdentity {
+                override fun publicKeyBase64() = "unused"
+                override fun sign(data: ByteArray): String = throw java.security.KeyStoreException("private detail")
+            },
+        )
+        session.start()
+        runCurrent()
+        assertEquals(MessageSessionState.Failed, session.state.value)
+        assertFalse(session.isTransientHandshakeFailure)
+        assertEquals("local identity unavailable", session.failureReason)
+        session.close()
+    }
 
     @Test
     fun `both sides reach ready and learn each other`() = runTest {

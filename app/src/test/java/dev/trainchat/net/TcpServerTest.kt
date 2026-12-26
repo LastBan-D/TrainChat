@@ -1,6 +1,9 @@
 package dev.trainchat.net
 
 import dev.trainchat.diag.DiagnosticsLog
+import java.net.BindException
+import java.net.InetAddress
+import java.net.ServerSocket
 import java.net.Socket
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -44,12 +47,16 @@ class TcpServerTest {
     }
 
     @Test
-    fun `missing room address fails closed`() {
-        runBlocking {
-            // TEST-NET-1 не назначен локально: сервер не должен слушать 0.0.0.0.
-            val server = TcpServer(0, bindAddress = "192.0.2.123")
-            assertThrows(Exception::class.java) { runBlocking { server.start() } }
-            server.close()
+    fun `busy room address fails closed`() {
+        val host = "127.0.0.1"
+        ServerSocket(0, 1, InetAddress.getByName(host)).use { occupied ->
+            val server = TcpServer(occupied.localPort, bindAddress = host)
+            try {
+                assertThrows(BindException::class.java) { runBlocking { server.start() } }
+                assertThrows(IllegalStateException::class.java) { runBlocking { server.accept() } }
+            } finally {
+                server.close()
+            }
         }
     }
 }

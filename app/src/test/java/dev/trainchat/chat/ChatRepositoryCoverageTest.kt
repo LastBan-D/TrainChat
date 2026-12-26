@@ -2,7 +2,6 @@ package dev.trainchat.chat
 
 import dev.trainchat.model.ChatMessage
 import dev.trainchat.model.MessageStatus
-import dev.trainchat.model.hasIncompleteImage
 import dev.trainchat.proto.ChatAck
 import dev.trainchat.proto.ChatDelete
 import dev.trainchat.proto.ChatEdit
@@ -82,122 +81,6 @@ class ChatRepositoryCoverageTest {
 
         override fun savePendingChanges(roomId: String, changes: PendingChanges): Boolean {
             onSavePending?.let { return it(roomId) }
-            if (failPending) return false
-            pending = changes
-            return true
-        }
-
-        override fun clearPending(roomId: String): Boolean {
-            pending = null
-            return true
-        }
-    }
-
-    private class PagedMemoryStore : PagedMessageStore {
-        val rooms = mutableMapOf<String, MutableList<ChatMessage>>()
-        var openOutcome: HistoryLoad? = null
-        var openHasOlder: Boolean? = null
-        var olderOutcome: HistoryLoad? = null
-        var failWrites = false
-        var failMarkAllRead = false
-        var failMarkRead = false
-        var storedReadTargets: List<Pair<String, String>> = emptyList()
-        var unreadCountResult: Int? = null
-        var pending: PendingChanges? = null
-        var failPending = false
-
-        private fun records(roomId: String) = rooms.getOrPut(roomId) { mutableListOf() }
-
-        override fun load(roomId: String): List<ChatMessage> = records(roomId).toList()
-
-        override fun loadOutcome(roomId: String): HistoryLoad = openOutcome ?: super.loadOutcome(roomId)
-
-        override fun save(roomId: String, messages: List<ChatMessage>): Boolean {
-            if (failWrites) return false
-            records(roomId).apply {
-                clear()
-                addAll(messages)
-            }
-            return true
-        }
-
-        override fun clear(): Boolean = true
-
-        override fun openRoom(roomId: String, limit: Int): HistoryLoad {
-            openOutcome?.let { return it }
-            val all = records(roomId)
-            val page = all.takeLast(limit)
-            val cursor = all.lastOrNull()?.sentAtMillis
-            return HistoryLoad.Loaded(
-                messages = page,
-                oldestCursor = cursor,
-                hasOlder = openHasOlder ?: (all.size > page.size),
-                totalCount = all.size,
-            )
-        }
-
-        override fun loadOlder(roomId: String, beforeCursor: Long, limit: Int): HistoryLoad {
-            olderOutcome?.let { return it }
-            val older = records(roomId).filter { it.sentAtMillis < beforeCursor }
-            val page = older.takeLast(limit)
-            return HistoryLoad.Loaded(
-                messages = page,
-                oldestCursor = older.firstOrNull()?.sentAtMillis,
-                hasOlder = older.size > page.size,
-                totalCount = records(roomId).size,
-            )
-        }
-
-        override fun findById(roomId: String, id: String): ChatMessage? = records(roomId).firstOrNull { it.id == id }
-
-        override fun upsertMessages(roomId: String, messages: List<ChatMessage>): Boolean {
-            if (failWrites) return false
-            val list = records(roomId)
-            messages.forEach { message ->
-                val index = list.indexOfFirst { it.id == message.id }
-                if (index >= 0) list[index] = message else list.add(message)
-            }
-            return true
-        }
-
-        override fun deleteMessages(roomId: String, ids: Set<String>): Boolean {
-            if (failWrites) return false
-            records(roomId).removeAll { it.id in ids }
-            return true
-        }
-
-        override fun markAllRead(roomId: String): Boolean {
-            if (failMarkAllRead) return false
-            records(roomId).replaceAll {
-                if (!it.isMine && !it.isSystem && !it.hasIncompleteImage) it.copy(status = MessageStatus.Read) else it
-            }
-            return true
-        }
-
-        override fun markRead(roomId: String, ids: Set<String>): Boolean {
-            if (failMarkRead) return false
-            return super.markRead(roomId, ids)
-        }
-
-        override fun findRetryableMine(
-            roomId: String,
-            sinceMillis: Long,
-            recipientKey: String?,
-        ): List<ChatMessage> = records(roomId).filter {
-            it.isMine &&
-                it.status != MessageStatus.Read &&
-                (
-                    it.sentAtMillis >= sinceMillis || (recipientKey != null && it.recipientKey == recipientKey)
-                    )
-        }
-
-        override fun findReadReceiptTargets(roomId: String): List<Pair<String, String>> = storedReadTargets
-
-        override fun unreadCount(roomId: String): Int? = unreadCountResult
-
-        override fun loadPendingChanges(roomId: String): PendingChanges = pending ?: PendingChanges()
-
-        override fun savePendingChanges(roomId: String, changes: PendingChanges): Boolean {
             if (failPending) return false
             pending = changes
             return true
@@ -574,6 +457,11 @@ class ChatRepositoryCoverageTest {
             assertFalse(f.repository.edit("gen-0", ""))
             assertFalse(f.repository.edit("gen-0", "x".repeat(ChatRepository.MAX_TEXT_CHARS + 1)))
             assertFalse(f.repository.edit("unknown", "valid"))
+            f.transport.deliver(incoming(id = "foreign"))
+            runCurrent()
+            val foreign = f.repository.messages.value.single { it.id == "foreign" }
+            assertFalse(f.repository.edit("foreign", "changed"))
+            assertEquals(foreign, f.repository.messages.value.single { it.id == "foreign" })
             assertFalse(f.repository.edit("photo", "valid"))
             assertTrue(f.transport.sent.none { it is ChatEdit })
         } finally {
@@ -617,7 +505,44 @@ class ChatRepositoryCoverageTest {
     }
 
     @Test
-    fun `edit rollback is skipped when room changes during send`() = runTest {
+    fun `disconnect rolls back local changes and leaves sends retryable`() = runTest {
+        val store = PagedMemoryStore()
+        var expected: String? = "room-a"
+        val f = fixture(store = store, expectedRoom = { expected })
+        try {
+            f.startRoom()
+            val id = f.repository.send("before")!!.id
+            f.transport.onSend = { expected = null }
+            assertFalse(f.repository.edit(id, "after"))
+            assertEquals("before", store.findById("room-a", id)?.text)
+            expected = "room-a"
+            assertFalse(f.repository.react(id, "👍"))
+            assertTrue(store.findById("room-a", id)!!.reactionKeys.isEmpty())
+            expected = "room-a"
+            val failed = f.repository.send("text")!!
+            assertEquals(MessageStatus.Failed, store.findById("room-a", failed.id)?.status)
+            expected = "room-a"
+            val photo = f.repository.sendImage("AAAA")!!
+            assertEquals(MessageStatus.Failed, store.findById("room-a", photo.id)?.status)
+            expected = "room-a"
+            assertFalse(f.repository.retry(failed.id))
+            assertEquals(MessageStatus.Failed, f.repository.messages.value.single { it.id == failed.id }.status)
+            expected = "room-a"
+            f.transport.onSend = null
+            assertTrue(f.repository.react(id, "👍"))
+            assertEquals(1, store.findById("room-a", id)!!.reactions["👍"])
+            f.transport.onSend = { f.repository.switchRoom("room-b") }
+            val switched = f.repository.send("switch")!!
+            assertEquals(MessageStatus.Failed, store.findById("room-a", switched.id)?.status)
+            assertTrue(store.load("room-b").isEmpty())
+        } finally {
+            f.dispose()
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test
+    fun `edit rolls back in original room during switch`() = runTest {
         val store = PagedMemoryStore()
         val f = fixture(store = store)
         try {
@@ -632,7 +557,7 @@ class ChatRepositoryCoverageTest {
 
             assertFalse(f.repository.edit(sent.id, "after"))
 
-            assertEquals("after", store.findById("room-a", sent.id)?.text)
+            assertEquals("before", store.findById("room-a", sent.id)?.text)
             assertTrue(f.repository.messages.value.isEmpty())
         } finally {
             f.dispose()
@@ -723,7 +648,31 @@ class ChatRepositoryCoverageTest {
     }
 
     @Test
-    fun `rollbackReaction is skipped when room or message is gone`() = runTest {
+    fun `reaction rollback cannot restore a deleted message`() = runTest {
+        val store = PagedMemoryStore().apply {
+            rooms["room-a"] = mutableListOf(seed("m1"))
+        }
+        val f = fixture(store = store)
+        try {
+            f.startRoom()
+            f.transport.onSend = { message ->
+                if (message is Reaction) {
+                    check(f.repository.delete("m1"))
+                    error("send failed")
+                }
+            }
+            assertFalse(f.repository.react("m1", "👍"))
+            runCurrent()
+            assertTrue(f.repository.messages.value.none { it.id == "m1" })
+            assertNull(store.findById("room-a", "m1"))
+        } finally {
+            f.dispose()
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test
+    fun `reaction rolls back in original room during switch`() = runTest {
         val store = PagedMemoryStore().apply {
             rooms["room-a"] = mutableListOf(seed("m1"))
         }
@@ -739,7 +688,7 @@ class ChatRepositoryCoverageTest {
 
             assertFalse(f.repository.react("m1", "👍"))
             runCurrent()
-            assertEquals(mapOf("👍" to 1), store.findById("room-a", "m1")?.reactions)
+            assertTrue(store.findById("room-a", "m1")!!.reactions.isEmpty())
         } finally {
             f.dispose()
             Dispatchers.resetMain()
@@ -1365,7 +1314,6 @@ class ChatRepositoryCoverageTest {
         val store = PagedMemoryStore().apply {
             rooms["room-a"] = mutableListOf(seed("stored", senderId = "peer"))
             openOutcome = HistoryLoad.Error
-            unreadCountResult = 3
         }
         val f = fixture(store = store)
         try {
@@ -1373,10 +1321,14 @@ class ChatRepositoryCoverageTest {
             f.transport.deliver(incoming(id = "fresh"))
             runCurrent()
 
+            val stored = seed("stored", senderId = "peer").copy(imagePending = true)
+            store.openOutcome = HistoryLoad.Loaded(messages = listOf(stored))
+            val before = store.openCalls
             f.repository.markRead()
             runCurrent()
 
-            assertEquals(0, f.repository.unread.value)
+            assertEquals(before + 1, store.openCalls)
+            assertEquals(1, f.repository.unread.value)
             assertNotNull(store.pending)
             assertEquals(setOf("fresh"), store.pending?.readIds)
         } finally {

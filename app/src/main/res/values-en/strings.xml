@@ -11,6 +11,7 @@
     <string name="common_no_messages">No messages yet</string>
     <string name="common_peer">Peer</string>
     <string name="common_video_name">Video</string>
+    <string name="format_bytes">%1$d B</string>
     <string name="format_kilobytes">%1$d KB</string>
     <string name="format_megabytes">%1$.0f MB</string>
     <string name="format_gigabytes">%1$.1f GB</string>
@@ -67,6 +68,10 @@
     <string name="common_search_no_results">Nothing found</string>
     <string name="common_search_no_results_hint">Change your query or clear your search.</string>
     <string name="common_confirm_delete_message_title">Delete message?</string>
+    <string name="chat_delete_local_body">The message will be deleted from this device.</string>
+    <string name="chat_photo_loading">Loading photo…</string>
+    <string name="chat_photo_load_failed">Could not open the photo.</string>
+    <string name="chat_resend_failed">Could not resend the message.</string>
     <string name="common_confirm_delete_message_body">The message will be deleted from all participants in the room.</string>
     <string name="common_confirm_disconnect_chat_title">Disconnect from the room?</string>
     <string name="common_confirm_disconnect_chat_body">The room will be closed to all participants.</string>
@@ -153,8 +158,9 @@
     <string name="player_sync_drift">%1$s · %2$s%3$d ms</string>
     <string name="player_cd_pause">Pause</string>
     <string name="player_cd_play">Play</string>
-    <string name="player_seek_back">−10</string>
-    <string name="player_seek_forward">+10</string>
+    <string name="player_position_label">Playback position, %1$s</string>
+    <string name="player_seek_back">−10 s</string>
+    <string name="player_seek_forward">+10 s</string>
     <string name="player_chat_offline">No connection - sending is not available</string>
     <string name="player_chat_offline_hint">No connection. Sending will be available after connection.</string>
     <string name="player_dock_open">Open</string>
@@ -220,6 +226,7 @@
     <string name="create_failed_title">Failed to create room</string>
     <string name="create_failed_fallback">Try a shared network or check permissions.</string>
     <string name="create_qr_caption">Show this code to the guest</string>
+    <string name="create_qr_failed">Could not create the QR code. Use the room code.</string>
     <string name="create_key_label">Key: %1$s</string>
     <string name="create_wifi_label">Wi-Fi: %1$s</string>
     <string name="create_copy_code">Copy room code</string>
@@ -288,7 +295,7 @@
     <string name="settings_power_saving_title">Battery Saving</string>
     <string name="settings_power_saving_subtitle">Send playback anchors and pings less often</string>
     <string name="settings_pause_background_title">Pause in the background</string>
-    <string name="settings_pause_background_subtitle">Stop video when minimizing the application</string>
+    <string name="settings_pause_background_subtitle">When the app goes to the background, the host pauses the room and a guest pauses their own video</string>
     <string name="settings_section_security">Security</string>
     <string name="settings_crypto_title">Messages are protected</string>
     <string name="settings_crypto_body">AES-256-GCM. The key is derived from the QR code or room code and ECDH ephemeral keys and is not transmitted over the network.</string>
@@ -360,6 +367,9 @@
     <string name="connection_handshake_failed">Could not establish the connection. Check the room QR code</string>
     <string name="connection_handshake_timeout">Handshake timed out. Check that your peer is nearby</string>
     <string name="chat_load_older">Load older messages</string>
+    <string name="chat_load_newer">Newer messages</string>
+    <string name="chat_jump_to_latest">Jump to latest</string>
+    <string name="chat_newer_history_error">Could not load newer messages</string>
     <string name="chat_loading_older">Loading…</string>
     <string name="chat_older_history_error">Could not load older messages</string>
     <string name="startup_recovery_title">Could not start the app</string>

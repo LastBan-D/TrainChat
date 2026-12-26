@@ -24,7 +24,13 @@ class QrScannerBranchesTest {
         var errorCalls = 0
         compose.setContent {
             TrainChatTheme {
-                QrScanner(onResult = { results += it }, onError = { errorCalls += 1 })
+                QrScanner(
+                    onResult = {
+                        results += it
+                        true
+                    },
+                    onError = { errorCalls += 1 },
+                )
             }
         }
         compose.waitForIdle()

@@ -37,6 +37,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -160,7 +161,7 @@ object AppGraph {
 
         movieSelection.restoreLastMovie()
 
-        transport = SwitchableTransport(scope)
+        transport = SwitchableTransport(scope) { MovieSelectionStore.info.value }
         transport.configureLocal(deviceId, deviceName)
         val identity = AndroidKeyStoreDeviceIdentity
         chat = ChatRepository(
@@ -269,7 +270,14 @@ object AppGraph {
         scope.launch {
             PlaybackController.player.collectLatest { player ->
                 if (player == null) return@collectLatest
-                dev.trainchat.ui.player.bindPlaybackSyncEvents(player, scope, connection, sync)
+                dev.trainchat.ui.player.bindPlaybackSyncEvents(player, connection, sync, connection::hasCompatibleGuest)
+            }
+        }
+
+        scope.launch {
+            PlaybackController.player.collectLatest { player ->
+                if (player == null) return@collectLatest
+                savePlaybackProgressWhileActive({ player.isPlaying }, PlaybackController::saveProgress)
             }
         }
 
@@ -429,9 +437,9 @@ object AppGraph {
     }
 
     /** Выбор фильма через системный picker (см. [MovieSelectionCoordinator]). */
-    fun selectPickedMovie(uri: android.net.Uri) {
+    fun selectPickedMovie(uri: android.net.Uri, onSelected: () -> Unit = {}) {
         if (!initialized) return
-        movieSelection.selectPickedMovie(uri)
+        movieSelection.selectPickedMovie(uri, onSelected)
     }
 
     fun selectLibraryMovie(
@@ -536,7 +544,10 @@ object AppGraph {
         // onPause Activity срабатывает и на диалоги, поэтому здесь флаг не трогаем.
         // B: при уходе в фон не ждём 3-секундного debounce — сбрасываем
         // историю на диск, иначе последние сообщения теряются при kill.
-        if (!visible && initialized) chat.requestFlush()
+        if (!visible && initialized) {
+            PlaybackController.saveProgress()
+            chat.requestFlush()
+        }
     }
 
     /** Есть сохранённая комната, к которой можно вернуться после перезапуска. */
@@ -603,3 +614,10 @@ internal fun isCurrentNotificationSession(
     currentSessionId: String?,
     inactive: Boolean,
 ): Boolean = !actionSessionId.isNullOrBlank() && actionSessionId == currentSessionId && !inactive
+
+internal suspend fun savePlaybackProgressWhileActive(isPlaying: () -> Boolean, save: () -> Unit) {
+    while (true) {
+        delay(10_000L)
+        if (isPlaying()) save()
+    }
+}

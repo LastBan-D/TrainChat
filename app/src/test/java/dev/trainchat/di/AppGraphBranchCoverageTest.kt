@@ -13,9 +13,11 @@ import dev.trainchat.media.MediaLibraryStore
 import dev.trainchat.media.MovieSelectionStore
 import java.util.Base64
 import javax.crypto.spec.SecretKeySpec
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.async
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import org.junit.After
@@ -35,12 +37,13 @@ import org.robolectric.annotation.Config
 @Config(sdk = [34], qualifiers = "ru")
 class AppGraphBranchCoverageTest {
     private val context: Context get() = ApplicationProvider.getApplicationContext()
+    private val main = StandardTestDispatcher()
     private val cipher = ToggleCipher()
     private var keyStoreProvider: java.security.Provider? = null
 
     @Before
     fun setUp() {
-        Dispatchers.setMain(UnconfinedTestDispatcher())
+        Dispatchers.setMain(main)
         keyStoreProvider = dev.trainchat.data.AndroidKeyStoreCiphersCoverageTest.FakeAndroidKeyStoreProvider()
         java.security.Security.insertProviderAt(keyStoreProvider, 1)
         dev.trainchat.data.AndroidKeyStoreCiphersCoverageTest.FakeAndroidKeyStore.entries.clear()
@@ -76,17 +79,28 @@ class AppGraphBranchCoverageTest {
         java.io.File(context.filesDir, "history.enc").delete()
         keyStoreProvider?.let { java.security.Security.removeProvider(it.name) }
         keyStoreProvider = null
+        drain()
         Dispatchers.resetMain()
     }
 
-    private fun drain() = Unit
+    private fun drain() = main.scheduler.runCurrent()
 
     private fun awaitUntil(condition: () -> Boolean) = kotlinx.coroutines.runBlocking {
         // Hosted CI runs two test JVMs on a shared runner; startup/network
         // loops can need more than a few seconds of wall-clock time.
         kotlinx.coroutines.withTimeout(20_000) {
-            while (!condition()) kotlinx.coroutines.delay(10)
+            while (true) {
+                drain()
+                if (condition()) break
+                kotlinx.coroutines.delay(10)
+            }
         }
+    }
+
+    private fun switchRoom(roomId: String) {
+        val change = CoroutineScope(main).async { AppGraph.chat.switchRoom(roomId) }
+        awaitUntil { change.isCompleted }
+        change.getCompleted()
     }
 
     private fun payload(pskByte: Int = 7, withWifi: Boolean = false) = PairingPayload(
@@ -107,6 +121,7 @@ class AppGraphBranchCoverageTest {
                 dev.trainchat.connect.ConnectionStatus.Failed,
             )
         }
+        awaitUntil { AppGraph.chat.historyRoom.value == RoomId.of(p) || AppGraph.chat.historyIssue.value != null }
     }
 
     private fun startActiveRoom(p: PairingPayload = payload()) {
@@ -116,7 +131,7 @@ class AppGraphBranchCoverageTest {
         drain()
         AppGraph.transport.setRoomId(RoomId.of(p))
         AppGraph.connection.setStatusForTest(dev.trainchat.connect.ConnectionStatus.Connected)
-        kotlinx.coroutines.runBlocking { AppGraph.chat.switchRoom(RoomId.of(p)) }
+        switchRoom(RoomId.of(p))
         drain()
         assertEquals(RoomId.of(p), AppGraph.chat.historyRoom.value)
         assertTrue(
@@ -238,7 +253,7 @@ class AppGraphBranchCoverageTest {
         drain()
         val sessionId = checkNotNull(AppGraph.connection.sessionInstanceId.value)
         val roomId = RoomId.of(p)
-        kotlinx.coroutines.runBlocking { AppGraph.chat.switchRoom("other-room") }
+        switchRoom("other-room")
         drain()
         var results = mutableListOf<Boolean>()
         val send = { text: String, session: String?, status: dev.trainchat.connect.ConnectionStatus, room: String ->
@@ -260,7 +275,7 @@ class AppGraphBranchCoverageTest {
         send("Привет", sessionId, dev.trainchat.connect.ConnectionStatus.Connected, roomId)
         assertEquals(listOf(false, false, false, false, false), results)
 
-        kotlinx.coroutines.runBlocking { AppGraph.chat.switchRoom(roomId) }
+        switchRoom(roomId)
         drain()
         results = mutableListOf()
         send("Привет", sessionId, dev.trainchat.connect.ConnectionStatus.Connected, "other-room")
@@ -274,6 +289,7 @@ class AppGraphBranchCoverageTest {
             text = "Привет",
             onResult = { delivery.complete(it) },
         )
+        awaitUntil { delivery.isCompleted }
         assertEquals(
             "unconnected transport must report a failed send",
             false,
@@ -305,11 +321,11 @@ class AppGraphBranchCoverageTest {
             assertFalse(AppGraph.isChatSessionReady())
         }
 
-        kotlinx.coroutines.runBlocking { AppGraph.chat.switchRoom("different-room") }
+        switchRoom("different-room")
         drain()
         AppGraph.connection.setStatusForTest(dev.trainchat.connect.ConnectionStatus.Connected)
         assertFalse("expected room mismatch must not report ready", AppGraph.isChatSessionReady())
-        kotlinx.coroutines.runBlocking { AppGraph.chat.switchRoom(RoomId.of(p)) }
+        switchRoom(RoomId.of(p))
         drain()
         assertTrue(AppGraph.isChatSessionReady())
     }
@@ -368,7 +384,7 @@ class AppGraphBranchCoverageTest {
         joinGuest(p)
         drain()
         AppGraph.connection.setStatusForTest(dev.trainchat.connect.ConnectionStatus.Connected)
-        kotlinx.coroutines.runBlocking { AppGraph.chat.switchRoom(roomId) }
+        switchRoom(roomId)
         AppGraph.chat.activateRoom()
         awaitUntil { AppGraph.chat.historyIssue.value != null }
         assertEquals(

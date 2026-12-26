@@ -3,6 +3,7 @@ package dev.trainchat.chat
 import dev.trainchat.model.ChatMessage
 import dev.trainchat.model.MessageStatus
 import dev.trainchat.model.hasIncompleteImage
+import dev.trainchat.model.isUnreadIncoming
 import kotlinx.coroutines.CancellationException
 
 /** Результат чтения истории с защитой от перезаписи при ошибке/новой схеме. */
@@ -14,7 +15,8 @@ sealed interface HistoryLoad {
         val oldestCursor: Long? = null,
         val hasOlder: Boolean = false,
         val totalCount: Int = messages.size,
-        val unreadCount: Int = messages.count { !it.isMine && !it.isSystem && it.status != MessageStatus.Read },
+        val unreadCount: Int = messages.count { it.isUnreadIncoming },
+        val hasNewer: Boolean = false,
     ) : HistoryLoad
     data object Empty : HistoryLoad
     data object Error : HistoryLoad
@@ -37,6 +39,9 @@ interface MessageStore {
     fun save(roomId: String, messages: List<ChatMessage>): Boolean
     fun clear(): Boolean
 
+    /** True after explicit deletion or history clear, null if deletion metadata is unavailable. */
+    fun wasDiscarded(roomId: String, id: String): Boolean? = false
+
     /**
      * Отдельные от снимка комнаты записи, принятые пока история не читается.
      * null — хранилище недоступно/повреждено; пустой список — записей нет.
@@ -56,6 +61,8 @@ interface MessageStore {
 internal interface StoredUnreadMetadata {
     /** Number of unread incoming records whose photo header is still incomplete; null if unavailable. */
     fun unreadIncompleteCount(roomId: String): Int?
+
+    fun unreadIncompleteIds(roomId: String): List<String> = emptyList()
 }
 
 /**
@@ -90,6 +97,9 @@ interface PagedMessageStore : MessageStore {
     /** Loads messages older than [beforeCursor], keeping stable local order. */
     fun loadOlder(roomId: String, beforeCursor: Long, limit: Int): HistoryLoad
 
+    /** Loads the nearest page on either side of a retained message. */
+    fun loadRelative(roomId: String, anchorId: String, limit: Int, newer: Boolean): HistoryLoad = HistoryLoad.Error
+
     fun findById(roomId: String, id: String): ChatMessage?
 
     /** Inserts or updates bounded records atomically before returning true. */
@@ -105,7 +115,7 @@ interface PagedMessageStore : MessageStore {
         if (ids.isEmpty()) return true
         val updated = ids.mapNotNull { id ->
             findById(roomId, id)?.takeIf {
-                !it.isMine && !it.isSystem && it.status != MessageStatus.Read && !it.hasIncompleteImage
+                it.isUnreadIncoming && !it.hasIncompleteImage
             }?.copy(status = MessageStatus.Read)
         }
         return updated.isEmpty() || upsertMessages(roomId, updated)

@@ -25,19 +25,18 @@ class MessageStoreBranchCoverageTest {
     @get:Rule
     val folder = TemporaryFolder()
 
+    private var now = 0L
     private val legacyFile get() = File(folder.root, "history.enc")
     private val roomDirectory get() = File(folder.root, "chat-history")
 
     @Before
     fun setUp() {
         DiagnosticsLog.clear()
-        updateSaveThrottle(last = 0L, suppressed = 0)
     }
 
     @After
     fun tearDown() {
         DiagnosticsLog.clear()
-        updateSaveThrottle(last = 0L, suppressed = 0)
     }
 
     private fun message(
@@ -63,12 +62,14 @@ class MessageStoreBranchCoverageTest {
         var legacyFormat = false
         var encryptCalls = 0
 
+        override fun encryptArtifact(path: String, plain: ByteArray): ByteArray {
+            if (path.endsWith("/manifest.enc")) failManifestEncryptWith?.let { throw it }
+            return encrypt(plain)
+        }
+
         override fun encrypt(plain: ByteArray): ByteArray {
             encryptCalls += 1
             if (failEncrypt) throw AEADBadTagException("injected encrypt failure")
-            if (failManifestEncryptWith != null && plain.toString(Charsets.UTF_8).contains("\"x\":[")) {
-                throw failManifestEncryptWith!!
-            }
             return byteArrayOf(key) + plain.map { (it.toInt() xor 0x5A).toByte() }.toByteArray()
         }
 
@@ -98,6 +99,7 @@ class MessageStoreBranchCoverageTest {
         roomDirectory = boundedDir,
         listFiles = listFiles,
         writer = writer,
+        logClockMillis = { now },
     )
 
     private fun digest(value: String): String = MessageDigest.getInstance("SHA-256")
@@ -110,40 +112,6 @@ class MessageStoreBranchCoverageTest {
         val cipher = FakeCipher()
         assertTrue(store(cipher, boundedDir = roomDirectory).save(room, messages))
         return cipher
-    }
-
-    @Suppress("NestedBlockDepth")
-    private fun updateSaveThrottle(last: Long?, suppressed: Int?) {
-        val classes = listOfNotNull(
-            EncryptedMessageStore::class.java,
-            runCatching { Class.forName("dev.trainchat.data.EncryptedMessageStore\$Companion") }.getOrNull(),
-        )
-        var foundInstance = false
-        for (clazz in classes) {
-            val instance = runCatching {
-                clazz.getDeclaredField("INSTANCE").apply { isAccessible = true }.get(null)
-            }.getOrNull()
-            for (field in clazz.declaredFields) {
-                val targetValue: Any? = when (field.name) {
-                    "lastSaveErrorLogAt" -> last
-                    "suppressedSaveErrors" -> suppressed
-                    else -> null
-                }
-                if (targetValue != null) {
-                    field.isAccessible = true
-                    val isStatic = java.lang.reflect.Modifier.isStatic(field.modifiers)
-                    val target = if (isStatic) null else instance
-                    if (isStatic || target != null) {
-                        foundInstance = true
-                        when (field.type) {
-                            Long::class.javaPrimitiveType -> field.setLong(target, (targetValue as? Long) ?: 0L)
-                            Int::class.javaPrimitiveType -> field.setInt(target, (targetValue as? Int) ?: 0)
-                        }
-                    }
-                }
-            }
-        }
-        check(foundInstance) { "save failure throttle fields were not found" }
     }
 
     @Test
@@ -303,17 +271,16 @@ class MessageStoreBranchCoverageTest {
         val boundedStore = store(cipher, boundedDir = roomDirectory)
         cipher.failManifestEncryptWith = IOException("commit failed")
 
-        updateSaveThrottle(last = 0L, suppressed = 0)
         DiagnosticsLog.clear()
         assertFalse(boundedStore.save("room-a", listOf(message("new"))))
         assertTrue(DiagnosticsLog.asText().contains("bounded room commit failed"))
 
-        updateSaveThrottle(last = 0L, suppressed = 0)
+        now += 60_000L
         DiagnosticsLog.clear()
         assertFalse(boundedStore.upsertMessages("room-a", listOf(message("m1"))))
         assertTrue(DiagnosticsLog.asText().contains("bounded record commit failed"))
 
-        updateSaveThrottle(last = 0L, suppressed = 0)
+        now += 60_000L
         DiagnosticsLog.clear()
         assertFalse(boundedStore.deleteMessages("room-a", setOf("m0")))
         assertTrue(DiagnosticsLog.asText().contains("bounded delete failed"))
@@ -385,14 +352,12 @@ class MessageStoreBranchCoverageTest {
         assertThrows(CancellationException::class.java) {
             store(cipher, boundedDir = roomDirectory).markRead("room-a", setOf("m0"))
         }
-        assertNull(
-            "unreadCount catches any Exception and reports unavailable metadata",
-            store(cipher, boundedDir = roomDirectory).unreadCount("room-a"),
-        )
-        assertNull(
-            "unreadIncompleteCount catches any Exception and reports unavailable metadata",
-            store(cipher, boundedDir = roomDirectory).unreadIncompleteCount("room-a"),
-        )
+        assertThrows(CancellationException::class.java) {
+            store(cipher, boundedDir = roomDirectory).unreadCount("room-a")
+        }
+        assertThrows(CancellationException::class.java) {
+            store(cipher, boundedDir = roomDirectory).unreadIncompleteCount("room-a")
+        }
     }
 
     @Test
@@ -418,7 +383,6 @@ class MessageStoreBranchCoverageTest {
         val blocker = File(folder.root, "blocker").apply { writeText("not a directory") }
         val cipher = FakeCipher()
         DiagnosticsLog.clear()
-        updateSaveThrottle(last = 0L, suppressed = 0)
 
         val nonBounded = store(cipher, readBytes = { ByteArray(0) })
         assertTrue(
@@ -436,7 +400,6 @@ class MessageStoreBranchCoverageTest {
         assertTrue(DiagnosticsLog.asText().contains("не удалось создать каталог истории"))
 
         DiagnosticsLog.clear()
-        updateSaveThrottle(last = 0L, suppressed = 0)
         val blockedPending = store(cipher, boundedDir = File(blocker, "nested"))
         assertFalse(blockedPending.savePending("room-a", listOf(message("p"))))
         assertTrue(DiagnosticsLog.asText().contains("не удалось создать каталог истории"))
@@ -448,7 +411,6 @@ class MessageStoreBranchCoverageTest {
         val cipher = FakeCipher().apply { failEncrypt = true }
         val failing = store(cipher)
         DiagnosticsLog.clear()
-        updateSaveThrottle(last = 0L, suppressed = 0)
 
         assertFalse(failing.save("room-a", listOf(message("a"))))
         assertFalse(failing.save("room-a", listOf(message("a"))))
@@ -458,7 +420,7 @@ class MessageStoreBranchCoverageTest {
         assertTrue(afterThrottle.contains("AEADBadTagException"))
         assertFalse(afterThrottle.contains("подавлено повторов"))
 
-        updateSaveThrottle(last = 0L, suppressed = null)
+        now += 60_000L
         assertFalse(failing.save("room-a", listOf(message("a"))))
         assertTrue(DiagnosticsLog.asText().contains("подавлено повторов: 2"))
     }

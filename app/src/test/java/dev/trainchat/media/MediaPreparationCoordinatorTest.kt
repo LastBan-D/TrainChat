@@ -2,6 +2,7 @@ package dev.trainchat.media
 
 import android.content.Context
 import android.net.Uri
+import androidx.media3.common.MediaItem
 import androidx.test.core.app.ApplicationProvider
 import dev.trainchat.data.SettingsStore
 import dev.trainchat.proto.MediaInfo
@@ -40,7 +41,7 @@ class MediaPreparationCoordinatorTest {
     }
 
     @Test
-    fun `coordinator binds selection without Player screen and ignores metadata-only rename`() = runTest {
+    fun `coordinator binds selection without Player screen and updates title without restarting`() = runTest {
         val player = PlaybackController.get(context)
         MediaPreparationCoordinator(
             scope = backgroundScope,
@@ -63,12 +64,15 @@ class MediaPreparationCoordinatorTest {
         )
         val mediaId = player.currentMediaItem?.mediaId
         val frameGeneration = PlaybackController.frameGeneration.value
+        player.seekTo(3_000L)
 
         MovieSelectionStore.update("renamed.mp4", info.copy(name = "renamed.mp4"), "revision-1")
         runCurrent()
 
         assertEquals("label change must not change content generation", generation, MovieSelectionStore.contentGeneration.value)
-        assertEquals("label change must not replace the media item", mediaId, player.currentMediaItem?.mediaId)
+        assertEquals("renamed.mp4", player.currentMediaItem?.mediaMetadata?.title)
+        assertEquals(3_000L, player.currentPosition)
+        assertEquals("label change must preserve media id", mediaId, player.currentMediaItem?.mediaId)
         assertEquals("label change must not reset rendered-frame tracking", frameGeneration, PlaybackController.frameGeneration.value)
         assertEquals(
             PlaybackController.PreparedContent(uri.toString(), generation),
@@ -185,5 +189,58 @@ class MediaPreparationCoordinatorTest {
         runCurrent()
         assertEquals(Triple("revision-1", sha, 120_000L), saves.last())
         assertEquals(120_000L, SettingsStore.resumePosition(uri.toString(), "revision-1", sha))
+    }
+
+    @Test
+    fun `switching and clearing before duration is known preserves both resume slots`() = runTest {
+        PlaybackController.get(context)
+        val first = Uri.parse("content://test/unknown-duration-first")
+        val second = Uri.parse("content://test/unknown-duration-second")
+        SettingsStore.setResumePosition(first.toString(), 30_000L, "first")
+        SettingsStore.setResumePosition(second.toString(), 40_000L, "second")
+        MediaPreparationCoordinator(
+            scope = backgroundScope,
+            isConnected = { false },
+            markPlayed = {},
+            resumePosition = { uri, rev -> SettingsStore.resumePosition(uri, rev) },
+            saveResumePosition = { uri, rev, pos -> SettingsStore.setResumePosition(uri, pos, rev) },
+            playbackDuration = { 0L },
+        ).start()
+        runCurrent()
+
+        MovieSelectionStore.select(first, "First", null, "first")
+        runCurrent()
+        MovieSelectionStore.select(second, "Second", null, "second")
+        runCurrent()
+        MovieSelectionStore.clear()
+        runCurrent()
+
+        assertEquals(30_000L, SettingsStore.resumePosition(first.toString(), "first"))
+        assertEquals(40_000L, SettingsStore.resumePosition(second.toString(), "second"))
+    }
+
+    @Test
+    fun `clearing a selection does not save position from a different player item`() = runTest {
+        val player = PlaybackController.get(context)
+        val uri = Uri.parse("content://test/bound-resume")
+        SettingsStore.setResumePosition(uri.toString(), 30_000L, "original")
+        MediaPreparationCoordinator(
+            scope = backgroundScope,
+            isConnected = { false },
+            markPlayed = {},
+            resumePosition = { key, rev -> SettingsStore.resumePosition(key, rev) },
+            saveResumePosition = { key, rev, pos -> SettingsStore.setResumePosition(key, pos, rev) },
+            playbackPosition = { 10_000L },
+            playbackDuration = { 60_000L },
+        ).start()
+        runCurrent()
+
+        MovieSelectionStore.select(uri, "Original", null, "original")
+        runCurrent()
+        player.setMediaItem(MediaItem.fromUri("content://test/other-item"))
+        MovieSelectionStore.clear()
+        runCurrent()
+
+        assertEquals(30_000L, SettingsStore.resumePosition(uri.toString(), "original"))
     }
 }

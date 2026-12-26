@@ -49,6 +49,16 @@ class MediaLibraryStoreTest {
     }
 
     @Test
+    fun `scan fallback preserves a real name but a real rename wins`() {
+        val original = LibraryMovie("content://media/external/video/media/7", "Clip")
+        MediaLibraryStore.add(original)
+        MediaLibraryStore.add(original.copy(name = "Video", fallbackName = true))
+        assertEquals("Clip", MediaLibraryStore.movies.value.single().name)
+        MediaLibraryStore.add(original.copy(name = "Video"))
+        assertEquals("Video", MediaLibraryStore.movies.value.single().name)
+    }
+
+    @Test
     fun `same file via two uris becomes one record`() {
         MediaLibraryStore.add(
             LibraryMovie(uri = mediaUri, name = "big_test.mp4", sizeBytes = 157_286_400L, sha256 = "same"),
@@ -65,7 +75,7 @@ class MediaLibraryStoreTest {
     }
 
     @Test
-    fun `selected document grant survives deduplication until the selection changes`() {
+    fun `selected document grant survives deduplication until the selection changes`() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val uri = Uri.parse(documentUri)
         context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -81,7 +91,7 @@ class MediaLibraryStoreTest {
     }
 
     @Test
-    fun `evicted document is retained if it is selected again during a picker probe`() {
+    fun `evicted document is retained if it is selected again during a picker probe`() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
         context.contentResolver.takePersistableUriPermission(Uri.parse(documentUri), Intent.FLAG_GRANT_READ_URI_PERMISSION)
         MediaLibraryStore.add(LibraryMovie(uri = documentUri, name = "fixture.mp4", addedAt = 1))
@@ -508,9 +518,8 @@ class MediaLibraryStoreTest {
     @Test
     fun `record without metadata is keyed by uri`() {
         val movie = LibraryMovie(uri = mediaUri, name = "unknown.mp4")
-        assertTrue(MediaLibraryStore.identityOf(movie).startsWith("uri:"))
-        assertEquals(mediaUri, MediaLibraryStore.movies.value.firstOrNull()?.uri ?: mediaUri)
-        assertNull(MediaLibraryStore.movies.value.firstOrNull())
+        assertEquals("uri:$mediaUri", MediaLibraryStore.identityOf(movie))
+        assertTrue(MediaLibraryStore.movies.value.isEmpty())
     }
 
     @Test

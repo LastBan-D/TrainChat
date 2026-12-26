@@ -4,7 +4,6 @@ import android.Manifest
 import android.app.Application
 import android.content.Context
 import android.os.Looper
-import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.LocalActivityResultRegistryOwner
 import androidx.activity.result.ActivityResultRegistry
@@ -56,7 +55,6 @@ import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -276,6 +274,8 @@ class AppNavHostBranchCoverageTest {
         clickText(str(R.string.action_open_player))
         compose.onNodeWithContentDescription(str(R.string.common_more)).assertIsDisplayed()
         clickText(str(R.string.common_back))
+        compose.onNodeWithContentDescription(str(R.string.common_more)).assertIsDisplayed()
+        clickText(str(R.string.common_back))
         assertHome()
 
         clickText(str(R.string.common_chat))
@@ -295,6 +295,8 @@ class AppNavHostBranchCoverageTest {
         AppGraph.connection.setStatusForTest(ConnectionStatus.Connected)
         compose.waitForIdle()
         clickText(str(R.string.common_watch))
+        compose.onNodeWithContentDescription(str(R.string.common_more)).assertIsDisplayed()
+        clickText(str(R.string.common_back))
         compose.onNodeWithContentDescription(str(R.string.common_more)).assertIsDisplayed()
         clickText(str(R.string.common_back))
         compose.onNodeWithText(str(R.string.rooms_subtitle)).assertIsDisplayed()
@@ -378,6 +380,14 @@ class AppNavHostBranchCoverageTest {
         compose.waitForIdle()
         clickPopupText(str(R.string.common_open_library))
         compose.onNodeWithText(str(R.string.lib_empty_title)).assertIsDisplayed()
+        MediaLibraryStore.add(LibraryMovie("content://media/external/video/media/7", "Clip"))
+        compose.onNodeWithText("Clip").assertIsDisplayed().performClick()
+        compose.waitForIdle()
+        clickText(str(R.string.common_back))
+        // The first Back collapses the chat dock, the second leaves the player.
+        compose.onNodeWithText(str(R.string.player_dock_open)).assertIsDisplayed()
+        clickText(str(R.string.common_back))
+        assertHome()
     }
 
     @Test
@@ -423,6 +433,8 @@ class AppNavHostBranchCoverageTest {
         compose.waitForIdle()
 
         clickText(str(R.string.common_watch))
+        compose.onNodeWithContentDescription(str(R.string.common_more)).assertIsDisplayed()
+        clickText(str(R.string.common_back))
         compose.onNodeWithContentDescription(str(R.string.common_more)).assertIsDisplayed()
         clickText(str(R.string.common_back))
         compose.onNodeWithText(str(R.string.common_back)).assertIsDisplayed()
@@ -623,7 +635,7 @@ class AppNavHostBranchCoverageTest {
     }
 
     @Test
-    fun `notification rationale cancel shows denied dialog and open settings starts details`() {
+    fun `notification rationale cancel closes the dialog without recording a permission request`() {
         SettingsStore.notificationPermissionAsked = false
         launchApp()
         AppGraph.connection.setStatusForTest(ConnectionStatus.Connected)
@@ -631,16 +643,9 @@ class AppNavHostBranchCoverageTest {
         compose.onNodeWithText(str(R.string.notifications_permission_title)).assertIsDisplayed()
 
         clickText(str(R.string.common_cancel))
-        assertTrue(SettingsStore.notificationPermissionAsked)
-        compose.onNodeWithText(str(R.string.notifications_permission_denied)).assertIsDisplayed()
-
-        compose.onAllNodesWithText(str(R.string.common_open_settings))[0].performClick()
-        compose.waitForIdle()
+        assertFalse(SettingsStore.notificationPermissionAsked)
         compose.onAllNodesWithText(str(R.string.notifications_permission_denied)).assertCountEquals(0)
-        val started = shadowOf(compose.activity).nextStartedActivity
-        assertNotNull(started)
-        assertEquals(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, started.action)
-        assertEquals("package:${compose.activity.packageName}", started.dataString)
+        compose.onAllNodesWithText(str(R.string.notifications_permission_title)).assertCountEquals(0)
     }
 
     @Test

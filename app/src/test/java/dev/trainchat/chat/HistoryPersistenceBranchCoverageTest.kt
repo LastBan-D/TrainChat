@@ -281,13 +281,6 @@ class HistoryPersistenceBranchCoverageTest {
             return loaded
         }
 
-        override fun onOlderHistoryLoaded(
-            older: List<ChatMessage>,
-            oldestCursor: Long?,
-            hasOlder: Boolean,
-            totalCount: Int,
-        ): List<ChatMessage> = messages.value
-
         override fun onLoadError(room: String) {
             loadErrors += room
         }

@@ -6,7 +6,6 @@ import androidx.test.core.app.ApplicationProvider
 import dev.trainchat.data.SettingsStore
 import dev.trainchat.media.LibraryMovie
 import dev.trainchat.media.MediaLibraryStore
-import dev.trainchat.media.MovieLibrary
 import dev.trainchat.media.MovieProbeTokens
 import dev.trainchat.media.MovieSelectionStore
 import dev.trainchat.media.ShaProbeGuard
@@ -45,15 +44,42 @@ class MovieSelectionCoordinatorTest {
         SettingsStore.movieName = null
         MediaLibraryStore.resetForTests()
         MediaLibraryStore.init(context)
-        MovieLibrary.clear()
+        MovieSelectionStore.clear()
     }
 
     @After
     fun tearDown() {
-        MovieLibrary.clear()
+        MovieSelectionStore.clear()
         SettingsStore.movieUri = null
         SettingsStore.movieName = null
         MediaLibraryStore.resetForTests()
+    }
+
+    @Test
+    fun `cancelled scope cannot start picker or retain a probe token`() = runTest {
+        val tokens = MovieProbeTokens()
+        val cancelled = kotlinx.coroutines.Job().apply { cancel() }
+        val coordinator = MovieSelectionCoordinator(context, kotlinx.coroutines.CoroutineScope(cancelled), tokens, ShaProbeGuard())
+        val uri = folder.newFile("cancelled.mp4").toUri()
+        coordinator.selectPickedMovie(uri)
+        assertFalse(tokens.isActive(uri.toString()))
+        assertFalse(MovieSelectionStore.probing.value)
+        assertNull(MovieSelectionStore.uri.value)
+    }
+
+    @Test
+    fun `scan rename preserves hash and selection generation`() = runTest {
+        val uri = folder.newFile("old.mp4").toUri()
+        val info = MediaInfo(name = "Old", sha256 = "verified")
+        MovieSelectionStore.select(uri, "Old", info, "r1")
+        SettingsStore.saveMovie(uri.toString(), "Old")
+        val generation = MovieSelectionStore.contentGeneration.value
+        val coordinator = MovieSelectionCoordinator(context, this, MovieProbeTokens(), ShaProbeGuard())
+        coordinator.syncSelectedMovie(uri, "New", info, "r1")
+        assertEquals("New", SettingsStore.movieName)
+        assertEquals("New", MovieSelectionStore.name.value)
+        assertEquals("verified", MovieSelectionStore.info.value?.sha256)
+        assertEquals(generation, MovieSelectionStore.contentGeneration.value)
     }
 
     @Test
@@ -69,13 +95,13 @@ class MovieSelectionCoordinatorTest {
             (if (++reads == 1) old else fresh).await()
         }
 
-        MovieLibrary.select(a, "A")
+        MovieSelectionStore.select(a, "A")
         SettingsStore.movieUri = a.toString()
         coordinator.ensureMovieSha(a)
         runCurrent()
-        MovieLibrary.select(b, "B")
+        MovieSelectionStore.select(b, "B")
         SettingsStore.movieUri = b.toString()
-        MovieLibrary.select(a, "A again")
+        MovieSelectionStore.select(a, "A again")
         SettingsStore.movieUri = a.toString()
         coordinator.ensureMovieSha(a)
         runCurrent()
@@ -83,13 +109,13 @@ class MovieSelectionCoordinatorTest {
         old.complete("old-hash")
         runCurrent()
         assertEquals(2, reads)
-        assertEquals("A again", MovieLibrary.name.value)
-        assertNull(MovieLibrary.info.value?.sha256)
+        assertEquals("A again", MovieSelectionStore.name.value)
+        assertNull(MovieSelectionStore.info.value?.sha256)
         assertNull(MediaLibraryStore.movies.value.single().sha256)
-        assertFalse(MovieLibrary.probing.value)
+        assertFalse(MovieSelectionStore.probing.value)
         fresh.complete("new-hash")
         runCurrent()
-        assertEquals("new-hash", MovieLibrary.info.value?.sha256)
+        assertEquals("new-hash", MovieSelectionStore.info.value?.sha256)
     }
 
     @Test
@@ -102,18 +128,18 @@ class MovieSelectionCoordinatorTest {
             reads += 1
             hash.await()
         }
-        MovieLibrary.select(uri, "A")
+        MovieSelectionStore.select(uri, "A")
         SettingsStore.movieUri = uri.toString()
         coordinator.ensureMovieSha(uri)
         runCurrent()
-        MovieLibrary.select(uri, "A again")
+        MovieSelectionStore.select(uri, "A again")
         coordinator.ensureMovieSha(uri)
         runCurrent()
         hash.complete("the-hash")
         runCurrent()
         assertEquals(1, reads)
-        assertEquals("A again", MovieLibrary.name.value)
-        assertEquals("the-hash", MovieLibrary.info.value?.sha256)
+        assertEquals("A again", MovieSelectionStore.name.value)
+        assertEquals("the-hash", MovieSelectionStore.info.value?.sha256)
     }
 
     @Test
@@ -122,12 +148,21 @@ class MovieSelectionCoordinatorTest {
         val uri = file.toUri()
         MediaLibraryStore.add(LibraryMovie(uri.toString(), "A", sizeBytes = file.length()))
         val firstHash = CompletableDeferred<String>()
+        val cancelled = CompletableDeferred<Unit>()
         val newHash = CompletableDeferred<String>()
         var reads = 0
         val coordinator = MovieSelectionCoordinator(context, this, MovieProbeTokens(), ShaProbeGuard()) {
-            (if (++reads == 1) firstHash else newHash).await()
+            if (++reads == 1) {
+                try {
+                    firstHash.await()
+                } finally {
+                    cancelled.complete(Unit)
+                }
+            } else {
+                newHash.await()
+            }
         }
-        MovieLibrary.select(uri, "A")
+        MovieSelectionStore.select(uri, "A")
         SettingsStore.movieName = "A"
         SettingsStore.movieUri = uri.toString()
         coordinator.ensureMovieSha(uri)
@@ -135,22 +170,19 @@ class MovieSelectionCoordinatorTest {
 
         file.writeText("a longer replacement")
         coordinator.selectPickedMovie(uri)
-        MovieLibrary.probing.first { !it }
-        assertEquals(1, reads)
-        firstHash.complete("old-hash")
+        cancelled.await()
+        newHash.complete("replacement-hash")
+        MovieSelectionStore.probing.first { !it }
         runCurrent()
         assertEquals(2, reads)
-        assertNull(MovieLibrary.info.value?.sha256)
-        newHash.complete("replacement-hash")
-        runCurrent()
-        assertEquals("replacement-hash", MovieLibrary.info.value?.sha256)
+        assertEquals("replacement-hash", MovieSelectionStore.info.value?.sha256)
         assertEquals("replacement-hash", MediaLibraryStore.movies.value.single().sha256)
     }
 
     @Test
     fun `content generation changes for replacement bytes but not metadata-only rename`() = runTest {
         val uri = folder.newFile("movie.mp4").toUri()
-        MovieLibrary.clear()
+        MovieSelectionStore.clear()
         MovieSelectionStore.select(
             uri,
             "Movie",
@@ -174,7 +206,7 @@ class MovieSelectionCoordinatorTest {
         MovieSelectionStore.setInfo(MediaInfo(name = "Renamed movie", sizeBytes = 11, durationMs = 1000, sha256 = "b".repeat(64)))
         assertTrue(MovieSelectionStore.contentGeneration.value > hashChanged)
         val beforeClear = MovieSelectionStore.contentGeneration.value
-        MovieLibrary.clear()
+        MovieSelectionStore.clear()
         assertTrue(MovieSelectionStore.contentGeneration.value > beforeClear)
         MovieSelectionStore.clear()
     }
@@ -197,11 +229,11 @@ class MovieSelectionCoordinatorTest {
             "fresh-startup-hash"
         }
         coordinator.restoreLastMovie()
-        val info = MovieLibrary.info.first { it?.sha256 != null }
-        assertEquals(uri, MovieLibrary.uri.value)
-        assertEquals("Cached", MovieLibrary.name.value)
+        val info = MovieSelectionStore.info.first { it?.sha256 != null }
+        assertEquals(uri, MovieSelectionStore.uri.value)
+        assertEquals("Cached", MovieSelectionStore.name.value)
         assertEquals("fresh-startup-hash", info?.sha256)
-        assertFalse(MovieLibrary.probing.value)
+        assertFalse(MovieSelectionStore.probing.value)
     }
 
     @Test
@@ -226,7 +258,7 @@ class MovieSelectionCoordinatorTest {
         coordinator.selectLibraryMovie(uri, "Cached", info, null)
         runCurrent()
         assertEquals(1, reads)
-        assertEquals("fresh-hash", MovieLibrary.info.value?.sha256)
+        assertEquals("fresh-hash", MovieSelectionStore.info.value?.sha256)
         assertEquals("fresh-hash", MediaLibraryStore.movies.value.single().sha256)
     }
 

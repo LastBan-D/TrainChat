@@ -503,6 +503,11 @@ class ChatRepositoryTest {
         runCurrent()
         assertEquals(0, repository.pendingImageCount())
 
+        assertEquals(0, repository.unread.value)
+        assertEquals(MessageStatus.Failed, repository.messages.value.single().status)
+        repository.markRead()
+        assertTrue(transport.sent.none { it is ChatAck && it.id == wire.id })
+
         // Повторная отправка того же сообщения должна заново создать слоты.
         transport.deliver(wire)
         runCurrent()
@@ -524,6 +529,8 @@ class ChatRepositoryTest {
 
         assertEquals(1, repository.messages.value.size)
         assertEquals("AAABBBCCC", repository.messages.value.single().imageBase64)
+        assertEquals(1, repository.unread.value)
+        assertEquals(MessageStatus.Delivered, repository.messages.value.single().status)
     }
 
     @Test
@@ -1431,6 +1438,31 @@ class ChatRepositoryTest {
     }
 
     @Test
+    fun `excess photo headers do not create orphan unread records`() = runTest {
+        val transport = FakeTransport()
+        val repository = ChatRepository(transport, backgroundScope)
+        repository.start()
+        repeat(ChatRepository.MAX_PENDING_IMAGES + 2) { index ->
+            transport.deliver(
+                ChatMessageWire(
+                    id = "photo-$index",
+                    text = "",
+                    sentAtMillis = 1L,
+                    imageChunks = 1,
+                    senderId = "author",
+                    senderKey = "key-author",
+                ),
+            )
+            runCurrent()
+        }
+        assertEquals(ChatRepository.MAX_PENDING_IMAGES, repository.unread.value)
+        assertEquals(ChatRepository.MAX_PENDING_IMAGES, repository.messages.value.size)
+        advanceTimeBy(121_000)
+        runCurrent()
+        assertEquals(0, repository.unread.value)
+    }
+
+    @Test
     fun `pending image times out and is dropped`() = runTest {
         val transport = FakeTransport()
         val repository = ChatRepository(transport, backgroundScope)
@@ -1548,7 +1580,7 @@ class ChatRepositoryTest {
     @Test
     fun `messages stay in arrival order when peer clock is skewed`() = runTest {
         val transport = FakeTransport()
-        val repository = ChatRepository(transport, backgroundScope)
+        val repository = ChatRepository(transport, backgroundScope, clock = { 2_000L })
         repository.start()
         runCurrent()
 
@@ -1556,6 +1588,7 @@ class ChatRepositoryTest {
         transport.deliver(ChatMessageWire(id = "a", text = "первое", sentAtMillis = 1_000L))
         runCurrent()
 
+        assertEquals(listOf(2_000L, 1_000L), repository.messages.value.map { it.sentAtMillis })
         assertEquals(listOf("b", "a"), repository.messages.value.map { it.id })
     }
 

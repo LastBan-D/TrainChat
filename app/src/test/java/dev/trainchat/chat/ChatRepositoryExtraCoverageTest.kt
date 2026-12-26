@@ -268,11 +268,31 @@ class ChatRepositoryExtraCoverageTest {
         try {
             f.startRoom()
             assertNull(f.repository.sendInRoom("room-a", "   "))
+            assertNull(f.repository.sendInRoom("room-a", "x".repeat(ChatRepository.MAX_TEXT_CHARS + 1)))
             assertNull(f.repository.send("x".repeat(ChatRepository.MAX_TEXT_CHARS + 1)))
             val sent = f.repository.sendInRoom("room-a", "hello")
             assertNotNull(sent)
             assertEquals("hello", sent?.text)
             assertEquals(listOf("hello"), f.transport.sent.filterIsInstance<ChatMessageWire>().map { it.text })
+        } finally {
+            f.dispose()
+        }
+    }
+
+    @Test
+    fun `receipts stop when expected room changes before the loaded room switches`() = runTest {
+        var expected = "room-a"
+        val f = fixture(expectedRoom = { expected })
+        try {
+            f.startRoom()
+            f.transport.deliver(incoming(id = "m1"))
+            f.transport.deliver(incoming(id = "m2"))
+            runCurrent()
+            f.transport.onSend = { if (it is ChatAck && it.read) expected = "room-b" }
+            f.repository.markRead()
+            runCurrent()
+            assertEquals(1, f.transport.sent.filterIsInstance<ChatAck>().count { it.read })
+            assertEquals("room-a", f.repository.historyRoom.value)
         } finally {
             f.dispose()
         }

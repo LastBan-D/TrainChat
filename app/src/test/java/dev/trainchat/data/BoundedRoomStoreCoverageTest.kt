@@ -60,13 +60,14 @@ class BoundedRoomStoreCoverageTest {
         var failDecryptWith: Throwable? = null
         var resetKeyCalls = 0
 
+        override fun encryptArtifact(path: String, plain: ByteArray): ByteArray {
+            if (path.endsWith("/manifest.enc")) failManifestEncryptWith?.let { throw it }
+            return encrypt(plain)
+        }
+
         override fun encrypt(plain: ByteArray): ByteArray {
             encryptCalls += 1
             if (failOnEncryptNumber == encryptCalls) throw IllegalStateException("injected encrypt failure")
-            // Root manifest is the only plaintext carrying the sharded index array.
-            if (failManifestEncryptWith != null && plain.toString(Charsets.UTF_8).contains("\"x\":[")) {
-                throw failManifestEncryptWith!!
-            }
             return byteArrayOf(key) + plain.map { (it.toInt() xor 0x5A).toByte() }.toByteArray()
         }
 
@@ -586,17 +587,17 @@ class BoundedRoomStoreCoverageTest {
     }
 
     @Test
-    fun `markRead succeeds when chunk lacks the indexed target message`() {
+    fun `markRead preserves unread flags when chunk lacks the indexed target message`() {
         val cipher = TestCipher()
         assertTrue(store(cipher).save("room-a", listOf(message(0, isMine = false, status = MessageStatus.Delivered))))
         val inline = entries("room-a", cipher)
         val chunkId = inline.single().chunkId
         writeChunk("room-a", chunkId, cipher, readChunk("room-a", chunkId, cipher).copy(messages = emptyList()))
 
-        assertTrue(bounded(cipher).markAllRead("room-a"))
+        assertFalse(bounded(cipher).markAllRead("room-a"))
         val updated = entries("room-a", cipher).single()
-        assertFalse(updated.unread)
-        assertTrue(updated.read)
+        assertTrue(updated.unread)
+        assertFalse(updated.read)
     }
 
     @Test
@@ -1000,30 +1001,21 @@ class BoundedRoomStoreCoverageTest {
         val direct = bounded(cipher)
         assertTrue(store(cipher).save("room-a", listOf(message(1, status = MessageStatus.Delivered))))
 
-        cipher.failManifestEncryptWith = kotlinx.coroutines.CancellationException("upsert cancelled")
-        assertThrows(kotlinx.coroutines.CancellationException::class.java) {
-            direct.upsertMessages("room-a", listOf(message(2)))
+        val dir = roomDir("room-a")
+        fun artifacts() = dir.walkTopDown().filter(File::isFile).map { it.relativeTo(dir).path }.toSet()
+        fun cancelled(operation: () -> Unit) {
+            val before = artifacts()
+            cipher.failManifestEncryptWith = kotlinx.coroutines.CancellationException("commit cancelled")
+            assertThrows(kotlinx.coroutines.CancellationException::class.java) { operation() }
+            cipher.failManifestEncryptWith = null
+            assertEquals(before, artifacts())
         }
-        cipher.failManifestEncryptWith = null
 
-        val chunksBeforeMark = roomDir("room-a").listFiles().orEmpty().count { it.name.startsWith("chunk-") }
+        cancelled { direct.upsertMessages("room-a", listOf(message(2).copy(imageBase64 = "new photo"))) }
         assertTrue(direct.markAllRead("room-a"))
-        val chunksBeforeDelete = roomDir("room-a").listFiles().orEmpty().count { it.name.startsWith("chunk-") }
-        cipher.failManifestEncryptWith = kotlinx.coroutines.CancellationException("delete cancelled")
-        assertThrows(kotlinx.coroutines.CancellationException::class.java) {
-            direct.deleteMessages("room-a", setOf("m1"))
-        }
-        cipher.failManifestEncryptWith = null
-        assertEquals(chunksBeforeDelete, roomDir("room-a").listFiles().orEmpty().count { it.name.startsWith("chunk-") })
         assertTrue(direct.upsertMessages("room-a", listOf(message(2, status = MessageStatus.Delivered))))
-        val chunksBeforeMarkRead = roomDir("room-a").listFiles().orEmpty().count { it.name.startsWith("chunk-") }
-        cipher.failManifestEncryptWith = kotlinx.coroutines.CancellationException("mark cancelled")
-        assertThrows(kotlinx.coroutines.CancellationException::class.java) {
-            direct.markRead("room-a", setOf("m2"))
-        }
-        cipher.failManifestEncryptWith = null
-        assertTrue(chunksBeforeMark > 0)
-        assertTrue(chunksBeforeMarkRead > 0)
+        cancelled { direct.deleteMessages("room-a", setOf("m1")) }
+        cancelled { direct.markRead("room-a", setOf("m2")) }
         val loaded = store(cipher).load("room-a")
         assertEquals(listOf("m1", "m2"), loaded.map { it.id })
         assertEquals(MessageStatus.Delivered, loaded.single { it.id == "m2" }.status)
@@ -1240,7 +1232,7 @@ class BoundedRoomStoreCoverageTest {
     }
 
     @Test
-    fun `markRead succeeds without rewriting when the chunk lacks the indexed target`() {
+    fun `markRead fails without rewriting when the chunk lacks the indexed target`() {
         val cipher = TestCipher()
         val direct = bounded(cipher)
         assertTrue(
@@ -1261,14 +1253,14 @@ class BoundedRoomStoreCoverageTest {
                 nextSequence = 2L,
             ),
         )
-        val chunksBefore = roomDir("room-a").listFiles().orEmpty().count { it.name.startsWith("chunk-") }
+        val directory = roomDir("room-a")
+        val chunksBefore = directory.listFiles().orEmpty().count { it.name.startsWith("chunk-") }
+        val manifest = File(directory, "manifest.enc")
+        val before = manifest.readBytes()
 
-        assertTrue(direct.markRead("room-a", setOf("m1")))
-        assertEquals(chunksBefore, roomDir("room-a").listFiles().orEmpty().count { it.name.startsWith("chunk-") })
-        val updated = entries("room-a", cipher).associateBy { it.id }
-        assertFalse(updated.getValue("m1").unread)
-        assertTrue(updated.getValue("m1").read)
-        assertTrue("chunk mate outside the target set stays unread", updated.getValue("m0").unread)
+        assertFalse(direct.markRead("room-a", setOf("m1")))
+        assertEquals(chunksBefore, directory.listFiles().orEmpty().count { it.name.startsWith("chunk-") })
+        assertTrue("a missing record must leave the entire index untouched", before.contentEquals(manifest.readBytes()))
     }
 
     @Test

@@ -12,10 +12,12 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
@@ -324,7 +326,7 @@ fun AppNavHost() {
         },
     ) { innerPadding ->
         Box(
-            modifier = Modifier.fillMaxSize().padding(innerPadding),
+            modifier = Modifier.fillMaxSize().padding(innerPadding).consumeWindowInsets(innerPadding),
             contentAlignment = Alignment.TopCenter,
         ) {
             NavHost(
@@ -356,7 +358,13 @@ fun AppNavHost() {
 
                 composable(Routes.LIBRARY) {
                     LibraryScreen(
-                        onOpenPlayer = { navigateSingle(Routes.WATCH) },
+                        onOpenPlayer = {
+                            if (navController.previousBackStackEntry?.destination?.route == Routes.WATCH) {
+                                navController.popBackStack()
+                            } else {
+                                navigateSingle(Routes.WATCH)
+                            }
+                        },
                         state = libraryState,
                     )
                 }
@@ -416,11 +424,7 @@ fun AppNavHost() {
 
     if (showNotificationRationale) {
         AlertDialog(
-            onDismissRequest = {
-                SettingsStore.notificationPermissionAsked = true
-                showNotificationRationale = false
-                showNotificationDenied = true
-            },
+            onDismissRequest = { showNotificationRationale = false },
             title = { Text(stringResource(R.string.notifications_permission_title)) },
             text = { Text(stringResource(R.string.notifications_permission_body)) },
             confirmButton = {
@@ -434,9 +438,7 @@ fun AppNavHost() {
             },
             dismissButton = {
                 TextButton(onClick = {
-                    SettingsStore.notificationPermissionAsked = true
                     showNotificationRationale = false
-                    showNotificationDenied = true
                 }) {
                     Text(stringResource(R.string.common_cancel))
                 }
@@ -470,11 +472,13 @@ fun AppNavHost() {
                 }
             },
             dismissButton = {
-                TextButton(onClick = {
-                    showNotificationDenied = false
-                    openNotificationSettings()
-                }) {
-                    Text(stringResource(R.string.common_open_settings))
+                if (canRequestAgain) {
+                    TextButton(onClick = {
+                        showNotificationDenied = false
+                        openNotificationSettings()
+                    }) {
+                        Text(stringResource(R.string.common_open_settings))
+                    }
                 }
             },
         )
@@ -484,7 +488,10 @@ fun AppNavHost() {
         AlertDialog(
             onDismissRequest = { AppGraph.connection.approveJoin(request, false) },
             title = { Text(stringResource(R.string.dialog_join_request_title)) },
-            text = { Text(stringResource(R.string.dialog_join_request_message, request.peer.name)) },
+            text = {
+                val name = request.peer.name.ifBlank { stringResource(R.string.common_peer) }
+                Text(stringResource(R.string.dialog_join_request_message, name))
+            },
             confirmButton = {
                 TextButton(onClick = { AppGraph.connection.approveJoin(request, true) }) {
                     Text(stringResource(R.string.action_approve))
@@ -506,9 +513,7 @@ private fun HistoryStatus() {
     val roomsIssue by RoomHistoryRepository.issue.collectAsState()
     if (chatIssue == null && roomsIssue == null) return
 
-    // Scaffold уже применяет status bar inset к своему topBar slot. Повторный
-    // statusBarsPadding здесь сдвигал баннер ошибки и следующий экран вниз.
-    Column {
+    Column(modifier = Modifier.statusBarsPadding()) {
         val chatMessage = when (chatIssue) {
             HistoryIssue.Read -> R.string.chat_history_read_error
             HistoryIssue.Save, HistoryIssue.Switch -> R.string.chat_history_save_error

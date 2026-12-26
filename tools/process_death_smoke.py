@@ -7,6 +7,7 @@ import argparse
 import os
 import subprocess
 import time
+import xml.etree.ElementTree as ET
 
 
 def adb(args: argparse.Namespace, *command: str, check: bool = True) -> str:
@@ -20,6 +21,24 @@ def adb(args: argparse.Namespace, *command: str, check: bool = True) -> str:
 
 def unique_dump_path() -> str:
     return f"/sdcard/trainchat-window-{os.getpid()}-{time.time_ns()}.xml"
+
+
+def read_window_labels(args, adb_func):
+    dump = unique_dump_path()
+    try:
+        dumped = adb_func(args, "shell", "uiautomator", "dump", "--compressed", dump, check=False)
+        if "dumped" not in dumped.lower():
+            raise ValueError(f"uiautomator dump failed:\n{dumped}")
+        hierarchy = adb_func(args, "shell", "cat", dump, check=False)
+        try:
+            root = ET.fromstring(hierarchy)
+        except ET.ParseError as error:
+            raise ValueError("uiautomator dump did not produce an XML hierarchy") from error
+        if root.tag != "hierarchy":
+            raise ValueError("uiautomator dump did not produce an XML hierarchy")
+        return {node.get(attribute) for node in root.iter("node") for attribute in ("text", "content-desc")}
+    finally:
+        adb_func(args, "shell", "rm", "-f", dump, check=False)
 
 
 def run(args: argparse.Namespace, adb_func=adb) -> int:
@@ -36,24 +55,21 @@ def run(args: argparse.Namespace, adb_func=adb) -> int:
     else:
         raise SystemExit(f"Process {args.package} did not return after launch")
 
-    dump = unique_dump_path()
-    try:
-        dumped = adb_func(args, "shell", "uiautomator", "dump", "--compressed", dump)
-        if "dumped" not in dumped.lower():
-            raise SystemExit(f"uiautomator dump failed:\n{dumped}")
-        hierarchy = adb_func(args, "shell", "cat", dump)
-        if not hierarchy.lstrip().startswith("<?xml"):
-            raise SystemExit("uiautomator dump did not produce an XML hierarchy")
-    finally:
-        adb_func(args, "shell", "rm", "-f", dump, check=False)
-    home_actions = ("Смотреть вместе", "Watch together")
-    message_actions = ("Отправить", "Send")
-    if not any(label in hierarchy for label in home_actions):
-        raise SystemExit("Home did not appear after process death; expected a localized 'Watch together' action")
-    if any(label in hierarchy for label in message_actions):
-        raise SystemExit("Chat composer appeared after process death without a ready room")
-    print("Process-death smoke passed: app relaunched to Home without an empty chat")
-    return 0
+    for attempt in range(3):
+        if attempt:
+            time.sleep(0.5)
+        try:
+            labels = read_window_labels(args, adb_func)
+        except ValueError as error:
+            failure = str(error)
+            continue
+        if labels.intersection(("Отправить", "Send")):
+            raise SystemExit("Chat composer appeared after process death without a ready room")
+        if labels.intersection(("Смотреть вместе", "Watch together")):
+            print("Process-death smoke passed: app relaunched to Home without an empty chat")
+            return 0
+        failure = "Home did not appear after process death; expected a localized 'Watch together' action"
+    raise SystemExit(failure)
 
 
 def main() -> int:

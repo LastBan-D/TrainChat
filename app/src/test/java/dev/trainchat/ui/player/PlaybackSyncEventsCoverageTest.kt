@@ -4,17 +4,10 @@ import android.net.Uri
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
-import androidx.test.core.app.ApplicationProvider
 import dev.trainchat.chat.RoomTransport
-import dev.trainchat.chat.SwitchableTransport
-import dev.trainchat.connect.ConnectionManager
 import dev.trainchat.connect.ConnectionStatus
-import dev.trainchat.connect.SessionHistory
-import dev.trainchat.crypto.SoftwareDeviceIdentity
 import dev.trainchat.diag.DiagnosticsLog
-import dev.trainchat.media.MediaReadinessTracker
 import dev.trainchat.media.MovieSelectionStore
-import dev.trainchat.media.PlaybackController
 import dev.trainchat.media.RemoteControlGuard
 import dev.trainchat.proto.DeviceInfo
 import dev.trainchat.proto.MediaInfo
@@ -24,7 +17,9 @@ import dev.trainchat.proto.PlaybackAction
 import dev.trainchat.proto.PlaybackAnchorMessage
 import dev.trainchat.proto.PlaybackCommand
 import dev.trainchat.proto.Role
+import dev.trainchat.proto.mediaSyncAllowed
 import dev.trainchat.sync.SyncEngine
+import dev.trainchat.ui.FakeConnectionStateView
 import java.lang.reflect.Proxy
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
@@ -33,7 +28,6 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
@@ -56,6 +50,8 @@ import org.robolectric.annotation.Config
 @Suppress("DEPRECATION")
 class PlaybackSyncEventsCoverageTest {
 
+    private var active: ExoPlayer? = null
+    private var preparedContent: Pair<String, Long>? = null
     private val uri = Uri.parse("content://movie/sync")
     private val localMedia = MediaInfo(name = "Movie", sizeBytes = 100L, durationMs = 10_000L, sha256 = "a".repeat(64))
 
@@ -64,12 +60,12 @@ class PlaybackSyncEventsCoverageTest {
         MovieSelectionStore.clear()
         DiagnosticsLog.clear()
         RemoteControlGuard.clear()
-        PlaybackSeam.clear()
+        active = null
     }
 
     @After
     fun tearDown() {
-        PlaybackSeam.clear()
+        active = null
         MovieSelectionStore.clear()
         DiagnosticsLog.clear()
         RemoteControlGuard.clear()
@@ -148,7 +144,7 @@ class PlaybackSyncEventsCoverageTest {
 
     private class Fixture(
         val transport: RecordingTransport,
-        val connection: ConnectionManager,
+        val connection: FakeConnectionStateView,
         val sync: SyncEngine,
         val player: FakePlayer,
     )
@@ -160,22 +156,11 @@ class PlaybackSyncEventsCoverageTest {
         localMediaInfo: MediaInfo? = localMedia,
     ): Fixture {
         val transport = RecordingTransport()
-        val connection = ConnectionManager(
-            context = ApplicationProvider.getApplicationContext(),
-            scope = backgroundScope,
-            deviceName = "Test",
-            transport = SwitchableTransport(backgroundScope),
-            localDeviceId = "local",
-            identity = SoftwareDeviceIdentity,
-            localMedia = { null },
-            requireApproval = false,
-            openLink = { _, _, _ -> kotlinx.coroutines.awaitCancellation() },
-            localAddressEntries = { emptyList() },
-            sessionHistory = SessionHistory.None,
+        val connection = FakeConnectionStateView(
+            isHost = host,
+            status = if (connected) ConnectionStatus.Connected else ConnectionStatus.Idle,
+            peer = localMediaInfo?.let { DeviceInfo(role = Role.HOST, name = "Аня", media = it) },
         )
-        setRole(connection, host)
-        if (connected) connection.setStatusForTest(ConnectionStatus.Connected)
-        if (localMediaInfo != null) connection.setPeerForTest(DeviceInfo(role = Role.HOST, name = "Аня", media = localMediaInfo))
         val sync = SyncEngine(
             transport = transport,
             scope = backgroundScope,
@@ -187,12 +172,20 @@ class PlaybackSyncEventsCoverageTest {
     }
 
     private fun TestScope.startBind(f: Fixture): Job = launch(start = CoroutineStart.UNDISPATCHED) {
-        bindPlaybackSyncEvents(f.player.proxy, backgroundScope, f.connection, f.sync)
+        bindPlaybackSyncEvents(
+            player = f.player.proxy,
+            connection = f.connection,
+            sync = f.sync,
+            hasCompatibleGuest = { mediaSyncAllowed(it, f.connection.peer.value?.media) },
+            activePlayer = { active },
+            preparedFor = { player, path, generation -> player === active && preparedContent == (path to generation) },
+        )
     }
 
     private fun FakePlayer.activePrepared(prepared: Boolean): ExoPlayer {
         val (path, generation) = selection()
-        PlaybackSeam.activate(proxy, if (prepared) path else null, generation)
+        active = proxy
+        preparedContent = if (prepared) path to generation else null
         return proxy
     }
 
@@ -204,7 +197,7 @@ class PlaybackSyncEventsCoverageTest {
     private fun positionInfo(positionMs: Long): Player.PositionInfo = Player.PositionInfo(null, 0, null, 0, positionMs, positionMs, -1, -1)
 
     @Test
-    fun `host play events publish anchors with current intent and position`() = runTest {
+    fun `host publishes shared pause when backgrounded and resumes on play`() = runTest {
         val f = fixture(host = true)
         f.player.currentPosition = 4_200L
         f.player.playWhenReady = false
@@ -213,13 +206,16 @@ class PlaybackSyncEventsCoverageTest {
         runCurrent()
         assertEquals(1, f.player.listeners.size)
 
-        f.player.listener().onPlayWhenReadyChanged(false, Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM)
+        f.sync.backgroundPaused = true
+        RemoteControlGuard.markRemoteChange(4_200L, RemoteControlGuard.Kind.PLAY_STATE)
+        f.player.listener().onPlayWhenReadyChanged(false, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
         runCurrent()
         assertEquals(
             listOf<Message>(PlaybackAnchorMessage(positionMs = 4_200L, hostTimeNanos = 100L, playing = false)),
             f.transport.sent,
         )
 
+        f.sync.backgroundPaused = false
         f.player.playWhenReady = true
         f.player.listener().onIsPlayingChanged(true)
         runCurrent()
@@ -250,13 +246,13 @@ class PlaybackSyncEventsCoverageTest {
         assertTrue("unprepared player must not publish", f.transport.sent.isEmpty())
 
         val (path, generation) = selection()
-        PlaybackSeam.activate(f.player.proxy, path, generation)
-        f.connection.setStatusForTest(ConnectionStatus.Hosting)
+        preparedContent = path to generation
+        f.connection.status.value = ConnectionStatus.Hosting
         f.player.listener().onIsPlayingChanged(true)
         runCurrent()
         assertTrue("disconnected host must not publish", f.transport.sent.isEmpty())
 
-        f.connection.setStatusForTest(ConnectionStatus.Connected)
+        f.connection.status.value = ConnectionStatus.Connected
         f.player.listener().onIsPlayingChanged(true)
         runCurrent()
         assertEquals(
@@ -287,7 +283,7 @@ class PlaybackSyncEventsCoverageTest {
         assertTrue("released player must not seek or restart", f.player.seekCalls.isEmpty() && f.player.playCalls == 0)
 
         f.player.released = false
-        PlaybackSeam.activate(null, null, 0L)
+        active = null
         f.player.listener().onIsPlayingChanged(true)
         f.player.listener().onPositionDiscontinuity(
             positionInfo(0L),
@@ -328,19 +324,19 @@ class PlaybackSyncEventsCoverageTest {
 
     @Test
     fun `active popup binding activates sync immediately while inactive player does not`() = runTest {
-        val active = fixture(host = false)
-        active.sync.start()
-        active.player.playWhenReady = true
-        active.player.currentMediaItem = MediaItem.fromUri(uri)
-        active.player.playbackState = Player.STATE_READY
-        active.player.activePrepared(prepared = false)
-        val job = startBind(active)
+        val activeFixture = fixture(host = false)
+        activeFixture.sync.start()
+        activeFixture.player.playWhenReady = true
+        activeFixture.player.currentMediaItem = MediaItem.fromUri(uri)
+        activeFixture.player.playbackState = Player.STATE_READY
+        activeFixture.player.activePrepared(prepared = false)
+        val job = startBind(activeFixture)
         runCurrent()
-        assertEquals(listOf<Message>(Ping(nonce = 0L, sentAtNanos = 100L)), active.transport.sent)
+        assertEquals(listOf<Message>(Ping(nonce = 0L, sentAtNanos = 100L)), activeFixture.transport.sent)
         job.cancelAndJoin()
 
         val inactive = fixture(host = false)
-        PlaybackSeam.clear()
+        active = null
         inactive.sync.start()
         inactive.player.playWhenReady = true
         inactive.player.currentMediaItem = MediaItem.fromUri(uri)
@@ -476,6 +472,22 @@ class PlaybackSyncEventsCoverageTest {
     }
 
     @Test
+    fun `unbinding cancels a queued guest seek before transport delivery`() = runTest {
+        val f = fixture(host = false)
+        f.player.activePrepared(prepared = true)
+        val job = startBind(f)
+        f.player.listener().onPositionDiscontinuity(
+            positionInfo(0L),
+            positionInfo(9_000L),
+            Player.DISCONTINUITY_REASON_SEEK,
+        )
+        assertTrue(DiagnosticsLog.entries.value.any { it.contains("гость: перемотка → 9000 мс") })
+        job.cancelAndJoin()
+        runCurrent()
+        assertTrue(f.transport.sent.isEmpty())
+    }
+
+    @Test
     fun `guest seek sends command only when not suppressed and media allowed`() = runTest {
         val f = fixture(host = false)
         RemoteControlGuard.nanoTimeProvider = { 0L }
@@ -513,7 +525,7 @@ class PlaybackSyncEventsCoverageTest {
         assertEquals("suppressed seek must not send", 1, f.transport.sent.size)
         assertEquals(1, DiagnosticsLog.entries.value.count { it.contains("гость: перемотка") })
 
-        f.connection.setPeerForTest(null)
+        f.connection.peer.value = null
         f.player.listener().onPositionDiscontinuity(
             positionInfo(12_000L),
             positionInfo(15_000L),
@@ -603,73 +615,21 @@ class PlaybackSyncEventsCoverageTest {
     }
 
     @Test
-    fun `cancelled dispatcher send does not arm local pause hold`() = runTest {
+    fun `cancelled dispatcher send releases local pause hold`() = runTest {
         var holdCalls = 0
         val dispatcher = GuestLocalPauseDispatcher(
             scope = backgroundScope,
             send = { _, _ -> throw CancellationException("stop") },
             noteLocalChange = {},
             holdLocalPause = { holdCalls += 1 },
+            clearLocalPause = { holdCalls -= 1 },
         )
         dispatcher.dispatch(
             playWhenReady = false,
-            audioInterruptionPause = true,
             mediaAllowed = true,
             positionMs = { 100L },
         )
         runCurrent()
         assertEquals(0, holdCalls)
-    }
-
-    private fun setRole(connection: ConnectionManager, host: Boolean) {
-        val field = ConnectionManager::class.java.getDeclaredField("roleOfSession").apply { isAccessible = true }
-        field.set(connection, if (host) Role.HOST else Role.GUEST)
-    }
-
-    @Suppress("UNCHECKED_CAST")
-    private fun ConnectionManager.setPeerForTest(info: DeviceInfo?) {
-        val field = ConnectionManager::class.java.getDeclaredField("_peer").apply { isAccessible = true }
-        (field.get(this) as MutableStateFlow<DeviceInfo?>).value = info
-    }
-}
-
-/** Test-only seam: puts a proxy ExoPlayer into the process-wide PlaybackController state. */
-private object PlaybackSeam {
-    private val instanceField = PlaybackController::class.java.getDeclaredField("instance").apply { isAccessible = true }
-    private val tokenField = PlaybackController::class.java.getDeclaredField("nextPlayerToken").apply { isAccessible = true }
-    private val readinessField = PlaybackController::class.java.getDeclaredField("readiness").apply { isAccessible = true }
-    private val preparedField = PlaybackController::class.java.getDeclaredField("_preparedContent").apply { isAccessible = true }
-
-    @Suppress("UNCHECKED_CAST")
-    fun activate(player: ExoPlayer?, preparedUri: String?, generation: Long) {
-        val token = if (player == null) 0L else 1L
-        tokenField.setLong(null, token)
-        instanceField.set(null, player)
-        val readiness = readinessField.get(null) as MediaReadinessTracker
-        readiness.activatePlayer(token)
-        val prepared = preparedField.get(null) as MutableStateFlow<PlaybackController.PreparedContent?>
-        if (player != null && preparedUri != null) {
-            val request = checkNotNull(readiness.submit(token, preparedUri, generation))
-            readiness.onPlaybackStateChanged(
-                playerToken = token,
-                reportedState = Player.STATE_READY,
-                actualState = Player.STATE_READY,
-                currentMediaId = request.mediaId,
-                released = false,
-            )
-            prepared.value = PlaybackController.PreparedContent(preparedUri, generation)
-        } else {
-            prepared.value = null
-        }
-    }
-
-    fun clear() {
-        val oldToken = tokenField.getLong(null)
-        instanceField.set(null, null)
-        tokenField.setLong(null, 0L)
-        val readiness = readinessField.get(null) as MediaReadinessTracker
-        readiness.retirePlayer(oldToken)
-        @Suppress("UNCHECKED_CAST")
-        (preparedField.get(null) as MutableStateFlow<PlaybackController.PreparedContent?>).value = null
     }
 }

@@ -11,7 +11,6 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.key
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
@@ -24,10 +23,8 @@ import dev.trainchat.ui.qr.QrScanner
 /** Подсказка и сканер QR; разбор кадра остаётся за экраном входа. */
 @Composable
 internal fun JoinQrSection(
-    scannerKey: Int,
     onDecoded: (PairingPayload) -> Unit,
     onError: (String?) -> Unit,
-    // Отдельный канал: ошибка камеры не должна remount'ить сканер (цикл при отсутствующей камере).
     onCameraError: (String?) -> Unit = onError,
 ) {
     Text(
@@ -44,12 +41,10 @@ internal fun JoinQrSection(
         shape = RoundedCornerShape(24.dp),
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
-            key(scannerKey) {
-                QrScanner(
-                    onResult = { text -> decodePairingQr(text, onDecoded, onError) },
-                    onError = onCameraError,
-                )
-            }
+            QrScanner(
+                onResult = { text -> decodePairingQr(text, onDecoded, onError) },
+                onError = onCameraError,
+            )
         }
     }
 }
@@ -62,16 +57,18 @@ internal fun decodePairingQr(
     text: String,
     onDecoded: (PairingPayload) -> Unit,
     onError: (String?) -> Unit,
-) {
-    runCatching { PairingPayload.decode(text) }
-        .onSuccess(onDecoded)
-        .onFailure { error ->
-            // Never log the raw decoder message: malformed address fields echo
-            // arbitrary host-name/password fragments into the diagnostic ring.
-            DiagnosticsLog.add("QR: не удалось разобрать код (${error::class.simpleName})")
-            onError(null)
-        }
-}
+) = runCatching { PairingPayload.decode(text) }.fold(
+    onSuccess = { payload ->
+        onDecoded(payload)
+        true
+    },
+    onFailure = { error ->
+        // Never log the raw decoder message: malformed address fields can echo secrets.
+        DiagnosticsLog.add("QR: не удалось разобрать код (${error::class.simpleName})")
+        onError(null)
+        false
+    },
+)
 
 /** Ошибка кадра: неверный QR или отказ камеры. */
 @Composable

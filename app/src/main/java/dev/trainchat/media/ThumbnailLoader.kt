@@ -6,7 +6,7 @@ import android.net.Uri
 import android.util.LruCache
 import android.util.Size
 import androidx.annotation.VisibleForTesting
-import java.util.concurrent.ConcurrentHashMap
+import java.lang.ref.WeakReference
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -28,7 +28,7 @@ object ThumbnailLoader {
      * Per-URI invalidation counters. Compose observes only the flow of its own
      * URI, so replacing one file never restarts thumbnail loads for every row.
      */
-    private val versions = ConcurrentHashMap<String, MutableStateFlow<Long>>()
+    private val versions = mutableMapOf<String, WeakReference<MutableStateFlow<Long>>>()
 
     @VisibleForTesting
     internal var decode: suspend (Context, Uri) -> Bitmap? = { context, uri -> decodeThumbnail(context, uri) }
@@ -37,17 +37,18 @@ object ThumbnailLoader {
         context.contentResolver.loadThumbnail(uri, Size(480, 270), null)
     }.getOrNull()
 
-    private fun versionFlow(uriKey: String): MutableStateFlow<Long> = versions.computeIfAbsent(uriKey) { MutableStateFlow(0L) }
-
-    private fun currentVersion(uriKey: String): Long = versions[uriKey]?.value ?: 0L
+    private fun versionFlow(uriKey: String): MutableStateFlow<Long> = synchronized(lock) {
+        versions[uriKey]?.get() ?: MutableStateFlow(0L).also { flow ->
+            versions.values.removeAll { it.get() == null }
+            versions[uriKey] = WeakReference(flow)
+        }
+    }
 
     /** Version of [uri]; changes only when that URI is invalidated. */
     fun version(uri: Uri): StateFlow<Long> = versionFlow(uri.toString()).asStateFlow()
 
-    private fun key(uriKey: String, contentRevision: String?, version: Long): String = buildString {
+    private fun key(uriKey: String, contentRevision: String?): String = buildString {
         append(uriKey)
-        append(KEY_SEPARATOR)
-        append(version)
         append(KEY_SEPARATOR)
         append(contentRevision.orEmpty())
     }
@@ -56,7 +57,7 @@ object ThumbnailLoader {
 
     fun cached(uri: Uri, contentRevision: String? = null): Bitmap? {
         val uriKey = uri.toString()
-        return cache.get(key(uriKey, contentRevision, currentVersion(uriKey)))
+        return cache.get(key(uriKey, contentRevision))
     }
 
     suspend fun load(
@@ -65,18 +66,16 @@ object ThumbnailLoader {
         contentRevision: String? = null,
     ): Bitmap? = withContext(Dispatchers.IO) {
         val uriKey = uri.toString()
-        val version = versionFlow(uriKey).value
-        val cacheKey = key(uriKey, contentRevision, version)
-        cache.get(cacheKey)?.let { return@withContext it }
+        val flow = versionFlow(uriKey)
+        val cacheKey = key(uriKey, contentRevision)
+        val version = synchronized(lock) {
+            cache.get(cacheKey)?.let { return@withContext it }
+            flow.value
+        }
         val bitmap = decode(context, uri)
-        if (bitmap != null) {
-            synchronized(lock) {
-                // A concurrent invalidation may have bumped the per-URI version
-                // while the provider decoded: never publish that stale bitmap.
-                if (versionFlow(uriKey).value == version) {
-                    cache.put(cacheKey, bitmap)
-                }
-            }
+        synchronized(lock) {
+            if (flow.value != version) return@withContext null
+            if (bitmap != null) cache.put(cacheKey, bitmap)
         }
         bitmap
     }
@@ -85,8 +84,7 @@ object ThumbnailLoader {
     fun invalidate(uri: Uri) {
         val uriKey = uri.toString()
         synchronized(lock) {
-            val flow = versionFlow(uriKey)
-            flow.value += 1
+            versions[uriKey]?.get()?.let { it.value += 1 }
             val prefix = prefix(uriKey)
             cache.snapshot().keys
                 .filter { it.startsWith(prefix) || it == uriKey }

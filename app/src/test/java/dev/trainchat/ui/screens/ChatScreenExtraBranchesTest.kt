@@ -39,6 +39,7 @@ import dev.trainchat.chat.SwitchableTransport
 import dev.trainchat.connect.ConnectionStatus
 import dev.trainchat.proto.Message
 import dev.trainchat.proto.Typing
+import dev.trainchat.test.ChatUiPagedStore
 import dev.trainchat.ui.FakeConnectionStateView
 import dev.trainchat.ui.initCoverageUiEnvironment
 import dev.trainchat.ui.resetCoverageUiEnvironment
@@ -211,7 +212,7 @@ class ChatScreenExtraBranchesTest {
 
     @Test
     fun `greeting send failure shows snackbar and keeps chat empty`() {
-        val store = PagedStore().apply { failWrites = true }
+        val store = ChatUiPagedStore().apply { failWrites = true }
         repository = createRepository(store = store)
         render(connection = FakeConnectionStateView(status = ConnectionStatus.Connected))
         compose.onNodeWithText(str(R.string.chat_send_greeting)).performClick()
@@ -236,7 +237,7 @@ class ChatScreenExtraBranchesTest {
 
     @Test
     fun `older history error offers retry and successful retry prepends older messages`() {
-        val store = PagedStore().apply {
+        val store = ChatUiPagedStore().apply {
             rooms[ROOM] = mutableListOf(
                 message("old-1", "Старое 1", isMine = true, status = MessageStatus.Sent, sentAtMillis = 1_000L),
                 message("old-2", "Старое 2", isMine = true, status = MessageStatus.Sent, sentAtMillis = 2_000L),
@@ -271,7 +272,7 @@ class ChatScreenExtraBranchesTest {
 
     @Test
     fun `older history loads automatically when initial page reports older messages`() {
-        val store = PagedStore().apply {
+        val store = ChatUiPagedStore().apply {
             rooms[ROOM] = mutableListOf(
                 message("old-1", "Старое 1", isMine = true, status = MessageStatus.Sent, sentAtMillis = 1_000L),
                 message("cur-1", "Текущее 1", isMine = true, status = MessageStatus.Sent, sentAtMillis = 5_000L),
@@ -353,7 +354,7 @@ class ChatScreenExtraBranchesTest {
 
     @Test
     fun `send failure keeps draft and shows snackbar`() {
-        val store = PagedStore().apply { failWrites = true }
+        val store = ChatUiPagedStore().apply { failWrites = true }
         repository = createRepository(store)
         render()
         compose.onNode(hasSetTextAction()).performTextInput("Не уйдёт")
@@ -406,7 +407,7 @@ class ChatScreenExtraBranchesTest {
 
     @Test
     fun `deleting incoming replied message clears stale reply banner while other messages remain`() {
-        val store = PagedStore().apply {
+        val store = ChatUiPagedStore().apply {
             rooms[ROOM] = mutableListOf(
                 message("in-1", "Чужое", sentAtMillis = 1_000L),
                 message("in-2", "Остаётся", sentAtMillis = 2_000L),
@@ -449,7 +450,7 @@ class ChatScreenExtraBranchesTest {
 
     @Test
     fun `copy clears clipboard when screen lifecycle stops`() {
-        val store = PagedStore().apply {
+        val store = ChatUiPagedStore().apply {
             rooms[ROOM] = mutableListOf(message("in-1", "Копировать меня", sentAtMillis = 1_000L))
         }
         repository = createRepository(store)
@@ -467,7 +468,7 @@ class ChatScreenExtraBranchesTest {
 
     @Test
     fun `reply banner can be dismissed with close action`() {
-        val store = PagedStore().apply {
+        val store = ChatUiPagedStore().apply {
             rooms[ROOM] = mutableListOf(message("in-1", "Первое", sentAtMillis = 1_000L))
         }
         repository = createRepository(store)
@@ -484,7 +485,7 @@ class ChatScreenExtraBranchesTest {
     @Test
     fun `switching room clears draft reply and editing state`() {
         var expected = ROOM
-        val store = PagedStore().apply {
+        val store = ChatUiPagedStore().apply {
             rooms[ROOM] = mutableListOf(
                 message("own-1", "Моё A", isMine = true, status = MessageStatus.Sent, sentAtMillis = 1_000L),
                 message("in-1", "Чужое A", sentAtMillis = 2_000L),
@@ -500,8 +501,16 @@ class ChatScreenExtraBranchesTest {
         openMessageMenu("Моё A")
         compose.onNodeWithText(str(R.string.common_edit)).performClick()
         compose.waitForIdle()
-        compose.onNodeWithText(str(R.string.chat_reply_banner)).assertIsDisplayed()
+        compose.onAllNodesWithText(str(R.string.chat_reply_banner)).assertCountEquals(0)
         compose.onNodeWithText(str(R.string.chat_editing_label)).assertIsDisplayed()
+        compose.onNodeWithContentDescription(str(R.string.common_message_attachment)).assertIsNotEnabled()
+
+        openMessageMenu("Чужое A")
+        compose.onNodeWithText(str(R.string.common_reply)).performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText(str(R.string.chat_reply_banner)).assertIsDisplayed()
+        compose.onAllNodesWithText(str(R.string.chat_editing_label)).assertCountEquals(0)
+        compose.onNodeWithContentDescription(str(R.string.common_send_message)).assertIsNotEnabled()
 
         expected = "room-b"
         runBlocking { repository.switchRoom("room-b") }
@@ -560,7 +569,7 @@ class ChatScreenExtraBranchesTest {
 
     @Test
     fun `photo send failure shows send failure snackbar`() {
-        val store = PagedStore().apply { failWrites = true }
+        val store = ChatUiPagedStore().apply { failWrites = true }
         repository = createRepository(store)
         render()
         compose.onNodeWithContentDescription(str(R.string.common_message_attachment)).performClick()
@@ -584,7 +593,7 @@ class ChatScreenExtraBranchesTest {
             set(Calendar.MILLISECOND, 0)
         }.timeInMillis
         val yesterdayMillis = now - 24L * 60 * 60 * 1000
-        val store = PagedStore().apply {
+        val store = ChatUiPagedStore().apply {
             rooms[ROOM] = mutableListOf(
                 message("old", "Позавчера", sentAtMillis = oldMillis),
                 message("yesterday", "Вчерашнее", sentAtMillis = yesterdayMillis),
@@ -629,90 +638,6 @@ class ChatScreenExtraBranchesTest {
 
         suspend fun deliver(message: Message) {
             events.emit(RoomIncomingEvent(null, message))
-        }
-    }
-
-    private class PagedStore : PagedMessageStore {
-        val rooms = mutableMapOf<String, MutableList<ChatMessage>>()
-        var openOutcome: HistoryLoad? = null
-        var loadOlderOutcome: HistoryLoad? = null
-        var failWrites = false
-
-        override fun load(roomId: String): List<ChatMessage> = rooms[roomId].orEmpty()
-
-        override fun save(roomId: String, messages: List<ChatMessage>): Boolean {
-            if (failWrites) return false
-            rooms[roomId] = messages.toMutableList()
-            return true
-        }
-
-        override fun clear(): Boolean = true
-
-        override fun openRoom(roomId: String, limit: Int): HistoryLoad {
-            openOutcome?.let { return it }
-            val all = rooms[roomId].orEmpty()
-            if (all.isEmpty()) return HistoryLoad.Empty
-            val page = all.takeLast(limit)
-            return HistoryLoad.Loaded(
-                messages = page,
-                oldestCursor = page.firstOrNull()?.sentAtMillis,
-                hasOlder = all.size > page.size,
-                totalCount = all.size,
-            )
-        }
-
-        override fun loadOlder(roomId: String, beforeCursor: Long, limit: Int): HistoryLoad {
-            loadOlderOutcome?.let { return it }
-            val all = rooms[roomId].orEmpty()
-            val older = all.filter { it.sentAtMillis < beforeCursor }
-            if (older.isEmpty()) return HistoryLoad.Empty
-            val page = older.takeLast(limit)
-            return HistoryLoad.Loaded(
-                messages = page,
-                oldestCursor = page.firstOrNull()?.sentAtMillis,
-                hasOlder = older.size > page.size,
-                totalCount = all.size,
-            )
-        }
-
-        override fun findById(roomId: String, id: String): ChatMessage? = rooms[roomId]?.firstOrNull { it.id == id }
-
-        override fun upsertMessages(roomId: String, messages: List<ChatMessage>): Boolean {
-            if (failWrites) return false
-            val list = rooms.getOrPut(roomId) { mutableListOf() }
-            messages.forEach { message ->
-                val index = list.indexOfFirst { it.id == message.id }
-                if (index >= 0) list[index] = message else list.add(message)
-            }
-            return true
-        }
-
-        override fun deleteMessages(roomId: String, ids: Set<String>): Boolean {
-            if (failWrites) return false
-            rooms[roomId]?.removeAll { it.id in ids }
-            return true
-        }
-
-        override fun markAllRead(roomId: String): Boolean {
-            if (failWrites) return false
-            rooms[roomId]?.replaceAll {
-                if (!it.isMine && !it.isSystem) it.copy(status = MessageStatus.Read) else it
-            }
-            return true
-        }
-
-        override fun findRetryableMine(
-            roomId: String,
-            sinceMillis: Long,
-            recipientKey: String?,
-        ): List<ChatMessage> = rooms[roomId].orEmpty().filter {
-            it.isMine &&
-                it.status in setOf(
-                    MessageStatus.Failed,
-                    MessageStatus.Sending,
-                    MessageStatus.Sent,
-                    MessageStatus.Delivered,
-                )
         }
     }
 

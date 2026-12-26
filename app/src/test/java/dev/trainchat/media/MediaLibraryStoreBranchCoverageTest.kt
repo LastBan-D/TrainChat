@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import androidx.test.core.app.ApplicationProvider
 import dev.trainchat.proto.MediaInfo
+import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import org.junit.After
@@ -55,7 +56,7 @@ class MediaLibraryStoreBranchCoverageTest {
     }
 
     @Test
-    fun `init is idempotent and refresh before initialization is a no-op`() {
+    fun `init is idempotent and refresh before initialization is a no-op`() = runBlocking {
         MediaLibraryStore.add(LibraryMovie(mediaUri, "Movie", addedAt = 1))
         assertTrue(MediaLibraryStore.loaded.value)
 
@@ -164,7 +165,7 @@ class MediaLibraryStoreBranchCoverageTest {
     }
 
     @Test
-    fun `upsertInfo revision change clears hash and tracks SAF access state`() {
+    fun `upsertInfo revision change clears hash and tracks SAF access state`() = runBlocking {
         MediaLibraryStore.add(
             LibraryMovie(
                 uri = docUri,
@@ -188,6 +189,7 @@ class MediaLibraryStoreBranchCoverageTest {
         assertTrue("lost SAF access stays lost while no grant exists", changed.accessLost)
 
         grant(docUri)
+        MediaLibraryStore.refreshAccessState()
         MediaLibraryStore.upsertInfo(
             Uri.parse(docUri),
             name = "Doc 2",
@@ -529,7 +531,7 @@ class MediaLibraryStoreBranchCoverageTest {
     }
 
     @Test
-    fun `releasing a previous grant before initialization keeps the permission`() {
+    fun `releasing a previous grant before initialization keeps the permission`() = runBlocking {
         grant(docUri)
         MediaLibraryStore.resetForTests()
 

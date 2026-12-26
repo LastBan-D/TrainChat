@@ -18,7 +18,7 @@ import org.robolectric.RobolectricTestRunner
 @RunWith(RobolectricTestRunner::class)
 class LocaleResourcesTest {
     @Test
-    fun `supported Android locales select complete translated resources`() {
+    fun `Android locale selection resolves representative watch and update labels`() {
         val context = ApplicationProvider.getApplicationContext<android.content.Context>()
         val english = Configuration(context.resources.configuration).apply {
             setLocale(java.util.Locale.ENGLISH)

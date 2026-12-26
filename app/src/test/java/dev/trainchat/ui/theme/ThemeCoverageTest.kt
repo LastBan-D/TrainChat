@@ -61,7 +61,18 @@ class ThemeCoverageTest {
     }
 
     @Test
+    @Config(qualifiers = "ru-night")
+    fun `default theme parameter uses system dark setting`() {
+        assertDefaultPalette(DarkTcStatusColors)
+    }
+
+    @Test
+    @Config(qualifiers = "ru-notnight")
     fun `default theme parameter uses system light setting`() {
+        assertDefaultPalette(LightTcStatusColors)
+    }
+
+    private fun assertDefaultPalette(expected: TcStatusColors) {
         var status: TcStatusColors? = null
         compose.setContent {
             TrainChatTheme {
@@ -70,6 +81,6 @@ class ThemeCoverageTest {
             }
         }
         compose.waitForIdle()
-        assertEquals(LightTcStatusColors, status)
+        assertEquals(expected, status)
     }
 }

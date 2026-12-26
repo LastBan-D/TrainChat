@@ -21,7 +21,7 @@ from release_manifest import artifact
 from release_report import (
     COMMIT_RE, PUBLIC_NOTIFICATION_TEXT, PUBLISHED_BASELINES, REPORT_SCHEMA, ROLES, ROWS, TRAINCHAT_CRASH_RE,
     ReportError, load_policy, parse_l01_instrumentation, require_artifact, require_roles, validate_report,
-    validate_report_header, validate_row_checks, validate_soak_checks, validate_storage,
+    validate_row_checks, validate_soak_checks, validate_storage,
 )
 
 UI_ERRORS = (RuntimeError, subprocess.TimeoutExpired, OSError)
@@ -61,6 +61,7 @@ class Evidence:
         self.write()
 
     def write(self):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
         temporary = self.path.with_suffix(self.path.suffix + ".tmp")
         temporary.write_text(json.dumps(self.report, indent=2) + "\n", encoding="utf-8")
         temporary.replace(self.path)
@@ -130,6 +131,12 @@ class Evidence:
         self.report["result"] = ("passed" if not error and not failed and all(
             row["result"] == "passed" for row in self.report["rows"].values()
         ) else "failed" if error or failed else "incomplete")
+        if self.report["result"] == "passed":
+            try:
+                validate_report(self.report, policy=self.policy, require_complete=True)
+            except ReportError as failure:
+                error = str(failure)
+                self.report["result"] = "failed"
         if error:
             self.report["error"] = error
         self.write()
@@ -138,6 +145,16 @@ class Evidence:
 def require(condition, reason):
     if not condition:
         raise RuntimeError(reason)
+
+
+def verify_source_head(source_commit):
+    try:
+        head = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True,
+                                       encoding="utf-8").strip()
+    except (OSError, subprocess.CalledProcessError) as error:
+        raise ValueError(f"could not resolve git HEAD for --source-commit verification: {error}") from error
+    if source_commit != head:
+        raise ValueError("--source-commit must match the checked-out git HEAD")
 
 
 def require_public_baseline(artifact_record, version_code, legacy):
@@ -719,11 +736,13 @@ def delivery_and_read(sender, receiver, sender_role, checks, *, marker=None):
     delivered = wait_message_status(
         sender, marker, "✓✓",
         f"{sender_role}: no delivery confirmation for {marker} while {receiver_role} was away")
+    require(delivered == "✓✓", f"{sender_role}: {marker} was already read before Chat opened")
     delivered_at = time.monotonic() - started
     reopen_chat_after_data_check(receiver, receiver_role)
     # The read receipt is only sent from the RESUMED full Chat screen, not
     # from the player dock; require the full composer (no video frame) here.
     ensure_chat_composer(receiver)
+    opened_at = time.monotonic() - started
     read = wait_message_status(
         sender, marker, "✓✓ read",
         f"{sender_role}: no read confirmation for {marker} after {receiver_role} opened Chat")
@@ -734,6 +753,7 @@ def delivery_and_read(sender, receiver, sender_role, checks, *, marker=None):
         "delivered_label": delivered,
         "read_label": read,
         "delivered_s": round(delivered_at, 2),
+        "chat_opened_s": round(opened_at, 2),
         "read_s": round(time.monotonic() - started, 2),
         "receiver_was_background": True,
     }
@@ -1681,28 +1701,36 @@ def check_background_playback(host, guest, checks, policy):
         restore_keyguard(pair, saved_disabled)
 
 
+def check_notification_on_device(device, policy):
+    timeout = int(policy["history_storage"]["adb_watchdog_seconds"])
+    captured = device.shell("am", "instrument", "-w", "-r", "-e", "replyPhase", "capture", "-e", "class",
+                            NOTIFICATION_STALE_TEST + "#capturePreviousProcess", HISTORY_RUNNER, timeout=timeout)
+    require("OK (1 test)" in captured, f"{device.serial}: failed to capture process context\n{captured}")
+    device.shell("am", "force-stop", "dev.trainchat.debug")
+    output = device.shell("am", "instrument", "-w", "-r", "-e", "replyPhase", "verify", "-e", "class",
+                          NOTIFICATION_STALE_TEST + "#staleRoomAndProcessActionsAreRejectedAndNewReplyStillWorks",
+                          HISTORY_RUNNER, timeout=timeout)
+    encoded = re.search(r"^INSTRUMENTATION_STATUS: trainchat_notification_stale=(.+)$", output, re.M)
+    require("OK (1 test)" in output and encoded is not None,
+            f"{device.serial}: notification stale-action fixture failed\n{output}")
+    result = json.loads(encoded[1])
+    require(all(result.get(key) is True for key in (
+        "notification_rendered", "stale_room_rejected", "stale_process_rejected",
+        "missing_context_rejected", "valid_context_dispatched",
+    )), f"{device.serial}: stale-action fixture did not pass every check")
+    require(all(type(result.get(key)) is int and result[key] > 0 for key in ("previous_pid", "current_pid"))
+            and result["previous_pid"] != result["current_pid"],
+            f"{device.serial}: stale-action fixture did not verify a process restart")
+    return {"api": device.api, "test": NOTIFICATION_STALE_TEST, **result}
+
+
 def check_notification_debug(devices, app, tests, policy):
     payload = {"type": "debug instrumentation", "test": NOTIFICATION_STALE_TEST,
                "app": artifact(app), "tests": artifact(tests), "results": {}}
     for role, device in zip(ROLES, devices, strict=True):
         device.install(app, upgrade=True)
         device.install(tests, upgrade=True)
-        captured = device.shell("am", "instrument", "-w", "-r", "-e", "replyPhase", "capture", "-e", "class",
-                                NOTIFICATION_STALE_TEST + "#capturePreviousProcess", HISTORY_RUNNER)
-        require("OK (1 test)" in captured, f"{device.serial}: failed to capture process context")
-        device.shell("am", "force-stop", "dev.trainchat.debug")
-        output = device.shell("am", "instrument", "-w", "-r", "-e", "replyPhase", "verify", "-e", "class",
-                              NOTIFICATION_STALE_TEST + "#staleRoomAndProcessActionsAreRejectedAndNewReplyStillWorks",
-                              HISTORY_RUNNER, timeout=int(policy["history_storage"]["adb_watchdog_seconds"]))
-        encoded = re.search(r"^INSTRUMENTATION_STATUS: trainchat_notification_stale=(.+)$", output, re.M)
-        require("OK (1 test)" in output and encoded is not None,
-                f"{device.serial}: notification stale-action fixture failed")
-        result = json.loads(encoded[1])
-        require(all(result.get(key) is True for key in (
-            "notification_rendered", "stale_room_rejected", "stale_process_rejected",
-            "missing_context_rejected", "valid_context_dispatched",
-        )), f"{device.serial}: stale-action fixture did not pass every check")
-        payload["results"][role] = {"api": device.api, "test": NOTIFICATION_STALE_TEST, **result}
+        payload["results"][role] = check_notification_on_device(device, policy)
     return payload
 
 
@@ -2246,6 +2274,7 @@ def main():
         report = Evidence(args.output, args.candidate, (), args.candidate_code,
                           source_commit=args.source_commit, policy_path=args.policy)
         try:
+            verify_source_head(args.source_commit)
             combine_runs(report, args.combine, source_commit=args.source_commit)
             attach_upgrades(report, args.upgrade_evidence)
             report.finish()
@@ -2265,12 +2294,9 @@ def main():
         parser.error("--source-commit must be a full 40-character hexadecimal commit SHA")
     if args.source_commit is not None:
         try:
-            head = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True,
-                                           encoding="utf-8").strip()
-        except (OSError, subprocess.CalledProcessError) as error:
-            parser.error(f"could not resolve git HEAD for --source-commit verification: {error}")
-        if args.source_commit != head:
-            parser.error("--source-commit must match the checked-out git HEAD")
+            verify_source_head(args.source_commit)
+        except ValueError as error:
+            parser.error(str(error))
     if not args.host or not args.guest:
         parser.error("supply --host and --guest for AVD runs")
     if args.host == args.guest or min(args.soak_seconds, args.exchange_every) <= 0:

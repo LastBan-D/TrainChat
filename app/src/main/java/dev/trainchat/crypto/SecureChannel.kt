@@ -14,6 +14,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -82,6 +84,7 @@ class SecureChannel(
     suspend fun handshake() {
         lifecycleMutex.withLock {
             if (_state.value == SecureChannelState.Closed) throw java.io.IOException("канал закрыт")
+            check(_state.value == SecureChannelState.Idle) { "рукопожатие уже начато" }
             _state.value = SecureChannelState.Handshaking
         }
         try {
@@ -105,6 +108,7 @@ class SecureChannel(
                 decryptJob = scope.launch(workDispatcher) { decryptLoop() }
             }
         } catch (timeoutError: TimeoutCancellationException) {
+            currentCoroutineContext().ensureActive()
             lifecycleMutex.withLock {
                 if (_state.value != SecureChannelState.Closed) _state.value = SecureChannelState.Failed
             }
@@ -295,9 +299,7 @@ class SecureChannel(
             // Уже закрыты в failClosed(); дальше кадры не читаем.
         } finally {
             // Закрываем очередь всегда: иначе MessageSession не узнает об обрыве.
-            if (_state.value == SecureChannelState.Ready) {
-                _state.value = SecureChannelState.Closed
-            }
+            _state.compareAndSet(SecureChannelState.Ready, SecureChannelState.Closed)
             frames.close()
         }
     }
@@ -310,7 +312,7 @@ class SecureChannel(
      * слот сессии висел бы зря.
      */
     private suspend fun failClosed(error: Throwable) {
-        _state.value = SecureChannelState.Failed
+        _state.compareAndSet(SecureChannelState.Ready, SecureChannelState.Failed)
         DiagnosticsLog.add(
             "шифрование: битый кадр (${role.name}): ${errorChain(error)} — канал закрыт",
         )

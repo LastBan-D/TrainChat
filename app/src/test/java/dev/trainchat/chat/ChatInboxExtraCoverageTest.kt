@@ -213,9 +213,12 @@ class ChatInboxExtraCoverageTest {
         val h = Harness(this).apply { start() }
 
         h.deliver(Typing(active = true, senderId = "peer"))
+        advanceTimeBy(1_000)
         h.deliver(Typing(active = true, senderId = "peer"))
-        h.deliver(Typing(active = false, senderId = "peer"))
-        advanceTimeBy(ChatInbox.TYPING_EXPIRE_MS)
+        advanceTimeBy(ChatInbox.TYPING_EXPIRE_MS - 1_000)
+        runCurrent()
+        assertEquals(listOf(true, true), h.host.typing)
+        advanceTimeBy(1_000)
         runCurrent()
 
         assertEquals(listOf(true, true, false), h.host.typing)

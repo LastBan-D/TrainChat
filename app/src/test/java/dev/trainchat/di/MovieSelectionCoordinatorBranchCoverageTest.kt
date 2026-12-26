@@ -245,7 +245,7 @@ class MovieSelectionCoordinatorBranchCoverageTest {
     }
 
     @Test
-    fun `selectLibraryMovie handles unknown uri and preserves name when null`() = runTest {
+    fun `selectLibraryMovie clears previous name for unknown uri`() = runTest {
         val uri = Uri.parse("content://com.example.documents/document/new")
         SettingsStore.movieUri = "content://old/movie"
         SettingsStore.movieName = "Keep"
@@ -255,7 +255,7 @@ class MovieSelectionCoordinatorBranchCoverageTest {
             coordinator.selectLibraryMovie(uri, null, MediaInfo(name = "Meta", sha256 = "old"), "rev-1")
         }
 
-        assertEquals("Keep", SettingsStore.movieName)
+        assertNull(SettingsStore.movieName)
         assertNull(MovieSelectionStore.name.value)
         assertEquals("new-hash", MovieSelectionStore.info.value?.sha256)
         assertEquals("Meta", MovieSelectionStore.info.value?.name)
@@ -538,6 +538,35 @@ class MovieSelectionCoordinatorBranchCoverageTest {
     }
 
     @Test
+    fun `picker hash failure discards cached hash even when provider revision matches`() = runTest {
+        val uri = tempMovie("unchanged-revision.mp4")
+        val cached = MediaInfo(name = "Cached", sizeBytes = 4, sha256 = "stale-sha")
+        MediaLibraryStore.add(
+            LibraryMovie(
+                uri = uri.toString(),
+                name = "Cached",
+                sizeBytes = 4,
+                addedAt = 200,
+                sha256 = "stale-sha",
+                contentRevision = "rev-1",
+            ),
+        )
+        val coordinator = coordinator(
+            inspectFile = { MovieFileState(size = 4, modifiedAt = 100, revision = "rev-1") },
+            readSha = { null },
+        )
+
+        coordinator.selectPickedMovie(uri)
+        coordinator.syncSelectedMovie(uri, "Cached", cached, "rev-1")
+        assertNull(MovieSelectionStore.info.value?.sha256)
+        MovieSelectionStore.probing.first { !it }
+        runCurrent()
+
+        assertNull(MovieSelectionStore.info.value?.sha256)
+        assertNull(MediaLibraryStore.movies.value.single().sha256)
+    }
+
+    @Test
     fun `selectPickedMovie clears old name and handles null metadata on new uri`() = runTest {
         val previous = tempMovie("previous.mp4")
         val uri = Uri.parse("content://com.example.documents/document/newpick")
@@ -631,7 +660,7 @@ class MovieSelectionCoordinatorBranchCoverageTest {
     }
 
     @Test
-    fun `releaseGrantUnlessSelected marks lost only present lost entries`() = runTest {
+    fun `releaseGrantUnlessSelected marks only the selected entry`() = runTest {
         val coordinator = coordinator()
         coordinator.releaseGrantUnlessSelected("content://absent/movie")
         assertFalse(MovieSelectionStore.accessLost.value)
@@ -643,6 +672,10 @@ class MovieSelectionCoordinatorBranchCoverageTest {
 
         val lost = "content://com.example.documents/document/lost"
         MediaLibraryStore.add(LibraryMovie(lost, "Lost", accessLost = true))
+        MovieSelectionStore.select(Uri.parse(present), "Present")
+        coordinator.releaseGrantUnlessSelected(lost)
+        assertFalse(MovieSelectionStore.accessLost.value)
+        MovieSelectionStore.select(Uri.parse(lost), "Lost")
         coordinator.releaseGrantUnlessSelected(lost)
         assertTrue(MovieSelectionStore.accessLost.value)
     }
@@ -843,7 +876,7 @@ class MovieSelectionCoordinatorBranchCoverageTest {
         assertNull(SettingsStore.movieUri)
         assertNull(SettingsStore.movieName)
         assertNull(MovieSelectionStore.uri.value)
-        assertTrue(MovieSelectionStore.accessLost.value)
+        assertFalse(MovieSelectionStore.accessLost.value)
         assertTrue(MediaLibraryStore.movies.value.single().accessLost)
         assertEquals(0, reads)
     }

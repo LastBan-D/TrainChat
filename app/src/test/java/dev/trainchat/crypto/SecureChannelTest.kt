@@ -4,6 +4,7 @@ import dev.trainchat.proto.Role
 import dev.trainchat.transport.FakeLinkPair
 import dev.trainchat.transport.FrameChannel
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.firstOrNull
@@ -43,6 +44,7 @@ class SecureChannelTest {
         assertEquals(SecureChannelState.Ready, host.state.value)
         assertEquals(SecureChannelState.Ready, guest.state.value)
 
+        assertTrue(runCatching { guest.handshake() }.exceptionOrNull() is IllegalStateException)
         guest.send("secret message".toByteArray())
         val received = withTimeout(1_000) { host.incoming.first() }
         assertArrayEquals("secret message".toByteArray(), received)
@@ -91,6 +93,22 @@ class SecureChannelTest {
     }
 
     @Test
+    fun `parallel handshake is rejected and caller timeout remains cancellation`() = runTest {
+        val pair = FakeLinkPair.create()
+        val host = SecureChannel(pair.a, psk.copyOf(), Role.HOST, backgroundScope, workDispatcher = UnconfinedTestDispatcher(testScheduler))
+        val attempt = launch {
+            val error = runCatching { withTimeout(100) { host.handshake() } }.exceptionOrNull()
+            assertTrue(error is TimeoutCancellationException)
+        }
+        runCurrent()
+        assertEquals(SecureChannelState.Handshaking, host.state.value)
+        assertTrue(runCatching { host.handshake() }.exceptionOrNull() is IllegalStateException)
+        attempt.join()
+        host.close()
+        assertEquals(SecureChannelState.Closed, host.state.value)
+    }
+
+    @Test
     fun `different psk fails handshake`() = runTest {
         val pair = FakeLinkPair.create()
         val host = SecureChannel(pair.a, ByteArray(32) { 1 }, Role.HOST, backgroundScope, workDispatcher = UnconfinedTestDispatcher(testScheduler))
@@ -119,6 +137,7 @@ class SecureChannelTest {
         assertEquals("гость тоже должен получить отказ", SecureChannelState.Failed, guest.state.value)
         // Хост прислал явный FAIL, а не просто закрыл сокет: это постоянная
         // ошибка, повторять подключение с тем же ключом бессмысленно.
+        assertNotNull(guestError)
         val causes = generateSequence<Throwable>(guestError) { it.cause }.toList()
         assertTrue(
             "отказ по ключу не должен выглядеть сетевым обрывом",

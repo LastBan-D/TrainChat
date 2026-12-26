@@ -393,6 +393,22 @@ class ChatInboxCoverageTest {
     }
 
     @Test
+    fun `duplicate inline photo restores read acknowledgment only for matching image`() = runTest {
+        val h = harness().apply { start() }
+        h.host.seed(peerMessage(imageBase64 = "AAAA", status = MessageStatus.Read))
+        h.inbox.rememberAll(listOf("m1"))
+
+        h.deliver(incoming(imageBase64 = "BBBB"))
+        assertTrue(h.sent.isEmpty())
+        h.deliver(incoming(imageBase64 = "AAAA"))
+
+        val ack = h.sent.filterIsInstance<ChatAck>().single()
+        assertEquals("m1", ack.id)
+        assertTrue(ack.read)
+        assertTrue(h.host.appended.isEmpty())
+    }
+
+    @Test
     fun `failed append does not record seen id or send ack`() = runTest {
         val h = harness().apply { start() }
         h.host.appendResult = false
@@ -510,7 +526,7 @@ class ChatInboxCoverageTest {
         val h = harness().apply { start() }
         h.host.seed(peerMessage(id = "foreign"))
         h.host.seed(peerMessage(id = "mine", isMine = true))
-        h.host.seed(peerMessage(id = "system", isSystem = true, senderId = null, senderKey = null))
+        h.host.seed(peerMessage(id = "system", isSystem = true))
         h.host.seed(peerMessage(id = "legacy", senderId = null, senderKey = null))
         h.host.seed(peerMessage(id = "no-key", senderKey = null))
 
@@ -520,8 +536,8 @@ class ChatInboxCoverageTest {
         h.deliver(ChatEdit(id = "foreign", text = "x".repeat(ChatRepository.MAX_TEXT_CHARS + 1)))
         h.deliver(ChatEdit(id = "foreign", text = "new", senderId = "s".repeat(129)))
         h.deliver(ChatEdit(id = "unknown", text = "new"))
-        h.deliver(ChatEdit(id = "mine", text = "new"))
-        h.deliver(ChatEdit(id = "system", text = "new"))
+        h.deliver(ChatEdit(id = "mine", text = "new", senderId = "peer", senderKey = "peer-key"))
+        h.deliver(ChatEdit(id = "system", text = "new", senderId = "peer", senderKey = "peer-key"))
         h.deliver(ChatEdit(id = "legacy", text = "new", senderId = "peer", senderKey = "peer-key"))
         h.deliver(ChatEdit(id = "foreign", text = "new", senderId = "other", senderKey = "peer-key"))
         h.deliver(ChatEdit(id = "no-key", text = "new", senderId = "peer", senderKey = "peer-key"))
@@ -545,7 +561,7 @@ class ChatInboxCoverageTest {
         val h = harness().apply { start() }
         h.host.seed(peerMessage(id = "foreign"))
         h.host.seed(peerMessage(id = "mine", isMine = true))
-        h.host.seed(peerMessage(id = "system", isSystem = true, senderId = null, senderKey = null))
+        h.host.seed(peerMessage(id = "system", isSystem = true))
         h.host.seed(peerMessage(id = "legacy", senderId = null, senderKey = null))
         h.host.seed(peerMessage(id = "no-key", senderKey = null))
 

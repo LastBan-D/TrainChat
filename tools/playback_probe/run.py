@@ -7,14 +7,30 @@ import json
 import os
 from pathlib import Path
 import shlex
+import shutil
 import subprocess
 import time
 from contextlib import ExitStack
 
 
 ROOT = Path(__file__).resolve().parents[2]
-ADB = Path(os.environ["ANDROID_HOME"]) / "platform-tools" / "adb.exe"
+APP_ID = "dev.trainchat.debug"
+TEST_RUNNER = f"{APP_ID}.test/androidx.test.runner.AndroidJUnitRunner"
 ROLES = ("host", "guest")
+
+
+def adb_path():
+    executable = "adb.exe" if os.name == "nt" else "adb"
+    for variable in ("ANDROID_HOME", "ANDROID_SDK_ROOT"):
+        sdk = os.environ.get(variable)
+        if sdk:
+            candidate = Path(sdk) / "platform-tools" / executable
+            if candidate.is_file():
+                return candidate
+    return shutil.which(executable) or executable
+
+
+ADB = adb_path()
 
 
 def adb(serial, *args, check=True):
@@ -24,12 +40,12 @@ def adb(serial, *args, check=True):
 
 
 def read(serial, name):
-    return adb(serial, "shell", "run-as", "dev.trainchat", "cat", f"files/probe-{name}", check=False)
+    return adb(serial, "shell", "run-as", APP_ID, "cat", f"files/probe-{name}", check=False)
 
 
 def write(serial, name, value):
     command = f"printf %s {shlex.quote(value)} > files/probe-{name}"
-    adb(serial, "shell", f"run-as dev.trainchat sh -c {shlex.quote(command)}")
+    adb(serial, "shell", f"run-as {APP_ID} sh -c {shlex.quote(command)}")
 
 
 def wait_for(action, description):
@@ -59,7 +75,7 @@ def instrument(stack, serial, directory, role, mode, method, seek_threshold=None
          str(mode == "power-saving").lower()]
     if seek_threshold is not None:
         command.extend(["-e", "seek_threshold_ms", str(seek_threshold)])
-    command.append("dev.trainchat.test/androidx.test.runner.AndroidJUnitRunner")
+    command.append(TEST_RUNNER)
     process = stack.enter_context(subprocess.Popen(
         command,
         stdout=log, stderr=log,
@@ -120,13 +136,13 @@ def run(args):
             adb(serial, "install", "-r", str(apk))
         adb(serial, "shell", "input keyevent KEYCODE_WAKEUP")
         adb(serial, "shell", "wm dismiss-keyguard")
-        adb(serial, "shell", "pm grant dev.trainchat android.permission.POST_NOTIFICATIONS", check=False)
-        adb(serial, "shell", "run-as dev.trainchat mkdir -p files")
-        adb(serial, "shell", "run-as dev.trainchat rm -f files/probe-ready files/probe-play "
+        adb(serial, "shell", "pm", "grant", APP_ID, "android.permission.POST_NOTIFICATIONS", check=False)
+        adb(serial, "shell", "run-as", APP_ID, "mkdir", "-p", "files")
+        adb(serial, "shell", f"run-as {APP_ID} rm -f files/probe-ready files/probe-play "
             "files/probe-pair files/probe-pair-input files/probe-seek files/probe-pause files/probe-stop "
             "files/probe-alternate files/probe-rejoin files/probe-verify-mismatch files/probe-calibration.tsv files/probe-events.tsv")
         adb(serial, "push", str(args.video), "/data/local/tmp/trainchat-probe.mp4")
-        adb(serial, "shell", "run-as dev.trainchat sh -c "
+        adb(serial, "shell", f"run-as {APP_ID} sh -c "
             "'cat /data/local/tmp/trainchat-probe.mp4 > files/probe-clip.mp4'")
         adb(serial, "shell", "rm /data/local/tmp/trainchat-probe.mp4")
 

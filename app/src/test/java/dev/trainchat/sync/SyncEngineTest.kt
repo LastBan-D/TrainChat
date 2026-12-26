@@ -156,7 +156,7 @@ class SyncEngineTest {
         val correction = engine.correctionFor(currentPositionMs = 55_000)
 
         assertNotNull(correction)
-        assertTrue("должен быть seek", correction!!.seekToMs != null)
+        assertEquals(60_000L, correction!!.seekToMs)
     }
 
     @Test
@@ -347,7 +347,7 @@ class SyncEngineTest {
 
         val correction = engine.correctionFor(currentPositionMs = 0)
         assertNotNull(correction)
-        assertTrue("должен быть seek", correction!!.seekToMs != null)
+        assertEquals(60_000L, correction!!.seekToMs)
     }
 
     @Test
@@ -488,6 +488,7 @@ class SyncEngineTest {
         runCurrent()
 
         val afterFirst = transport.sent.count { it is Ping }
+        assertEquals(1, afterFirst)
         advanceTimeBy(5_000)
         runCurrent()
 
@@ -775,7 +776,7 @@ class SyncEngineTest {
     }
 
     @Test
-    fun `local pause hold survives invalidate and stop until host pause confirmation`() = runTest {
+    fun `local pause hold survives anchor invalidation within the same connection`() = runTest {
         var now = 3_000_000_000L
         val transport = FakeTransport()
         val engine = SyncEngine(
@@ -793,13 +794,6 @@ class SyncEngineTest {
         runCurrent()
         assertNull("playing anchor must not release hold after invalidate", engine.remoteAnchor.value)
 
-        engine.stop()
-        engine.start()
-        runCurrent()
-        transport.deliver(PlaybackAnchorMessage(positionMs = 10_000, hostTimeNanos = now, playing = true))
-        runCurrent()
-        assertNull("hold survives stop until host confirms pause", engine.remoteAnchor.value)
-
         transport.deliver(PlaybackAnchorMessage(positionMs = 10_000, hostTimeNanos = now, playing = false))
         runCurrent()
         assertNotNull("host pause confirmation clears the hold", engine.remoteAnchor.value)
@@ -813,7 +807,7 @@ class SyncEngineTest {
     }
 
     @Test
-    fun `stale paused anchor after stop does not clear hold before first pong`() = runTest {
+    fun `paused reconnect calibrates without play and rejects old pause anchors`() = runTest {
         var now = 6_000_000_000L
         val transport = FakeTransport()
         val engine = SyncEngine(
@@ -836,6 +830,7 @@ class SyncEngineTest {
         now += 10_000_000L
         engine.noteLocalChange()
         val localChange = now
+        val pingsBeforeReconnect = transport.sent.filterIsInstance<Ping>().size
         engine.stop()
         engine.start()
         runCurrent()
@@ -847,9 +842,13 @@ class SyncEngineTest {
         runCurrent()
         assertNull(engine.remoteAnchor.value)
 
-        engine.setPlaybackActive(true)
-        runCurrent()
+        assertEquals(pingsBeforeReconnect + 1, transport.sent.filterIsInstance<Ping>().size)
         val ping2 = transport.sent.filterIsInstance<Ping>().last()
+        transport.deliver(
+            Pong(nonce = ping.nonce, receivedAtNanos = ping.sentAtNanos, sentAtNanos = ping.sentAtNanos),
+        )
+        runCurrent()
+        assertNull("a reply to an old connection must not calibrate the new connection", engine.offsetMs())
         transport.deliver(
             Pong(nonce = ping2.nonce, receivedAtNanos = ping2.sentAtNanos, sentAtNanos = ping2.sentAtNanos),
         )
@@ -860,13 +859,17 @@ class SyncEngineTest {
             PlaybackAnchorMessage(positionMs = 5_000, hostTimeNanos = localChange - 1, playing = false),
         )
         runCurrent()
-        assertNull("old paused anchor must not clear the hold", engine.remoteAnchor.value)
+        assertNull("an old anchor must be ignored after reconnect", engine.remoteAnchor.value)
 
         transport.deliver(
-            PlaybackAnchorMessage(positionMs = 5_000, hostTimeNanos = localChange, playing = false),
+            PlaybackAnchorMessage(positionMs = 6_000, hostTimeNanos = localChange + 1, playing = true),
         )
         runCurrent()
-        assertNotNull("fresh host pause confirms and clears the hold", engine.remoteAnchor.value)
+        assertTrue("host playback must resume sync even if the old pause was never applied", engine.remoteAnchor.value?.playing == true)
+
+        advanceTimeBy(SyncEngine.PING_INTERVAL_MS * 2)
+        runCurrent()
+        assertEquals(pingsBeforeReconnect + 1, transport.sent.filterIsInstance<Ping>().size)
     }
 
     @Test

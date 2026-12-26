@@ -5,6 +5,7 @@ import dev.trainchat.model.MessageStatus
 import dev.trainchat.model.hasIncompleteImage
 import dev.trainchat.test.installMainDispatcher
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -231,10 +232,6 @@ class HistoryPersistenceCoverageTest {
         var lastPagedHasOlder: Boolean? = null
         var lastPagedTotal: Int? = null
         var lastPagedUnread: Int? = null
-        var olderLoaded: List<ChatMessage>? = null
-        var lastOlderCursor: Long? = null
-        var lastOlderHasOlder: Boolean? = null
-        var lastOlderTotal: Int? = null
         val loadErrors = mutableListOf<String>()
         var clearedCount = 0
         var revisionChanges = 0
@@ -264,19 +261,6 @@ class HistoryPersistenceCoverageTest {
             lastPagedUnread = unreadCount
             messages.value = loaded
             return loaded
-        }
-
-        override fun onOlderHistoryLoaded(
-            older: List<ChatMessage>,
-            oldestCursor: Long?,
-            hasOlder: Boolean,
-            totalCount: Int,
-        ): List<ChatMessage> {
-            olderLoaded = older
-            lastOlderCursor = oldestCursor
-            lastOlderHasOlder = hasOlder
-            lastOlderTotal = totalCount
-            return messages.value
         }
 
         override fun onLoadError(room: String) {
@@ -535,11 +519,9 @@ class HistoryPersistenceCoverageTest {
             h.store.pendingReadable = false
             assertFalse(h.persistence.persistPending("room-a", generation, listOf(msg("m2"))))
             h.store.pendingReadable = true
-            assertTrue(
-                runCatching {
-                    h.persistence.persistPending("room-a", generation, listOf(msg("m2")))
-                }.isSuccess,
-            )
+            val change = msg("m2")
+            assertTrue(h.persistence.persistPending("room-a", generation, listOf(msg("old")), upserts = listOf(change)))
+            assertEquals(listOf(change), h.store.pending.messages)
         } finally {
             h.dispose()
         }
@@ -1544,7 +1526,9 @@ class HistoryPersistenceCoverageTest {
 
     @Test(timeout = 10_000)
     fun `awaitRoomLoad returns without activation and waits through replaced activation jobs`() = runTest {
-        val h = harness(connected = false)
+        val gate = CompletableDeferred<Unit>()
+        val started = CompletableDeferred<Unit>()
+        val h = harness(connected = false, activationGate = { gate.await() })
         try {
             h.persistence.switchRoom("room-a")
             h.persistence.awaitRoomLoad("room-a", h.persistence.generation)
@@ -1552,10 +1536,17 @@ class HistoryPersistenceCoverageTest {
 
             h.persistence.activateRoom()
             h.persistence.activateRoom()
-            val waiting = h.scope.async { h.persistence.awaitRoomLoad("room-a", h.persistence.generation) }
+            val waiting = h.scope.async {
+                started.complete(Unit)
+                h.persistence.awaitRoomLoad("room-a", h.persistence.generation)
+            }
+            h.testScope.runCurrent()
+            assertTrue(started.isCompleted)
             assertFalse(waiting.isCompleted)
+            gate.complete(Unit)
             h.testScope.runCurrent()
             assertTrue(waiting.isCompleted)
+            waiting.await()
             assertTrue(h.store.openCalls >= 1)
         } finally {
             h.dispose()

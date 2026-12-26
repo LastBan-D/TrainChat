@@ -5,6 +5,7 @@ import dev.trainchat.crypto.DeviceIdentity
 import dev.trainchat.crypto.SoftwareDeviceIdentity
 import dev.trainchat.diag.DiagnosticsLog
 import dev.trainchat.model.hasIncompleteImage
+import dev.trainchat.model.isUnreadIncoming
 import dev.trainchat.proto.ChatAck
 import dev.trainchat.proto.ChatDelete
 import dev.trainchat.proto.ChatEdit
@@ -45,7 +46,7 @@ class ChatRepository(
     private val newId: () -> String = { UUID.randomUUID().toString() },
     private val store: MessageStore? = null,
     private val localId: String = "local",
-    private val localName: String = "Я",
+    private val localName: String = "",
     /** Ключ подписи установки: авторство подтверждается им, а не id из сети. */
     private val identity: DeviceIdentity = SoftwareDeviceIdentity,
     /**
@@ -97,6 +98,8 @@ class ChatRepository(
 
     private val _messages = MutableStateFlow<List<ChatMessage>>(emptyList())
     override val messages: StateFlow<List<ChatMessage>> = _messages.asStateFlow()
+    private val recentForNotifications = MutableStateFlow<List<ChatMessage>>(emptyList())
+    override val notificationMessages: StateFlow<List<ChatMessage>> = recentForNotifications.asStateFlow()
 
     val historyIssue: StateFlow<HistoryIssue?> get() = history.issue
 
@@ -108,6 +111,8 @@ class ChatRepository(
 
     private val _hasOlder = MutableStateFlow(false)
     val hasOlder: StateFlow<Boolean> = _hasOlder.asStateFlow()
+    private val _hasNewer = MutableStateFlow(false)
+    val hasNewer: StateFlow<Boolean> = _hasNewer.asStateFlow()
 
     private val _loadingOlder = MutableStateFlow(false)
     val loadingOlder: StateFlow<Boolean> = _loadingOlder.asStateFlow()
@@ -122,6 +127,7 @@ class ChatRepository(
     private var oldestCursor: Long? = null
 
     private var job: Job? = null
+    private var recoveredImagesJob: Job? = null
     private var typingStopJob: Job? = null
     private var lastTypingSentAt = -10_000L
 
@@ -156,9 +162,11 @@ class ChatRepository(
                 }
                 lastTypingSentAt = -10_000L
                 _messages.value = emptyList()
+                recentForNotifications.value = emptyList()
                 _unread.value = 0
                 _peerTyping.value = false
                 _hasOlder.value = false
+                _hasNewer.value = false
                 _loadingOlder.value = false
                 _olderHistoryIssue.value = false
                 _totalCount.value = 0
@@ -178,16 +186,20 @@ class ChatRepository(
                         .associateBy { it.id }
                         .values
                         .toList()
-                    all
+                    if (store?.pagedStoreOrNull != null) all.takeLast(HISTORY_WINDOW_SIZE) else all
                 }
-                inbox.rememberAll(all.map { it.id })
+                inbox.rememberAll(_messages.value.map { it.id })
+                scheduleRecoveredImages(all)
+                setRecentForNotifications(all)
                 _unread.value = all.count {
-                    !it.isMine && !it.isSystem && it.status != MessageStatus.Read
+                    it.isUnreadIncoming
                 }
-                _hasOlder.value = false
+                _hasOlder.value = _messages.value.size < all.size
+                _hasNewer.value = false
                 _totalCount.value = all.size
                 oldestCursor = null
-                return all
+                historyRevision += 1
+                return _messages.value
             }
 
             override fun onPagedHistoryLoaded(
@@ -201,36 +213,24 @@ class ChatRepository(
                 val loadedIds = loaded.mapTo(HashSet()) { it.id }
                 var liveUnread = 0
                 _messages.update { current ->
-                    liveUnread = current.count { message ->
-                        message.id !in loadedIds && message.isUnreadIncoming()
+                    val live = if (_hasNewer.value) emptyList() else current
+                    liveUnread = live.count { message ->
+                        message.id !in loadedIds && message.isUnreadIncoming
                     }
-                    all = (loaded + current).associateBy { it.id }.values.toList()
-                    all
+                    all = (loaded + live).associateBy { it.id }.values.toList()
+                    all.takeLast(HISTORY_WINDOW_SIZE)
                 }
-                inbox.rememberAll(all.map { it.id })
-                this@ChatRepository.oldestCursor = oldestCursor
-                _hasOlder.value = hasOlder
+                inbox.rememberAll(_messages.value.map { it.id })
+                scheduleRecoveredImages(all)
+                setRecentForNotifications(all)
+                val truncated = all.size > HISTORY_WINDOW_SIZE
+                this@ChatRepository.oldestCursor = oldestCursor.takeUnless { truncated }
+                _hasOlder.value = hasOlder || truncated
+                _hasNewer.value = false
                 _totalCount.value = maxOf(totalCount, all.size)
                 _unread.value = unreadCount + liveUnread
-                return all
-            }
-
-            override fun onOlderHistoryLoaded(
-                older: List<ChatMessage>,
-                oldestCursor: Long?,
-                hasOlder: Boolean,
-                totalCount: Int,
-            ): List<ChatMessage> {
-                var all: List<ChatMessage> = emptyList()
-                _messages.update { current ->
-                    all = (older + current).associateBy { it.id }.values.toList()
-                    all
-                }
-                inbox.rememberAll(older.map { it.id })
-                this@ChatRepository.oldestCursor = oldestCursor
-                _hasOlder.value = hasOlder
-                _totalCount.value = maxOf(totalCount, all.size)
-                return all
+                historyRevision += 1
+                return _messages.value
             }
 
             override fun onLoadError(room: String) {
@@ -242,9 +242,11 @@ class ChatRepository(
             override fun onHistoryCleared() {
                 lastTypingSentAt = -10_000L
                 _messages.value = emptyList()
+                recentForNotifications.value = emptyList()
                 _unread.value = 0
                 _peerTyping.value = false
                 _hasOlder.value = false
+                _hasNewer.value = false
                 _loadingOlder.value = false
                 _olderHistoryIssue.value = false
                 _totalCount.value = 0
@@ -286,6 +288,11 @@ class ChatRepository(
 
             override suspend fun findMessage(session: ChatSessionSnapshot, id: String): ChatMessage? = stateMutex.withLock {
                 findMessageInSession(session, id)
+            }
+
+            override suspend fun wasDiscarded(session: ChatSessionSnapshot, id: String): Boolean? {
+                val room = session.roomId ?: return false
+                return history.wasDiscarded(room, session.generation, id)
             }
 
             override suspend fun append(session: ChatSessionSnapshot, message: ChatMessage): Boolean = stateMutex.withLock {
@@ -345,7 +352,7 @@ class ChatRepository(
                 // Удаление непрочитанного входящего обязано снять бейдж. В pending-режиме
                 // сырой stored-статус может быть уже логически прочитан room-wide markRead,
                 // поэтому пересчитываем остаток от модели «стор + overlay».
-                if (target?.isUnreadIncoming() == true) {
+                if (target?.isUnreadIncoming == true) {
                     _unread.value = unreadAfterRemoval(session.roomId, session.generation, target)
                 }
                 true
@@ -363,15 +370,54 @@ class ChatRepository(
                 if (isCurrentSession(session)) _peerTyping.value = active
             }
 
+            override suspend fun expireImage(session: ChatSessionSnapshot, id: String) = expirePhoto(session, id)
+
             override suspend fun replaceImage(
                 session: ChatSessionSnapshot,
                 messageId: String,
                 base64: String,
-            ): Boolean = mutateRecord(session, messageId) {
-                it.copy(imageBase64 = base64, imagePending = false)
+            ): Boolean = stateMutex.withLock {
+                if (!isCurrentSession(session)) return@withLock false
+                val current = findMessageInSession(session, messageId) ?: return@withLock false
+                val repaired = current.hasIncompleteImage && current.status == MessageStatus.Failed
+                val updated = current.copy(
+                    imageBase64 = base64,
+                    imagePending = false,
+                    status = if (repaired) MessageStatus.Delivered else current.status,
+                )
+                if (!applyRecordUpdateLocked(session, updated)) return@withLock false
+                if (repaired) _unread.value += 1
+                true
             }
         },
     )
+
+    private fun scheduleRecoveredImages(loaded: List<ChatMessage>) {
+        recoveredImagesJob?.cancel()
+        val session = ChatSessionSnapshot(roomId, historyGeneration)
+        val room = session.roomId ?: return
+        val ids = loaded.filter { it.hasIncompleteImage && it.isUnreadIncoming }.mapTo(mutableSetOf()) { it.id }
+        val metadata = store?.pagedStoreOrNull as? StoredUnreadMetadata
+        if (ids.isEmpty() && metadata == null) return
+        recoveredImagesJob = scope.launch {
+            delay(ImageChunkAssembler.IMAGE_TRANSFER_TIMEOUT_MS)
+            if (!ownsHistory(session)) return@launch
+            if (metadata != null) ids += withContext(storageDispatcher) { metadata.unreadIncompleteIds(room) }
+            ids.forEach { expirePhoto(session, it) }
+        }
+    }
+
+    private suspend fun expirePhoto(session: ChatSessionSnapshot, id: String) {
+        stateMutex.withLock {
+            if (!ownsHistory(session) || inbox.assembling(id)) return@withLock
+            val current = findMessageInSession(session, id) ?: return@withLock
+            if (!current.hasIncompleteImage || !current.isUnreadIncoming || inbox.assembling(id)) return@withLock
+            val expired = current.copy(status = MessageStatus.Failed)
+            if (applyRecordUpdateLocked(session, expired, localRepair = true)) {
+                _unread.value = (_unread.value - 1).coerceAtLeast(0)
+            }
+        }
+    }
 
     /** Текущая комната истории; null — комната ещё не выбрана. */
     val historyRoom: StateFlow<String?> get() = history.room
@@ -390,9 +436,9 @@ class ChatRepository(
 
     private fun captureSession(): ChatSessionSnapshot? = ChatSessionSnapshot(roomId, historyGeneration).takeIf { isChatReady(it.roomId) }
 
-    private fun isCurrentSession(session: ChatSessionSnapshot): Boolean = session.generation == historyGeneration &&
-        session.roomId == roomId &&
-        isChatReady(session.roomId)
+    private fun ownsHistory(session: ChatSessionSnapshot): Boolean = session.generation == historyGeneration && session.roomId == roomId
+
+    private fun isCurrentSession(session: ChatSessionSnapshot): Boolean = ownsHistory(session) && isChatReady(session.roomId)
 
     private suspend fun persistPendingForSession(
         session: ChatSessionSnapshot,
@@ -421,12 +467,13 @@ class ChatRepository(
         session: ChatSessionSnapshot,
         upserts: List<ChatMessage> = emptyList(),
         deletes: Set<String> = emptySet(),
+        localRepair: Boolean = false,
     ): Boolean {
         if (store?.pagedStoreOrNull == null) return true
         val room = session.roomId ?: return true
-        if (!isCurrentSession(session)) return false
-        val saved = history.commitPaged(room, session.generation, upserts, deletes)
-        return saved && isCurrentSession(session)
+        if (!ownsHistory(session)) return false
+        val saved = history.commitPaged(room, session.generation, upserts, deletes, localRepair)
+        return saved && ownsHistory(session)
     }
 
     @Suppress("NestedBlockDepth", "ReturnCount")
@@ -435,6 +482,7 @@ class ChatRepository(
         nextWindow: List<ChatMessage>,
         upserts: List<ChatMessage> = emptyList(),
         deletes: Set<String> = emptySet(),
+        localRepair: Boolean = false,
         markAllRead: Boolean = false,
         markReadIds: Set<String>? = null,
     ): Boolean {
@@ -448,7 +496,7 @@ class ChatRepository(
                 upserts = upserts,
             )
             if (!pendingSaved) {
-                if (!isCurrentSession(session)) return false
+                if (!ownsHistory(session)) return false
                 // Activation may have published and cleared the overlay while
                 // this mutation was waiting. Fall back to the paged store instead
                 // of reporting failure and dropping the accepted change.
@@ -457,7 +505,7 @@ class ChatRepository(
                 val room = session.roomId
                 if (paged != null && room != null) {
                     if ((upserts.isNotEmpty() || deletes.isNotEmpty()) &&
-                        !persistPaged(session, upserts, deletes)
+                        !persistPaged(session, upserts, deletes, localRepair)
                     ) {
                         return false
                     }
@@ -469,16 +517,20 @@ class ChatRepository(
                 }
             }
         } else if (store?.pagedStoreOrNull != null) {
-            if (!persistPaged(session, upserts, deletes)) return false
+            if (!persistPaged(session, upserts, deletes, localRepair)) return false
         }
-        val current = isCurrentSession(session)
-        if (current) historyRevision += 1
+        val current = ownsHistory(session)
+        if (current) {
+            historyRevision += 1
+            if (deletes.isNotEmpty()) _totalCount.value = (_totalCount.value - deletes.size).coerceAtLeast(0)
+            updateRecentForNotifications(upserts, deletes, markAllRead)
+        }
         return current
     }
 
     @Suppress("ReturnCount")
     private suspend fun findMessageInSession(session: ChatSessionSnapshot, id: String): ChatMessage? {
-        if (!isCurrentSession(session)) return null
+        if (!ownsHistory(session)) return null
         _messages.value.firstOrNull { it.id == id }?.let { return it }
         val room = session.roomId ?: return null
         // In pending mode an overlay record may carry a newer edit/reaction/photo
@@ -499,7 +551,7 @@ class ChatRepository(
             pending != null -> pending
             else -> stored
         } ?: return null
-        return found.takeIf { isCurrentSession(session) }
+        return found.takeIf { ownsHistory(session) }
     }
 
     private suspend fun mutateRecord(
@@ -512,85 +564,141 @@ class ChatRepository(
         applyRecordUpdateLocked(session, transform(current))
     }
 
-    private suspend fun applyRecordUpdateLocked(session: ChatSessionSnapshot, updated: ChatMessage): Boolean {
-        if (!isCurrentSession(session)) return false
+    private suspend fun applyRecordUpdateLocked(
+        session: ChatSessionSnapshot,
+        updated: ChatMessage,
+        localRepair: Boolean = false,
+    ): Boolean {
+        if (!ownsHistory(session)) return false
         val inWindow = _messages.value.any { it.id == updated.id }
         val next = if (inWindow) {
             _messages.value.map { if (it.id == updated.id) updated else it }
         } else {
             _messages.value
         }
-        if (!commitChange(session, next, upserts = listOf(updated))) return false
+        if (!commitChange(session, next, upserts = listOf(updated), localRepair = localRepair)) return false
         if (inWindow) _messages.value = next
         return true
     }
 
-    /** Loads the next older page into the in-memory window without losing recent records. */
+    private enum class HistoryDirection { Older, Newer, Recent }
+
+    private data class HistoryWindowRequest(val cursor: Long?, val anchorId: String?, val revision: Long)
+
+    /** Loads an adjacent page. At the window limit, evicts the opposite edge from memory. */
+    suspend fun loadOlder(): Boolean = loadHistoryWindow(HistoryDirection.Older)
+
+    suspend fun loadNewer(): Boolean = loadHistoryWindow(HistoryDirection.Newer)
+
+    suspend fun openRecentHistory(): Boolean = loadHistoryWindow(HistoryDirection.Recent)
+
     @Suppress("ReturnCount")
-    suspend fun loadOlder(): Boolean {
+    private suspend fun loadHistoryWindow(direction: HistoryDirection, retry: Boolean = false): Boolean {
         if (store?.pagedStoreOrNull == null) return false
         val session = captureSession() ?: return false
+        val room = session.roomId ?: return false
         val request = stateMutex.withLock {
-            if (!isCurrentSession(session)) return false
-            val cursor = oldestCursor ?: return false
-            if (!_hasOlder.value || _loadingOlder.value) return false
+            if (!isCurrentSession(session) || _loadingOlder.value) return false
+            val anchor = if (direction == HistoryDirection.Older) _messages.value.firstOrNull() else _messages.value.lastOrNull()
+            val available = when (direction) {
+                HistoryDirection.Older -> (oldestCursor != null || anchor != null) &&
+                    (_hasOlder.value || (retry && _olderHistoryIssue.value))
+                HistoryDirection.Newer, HistoryDirection.Recent -> _hasNewer.value
+            }
+            if (!available) return false
             _loadingOlder.value = true
-            cursor to historyRevision
+            HistoryWindowRequest(oldestCursor, anchor?.id, historyRevision)
         }
         return try {
-            val outcome = history.loadOlderPage(
-                room = session.roomId.orEmpty(),
-                generationAtRequest = session.generation,
-                beforeCursor = request.first,
-                limit = HISTORY_PAGE_SIZE,
-            )
-            olderPageGate?.invoke()
+            var actualDirection = direction
+            val outcome = when (direction) {
+                HistoryDirection.Older -> {
+                    val loaded = history.loadOlderPage(room, session.generation, request.cursor, HISTORY_PAGE_SIZE, request.anchorId)
+                    olderPageGate?.invoke()
+                    loaded
+                }
+                HistoryDirection.Newer -> {
+                    val loaded = request.anchorId?.let { history.loadNewerPage(room, session.generation, it, HISTORY_PAGE_SIZE) }
+                    if (loaded == null || loaded == HistoryLoad.Empty) {
+                        actualDirection = HistoryDirection.Recent
+                        history.loadRecentPage(room, session.generation, HISTORY_PAGE_SIZE)
+                    } else {
+                        loaded
+                    }
+                }
+                HistoryDirection.Recent -> history.loadRecentPage(room, session.generation, HISTORY_PAGE_SIZE)
+            }
             stateMutex.withLock {
-                // A room switch, clear, or any same-generation committed mutation
-                // invalidates this page; discard it without moving cursor or window.
-                if (!isCurrentSession(session) || request.second != historyRevision) {
+                if (!isCurrentSession(session) || request.revision != historyRevision) {
                     return@withLock false
                 }
-                when (outcome) {
-                    is HistoryLoad.Loaded -> {
-                        _olderHistoryIssue.value = false
-                        _messages.update { current ->
-                            (outcome.messages + current).associateBy { it.id }.values.toList()
-                        }
-                        inbox.rememberAll(outcome.messages.map { it.id })
-                        oldestCursor = outcome.oldestCursor
-                        _hasOlder.value = outcome.hasOlder
-                        _totalCount.value = maxOf(outcome.totalCount, _messages.value.size)
-                        true
-                    }
-                    HistoryLoad.Empty -> {
-                        _olderHistoryIssue.value = false
-                        _hasOlder.value = false
-                        true
-                    }
-                    else -> {
-                        // Stop viewport-driven retries and leave a visible manual
-                        // retry affordance. A failed older-page read must not mark
-                        // the whole room unreadable or suppress new writes.
-                        _olderHistoryIssue.value = true
-                        _hasOlder.value = false
-                        false
-                    }
-                }
+                publishHistoryWindow(actualDirection, outcome)
             }
         } finally {
-            stateMutex.withLock {
-                if (session.generation == historyGeneration && session.roomId == roomId) _loadingOlder.value = false
+            withContext(NonCancellable) {
+                stateMutex.withLock {
+                    if (session.generation == historyGeneration && session.roomId == roomId) _loadingOlder.value = false
+                }
             }
         }
     }
 
-    suspend fun retryOlder(): Boolean {
-        if (!_olderHistoryIssue.value || _loadingOlder.value) return false
-        _hasOlder.value = oldestCursor != null
+    private fun publishHistoryWindow(direction: HistoryDirection, outcome: HistoryLoad): Boolean {
+        if (outcome == HistoryLoad.Empty && direction != HistoryDirection.Newer) {
+            if (direction == HistoryDirection.Recent) {
+                _messages.value = emptyList()
+                _hasNewer.value = false
+                oldestCursor = null
+            }
+            _olderHistoryIssue.value = false
+            _hasOlder.value = false
+            return true
+        }
+        if (outcome !is HistoryLoad.Loaded) {
+            if (direction == HistoryDirection.Older) {
+                _olderHistoryIssue.value = true
+                _hasOlder.value = false
+            }
+            return false
+        }
+        val current = _messages.value
+        val merged = when (direction) {
+            HistoryDirection.Older -> (outcome.messages + current).associateBy { it.id }.values.toList()
+            HistoryDirection.Newer -> (current + outcome.messages).distinctBy { it.id }
+            HistoryDirection.Recent -> outcome.messages
+        }
+        val truncated = merged.size > HISTORY_WINDOW_SIZE
+        _messages.value = if (direction == HistoryDirection.Older) {
+            merged.take(HISTORY_WINDOW_SIZE)
+        } else {
+            merged.takeLast(HISTORY_WINDOW_SIZE)
+        }
+        when (direction) {
+            HistoryDirection.Older -> {
+                oldestCursor = outcome.oldestCursor
+                _hasOlder.value = outcome.hasOlder
+                _hasNewer.value = _hasNewer.value || truncated
+            }
+            HistoryDirection.Newer -> {
+                if (truncated) oldestCursor = null
+                _hasOlder.value = _hasOlder.value || truncated
+                _hasNewer.value = outcome.hasNewer
+            }
+            HistoryDirection.Recent -> {
+                oldestCursor = outcome.oldestCursor.takeUnless { truncated }
+                _hasOlder.value = outcome.hasOlder || truncated
+                _hasNewer.value = false
+                setRecentForNotifications(merged)
+            }
+        }
+        inbox.rememberAll(outcome.messages.map { it.id })
         _olderHistoryIssue.value = false
-        return loadOlder()
+        val knownTotal = if (outcome.migrationPending) _totalCount.value else 0
+        _totalCount.value = maxOf(knownTotal, outcome.totalCount, _messages.value.size)
+        return true
     }
+
+    suspend fun retryOlder(): Boolean = _olderHistoryIssue.value && loadHistoryWindow(HistoryDirection.Older, retry = true)
 
     fun start() {
         if (job != null) return
@@ -659,11 +767,12 @@ class ChatRepository(
 
     suspend fun sendInRoom(expectedRoomId: String, text: String): ChatMessage? = sendInRoom(expectedRoomId, text, null)
 
+    @Suppress("ReturnCount")
     private suspend fun sendInRoom(expectedRoomId: String?, text: String, replyTo: String?): ChatMessage? {
         val session = captureSession() ?: return null
         if (expectedRoomId != null && !matchesRoom(expectedRoomId, session.roomId)) return null
         val body = text.trim()
-        if (body.isEmpty() || body.length > MAX_TEXT_CHARS) return null
+        if (body.isEmpty() || body.length > MAX_TEXT_CHARS || !validReplyTo(replyTo)) return null
 
         val message = ChatMessage(
             id = newId(),
@@ -724,7 +833,8 @@ class ChatRepository(
         val session = captureSession() ?: return null
         if (base64.isBlank() || base64.length > MAX_IMAGE_BASE64) return null
 
-        val text = caption.trim().take(MAX_TEXT_CHARS)
+        val text = caption.trim()
+        if (text.length > MAX_TEXT_CHARS || !validReplyTo(replyTo)) return null
         val message = ChatMessage(
             id = newId(),
             text = text,
@@ -816,7 +926,7 @@ class ChatRepository(
             val paged = store?.pagedStoreOrNull
             if (paged != null && !history.isPendingMode()) {
                 if (room == null) return@withLock null
-                val windowIncoming = _messages.value.filter { it.isUnreadIncoming() }
+                val windowIncoming = _messages.value.filter { it.isUnreadIncoming }
                 // Неполные фото не помечаем прочитанными: признак ожидаемого
                 // вложения хранится в самой записи (и переживает reopen/страницу).
                 val complete = windowIncoming.filterNot { it.hasIncompleteImage }
@@ -824,7 +934,7 @@ class ChatRepository(
                     .filter { inbox.wasReceived(it.id) }
                     .mapNotNull { message -> message.senderId?.takeIf { it.isNotBlank() }?.let { message.id to it } }
                 val readIds = complete.map { it.id }.toSet()
-                val allComplete = complete.size == windowIncoming.size
+                val allComplete = !_hasNewer.value && complete.size == windowIncoming.size
                 val saved = if (allComplete) {
                     history.markAllReadPaged(room, session.generation)
                 } else {
@@ -832,6 +942,7 @@ class ChatRepository(
                 }
                 if (!saved || !isCurrentSession(session)) return@withLock null
                 historyRevision += 1
+                updateRecentForNotifications(complete.map { it.copy(status = MessageStatus.Read) }, emptySet(), allComplete)
                 _messages.value = _messages.value.map {
                     if (it.id in readIds) it.copy(status = MessageStatus.Read) else it
                 }
@@ -843,16 +954,16 @@ class ChatRepository(
                 } else {
                     (_unread.value - readIds.size).coerceAtLeast(0)
                 }
-                room to ackTargets
+                session to ackTargets
             } else {
-                val toAck = _messages.value.filter { it.isUnreadIncoming() }
+                val toAck = _messages.value.filter { it.isUnreadIncoming }
                 val complete = toAck.filterNot { it.hasIncompleteImage }
                 val ackTargets = complete
                     .filter { inbox.wasReceived(it.id) }
                     .mapNotNull { message -> message.senderId?.takeIf { it.isNotBlank() }?.let { message.id to it } }
                 val readIds = complete.map { it.id }.toSet()
                 val next = _messages.value.map { if (it.id in readIds) it.copy(status = MessageStatus.Read) else it }
-                val markAll = complete.size == toAck.size
+                val markAll = !_hasNewer.value && complete.size == toAck.size
                 if (
                     !commitChange(
                         session,
@@ -870,17 +981,17 @@ class ChatRepository(
                 _unread.value = if (paged != null) {
                     val activeRoom = room.orEmpty()
                     history.pendingUnreadCount(activeRoom, session.generation) ?: if (markAll) {
-                        next.count { it.isUnreadIncoming() }
+                        next.count { it.isUnreadIncoming }
                     } else {
                         (_unread.value - readIds.size).coerceAtLeast(0)
                     }
                 } else {
-                    _messages.value.count { it.isUnreadIncoming() }
+                    _messages.value.count { it.isUnreadIncoming }
                 }
-                room to ackTargets
+                session to ackTargets
             }
         }
-        ackBatch?.let { (room, targets) -> sendReadAcks(room, targets) }
+        ackBatch?.let { (session, targets) -> sendReadAcks(session, targets) }
     }
 
     /**
@@ -906,27 +1017,29 @@ class ChatRepository(
                         !it.hasIncompleteImage
                 }
                 .mapNotNull { message -> message.senderId?.takeIf { it.isNotBlank() }?.let { message.id to it } }
-            (memoryTargets + storedTargets).distinctBy { it.first } to session.roomId
+            (memoryTargets + storedTargets).distinctBy { it.first } to session
         }
-        ackBatch?.let { (targets, room) -> sendReadAcks(room, targets) }
+        ackBatch?.let { (targets, session) -> sendReadAcks(session, targets) }
     }
 
-    private suspend fun sendReadAcks(room: String?, ackTargets: List<Pair<String, String>>) {
-        ackTargets.forEach { (id, author) ->
-            if (roomId == room) {
-                bestEffort {
-                    transport.send(
-                        signing.sign(
-                            ChatAck(id = id, read = true, senderId = localId, to = author),
-                        ),
-                    )
-                }
+    private suspend fun sendReadAcks(session: ChatSessionSnapshot, ackTargets: List<Pair<String, String>>) {
+        if (ackTargets.isEmpty() || !isCurrentSession(session)) return
+        val domain = signingRoom(session)
+        for ((id, author) in ackTargets) {
+            if (!isCurrentSession(session) || domain != signingRoom(session)) break
+            bestEffort {
+                val signed = signing.sign(
+                    ChatAck(id = id, read = true, senderId = localId, to = author),
+                    forRoom = domain,
+                )
+                if (isCurrentSession(session) && domain == signingRoom(session)) transport.send(signed)
             }
         }
     }
 
     fun close() {
         // B: сначала фиксируем последние сообщения, потом отменяем задачи.
+        recoveredImagesJob?.cancel()
         history.close()
         job?.cancel()
         typingStopJob?.cancel()
@@ -1205,7 +1318,7 @@ class ChatRepository(
                     if (removed != null) {
                         _messages.value = _messages.value.filterNot { it.id == id }
                         inbox.removePendingImage(id)
-                        if (removed.isUnreadIncoming()) {
+                        if (removed.isUnreadIncoming) {
                             _unread.value = unreadAfterRemoval(originalRoom, historyGeneration, removed)
                         }
                     }
@@ -1219,7 +1332,7 @@ class ChatRepository(
             if (!commitChange(session, next, deletes = setOf(id))) return@withLock false
             if (before.any { it.id == id }) _messages.value = next
             inbox.removePendingImage(id)
-            if (target?.isUnreadIncoming() == true) {
+            if (target?.isUnreadIncoming == true) {
                 _unread.value = unreadAfterRemoval(session.roomId, session.generation, target)
             }
             true
@@ -1238,7 +1351,7 @@ class ChatRepository(
                 history.pendingUnreadCount(room, generation)?.let { return it }
             }
         }
-        return if (removed?.isUnreadIncoming() == true) {
+        return if (removed?.isUnreadIncoming == true) {
             (_unread.value - 1).coerceAtLeast(0)
         } else {
             _unread.value
@@ -1295,42 +1408,49 @@ class ChatRepository(
         } catch (cancelled: CancellationException) {
             withContext(NonCancellable) {
                 rollbackReaction(session, id, emoji, reactionKey)
-                inbox.forgetLocalReaction(id, emoji)
             }
             throw cancelled
         } catch (_: Throwable) {
             rollbackReaction(session, id, emoji, reactionKey)
-            inbox.forgetLocalReaction(id, emoji)
             false
         }
     }
 
+    // Network readiness gates new actions. A disconnect must still allow us to
+    // undo an optimistic write, without touching a reopened generation.
+    private suspend fun rollbackLocked(
+        session: ChatSessionSnapshot,
+        id: String,
+        transform: (ChatMessage) -> ChatMessage?,
+    ): ChatMessage? {
+        if (!ownsHistory(session)) {
+            val room = session.roomId ?: return null
+            if (room != roomId) history.rollbackInactive(room, id, transform)
+            return null
+        }
+        val current = findMessageInSession(session, id) ?: return null
+        val updated = transform(current) ?: return current
+        return updated.takeIf { applyRecordUpdateLocked(session, updated, localRepair = true) }
+    }
+
     private suspend fun rollbackReaction(session: ChatSessionSnapshot, id: String, emoji: String, key: String) {
         stateMutex.withLock {
-            if (!isCurrentSession(session)) return@withLock
-            val current = findMessageInSession(session, id) ?: return@withLock
-            val count = current.reactions[emoji] ?: return@withLock
-            val reactions = current.reactions.toMutableMap()
-            if (count <= 1) reactions.remove(emoji) else reactions[emoji] = count - 1
-            val reverted = current.copy(reactions = reactions, reactionKeys = current.reactionKeys - key)
-            val inWindow = _messages.value.any { it.id == id }
-            val next = if (inWindow) _messages.value.map { if (it.id == id) reverted else it } else _messages.value
-            if (!commitChange(session, next, upserts = listOf(reverted))) return@withLock
-            if (inWindow) _messages.value = next
+            if (ownsHistory(session)) inbox.forgetLocalReaction(id, emoji)
+            rollbackLocked(session, id) { current ->
+                if (key !in current.reactionKeys) return@rollbackLocked null
+                val count = current.reactions[emoji] ?: return@rollbackLocked null
+                val reactions = current.reactions.toMutableMap()
+                if (count <= 1) reactions.remove(emoji) else reactions[emoji] = count - 1
+                current.copy(reactions = reactions, reactionKeys = current.reactionKeys - key)
+            }
         }
     }
 
     private suspend fun restoreEditedMessage(session: ChatSessionSnapshot, id: String, attemptedText: String, previousText: String) {
         stateMutex.withLock {
-            if (!isCurrentSession(session)) return@withLock
-            val reverted = findMessageInSession(session, id)?.takeIf { it.text == attemptedText }?.copy(text = previousText)
-                ?: return@withLock
-            val inWindow = _messages.value.any { it.id == id }
-            val next = _messages.value.map { message ->
-                if (message.id == id && message.text == attemptedText) reverted else message
+            rollbackLocked(session, id) { current ->
+                current.takeIf { it.isMine && it.text == attemptedText }?.copy(text = previousText)
             }
-            if (!commitChange(session, next, upserts = listOf(reverted))) return@withLock
-            if (inWindow && isCurrentSession(session)) _messages.value = next
         }
     }
 
@@ -1413,13 +1533,9 @@ class ChatRepository(
     }
 
     private suspend fun failSendIfInFlight(session: ChatSessionSnapshot, id: String): MessageStatus? = stateMutex.withLock {
-        if (!isCurrentSession(session)) return@withLock null
-        val current = findMessageInSession(session, id) ?: return@withLock null
-        val next = nextOutgoingStatus(current.status, MessageStatus.Failed) ?: current.status
-        if (next != current.status && !applyRecordUpdateLocked(session, current.copy(status = next))) {
-            return@withLock null
-        }
-        next
+        rollbackLocked(session, id) { current ->
+            current.takeIf { it.isMine && it.status == MessageStatus.Sending }?.copy(status = MessageStatus.Failed)
+        }?.status
     }
 
     private suspend fun markFailedAfterCancellation(session: ChatSessionSnapshot, id: String) {
@@ -1432,17 +1548,46 @@ class ChatRepository(
         if (!isCurrentSession(session)) throw StaleChatSessionException()
     }
 
+    private fun validReplyTo(replyTo: String?): Boolean = replyTo == null ||
+        (replyTo.isNotBlank() && replyTo.length <= ChatInbox.MAX_ID_CHARS)
+
     private fun append(message: ChatMessage) {
         if (message.isMine) inbox.rememberOwn(message.id)
-        // История не вытесняется автоматически: пользователь удаляет её явно.
-        // Размер фото ограничен при приёме, а весь список хранится в локальном
-        // зашифрованном файле комнаты.
-        _messages.value = _messages.value + message
+        setRecentForNotifications(recentForNotifications.value + message)
+        _totalCount.value += 1
+        if (_hasNewer.value) return
+        val withMessage = _messages.value + message
+        if (store?.pagedStoreOrNull != null && withMessage.size > HISTORY_WINDOW_SIZE) {
+            oldestCursor = null
+            _hasOlder.value = true
+            _messages.value = withMessage.takeLast(HISTORY_WINDOW_SIZE)
+        } else {
+            _messages.value = withMessage
+        }
     }
 
-    private fun ChatMessage.isUnreadIncoming(): Boolean = !isMine && !isSystem && status != MessageStatus.Read
+    private fun setRecentForNotifications(messages: List<ChatMessage>) {
+        val tail = messages.asReversed().asSequence().filterNot { it.isSystem }.take(5).toList().asReversed()
+        val latestIncoming = messages.lastOrNull { !it.isMine && !it.isSystem }
+        recentForNotifications.value = if (latestIncoming != null && latestIncoming !in tail) listOf(latestIncoming) + tail else tail
+    }
 
-    private fun markMessageRead(message: ChatMessage): ChatMessage = if (message.isUnreadIncoming()) {
+    private fun updateRecentForNotifications(upserts: List<ChatMessage>, deletes: Set<String>, markAllRead: Boolean) {
+        if (upserts.isEmpty() && deletes.isEmpty() && !markAllRead) return
+        val updated = upserts.associateBy { it.id }
+        recentForNotifications.update { recent ->
+            recent.filterNot { it.id in deletes }.map { message ->
+                val replacement = updated[message.id] ?: message
+                if (markAllRead && replacement.isUnreadIncoming && !replacement.hasIncompleteImage) {
+                    replacement.copy(status = MessageStatus.Read)
+                } else {
+                    replacement
+                }
+            }
+        }
+    }
+
+    private fun markMessageRead(message: ChatMessage): ChatMessage = if (message.isUnreadIncoming) {
         message.copy(status = MessageStatus.Read)
     } else {
         message
@@ -1461,6 +1606,7 @@ class ChatRepository(
     internal fun trackedReactionCount(): Int = inbox.reactionCount()
 
     companion object {
+        internal const val HISTORY_WINDOW_SIZE = HISTORY_PAGE_SIZE * 3
         const val MAX_TEXT_CHARS = 4_096
 
         /**

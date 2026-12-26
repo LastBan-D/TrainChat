@@ -13,6 +13,7 @@
     <string name="common_no_messages">Пока нет сообщений</string>
     <string name="common_peer">Собеседник</string>
     <string name="common_video_name">Видео</string>
+    <string name="format_bytes">%1$d Б</string>
     <string name="format_kilobytes">%1$d КБ</string>
     <string name="format_megabytes">%1$.0f МБ</string>
     <string name="format_gigabytes">%1$.1f ГБ</string>
@@ -136,6 +137,10 @@
     <string name="chat_delete_failed">Не удалось удалить сообщение. Повторить?</string>
     <string name="chat_reaction_failed">Реакция не отправлена. Повторить?</string>
     <string name="chat_photo_failed">Не удалось подготовить или отправить фото.</string>
+    <string name="chat_photo_loading">Загрузка фото…</string>
+    <string name="chat_photo_load_failed">Не удалось открыть фото.</string>
+    <string name="chat_delete_local_body">Сообщение будет удалено на этом устройстве.</string>
+    <string name="chat_resend_failed">Не удалось отправить сообщение повторно.</string>
     <plurals name="chat_delivery_failed">
         <item quantity="one">Не доставлено %1$d участнику комнаты.</item>
         <item quantity="few">Не доставлено %1$d участникам комнаты.</item>
@@ -163,8 +168,9 @@
     <string name="player_sync_drift">%1$s · %2$s%3$d мс</string>
     <string name="player_cd_pause">Пауза</string>
     <string name="player_cd_play">Играть</string>
-    <string name="player_seek_back">−10</string>
-    <string name="player_seek_forward">+10</string>
+    <string name="player_position_label">Позиция видео, %1$s</string>
+    <string name="player_seek_back">−10 с</string>
+    <string name="player_seek_forward">+10 с</string>
     <string name="player_chat_offline">Нет связи — отправка недоступна</string>
     <string name="player_chat_offline_hint">Нет связи. Отправка станет доступна после подключения.</string>
     <string name="player_dock_open">Открыть</string>
@@ -236,6 +242,7 @@
     <string name="create_failed_title">Не удалось создать комнату</string>
     <string name="create_failed_fallback">Попробуйте общую сеть или проверьте разрешения.</string>
     <string name="create_qr_caption">Покажите этот код гостю</string>
+    <string name="create_qr_failed">Не удалось создать QR-код. Используйте код комнаты.</string>
     <string name="create_key_label">Ключ: %1$s</string>
     <string name="create_wifi_label">Wi-Fi: %1$s</string>
     <string name="create_copy_code">Скопировать код комнаты</string>
@@ -310,7 +317,7 @@
     <string name="settings_power_saving_title">Экономия батареи</string>
     <string name="settings_power_saving_subtitle">Реже якоря и пинги во время просмотра</string>
     <string name="settings_pause_background_title">Пауза в фоне</string>
-    <string name="settings_pause_background_subtitle">Останавливать видео при сворачивании приложения</string>
+    <string name="settings_pause_background_subtitle">При сворачивании приложения хост ставит на паузу всю комнату, гость — только своё видео</string>
     <string name="settings_section_security">Безопасность</string>
     <string name="settings_crypto_title">Переписка защищена</string>
     <string name="settings_crypto_body">AES-256-GCM. Ключ выводится из QR-кода или кода комнаты и эфемерных ключей ECDH и не передаётся по сети.</string>
@@ -388,6 +395,9 @@
     <string name="connection_handshake_failed">Не удалось установить соединение. Проверьте QR-код комнаты</string>
     <string name="connection_handshake_timeout">Истекло время рукопожатия. Проверьте, что собеседник рядом</string>
     <string name="chat_load_older">Загрузить более ранние</string>
+    <string name="chat_load_newer">Более новые</string>
+    <string name="chat_jump_to_latest">К последним</string>
+    <string name="chat_newer_history_error">Не удалось загрузить более новые сообщения</string>
     <string name="chat_loading_older">Загрузка…</string>
     <string name="chat_older_history_error">Не удалось загрузить ранние сообщения</string>
     <string name="startup_recovery_title">Не удалось запустить приложение</string>

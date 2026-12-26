@@ -1,9 +1,12 @@
 package dev.trainchat.data
 
 import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import java.security.KeyStore
+import java.security.UnrecoverableKeyException
+import javax.crypto.AEADBadTagException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -30,7 +33,18 @@ internal object InstallTokenCipher {
         }
     }
 
-    fun encrypt(token: String): String {
+    fun encrypt(token: String): String = try {
+        wrap(token)
+    } catch (_: KeyPermanentlyInvalidatedException) {
+        resetKey()
+        wrap(token)
+    } catch (failure: UnrecoverableKeyException) {
+        if (failure.cause != null) throw failure
+        resetKey()
+        wrap(token)
+    }
+
+    private fun wrap(token: String): String {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, key())
         cipher.updateAAD(AAD.toByteArray(Charsets.US_ASCII))
@@ -39,9 +53,13 @@ internal object InstallTokenCipher {
 
     fun decrypt(value: String): String? {
         if (!value.startsWith(PREFIX)) return null
-        return runCatching {
-            val encrypted = Base64.decode(value.removePrefix(PREFIX), Base64.NO_WRAP)
-            require(encrypted.size > IV_BYTES)
+        val encrypted = try {
+            Base64.decode(value.removePrefix(PREFIX), Base64.NO_WRAP)
+        } catch (_: IllegalArgumentException) {
+            return null
+        }
+        if (encrypted.size <= IV_BYTES + EncryptedFileFormat.TAG_BYTES) return null
+        return try {
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(
                 Cipher.DECRYPT_MODE,
@@ -50,7 +68,25 @@ internal object InstallTokenCipher {
             )
             cipher.updateAAD(AAD.toByteArray(Charsets.US_ASCII))
             cipher.doFinal(encrypted.copyOfRange(IV_BYTES, encrypted.size)).toString(Charsets.UTF_8)
-        }.getOrNull()
+        } catch (_: AEADBadTagException) {
+            null
+        } catch (_: KeyPermanentlyInvalidatedException) {
+            resetKey()
+            null
+        } catch (failure: UnrecoverableKeyException) {
+            // A wrapped provider error may be transient. Keep the saved identity for retry.
+            if (failure.cause != null) throw failure
+            resetKey()
+            null
+        }
+    }
+
+    @Synchronized
+    private fun resetKey() {
+        cachedKey = null
+        if (testKeySource == null) {
+            KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.deleteEntry(KEY_ALIAS)
+        }
     }
 
     private fun key(): SecretKey {

@@ -29,6 +29,7 @@ class ChatHistoryVisibilityCoverageTest {
     @get:Rule
     val compose = createComposeRule()
 
+    private val expectedRoom = MutableStateFlow("room")
     private lateinit var scope: CoroutineScope
     private lateinit var repository: ChatRepository
 
@@ -38,7 +39,7 @@ class ChatHistoryVisibilityCoverageTest {
         repository = ChatRepository(
             transport = SwitchableTransport(scope),
             scope = scope,
-            expectedRoom = { "room" },
+            expectedRoom = { expectedRoom.value },
         ).apply { start() }
     }
 
@@ -59,7 +60,7 @@ class ChatHistoryVisibilityCoverageTest {
         var visible = false
         compose.setContent {
             TrainChatTheme {
-                val shown = canShowChatHistory(repository)
+                val shown = canShowChatHistory(repository, expectedRoom)
                 SideEffect { visible = shown }
             }
         }
@@ -75,6 +76,13 @@ class ChatHistoryVisibilityCoverageTest {
         runBlocking { repository.switchRoom("room") }
         compose.waitForIdle()
         assertTrue("ready room history must be visible", visible())
+
+        expectedRoom.value = "other"
+        compose.waitForIdle()
+        assertFalse("a new request must hide the old room immediately", visible())
+        expectedRoom.value = "room"
+        compose.waitForIdle()
+        assertTrue(visible())
 
         setIssue(HistoryIssue.Switch)
         compose.waitForIdle()

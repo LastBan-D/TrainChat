@@ -23,6 +23,19 @@ class SettingsStoreTest {
     }
 
     @Test
+    fun `new position saved without SHA supersedes the older SHA position`() {
+        val uri = "content://movie/resume"
+        val sha = "a".repeat(64)
+        SettingsStore.setResumePosition(uri, 120_000L, "revision-1", sha)
+        SettingsStore.setResumePosition(uri, 240_000L, "revision-1")
+
+        assertEquals(120_000L, SettingsStore.resumePosition(uri, "revision-1", sha, migrateLegacy = false))
+        assertEquals(0L, SettingsStore.resumePosition(uri, "revision-2", sha))
+        assertEquals(240_000L, SettingsStore.resumePosition(uri, "revision-1", sha))
+        assertEquals(240_000L, SettingsStore.resumePosition(uri, "revision-1", sha, migrateLegacy = false))
+    }
+
+    @Test
     fun `re-picking the same movie keeps its name`() {
         assertFalse(shouldClearMovieName("content://movie/1", "content://movie/1"))
     }
@@ -38,8 +51,12 @@ class SettingsStoreTest {
     }
 
     @Test
-    fun `install device id is stable across calls`() {
+    fun `install device id survives settings reinitialization`() {
         val first = SettingsStore.installDeviceId()
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val prefs = context.getSharedPreferences("trainchat", android.content.Context.MODE_PRIVATE)
+        assertEquals(first, prefs.getString("install_device_id", null))
+        SettingsStore.init(context)
         val second = SettingsStore.installDeviceId()
 
         assertTrue("id не должен быть пустым", first.isNotBlank())

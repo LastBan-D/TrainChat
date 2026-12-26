@@ -29,6 +29,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import dev.trainchat.R
 import dev.trainchat.data.SettingsStore
 import dev.trainchat.di.AppGraph
@@ -54,11 +57,14 @@ fun DiagnosticsScreen(onBack: () -> Unit) {
     val clockOffset = offsetMs?.let { stringResource(R.string.format_milliseconds, it) }
         ?: stringResource(R.string.diag_no_samples)
 
-    LaunchedEffect(Unit) {
-        while (true) {
-            offsetMs = AppGraph.sync.offsetMs()
-            samples = AppGraph.sync.sampleCount()
-            delay(1_000)
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                offsetMs = AppGraph.sync.offsetMs()
+                samples = AppGraph.sync.sampleCount()
+                delay(1_000)
+            }
         }
     }
 
@@ -66,10 +72,12 @@ fun DiagnosticsScreen(onBack: () -> Unit) {
     // Main раз в секунду вместе с обновлением метрик; вынесли в IO и
     // уменьшили частоту до 5 с: адреса меняются редко, а экран перестал
     // подтормаживать.
-    LaunchedEffect(Unit) {
-        while (true) {
-            localInterfaceCount = withContext(Dispatchers.IO) { LocalAddresses.entries().size }
-            delay(5_000)
+    LaunchedEffect(lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                localInterfaceCount = withContext(Dispatchers.IO) { LocalAddresses.entries().size }
+                delay(5_000)
+            }
         }
     }
 
@@ -175,6 +183,7 @@ private fun InfoCard(rows: List<Pair<String, String>>) {
                     )
                     Text(
                         text = value,
+                        modifier = Modifier.weight(1f),
                         style = MaterialTheme.typography.bodyMedium,
                     )
                 }

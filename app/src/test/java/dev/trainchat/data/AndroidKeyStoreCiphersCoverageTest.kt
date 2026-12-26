@@ -1,7 +1,11 @@
 package dev.trainchat.data
 
 import android.security.keystore.KeyGenParameterSpec
+import dev.trainchat.chat.HistoryLoad
+import dev.trainchat.model.ChatMessage
+import dev.trainchat.model.MessageStatus
 import java.io.ByteArrayInputStream
+import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
@@ -28,7 +32,9 @@ import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.BeforeClass
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
@@ -41,6 +47,9 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class AndroidKeyStoreCiphersCoverageTest {
+
+    @get:Rule
+    val folder = TemporaryFolder()
 
     @Before
     fun setUp() {
@@ -79,6 +88,43 @@ class AndroidKeyStoreCiphersCoverageTest {
     }
 
     private val magicIv = "TCF\u0002".toByteArray(Charsets.US_ASCII) + ByteArray(8) { it.toByte() }
+
+    @Test
+    fun `released history migrates through staging and reopens with authenticated artifacts`() {
+        val legacy = File(folder.root, "history.enc")
+        val root = File(folder.root, "chat-history")
+        fun reopen() = EncryptedMessageStore(file = legacy, roomDirectory = root)
+        val message = ChatMessage("id", "caption", 123L, false, MessageStatus.Delivered, imageBase64 = "photo")
+        val messages = listOf(message)
+        legacy.writeBytes(AndroidKeyStoreHistoryFileCipher.encrypt(encodeHistory("room", messages)))
+        assertEquals(messages, (reopen().openRoom("room", 10) as HistoryLoad.Loaded).messages)
+        assertTrue(reopen().savePending("room", messages))
+        val files = root.walkTopDown().filter { it.isFile && it.extension == "enc" }.toList()
+        for (prefix in listOf("manifest", "chunk-", "att-", "index-", "history-")) {
+            assertTrue(prefix, files.any { it.name.startsWith(prefix) })
+        }
+        files.forEach { assertTrue(it.name, EncryptedFileFormat.isArtifact(it.readBytes())) }
+        assertEquals(messages, (reopen().openRoom("room", 10) as HistoryLoad.Loaded).messages)
+        assertEquals(messages, reopen().loadPending("room"))
+        val pending = files.single { it.name.endsWith(".pending.enc") }
+        assertTrue(pending.renameTo(File(root, pending.name + ".tmp")))
+        assertEquals(messages, reopen().loadPending("room"))
+    }
+
+    @Test
+    fun `chat artifact requires the same room and file and still reads released v2`() {
+        val cipher = AndroidKeyStoreHistoryFileCipher
+        val path = "room-a/chunk-1.enc"
+        val payload = "history".toByteArray()
+        val sealed = cipher.encryptArtifact(path, payload)
+        assertTrue(EncryptedFileFormat.isArtifact(sealed))
+        assertTrue(payload.contentEquals(cipher.decryptArtifact(path, sealed)))
+        assertTrue(payload.contentEquals(cipher.decryptArtifact(path, cipher.encrypt(payload))))
+        for (other in listOf("room-b/chunk-1.enc", "room-a/chunk-2.enc", "room-a/manifest.enc", "history-a.pending.enc")) {
+            assertThrows(AEADBadTagException::class.java) { cipher.decryptArtifact(other, sealed) }
+        }
+        assertThrows(CiphertextCorruptedException::class.java) { cipher.decrypt(sealed) }
+    }
 
     @Test
     fun `history cipher round trips current format and reports no rewrite needed`() {

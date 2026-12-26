@@ -50,11 +50,13 @@ class BoundedRoomStoreBranchCoverageTest {
         var encryptCalls = 0
         var failManifestEncryptWith: Throwable? = null
 
+        override fun encryptArtifact(path: String, plain: ByteArray): ByteArray {
+            if (path.endsWith("/manifest.enc")) failManifestEncryptWith?.let { throw it }
+            return encrypt(plain)
+        }
+
         override fun encrypt(plain: ByteArray): ByteArray {
             encryptCalls += 1
-            if (failManifestEncryptWith != null && plain.toString(Charsets.UTF_8).contains("\"x\":[")) {
-                throw failManifestEncryptWith!!
-            }
             return byteArrayOf(key) + plain.map { (it.toInt() xor 0x5A).toByte() }.toByteArray()
         }
 

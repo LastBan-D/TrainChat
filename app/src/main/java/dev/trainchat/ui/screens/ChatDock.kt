@@ -32,7 +32,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -51,6 +50,10 @@ import androidx.lifecycle.repeatOnLifecycle
 import dev.trainchat.R
 import dev.trainchat.chat.ChatMessage
 import dev.trainchat.chat.ChatRepository
+import dev.trainchat.chat.MessageStatus
+import dev.trainchat.model.hasIncompleteImage
+import dev.trainchat.ui.chat.NewerHistoryControls
+import dev.trainchat.ui.chat.loadHistoryKeepingAnchor
 import dev.trainchat.ui.chat.rememberChatAutoscroll
 import kotlinx.coroutines.launch
 
@@ -80,7 +83,10 @@ internal fun MarkReadWhenResumed(
     visible: Boolean,
 ) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    LaunchedEffect(messages.size, lifecycle, visible) {
+    val unreadInWindow = messages.count {
+        !it.isMine && !it.isSystem && !it.hasIncompleteImage && it.status != MessageStatus.Read
+    }
+    LaunchedEffect(messages.size, unreadInWindow, lifecycle, visible) {
         if (!visible) return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             if (messages.any { !it.isMine }) {
@@ -105,46 +111,44 @@ internal fun ChatDock(
     val historyRoom by repository.historyRoom.collectAsState()
     var draft by rememberSaveable { mutableStateOf("") }
     var lastRoom by rememberSaveable { mutableStateOf<String?>(null) }
-    var dragTotal by remember { mutableFloatStateOf(0f) }
     var sendFailed by remember { mutableStateOf(false) }
     var sendInFlight by remember { mutableStateOf(false) }
+    var newerHistoryFailed by remember(historyRoom) { mutableStateOf(false) }
     val sendFailedText = stringResource(R.string.chat_send_failed)
 
     LaunchedEffect(historyRoom) {
         val room = historyRoom ?: return@LaunchedEffect
-        if (lastRoom != null && lastRoom != room) draft = ""
+        if (lastRoom != null && lastRoom != room) {
+            draft = ""
+            sendFailed = false
+        }
         lastRoom = room
     }
     val scope = rememberCoroutineScope()
     val photoLabel = stringResource(R.string.common_photo)
     val hasOlder by repository.hasOlder.collectAsState()
+    val hasNewer by repository.hasNewer.collectAsState()
     val loadingOlder by repository.loadingOlder.collectAsState()
     val olderHistoryIssue by repository.olderHistoryIssue.collectAsState()
     val loadOlderText = stringResource(R.string.chat_load_older)
     val loadingOlderText = stringResource(R.string.chat_loading_older)
+    val showOlderHeader = hasOlder || loadingOlder || olderHistoryIssue
     val olderHistoryErrorText = stringResource(R.string.chat_older_history_error)
     val retryOlderText = stringResource(R.string.common_retry)
     fun requestOlder() {
         if ((!hasOlder && !olderHistoryIssue) || loadingOlder) return
         scope.launch {
-            val beforeSize = repository.messages.value.size
-            val anchorIndex = listState.firstVisibleItemIndex
-            val anchorOffset = listState.firstVisibleItemScrollOffset
-            val loaded = if (olderHistoryIssue) repository.retryOlder() else repository.loadOlder()
-            if (loaded) {
-                val added = (repository.messages.value.size - beforeSize).coerceAtLeast(0)
-                if (added > 0) listState.scrollToItem(anchorIndex + added, anchorOffset)
-            }
+            loadHistoryKeepingAnchor(repository, listState, retry = olderHistoryIssue)
         }
     }
 
     // Как в ChatScreen: следуем за новыми сообщениями, пока пользователь не
     // отлистал вверх. Иначе док дёргал список вниз при каждом сообщении.
     var followBottom by rememberChatAutoscroll(listState)
-    LaunchedEffect(messages.size, messages.lastOrNull()?.id, state) {
-        if (state == ChatDockState.Hidden || state == ChatDockState.Peek) return@LaunchedEffect
+    LaunchedEffect(messages.size, messages.lastOrNull()?.id, state, hasNewer) {
+        if (state == ChatDockState.Hidden || state == ChatDockState.Peek || hasNewer) return@LaunchedEffect
         if (!ChatAutoscrollPolicy.shouldScroll(messages.size, followBottom)) return@LaunchedEffect
-        listState.animateScrollToItem(messages.lastIndex)
+        listState.animateScrollToItem(messages.lastIndex + if (showOlderHeader) 1 else 0)
     }
     MarkReadWhenResumed(
         messages = messages,
@@ -162,13 +166,20 @@ internal fun ChatDock(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(18.dp)
+                    .clickable(onClickLabel = stringResource(R.string.common_chat)) {
+                        onStateChange(state.step(expand = state != ChatDockState.Full))
+                    }
                     .pointerInput(state) {
+                        var dragTotal = 0f
+                        val dragThreshold = 30.dp.toPx()
                         detectVerticalDragGestures(
+                            onDragStart = { dragTotal = 0f },
+                            onDragCancel = { dragTotal = 0f },
                             onVerticalDrag = { _, delta -> dragTotal += delta },
                             onDragEnd = {
-                                if (dragTotal < -30f) {
+                                if (dragTotal < -dragThreshold) {
                                     onStateChange(state.step(expand = true))
-                                } else if (dragTotal > 30f) {
+                                } else if (dragTotal > dragThreshold) {
                                     onStateChange(state.step(expand = false))
                                 }
                                 dragTotal = 0f
@@ -235,6 +246,31 @@ internal fun ChatDock(
             }
 
             if (state != ChatDockState.Hidden && state != ChatDockState.Peek) {
+                if (hasNewer) {
+                    NewerHistoryControls(
+                        loading = loadingOlder,
+                        onNewer = {
+                            scope.launch {
+                                followBottom = false
+                                newerHistoryFailed = !loadHistoryKeepingAnchor(repository, listState, newer = true)
+                            }
+                        },
+                        onRecent = {
+                            scope.launch {
+                                followBottom = true
+                                newerHistoryFailed = !repository.openRecentHistory()
+                            }
+                        },
+                    )
+                    if (newerHistoryFailed) {
+                        Text(
+                            text = stringResource(R.string.chat_newer_history_error),
+                            modifier = Modifier.padding(horizontal = 12.dp),
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.labelSmall,
+                        )
+                    }
+                }
                 LazyColumn(
                     state = listState,
                     modifier = Modifier
@@ -243,7 +279,7 @@ internal fun ChatDock(
                     contentPadding = androidx.compose.foundation.layout.PaddingValues(12.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    if (hasOlder || loadingOlder || olderHistoryIssue) {
+                    if (showOlderHeader) {
                         item(key = "dock-older-history") {
                             Box(
                                 modifier = Modifier.fillMaxWidth(),
@@ -325,6 +361,19 @@ internal fun ChatDock(
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         )
                                     }
+                                    if (message.isMine && message.status == MessageStatus.Failed) {
+                                        Text(
+                                            text = stringResource(R.string.chat_state_failed),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.error,
+                                        )
+                                        TextButton(
+                                            enabled = connected,
+                                            onClick = { scope.launch { repository.retry(message.id) } },
+                                        ) {
+                                            Text(stringResource(R.string.common_retry))
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -385,6 +434,7 @@ internal fun ChatDock(
                                         } else {
                                             if (draft == text) draft = ""
                                             followBottom = true
+                                            if (hasNewer) repository.openRecentHistory()
                                         }
                                     } finally {
                                         sendInFlight = false

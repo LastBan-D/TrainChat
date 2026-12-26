@@ -16,14 +16,17 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainCoroutineDispatcher
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -115,7 +118,7 @@ class MessageSession(
     private val _roster = MutableSharedFlow<RoomParticipants>(replay = 1)
     val roster: Flow<RoomParticipants> = _roster.asSharedFlow()
 
-    private val handshake = CompletableDeferred<DeviceInfo>()
+    private val handshake = CompletableDeferred<Unit>()
     private var job: Job? = null
 
     @Volatile
@@ -192,48 +195,21 @@ class MessageSession(
         // (256-битный домен) сигнализирует 2.4.2+ и проверяется приоритетно.
         val helloAuthToken = local.authToken
             .takeIf { local.role == Role.GUEST && it.isNotBlank() }
-        val legacyDomain = legacySigningRoomId
-        val (helloSigningKey, helloKeyProof, helloKeyProofV2) = withContext(workDispatcher) {
-            val legacyPayload = MessageSigner.helloPayload(
-                roomId = legacyDomain,
-                deviceId = local.id,
-                authToken = helloAuthToken.orEmpty(),
-                role = local.role.name,
-                channelBinding = channelBindingBase64,
-            )
-            val legacyProof = identity.sign(legacyPayload)
-            val boundedMedia = local.media?.boundedForWire()
-            val v2Proof = identity.sign(
-                MessageSigner.helloPayloadV2(
-                    roomId = roomId,
-                    deviceId = local.id,
-                    authToken = helloAuthToken.orEmpty(),
-                    role = local.role.name,
-                    channelBinding = channelBindingBase64,
-                    mediaName = boundedMedia?.name,
-                    mediaSizeBytes = boundedMedia?.sizeBytes,
-                    mediaDurationMs = boundedMedia?.durationMs,
-                    mediaSha256 = boundedMedia?.sha256,
-                ),
-            )
-            Triple(identity.publicKeyBase64(), legacyProof, v2Proof)
+        val (helloSigningKey, helloKeyProof, helloKeyProofV2) = try {
+            signHello(helloAuthToken)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            failure = "local identity unavailable"
+            handshake.completeExceptionally(HandshakeException(failure!!))
+            _state.value = MessageSessionState.Failed
+            return
         }
 
         try {
             coroutineScope {
                 val inbound = launch(workDispatcher) {
-                    try {
-                        channel.incoming.collect { frame -> handleFrame(frame) }
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (_: Throwable) {
-                        // Обрыв/ошибка канала до Hello — временный сетевой сбой.
-                    }
-                    if (!handshake.isCompleted) {
-                        transientHandshakeFailure = true
-                        failure = "peer closed before Hello"
-                        handshake.completeExceptionally(HandshakeException(failure!!))
-                    }
+                    receiveFrames()
                 }
 
                 bestEffort {
@@ -258,8 +234,6 @@ class MessageSession(
                     withTimeoutOrNull(handshakeTimeout) { handshake.await() }
                 } catch (_: HandshakeException) {
                     null
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
                 }
 
                 if (peer == null) {
@@ -272,12 +246,10 @@ class MessageSession(
                     return@coroutineScope
                 }
 
-                _peer.value = peer
-                pendingWelcome?.let {
-                    pendingWelcome = null
-                    applyWelcome(it)
+                if (!_state.compareAndSet(MessageSessionState.Handshaking, MessageSessionState.Ready)) {
+                    inbound.cancel()
+                    return@coroutineScope
                 }
-                _state.value = MessageSessionState.Ready
 
                 inbound.join()
             }
@@ -286,6 +258,55 @@ class MessageSession(
                 failure != null -> _state.value = MessageSessionState.Failed
                 _state.value == MessageSessionState.Ready -> _state.value = MessageSessionState.Closed
             }
+        }
+    }
+
+    private suspend fun receiveFrames() {
+        try {
+            channel.incoming.catch { error ->
+                if (error !is java.io.IOException) throw error
+            }.collect { frame -> handleFrame(frame) }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            failure = "incoming message processing failed"
+            handshake.completeExceptionally(HandshakeException(failure!!))
+            _state.value = MessageSessionState.Failed
+            return
+        }
+        if (!handshake.isCompleted) {
+            transientHandshakeFailure = true
+            failure = "peer closed before Hello"
+            handshake.completeExceptionally(HandshakeException(failure!!))
+        }
+    }
+
+    private suspend fun signHello(helloAuthToken: String?): Triple<String, String, String> {
+        val legacyDomain = legacySigningRoomId
+        return withContext(workDispatcher) {
+            val legacyPayload = MessageSigner.helloPayload(
+                roomId = legacyDomain,
+                deviceId = local.id,
+                authToken = helloAuthToken.orEmpty(),
+                role = local.role.name,
+                channelBinding = channelBindingBase64,
+            )
+            val legacyProof = identity.sign(legacyPayload)
+            val boundedMedia = local.media?.boundedForWire()
+            val v2Proof = identity.sign(
+                MessageSigner.helloPayloadV2(
+                    roomId = roomId,
+                    deviceId = local.id,
+                    authToken = helloAuthToken.orEmpty(),
+                    role = local.role.name,
+                    channelBinding = channelBindingBase64,
+                    mediaName = boundedMedia?.name,
+                    mediaSizeBytes = boundedMedia?.sizeBytes,
+                    mediaDurationMs = boundedMedia?.durationMs,
+                    mediaSha256 = boundedMedia?.sha256,
+                ),
+            )
+            Triple(identity.publicKeyBase64(), legacyProof, v2Proof)
         }
     }
 
@@ -309,8 +330,11 @@ class MessageSession(
                 // соединения не пройдёт проверку channel binding.
                 if (handshake.isCompleted) {
                     failure = "replayed hello"
-                    bestEffort { send(ProtocolError(code = "replay", detail = failure)) }
                     _state.value = MessageSessionState.Failed
+                    withTimeoutOrNull(1.seconds) {
+                        bestEffort { send(ProtocolError(code = "replay", detail = failure)) }
+                    }
+                    currentCoroutineContext().cancel()
                     return
                 }
                 if (message.protocolVersion != protocolVersion) {
@@ -384,26 +408,29 @@ class MessageSession(
                 }
                 peerUsesLegacySigningDomain = proofV2.isBlank()
                 negotiatedSigningRoomId = if (proofV2.isNotBlank()) roomId else legacyDomain
-                handshake.complete(
-                    DeviceInfo(
-                        role = message.role,
-                        name = message.deviceName.take(MAX_DEVICE_NAME_CHARS),
-                        // Медиа из legacy-Hello (2.4.0/2.4.1) не покрыто подписью:
-                        // остаётся null до подписанного MediaUpdate/Welcome. В v2
-                        // Hello медиа входит в helloPayloadV2 и аутентифицировано.
-                        media = if (proofV2.isNotBlank()) boundedHelloMedia else null,
-                        id = message.deviceId.orEmpty().take(MAX_DEVICE_ID_CHARS),
-                        // Токен из Hello роли HOST не сохраняем: старые версии
-                        // присылали install-секрет хоста, и гость не должен
-                        // его запоминать — чужой секрет нам ни к чему.
-                        authToken = if (message.role == Role.GUEST) {
-                            message.authToken.orEmpty().take(MAX_AUTH_TOKEN_CHARS)
-                        } else {
-                            ""
-                        },
-                        signingKey = peerKey.take(MAX_SIGNING_KEY_CHARS),
-                    ),
+                _peer.value = DeviceInfo(
+                    role = message.role,
+                    name = message.deviceName.take(MAX_DEVICE_NAME_CHARS),
+                    // Медиа из legacy-Hello (2.4.0/2.4.1) не покрыто подписью:
+                    // остаётся null до подписанного MediaUpdate/Welcome. В v2
+                    // Hello медиа входит в helloPayloadV2 и аутентифицировано.
+                    media = if (proofV2.isNotBlank()) boundedHelloMedia else null,
+                    id = message.deviceId.orEmpty().take(MAX_DEVICE_ID_CHARS),
+                    // Токен из Hello роли HOST не сохраняем: старые версии
+                    // присылали install-секрет хоста, и гость не должен
+                    // его запоминать — чужой секрет нам ни к чему.
+                    authToken = if (message.role == Role.GUEST) {
+                        message.authToken.orEmpty().take(MAX_AUTH_TOKEN_CHARS)
+                    } else {
+                        ""
+                    },
+                    signingKey = peerKey.take(MAX_SIGNING_KEY_CHARS),
                 )
+                pendingWelcome?.let {
+                    pendingWelcome = null
+                    applyWelcome(it)
+                }
+                handshake.complete(Unit)
             }
 
             is Ping -> {

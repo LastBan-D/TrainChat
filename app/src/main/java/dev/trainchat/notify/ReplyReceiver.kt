@@ -19,13 +19,14 @@ class ReplyReceiver : BroadcastReceiver() {
         // может убить его сразу после возврата из onReceive, и ответ потеряется.
         val pending = goAsync()
         val finished = AtomicBoolean(false)
-        val finishOnce = {
+        val handler = Handler(Looper.getMainLooper())
+        val timeout = Runnable {
             if (finished.compareAndSet(false, true)) pending?.finish()
         }
         // goAsync() имеет ограниченное окно (~10 с). Долгая отправка не должна
         // превращаться в «ошибку» и дубль при повторе: отправка продолжает
         // жить в scope приложения и сама обновит/снимет своё уведомление.
-        Handler(Looper.getMainLooper()).postDelayed(finishOnce, RECEIVER_TIMEOUT_MS)
+        handler.postDelayed(timeout, RECEIVER_TIMEOUT_MS)
         dispatchNotificationReply(
             context = context,
             roomId = target.roomId,
@@ -35,7 +36,10 @@ class ReplyReceiver : BroadcastReceiver() {
             send = { sourceRoom, token, sessionId, reply, result ->
                 NotificationActionGateway.sendReply(sourceRoom, token, sessionId, reply, result)
             },
-            finish = finishOnce,
+            finish = {
+                handler.removeCallbacks(timeout)
+                timeout.run()
+            },
         )
     }
 

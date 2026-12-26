@@ -2,6 +2,7 @@ package dev.trainchat.ui
 
 import android.content.Context
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -65,7 +66,9 @@ class AppNavHostNavigationCoverageTest {
             compose.onNodeWithText(str(R.string.home_tagline)).assertIsDisplayed()
 
             openTab(str(R.string.common_library))
-            compose.onNodeWithText(str(R.string.lib_empty_title)).assertIsDisplayed()
+            compose.waitUntil(5_000) {
+                compose.onNodeWithText(str(R.string.lib_empty_title)).isDisplayed()
+            }
 
             openTab(str(R.string.common_rooms))
             compose.onNodeWithText(str(R.string.common_create_room)).assertIsDisplayed()

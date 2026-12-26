@@ -3,6 +3,7 @@
 
 # Скрипты должны запускаться как есть: gradlew — LF, обёртка Windows — CRLF.
 gradlew text eol=lf
+*.sh text eol=lf
 *.bat text eol=crlf
 
 # Бинарники не нормализуем: иначе git ломает содержимое.

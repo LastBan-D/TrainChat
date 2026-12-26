@@ -28,6 +28,7 @@ import dev.trainchat.proto.MessageSessionState
 import dev.trainchat.proto.Participant
 import dev.trainchat.proto.Role
 import dev.trainchat.proto.Welcome
+import dev.trainchat.proto.mediaSyncAllowed
 import dev.trainchat.transport.BackoffPolicy
 import dev.trainchat.transport.Link
 import dev.trainchat.util.bestEffort
@@ -36,7 +37,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -44,6 +44,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Подключение по локальной сети с бесконечным переподключением.
@@ -174,6 +175,7 @@ class ConnectionManager(
     private var roleOfSession: Role? = null
 
     /** Поколение попытки: ответы старых корутин не портят новое состояние. */
+    @Volatile
     private var generation = 0
 
     override val isHost: Boolean
@@ -181,6 +183,15 @@ class ConnectionManager(
 
     /** Media advertised by the authenticated host-side peer with this id. */
     fun mediaForPeer(peerId: String): MediaInfo? = transport.mediaForPeer(peerId)
+
+    fun hasCompatibleGuest(local: MediaInfo?): Boolean {
+        val guests = participants.value.filterNot { it.isHost }
+        return if (guests.isEmpty()) {
+            mediaSyncAllowed(local, peer.value?.media)
+        } else {
+            guests.any { mediaSyncAllowed(local, mediaForPeer(it.id)) }
+        }
+    }
 
     /** Authenticated peer readiness requests for a fresh playback anchor. */
     val anchorRequests get() = transport.anchorRequests
@@ -237,8 +248,25 @@ class ConnectionManager(
 
                     override fun fail(error: Throwable) = this@ConnectionManager.fail(error)
 
+                    override fun hotspotLost(error: WifiSetupException) {
+                        if (!isCurrent()) return
+                        generation++
+                        disconnect()
+                        fail(error)
+                    }
+
+                    // Isolate peer failures from the host accept loop. Cancellation still propagates.
+                    @Suppress("TooGenericExceptionCaught")
                     override suspend fun onPeer(link: Link, psk: ByteArray, onHandshakeFinished: () -> Unit) {
-                        handleHostPeer(link, psk, attemptGeneration, onHandshakeFinished)
+                        try {
+                            handleHostPeer(link, psk, attemptGeneration, onHandshakeFinished)
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (rejected: ConnectionRejectedException) {
+                            DiagnosticsLog.add("хост: гость отклонён: ${rejected.message}")
+                        } catch (error: Exception) {
+                            DiagnosticsLog.add("хост: ошибка сессии: ${error.message}")
+                        }
                     }
                 },
             )
@@ -311,17 +339,12 @@ class ConnectionManager(
         roleOfSession?.let { role ->
             DiagnosticsLog.add("комната: закрытие (${role.name})")
         }
-        // Задача запоминается: если за отложенные 150 мс пользователь уже
-        // создаст новую комнату, reset() её отменит, и `disconnect()` не
-        // погасит только что открытую сессию.
         closeJob?.cancel()
-        // `Bye` уходит сразу и не в отменяемой задаче: reset() отменяет
-        // closeJob, но собеседник всё равно должен узнать о закрытии.
-        scope.launch(start = CoroutineStart.UNDISPATCHED) {
-            bestEffort { transport.send(Bye(reason = CloseReason.RoomClosed)) }
-        }
-        closeJob = scope.launch {
-            delay(150)
+        // Give the send time to finish, but bound teardown if a peer stalls.
+        closeJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            withTimeoutOrNull(1_000L) {
+                bestEffort { transport.send(Bye(reason = CloseReason.RoomClosed)) }
+            }
             if (attemptGeneration == generation) disconnect()
         }
     }
@@ -445,13 +468,16 @@ class ConnectionManager(
                 return
             }
             val session = established.session
-            if (!transport.attachHostPeer(session, announce = false)) {
-                // id уже занят другой установкой: подпись не должна
-                // расходиться с выданным id, поэтому не пускаем.
-                bestEffort { session.send(Bye(reason = CloseReason.IdentityConflict)) }
-                throw ConnectionRejectedException("Устройство с таким id уже подключено")
+            val rejection = transport.tryAttachHostPeer(session, announce = false)
+            if (rejection != null) {
+                bestEffort { session.send(Bye(reason = rejection)) }
+                val reason = if (rejection == CloseReason.IdentityConflict) {
+                    "Устройство с таким id уже подключено"
+                } else {
+                    "Несовместимые версии чата у гостей комнаты"
+                }
+                throw ConnectionRejectedException(reason)
             }
-            joined = true
             // Гость может отправить первое сообщение сразу после Welcome.
             // К этому моменту транспорт хоста уже подписан на сессию.
             session.send(Welcome(deviceName = deviceName.take(32), media = localMedia()))
@@ -471,18 +497,13 @@ class ConnectionManager(
             }
             _status.value = ConnectionStatus.Connected
             transport.broadcastSystem(dev.trainchat.proto.SystemEventKind.Join, session.peer.value?.name)
+            joined = true
             DiagnosticsLog.add("хост: участник подключён")
 
             liveness = scope.launch(kotlinx.coroutines.Dispatchers.IO) { runLivenessLoop(link, session) }
             session.state.first {
                 it == MessageSessionState.Closed || it == MessageSessionState.Failed
             }
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (rejected: ConnectionRejectedException) {
-            DiagnosticsLog.add("хост: гость отклонён: ${rejected.message}")
-        } catch (error: Throwable) {
-            DiagnosticsLog.add("хост: ошибка сессии: ${error.message}")
         } finally {
             // disconnect() cancels peer jobs: teardown must still close the
             // session, channel (zero keys) and host socket so a silent peer
@@ -494,18 +515,18 @@ class ConnectionManager(
                 // collector и сама сессия до конца жизни процесса.
                 peerWatch?.cancel()
                 val closeReason = established?.session?.peerClosed?.value
+                bestEffort { link.close() }
                 established?.let { active ->
-                    transport.remove(active.session)
+                    val removed = transport.remove(active.session)
                     // Поздний finally старой хост-попытки не должен рассылать
                     // «гость вышел» участникам уже новой комнаты. Leave шлём
                     // только тому, кто реально вошёл в состав (Join был выше).
-                    if (attemptGeneration == generation && joined) {
+                    if (attemptGeneration == generation && joined && removed) {
                         transport.broadcastSystem(dev.trainchat.proto.SystemEventKind.Leave, active.session.peer.value?.name)
                     }
                     bestEffort { active.session.close() }
                     bestEffort { active.channel.close() }
                 }
-                bestEffort { link.close() }
                 if (attemptGeneration == generation && roleOfSession == Role.HOST) {
                     // Попытка без установленной сессии (битый PSK и т.п.) не владеет
                     // слотом пира: не пересоздаём _peer подключённого гостя из ростера,
@@ -664,7 +685,12 @@ class ConnectionManager(
         // Закрытие относится к уже неактуальной попытке — новую не трогаем.
         if (attemptGeneration != generation) return
         sessionHistory.clearLastSessionAsync()
-        if (reason == CloseReason.JoinRejected) {
+        if (reason == CloseReason.IdentityConflict) {
+            setFailure(
+                ConnectionFailureKind.HANDSHAKE,
+                appContext.getString(R.string.connection_handshake_failed),
+            )
+        } else if (reason == CloseReason.JoinRejected) {
             setFailure(
                 ConnectionFailureKind.JOIN_REJECTED,
                 appContext.getString(R.string.connection_join_rejected_by_host),

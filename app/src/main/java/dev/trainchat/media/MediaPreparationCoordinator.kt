@@ -27,7 +27,7 @@ internal class MediaPreparationCoordinator(
     private val resumePositionFor: ((String, String?, String?, Boolean) -> Long)? = null,
     private val saveResumePositionFor: ((String, String?, String?, Long) -> Unit)? = null,
     private val playbackPosition: (ExoPlayer) -> Long =
-        { runCatching { it.currentPosition }.getOrDefault(0L) },
+        { runCatching { it.currentPosition }.getOrDefault(-1L) },
     private val playbackDuration: (ExoPlayer) -> Long =
         { runCatching { it.duration }.getOrDefault(0L) },
 ) {
@@ -98,10 +98,18 @@ internal class MediaPreparationCoordinator(
         if (isSameContent(samePlayerSameUri, snapshot, sha)) {
             // Metadata-only rename or first revision/hash confirmation for the
             // already submitted item: never resubmit or restart playback.
+            updateTitle(player, uri, snapshot.name)
             refineSameContent(uriString, snapshot, sha)
             return
         }
         applyChangedContent(player, uri, uriString, snapshot, sha, samePlayerSameUri)
+    }
+
+    private fun updateTitle(player: ExoPlayer, uri: Uri, name: String?) {
+        val item = player.currentMediaItem ?: return
+        if (item.localConfiguration?.uri != uri || name.isNullOrBlank() || item.mediaMetadata.title == name) return
+        val metadata = item.mediaMetadata.buildUpon().setTitle(name).build()
+        player.replaceMediaItem(player.currentMediaItemIndex, item.buildUpon().setMediaMetadata(metadata).build())
     }
 
     private fun isSameContent(
@@ -118,7 +126,7 @@ internal class MediaPreparationCoordinator(
     private fun refineSameContent(uriString: String, snapshot: SelectionSnapshot, sha: String?) {
         val revisionLearned = boundRevision == null && snapshot.revision != null
         val shaLearned = boundSha256 == null && sha != null
-        boundRevision = snapshot.revision
+        if (snapshot.revision != null) boundRevision = snapshot.revision
         if (sha != null) boundSha256 = sha
         boundGeneration = snapshot.generation
         // Migrate legacy slots only when the revision refinement did not also
@@ -263,10 +271,13 @@ internal class MediaPreparationCoordinator(
 
     private fun saveBoundPosition(player: ExoPlayer?) {
         val uri = boundUri ?: return
-        if (player == null || player !== PlaybackController.peek()) return
+        val generation = boundGeneration ?: return
+        if (player == null || !PlaybackController.ownsResumePosition(player, uri, generation)) return
         val duration = playbackDuration(player)
+        if (duration <= 0L) return
         val position = playbackPosition(player)
-        val save = if (duration > 0 && position < duration - 5_000L) position else 0L
+        if (position < 0L) return
+        val save = if (position < duration - 5_000L) position else 0L
         writeResumePosition(uri, boundRevision, boundSha256, save)
     }
 }

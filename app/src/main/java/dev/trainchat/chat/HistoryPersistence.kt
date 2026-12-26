@@ -3,6 +3,7 @@ package dev.trainchat.chat
 import androidx.annotation.VisibleForTesting
 import dev.trainchat.model.MessageStatus
 import dev.trainchat.model.hasIncompleteImage
+import dev.trainchat.model.isUnreadIncoming
 import dev.trainchat.util.bestEffort
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -60,14 +61,6 @@ internal class HistoryPersistence(
             hasOlder: Boolean,
             totalCount: Int,
             unreadCount: Int,
-        ): List<ChatMessage>
-
-        /** Предыдущая страница вставлена перед текущим окном. */
-        fun onOlderHistoryLoaded(
-            older: List<ChatMessage>,
-            oldestCursor: Long?,
-            hasOlder: Boolean,
-            totalCount: Int,
         ): List<ChatMessage>
 
         /** Чтение не удалось: запись запрещена до следующей смены комнаты. */
@@ -414,6 +407,19 @@ internal class HistoryPersistence(
     /** Pending overlay state for one record: upsert or tombstone (never both). */
     internal data class PendingRecordState(val message: ChatMessage?, val deleted: Boolean)
 
+    suspend fun wasDiscarded(room: String, generationAtRequest: Int, id: String): Boolean? {
+        val messageStore = store ?: return false
+        return withContext(storageDispatcher) {
+            storeClearJob?.join()
+            if (generationAtRequest != generation || roomId != room) return@withContext false
+            if (isPendingMode() && loadPendingSafe(messageStore, room)?.deletedIds?.contains(id) == true) {
+                // The overlay still owns this deletion; defer acknowledgement until the merge commits.
+                return@withContext null
+            }
+            messageStore.wasDiscarded(room, id)
+        }
+    }
+
     /** Pending overlay record/tombstone for a record outside the loaded window. */
     suspend fun findPendingRecord(room: String, generationAtRequest: Int, id: String): PendingRecordState? {
         if (generationAtRequest != generation || roomId != room || !isPendingMode()) return null
@@ -426,6 +432,34 @@ internal class HistoryPersistence(
                 message = pending.messages.firstOrNull { it.id == id },
                 deleted = id in pending.deletedIds,
             )
+        }
+    }
+
+    /** Caller holds the state lock, preventing another room switch during rollback. */
+    suspend fun rollbackInactive(room: String, id: String, transform: (ChatMessage) -> ChatMessage?) {
+        val source = store ?: return
+        withContext(storageDispatcher) {
+            mutex.withLock {
+                val pending = loadPendingSafe(source, room) ?: return@withLock
+                if (id in pending.deletedIds) return@withLock
+                val overlay = pending.messages.firstOrNull { it.id == id }
+                if (overlay != null) {
+                    val updated = transform(overlay) ?: return@withLock
+                    savePendingSafe(source, room, pending.copy(messages = pending.messages.map { if (it.id == id) updated else it }))
+                    return@withLock
+                }
+                val paged = source.pagedStoreOrNull
+                if (paged != null) {
+                    val current = paged.findById(room, id) ?: return@withLock
+                    val updated = transform(current) ?: return@withLock
+                    saveRecords(paged, room, listOf(updated))
+                } else {
+                    val loaded = read(source, room) as? HistoryLoad.Loaded ?: return@withLock
+                    val current = loaded.messages.firstOrNull { it.id == id } ?: return@withLock
+                    val updated = transform(current) ?: return@withLock
+                    save(source, room, loaded.messages.map { if (it.id == id) updated else it })
+                }
+            }
         }
     }
 
@@ -498,6 +532,7 @@ internal class HistoryPersistence(
         generationAtRequest: Int,
         upserts: List<ChatMessage>,
         deletes: Set<String>,
+        localRepair: Boolean = false,
     ): Boolean {
         val paged = store?.pagedStoreOrNull ?: return true
         if (generationAtRequest != generation || roomId != room) return false
@@ -505,7 +540,7 @@ internal class HistoryPersistence(
             storeClearJob?.join()
             mutex.withLock {
                 if (generationAtRequest != generation || roomId != room) return@withLock false
-                if (!isReady(room) || !mayPersistHistory()) return@withLock false
+                if ((!localRepair && !isReady(room)) || !mayPersistHistory()) return@withLock false
                 var saved = upserts.isEmpty() || saveRecords(paged, room, upserts)
                 if (saved && deletes.isNotEmpty()) saved = deleteRecords(paged, room, deletes)
                 saved
@@ -1031,8 +1066,80 @@ internal class HistoryPersistence(
     suspend fun loadOlderPage(
         room: String,
         generationAtRequest: Int,
-        beforeCursor: Long,
+        beforeCursor: Long?,
         limit: Int,
+        anchorId: String? = null,
+    ): HistoryLoad = readWindowPage(room, generationAtRequest) { paged, pending ->
+        if (beforeCursor != null) {
+            mergeWindowPage(paged, room, readOlder(paged, room, beforeCursor, limit), pending)
+        } else if (anchorId == null) {
+            HistoryLoad.Empty
+        } else {
+            val relative = paged.loadRelative(room, anchorId, limit, newer = false)
+            val anchorIsPending = pending?.messages?.any { it.id == anchorId } == true && paged.findById(room, anchorId) == null
+            if (relative !is HistoryLoad.Loaded && pending != null && anchorIsPending) {
+                olderPendingPage(paged, room, anchorId, limit, pending)
+            } else {
+                mergeWindowPage(paged, room, relative, pending)
+            }
+        }
+    }
+
+    suspend fun loadNewerPage(
+        room: String,
+        generationAtRequest: Int,
+        anchorId: String,
+        limit: Int,
+    ): HistoryLoad = readWindowPage(room, generationAtRequest) { paged, pending ->
+        var after = anchorId
+        var stored = paged.loadRelative(room, after, limit, newer = true)
+        var merged = mergeWindowPage(paged, room, stored, pending)
+        while (stored is HistoryLoad.Loaded && isEmptyWithNewerRows(merged)) {
+            // Step over pages whose rows are all hidden by pending deletes.
+            val next = stored.messages.lastOrNull()?.id
+            if (next == null || next == after) return@readWindowPage HistoryLoad.Error
+            after = next
+            stored = paged.loadRelative(room, after, limit, newer = true)
+            merged = mergeWindowPage(paged, room, stored, pending)
+        }
+        if (pending == null || (merged is HistoryLoad.Loaded && merged.hasNewer)) {
+            merged
+        } else {
+            appendNewerPending(paged, room, after, limit, merged, pending)
+        }
+    }
+
+    private fun isEmptyWithNewerRows(outcome: HistoryLoad): Boolean = outcome is HistoryLoad.Loaded &&
+        outcome.hasNewer &&
+        outcome.messages.isEmpty()
+
+    suspend fun loadRecentPage(
+        room: String,
+        generationAtRequest: Int,
+        limit: Int,
+    ): HistoryLoad = readWindowPage(room, generationAtRequest) { paged, pending ->
+        val outcome = readPage(paged, room, limit)
+        if (pending == null) {
+            outcome
+        } else {
+            val loaded = outcome as? HistoryLoad.Loaded
+            val stored = loaded?.messages.orEmpty()
+            val page = buildPagedPublication(paged, room, loaded, stored, pending, lookupPendingBases(paged, room, stored, pending))
+            HistoryLoad.Loaded(
+                messages = page.messages,
+                migrationPending = true,
+                oldestCursor = page.oldestCursor,
+                hasOlder = page.hasOlder,
+                totalCount = page.totalCount,
+                unreadCount = page.unreadCount,
+            )
+        }
+    }
+
+    private suspend fun readWindowPage(
+        room: String,
+        generationAtRequest: Int,
+        read: (PagedMessageStore, PendingChanges?) -> HistoryLoad,
     ): HistoryLoad {
         val messageStore = store ?: return HistoryLoad.Empty
         val paged = messageStore.pagedStoreOrNull ?: return HistoryLoad.Empty
@@ -1041,13 +1148,85 @@ internal class HistoryPersistence(
             storeClearJob?.join()
             mutex.withLock {
                 if (generationAtRequest != generation || roomId != room) return@withLock HistoryLoad.Empty
-                val outcome = readOlder(paged, room, beforeCursor, limit)
-                if (outcome !is HistoryLoad.Loaded || !isPendingMode()) return@withLock outcome
-                val pending = loadPendingSafe(messageStore, room) ?: return@withLock HistoryLoad.Error
-                if (!pendingHasChanges(pending)) return@withLock outcome
-                applyPendingToOlderPage(paged, room, outcome, pending)
+                val pending = if (isPendingMode()) {
+                    loadPendingSafe(messageStore, room) ?: return@withLock HistoryLoad.Error
+                } else {
+                    null
+                }
+                read(paged, pending?.takeIf(::pendingHasChanges))
             }
         }
+    }
+
+    private fun mergeWindowPage(
+        paged: PagedMessageStore,
+        room: String,
+        outcome: HistoryLoad,
+        pending: PendingChanges?,
+    ): HistoryLoad = if (outcome is HistoryLoad.Loaded && pending != null) {
+        applyPendingToOlderPage(paged, room, outcome, pending)
+    } else {
+        outcome
+    }
+
+    private fun olderPendingPage(
+        paged: PagedMessageStore,
+        room: String,
+        anchorId: String,
+        limit: Int,
+        pending: PendingChanges,
+    ): HistoryLoad {
+        val anchor = pending.messages.indexOfFirst { it.id == anchorId }
+        if (anchor < 0) return HistoryLoad.Empty
+        val pendingNew = pending.messages.subList(0, anchor).asReversed().asSequence()
+            .filter { it.id !in pending.deletedIds && paged.findById(room, it.id) == null }
+            .take(limit)
+            .toList()
+            .asReversed()
+        if (pendingNew.size >= limit) {
+            return HistoryLoad.Loaded(
+                messages = pendingNew.takeLast(limit).map { applyPendingRead(it, pending) },
+                migrationPending = true,
+                hasOlder = true,
+            )
+        }
+        val stored = readPage(paged, room, limit - pendingNew.size)
+        if (stored != HistoryLoad.Empty && stored !is HistoryLoad.Loaded && pendingNew.isEmpty()) return stored
+        val page = mergeWindowPage(paged, room, stored, pending) as? HistoryLoad.Loaded
+        return HistoryLoad.Loaded(
+            messages = page?.messages.orEmpty() + pendingNew.map { applyPendingRead(it, pending) },
+            migrationPending = true,
+            oldestCursor = page?.oldestCursor,
+            hasOlder = page?.hasOlder == true,
+            totalCount = page?.totalCount ?: pending.messages.size,
+        )
+    }
+
+    private fun appendNewerPending(
+        paged: PagedMessageStore,
+        room: String,
+        anchorId: String,
+        limit: Int,
+        outcome: HistoryLoad,
+        pending: PendingChanges,
+    ): HistoryLoad {
+        val page = outcome as? HistoryLoad.Loaded
+        val anchorIsStored = page != null || paged.findById(room, anchorId) != null
+        val start = if (anchorIsStored) 0 else pending.messages.indexOfFirst { it.id == anchorId } + 1
+        val noMoreStored = page != null || outcome == HistoryLoad.Empty
+        val olderReadsFailed = anchorIsStored && !noMoreStored
+        if (olderReadsFailed || (!anchorIsStored && start == 0)) return outcome
+        val roomForPending = limit - (page?.messages?.size ?: 0)
+        val pendingNew = pending.messages.asSequence().drop(start)
+            .filter { it.id !in pending.deletedIds && paged.findById(room, it.id) == null }
+            .take(roomForPending + 1)
+            .toList()
+        if (pendingNew.isEmpty()) return outcome
+        val appended = pendingNew.take(roomForPending).map { applyPendingRead(it, pending) }
+        return (page ?: HistoryLoad.Loaded(emptyList(), migrationPending = true, totalCount = pending.messages.size)).copy(
+            messages = page?.messages.orEmpty() + appended,
+            hasNewer = pendingNew.size > roomForPending,
+        )
     }
 
     private fun applyPendingToOlderPage(
@@ -1600,7 +1779,7 @@ internal class HistoryPersistence(
 
     private fun loadedCountUnread(messages: List<ChatMessage>): Int = messages.count { isUnread(it) }
 
-    private fun isUnread(m: ChatMessage): Boolean = !m.isMine && !m.isSystem && m.status != MessageStatus.Read
+    private fun isUnread(m: ChatMessage): Boolean = m.isUnreadIncoming
 
     fun read(store: MessageStore, room: String): HistoryLoad = try {
         store.loadOutcome(room)
