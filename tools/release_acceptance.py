@@ -81,7 +81,18 @@ class Device:
                 xml = self.shell("cat", path, optional=True)
                 if xml.lstrip().startswith("<?xml"):
                     try:
-                        return list(ET.fromstring(xml).iter("node"))
+                        nodes = list(ET.fromstring(xml).iter("node"))
+                        parents = {child: parent for parent in nodes for child in parent}
+                        for node in nodes:
+                            if node.get("bounds") != "[0,0][0,0]" or not node.get("text"):
+                                continue
+                            parent = parents.get(node)
+                            while parent is not None:
+                                if parent.get("clickable") == "true" and parent.get("bounds") != "[0,0][0,0]":
+                                    node.set("bounds", parent.get("bounds"))
+                                    break
+                                parent = parents.get(parent)
+                        return nodes
                     except ET.ParseError as error:
                         failure = f"invalid UI hierarchy: {error}"
                 else:
@@ -271,6 +282,7 @@ def send_photo(sender, recipient, caption, fixture):
     sender.hide_keyboard()
     sender.click("Attach photo", "📎")
     node = sender.find(lambda node: fixture.name in " ".join(node.attrib.values())
+                       or node.get("content-desc", "").startswith("Photo taken on ")
                        or fixture.stem in " ".join(node.attrib.values())
                        or node.get("class") == "android.widget.ImageView"
                        and any(marker in node.get("resource-id", "")

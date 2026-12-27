@@ -512,7 +512,7 @@ class ChatScreenExtraBranchesTest {
         compose.waitForIdle()
         compose.onNodeWithText(str(R.string.chat_reply_banner)).assertIsDisplayed()
         compose.onAllNodesWithText(str(R.string.chat_editing_label)).assertCountEquals(0)
-        compose.onNodeWithContentDescription(str(R.string.common_send_message)).assertIsNotEnabled()
+        compose.onNode(hasSetTextAction()).assertTextContains("Черновик")
 
         expected = "room-b"
         runBlocking { repository.switchRoom("room-b") }

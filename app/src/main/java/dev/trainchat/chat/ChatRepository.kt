@@ -529,6 +529,12 @@ class ChatRepository(
     }
 
     @Suppress("ReturnCount")
+    internal suspend fun containsReplyTarget(room: String, id: String): Boolean {
+        val session = captureSession() ?: return true
+        if (session.roomId != room) return true
+        return stateMutex.withLock { findMessageInSession(session, id) != null }
+    }
+
     private suspend fun findMessageInSession(session: ChatSessionSnapshot, id: String): ChatMessage? {
         if (!ownsHistory(session)) return null
         _messages.value.firstOrNull { it.id == id }?.let { return it }

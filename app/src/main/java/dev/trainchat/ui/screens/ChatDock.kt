@@ -113,6 +113,7 @@ internal fun ChatDock(
         lastRoom = room
     }
     val hasOlder by repository.hasOlder.collectAsState()
+    val recent by repository.notificationMessages.collectAsState()
     val hasNewer by repository.hasNewer.collectAsState()
     val loadingOlder by repository.loadingOlder.collectAsState()
     val olderHistoryIssue by repository.olderHistoryIssue.collectAsState()
@@ -143,7 +144,7 @@ internal fun ChatDock(
         tonalElevation = 3.dp,
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            DockHeader(messages, unread, state, connected, onStateChange)
+            DockHeader(if (hasNewer && messages.isNotEmpty()) recent else messages, unread, state, connected, onStateChange)
             if (state != ChatDockState.Hidden && state != ChatDockState.Peek) {
                 editor.DockHistory(
                     messages,

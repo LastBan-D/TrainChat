@@ -355,6 +355,7 @@
     <string name="settings_check_update">Проверить GitHub Releases</string>
     <string name="settings_checking_update">Проверяем…</string>
     <string name="settings_update_available">Доступна версия %1$s</string>
+    <string name="settings_no_browser">Не удалось открыть ссылку. Проверьте, доступен ли браузер.</string>
     <string name="settings_update_current">Последняя версия на GitHub (%1$s)</string>
     <string name="settings_update_failed">Не удалось проверить версию. Проверьте подключение к интернету.</string>
     <string name="settings_update_invalid_response">GitHub вернул некорректный ответ. Попробуйте позже.</string>

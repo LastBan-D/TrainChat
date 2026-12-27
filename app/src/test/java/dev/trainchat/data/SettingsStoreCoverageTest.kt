@@ -27,6 +27,18 @@ class SettingsStoreCoverageTest {
     private val prefs get() = context.getSharedPreferences("trainchat", android.content.Context.MODE_PRIVATE)
     private val validToken = "0123456789abcdef0123456789abcdef"
 
+    @Test
+    fun resumePositionsKeepRecentEntries() {
+        prefs.edit().apply {
+            repeat(500) { putLong("resume_$it", 123L) }
+        }.commit()
+        SettingsStore.setResumePosition("content://test/one", 555L)
+        SettingsStore.setResumePosition("content://test/two", 666L)
+        assertEquals(500, prefs.all.keys.count { it.startsWith("resume_") })
+        assertEquals(555L, SettingsStore.resumePosition("content://test/one"))
+        assertEquals(666L, SettingsStore.resumePosition("content://test/two"))
+    }
+
     @Before
     fun setUp() {
         resetSettingsStoreSingleton()

@@ -1,0 +1,156 @@
+package dev.trainchat.data
+
+import android.content.ContextWrapper
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.hasScrollToIndexAction
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.performTextReplacement
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import dev.trainchat.R
+import dev.trainchat.chat.ChatRepository
+import dev.trainchat.chat.SwitchableTransport
+import dev.trainchat.connect.ConnectionManager
+import dev.trainchat.model.ChatMessage
+import dev.trainchat.model.MessageStatus
+import dev.trainchat.ui.screens.ChatScreen
+import dev.trainchat.ui.state.ChatStateStore
+import java.io.File
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+
+@RunWith(AndroidJUnit4::class)
+class ChatEditorRegressionTest {
+    private val instrumentation = InstrumentationRegistry.getInstrumentation()
+
+    @get:Rule
+    val compose = createComposeRule()
+
+    @Test
+    fun emojiBoundary() {
+        val value = mutableStateOf("")
+        compose.setContent {
+            MaterialTheme {
+                dev.trainchat.ui.screens.ChatComposer(value.value, { value.value = it })
+            }
+        }
+        val fits = "a".repeat(4094) + "🙂"
+        compose.onNode(hasSetTextAction()).performTextReplacement(fits)
+        compose.runOnIdle { check(value.value == fits) }
+        compose.onNode(hasSetTextAction()).performTextReplacement("a".repeat(4095) + "🙂")
+        compose.runOnIdle {
+            check(value.value == "a".repeat(4095))
+        }
+    }
+
+    @Test
+    fun editWindow() {
+        // createComposeRule() (v2) owns the test thread's coroutine dispatcher.
+        // Blocking it with runBlocking deadlocks Compose idle/virtual-time waits.
+        val directory = File(instrumentation.targetContext.cacheDir, "review-edit-window")
+        directory.deleteRecursively()
+        directory.mkdirs()
+        val fixtureRoot = File(directory, "files").apply { mkdirs() }
+        val context = wrapper(fixtureRoot)
+        val roomId = "retained-pages"
+        val messageCount = 201
+        val writer = EncryptedMessageStore(context)
+        var index = 0
+        while (index < messageCount) {
+            val end = minOf(index + 50, messageCount)
+            check(
+                writer.upsertMessages(
+                    roomId,
+                    (index until end).map { messageFor(it) },
+                ),
+            )
+            index = end
+        }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val transport = SwitchableTransport(scope)
+        val repository = ChatRepository(
+            transport = object : dev.trainchat.chat.RoomTransport by transport {
+                override suspend fun send(message: dev.trainchat.proto.Message) = Unit
+            },
+            scope = scope,
+            store = EncryptedMessageStore(context),
+            isConnected = { true },
+            storageDispatcher = Dispatchers.IO,
+            localId = "local",
+            localName = "Local",
+        )
+        val connection = ConnectionManager(context, scope, "Diagnostic fixture", transport)
+        val screenState = ChatStateStore(repository, connection, transport)
+
+        try {
+            repository.start()
+            scope.launch { repository.switchRoom(roomId) }
+            compose.waitUntil(timeoutMillis = 15_000) { repository.historyRoom.value == roomId }
+            compose.setContent {
+                MaterialTheme {
+                    ChatScreen(onBack = {}, state = screenState)
+                }
+            }
+            val ctx = instrumentation.targetContext
+            compose.waitUntil(timeoutMillis = 15000) { repository.messages.value.lastOrNull()?.id == "diag-200" }
+            compose.waitForIdle()
+            compose.onNode(hasScrollToIndexAction()).performScrollToIndex(48)
+            compose.onNode(hasSetTextAction()).performTextReplacement("Draft before edit")
+            compose.onNodeWithText("Synthetic diagnostic message 198", substring = true).performClick()
+            compose.onNodeWithText(ctx.getString(R.string.common_edit)).performClick()
+            compose.onNodeWithContentDescription(ctx.getString(R.string.common_apply_edit)).assertExists()
+            compose.onNode(hasSetTextAction()).assertTextContains(messageFor(198).text)
+            compose.onNodeWithContentDescription(ctx.getString(R.string.common_close_banner)).performClick()
+            compose.onNode(hasSetTextAction()).assertTextContains("Draft before edit")
+            compose.onNodeWithText("Synthetic diagnostic message 198", substring = true).performClick()
+            compose.onNodeWithText(ctx.getString(R.string.common_edit)).performClick()
+            compose.onNode(hasSetTextAction()).performTextReplacement("Edited text only")
+            compose.waitForIdle()
+            repeat(3) {
+                val first = repository.messages.value.first().id
+                compose.onNode(hasScrollToIndexAction()).performScrollToIndex(0)
+                compose.waitUntil(timeoutMillis = 10000) { repository.messages.value.first().id != first && !repository.loadingOlder.value }
+                compose.waitForIdle()
+            }
+            check(repository.messages.value.none { it.id == "diag-198" })
+            compose.onNodeWithContentDescription(ctx.getString(R.string.common_apply_edit)).performClick()
+            compose.waitUntil(timeoutMillis = 10000) {
+                compose.onAllNodes(hasSetTextAction() and androidx.compose.ui.test.hasText("Draft before edit"))
+                    .fetchSemanticsNodes().isNotEmpty()
+            }
+            check(repository.totalCount.value == messageCount)
+            val latest = EncryptedMessageStore(context).openRoom(roomId, 50)
+            check(latest is dev.trainchat.chat.HistoryLoad.Loaded)
+            check(latest.messages.single { it.text == "Edited text only" }.id == "diag-198")
+        } finally {
+            repository.close()
+            scope.cancel()
+            directory.deleteRecursively()
+        }
+    }
+
+    private fun wrapper(fixtureRoot: File): ContextWrapper = object : ContextWrapper(instrumentation.targetContext) {
+        override fun getFilesDir(): File = fixtureRoot
+    }
+
+    private fun messageFor(index: Int): ChatMessage = ChatMessage(
+        id = "diag-$index",
+        text = "Synthetic diagnostic message $index ".repeat(5),
+        sentAtMillis = 1_700_000_000_000L + index,
+        isMine = index % 2 == 0,
+        status = MessageStatus.Read,
+    )
+}
