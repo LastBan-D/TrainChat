@@ -202,37 +202,35 @@ internal class SyncCoordinator(
                 player.playWhenReady = anchor.playing
             }
 
-            when (val correction = sync.correctionFor(player.currentPosition)) {
-                null -> {
-                    // Скорость возвращаем только когда ошибки действительно нет.
-                    // Иначе «null» означает «нет свежего якоря/смещения», и
-                    // сброс скорости ломал начатую коррекцию.
-                    val error = sync.errorMsFor(player.currentPosition)
-                    if (error != null &&
-                        kotlin.math.abs(error) < SPEED_RESET_DEAD_ZONE_MS &&
-                        player.playbackParameters.speed != 1f
-                    ) {
-                        player.setPlaybackSpeed(1f)
-                    }
-                }
+            applyPositionCorrection(player)
+        }
+    }
 
-                else -> correction.seekToMs?.let { target ->
-                    // Якорь, из которого посчитан target, уже отыгран —
-                    // пока не придёт следующий, повторно не корректируем.
-                    val duration = player.duration
-                    val safeTarget = if (duration > 0) {
-                        target.coerceIn(0L, duration)
-                    } else {
-                        target.coerceIn(0L, MAX_POSITION_MS)
-                    }
-                    sync.noteLocalChange()
-                    RemoteControlGuard.markRemoteChange(safeTarget, kind = RemoteControlGuard.Kind.SEEK)
-                    DiagnosticsLog.add("гость: подгонка позиции → $safeTarget мс")
-                    player.seekTo(safeTarget)
-                } ?: correction.speed?.let { speed ->
-                    // Скорость не порождает событий play/pause/seek — эха не будет.
-                    player.setPlaybackSpeed(speed.toFloat())
+    internal fun applyPositionCorrection(player: ExoPlayer) {
+        when (val correction = sync.correctionFor(player.currentPosition)) {
+            null -> {
+                // SyncEngine already applied the active dead zone, including power saving.
+                // Keep the current correction while the host clock is still unknown.
+                if (sync.errorMsFor(player.currentPosition) != null) restoreNormalSpeed(player)
+            }
+
+            else -> correction.seekToMs?.let { target ->
+                // Якорь, из которого посчитан target, уже отыгран —
+                // пока не придёт следующий, повторно не корректируем.
+                val duration = player.duration
+                val safeTarget = if (duration > 0) {
+                    target.coerceIn(0L, duration)
+                } else {
+                    target.coerceIn(0L, MAX_POSITION_MS)
                 }
+                sync.noteLocalChange()
+                RemoteControlGuard.markRemoteChange(safeTarget, kind = RemoteControlGuard.Kind.SEEK)
+                DiagnosticsLog.add("гость: подгонка позиции → $safeTarget мс")
+                player.seekTo(safeTarget)
+                restoreNormalSpeed(player)
+            } ?: correction.speed?.let { speed ->
+                // Скорость не порождает событий play/pause/seek — эха не будет.
+                player.setPlaybackSpeed(speed.toFloat())
             }
         }
     }
@@ -339,12 +337,6 @@ internal class SyncCoordinator(
                 }
             }
         }
-    }
-
-    /** Запрос «открыть чат» из уведомления. */
-
-    private companion object {
-        const val SPEED_RESET_DEAD_ZONE_MS = 40L
     }
 }
 
