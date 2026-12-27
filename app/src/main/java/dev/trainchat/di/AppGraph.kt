@@ -19,12 +19,12 @@ import dev.trainchat.data.EncryptedMessageStore
 import dev.trainchat.data.RoomHistoryRepository
 import dev.trainchat.data.SettingsStore
 import dev.trainchat.diag.DiagnosticsLog
-import dev.trainchat.media.MediaLibraryStore
 import dev.trainchat.media.MediaPreparationCoordinator
 import dev.trainchat.media.MovieProbeTokens
 import dev.trainchat.media.MovieSelectionStore
 import dev.trainchat.media.PlaybackController
 import dev.trainchat.media.ShaProbeGuard
+import dev.trainchat.media.mediaLibraryStore
 import dev.trainchat.notify.ChatNotificationCoordinator
 import dev.trainchat.notify.NotificationActionGateway
 import dev.trainchat.proto.MediaUpdate
@@ -51,7 +51,7 @@ import kotlinx.coroutines.launch
  * Здесь живут: репозиторий чата, сменный транспорт, менеджер соединения
  * и координатор уведомлений. Всё создаётся один раз при старте приложения.
  */
-object AppGraph {
+class AppGraph internal constructor() {
 
     private var initialized = false
     internal val notificationProcessToken = UUID.randomUUID().toString()
@@ -141,7 +141,7 @@ object AppGraph {
         val appContext = context.applicationContext
         this.appContext = appContext
         SettingsStore.init(appContext)
-        MediaLibraryStore.initAsync(appContext, SettingsStore.movieUri)
+        mediaLibraryStore.initAsync(appContext, SettingsStore.movieUri)
         // Keystore + файл истории комнат читаются в IO-акторе, не на Main.
         RoomHistoryRepository.initAsync(appContext)
         // Одна упавшая корутина не должна молча уносить приложение:
@@ -257,7 +257,7 @@ object AppGraph {
         MediaPreparationCoordinator(
             scope = scope,
             isConnected = { connection.status.value == ConnectionStatus.Connected },
-            markPlayed = { MediaLibraryStore.markPlayed(it) },
+            markPlayed = { mediaLibraryStore.markPlayed(it) },
             resumePosition = { uri, revision -> SettingsStore.resumePosition(uri, revision) },
             saveResumePosition = { uri, revision, position -> SettingsStore.setResumePosition(uri, position, revision) },
             resumePositionFor = { uri, revision, sha256, migrateLegacy ->
@@ -621,3 +621,6 @@ internal suspend fun savePlaybackProgressWhileActive(isPlaying: () -> Boolean, s
         if (isPlaying()) save()
     }
 }
+
+/** Shared process instance. */
+val appGraph = AppGraph()

@@ -22,3 +22,8 @@ style:
     max: 6
   MagicNumber:
     active: false
+
+naming:
+  FunctionNaming:
+    ignoreAnnotated:
+      - Composable

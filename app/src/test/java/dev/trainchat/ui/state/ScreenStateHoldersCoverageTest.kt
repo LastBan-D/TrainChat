@@ -12,9 +12,9 @@ import dev.trainchat.data.RoomHistoryCipher
 import dev.trainchat.data.RoomHistoryRepository
 import dev.trainchat.data.SettingsStore
 import dev.trainchat.media.LibraryMovie
-import dev.trainchat.media.MediaLibraryStore
 import dev.trainchat.media.MovieSelectionStore
 import dev.trainchat.media.PlaybackController
+import dev.trainchat.media.mediaLibraryStore
 import dev.trainchat.proto.MediaInfo
 import dev.trainchat.sync.SyncEngine
 import dev.trainchat.ui.FakeConnectionStateView
@@ -210,9 +210,9 @@ class ScreenStateHoldersCoverageTest {
         SettingsStore.keepScreenOnInPlayer = true
         assertTrue(holder.keepScreenOn)
 
-        MediaLibraryStore.addAll(listOf(LibraryMovie(uri = uri.toString(), name = "Фильм", addedAt = 10L)))
+        mediaLibraryStore.addAll(listOf(LibraryMovie(uri = uri.toString(), name = "Фильм", addedAt = 10L)))
         holder.markPlayed(uri)
-        assertTrue(MediaLibraryStore.movies.value.single().lastPlayedAt != null)
+        assertTrue(mediaLibraryStore.movies.value.single().lastPlayedAt != null)
 
         holder.saveResumePosition(uri.toString(), 12_000L)
         assertEquals(12_000L, holder.resumePosition(uri.toString()))

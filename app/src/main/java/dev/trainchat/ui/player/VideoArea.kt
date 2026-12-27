@@ -135,8 +135,8 @@ internal fun VideoArea(
                                     // подписка на State здесь не создаётся, поэтому
                                     // двойной тап не инвалидирует видео-область, а
                                     // значения всегда свежие (без rememberUpdatedState).
-                                    val position = ticker.positionMs.value
-                                    val duration = ticker.durationMs.value
+                                    val position = ticker.positionMs.longValue
+                                    val duration = ticker.durationMs.longValue
                                     val max = duration.takeIf { it > 0 } ?: Long.MAX_VALUE
                                     onSeek((position + delta).coerceIn(0L, max))
                                 },

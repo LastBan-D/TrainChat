@@ -72,7 +72,6 @@ internal fun MessageBubble(
     onDelete: () -> Unit,
 ) {
     var menuVisible by remember { mutableStateOf(false) }
-    var showPhoto by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
     val photoLabel = stringResource(R.string.common_photo)
     val messageActionsLabel = stringResource(R.string.common_message_actions)
@@ -110,132 +109,7 @@ internal fun MessageBubble(
                     },
                 ),
             ) {
-                Column(modifier = Modifier.padding(8.dp)) {
-                    if (!message.isMine) {
-                        message.senderName?.takeIf { it.isNotBlank() }?.let { sender ->
-                            Text(
-                                text = sender,
-                                modifier = Modifier.padding(horizontal = 8.dp),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary,
-                            )
-                        }
-                    }
-                    replied?.let { quoted ->
-                        Card(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(bottom = 6.dp),
-                            colors = CardDefaults.cardColors(
-                                containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.4f),
-                            ),
-                        ) {
-                            Column(modifier = Modifier.padding(6.dp)) {
-                                Text(
-                                    text = if (quoted.isMine) stringResource(R.string.chat_reply_you) else stringResource(R.string.common_peer),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.primary,
-                                )
-                                Text(
-                                    text = quoted.text.ifBlank {
-                                        if (quoted.imageBase64 != null) photoLabel else stringResource(R.string.common_message)
-                                    },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        }
-                    }
-
-                    message.imageBase64?.let { encoded ->
-                        val photo = rememberDecodedPhoto(message.id, encoded)
-                        val bitmap = photo.bitmap
-                        if (bitmap != null) {
-                            Image(
-                                bitmap = bitmap.asImageBitmap(),
-                                contentDescription = photoLabel,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(max = 240.dp)
-                                    .clickable { showPhoto = true },
-                                contentScale = ContentScale.Crop,
-                            )
-                        } else {
-                            Text(photoPlaceholder(photo.failed))
-                        }
-                        if (showPhoto && bitmap != null) {
-                            Dialog(
-                                onDismissRequest = { showPhoto = false },
-                                properties = DialogProperties(usePlatformDefaultWidth = false),
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .background(Color.Black)
-                                        .clickable { showPhoto = false },
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Image(
-                                        bitmap = bitmap.asImageBitmap(),
-                                        contentDescription = photoLabel,
-                                        modifier = Modifier.fillMaxWidth(),
-                                        contentScale = ContentScale.Fit,
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    if (message.text.isNotBlank()) {
-                        Text(
-                            text = message.text,
-                            style = MaterialTheme.typography.bodyLarge,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                        )
-                    }
-
-                    if (message.reactions.isNotEmpty()) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            message.reactions.forEach { (emoji, count) ->
-                                Text(
-                                    text = "$emoji $count",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.45f))
-                                        .padding(horizontal = 6.dp, vertical = 2.dp),
-                                )
-                            }
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 2.dp, start = 8.dp, end = 8.dp),
-                        horizontalArrangement = Arrangement.End,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = timeFormat.format(Date(message.sentAtMillis)),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        val label = statusLabel(message)
-                        if (label.isNotEmpty()) {
-                            Spacer(Modifier.width(4.dp))
-                            Text(
-                                text = label,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
-                }
+                BubbleContents(message, replied, photoLabel, timeFormat)
             }
 
             DropdownMenu(
@@ -297,28 +171,7 @@ internal fun MessageBubble(
     }
 
     if (confirmDelete) {
-        AlertDialog(
-            onDismissRequest = { confirmDelete = false },
-            title = { Text(stringResource(R.string.common_confirm_delete_message_title)) },
-            text = {
-                Text(
-                    stringResource(
-                        if (message.isMine) R.string.common_confirm_delete_message_body else R.string.chat_delete_local_body,
-                    ),
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    confirmDelete = false
-                    onDelete()
-                }) { Text(deleteLabel) }
-            },
-            dismissButton = {
-                TextButton(onClick = { confirmDelete = false }) {
-                    Text(stringResource(R.string.common_cancel))
-                }
-            },
-        )
+        DeleteMessageDialog(message, deleteLabel, onDelete) { confirmDelete = false }
     }
 }
 
@@ -387,4 +240,166 @@ private val photoCache = object : android.util.LruCache<PhotoCacheKey, Bitmap>(
     4 * 1024 * 1024,
 ) {
     override fun sizeOf(key: PhotoCacheKey, value: Bitmap): Int = value.byteCount + key.encoded.length * Char.SIZE_BYTES
+}
+
+@Composable
+private fun BubblePhoto(message: ChatMessage, photoLabel: String) {
+    var showPhoto by remember { mutableStateOf(false) }
+    message.imageBase64?.let { encoded ->
+        val photo = rememberDecodedPhoto(message.id, encoded)
+        val bitmap = photo.bitmap
+        if (bitmap != null) {
+            Image(
+                bitmap = bitmap.asImageBitmap(),
+                contentDescription = photoLabel,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 240.dp)
+                    .clickable { showPhoto = true },
+                contentScale = ContentScale.Crop,
+            )
+        } else {
+            Text(photoPlaceholder(photo.failed))
+        }
+        if (showPhoto && bitmap != null) {
+            Dialog(
+                onDismissRequest = { showPhoto = false },
+                properties = DialogProperties(usePlatformDefaultWidth = false),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black)
+                        .clickable { showPhoto = false },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Image(
+                        bitmap = bitmap.asImageBitmap(),
+                        contentDescription = photoLabel,
+                        modifier = Modifier.fillMaxWidth(),
+                        contentScale = ContentScale.Fit,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BubbleContents(message: ChatMessage, replied: ChatMessage?, photoLabel: String, timeFormat: SimpleDateFormat) {
+    Column(modifier = Modifier.padding(8.dp)) {
+        if (!message.isMine) {
+            message.senderName?.takeIf { it.isNotBlank() }?.let { sender ->
+                Text(
+                    text = sender,
+                    modifier = Modifier.padding(horizontal = 8.dp),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+        }
+        replied?.let { quoted ->
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 6.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.4f),
+                ),
+            ) {
+                Column(modifier = Modifier.padding(6.dp)) {
+                    Text(
+                        text = stringResource(if (quoted.isMine) R.string.chat_reply_you else R.string.common_peer),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    Text(
+                        text = quoted.text.ifBlank {
+                            if (quoted.imageBase64 != null) photoLabel else stringResource(R.string.common_message)
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+
+        BubblePhoto(message, photoLabel)
+
+        if (message.text.isNotBlank()) {
+            Text(
+                text = message.text,
+                style = MaterialTheme.typography.bodyLarge,
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+            )
+        }
+
+        if (message.reactions.isNotEmpty()) {
+            Row(
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                message.reactions.forEach { (emoji, count) ->
+                    Text(
+                        text = "$emoji $count",
+                        style = MaterialTheme.typography.labelSmall,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.45f))
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                    )
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 2.dp, start = 8.dp, end = 8.dp),
+            horizontalArrangement = Arrangement.End,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = timeFormat.format(Date(message.sentAtMillis)),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            val label = statusLabel(message)
+            if (label.isNotEmpty()) {
+                Spacer(Modifier.width(4.dp))
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun DeleteMessageDialog(message: ChatMessage, deleteLabel: String, onDelete: () -> Unit, dismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = { dismiss() },
+        title = { Text(stringResource(R.string.common_confirm_delete_message_title)) },
+        text = {
+            Text(
+                stringResource(
+                    if (message.isMine) R.string.common_confirm_delete_message_body else R.string.chat_delete_local_body,
+                ),
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                dismiss()
+                onDelete()
+            }) { Text(deleteLabel) }
+        },
+        dismissButton = {
+            TextButton(onClick = { dismiss() }) {
+                Text(stringResource(R.string.common_cancel))
+            }
+        },
+    )
 }

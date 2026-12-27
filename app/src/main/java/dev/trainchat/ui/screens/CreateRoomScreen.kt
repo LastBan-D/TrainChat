@@ -33,7 +33,7 @@ import androidx.core.net.toUri
 import dev.trainchat.R
 import dev.trainchat.connect.ConnectionFailureKind
 import dev.trainchat.connect.ConnectionStatus
-import dev.trainchat.di.AppGraph
+import dev.trainchat.di.appGraph
 import dev.trainchat.net.WifiPermissions
 import dev.trainchat.ui.components.TcScreenTopBar
 import dev.trainchat.ui.components.TcStatusPill
@@ -48,7 +48,7 @@ fun CreateRoomScreen(onBack: () -> Unit) {
     // Экран показывает QR с PSK: без скриншотов и превью в списке задач.
     SecureScreen()
     val context = LocalContext.current
-    val connection = AppGraph.connection
+    val connection = appGraph.connection
     val status by connection.status.collectAsState()
     val payload by connection.pairing.collectAsState()
     val error by connection.error.collectAsState()
@@ -60,11 +60,7 @@ fun CreateRoomScreen(onBack: () -> Unit) {
     // Survives rotation while the system Wi-Fi permission dialog is open.
     var pendingHotspot by rememberSaveable { mutableStateOf(false) }
     var showCode by remember { mutableStateOf(false) }
-    val roomIsActive = payload != null ||
-        status == ConnectionStatus.StartingHotspot ||
-        status == ConnectionStatus.Hosting ||
-        status == ConnectionStatus.WaitingApproval ||
-        status == ConnectionStatus.Connected
+    val roomIsActive = payload != null || isHosting(status)
     // Текст ошибки фиксируем в composable: `context.getString` из колбэка
     // не учитывает смену конфигурации (LocalContextGetResourceValueCall).
     val noWifiPermissionText = stringResource(R.string.create_no_wifi_permission)
@@ -192,38 +188,65 @@ fun CreateRoomScreen(onBack: () -> Unit) {
         }
     }
 
-    if (confirmClose && roomIsActive) {
+    if (roomIsActive) {
+        CreateRoomDialogs(
+            confirmClose,
+            confirmCloseRoom,
+            onDismiss = {
+                confirmClose = false
+                confirmCloseRoom = false
+            },
+            onBack = onBack,
+            onCloseRoom = { connection.closeRoom() },
+        )
+    }
+}
+
+@Composable
+private fun CreateRoomDialogs(
+    confirmClose: Boolean,
+    confirmCloseRoom: Boolean,
+    onDismiss: () -> Unit,
+    onBack: () -> Unit,
+    onCloseRoom: () -> Unit,
+) {
+    if (confirmClose) {
         AlertDialog(
-            onDismissRequest = { confirmClose = false },
+            onDismissRequest = { onDismiss() },
             title = { Text(stringResource(R.string.common_leave_create_title)) },
             text = { Text(stringResource(R.string.common_leave_create_body)) },
             confirmButton = {
                 TextButton(onClick = {
-                    confirmClose = false
+                    onDismiss()
                     onBack()
                 }) { Text(stringResource(R.string.common_leave)) }
             },
             dismissButton = {
-                TextButton(onClick = { confirmClose = false }) { Text(stringResource(R.string.common_cancel)) }
+                TextButton(onClick = { onDismiss() }) { Text(stringResource(R.string.common_cancel)) }
             },
         )
     }
 
-    if (confirmCloseRoom && roomIsActive) {
+    if (confirmCloseRoom) {
         AlertDialog(
-            onDismissRequest = { confirmCloseRoom = false },
+            onDismissRequest = { onDismiss() },
             title = { Text(stringResource(R.string.dialog_close_room_title)) },
             text = { Text(stringResource(R.string.dialog_close_room_message)) },
             confirmButton = {
                 TextButton(onClick = {
-                    confirmCloseRoom = false
-                    connection.closeRoom()
+                    onDismiss()
+                    onCloseRoom()
                     onBack()
                 }) { Text(stringResource(R.string.action_close_room)) }
             },
             dismissButton = {
-                TextButton(onClick = { confirmCloseRoom = false }) { Text(stringResource(R.string.common_cancel)) }
+                TextButton(onClick = { onDismiss() }) { Text(stringResource(R.string.common_cancel)) }
             },
         )
     }
 }
+
+private fun isHosting(status: ConnectionStatus): Boolean = status == ConnectionStatus.StartingHotspot ||
+    status == ConnectionStatus.Hosting ||
+    status == ConnectionStatus.WaitingApproval ||
+    status == ConnectionStatus.Connected

@@ -31,7 +31,11 @@ object Handshake {
 
     fun init(publicKey: ByteArray, psk: ByteArray): ByteArray = build(Kind.INIT, publicKey, tag(psk, INIT_LABEL, publicKey))
 
-    fun response(publicKey: ByteArray, psk: ByteArray, peerPublicKey: ByteArray): ByteArray = build(Kind.RESPONSE, publicKey, tag(psk, RESPONSE_LABEL, peerPublicKey + publicKey))
+    fun response(
+        publicKey: ByteArray,
+        psk: ByteArray,
+        peerPublicKey: ByteArray,
+    ): ByteArray = build(Kind.RESPONSE, publicKey, tag(psk, RESPONSE_LABEL, peerPublicKey + publicKey))
 
     /**
      * Явный отказ до закрытия сокета: без него гость видит только EOF и не
@@ -77,5 +81,9 @@ object Handshake {
         return buffer.array()
     }
 
-    private fun tag(psk: ByteArray, label: ByteArray, data: ByteArray): ByteArray = CryptoPrimitives.hmacSha256(psk, label + data).copyOf(TAG_SIZE)
+    private fun tag(
+        psk: ByteArray,
+        label: ByteArray,
+        data: ByteArray,
+    ): ByteArray = CryptoPrimitives.hmacSha256(psk, label + data).copyOf(TAG_SIZE)
 }

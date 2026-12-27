@@ -33,8 +33,20 @@ class SecureChannelTest {
     @Test
     fun `handshake succeeds with matching psk and frames are encrypted`() = runTest {
         val pair = FakeLinkPair.create()
-        val host = SecureChannel(pair.a, psk.copyOf(), Role.HOST, backgroundScope, workDispatcher = UnconfinedTestDispatcher(testScheduler))
-        val guest = SecureChannel(pair.b, psk.copyOf(), Role.GUEST, backgroundScope, workDispatcher = UnconfinedTestDispatcher(testScheduler))
+        val host = SecureChannel(
+            pair.a,
+            psk.copyOf(),
+            Role.HOST,
+            backgroundScope,
+            workDispatcher = UnconfinedTestDispatcher(testScheduler),
+        )
+        val guest = SecureChannel(
+            pair.b,
+            psk.copyOf(),
+            Role.GUEST,
+            backgroundScope,
+            workDispatcher = UnconfinedTestDispatcher(testScheduler),
+        )
 
         val hostJob = launch { host.handshake() }
         val guestJob = launch { guest.handshake() }
@@ -95,7 +107,13 @@ class SecureChannelTest {
     @Test
     fun `parallel handshake is rejected and caller timeout remains cancellation`() = runTest {
         val pair = FakeLinkPair.create()
-        val host = SecureChannel(pair.a, psk.copyOf(), Role.HOST, backgroundScope, workDispatcher = UnconfinedTestDispatcher(testScheduler))
+        val host = SecureChannel(
+            pair.a,
+            psk.copyOf(),
+            Role.HOST,
+            backgroundScope,
+            workDispatcher = UnconfinedTestDispatcher(testScheduler),
+        )
         val attempt = launch {
             val error = runCatching { withTimeout(100) { host.handshake() } }.exceptionOrNull()
             assertTrue(error is TimeoutCancellationException)
@@ -111,8 +129,20 @@ class SecureChannelTest {
     @Test
     fun `different psk fails handshake`() = runTest {
         val pair = FakeLinkPair.create()
-        val host = SecureChannel(pair.a, ByteArray(32) { 1 }, Role.HOST, backgroundScope, workDispatcher = UnconfinedTestDispatcher(testScheduler))
-        val guest = SecureChannel(pair.b, ByteArray(32) { 2 }, Role.GUEST, backgroundScope, workDispatcher = UnconfinedTestDispatcher(testScheduler))
+        val host = SecureChannel(
+            pair.a,
+            ByteArray(32) { 1 },
+            Role.HOST,
+            backgroundScope,
+            workDispatcher = UnconfinedTestDispatcher(testScheduler),
+        )
+        val guest = SecureChannel(
+            pair.b,
+            ByteArray(32) { 2 },
+            Role.GUEST,
+            backgroundScope,
+            workDispatcher = UnconfinedTestDispatcher(testScheduler),
+        )
 
         var guestError: SecureChannelException? = null
         val guestJob = launch {
@@ -178,8 +208,20 @@ class SecureChannelTest {
     fun `plaintext never appears on the wire`() = runTest {
         val pair = FakeLinkPair.create()
         val spy = RecordingChannel(pair.a)
-        val host = SecureChannel(spy, psk.copyOf(), Role.HOST, backgroundScope, workDispatcher = UnconfinedTestDispatcher(testScheduler))
-        val guest = SecureChannel(pair.b, psk.copyOf(), Role.GUEST, backgroundScope, workDispatcher = UnconfinedTestDispatcher(testScheduler))
+        val host = SecureChannel(
+            spy,
+            psk.copyOf(),
+            Role.HOST,
+            backgroundScope,
+            workDispatcher = UnconfinedTestDispatcher(testScheduler),
+        )
+        val guest = SecureChannel(
+            pair.b,
+            psk.copyOf(),
+            Role.GUEST,
+            backgroundScope,
+            workDispatcher = UnconfinedTestDispatcher(testScheduler),
+        )
 
         val hostJob = launch { host.handshake() }
         val guestJob = launch { guest.handshake() }
@@ -202,8 +244,20 @@ class SecureChannelTest {
     @Test
     fun `oversized payload is rejected`() = runTest {
         val pair = FakeLinkPair.create()
-        val host = SecureChannel(pair.a, psk.copyOf(), Role.HOST, backgroundScope, workDispatcher = UnconfinedTestDispatcher(testScheduler))
-        val guest = SecureChannel(pair.b, psk.copyOf(), Role.GUEST, backgroundScope, workDispatcher = UnconfinedTestDispatcher(testScheduler))
+        val host = SecureChannel(
+            pair.a,
+            psk.copyOf(),
+            Role.HOST,
+            backgroundScope,
+            workDispatcher = UnconfinedTestDispatcher(testScheduler),
+        )
+        val guest = SecureChannel(
+            pair.b,
+            psk.copyOf(),
+            Role.GUEST,
+            backgroundScope,
+            workDispatcher = UnconfinedTestDispatcher(testScheduler),
+        )
 
         val hostJob = launch { host.handshake() }
         val guestJob = launch { guest.handshake() }
@@ -225,8 +279,20 @@ class SecureChannelTest {
     @Test
     fun `send after close is rejected instead of sealing with zeroed key`() = runTest {
         val pair = FakeLinkPair.create()
-        val host = SecureChannel(pair.a, psk.copyOf(), Role.HOST, backgroundScope, workDispatcher = UnconfinedTestDispatcher(testScheduler))
-        val guest = SecureChannel(pair.b, psk.copyOf(), Role.GUEST, backgroundScope, workDispatcher = UnconfinedTestDispatcher(testScheduler))
+        val host = SecureChannel(
+            pair.a,
+            psk.copyOf(),
+            Role.HOST,
+            backgroundScope,
+            workDispatcher = UnconfinedTestDispatcher(testScheduler),
+        )
+        val guest = SecureChannel(
+            pair.b,
+            psk.copyOf(),
+            Role.GUEST,
+            backgroundScope,
+            workDispatcher = UnconfinedTestDispatcher(testScheduler),
+        )
         val hostJob = launch { host.handshake() }
         val guestJob = launch { guest.handshake() }
         hostJob.join()
@@ -246,8 +312,20 @@ class SecureChannelTest {
     @Test
     fun `plaintext frame is rejected by encryption`() = runTest {
         val pair = FakeLinkPair.create()
-        val host = SecureChannel(pair.a, psk.copyOf(), Role.HOST, backgroundScope, workDispatcher = UnconfinedTestDispatcher(testScheduler))
-        val guest = SecureChannel(pair.b, psk.copyOf(), Role.GUEST, backgroundScope, workDispatcher = UnconfinedTestDispatcher(testScheduler))
+        val host = SecureChannel(
+            pair.a,
+            psk.copyOf(),
+            Role.HOST,
+            backgroundScope,
+            workDispatcher = UnconfinedTestDispatcher(testScheduler),
+        )
+        val guest = SecureChannel(
+            pair.b,
+            psk.copyOf(),
+            Role.GUEST,
+            backgroundScope,
+            workDispatcher = UnconfinedTestDispatcher(testScheduler),
+        )
 
         val hostJob = launch { host.handshake() }
         val guestJob = launch { guest.handshake() }
@@ -292,8 +370,20 @@ class SecureChannelTest {
     @Test
     fun `corrupt frame fails the channel closed instead of hanging`() = runTest {
         val pair = FakeLinkPair.create()
-        val host = SecureChannel(pair.a, psk.copyOf(), Role.HOST, backgroundScope, workDispatcher = UnconfinedTestDispatcher(testScheduler))
-        val guest = SecureChannel(pair.b, psk.copyOf(), Role.GUEST, backgroundScope, workDispatcher = UnconfinedTestDispatcher(testScheduler))
+        val host = SecureChannel(
+            pair.a,
+            psk.copyOf(),
+            Role.HOST,
+            backgroundScope,
+            workDispatcher = UnconfinedTestDispatcher(testScheduler),
+        )
+        val guest = SecureChannel(
+            pair.b,
+            psk.copyOf(),
+            Role.GUEST,
+            backgroundScope,
+            workDispatcher = UnconfinedTestDispatcher(testScheduler),
+        )
 
         val hostJob = launch { host.handshake() }
         val guestJob = launch { guest.handshake() }

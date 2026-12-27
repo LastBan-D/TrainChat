@@ -24,39 +24,39 @@ object SettingsStore {
     var audioOffsetMs: Long
         get() = prefs?.getLong(KEY_AUDIO_OFFSET, 0L) ?: 0L
         set(value) {
-            prefs?.edit()?.putLong(KEY_AUDIO_OFFSET, value)?.apply()
+            prefs?.edit { putLong(KEY_AUDIO_OFFSET, value) }
         }
 
     var showTextInNotifications: Boolean
         get() = prefs?.getBoolean(KEY_SHOW_TEXT, false) ?: false
         set(value) {
-            prefs?.edit()?.putBoolean(KEY_SHOW_TEXT, value)?.apply()
+            prefs?.edit { putBoolean(KEY_SHOW_TEXT, value) }
         }
 
     var notificationPermissionAsked: Boolean
         get() = prefs?.getBoolean(KEY_NOTIFICATION_PERMISSION_ASKED, false) ?: false
         set(value) {
-            prefs?.edit()?.putBoolean(KEY_NOTIFICATION_PERMISSION_ASKED, value)?.apply()
+            prefs?.edit { putBoolean(KEY_NOTIFICATION_PERMISSION_ASKED, value) }
         }
 
     var keepScreenOnInPlayer: Boolean
         get() = prefs?.getBoolean(KEY_KEEP_SCREEN_ON, true) ?: true
         set(value) {
-            prefs?.edit()?.putBoolean(KEY_KEEP_SCREEN_ON, value)?.apply()
+            prefs?.edit { putBoolean(KEY_KEEP_SCREEN_ON, value) }
         }
 
     /** Режим экономии: реже якоря/пинги и более грубая коррекция дрейфа. */
     var powerSaving: Boolean
         get() = prefs?.getBoolean(KEY_POWER_SAVING, true) ?: true
         set(value) {
-            prefs?.edit()?.putBoolean(KEY_POWER_SAVING, value)?.apply()
+            prefs?.edit { putBoolean(KEY_POWER_SAVING, value) }
         }
 
     /** Ставить видео на паузу, когда приложение уходит в фон. */
     var pauseInBackground: Boolean
         get() = prefs?.getBoolean(KEY_PAUSE_BACKGROUND, false) ?: false
         set(value) {
-            prefs?.edit()?.putBoolean(KEY_PAUSE_BACKGROUND, value)?.apply()
+            prefs?.edit { putBoolean(KEY_PAUSE_BACKGROUND, value) }
         }
 
     fun saveMovie(uri: String?, name: String?) {
@@ -69,13 +69,13 @@ object SettingsStore {
     var movieUri: String?
         get() = prefs?.getString(KEY_MOVIE_URI, null)
         set(value) {
-            prefs?.edit()?.putString(KEY_MOVIE_URI, value)?.apply()
+            prefs?.edit { putString(KEY_MOVIE_URI, value) }
         }
 
     var movieName: String?
         get() = prefs?.getString(KEY_MOVIE_NAME, null)
         set(value) {
-            prefs?.edit()?.putString(KEY_MOVIE_NAME, value)?.apply()
+            prefs?.edit { putString(KEY_MOVIE_NAME, value) }
         }
 
     /**
@@ -178,7 +178,7 @@ object SettingsStore {
 
     private fun persistWrappedToken(store: SharedPreferences, token: String) {
         val wrapped = InstallTokenCipher.encrypt(token)
-        check(store.edit().putString(KEY_INSTALL_TOKEN, wrapped).commit()) {
+        check(store.commitChanges { putString(KEY_INSTALL_TOKEN, wrapped) }) {
             "Не удалось сохранить токен установки"
         }
     }
@@ -276,7 +276,7 @@ object SettingsStore {
         val store = prefs ?: return java.util.UUID.randomUUID().toString()
         store.getString(KEY_INSTALL_DEVICE_ID, null)?.takeIf { it.isNotBlank() }?.let { return it }
         val id = java.util.UUID.randomUUID().toString()
-        check(store.edit().putString(KEY_INSTALL_DEVICE_ID, id).commit()) {
+        check(store.commitChanges { putString(KEY_INSTALL_DEVICE_ID, id) }) {
             "Не удалось сохранить id установки"
         }
         return id

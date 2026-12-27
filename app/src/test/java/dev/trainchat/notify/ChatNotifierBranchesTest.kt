@@ -155,4 +155,32 @@ class ChatNotifierBranchesTest {
 
         ChatNotifier.cancelIfCurrent(context, null)
     }
+
+    @Test
+    fun groupMessagesUseNamedSenderAndFallbackForBlankNames() {
+        val messages = listOf(msg("a").copy(senderName = "Alice"), msg("b").copy(senderName = "  "))
+        assertEquals(true, ChatNotifier.show(context, messages, "Peer", "room", "process", "session"))
+        val notification = shadowOf(manager).getAllNotifications().single()
+        val style = androidx.core.app.NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(notification)!!
+        assertEquals(listOf("Alice", "Peer"), style.messages.map { it.person?.name.toString() })
+        assertEquals("b", ChatNotifier.currentInstance()?.latestMessageId)
+    }
+
+    @Test
+    fun outgoingAndSystemOnlyMessagesDoNotSetIncomingId() {
+        val messages = listOf(msg("a", isMine = true), msg("b", isSystem = true))
+        assertEquals(true, ChatNotifier.show(context, messages, "Peer", "room", "process"))
+        assertNull(ChatNotifier.currentInstance()!!.latestMessageId)
+    }
+
+    @Test
+    fun disabledNotificationsLeaveNoInstance() {
+        shadowOf(manager).setNotificationsEnabled(false)
+        try {
+            assertFalse(ChatNotifier.show(context, listOf(msg("a")), "Peer", "room", "process"))
+            assertNull(ChatNotifier.currentInstance())
+        } finally {
+            shadowOf(manager).setNotificationsEnabled(true)
+        }
+    }
 }

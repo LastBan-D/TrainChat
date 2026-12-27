@@ -22,6 +22,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -34,7 +35,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import dev.trainchat.R
 import dev.trainchat.data.SettingsStore
-import dev.trainchat.di.AppGraph
+import dev.trainchat.di.appGraph
 import dev.trainchat.diag.DiagnosticsLog
 import dev.trainchat.net.LocalAddresses
 import dev.trainchat.ui.components.connectionPresentation
@@ -46,14 +47,14 @@ import kotlinx.coroutines.withContext
 @Composable
 fun DiagnosticsScreen(onBack: () -> Unit) {
     val context = LocalContext.current
-    val status by AppGraph.connection.status.collectAsState()
-    val error by AppGraph.connection.error.collectAsState()
-    val messages by AppGraph.chat.messages.collectAsState()
-    val unread by AppGraph.chat.unread.collectAsState()
-    var localInterfaceCount by remember { mutableStateOf(0) }
+    val status by appGraph.connection.status.collectAsState()
+    val error by appGraph.connection.error.collectAsState()
+    val messages by appGraph.chat.messages.collectAsState()
+    val unread by appGraph.chat.unread.collectAsState()
+    var localInterfaceCount by remember { mutableIntStateOf(0) }
 
     var offsetMs by remember { mutableStateOf<Long?>(null) }
-    var samples by remember { mutableStateOf(0) }
+    var samples by remember { mutableIntStateOf(0) }
     val clockOffset = offsetMs?.let { stringResource(R.string.format_milliseconds, it) }
         ?: stringResource(R.string.diag_no_samples)
 
@@ -61,8 +62,8 @@ fun DiagnosticsScreen(onBack: () -> Unit) {
     LaunchedEffect(lifecycle) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             while (true) {
-                offsetMs = AppGraph.sync.offsetMs()
-                samples = AppGraph.sync.sampleCount()
+                offsetMs = appGraph.sync.offsetMs()
+                samples = appGraph.sync.sampleCount()
                 delay(1_000)
             }
         }
@@ -107,7 +108,9 @@ fun DiagnosticsScreen(onBack: () -> Unit) {
                     } else {
                         "—"
                     },
-                    stringResource(R.string.diag_row_role) to if (AppGraph.connection.isHost) stringResource(R.string.diag_role_host) else stringResource(R.string.diag_role_guest),
+                    stringResource(R.string.diag_row_role) to stringResource(
+                        if (appGraph.connection.isHost) R.string.diag_role_host else R.string.diag_role_guest,
+                    ),
                     stringResource(R.string.diag_row_addresses) to stringResource(R.string.diag_network_count, localInterfaceCount),
                     stringResource(R.string.diag_row_error) to (error ?: "—"),
                 ),

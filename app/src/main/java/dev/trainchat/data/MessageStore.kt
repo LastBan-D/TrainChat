@@ -63,7 +63,10 @@ private val historyJson = Json {
 }
 
 /** Сериализация истории в байты: вынесено из [EncryptedMessageStore] ради тестов скоупинга. */
-internal fun encodeHistory(roomId: String, messages: List<ChatMessage>): ByteArray = historyJson.encodeToString(StoredHistory(roomId = roomId, messages = messages))
+internal fun encodeHistory(
+    roomId: String,
+    messages: List<ChatMessage>,
+): ByteArray = historyJson.encodeToString(StoredHistory(roomId = roomId, messages = messages))
     .toByteArray(Charsets.UTF_8)
 
 /**
@@ -94,21 +97,15 @@ internal fun readHistory(
     onDecryptError: (Throwable) -> HistoryLoad = { HistoryLoad.Error },
     onLoaded: (raw: ByteArray, messages: List<ChatMessage>) -> Unit = { _, _ -> },
 ): HistoryLoad {
-    val bytes = try {
-        readBytes()
-    } catch (e: CancellationException) {
-        throw e
-    } catch (e: Throwable) {
-        return onReadError(e)
+    val bytes = runCatching { readBytes() }.getOrElse { cause ->
+        if (cause is CancellationException || cause is Error) throw cause
+        return onReadError(cause)
     }
     if (bytes.size < EncryptedFileFormat.LEGACY_MIN_BYTES) return HistoryLoad.Empty
 
-    val plain = try {
-        decrypt(bytes)
-    } catch (e: CancellationException) {
-        throw e
-    } catch (e: Throwable) {
-        return onDecryptError(e)
+    val plain = runCatching { decrypt(bytes) }.getOrElse { cause ->
+        if (cause is CancellationException || cause is Error) throw cause
+        return onDecryptError(cause)
     }
     val parsed = parseHistory(roomId, plain)
     if (parsed is HistoryLoad.Loaded) onLoaded(bytes, parsed.messages)
@@ -195,7 +192,7 @@ internal object AndroidKeyStoreHistoryFileCipher : HistoryFileCipher {
                 cipher.updateAAD(EncryptedFileFormat.aad(EncryptedFileFormat.CHAT_HISTORY))
                 val offset = EncryptedFileFormat.HEADER_BYTES + EncryptedFileFormat.IV_BYTES
                 return cipher.doFinal(bytes, offset, bytes.size - offset)
-            } catch (badTag: AEADBadTagException) {
+            } catch (_: AEADBadTagException) {
                 // Совпадение первых байт с заголовком у легаси-файла — редкая,
                 // но возможная случайность. Пробуем старый формат ниже.
             }

@@ -83,7 +83,7 @@ class PlaybackSyncBridgeCoverageTest {
 
         assertTrue(ticker.isPlaying.value)
         assertTrue(ticker.isBuffering.value)
-        assertEquals(60_000L, ticker.durationMs.value)
+        assertEquals(60_000L, ticker.durationMs.longValue)
         assertEquals(1, player.listeners.size)
 
         player.listener().onIsPlayingChanged(false)
@@ -114,7 +114,7 @@ class PlaybackSyncBridgeCoverageTest {
             }
         }
         compose.waitForIdle()
-        assertEquals(0L, ticker.durationMs.value)
+        assertEquals(0L, ticker.durationMs.longValue)
         assertEquals(1, player.listeners.size)
 
         show.value = false

@@ -70,26 +70,36 @@ object UdpDiscovery {
                     socket.receive(packet)
                 } catch (_: SocketTimeoutException) {
                     continue
-                } catch (_: Throwable) {
-                    break
+                } catch (_: java.io.IOException) {
+                    return@withContext
                 }
 
-                val text = String(packet.data, 0, packet.length)
-                val nonce = parseQuery(text, psk) ?: continue
-                // Адрес, который увидит гость, — это локальный адрес сокета
-                // на маршруте до него. Пробуем подключённым пробным сокетом;
-                // если не вышло — отвечаем без адреса (гость такой ответ
-                // отклонит и повторит запрос), но никогда не подставляем
-                // произвольный адрес.
-                val localAddress = localAddressToward(packet.address) ?: continue
-                if (localBind != null && !localBind.isAnyLocalAddress && localAddress != localBind.hostAddress) continue
-                val reply = buildAnswer(psk, nonce, safeName, localAddress)
-
-                val bytes = reply.toByteArray()
-                bestEffort {
-                    socket.send(DatagramPacket(bytes, bytes.size, packet.address, packet.port))
-                }
+                replyToQuery(socket, packet, psk, localBind, safeName)
             }
+        }
+    }
+
+    private suspend fun replyToQuery(
+        socket: DatagramSocket,
+        packet: DatagramPacket,
+        psk: ByteArray,
+        localBind: InetAddress?,
+        safeName: String,
+    ) {
+        val text = String(packet.data, 0, packet.length)
+        val nonce = parseQuery(text, psk) ?: return
+        // Адрес, который увидит гость, — это локальный адрес сокета
+        // на маршруте до него. Пробуем подключённым пробным сокетом;
+        // если не вышло — отвечаем без адреса (гость такой ответ
+        // отклонит и повторит запрос), но никогда не подставляем
+        // произвольный адрес.
+        val localAddress = localAddressToward(packet.address) ?: return
+        if (localBind != null && !localBind.isAnyLocalAddress && localAddress != localBind.hostAddress) return
+        val reply = buildAnswer(psk, nonce, safeName, localAddress)
+
+        val bytes = reply.toByteArray()
+        bestEffort {
+            socket.send(DatagramPacket(bytes, bytes.size, packet.address, packet.port))
         }
     }
 
@@ -136,9 +146,9 @@ object UdpDiscovery {
                 }
 
                 val text = String(packet.data, 0, packet.length)
-                val source = packet.address ?: continue
-                parseAnswer(psk, nonce, text, source.hostAddress ?: continue)
-                    ?.let { return@withContext it }
+                packet.address?.hostAddress?.let { source ->
+                    parseAnswer(psk, nonce, text, source)?.let { return@withContext it }
+                }
             }
             null
         }
@@ -216,5 +226,8 @@ object UdpDiscovery {
     }
 
     /** Сравнение без раннего выхода по времени. */
-    private fun constantTimeEquals(a: String, b: String): Boolean = MessageDigest.isEqual(a.toByteArray(Charsets.UTF_8), b.toByteArray(Charsets.UTF_8))
+    private fun constantTimeEquals(
+        a: String,
+        b: String,
+    ): Boolean = MessageDigest.isEqual(a.toByteArray(Charsets.UTF_8), b.toByteArray(Charsets.UTF_8))
 }

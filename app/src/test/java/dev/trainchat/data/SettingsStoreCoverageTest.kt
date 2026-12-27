@@ -314,4 +314,15 @@ class SettingsStoreCoverageTest {
             .digest(material.toByteArray(Charsets.UTF_8))
         return "resume_" + digest.joinToString("") { "%02x".format(it.toInt() and 0xFF) }
     }
+
+    @Test
+    fun expiredSessionCannotCreateOrOverwriteHostPin() {
+        val room = "01234567"
+        assertFalse(SettingsStore.pinHostKeyIfAbsent(room, "stale") { false })
+        assertNull(SettingsStore.pinnedHostKey(room))
+        prefs.edit().putString("host_pin_$room", "  ").commit()
+        assertTrue(SettingsStore.pinHostKeyIfAbsent(room, "current"))
+        assertFalse(SettingsStore.pinHostKey(room, "stale") { false })
+        assertEquals("current", SettingsStore.pinnedHostKey(room))
+    }
 }

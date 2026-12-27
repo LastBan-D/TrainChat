@@ -20,7 +20,7 @@ import dev.trainchat.connect.ConnectionManager
 import dev.trainchat.connect.ConnectionStatus
 import dev.trainchat.crypto.PairingPayload
 import dev.trainchat.crypto.RoomId
-import dev.trainchat.di.AppGraph
+import dev.trainchat.di.appGraph
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -56,7 +56,7 @@ class NotificationStaleReplyTest {
     fun capturePreviousProcess() {
         assertTrue(
             evidence.edit()
-                .putString("token", AppGraph.notificationProcessToken)
+                .putString("token", appGraph.notificationProcessToken)
                 .putInt("pid", Process.myPid())
                 .commit(),
         )
@@ -67,7 +67,7 @@ class NotificationStaleReplyTest {
         assumeTrue(InstrumentationRegistry.getArguments().getString("replyPhase") == "verify")
         val oldToken = checkNotNull(evidence.getString("token", null))
         assertNotEquals(evidence.getInt("pid", -1), Process.myPid())
-        assertNotEquals(oldToken, AppGraph.notificationProcessToken)
+        assertNotEquals(oldToken, appGraph.notificationProcessToken)
         if (android.os.Build.VERSION.SDK_INT >= 33) {
             instrumentation.uiAutomation.grantRuntimePermission(
                 context.packageName,
@@ -77,7 +77,7 @@ class NotificationStaleReplyTest {
         try {
             awaitForeground()
             val a = openRoom()
-            val oldRoomAction = notificationAction(a.room, AppGraph.notificationProcessToken, a.sessionId)
+            val oldRoomAction = notificationAction(a.room, appGraph.notificationProcessToken, a.sessionId)
             val b = openRoom(connectGuest = true)
             assertNotEquals(a.room, b.room)
             assertNotEquals(a.sessionId, b.sessionId)
@@ -87,14 +87,14 @@ class NotificationStaleReplyTest {
                 addReply("missing context")
             }
             context.sendBroadcast(missing)
-            send(notificationAction(b.room, AppGraph.notificationProcessToken, b.sessionId), "fresh reply")
+            send(notificationAction(b.room, appGraph.notificationProcessToken, b.sessionId), "fresh reply")
             // A valid dispatch in Connected + chat-ready state writes to the active chat.
             val fresh = withTimeoutOrNull(15_000) {
-                AppGraph.chat.messages.first { messages -> messages.any { it.text == "fresh reply" } }
+                appGraph.chat.messages.first { messages -> messages.any { it.text == "fresh reply" } }
             }
             check(fresh != null) { "A fresh notification action did not write to the active chat" }
             delay(300)
-            assertTrue(AppGraph.chat.messages.value.none { it.text.startsWith("stale") || it.text == "missing context" })
+            assertTrue(appGraph.chat.messages.value.none { it.text.startsWith("stale") || it.text == "missing context" })
             val stored = dev.trainchat.data.EncryptedMessageStore(context)
             val original = stored.loadOutcome(a.room) as? dev.trainchat.chat.HistoryLoad.Loaded
             assertTrue(original?.messages.orEmpty().none { it.text == "stale room" })
@@ -119,7 +119,7 @@ class NotificationStaleReplyTest {
                 guestScope?.cancel()
                 guest = null
                 guestScope = null
-                AppGraph.connection.disconnect()
+                appGraph.connection.disconnect()
             }
         }
     }
@@ -140,21 +140,21 @@ class NotificationStaleReplyTest {
             guestScope?.cancel()
             guest = null
             guestScope = null
-            AppGraph.connection.startHosting(port = 0, bindHost = "127.0.0.1")
+            appGraph.connection.startHosting(port = 0, bindHost = "127.0.0.1")
         }
-        val payload = withTimeoutOrNull(15_000) { AppGraph.connection.pairing.first { it != null } }
+        val payload = withTimeoutOrNull(15_000) { appGraph.connection.pairing.first { it != null } }
         check(payload != null) { "Test room was not created" }
         val room = RoomId.of(payload)
-        val sessionId = checkNotNull(AppGraph.connection.sessionInstanceId.value) {
+        val sessionId = checkNotNull(appGraph.connection.sessionInstanceId.value) {
             "Test room has no session instance id"
         }
         withContext(Dispatchers.Main) {
-            AppGraph.chat.switchRoom(room)
-            AppGraph.chat.activateRoom()
+            appGraph.chat.switchRoom(room)
+            appGraph.chat.activateRoom()
         }
         if (connectGuest) connectLoopbackGuest(payload)
         withTimeout(10_000) {
-            while (AppGraph.chat.send("fixture ready") == null) delay(50)
+            while (appGraph.chat.send("fixture ready") == null) delay(50)
         }
         return TestRoom(room, sessionId)
     }
@@ -172,13 +172,13 @@ class NotificationStaleReplyTest {
         guest = manager
         withContext(Dispatchers.Main) { manager.joinAt(payload, "127.0.0.1") }
         withTimeout(20_000) {
-            while (AppGraph.connection.status.value != ConnectionStatus.Connected) {
+            while (appGraph.connection.status.value != ConnectionStatus.Connected) {
                 check(manager.status.value != ConnectionStatus.Failed) {
                     "Loopback guest failed to connect: ${manager.error.value}"
                 }
-                val request = AppGraph.connection.joinRequest.value
+                val request = appGraph.connection.joinRequest.value
                 if (request != null) {
-                    withContext(Dispatchers.Main) { AppGraph.connection.approveJoin(request, true) }
+                    withContext(Dispatchers.Main) { appGraph.connection.approveJoin(request, true) }
                     delay(100)
                 } else {
                     delay(50)
@@ -186,7 +186,7 @@ class NotificationStaleReplyTest {
             }
         }
         withTimeout(10_000) {
-            while (!AppGraph.chat.isChatReady()) delay(50)
+            while (!appGraph.chat.isChatReady()) delay(50)
         }
     }
 

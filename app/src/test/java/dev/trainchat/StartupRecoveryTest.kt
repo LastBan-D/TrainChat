@@ -7,7 +7,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
-import dev.trainchat.di.AppGraph
+import dev.trainchat.di.appGraph
 import org.junit.After
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -28,18 +28,18 @@ class StartupRecoveryTest {
 
     @Before
     fun resetGraph() {
-        AppGraph.resetForTests()
+        appGraph.resetForTests()
     }
 
     @After
     fun tearDown() {
-        AppGraph.resetForTests()
+        appGraph.resetForTests()
     }
 
     @Test
     fun keystoreFailureOnBothStartupAttemptsShowsRetryAndLaterOpensHome() {
         var attempts = 0
-        AppGraph.initAttemptHook = {
+        appGraph.initAttemptHook = {
             attempts += 1
             if (attempts <= 2) error("injected keystore failure")
         }
@@ -56,9 +56,9 @@ class StartupRecoveryTest {
             composeTestRule.onNodeWithText(title).assertIsDisplayed()
 
             composeTestRule.onNodeWithText(retry).performClick()
-            composeTestRule.waitUntil(timeoutMillis = 10_000) { AppGraph.isInitialized }
+            composeTestRule.waitUntil(timeoutMillis = 10_000) { appGraph.isInitialized }
             composeTestRule.waitForIdle()
-            assertTrue(AppGraph.isInitialized)
+            assertTrue(appGraph.isInitialized)
             composeTestRule.onNodeWithText(homeText).assertIsDisplayed()
         } finally {
             scenario.close()

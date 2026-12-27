@@ -17,13 +17,14 @@ import kotlinx.coroutines.launch
  *   любой onResume, пока сообщение остаётся непрочитанным.
  */
 class ChatNotificationCoordinator(
-    private val context: Context,
+    context: Context,
     private val repository: ChatNotificationState,
     private val scope: CoroutineScope,
     private val peerName: () -> String? = { null },
     private val processToken: String,
     private val sessionInstanceId: () -> String? = { null },
 ) {
+    private val context = context.applicationContext
 
     @Volatile
     private var appVisible = true

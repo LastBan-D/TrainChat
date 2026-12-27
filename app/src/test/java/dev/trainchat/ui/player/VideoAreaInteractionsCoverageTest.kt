@@ -60,8 +60,8 @@ class VideoAreaInteractionsCoverageTest {
 
     @Before
     fun setUp() {
-        ticker.positionMs.value = 0L
-        ticker.durationMs.value = 0L
+        ticker.positionMs.longValue = 0L
+        ticker.durationMs.longValue = 0L
         ticker.isPlaying.value = false
         ticker.isBuffering.value = false
         ticker.syncErrorMs.value = null
@@ -171,8 +171,8 @@ class VideoAreaInteractionsCoverageTest {
     @Test
     fun `double taps seek by side and clamp to duration boundaries`() {
         val seeks = mutableListOf<Long>()
-        ticker.positionMs.value = 25_000L
-        ticker.durationMs.value = 30_000L
+        ticker.positionMs.longValue = 25_000L
+        ticker.durationMs.longValue = 30_000L
         render(uri = Uri.parse("content://movie/1"), controlsVisible = false, onSeek = { seeks += it })
 
         compose.onRoot().performTouchInput {
@@ -181,7 +181,7 @@ class VideoAreaInteractionsCoverageTest {
         compose.waitForIdle()
         assertEquals(listOf(30_000L), seeks)
 
-        ticker.positionMs.value = 5_000L
+        ticker.positionMs.longValue = 5_000L
         compose.waitForIdle()
         compose.onRoot().performTouchInput {
             doubleClick(Offset(width * 0.25f, width * 9f / 32f))
@@ -189,8 +189,8 @@ class VideoAreaInteractionsCoverageTest {
         compose.waitForIdle()
         assertEquals(listOf(30_000L, 0L), seeks)
 
-        ticker.positionMs.value = 1_000L
-        ticker.durationMs.value = 0L
+        ticker.positionMs.longValue = 1_000L
+        ticker.durationMs.longValue = 0L
         compose.waitForIdle()
         compose.onRoot().performTouchInput {
             doubleClick(Offset(width * 0.75f, width * 9f / 32f))
@@ -203,8 +203,8 @@ class VideoAreaInteractionsCoverageTest {
     fun `controls expose pause back forward and slider actions`() {
         val seeks = mutableListOf<Long>()
         var toggles = 0
-        ticker.positionMs.value = 25_000L
-        ticker.durationMs.value = 60_000L
+        ticker.positionMs.longValue = 25_000L
+        ticker.durationMs.longValue = 60_000L
         ticker.isPlaying.value = true
         render(
             uri = Uri.parse("content://movie/1"),
@@ -221,12 +221,12 @@ class VideoAreaInteractionsCoverageTest {
         compose.onNodeWithText(str(R.string.player_seek_back)).performClick()
         assertEquals(15_000L, seeks.last())
 
-        ticker.positionMs.value = 5_000L
+        ticker.positionMs.longValue = 5_000L
         compose.waitForIdle()
         compose.onNodeWithText(str(R.string.player_seek_back)).performClick()
         assertEquals(0L, seeks.last())
 
-        ticker.positionMs.value = 25_000L
+        ticker.positionMs.longValue = 25_000L
         compose.waitForIdle()
         compose.onNodeWithText(str(R.string.player_seek_forward)).performClick()
         assertEquals(35_000L, seeks.last())
@@ -252,8 +252,8 @@ class VideoAreaInteractionsCoverageTest {
     fun `zero duration disables slider and shows play action`() {
         var toggles = 0
         val seeks = mutableListOf<Long>()
-        ticker.durationMs.value = 0L
-        ticker.positionMs.value = 0L
+        ticker.durationMs.longValue = 0L
+        ticker.positionMs.longValue = 0L
         ticker.isPlaying.value = false
         render(
             uri = Uri.parse("content://movie/1"),

@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import androidx.annotation.VisibleForTesting
 import androidx.core.net.toUri
+import dev.trainchat.data.commitChanges
 import dev.trainchat.proto.MediaInfo
 import java.util.Locale
 import kotlinx.coroutines.CompletableDeferred
@@ -52,11 +53,13 @@ data class LibraryMovie(
  * При слиянии приоритет у MediaStore-URI: он читается по обычному
  * runtime-разрешению и не зависит от выданного SAF-гранта.
  */
-object MediaLibraryStore {
+class MediaLibraryStore internal constructor() {
 
-    private const val PREFS = "trainchat_library"
-    private const val KEY = "movies_json"
-    private const val MAX_ITEMS = 100
+    private companion object {
+        private const val PREFS = "trainchat_library"
+        private const val KEY = "movies_json"
+        private const val MAX_ITEMS = 100
+    }
 
     private val json = Json { ignoreUnknownKeys = true }
     private lateinit var appContext: Context
@@ -134,9 +137,7 @@ object MediaLibraryStore {
             for (snapshot in persistQueue) {
                 runCatching {
                     appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-                        .edit()
-                        .putString(KEY, json.encodeToString(snapshot))
-                        .commit()
+                        .commitChanges { putString(KEY, json.encodeToString(snapshot)) }
                 }
             }
         }
@@ -534,3 +535,6 @@ internal fun releasePersistableUriGrant(uri: String?, release: (Uri, Int) -> Uni
         // Android may already have revoked the picker grant.
     }
 }
+
+/** Shared process instance. */
+val mediaLibraryStore = MediaLibraryStore()

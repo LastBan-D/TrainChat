@@ -195,7 +195,8 @@ class VirtualPhonesIntegrationTest {
         hostChat.sendImage("Ф".repeat(90_000), caption = "фото")
         runCurrent()
         assertTrue(
-            "фото должно собраться: ${guestChat.messages.value.map { it.imageBase64?.length }}, незавершённых: ${guestChat.pendingImageCount()}",
+            "фото должно собраться: ${guestChat.messages.value.map { it.imageBase64?.length }}, " +
+                "незавершённых: ${guestChat.pendingImageCount()}",
             guestChat.messages.value.any { it.imageBase64 != null },
         )
         val photo = guestChat.messages.value.first { it.imageBase64 != null }

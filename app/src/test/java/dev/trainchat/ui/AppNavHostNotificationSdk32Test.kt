@@ -11,9 +11,9 @@ import dev.trainchat.R
 import dev.trainchat.connect.ConnectionStatus
 import dev.trainchat.data.InstallTokenCipher
 import dev.trainchat.data.SettingsStore
-import dev.trainchat.di.AppGraph
-import dev.trainchat.media.MediaLibraryStore
+import dev.trainchat.di.appGraph
 import dev.trainchat.media.MovieSelectionStore
+import dev.trainchat.media.mediaLibraryStore
 import dev.trainchat.ui.theme.TrainChatTheme
 import javax.crypto.spec.SecretKeySpec
 import org.junit.After
@@ -38,22 +38,22 @@ class AppNavHostNotificationSdk32Test {
 
     @Before
     fun setUp() {
-        AppGraph.resetForTests()
+        appGraph.resetForTests()
         InstallTokenCipher.setKeySourceForTesting {
             SecretKeySpec(ByteArray(32) { it.toByte() }, "AES")
         }
         context.getSharedPreferences("trainchat", Context.MODE_PRIVATE).edit().clear().commit()
-        MediaLibraryStore.resetForTests()
-        MediaLibraryStore.init(context)
+        mediaLibraryStore.resetForTests()
+        mediaLibraryStore.init(context)
         MovieSelectionStore.clear()
-        AppGraph.init(context)
+        appGraph.init(context)
         SettingsStore.notificationPermissionAsked = false
     }
 
     @After
     fun tearDown() {
-        AppGraph.resetForTests()
-        MediaLibraryStore.resetForTests()
+        appGraph.resetForTests()
+        mediaLibraryStore.resetForTests()
         MovieSelectionStore.clear()
         context.getSharedPreferences("trainchat", Context.MODE_PRIVATE).edit().clear().commit()
     }
@@ -66,7 +66,7 @@ class AppNavHostNotificationSdk32Test {
         compose.waitForIdle()
         compose.onNodeWithText(str(R.string.home_tagline)).assertExists()
 
-        AppGraph.connection.setStatusForTest(ConnectionStatus.Connected)
+        appGraph.connection.setStatusForTest(ConnectionStatus.Connected)
         compose.waitForIdle()
         compose.onAllNodesWithText(str(R.string.notifications_permission_title)).assertCountEquals(0)
     }

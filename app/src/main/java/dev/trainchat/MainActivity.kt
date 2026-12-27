@@ -23,7 +23,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
-import dev.trainchat.di.AppGraph
+import dev.trainchat.di.appGraph
 import dev.trainchat.diag.DiagnosticsLog
 import dev.trainchat.ui.AppNavHost
 import dev.trainchat.ui.theme.TrainChatTheme
@@ -65,13 +65,13 @@ class MainActivity : ComponentActivity() {
             val ready = (application as? TrainChatApplication)?.ensureStarted() ?: tryInit()
             started = ready
             if (ready && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
-                AppGraph.setAppVisible(true)
-                AppGraph.refreshSessionNotification()
+                appGraph.setAppVisible(true)
+                appGraph.refreshSessionNotification()
             }
         }
     }
 
-    private fun tryInit(): Boolean = runCatching { AppGraph.init(applicationContext) }
+    private fun tryInit(): Boolean = runCatching { appGraph.init(applicationContext) }
         .onFailure { DiagnosticsLog.add("init: ${it.message ?: it::class.simpleName}") }
         .isSuccess
 
@@ -95,19 +95,19 @@ class MainActivity : ComponentActivity() {
             intent.removeExtra(EXTRA_OPEN_CHAT)
             if (!openChatConsumed) {
                 openChatConsumed = true
-                AppGraph.requestOpenChat()
+                appGraph.requestOpenChat()
             }
         }
     }
 
     override fun onResume() {
         super.onResume()
-        AppGraph.setAppVisible(true)
-        AppGraph.refreshSessionNotification()
+        appGraph.setAppVisible(true)
+        appGraph.refreshSessionNotification()
     }
 
     override fun onPause() {
-        AppGraph.setAppVisible(false)
+        appGraph.setAppVisible(false)
         super.onPause()
     }
 

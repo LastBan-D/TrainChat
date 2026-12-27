@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.List
@@ -138,105 +139,7 @@ fun HomeScreen(
             }
         }
 
-        if (movieUri != null) {
-            item {
-                TcSectionHeader(
-                    title = stringResource(R.string.home_now_watching),
-                    actionLabel = stringResource(R.string.home_to_library),
-                    onAction = onLibrary,
-                )
-            }
-            item {
-                Card(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable(onClick = onWatch),
-                    shape = RoundedCornerShape(20.dp),
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceVariant,
-                    ),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(64.dp)
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(MaterialTheme.colorScheme.primaryContainer),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.PlayArrow,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                modifier = Modifier.size(30.dp),
-                            )
-                        }
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = movieName ?: stringResource(R.string.home_no_movie),
-                                style = MaterialTheme.typography.titleMedium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            val meta = listOfNotNull(
-                                formatDuration(movieInfo?.durationMs, LocalResources.current.configuration.locales[0]),
-                                formatFileSize(LocalResources.current, movieInfo?.sizeBytes),
-                            ).joinToString(" · ")
-                            if (meta.isNotBlank()) {
-                                Text(
-                                    text = meta,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                        }
-                        Button(
-                            onClick = onWatch,
-                            modifier = Modifier.height(40.dp),
-                        ) {
-                            Text(stringResource(R.string.common_watch))
-                        }
-                    }
-                }
-            }
-        } else {
-            item {
-                TcSectionHeader(title = stringResource(R.string.common_library))
-            }
-            item {
-                Card(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable(onClick = onLibrary),
-                    shape = RoundedCornerShape(20.dp),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(16.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.List,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(stringResource(R.string.common_choose_movie), style = MaterialTheme.typography.titleMedium)
-                            Text(
-                                stringResource(R.string.home_file_on_both),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        Text("›", modifier = Modifier.clearAndSetSemantics { }, style = MaterialTheme.typography.headlineMedium)
-                    }
-                }
-            }
-        }
+        movieSection(movieUri != null, movieName, movieInfo, onLibrary, onWatch)
     }
 
     if (showStartSheet) {
@@ -331,7 +234,7 @@ private fun HomeHeroCard(
                     isConnected -> {
                         Button(onClick = onWatch) { Text(stringResource(R.string.action_open_player)) }
                         FilledTonalButton(onClick = onOpenChat) {
-                            Text(if (unread > 0) stringResource(R.string.common_chat_unread, unread) else stringResource(R.string.common_chat))
+                            Text(chatTitle(unread))
                         }
                     }
                     status == ConnectionStatus.Idle -> {
@@ -340,6 +243,114 @@ private fun HomeHeroCard(
                     else -> {
                         Button(onClick = onRooms) { Text(stringResource(R.string.common_open_room)) }
                     }
+                }
+            }
+        }
+    }
+}
+
+private fun LazyListScope.movieSection(
+    hasMovie: Boolean,
+    movieName: String?,
+    movieInfo: dev.trainchat.proto.MediaInfo?,
+    onLibrary: () -> Unit,
+    onWatch: () -> Unit,
+) {
+    if (hasMovie) {
+        item {
+            TcSectionHeader(
+                title = stringResource(R.string.home_now_watching),
+                actionLabel = stringResource(R.string.home_to_library),
+                onAction = onLibrary,
+            )
+        }
+        item {
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onWatch),
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                ),
+            ) {
+                Row(
+                    modifier = Modifier.padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(64.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(MaterialTheme.colorScheme.primaryContainer),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.PlayArrow,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.size(30.dp),
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = movieName ?: stringResource(R.string.home_no_movie),
+                            style = MaterialTheme.typography.titleMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        val meta = listOfNotNull(
+                            formatDuration(movieInfo?.durationMs, LocalResources.current.configuration.locales[0]),
+                            formatFileSize(LocalResources.current, movieInfo?.sizeBytes),
+                        ).joinToString(" · ")
+                        if (meta.isNotBlank()) {
+                            Text(
+                                text = meta,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    Button(
+                        onClick = onWatch,
+                        modifier = Modifier.height(40.dp),
+                    ) {
+                        Text(stringResource(R.string.common_watch))
+                    }
+                }
+            }
+        }
+    } else {
+        item {
+            TcSectionHeader(title = stringResource(R.string.common_library))
+        }
+        item {
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onLibrary),
+                shape = RoundedCornerShape(20.dp),
+            ) {
+                Row(
+                    modifier = Modifier.padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.List,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(stringResource(R.string.common_choose_movie), style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            stringResource(R.string.home_file_on_both),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Text("›", modifier = Modifier.clearAndSetSemantics { }, style = MaterialTheme.typography.headlineMedium)
                 }
             }
         }

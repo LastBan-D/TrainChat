@@ -509,7 +509,7 @@ class SyncEngineTest {
         runCurrent()
         assertTrue("до реконнекта пинг должен уйти", transport.sent.any { it is Ping })
 
-        // Разрыв связи: AppGraph вызывает stop(), затем start().
+        // Разрыв связи: appGraph вызывает stop(), затем start().
         engine.stop()
         val before = transport.sent.count { it is Ping }
         engine.start()

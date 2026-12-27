@@ -20,8 +20,8 @@ import androidx.compose.ui.test.performTextReplacement
 import androidx.test.core.app.ApplicationProvider
 import dev.trainchat.R
 import dev.trainchat.media.LibraryMovie
-import dev.trainchat.media.MediaLibraryStore
 import dev.trainchat.media.MovieSelectionStore
+import dev.trainchat.media.mediaLibraryStore
 import dev.trainchat.proto.MediaInfo
 import dev.trainchat.ui.FakeConnectionStateView
 import dev.trainchat.ui.initCoverageUiEnvironment
@@ -63,7 +63,7 @@ class LibraryScreenBranchesTest {
 
     @After
     fun tearDown() {
-        MediaLibraryStore.resetForTests()
+        mediaLibraryStore.resetForTests()
         MovieSelectionStore.clear()
         resetCoverageUiEnvironment()
     }
@@ -121,7 +121,7 @@ class LibraryScreenBranchesTest {
             contentRevision = "rev1",
         )
         val lost = movie(uri = "content://movie/2", name = "Призрак", addedAt = 200L, accessLost = true)
-        MediaLibraryStore.addAll(listOf(selected, lost))
+        mediaLibraryStore.addAll(listOf(selected, lost))
         MovieSelectionStore.select(Uri.parse(selected.uri), selected.name, null, "rev1")
 
         var syncUri: Uri? = null
@@ -194,7 +194,7 @@ class LibraryScreenBranchesTest {
             contentRevision = "rev1",
         )
         val lost = movie(uri = "content://movie/2", name = "Призрак", addedAt = 200L, accessLost = true)
-        MediaLibraryStore.addAll(listOf(accessible, lost))
+        mediaLibraryStore.addAll(listOf(accessible, lost))
         var selectedUri: Uri? = null
         var selectedName: String? = null
         var selectedInfo: MediaInfo? = null
@@ -273,7 +273,7 @@ class LibraryScreenBranchesTest {
             sha256 = "match-sha",
             contentRevision = "rev9",
         )
-        MediaLibraryStore.addAll(listOf(matching))
+        mediaLibraryStore.addAll(listOf(matching))
         var selectedUri: Uri? = null
         val holder = LibraryStateHolder(
             FakeConnectionStateView(),
@@ -299,7 +299,7 @@ class LibraryScreenBranchesTest {
             sha256 = "match-sha",
             contentRevision = "rev9",
         )
-        MediaLibraryStore.addAll(listOf(matching))
+        mediaLibraryStore.addAll(listOf(matching))
         var selectedUri: Uri? = null
         var selectedName: String? = null
         var selectedInfo: MediaInfo? = null
@@ -424,7 +424,7 @@ class LibraryScreenBranchesTest {
 
     @Test
     fun `search filtering exposes reset and duplicate entries sort by recency`() {
-        MediaLibraryStore.addAll(
+        mediaLibraryStore.addAll(
             listOf(
                 movie(uri = "content://movie/1", name = "Старый фильм", addedAt = 100L),
                 movie(uri = "content://movie/2", name = "Новый фильм", addedAt = 300L),

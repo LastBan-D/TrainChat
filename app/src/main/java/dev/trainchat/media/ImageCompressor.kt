@@ -6,6 +6,7 @@ import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.net.Uri
 import android.util.Base64
+import androidx.core.graphics.scale
 import androidx.exifinterface.media.ExifInterface
 import java.io.ByteArrayOutputStream
 import kotlin.math.min
@@ -28,6 +29,11 @@ object ImageCompressor {
         maxSide: Int = 1600,
         maxBytes: Int = 180_000,
     ): String? {
+        val decoded = decodeSampled(context, uri, maxSide) ?: return null
+        return compress(context, uri, decoded, maxSide, maxBytes)
+    }
+
+    private fun decodeSampled(context: Context, uri: Uri, maxSide: Int): Bitmap? {
         val resolver = context.contentResolver
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         try {
@@ -42,7 +48,7 @@ object ImageCompressor {
         if (bounds.outWidth.toLong() * bounds.outHeight > MAX_SOURCE_PIXELS) return null
 
         val sample = sampleSize(bounds.outWidth, bounds.outHeight, maxSide)
-        val decoded = runCatching {
+        return runCatching {
             resolver.openInputStream(uri)?.use {
                 BitmapFactory.decodeStream(
                     it,
@@ -50,16 +56,17 @@ object ImageCompressor {
                     BitmapFactory.Options().apply { inSampleSize = sample },
                 )
             }
-        }.getOrNull() ?: return null
+        }.getOrNull()
+    }
 
+    private fun compress(context: Context, uri: Uri, decoded: Bitmap, maxSide: Int, maxBytes: Int): String? {
         var oriented = decoded
         var scaled = decoded
         try {
             oriented = applyOrientation(context, uri, decoded)
             val scale = min(1f, maxSide.toFloat() / maxOf(oriented.width, oriented.height, 1))
             scaled = if (scale < 1f) {
-                Bitmap.createScaledBitmap(
-                    oriented,
+                oriented.scale(
                     (oriented.width * scale).toInt().coerceAtLeast(1),
                     (oriented.height * scale).toInt().coerceAtLeast(1),
                     true,
@@ -70,8 +77,7 @@ object ImageCompressor {
             while (true) {
                 encodeWithinBudget(scaled, maxBytes)?.let { return it }
                 if (scaled.width == 1 && scaled.height == 1) return null
-                val smaller = Bitmap.createScaledBitmap(
-                    scaled,
+                val smaller = scaled.scale(
                     (scaled.width / 2).coerceAtLeast(1),
                     (scaled.height / 2).coerceAtLeast(1),
                     true,

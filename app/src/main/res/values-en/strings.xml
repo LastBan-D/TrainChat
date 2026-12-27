@@ -6,7 +6,7 @@
     <string name="common_close">Close</string>
     <string name="common_retry">Try again</string>
     <string name="common_chat">Chat</string>
-    <string name="common_chat_unread">Chat · %1$d unread</string>
+    <string name="common_chat_unread">Chat · Unread: %1$d</string>
     <string name="common_message">Message</string>
     <string name="common_no_messages">No messages yet</string>
     <string name="common_peer">Peer</string>
@@ -135,8 +135,6 @@
     <string name="chat_photo_failed">Failed to prepare or send photo.</string>
     <plurals name="chat_delivery_failed">
         <item quantity="one">Not delivered to %1$d room participant.</item>
-        <item quantity="few">Not delivered to %1$d room participants.</item>
-        <item quantity="many">Not delivered to %1$d room participants.</item>
         <item quantity="other">Not delivered to %1$d room participants.</item>
     </plurals>
     <string name="chat_limits_hint">Each room keeps its history until you delete it</string>
@@ -175,12 +173,12 @@
     <string name="join_history_warning">Messages are stored separately for each room.</string>
     <string name="join_hotspot_room">Room with local Wi-Fi hotspot</string>
     <string name="join_shared_wifi">Shared Wi-Fi network</string>
-    <string name="join_reconnecting">Reestablishing connection...</string>
-    <string name="join_searching">We look for a device and connect...</string>
+    <string name="join_reconnecting">Reestablishing connection…</string>
+    <string name="join_searching">We look for a device and connect…</string>
     <string name="join_wifi_prompt">If the system asks you to connect to Wi-Fi, confirm it.</string>
     <string name="join_wifi_permission_title">Requires Wi-Fi access</string>
     <string name="join_wifi_permission_body">The application connects to the local network via Nearby Wi-Fi. Without permission, the guest will not be able to enter the room.</string>
-    <string name="join_checking_permissions">Checking permissions...</string>
+    <string name="join_checking_permissions">Checking permissions…</string>
     <string name="join_scan_hint">Point the camera at the presenter\'s QR code</string>
     <string name="join_show_advanced">Other connection methods</string>
     <string name="join_hide_advanced">Hide additional methods</string>
@@ -266,15 +264,13 @@
     <string name="lib_empty_title">The library is empty</string>
     <plurals name="lib_video_count">
         <item quantity="one">%1$d video</item>
-        <item quantity="few">%1$d videos</item>
-        <item quantity="many">%1$d videos</item>
         <item quantity="other">%1$d videos</item>
     </plurals>
     <string name="lib_scan">Scan</string>
     <string name="lib_error_not_found">No videos found. Add the file manually.</string>
     <string name="lib_error_no_permission">No access to videos. Allow media access.</string>
-    <string name="lib_loading_scanning">Looking for a video in memory...</string>
-    <string name="lib_loading_probe">Checking the file...</string>
+    <string name="lib_loading_scanning">Looking for a video in memory…</string>
+    <string name="lib_loading_probe">Checking the file…</string>
     <string name="lib_empty_message">Add videos manually or search for files in your device memory.</string>
     <string name="lib_recent">Recently</string>
     <string name="settings_section_sound">Sound</string>

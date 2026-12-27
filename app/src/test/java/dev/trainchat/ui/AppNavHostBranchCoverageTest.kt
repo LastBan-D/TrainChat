@@ -38,11 +38,11 @@ import dev.trainchat.data.RoomHistoryCipher
 import dev.trainchat.data.RoomHistoryIssue
 import dev.trainchat.data.RoomHistoryRepository
 import dev.trainchat.data.SettingsStore
-import dev.trainchat.di.AppGraph
+import dev.trainchat.di.appGraph
 import dev.trainchat.media.LibraryMovie
-import dev.trainchat.media.MediaLibraryStore
 import dev.trainchat.media.MovieSelectionStore
 import dev.trainchat.media.PlaybackController
+import dev.trainchat.media.mediaLibraryStore
 import dev.trainchat.proto.DeviceInfo
 import dev.trainchat.proto.Role
 import dev.trainchat.ui.theme.TrainChatTheme
@@ -111,7 +111,7 @@ class AppNavHostBranchCoverageTest {
 
     @Before
     fun setUp() {
-        AppGraph.resetForTests()
+        appGraph.resetForTests()
         playerInstanceField.set(null, coverageFakeExoPlayer())
         InstallTokenCipher.setKeySourceForTesting {
             SecretKeySpec(ByteArray(32) { it.toByte() }, "AES")
@@ -121,12 +121,12 @@ class AppNavHostBranchCoverageTest {
         File(context.filesDir, "chat-history").deleteRecursively()
         File(context.filesDir, "history.enc").delete()
         cleanupRoomHistoryFiles()
-        MediaLibraryStore.resetForTests()
-        MediaLibraryStore.init(context)
+        mediaLibraryStore.resetForTests()
+        mediaLibraryStore.init(context)
         MovieSelectionStore.clear()
         RoomHistoryRepository.resetForTests(cipher)
         RoomHistoryRepository.init(context)
-        AppGraph.init(context)
+        appGraph.init(context)
         registry = RecordingRegistry()
         shadowOf(application).denyPermissions(Manifest.permission.POST_NOTIFICATIONS)
         // Non-notification scenarios opt out of the rationale dialog; permission tests reset it.
@@ -137,9 +137,9 @@ class AppNavHostBranchCoverageTest {
     @After
     fun tearDown() {
         resetPlayerState()
-        AppGraph.resetForTests()
+        appGraph.resetForTests()
         PlaybackController.release()
-        MediaLibraryStore.resetForTests()
+        mediaLibraryStore.resetForTests()
         MovieSelectionStore.clear()
         cleanupRoomHistoryFiles()
         RoomHistoryRepository.resetForTests(PassThroughCipher())
@@ -203,16 +203,16 @@ class AppNavHostBranchCoverageTest {
     private fun activateRoom(payload: PairingPayload = payload()) {
         val lastPayloadField = ConnectionManager::class.java.getDeclaredField("_lastPayload").apply { isAccessible = true }
         @Suppress("UNCHECKED_CAST")
-        (lastPayloadField.get(AppGraph.connection) as MutableStateFlow<PairingPayload?>).value = payload
-        AppGraph.connection.setStatusForTest(ConnectionStatus.Connected)
-        runBlocking { AppGraph.chat.switchRoom(RoomId.of(payload)) }
+        (lastPayloadField.get(appGraph.connection) as MutableStateFlow<PairingPayload?>).value = payload
+        appGraph.connection.setStatusForTest(ConnectionStatus.Connected)
+        runBlocking { appGraph.chat.switchRoom(RoomId.of(payload)) }
         shadowOf(Looper.getMainLooper()).idle()
     }
 
     @Suppress("UNCHECKED_CAST")
     private fun setChatIssue(issue: HistoryIssue?) {
         val historyField = ChatRepository::class.java.getDeclaredField("history").apply { isAccessible = true }
-        val history = historyField.get(AppGraph.chat)
+        val history = historyField.get(appGraph.chat)
         val issueField = history.javaClass.getDeclaredField("_issue").apply { isAccessible = true }
         (issueField.get(history) as MutableStateFlow<HistoryIssue?>).value = issue
     }
@@ -226,7 +226,7 @@ class AppNavHostBranchCoverageTest {
     private fun emitJoinRequest(peerName: String): JoinRequest {
         val request = JoinRequest(DeviceInfo(role = Role.GUEST, name = peerName))
         val approvalField = ConnectionManager::class.java.getDeclaredField("peerApproval").apply { isAccessible = true }
-        val approval = approvalField.get(AppGraph.connection)
+        val approval = approvalField.get(appGraph.connection)
 
         @Suppress("UNCHECKED_CAST")
         val requestFlow = approval.javaClass.getDeclaredField("request").apply { isAccessible = true }
@@ -237,7 +237,7 @@ class AppNavHostBranchCoverageTest {
 
     private fun attachJoinDecision(request: JoinRequest): CompletableDeferred<Boolean> {
         val approvalField = ConnectionManager::class.java.getDeclaredField("peerApproval").apply { isAccessible = true }
-        val approval = approvalField.get(AppGraph.connection)
+        val approval = approvalField.get(appGraph.connection)
         val pending = CompletableDeferred<Boolean>()
         approval.javaClass.getDeclaredField("pending").apply { isAccessible = true }.set(approval, pending)
         approval.javaClass.getDeclaredField("pendingRequest").apply { isAccessible = true }.set(approval, request)
@@ -269,7 +269,7 @@ class AppNavHostBranchCoverageTest {
         compose.onNodeWithText(str(R.string.lib_empty_title)).assertIsDisplayed()
 
         openTab(str(R.string.common_home))
-        AppGraph.connection.setStatusForTest(ConnectionStatus.Connected)
+        appGraph.connection.setStatusForTest(ConnectionStatus.Connected)
         compose.waitForIdle()
         clickText(str(R.string.action_open_player))
         compose.onNodeWithContentDescription(str(R.string.common_more)).assertIsDisplayed()
@@ -287,12 +287,12 @@ class AppNavHostBranchCoverageTest {
     @Test
     fun `home open room and rooms watch chat callbacks navigate`() {
         launchApp()
-        AppGraph.connection.setStatusForTest(ConnectionStatus.Hosting)
+        appGraph.connection.setStatusForTest(ConnectionStatus.Hosting)
         compose.waitForIdle()
         clickText(str(R.string.common_open_room))
         compose.onNodeWithText(str(R.string.rooms_subtitle)).assertIsDisplayed()
 
-        AppGraph.connection.setStatusForTest(ConnectionStatus.Connected)
+        appGraph.connection.setStatusForTest(ConnectionStatus.Connected)
         compose.waitForIdle()
         clickText(str(R.string.common_watch))
         compose.onNodeWithContentDescription(str(R.string.common_more)).assertIsDisplayed()
@@ -338,7 +338,7 @@ class AppNavHostBranchCoverageTest {
     @Test
     fun `player menu fullscreen hides and restores history banner and opens settings`() {
         launchApp()
-        AppGraph.connection.setStatusForTest(ConnectionStatus.Connected)
+        appGraph.connection.setStatusForTest(ConnectionStatus.Connected)
         compose.waitForIdle()
         clickText(str(R.string.action_open_player))
         compose.onNodeWithContentDescription(str(R.string.common_more)).assertIsDisplayed()
@@ -365,7 +365,7 @@ class AppNavHostBranchCoverageTest {
     @Test
     fun `player menu diagnostics and library navigate and diagnostics back returns to player`() {
         launchApp()
-        AppGraph.connection.setStatusForTest(ConnectionStatus.Connected)
+        appGraph.connection.setStatusForTest(ConnectionStatus.Connected)
         compose.waitForIdle()
         clickText(str(R.string.action_open_player))
 
@@ -380,7 +380,7 @@ class AppNavHostBranchCoverageTest {
         compose.waitForIdle()
         clickPopupText(str(R.string.common_open_library))
         compose.onNodeWithText(str(R.string.lib_empty_title)).assertIsDisplayed()
-        MediaLibraryStore.add(LibraryMovie("content://media/external/video/media/7", "Clip"))
+        mediaLibraryStore.add(LibraryMovie("content://media/external/video/media/7", "Clip"))
         compose.onNodeWithText("Clip").assertIsDisplayed().performClick()
         compose.waitForIdle()
         clickText(str(R.string.common_back))
@@ -406,7 +406,7 @@ class AppNavHostBranchCoverageTest {
     @Test
     fun `library movie click opens player`() {
         launchApp()
-        MediaLibraryStore.addAll(
+        mediaLibraryStore.addAll(
             listOf(
                 LibraryMovie(
                     uri = "content://media/external/video/media/1",
@@ -429,7 +429,7 @@ class AppNavHostBranchCoverageTest {
         launchApp()
         clickText(str(R.string.common_start))
         clickText(str(R.string.common_join_room))
-        AppGraph.connection.setStatusForTest(ConnectionStatus.Connected)
+        appGraph.connection.setStatusForTest(ConnectionStatus.Connected)
         compose.waitForIdle()
 
         clickText(str(R.string.common_watch))
@@ -450,11 +450,11 @@ class AppNavHostBranchCoverageTest {
     @Test
     fun `notification open chat navigates when session is ready and consumes tick`() {
         activateRoom()
-        assertTrue(AppGraph.isChatSessionReady())
+        assertTrue(appGraph.isChatSessionReady())
         launchApp()
-        AppGraph.requestOpenChat()
+        appGraph.requestOpenChat()
         compose.waitForIdle()
-        assertEquals(0, AppGraph.openChatEvents.value)
+        assertEquals(0, appGraph.openChatEvents.value)
         compose.onNodeWithText(str(R.string.chat_empty_title)).assertIsDisplayed()
     }
 
@@ -464,15 +464,15 @@ class AppNavHostBranchCoverageTest {
         openTab(str(R.string.common_library))
         compose.onNodeWithText(str(R.string.lib_empty_title)).assertIsDisplayed()
 
-        AppGraph.requestOpenChat()
+        appGraph.requestOpenChat()
         compose.waitForIdle()
-        assertEquals(0, AppGraph.openChatEvents.value)
-        assertFalse(AppGraph.pendingOpenChat.value)
+        assertEquals(0, appGraph.openChatEvents.value)
+        assertFalse(appGraph.pendingOpenChat.value)
         assertHome()
 
-        AppGraph.requestOpenChat()
+        appGraph.requestOpenChat()
         compose.waitForIdle()
-        assertEquals(0, AppGraph.openChatEvents.value)
+        assertEquals(0, appGraph.openChatEvents.value)
         assertHome()
     }
 
@@ -480,9 +480,9 @@ class AppNavHostBranchCoverageTest {
     fun `pending open chat opens chat when session is ready`() {
         activateRoom()
         launchApp()
-        AppGraph.markPendingOpenChat(true)
+        appGraph.markPendingOpenChat(true)
         compose.waitForIdle()
-        assertFalse(AppGraph.pendingOpenChat.value)
+        assertFalse(appGraph.pendingOpenChat.value)
         compose.onNodeWithText(str(R.string.chat_empty_title)).assertIsDisplayed()
     }
 
@@ -491,12 +491,12 @@ class AppNavHostBranchCoverageTest {
         launchApp()
         openTab(str(R.string.common_library))
         compose.onNodeWithText(str(R.string.lib_empty_title)).assertIsDisplayed()
-        AppGraph.markPendingOpenChat(true)
+        appGraph.markPendingOpenChat(true)
         compose.waitForIdle()
-        assertTrue("pending request waits while no terminal outcome arrived", AppGraph.pendingOpenChat.value)
-        AppGraph.connection.setStatusForTest(ConnectionStatus.Failed)
+        assertTrue("pending request waits while no terminal outcome arrived", appGraph.pendingOpenChat.value)
+        appGraph.connection.setStatusForTest(ConnectionStatus.Failed)
         compose.waitForIdle()
-        assertFalse(AppGraph.pendingOpenChat.value)
+        assertFalse(appGraph.pendingOpenChat.value)
         assertHome()
     }
 
@@ -504,37 +504,37 @@ class AppNavHostBranchCoverageTest {
     fun `session end on idle navigates home without toast and room closed shows toast and disconnects`() {
         launchApp()
         openTab(str(R.string.common_library))
-        AppGraph.connection.setStatusForTest(ConnectionStatus.Hosting)
+        appGraph.connection.setStatusForTest(ConnectionStatus.Hosting)
         compose.waitForIdle()
         compose.onNodeWithText(str(R.string.lib_empty_title)).assertIsDisplayed()
-        AppGraph.connection.setStatusForTest(ConnectionStatus.Idle)
+        appGraph.connection.setStatusForTest(ConnectionStatus.Idle)
         compose.waitForIdle()
         assertHome()
         assertNull(ShadowToast.getTextOfLatestToast())
 
         openTab(str(R.string.common_library))
-        AppGraph.markPendingOpenChat(true)
+        appGraph.markPendingOpenChat(true)
         compose.waitForIdle()
-        assertTrue(AppGraph.pendingOpenChat.value)
-        AppGraph.connection.setStatusForTest(ConnectionStatus.RoomClosed)
+        assertTrue(appGraph.pendingOpenChat.value)
+        appGraph.connection.setStatusForTest(ConnectionStatus.RoomClosed)
         compose.waitForIdle()
-        assertFalse(AppGraph.pendingOpenChat.value)
+        assertFalse(appGraph.pendingOpenChat.value)
         assertHome()
         assertEquals(str(R.string.toast_room_closed), ShadowToast.getTextOfLatestToast())
-        assertEquals(ConnectionStatus.Idle, AppGraph.connection.status.value)
+        assertEquals(ConnectionStatus.Idle, appGraph.connection.status.value)
     }
 
     @Test
     fun `failed session clears activity and stays on current root tab`() {
         launchApp()
         openTab(str(R.string.common_library))
-        AppGraph.connection.setStatusForTest(ConnectionStatus.Connected)
+        appGraph.connection.setStatusForTest(ConnectionStatus.Connected)
         compose.waitForIdle()
-        AppGraph.connection.setStatusForTest(ConnectionStatus.Failed)
+        appGraph.connection.setStatusForTest(ConnectionStatus.Failed)
         compose.waitForIdle()
         compose.onNodeWithText(str(R.string.lib_empty_title)).assertIsDisplayed()
         assertNull(ShadowToast.getTextOfLatestToast())
-        AppGraph.connection.setStatusForTest(ConnectionStatus.Idle)
+        appGraph.connection.setStatusForTest(ConnectionStatus.Idle)
         compose.waitForIdle()
         compose.onNodeWithText(str(R.string.lib_empty_title)).assertIsDisplayed()
     }
@@ -612,7 +612,7 @@ class AppNavHostBranchCoverageTest {
         launchApp()
         compose.onAllNodesWithText(str(R.string.notifications_permission_title)).assertCountEquals(0)
 
-        AppGraph.connection.setStatusForTest(ConnectionStatus.Connected)
+        appGraph.connection.setStatusForTest(ConnectionStatus.Connected)
         compose.waitForIdle()
         compose.onNodeWithText(str(R.string.notifications_permission_title)).assertIsDisplayed()
         compose.onNodeWithText(str(R.string.notifications_permission_body)).assertIsDisplayed()
@@ -638,7 +638,7 @@ class AppNavHostBranchCoverageTest {
     fun `notification rationale cancel closes the dialog without recording a permission request`() {
         SettingsStore.notificationPermissionAsked = false
         launchApp()
-        AppGraph.connection.setStatusForTest(ConnectionStatus.Connected)
+        appGraph.connection.setStatusForTest(ConnectionStatus.Connected)
         compose.waitForIdle()
         compose.onNodeWithText(str(R.string.notifications_permission_title)).assertIsDisplayed()
 
@@ -652,15 +652,15 @@ class AppNavHostBranchCoverageTest {
     fun `notification rationale is skipped when already asked or permission granted`() {
         SettingsStore.notificationPermissionAsked = true
         launchApp()
-        AppGraph.connection.setStatusForTest(ConnectionStatus.Connected)
+        appGraph.connection.setStatusForTest(ConnectionStatus.Connected)
         compose.waitForIdle()
         compose.onAllNodesWithText(str(R.string.notifications_permission_title)).assertCountEquals(0)
 
         SettingsStore.notificationPermissionAsked = false
         shadowOf(application).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
-        AppGraph.connection.setStatusForTest(ConnectionStatus.Idle)
+        appGraph.connection.setStatusForTest(ConnectionStatus.Idle)
         compose.waitForIdle()
-        AppGraph.connection.setStatusForTest(ConnectionStatus.Connected)
+        appGraph.connection.setStatusForTest(ConnectionStatus.Connected)
         compose.waitForIdle()
         compose.onAllNodesWithText(str(R.string.notifications_permission_title)).assertCountEquals(0)
     }

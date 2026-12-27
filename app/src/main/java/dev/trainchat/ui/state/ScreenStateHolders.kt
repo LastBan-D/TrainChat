@@ -10,9 +10,9 @@ import dev.trainchat.data.LastSession
 import dev.trainchat.data.RoomHistoryEntry
 import dev.trainchat.data.RoomHistoryRepository
 import dev.trainchat.data.SettingsStore
-import dev.trainchat.media.MediaLibraryStore
 import dev.trainchat.media.MovieSelectionStore
 import dev.trainchat.media.PlaybackController
+import dev.trainchat.media.mediaLibraryStore
 import dev.trainchat.sync.SyncEngine
 import kotlinx.coroutines.flow.StateFlow
 
@@ -100,7 +100,7 @@ class PlayerStateHolder(
     val keepScreenOn get() = SettingsStore.keepScreenOnInPlayer
 
     fun player(context: Context): ExoPlayer = PlaybackController.get(context)
-    fun markPlayed(uri: Uri) = MediaLibraryStore.markPlayed(uri)
+    fun markPlayed(uri: Uri) = mediaLibraryStore.markPlayed(uri)
     fun resumePosition(
         uri: String,
         revision: String? = contentRevision.value,
@@ -121,7 +121,7 @@ class PlayerStateHolder(
 /** Состояние и действия Join-экрана, собранные в месте создания маршрута. */
 data class JoinStateHolder(val connection: ConnectionStateView)
 
-/** Настройки экрана получают действия через holder, а не через AppGraph. */
+/** Настройки экрана получают действия через holder, а не через appGraph. */
 class SettingsStateHolder(
     private val connection: ConnectionStateView,
     private val chat: ChatRepository,

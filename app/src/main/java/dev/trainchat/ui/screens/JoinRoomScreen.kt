@@ -264,13 +264,13 @@ fun JoinRoomScreen(
                         manualIp = manualIp,
                         manualAddressAllowed = manualAddressAllowed,
                         hasPayload = currentPayload != null,
-                        fieldModifier = Modifier.scrollIntoViewOnFocus(ipRequester),
+                        modifier = Modifier.scrollIntoViewOnFocus(ipRequester),
                         onChange = { manualIp = it },
                         onJoin = { currentPayload?.let { connection.joinAt(it, manualIp) } },
                     )
                     RoomCodeForm(
                         roomCode = roomCode,
-                        fieldModifier = Modifier.scrollIntoViewOnFocus(codeRequester),
+                        modifier = Modifier.scrollIntoViewOnFocus(codeRequester),
                         onChange = { roomCode = it },
                         onJoin = {
                             runCatching { PairingPayload.decode(roomCode.trim()) }

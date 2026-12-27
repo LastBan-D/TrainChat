@@ -62,11 +62,14 @@ def validate_locales(default_xml: Path, english_xml: Path) -> list[str]:
             errors.append(f"missing {key[0]} resource: {key[1]}")
             continue
         english_text, english_quantities = english[key]
-        if default_quantities.keys() != english_quantities.keys():
+        if key[0] == "plurals" and (
+            set(default_quantities) != {"one", "few", "many", "other"}
+            or set(english_quantities) != {"one", "other"}
+        ):
             errors.append(f"plural quantities differ: {key[1]}")
             continue
         pairs = [(default_text, english_text)] if key[0] == "string" else [
-            (default_quantities[q], english_quantities[q]) for q in default_quantities
+            (default_quantities[q], english_quantities.get(q, english_quantities["other"])) for q in default_quantities
         ]
         for source, translation in pairs:
             if sorted(PLACEHOLDER.findall(source)) != sorted(PLACEHOLDER.findall(translation)):

@@ -38,8 +38,8 @@ class MediaLibraryRefreshTest {
         val resolver = context.contentResolver
         val inserted = mutableListOf<Uri>()
 
-        MediaLibraryStore.resetForTests()
-        MediaLibraryStore.init(context)
+        mediaLibraryStore.resetForTests()
+        mediaLibraryStore.init(context)
         try {
             val first = insertVideo(context, inserted, "$fixtureId/first", 1)
             val second = insertVideo(context, inserted, "$fixtureId/second", 2)
@@ -47,7 +47,7 @@ class MediaLibraryRefreshTest {
             assertTrue(MediaStoreScanner.refreshLibrary(context) { false })
 
             val uriStrings = inserted.map(Uri::toString).toSet()
-            val scanned = MediaLibraryStore.movies.value.filter { it.uri in uriStrings }
+            val scanned = mediaLibraryStore.movies.value.filter { it.uri in uriStrings }
             assertEquals(uriStrings, scanned.map { it.uri }.toSet())
             assertTrue(scanned.all { it.name == "fixture.mp4" && it.sizeBytes == 128L })
 
@@ -57,15 +57,15 @@ class MediaLibraryRefreshTest {
             assertNotEquals(firstHash, secondHash)
             assertEquals(firstHash, copyHash)
 
-            MediaLibraryStore.upsertInfo(first, null, MediaInfo(sha256 = firstHash))
-            MediaLibraryStore.upsertInfo(second, null, MediaInfo(sha256 = secondHash))
-            MediaLibraryStore.upsertInfo(copy, null, MediaInfo(sha256 = copyHash))
-            val deduped = MediaLibraryStore.movies.value.filter { it.uri in uriStrings }
+            mediaLibraryStore.upsertInfo(first, null, MediaInfo(sha256 = firstHash))
+            mediaLibraryStore.upsertInfo(second, null, MediaInfo(sha256 = secondHash))
+            mediaLibraryStore.upsertInfo(copy, null, MediaInfo(sha256 = copyHash))
+            val deduped = mediaLibraryStore.movies.value.filter { it.uri in uriStrings }
             assertEquals(2, deduped.size)
             assertEquals(setOf(firstHash, secondHash), deduped.map { it.sha256 }.toSet())
         } finally {
             inserted.forEach { resolver.delete(it, null, null) }
-            MediaLibraryStore.resetForTests()
+            mediaLibraryStore.resetForTests()
             target.deleteSharedPreferences(fixtureId)
         }
     }
@@ -80,16 +80,16 @@ class MediaLibraryRefreshTest {
         }
         val resolver = context.contentResolver
         val inserted = mutableListOf<Uri>()
-        MediaLibraryStore.resetForTests()
-        MediaLibraryStore.init(context)
+        mediaLibraryStore.resetForTests()
+        mediaLibraryStore.init(context)
         try {
             val uri = insertVideo(context, inserted, "$fixtureId/replace", 1)
             assertTrue(MediaStoreScanner.refreshLibrary(context) { false })
-            val first = MediaLibraryStore.movies.value.first { it.uri == uri.toString() }
+            val first = mediaLibraryStore.movies.value.first { it.uri == uri.toString() }
             val firstRevision = first.contentRevision
             assertTrue("provider should expose modification metadata", !firstRevision.isNullOrBlank())
             val oldHash = checkNotNull(MediaProbe.sha256(context, uri))
-            MediaLibraryStore.upsertInfo(
+            mediaLibraryStore.upsertInfo(
                 uri,
                 null,
                 MediaInfo(sha256 = oldHash),
@@ -105,7 +105,7 @@ class MediaLibraryRefreshTest {
             }
             assertEquals("provider row must expose the same size", 128L, sizeAfter)
             assertTrue(MediaStoreScanner.refreshLibrary(context) { false })
-            val scanned = MediaLibraryStore.movies.value.first { it.uri == uri.toString() }
+            val scanned = mediaLibraryStore.movies.value.first { it.uri == uri.toString() }
             val newHash = checkNotNull(MediaProbe.sha256(context, uri))
             assertNotEquals("fingerprint must reflect replaced bytes", oldHash, newHash)
             val expected = MessageDigest.getInstance("SHA-256").digest(replacement)
@@ -134,7 +134,7 @@ class MediaLibraryRefreshTest {
                     .first()
             }
             assertEquals(newHash, resolved?.sha256)
-            val refreshed = MediaLibraryStore.movies.value.first { it.uri == uri.toString() }
+            val refreshed = mediaLibraryStore.movies.value.first { it.uri == uri.toString() }
             assertEquals("selection must refresh the library fingerprint", newHash, refreshed.sha256)
             coordinator.syncSelectedMovie(
                 uri,
@@ -149,7 +149,7 @@ class MediaLibraryRefreshTest {
                 MovieSelectionStore.info.value?.sha256,
             )
         } finally {
-            MediaLibraryStore.resetForTests()
+            mediaLibraryStore.resetForTests()
             MovieSelectionStore.clear()
             inserted.forEach { resolver.delete(it, null, null) }
             target.deleteSharedPreferences(fixtureId)
