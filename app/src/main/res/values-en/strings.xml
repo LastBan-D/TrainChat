@@ -224,7 +224,6 @@
     <string name="create_no_wifi_permission">Wi-Fi access was not granted, so the access point was not created. Allow access in settings or select a shared network manually.</string>
     <string name="create_waiting_approval">The guest asks to connect. Confirm your entry in the dialog.</string>
     <string name="create_failed_title">Failed to create room</string>
-    <string name="create_failed_fallback">Try a shared network or check permissions.</string>
     <string name="create_qr_caption">Show this code to the guest</string>
     <string name="create_qr_failed">Could not create the QR code. Use the room code.</string>
     <string name="create_key_label">Key: %1$s</string>
@@ -255,7 +254,6 @@
     <string name="diag_no_connection_hint">If there is no connection: both phones must be on the same Wi-Fi network. Check that the access point is turned on and the second phone is connected to it.</string>
     <string name="diag_log_shared_note">The technical connection log is attached to the shared report and is not shown on screen.</string>
     <string name="diag_log_title">Log</string>
-    <string name="diag_log_empty">Empty for now</string>
     <string name="diag_share_log">Share log</string>
     <string name="diag_share_subject">TrainChat: connection log</string>
     <string name="diag_share_chooser">Share diagnostics</string>

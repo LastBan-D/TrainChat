@@ -226,35 +226,41 @@ fun ChatScreen(
     val photoPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.PickVisualMedia(),
     ) { uri ->
-        if (uri != null && editingId == null) {
+        if (uri != null && editingId == null && !submitInFlight) {
             val room = photoRoom
+            // The user can type the next message while the image is being compressed.
+            val caption = draft
+            val replyId = replyToId
+            submitInFlight = true
             scope.launch {
-                val encoded = try {
-                    withContext(Dispatchers.IO) {
-                        ImageCompressor.toBase64Jpeg(context, uri)
+                try {
+                    val encoded = try {
+                        withContext(Dispatchers.IO) {
+                            ImageCompressor.toBase64Jpeg(context, uri)
+                        }
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        null
                     }
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (_: Exception) {
-                    null
-                }
-                if (editingId != null || photoRoom != room || room != repository.historyRoom.value) return@launch
-                if (encoded != null && repository.isChatReady()) {
-                    val caption = draft
-                    val replyId = replyToId
-                    val sent = repository.sendImage(encoded, caption = caption, replyTo = replyId)
-                    if (sent == null) {
-                        snackbarHostState.showSnackbar(sendFailedText)
+                    if (editingId != null || photoRoom != room || room != repository.historyRoom.value) return@launch
+                    if (encoded != null && repository.isChatReady()) {
+                        val sent = repository.sendImage(encoded, caption = caption, replyTo = replyId)
+                        if (sent == null) {
+                            snackbarHostState.showSnackbar(sendFailedText)
+                        } else {
+                            if (draft == caption) draft = ""
+                            if (replyToId == replyId) replyToId = null
+                            followBottom = true
+                            if (hasNewer) repository.openRecentHistory()
+                        }
+                    } else if (encoded == null) {
+                        snackbarHostState.showSnackbar(photoFailedText)
                     } else {
-                        if (draft == caption) draft = ""
-                        if (replyToId == replyId) replyToId = null
-                        followBottom = true
-                        if (hasNewer) repository.openRecentHistory()
+                        snackbarHostState.showSnackbar(sendFailedText)
                     }
-                } else if (encoded == null) {
-                    snackbarHostState.showSnackbar(photoFailedText)
-                } else {
-                    snackbarHostState.showSnackbar(sendFailedText)
+                } finally {
+                    submitInFlight = false
                 }
             }
         }
@@ -353,7 +359,7 @@ fun ChatScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     IconButton(
-                        enabled = historyVisible && editingId == null,
+                        enabled = historyVisible && editingId == null && !submitInFlight,
                         onClick = {
                             photoRoom = repository.historyRoom.value
                             photoPicker.launch(

@@ -104,7 +104,7 @@ class SyncCoordinatorBranchCoverageTest {
         shadowOf(Looper.getMainLooper()).idle()
     }
 
-    private fun createFixture(host: Boolean, startConnected: Boolean = true): Fixture {
+    private fun createFixture(host: Boolean, startConnected: Boolean = true, observe: Boolean = true): Fixture {
         val coordinatorScope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(scheduler))
         val transport = SwitchableTransport(coordinatorScope)
         val connection = ConnectionManager(
@@ -134,7 +134,7 @@ class SyncCoordinatorBranchCoverageTest {
             isHost = { connection.isHost },
             clockNanos = { 0L },
             audioOffsetMs = { 0L },
-            powerSaving = { false },
+            powerSaving = { SettingsStore.powerSaving },
             playbackActiveProvider = null,
             localId = { "local" },
             signCommand = { it },
@@ -154,7 +154,7 @@ class SyncCoordinatorBranchCoverageTest {
         }
         scheduler.runCurrent()
         sync.start()
-        coordinator.start()
+        if (observe) coordinator.start()
         if (startConnected) connection.setStatusForTest(ConnectionStatus.Connected)
         scheduler.runCurrent()
         fixture = Fixture(coordinatorScope, connection, sync, transport, incoming, sent, coordinator)
@@ -282,6 +282,38 @@ class SyncCoordinatorBranchCoverageTest {
         player.playWhenReady = true
         assertFalse("idle player is not playing", player.isPlaying)
         assertTrue("intent is based on playWhenReady, not buffered frames", playbackIntent(player))
+    }
+
+    @Test
+    fun `guest drops previous speed correction when seeking to a paused anchor`() {
+        val f = createFixture(host = false, observe = false)
+        val player = PlaybackController.get(context)
+        player.setPlaybackSpeed(1.03f)
+        assertTrue(f.incoming.tryEmit(PlaybackAnchorMessage(800L, 0L, playing = false)))
+        runCurrent()
+        assertEquals(800L, f.sync.correctionFor(0L)?.seekToMs)
+        f.coordinator.applyPositionCorrection(player)
+        assertEquals(1f, player.playbackParameters.speed, 0.001f)
+    }
+
+    @Test
+    fun `power saving cancels prior speed correction only after clock calibration`() {
+        SettingsStore.powerSaving = true
+        val f = createFixture(host = false, observe = false)
+        val player = PlaybackController.get(context)
+        player.setPlaybackSpeed(1.03f)
+        f.sync.setPlaybackActive(true)
+        assertTrue(f.incoming.tryEmit(PlaybackAnchorMessage(80L, 0L, playing = true)))
+        runCurrent()
+        f.coordinator.applyPositionCorrection(player)
+        assertEquals(1.03f, player.playbackParameters.speed, 0.001f)
+
+        val ping = f.sent.tryReceive().getOrThrow() as Ping
+        assertTrue(f.incoming.tryEmit(Pong(nonce = ping.nonce, receivedAtNanos = 0L, sentAtNanos = 0L)))
+        runCurrent()
+        assertEquals(80L, f.sync.errorMsFor(player.currentPosition))
+        f.coordinator.applyPositionCorrection(player)
+        assertEquals(1f, player.playbackParameters.speed, 0.001f)
     }
 
     private fun Fixture.receivedAnchorOrNull(): PlaybackAnchorMessage? {

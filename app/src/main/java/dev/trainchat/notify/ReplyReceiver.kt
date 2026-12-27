@@ -86,7 +86,7 @@ internal fun dispatchNotificationReply(
             if (delivered) {
                 if (notificationInstance != null) {
                     ChatNotifier.cancelIfCurrent(context, notificationInstance)
-                } else {
+                } else if (ChatNotifier.currentInstance() == null) {
                     ChatNotifier.cancel(context)
                 }
             }

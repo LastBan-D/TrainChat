@@ -51,6 +51,8 @@ import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -521,6 +523,40 @@ class ChatScreenExtraBranchesTest {
         compose.onAllNodesWithText(str(R.string.chat_reply_banner)).assertCountEquals(0)
         compose.onAllNodesWithText(str(R.string.chat_editing_label)).assertCountEquals(0)
         compose.onNodeWithContentDescription(str(R.string.common_send_message)).assertIsNotEnabled()
+    }
+
+    @Test
+    fun `slow photo encoding does not send or erase the next draft`() {
+        repository = createRepository()
+        render()
+        compose.onNode(hasSetTextAction()).performTextInput("Подпись")
+        compose.onNodeWithContentDescription(str(R.string.common_message_attachment)).performClick()
+        compose.waitForIdle()
+
+        val uri = Uri.parse("content://test/slow.jpg")
+        val file = writeTestJpeg("slow.jpg")
+        val startedReading = CountDownLatch(1)
+        val resumeReading = CountDownLatch(1)
+        try {
+            compose.activityRule.scenario.onActivity { activity ->
+                shadowOf(activity.contentResolver).registerInputStreamSupplier(uri) {
+                    startedReading.countDown()
+                    check(resumeReading.await(15, TimeUnit.SECONDS))
+                    file.inputStream()
+                }
+                val started = shadowOf(activity).peekNextStartedActivityForResult()
+                shadowOf(activity).receiveResult(started.intent, Activity.RESULT_OK, Intent().setData(uri))
+            }
+            compose.waitUntil(timeoutMillis = 5_000) { startedReading.count == 0L }
+            compose.onNode(hasSetTextAction()).performTextReplacement("Следующий текст")
+            compose.onNodeWithContentDescription(str(R.string.common_send_message)).assertIsNotEnabled()
+        } finally {
+            resumeReading.countDown()
+        }
+        waitForRepository { repository.messages.value.any { it.imageBase64 != null } }
+        compose.waitForIdle()
+        assertEquals("Подпись", repository.messages.value.single().text)
+        compose.onNode(hasSetTextAction()).assertTextContains("Следующий текст")
     }
 
     @Test

@@ -1,27 +1,30 @@
 ---
-name: Defect message
-about: Incorrect application behavior
+name: Bug report
+about: Report a reproducible problem in an existing TrainChat feature
 title: "[bug] "
 labels: bug
 assignees: ""
 ---
 
-## Description
-What goes wrong and under what conditions.
-## Expected behavior
-What was supposed to happen.
+TrainChat is in maintenance mode. No new features are planned. For security reports, follow SECURITY.md.
+
+## What happened?
+
+Describe the actual and expected behavior.
+
 ## Steps to reproduce
+
 1.
 2.
 3.
 
-## Device and version
-- Device/emulator:
-- Android version (API level):
-- Application version (from settings):
-- Connection mode: hotspot / shared network (router) / manual address
-## Logs and screenshots
-If there is - `adb logcat`, screenshot, description of the scenario (one phone, two
-phone, emulators).
-## Additional
-Possible reasons, links to related issues.
+## Devices and versions
+
+- TrainChat version on each device
+- Device model and Android version for the host and guest
+- Connection method (shared Wi-Fi, hotspot or manual address)
+- How often the problem occurs
+
+## Optional evidence
+
+Share only relevant log excerpts or screenshots. Remove room codes, QR codes, personal messages, addresses and device identifiers first.
