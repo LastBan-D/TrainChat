@@ -10,7 +10,7 @@ import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.performScrollToKey
 import androidx.compose.ui.test.performTextReplacement
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -107,24 +107,28 @@ class ChatEditorRegressionTest {
             val ctx = instrumentation.targetContext
             compose.waitUntil(timeoutMillis = 15000) { repository.messages.value.lastOrNull()?.id == "diag-200" }
             compose.waitForIdle()
-            compose.onNode(hasScrollToIndexAction()).performScrollToIndex(48)
             compose.onNode(hasSetTextAction()).performTextReplacement("Draft before edit")
+            compose.waitForIdle()
+            compose.onNode(hasScrollToIndexAction()).performScrollToKey("diag-198")
             compose.onNodeWithText("Synthetic diagnostic message 198", substring = true).performClick()
             compose.onNodeWithText(ctx.getString(R.string.common_edit)).performClick()
             compose.onNodeWithContentDescription(ctx.getString(R.string.common_apply_edit)).assertExists()
             compose.onNode(hasSetTextAction()).assertTextContains(messageFor(198).text)
             compose.onNodeWithContentDescription(ctx.getString(R.string.common_close_banner)).performClick()
             compose.onNode(hasSetTextAction()).assertTextContains("Draft before edit")
+            compose.waitForIdle()
+            compose.onNode(hasScrollToIndexAction()).performScrollToKey("diag-198")
             compose.onNodeWithText("Synthetic diagnostic message 198", substring = true).performClick()
             compose.onNodeWithText(ctx.getString(R.string.common_edit)).performClick()
             compose.onNode(hasSetTextAction()).performTextReplacement("Edited text only")
             compose.waitForIdle()
-            repeat(3) {
-                val first = repository.messages.value.first().id
-                compose.onNode(hasScrollToIndexAction()).performScrollToIndex(0)
-                compose.waitUntil(timeoutMillis = 10000) { repository.messages.value.first().id != first && !repository.loadingOlder.value }
-                compose.waitForIdle()
+            // Trigger paging independently of IME resizing and LazyColumn auto-scroll.
+            // Keep the actual Compose editor mounted while its target leaves the window.
+            val paging = scope.launch {
+                repeat(3) { repository.loadOlder() }
             }
+            compose.waitUntil(timeoutMillis = 30_000) { paging.isCompleted }
+            compose.waitForIdle()
             check(repository.messages.value.none { it.id == "diag-198" })
             compose.onNodeWithContentDescription(ctx.getString(R.string.common_apply_edit)).performClick()
             compose.waitUntil(timeoutMillis = 10000) {
