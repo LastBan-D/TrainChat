@@ -42,6 +42,7 @@ internal class MovieSelectionCoordinator(
     private val readSha: suspend (Uri) -> String? = { MediaProbe.sha256(appContext, it) },
 ) {
     private var selectionRequest = 0L
+    private var pickedGeneration: Long? = null
     private var pickerJob: Job? = null
     private var hashJob: Job? = null
 
@@ -136,7 +137,12 @@ internal class MovieSelectionCoordinator(
     /** Новый результат сканирования для выбранного URI не должен оставлять старый SHA. */
     fun syncSelectedMovie(uri: Uri, name: String?, info: MediaInfo?, contentRevision: String?) {
         if (MovieSelectionStore.uri.value != uri) return
-        if (pickerProbeTokens.isActive(uri.toString())) return
+        val key = uri.toString()
+        if (pickerProbeTokens.isActive(key)) return
+        // A queued library observation may predate the picker clearing a stale
+        // fingerprint, even if the provider reports the same revision.
+        val picked = pickedGeneration == MovieSelectionStore.generation.value
+        if (picked && info?.sha256 != null && libraryMovie(key)?.sha256 != info.sha256) return
         if (!name.isNullOrBlank() && name != MovieSelectionStore.name.value) {
             MovieSelectionStore.update(name, null)
             SettingsStore.movieName = name
@@ -203,6 +209,7 @@ internal class MovieSelectionCoordinator(
         SettingsStore.saveMovie(key, oldName)
         cancelPreviousReads()
         val generation = MovieSelectionStore.generation.value
+        pickedGeneration = generation
         MovieSelectionStore.setProbing(true)
 
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
