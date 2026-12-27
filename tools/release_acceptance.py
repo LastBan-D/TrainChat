@@ -167,8 +167,14 @@ class Device:
         self.find(lambda node: node.get("class") == "android.widget.EditText" and node.get("focused") == "true",
                   "focused room code input", attempts=3)
         for _ in range(3):
-            self.shell("input", "keycombination", "113", "29")
-            self.shell("input", "keyevent", "67")
+            # API 31 can ignore Ctrl+A and append the new code to the old one.
+            field = self.find(lambda node: node.get("class") == "android.widget.EditText"
+                              and node.get("focused") == "true", "focused room code input", attempts=3)
+            size = len(field.get("text", ""))
+            if size:
+                self.shell("input", "keyevent", "KEYCODE_MOVE_END")
+                for offset in range(0, size, 100):
+                    self.shell("input", "keyevent", *(["67"] * min(100, size - offset)))
             for start in range(0, len(code), 24):
                 self.enter(code[start:start + 24])
             if any(node.get("text") == code for node in self.window()):
