@@ -7,7 +7,7 @@
 | JDK | 21 (CI uses Temurin 21) |
 | Android SDK platform | 37.1 |
 | Android SDK Build Tools | 37.0.0 |
-| Gradle | 9.9.3 through the project wrapper |
+| Gradle | 9.9.4 through the project wrapper |
 | Emulator | 36.5+ with API 31 and 36 system images for instrumentation |
 | Python | 3.11 or later for repository checks and release tooling |
 
