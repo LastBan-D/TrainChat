@@ -55,3 +55,17 @@ class LocaleValidationTest(unittest.TestCase):
                 encoding="utf-8",
             )
             self.assertIn("format placeholders differ: size", validate_locales(default, english))
+
+    def test_plural_rules_are_locale_specific(self):
+        def plurals(*forms):
+            items = "".join(f'<item quantity="{form}">%1$d</item>' for form in forms)
+            return f'<resources><plurals name="count">{items}</plurals></resources>'
+
+        with tempfile.TemporaryDirectory() as temporary:
+            default = Path(temporary) / "default.xml"
+            english = Path(temporary) / "english.xml"
+            default.write_text(plurals("one", "few", "many", "other"), encoding="utf-8")
+            english.write_text(plurals("one", "other"), encoding="utf-8")
+            self.assertEqual([], validate_locales(default, english))
+            english.write_text(plurals("one"), encoding="utf-8")
+            self.assertIn("plural quantities differ: count", validate_locales(default, english))

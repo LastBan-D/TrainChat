@@ -12,9 +12,9 @@ import kotlinx.coroutines.withContext
 object MediaStoreScanner {
 
     internal suspend fun refreshLibrary(context: Context, hasFullAccess: () -> Boolean): Boolean {
-        MediaLibraryStore.loaded.first { it }
+        mediaLibraryStore.loaded.first { it }
         val hadFullAccess = hasFullAccess()
-        val existing = MediaLibraryStore.movies.value.map { it.uri }
+        val existing = mediaLibraryStore.movies.value.map { it.uri }
         val result = scanResult(context)
         // Applying a failed scan can evict stored entries at the library size limit.
         if (result.queryFailed) return false
@@ -31,8 +31,8 @@ object MediaStoreScanner {
         } else {
             emptySet()
         }
-        withContext(Dispatchers.IO) { MediaLibraryStore.reconcileScan(found, stale) }
-        MediaLibraryStore.refreshAccessState()
+        withContext(Dispatchers.IO) { mediaLibraryStore.reconcileScan(found, stale) }
+        mediaLibraryStore.refreshAccessState()
         return found.isNotEmpty()
     }
 

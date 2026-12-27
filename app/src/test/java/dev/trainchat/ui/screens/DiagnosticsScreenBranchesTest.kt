@@ -14,10 +14,10 @@ import dev.trainchat.R
 import dev.trainchat.connect.ConnectionStatus
 import dev.trainchat.data.InstallTokenCipher
 import dev.trainchat.data.SettingsStore
-import dev.trainchat.di.AppGraph
+import dev.trainchat.di.appGraph
 import dev.trainchat.diag.DiagnosticsLog
-import dev.trainchat.media.MediaLibraryStore
 import dev.trainchat.media.MovieSelectionStore
+import dev.trainchat.media.mediaLibraryStore
 import dev.trainchat.ui.theme.TrainChatTheme
 import javax.crypto.spec.SecretKeySpec
 import org.junit.After
@@ -47,22 +47,22 @@ class DiagnosticsScreenBranchesTest {
 
     @Before
     fun setUp() {
-        AppGraph.resetForTests()
-        MediaLibraryStore.resetForTests()
+        appGraph.resetForTests()
+        mediaLibraryStore.resetForTests()
         MovieSelectionStore.clear()
         DiagnosticsLog.clear()
         InstallTokenCipher.setKeySourceForTesting {
             SecretKeySpec(ByteArray(32) { it.toByte() }, "AES")
         }
         context.getSharedPreferences("trainchat", Context.MODE_PRIVATE).edit().clear().commit()
-        AppGraph.init(context)
+        appGraph.init(context)
         SettingsStore.audioOffsetMs = 0L
     }
 
     @After
     fun tearDown() {
-        AppGraph.resetForTests()
-        MediaLibraryStore.resetForTests()
+        appGraph.resetForTests()
+        mediaLibraryStore.resetForTests()
         MovieSelectionStore.clear()
         DiagnosticsLog.clear()
     }
@@ -79,7 +79,7 @@ class DiagnosticsScreenBranchesTest {
     @Test
     fun `idle diagnostics shows guest role fallback values labels and back action`() {
         var back = false
-        AppGraph.connection.setStatusForTest(ConnectionStatus.Idle)
+        appGraph.connection.setStatusForTest(ConnectionStatus.Idle)
         render(onBack = { back = true })
 
         compose.onNodeWithText(str(R.string.common_diagnostics)).assertIsDisplayed()
@@ -104,7 +104,7 @@ class DiagnosticsScreenBranchesTest {
 
     @Test
     fun `connected diagnostics reports connected peer and hides peer placeholder`() {
-        AppGraph.connection.setStatusForTest(ConnectionStatus.Connected)
+        appGraph.connection.setStatusForTest(ConnectionStatus.Connected)
         render()
         compose.onNodeWithText(str(R.string.common_connected)).assertIsDisplayed()
         compose.onNodeWithText(str(R.string.diag_peer_connected)).assertIsDisplayed()
@@ -114,7 +114,7 @@ class DiagnosticsScreenBranchesTest {
 
     @Test
     fun `hosting diagnostics reports host role`() {
-        AppGraph.connection.startHosting(createHotspot = false, port = 0, bindHost = "127.0.0.1")
+        appGraph.connection.startHosting(createHotspot = false, port = 0, bindHost = "127.0.0.1")
         render()
         compose.onNodeWithText(str(R.string.diag_role_host)).assertIsDisplayed()
         compose.onAllNodesWithText(str(R.string.diag_role_guest)).assertCountEquals(0)
@@ -122,7 +122,7 @@ class DiagnosticsScreenBranchesTest {
 
     @Test
     fun `share log opens chooser with masked diagnostics text and subject`() {
-        AppGraph.connection.setStatusForTest(ConnectionStatus.Idle)
+        appGraph.connection.setStatusForTest(ConnectionStatus.Idle)
         DiagnosticsLog.add("peer 192.168.1.25 SSID=HomeWiFi")
         render()
         compose.onNodeWithText(str(R.string.diag_share_log)).performClick()

@@ -7,10 +7,10 @@ import androidx.core.net.toUri
 import androidx.test.core.app.ApplicationProvider
 import dev.trainchat.data.SettingsStore
 import dev.trainchat.media.LibraryMovie
-import dev.trainchat.media.MediaLibraryStore
 import dev.trainchat.media.MovieProbeTokens
 import dev.trainchat.media.MovieSelectionStore
 import dev.trainchat.media.ShaProbeGuard
+import dev.trainchat.media.mediaLibraryStore
 import dev.trainchat.proto.MediaInfo
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -46,8 +46,8 @@ class MovieSelectionCoordinatorCoverageTest {
         SettingsStore.init(context)
         SettingsStore.movieUri = null
         SettingsStore.movieName = null
-        MediaLibraryStore.resetForTests()
-        MediaLibraryStore.init(context)
+        mediaLibraryStore.resetForTests()
+        mediaLibraryStore.init(context)
         MovieSelectionStore.clear()
     }
 
@@ -56,7 +56,7 @@ class MovieSelectionCoordinatorCoverageTest {
         MovieSelectionStore.clear()
         SettingsStore.movieUri = null
         SettingsStore.movieName = null
-        MediaLibraryStore.resetForTests()
+        mediaLibraryStore.resetForTests()
     }
 
     private fun TestScope.coordinator(
@@ -121,7 +121,7 @@ class MovieSelectionCoordinatorCoverageTest {
         coordinator.ensureMovieSha(uri)
         assertEquals("unknown uri must not be probed", 0, reads)
 
-        MediaLibraryStore.add(LibraryMovie(key, "A", sha256 = "cached-hash"))
+        mediaLibraryStore.add(LibraryMovie(key, "A", sha256 = "cached-hash"))
         coordinator.ensureMovieSha(uri)
         assertEquals("cached hash must not be recomputed", 0, reads)
 
@@ -131,7 +131,7 @@ class MovieSelectionCoordinatorCoverageTest {
         runCurrent()
         assertEquals(1, reads)
         assertEquals("forced-hash", MovieSelectionStore.info.value?.sha256)
-        assertEquals("forced-hash", MediaLibraryStore.movies.value.single().sha256)
+        assertEquals("forced-hash", mediaLibraryStore.movies.value.single().sha256)
 
         val tokens = MovieProbeTokens()
         val token = tokens.next(key)
@@ -149,7 +149,7 @@ class MovieSelectionCoordinatorCoverageTest {
     fun `ensureMovieSha ignores null hash reads and publishes only to matching selection`() = runTest {
         val uri = folder.newFile("a.mp4").toUri()
         val other = folder.newFile("b.mp4").toUri()
-        MediaLibraryStore.add(LibraryMovie(uri.toString(), "A"))
+        mediaLibraryStore.add(LibraryMovie(uri.toString(), "A"))
         MovieSelectionStore.select(uri, "A")
         SettingsStore.movieUri = uri.toString()
         var reads = 0
@@ -165,21 +165,21 @@ class MovieSelectionCoordinatorCoverageTest {
         coordinator.ensureMovieSha(uri, force = true)
         runCurrent()
         assertEquals(1, reads)
-        assertNull(MediaLibraryStore.movies.value.single().sha256)
+        assertNull(mediaLibraryStore.movies.value.single().sha256)
 
         coordinator.ensureMovieSha(uri, force = true)
         runCurrent()
         assertEquals(2, reads)
-        assertEquals("second-hash", MediaLibraryStore.movies.value.single().sha256)
+        assertEquals("second-hash", mediaLibraryStore.movies.value.single().sha256)
         assertEquals("second-hash", MovieSelectionStore.info.value?.sha256)
 
-        MediaLibraryStore.add(LibraryMovie(other.toString(), "B"))
+        mediaLibraryStore.add(LibraryMovie(other.toString(), "B"))
         MovieSelectionStore.select(other, "B")
         SettingsStore.movieUri = other.toString()
         coordinator.ensureMovieSha(uri, force = true)
         runCurrent()
         assertEquals(3, reads)
-        assertEquals("second-hash", MediaLibraryStore.movies.value.first { it.uri == uri.toString() }.sha256)
+        assertEquals("second-hash", mediaLibraryStore.movies.value.first { it.uri == uri.toString() }.sha256)
         assertNull("unselected uri must not change selection info", MovieSelectionStore.info.value?.sha256)
     }
 
@@ -187,7 +187,7 @@ class MovieSelectionCoordinatorCoverageTest {
     fun `ensureMovieSha drops a stale read when library entry revision changes`() = runTest {
         val uri = folder.newFile("a.mp4").toUri()
         val key = uri.toString()
-        MediaLibraryStore.add(LibraryMovie(key, "A", addedAt = 1, contentRevision = "rev-1"))
+        mediaLibraryStore.add(LibraryMovie(key, "A", addedAt = 1, contentRevision = "rev-1"))
         MovieSelectionStore.select(uri, "A", contentRevision = "rev-1")
         SettingsStore.movieUri = key
         val first = CompletableDeferred<String>()
@@ -197,21 +197,21 @@ class MovieSelectionCoordinatorCoverageTest {
 
         coordinator.ensureMovieSha(uri, force = true)
         runCurrent()
-        MediaLibraryStore.addAll(listOf(LibraryMovie(key, "A", addedAt = 1, contentRevision = "rev-2")))
+        mediaLibraryStore.addAll(listOf(LibraryMovie(key, "A", addedAt = 1, contentRevision = "rev-2")))
         first.complete("stale-hash")
         runCurrent()
         assertEquals(2, reads)
-        assertNull("stale hash must not be published", MediaLibraryStore.movies.value.single().sha256)
+        assertNull("stale hash must not be published", mediaLibraryStore.movies.value.single().sha256)
         second.complete("fresh-hash")
         runCurrent()
-        assertEquals("fresh-hash", MediaLibraryStore.movies.value.single().sha256)
+        assertEquals("fresh-hash", mediaLibraryStore.movies.value.single().sha256)
     }
 
     @Test
     fun `selectLibraryMovie reports access lost until the grant is restored`() = runTest {
         val uri = Uri.parse("content://com.example.documents/document/movie")
         val key = uri.toString()
-        MediaLibraryStore.add(LibraryMovie(key, "A", accessLost = true))
+        mediaLibraryStore.add(LibraryMovie(key, "A", accessLost = true))
         val hash = CompletableDeferred<String>()
         var reads = 0
         val coordinator = coordinator(readSha = {
@@ -230,7 +230,7 @@ class MovieSelectionCoordinatorCoverageTest {
         MovieSelectionStore.uri.first { it == uri }
         runCurrent()
         assertEquals(1, reads)
-        assertNull("cached hash must be cleared before revalidation", MediaLibraryStore.movies.value.single().sha256)
+        assertNull("cached hash must be cleared before revalidation", mediaLibraryStore.movies.value.single().sha256)
         assertNull(MovieSelectionStore.info.value?.sha256)
 
         hash.complete("restored-hash")
@@ -238,7 +238,7 @@ class MovieSelectionCoordinatorCoverageTest {
         runCurrent()
 
         assertEquals("restored-hash", info?.sha256)
-        assertEquals("restored-hash", MediaLibraryStore.movies.value.single().sha256)
+        assertEquals("restored-hash", mediaLibraryStore.movies.value.single().sha256)
         assertEquals("rev-1", MovieSelectionStore.contentRevision.value)
     }
 
@@ -246,7 +246,7 @@ class MovieSelectionCoordinatorCoverageTest {
     fun `syncSelectedMovie ignores other uris and reacts to revision and hash changes`() = runTest {
         val uri = folder.newFile("a.mp4").toUri()
         val other = folder.newFile("b.mp4").toUri()
-        MediaLibraryStore.add(LibraryMovie(uri.toString(), "A"))
+        mediaLibraryStore.add(LibraryMovie(uri.toString(), "A"))
         var reads = 0
         val coordinator = coordinator(readSha = {
             reads++
@@ -285,7 +285,7 @@ class MovieSelectionCoordinatorCoverageTest {
     @Test
     fun `restoreLastMovie forgets unavailable movie and clears settings`() = runTest {
         val uri = Uri.parse("content://com.example.documents/document/gone")
-        MediaLibraryStore.add(LibraryMovie(uri.toString(), "Gone", accessLost = true))
+        mediaLibraryStore.add(LibraryMovie(uri.toString(), "Gone", accessLost = true))
         SettingsStore.movieUri = uri.toString()
         SettingsStore.movieName = "Gone"
         val coordinator = coordinator(inspectFile = { null })
@@ -298,14 +298,14 @@ class MovieSelectionCoordinatorCoverageTest {
         assertNull(SettingsStore.movieUri)
         assertNull(SettingsStore.movieName)
         assertNull(MovieSelectionStore.uri.value)
-        assertTrue(MediaLibraryStore.movies.value.single().accessLost)
+        assertTrue(mediaLibraryStore.movies.value.single().accessLost)
     }
 
     @Test
     fun `restoreLastMovie abandons inspection when saved selection changes`() = runTest {
         val uri = folder.newFile("a.mp4").toUri()
         val other = folder.newFile("b.mp4").toUri()
-        MediaLibraryStore.add(LibraryMovie(uri.toString(), "A"))
+        mediaLibraryStore.add(LibraryMovie(uri.toString(), "A"))
         SettingsStore.movieUri = uri.toString()
         SettingsStore.movieName = "A"
         val gate = CompletableDeferred<MovieFileState>()
@@ -332,7 +332,7 @@ class MovieSelectionCoordinatorCoverageTest {
         )
         SettingsStore.movieUri = previousUri.toString()
         SettingsStore.movieName = "Previous"
-        MediaLibraryStore.add(LibraryMovie(missingUri.toString(), "Missing"))
+        mediaLibraryStore.add(LibraryMovie(missingUri.toString(), "Missing"))
         val coordinator = coordinator(inspectFile = { null })
 
         coordinator.selectPickedMovie(missingUri)
@@ -343,7 +343,7 @@ class MovieSelectionCoordinatorCoverageTest {
         assertEquals("Previous", MovieSelectionStore.name.value)
         assertEquals("prev-sha", MovieSelectionStore.info.value?.sha256)
         assertEquals(previousUri.toString(), SettingsStore.movieUri)
-        assertTrue(MediaLibraryStore.movies.value.single().accessLost)
+        assertTrue(mediaLibraryStore.movies.value.single().accessLost)
     }
 
     @Test
@@ -365,7 +365,7 @@ class MovieSelectionCoordinatorCoverageTest {
     @Test
     fun `releaseGrantUnlessSelected ignores a revoked file without selection`() = runTest {
         val uri = Uri.parse("content://com.example.documents/document/revoked")
-        MediaLibraryStore.add(LibraryMovie(uri.toString(), "Revoked", accessLost = true))
+        mediaLibraryStore.add(LibraryMovie(uri.toString(), "Revoked", accessLost = true))
         coordinator().releaseGrantUnlessSelected(uri.toString())
 
         assertFalse(MovieSelectionStore.accessLost.value)

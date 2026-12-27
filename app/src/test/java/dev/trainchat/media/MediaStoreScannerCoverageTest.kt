@@ -30,9 +30,9 @@ class MediaStoreScannerCoverageTest {
 
     @Before
     fun setUp() {
-        MediaLibraryStore.resetForTests()
+        mediaLibraryStore.resetForTests()
         context.getSharedPreferences("trainchat_library", Context.MODE_PRIVATE).edit().clear().commit()
-        MediaLibraryStore.init(context)
+        mediaLibraryStore.init(context)
         provider = ScanProvider()
         val authority = checkNotNull(Media.EXTERNAL_CONTENT_URI.authority)
         provider.attachInfo(context, ProviderInfo().apply { this.authority = authority })
@@ -41,7 +41,7 @@ class MediaStoreScannerCoverageTest {
 
     @After
     fun tearDown() {
-        MediaLibraryStore.resetForTests()
+        mediaLibraryStore.resetForTests()
         provider.externalRows = emptyList()
         provider.internalRows = emptyList()
     }
@@ -96,33 +96,33 @@ class MediaStoreScannerCoverageTest {
             row(2L, "b.mp4", 1L, 1L),
             row(3L, "c.mp4", 1L, 1L),
         )
-        MediaLibraryStore.addAll(
+        mediaLibraryStore.addAll(
             listOf(LibraryMovie("${Media.EXTERNAL_CONTENT_URI}/99", "old.mp4", addedAt = 1)),
         )
 
         val limited = MediaStoreScanner.scan(context, limit = 2)
         assertEquals(2, limited.size)
         assertTrue(MediaStoreScanner.refreshLibrary(context, { true }))
-        assertEquals(3, MediaLibraryStore.movies.value.size)
-        assertTrue(MediaLibraryStore.movies.value.none { it.name == "old.mp4" })
+        assertEquals(3, mediaLibraryStore.movies.value.size)
+        assertTrue(mediaLibraryStore.movies.value.none { it.name == "old.mp4" })
     }
 
     @Test
     fun `failed external query preserves library and successful refresh prunes stale media entries`() = runBlocking {
         val safUri = "content://com.example.documents/document/1"
-        MediaLibraryStore.add(LibraryMovie("${Media.EXTERNAL_CONTENT_URI}/99", "stale.mp4", addedAt = 1))
-        MediaLibraryStore.add(LibraryMovie(safUri, "kept.mp4", addedAt = 2))
+        mediaLibraryStore.add(LibraryMovie("${Media.EXTERNAL_CONTENT_URI}/99", "stale.mp4", addedAt = 1))
+        mediaLibraryStore.add(LibraryMovie(safUri, "kept.mp4", addedAt = 2))
         provider.failExternal = true
 
         assertFalse(MediaStoreScanner.refreshLibrary(context, { true }))
-        assertEquals(2, MediaLibraryStore.movies.value.size)
+        assertEquals(2, mediaLibraryStore.movies.value.size)
 
         provider.failExternal = false
         provider.externalRows = listOf(row(5L, "fresh.mp4", 1_000L, 20L))
         assertTrue(MediaStoreScanner.refreshLibrary(context, { true }))
         assertEquals(
             setOf("${Media.EXTERNAL_CONTENT_URI}/5", safUri),
-            MediaLibraryStore.movies.value.map { it.uri }.toSet(),
+            mediaLibraryStore.movies.value.map { it.uri }.toSet(),
         )
     }
 

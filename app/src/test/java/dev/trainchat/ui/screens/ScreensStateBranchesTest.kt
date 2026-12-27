@@ -27,8 +27,8 @@ import dev.trainchat.connect.ConnectionStatus
 import dev.trainchat.data.RoomHistoryEntry
 import dev.trainchat.data.SettingsStore
 import dev.trainchat.media.LibraryMovie
-import dev.trainchat.media.MediaLibraryStore
 import dev.trainchat.media.MovieSelectionStore
+import dev.trainchat.media.mediaLibraryStore
 import dev.trainchat.proto.Participant
 import dev.trainchat.ui.FakeConnectionStateView
 import dev.trainchat.ui.initCoverageUiEnvironment
@@ -451,7 +451,7 @@ class ScreensStateBranchesTest {
                 accessLost = true,
             ),
         )
-        MediaLibraryStore.addAll(movies)
+        mediaLibraryStore.addAll(movies)
         val holder = LibraryStateHolder(FakeConnectionStateView(), {}, {}, { _, _ -> })
 
         compose.setContent { TrainChatTheme { LibraryScreen(onOpenPlayer = { openedPlayer = true }, state = holder) } }
@@ -469,7 +469,7 @@ class ScreensStateBranchesTest {
 
     @Test
     fun `library search filters movies by case insensitive name`() {
-        MediaLibraryStore.addAll(listOf(LibraryMovie(uri = "content://movie/3", name = "Терминатор", addedAt = 10L)))
+        mediaLibraryStore.addAll(listOf(LibraryMovie(uri = "content://movie/3", name = "Терминатор", addedAt = 10L)))
         val holder = LibraryStateHolder(FakeConnectionStateView(), {}, {}, { _, _ -> })
 
         compose.setContent { TrainChatTheme { LibraryScreen(onOpenPlayer = {}, state = holder) } }

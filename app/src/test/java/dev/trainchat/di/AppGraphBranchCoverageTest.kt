@@ -9,8 +9,8 @@ import dev.trainchat.data.RoomHistoryCipher
 import dev.trainchat.data.RoomHistoryRepository
 import dev.trainchat.data.SettingsStore
 import dev.trainchat.diag.DiagnosticsLog
-import dev.trainchat.media.MediaLibraryStore
 import dev.trainchat.media.MovieSelectionStore
+import dev.trainchat.media.mediaLibraryStore
 import java.util.Base64
 import javax.crypto.spec.SecretKeySpec
 import kotlinx.coroutines.CoroutineScope
@@ -31,7 +31,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 
-/** Behavioral branch coverage for the AppGraph composition root. */
+/** Behavioral branch coverage for the appGraph composition root. */
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "ru")
@@ -49,7 +49,7 @@ class AppGraphBranchCoverageTest {
         dev.trainchat.data.AndroidKeyStoreCiphersCoverageTest.FakeAndroidKeyStore.entries.clear()
         dev.trainchat.data.AndroidKeyStoreHistoryFileCipher.resetKey()
         dev.trainchat.data.AndroidKeyStoreCipher.resetKey()
-        AppGraph.resetForTests()
+        appGraph.resetForTests()
         DiagnosticsLog.clear()
         InstallTokenCipher.setKeySourceForTesting {
             SecretKeySpec(ByteArray(32) { it.toByte() }, "AES")
@@ -59,8 +59,8 @@ class AppGraphBranchCoverageTest {
         java.io.File(context.filesDir, "history.enc").delete()
         context.getSharedPreferences("trainchat_library", Context.MODE_PRIVATE).edit().clear().commit()
         SettingsStore.init(context)
-        MediaLibraryStore.resetForTests()
-        MediaLibraryStore.init(context)
+        mediaLibraryStore.resetForTests()
+        mediaLibraryStore.init(context)
         MovieSelectionStore.clear()
         java.io.File(context.filesDir, "room_history.enc").delete()
         RoomHistoryRepository.resetForTests(cipher)
@@ -70,8 +70,8 @@ class AppGraphBranchCoverageTest {
 
     @After
     fun tearDown() {
-        AppGraph.resetForTests()
-        MediaLibraryStore.resetForTests()
+        appGraph.resetForTests()
+        mediaLibraryStore.resetForTests()
         MovieSelectionStore.clear()
         RoomHistoryRepository.resetForTests(cipher)
         java.io.File(context.filesDir, "room_history.enc").delete()
@@ -98,7 +98,7 @@ class AppGraphBranchCoverageTest {
     }
 
     private fun switchRoom(roomId: String) {
-        val change = CoroutineScope(main).async { AppGraph.chat.switchRoom(roomId) }
+        val change = CoroutineScope(main).async { appGraph.chat.switchRoom(roomId) }
         awaitUntil { change.isCompleted }
         change.getCompleted()
     }
@@ -114,29 +114,29 @@ class AppGraphBranchCoverageTest {
 
     /** Starts a guest attempt that fails fast over loopback and then waits in a test-scheduler delay. */
     private fun joinGuest(p: PairingPayload) {
-        AppGraph.connection.join(p)
+        appGraph.connection.join(p)
         awaitUntil {
-            AppGraph.connection.status.value in setOf(
+            appGraph.connection.status.value in setOf(
                 dev.trainchat.connect.ConnectionStatus.Reconnecting,
                 dev.trainchat.connect.ConnectionStatus.Failed,
             )
         }
-        awaitUntil { AppGraph.chat.historyRoom.value == RoomId.of(p) || AppGraph.chat.historyIssue.value != null }
+        awaitUntil { appGraph.chat.historyRoom.value == RoomId.of(p) || appGraph.chat.historyIssue.value != null }
     }
 
     private fun startActiveRoom(p: PairingPayload = payload()) {
-        AppGraph.init(context)
+        appGraph.init(context)
         drain()
         joinGuest(p)
         drain()
-        AppGraph.transport.setRoomId(RoomId.of(p))
-        AppGraph.connection.setStatusForTest(dev.trainchat.connect.ConnectionStatus.Connected)
+        appGraph.transport.setRoomId(RoomId.of(p))
+        appGraph.connection.setStatusForTest(dev.trainchat.connect.ConnectionStatus.Connected)
         switchRoom(RoomId.of(p))
         drain()
-        assertEquals(RoomId.of(p), AppGraph.chat.historyRoom.value)
+        assertEquals(RoomId.of(p), appGraph.chat.historyRoom.value)
         assertTrue(
-            "active room must be ready (issue=${AppGraph.chat.historyIssue.value}, expected=${AppGraph.connection.lastPayload.value})",
-            AppGraph.chat.isChatReady(),
+            "active room must be ready (issue=${appGraph.chat.historyIssue.value}, expected=${appGraph.connection.lastPayload.value})",
+            appGraph.chat.isChatReady(),
         )
     }
 
@@ -151,14 +151,14 @@ class AppGraphBranchCoverageTest {
             dev.trainchat.proto.SystemEventKind.Pause to context.getString(dev.trainchat.R.string.system_pause, actor),
         )
         for ((kind, _) in kinds) {
-            AppGraph.transport.broadcastSystem(kind, actor)
+            appGraph.transport.broadcastSystem(kind, actor)
             drain()
         }
-        AppGraph.transport.broadcastSystem(dev.trainchat.proto.SystemEventKind.Unknown("future"), actor)
+        appGraph.transport.broadcastSystem(dev.trainchat.proto.SystemEventKind.Unknown("future"), actor)
         drain()
 
-        awaitUntil { AppGraph.chat.messages.value.count { it.isSystem } == kinds.size }
-        val systemTexts = AppGraph.chat.messages.value.filter { it.isSystem }.map { it.text }
+        awaitUntil { appGraph.chat.messages.value.count { it.isSystem } == kinds.size }
+        val systemTexts = appGraph.chat.messages.value.filter { it.isSystem }.map { it.text }
         assertEquals(kinds.map { it.second }, systemTexts)
     }
 
@@ -167,45 +167,45 @@ class AppGraphBranchCoverageTest {
         startActiveRoom()
         val fallback = context.getString(dev.trainchat.R.string.system_actor_fallback)
 
-        AppGraph.transport.broadcastSystem(dev.trainchat.proto.SystemEventKind.Join, null)
+        appGraph.transport.broadcastSystem(dev.trainchat.proto.SystemEventKind.Join, null)
         drain()
-        awaitUntil { AppGraph.chat.messages.value.any { it.isSystem } }
+        awaitUntil { appGraph.chat.messages.value.any { it.isSystem } }
 
         assertEquals(
             listOf(context.getString(dev.trainchat.R.string.system_join, fallback)),
-            AppGraph.chat.messages.value.filter { it.isSystem }.map { it.text },
+            appGraph.chat.messages.value.filter { it.isSystem }.map { it.text },
         )
     }
 
     @Test
     fun `requestOpenChat increments events only after initialization and consume checks the tick`() {
-        AppGraph.init(context)
+        appGraph.init(context)
         drain()
-        val before = AppGraph.openChatEvents.value
+        val before = appGraph.openChatEvents.value
 
-        AppGraph.requestOpenChat()
-        assertEquals(before + 1, AppGraph.openChatEvents.value)
-        AppGraph.consumeOpenChat(AppGraph.openChatEvents.value)
-        assertEquals(0, AppGraph.openChatEvents.value)
-        AppGraph.consumeOpenChat(99)
-        assertEquals(0, AppGraph.openChatEvents.value)
-        AppGraph.init(context)
-        assertEquals("repeat init is ignored", 0, AppGraph.openChatEvents.value)
+        appGraph.requestOpenChat()
+        assertEquals(before + 1, appGraph.openChatEvents.value)
+        appGraph.consumeOpenChat(appGraph.openChatEvents.value)
+        assertEquals(0, appGraph.openChatEvents.value)
+        appGraph.consumeOpenChat(99)
+        assertEquals(0, appGraph.openChatEvents.value)
+        appGraph.init(context)
+        assertEquals("repeat init is ignored", 0, appGraph.openChatEvents.value)
     }
 
     @Test
     fun `refreshSessionNotification runs for active statuses and skips inactive ones`() {
-        AppGraph.init(context)
+        appGraph.init(context)
         drain()
         val p = payload()
 
         joinGuest(p)
         drain()
         val shadowApp = Shadows.shadowOf(context.applicationContext as android.app.Application)
-        AppGraph.connection.setStatusForTest(dev.trainchat.connect.ConnectionStatus.Connected)
+        appGraph.connection.setStatusForTest(dev.trainchat.connect.ConnectionStatus.Connected)
         drain()
         shadowApp.clearStartedServices()
-        AppGraph.refreshSessionNotification()
+        appGraph.refreshSessionNotification()
         drain()
         assertTrue(
             "active session must attempt to start the foreground service",
@@ -218,8 +218,8 @@ class AppGraphBranchCoverageTest {
             dev.trainchat.connect.ConnectionStatus.RoomClosed,
             dev.trainchat.connect.ConnectionStatus.Failed,
         )) {
-            AppGraph.connection.setStatusForTest(status)
-            AppGraph.refreshSessionNotification()
+            appGraph.connection.setStatusForTest(status)
+            appGraph.refreshSessionNotification()
         }
         drain()
         assertTrue("inactive statuses must not start the service", shadowApp.allStartedServices.isEmpty())
@@ -227,40 +227,40 @@ class AppGraphBranchCoverageTest {
 
     @Test
     fun `disconnectFromNotification accepts only the live session of an active connection`() {
-        AppGraph.init(context)
+        appGraph.init(context)
         drain()
         joinGuest(payload())
         drain()
-        val sessionId = checkNotNull(AppGraph.connection.sessionInstanceId.value)
-        AppGraph.connection.setStatusForTest(dev.trainchat.connect.ConnectionStatus.Connected)
-        AppGraph.disconnectFromNotification("stale-session")
+        val sessionId = checkNotNull(appGraph.connection.sessionInstanceId.value)
+        appGraph.connection.setStatusForTest(dev.trainchat.connect.ConnectionStatus.Connected)
+        appGraph.disconnectFromNotification("stale-session")
         drain()
         assertTrue(DiagnosticsLog.entries.value.any { it.contains("устаревшее отключение") })
 
         DiagnosticsLog.clear()
-        AppGraph.connection.setStatusForTest(dev.trainchat.connect.ConnectionStatus.Connected)
-        AppGraph.disconnectFromNotification(sessionId)
+        appGraph.connection.setStatusForTest(dev.trainchat.connect.ConnectionStatus.Connected)
+        appGraph.disconnectFromNotification(sessionId)
         drain()
         assertTrue(DiagnosticsLog.entries.value.any { it.contains("отключение из шторки") })
     }
 
     @Test
     fun `sendFromNotification rejects inactive statuses unready chat and room mismatch`() {
-        AppGraph.init(context)
+        appGraph.init(context)
         drain()
         val p = payload()
         joinGuest(p)
         drain()
-        val sessionId = checkNotNull(AppGraph.connection.sessionInstanceId.value)
+        val sessionId = checkNotNull(appGraph.connection.sessionInstanceId.value)
         val roomId = RoomId.of(p)
         switchRoom("other-room")
         drain()
         var results = mutableListOf<Boolean>()
         val send = { text: String, session: String?, status: dev.trainchat.connect.ConnectionStatus, room: String ->
-            AppGraph.connection.setStatusForTest(status)
-            AppGraph.sendFromNotification(
+            appGraph.connection.setStatusForTest(status)
+            appGraph.sendFromNotification(
                 roomId = room,
-                processToken = AppGraph.notificationProcessToken,
+                processToken = appGraph.notificationProcessToken,
                 sessionInstanceId = session,
                 text = text,
                 onResult = { results += it },
@@ -281,10 +281,10 @@ class AppGraphBranchCoverageTest {
         send("Привет", sessionId, dev.trainchat.connect.ConnectionStatus.Connected, "other-room")
         assertEquals(listOf(false), results)
         val delivery = kotlinx.coroutines.CompletableDeferred<Boolean>()
-        AppGraph.connection.setStatusForTest(dev.trainchat.connect.ConnectionStatus.Connected)
-        AppGraph.sendFromNotification(
+        appGraph.connection.setStatusForTest(dev.trainchat.connect.ConnectionStatus.Connected)
+        appGraph.sendFromNotification(
             roomId = roomId,
-            processToken = AppGraph.notificationProcessToken,
+            processToken = appGraph.notificationProcessToken,
             sessionInstanceId = sessionId,
             text = "Привет",
             onResult = { delivery.complete(it) },
@@ -301,76 +301,76 @@ class AppGraphBranchCoverageTest {
 
     @Test
     fun `chat readiness requires connected or reconnecting status and expected room`() {
-        AppGraph.init(context)
+        appGraph.init(context)
         drain()
-        AppGraph.connection.setStatusForTest(dev.trainchat.connect.ConnectionStatus.Connected)
-        assertFalse("no history room before a session", AppGraph.isChatSessionReady())
+        appGraph.connection.setStatusForTest(dev.trainchat.connect.ConnectionStatus.Connected)
+        assertFalse("no history room before a session", appGraph.isChatSessionReady())
 
         val p = payload()
         startActiveRoom(p)
-        assertTrue(AppGraph.isChatSessionReady())
-        AppGraph.connection.setStatusForTest(dev.trainchat.connect.ConnectionStatus.Reconnecting)
-        assertTrue(AppGraph.isChatSessionReady())
+        assertTrue(appGraph.isChatSessionReady())
+        appGraph.connection.setStatusForTest(dev.trainchat.connect.ConnectionStatus.Reconnecting)
+        assertTrue(appGraph.isChatSessionReady())
         for (status in listOf(
             dev.trainchat.connect.ConnectionStatus.Idle,
             dev.trainchat.connect.ConnectionStatus.Hosting,
             dev.trainchat.connect.ConnectionStatus.RoomClosed,
             dev.trainchat.connect.ConnectionStatus.Failed,
         )) {
-            AppGraph.connection.setStatusForTest(status)
-            assertFalse(AppGraph.isChatSessionReady())
+            appGraph.connection.setStatusForTest(status)
+            assertFalse(appGraph.isChatSessionReady())
         }
 
         switchRoom("different-room")
         drain()
-        AppGraph.connection.setStatusForTest(dev.trainchat.connect.ConnectionStatus.Connected)
-        assertFalse("expected room mismatch must not report ready", AppGraph.isChatSessionReady())
+        appGraph.connection.setStatusForTest(dev.trainchat.connect.ConnectionStatus.Connected)
+        assertFalse("expected room mismatch must not report ready", appGraph.isChatSessionReady())
         switchRoom(RoomId.of(p))
         drain()
-        assertTrue(AppGraph.isChatSessionReady())
+        assertTrue(appGraph.isChatSessionReady())
     }
 
     @Test
     fun `saved session restoration handles host guest and missing payload`() {
-        AppGraph.init(context)
+        appGraph.init(context)
         drain()
-        assertFalse(AppGraph.hasSavedSession())
-        assertFalse(AppGraph.restoreLastSession())
+        assertFalse(appGraph.hasSavedSession())
+        assertFalse(appGraph.restoreLastSession())
 
         RoomHistoryRepository.init(context)
         RoomHistoryRepository.saveSessionAsync("host", payload(withWifi = true))
         RoomHistoryRepository.awaitWritesForTests()
-        assertFalse("hotspot payload is not restorable", AppGraph.hasSavedSession())
+        assertFalse("hotspot payload is not restorable", appGraph.hasSavedSession())
 
         RoomHistoryRepository.saveSessionAsync("host", payload())
         RoomHistoryRepository.awaitWritesForTests()
-        assertTrue(AppGraph.hasSavedSession())
-        assertTrue("host role restores as host", AppGraph.restoreLastSession())
+        assertTrue(appGraph.hasSavedSession())
+        assertTrue("host role restores as host", appGraph.restoreLastSession())
         drain()
-        AppGraph.connection.disconnect()
+        appGraph.connection.disconnect()
         drain()
 
         RoomHistoryRepository.saveSessionAsync("guest", payload())
         RoomHistoryRepository.awaitWritesForTests()
-        assertTrue(AppGraph.hasSavedSession())
-        assertFalse("guest role restores as guest", AppGraph.restoreLastSession())
+        assertTrue(appGraph.hasSavedSession())
+        assertFalse("guest role restores as guest", appGraph.restoreLastSession())
         drain()
-        AppGraph.connection.disconnect()
+        appGraph.connection.disconnect()
         drain()
 
         RoomHistoryRepository.clearLastSessionAsync()
         RoomHistoryRepository.awaitWritesForTests()
-        assertFalse(AppGraph.hasSavedSession())
-        assertFalse(AppGraph.restoreLastSession())
+        assertFalse(appGraph.hasSavedSession())
+        assertFalse(appGraph.restoreLastSession())
     }
 
     @Test
     fun `retryChatHistory handles no issue and read issue from corrupt history`() {
-        AppGraph.init(context)
+        appGraph.init(context)
         drain()
-        AppGraph.retryChatHistory()
+        appGraph.retryChatHistory()
         drain()
-        assertFalse(AppGraph.isChatSessionReady())
+        assertFalse(appGraph.isChatSessionReady())
 
         val p = payload()
         val roomId = RoomId.of(p)
@@ -383,21 +383,21 @@ class AppGraphBranchCoverageTest {
 
         joinGuest(p)
         drain()
-        AppGraph.connection.setStatusForTest(dev.trainchat.connect.ConnectionStatus.Connected)
+        appGraph.connection.setStatusForTest(dev.trainchat.connect.ConnectionStatus.Connected)
         switchRoom(roomId)
-        AppGraph.chat.activateRoom()
-        awaitUntil { AppGraph.chat.historyIssue.value != null }
+        appGraph.chat.activateRoom()
+        awaitUntil { appGraph.chat.historyIssue.value != null }
         assertEquals(
             "corrupt room history must publish a Read issue (diag=${DiagnosticsLog.entries.value.takeLast(5)})",
             dev.trainchat.chat.HistoryIssue.Read,
-            AppGraph.chat.historyIssue.value,
+            appGraph.chat.historyIssue.value,
         )
-        AppGraph.retryChatHistory()
+        appGraph.retryChatHistory()
         drain()
         assertEquals(
             "retry of a corrupt history file keeps the Read issue",
             dev.trainchat.chat.HistoryIssue.Read,
-            AppGraph.chat.historyIssue.value,
+            appGraph.chat.historyIssue.value,
         )
         java.io.File(historyDir, "history-$digest.enc").delete()
     }
@@ -405,11 +405,11 @@ class AppGraphBranchCoverageTest {
     @Test
     fun `setAppVisible handles visible and hidden transitions`() {
         startActiveRoom()
-        AppGraph.setAppVisible(true)
+        appGraph.setAppVisible(true)
         drain()
-        AppGraph.setAppVisible(false)
+        appGraph.setAppVisible(false)
         drain()
-        assertTrue(AppGraph.chat.messages.value.isEmpty())
+        assertTrue(appGraph.chat.messages.value.isEmpty())
     }
 
     private class ToggleCipher : RoomHistoryCipher {

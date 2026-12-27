@@ -17,10 +17,10 @@ class MediaLibraryStoreStrictModeTest {
     @Test
     fun `media metadata updates and persistence do not perform disk work on main`() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        MediaLibraryStore.resetForTests()
+        mediaLibraryStore.resetForTests()
         context.getSharedPreferences("trainchat_library", 0).edit().clear().commit()
-        MediaLibraryStore.initAsync(context)
-        withTimeout(5_000) { MediaLibraryStore.loaded.first { it } }
+        mediaLibraryStore.initAsync(context)
+        withTimeout(5_000) { mediaLibraryStore.loaded.first { it } }
 
         val uri = Uri.parse("content://dev.trainchat.test/video/1")
         val priorPolicy = arrayOfNulls<StrictMode.ThreadPolicy>(1)
@@ -34,8 +34,8 @@ class MediaLibraryStoreStrictModeTest {
                     .build(),
             )
             try {
-                MediaLibraryStore.upsertInfo(uri, "movie.mp4", MediaInfo(sizeBytes = 10L))
-                MediaLibraryStore.markPlayed(uri, atMillis = 123L)
+                mediaLibraryStore.upsertInfo(uri, "movie.mp4", MediaInfo(sizeBytes = 10L))
+                mediaLibraryStore.markPlayed(uri, atMillis = 123L)
             } finally {
                 StrictMode.setThreadPolicy(checkNotNull(priorPolicy[0]))
             }
@@ -51,7 +51,7 @@ class MediaLibraryStoreStrictModeTest {
                 delay(20)
             }
         }
-        val persisted = MediaLibraryStore.movies.value.single { it.uri == uri.toString() }
+        val persisted = mediaLibraryStore.movies.value.single { it.uri == uri.toString() }
         assertTrue(persisted.lastPlayedAt == 123L)
     }
 }

@@ -3,7 +3,7 @@ package dev.trainchat
 import android.app.Application
 import android.content.Context
 import dev.trainchat.data.SettingsStore
-import dev.trainchat.di.AppGraph
+import dev.trainchat.di.appGraph
 import dev.trainchat.diag.DiagnosticsLog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -27,10 +27,10 @@ class TrainChatApplication : Application() {
     // may create an installation ID, and graph publication stays on Main.
     @Suppress("TooGenericExceptionCaught")
     internal suspend fun ensureStarted(): Boolean = startup.withLock {
-        if (AppGraph.isInitialized) return@withLock true
+        if (appGraph.isInitialized) return@withLock true
         try {
             prepareSettings(this)
-            AppGraph.init(this)
+            appGraph.init(this)
             true
         } catch (cancelled: CancellationException) {
             throw cancelled

@@ -311,4 +311,21 @@ class SigningAndVerifierCoverageTest {
         assertTrue(verifyWithDomain(legacyDomain, legacySigned))
         assertNull(verifier.verifyFromHost(legacySigned, domain, host, fallbackRoomId = legacyDomain))
     }
+
+    @Test
+    fun legacyOptionalFieldsUseTheSameWireRepresentationAsEmptyValues() {
+        val edit = ChatEdit(id = "m", text = "updated")
+        val deletion = ChatDelete(id = "m")
+        val reaction = Reaction(messageId = "m", emoji = "👍")
+        val chunk = ChatImageChunk(messageId = "m", index = 0, total = 1, data = "AAAA")
+        val ack = ChatAck(id = "m")
+        val cleared = MediaUpdate()
+        assertTrue(canonicalPayload(domain, edit).contentEquals(canonicalPayload(domain, edit.copy(senderId = ""))))
+        assertTrue(canonicalPayload(domain, deletion).contentEquals(canonicalPayload(domain, deletion.copy(senderId = ""))))
+        assertTrue(canonicalPayload(domain, reaction).contentEquals(canonicalPayload(domain, reaction.copy(senderId = ""))))
+        assertTrue(canonicalPayload(domain, chunk).contentEquals(canonicalPayload(domain, chunk.copy(senderId = ""))))
+        assertTrue(canonicalPayload(domain, ack).contentEquals(canonicalPayload(domain, ack.copy(senderId = "", to = ""))))
+        assertTrue(canonicalPayload(domain, cleared).contentEquals(canonicalPayload(domain, cleared.copy(senderId = ""))))
+        assertFalse(canonicalPayload(domain, cleared).contentEquals(canonicalPayload(domain, cleared.copy(requestAnchor = true))))
+    }
 }

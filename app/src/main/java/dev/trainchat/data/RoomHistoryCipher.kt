@@ -56,7 +56,7 @@ internal object AndroidKeyStoreCipher : RoomHistoryCipher {
         if (EncryptedFileFormat.isCurrent(bytes)) {
             try {
                 return decryptCurrent(bytes)
-            } catch (badTag: AEADBadTagException) {
+            } catch (_: AEADBadTagException) {
                 // Совпадение первых байт с заголовком у легаси-файла — редкая,
                 // но возможная случайность. Пробуем старые форматы ниже.
             }
@@ -67,7 +67,7 @@ internal object AndroidKeyStoreCipher : RoomHistoryCipher {
         if (isLegacyTc1(bytes)) {
             try {
                 return decryptLegacyTc1(bytes)
-            } catch (badTag: AEADBadTagException) {
+            } catch (_: AEADBadTagException) {
                 // «TC1» могло случайно совпасть с первыми байтами IV.
             } catch (_: javax.crypto.BadPaddingException) {
                 // Провайдер может сообщить о повреждении иначе — пробуем сырой

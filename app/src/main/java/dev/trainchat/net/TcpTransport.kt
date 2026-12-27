@@ -125,16 +125,12 @@ object TcpClient {
         withContext(Dispatchers.IO) {
             val socket = socketFactory()
             register(socket)
-            try {
-                socket.tcpNoDelay = true
-                // Для LocalOnlyHotspot трафик должен идти именно в эту сеть,
-                // иначе Android может выбрать cellular/VPN.
-                network?.bindSocket(socket)
-                socket.connect(InetSocketAddress(host, port), timeoutMs)
-            } catch (error: Throwable) {
-                runCatching { socket.close() }
-                throw error
-            }
+            // withOwnedHandoff closes the registered socket on every failed exit.
+            socket.tcpNoDelay = true
+            // Для LocalOnlyHotspot трафик должен идти именно в эту сеть,
+            // иначе Android может выбрать cellular/VPN.
+            network?.bindSocket(socket)
+            socket.connect(InetSocketAddress(host, port), timeoutMs)
             TcpLink(socket)
         }
     }

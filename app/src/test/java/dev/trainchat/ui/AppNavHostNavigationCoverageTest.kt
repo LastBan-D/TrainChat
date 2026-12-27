@@ -12,9 +12,9 @@ import androidx.test.core.app.ApplicationProvider
 import dev.trainchat.MainActivity
 import dev.trainchat.R
 import dev.trainchat.data.InstallTokenCipher
-import dev.trainchat.di.AppGraph
-import dev.trainchat.media.MediaLibraryStore
+import dev.trainchat.di.appGraph
 import dev.trainchat.media.MovieSelectionStore
+import dev.trainchat.media.mediaLibraryStore
 import javax.crypto.spec.SecretKeySpec
 import org.junit.After
 import org.junit.Before
@@ -37,19 +37,19 @@ class AppNavHostNavigationCoverageTest {
 
     @Before
     fun setUp() {
-        AppGraph.resetForTests()
+        appGraph.resetForTests()
         InstallTokenCipher.setKeySourceForTesting {
             SecretKeySpec(ByteArray(32) { it.toByte() }, "AES")
         }
         context.getSharedPreferences("trainchat", Context.MODE_PRIVATE).edit().clear().commit()
-        MediaLibraryStore.resetForTests()
+        mediaLibraryStore.resetForTests()
         MovieSelectionStore.clear()
     }
 
     @After
     fun tearDown() {
-        AppGraph.resetForTests()
-        MediaLibraryStore.resetForTests()
+        appGraph.resetForTests()
+        mediaLibraryStore.resetForTests()
         MovieSelectionStore.clear()
     }
 

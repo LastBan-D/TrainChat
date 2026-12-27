@@ -36,38 +36,38 @@ class MediaLibraryStoreTest {
 
     @Before
     fun setUp() {
-        MediaLibraryStore.resetForTests()
+        mediaLibraryStore.resetForTests()
         val context = ApplicationProvider.getApplicationContext<Context>()
         context.getSharedPreferences("trainchat_library", Context.MODE_PRIVATE)
             .edit().clear().commit()
-        MediaLibraryStore.init(context)
+        mediaLibraryStore.init(context)
     }
 
     @After
     fun tearDown() {
-        MediaLibraryStore.resetForTests()
+        mediaLibraryStore.resetForTests()
     }
 
     @Test
     fun `scan fallback preserves a real name but a real rename wins`() {
         val original = LibraryMovie("content://media/external/video/media/7", "Clip")
-        MediaLibraryStore.add(original)
-        MediaLibraryStore.add(original.copy(name = "Video", fallbackName = true))
-        assertEquals("Clip", MediaLibraryStore.movies.value.single().name)
-        MediaLibraryStore.add(original.copy(name = "Video"))
-        assertEquals("Video", MediaLibraryStore.movies.value.single().name)
+        mediaLibraryStore.add(original)
+        mediaLibraryStore.add(original.copy(name = "Video", fallbackName = true))
+        assertEquals("Clip", mediaLibraryStore.movies.value.single().name)
+        mediaLibraryStore.add(original.copy(name = "Video"))
+        assertEquals("Video", mediaLibraryStore.movies.value.single().name)
     }
 
     @Test
     fun `same file via two uris becomes one record`() {
-        MediaLibraryStore.add(
+        mediaLibraryStore.add(
             LibraryMovie(uri = mediaUri, name = "big_test.mp4", sizeBytes = 157_286_400L, sha256 = "same"),
         )
-        MediaLibraryStore.add(
+        mediaLibraryStore.add(
             LibraryMovie(uri = documentUri, name = "big_test.mp4", sizeBytes = 157_286_400L, sha256 = "same"),
         )
 
-        val movies = MediaLibraryStore.movies.value
+        val movies = mediaLibraryStore.movies.value
         assertEquals(1, movies.size)
         // Предпочитаем MediaStore-URI: он читается без SAF-гранта.
         assertEquals(mediaUri, movies.single().uri)
@@ -79,45 +79,45 @@ class MediaLibraryStoreTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val uri = Uri.parse(documentUri)
         context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        MediaLibraryStore.add(LibraryMovie(uri = documentUri, name = "fixture.mp4", sha256 = "same"))
-        MediaLibraryStore.setSelectedGrant(documentUri)
+        mediaLibraryStore.add(LibraryMovie(uri = documentUri, name = "fixture.mp4", sha256 = "same"))
+        mediaLibraryStore.setSelectedGrant(documentUri)
 
-        MediaLibraryStore.add(LibraryMovie(uri = mediaUri, name = "fixture.mp4", sha256 = "same"))
-        assertEquals(mediaUri, MediaLibraryStore.movies.value.single().uri)
-        assertTrue(MediaLibraryStore.hasPersistedAccess(documentUri))
+        mediaLibraryStore.add(LibraryMovie(uri = mediaUri, name = "fixture.mp4", sha256 = "same"))
+        assertEquals(mediaUri, mediaLibraryStore.movies.value.single().uri)
+        assertTrue(mediaLibraryStore.hasPersistedAccess(documentUri))
 
-        MediaLibraryStore.setSelectedGrant(mediaUri)
-        assertFalse(MediaLibraryStore.hasPersistedAccess(documentUri))
+        mediaLibraryStore.setSelectedGrant(mediaUri)
+        assertFalse(mediaLibraryStore.hasPersistedAccess(documentUri))
     }
 
     @Test
     fun `evicted document is retained if it is selected again during a picker probe`() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
         context.contentResolver.takePersistableUriPermission(Uri.parse(documentUri), Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        MediaLibraryStore.add(LibraryMovie(uri = documentUri, name = "fixture.mp4", addedAt = 1))
-        MediaLibraryStore.setSelectedGrant(documentUri)
+        mediaLibraryStore.add(LibraryMovie(uri = documentUri, name = "fixture.mp4", addedAt = 1))
+        mediaLibraryStore.setSelectedGrant(documentUri)
 
         val replacements = (1..100).map {
             LibraryMovie(uri = "content://media/external/video/media/$it", name = "$it.mp4", addedAt = 2)
         }
-        MediaLibraryStore.addAll(replacements)
-        assertTrue(MediaLibraryStore.movies.value.none { it.uri == documentUri })
-        assertTrue(MediaLibraryStore.hasPersistedAccess(documentUri))
+        mediaLibraryStore.addAll(replacements)
+        assertTrue(mediaLibraryStore.movies.value.none { it.uri == documentUri })
+        assertTrue(mediaLibraryStore.hasPersistedAccess(documentUri))
 
-        MediaLibraryStore.retainProbeGrant(documentUri)
-        MediaLibraryStore.setSelectedGrant(mediaUri)
-        MediaLibraryStore.setSelectedGrant(documentUri)
-        MediaLibraryStore.releaseProbeGrant(documentUri)
-        assertTrue(MediaLibraryStore.hasPersistedAccess(documentUri))
+        mediaLibraryStore.retainProbeGrant(documentUri)
+        mediaLibraryStore.setSelectedGrant(mediaUri)
+        mediaLibraryStore.setSelectedGrant(documentUri)
+        mediaLibraryStore.releaseProbeGrant(documentUri)
+        assertTrue(mediaLibraryStore.hasPersistedAccess(documentUri))
 
-        MediaLibraryStore.setSelectedGrant(null)
-        assertFalse(MediaLibraryStore.hasPersistedAccess(documentUri))
+        mediaLibraryStore.setSelectedGrant(null)
+        assertFalse(mediaLibraryStore.hasPersistedAccess(documentUri))
     }
 
     @Test
     fun `different files with same name and size stay separate across scans`() {
         repeat(3) {
-            MediaLibraryStore.addAll(
+            mediaLibraryStore.addAll(
                 listOf(
                     LibraryMovie(uri = mediaUri, name = "test.mp4", sizeBytes = 1_000_000L),
                     LibraryMovie(uri = documentUri, name = "test.mp4", sizeBytes = 1_000_000L),
@@ -125,54 +125,54 @@ class MediaLibraryStoreTest {
             )
         }
 
-        assertEquals(2, MediaLibraryStore.movies.value.size)
-        assertEquals(setOf(mediaUri, documentUri), MediaLibraryStore.movies.value.map { it.uri }.toSet())
+        assertEquals(2, mediaLibraryStore.movies.value.size)
+        assertEquals(setOf(mediaUri, documentUri), mediaLibraryStore.movies.value.map { it.uri }.toSet())
     }
 
     @Test
     fun `sha256 wins over different name`() {
-        MediaLibraryStore.add(
+        mediaLibraryStore.add(
             LibraryMovie(uri = mediaUri, name = "old_name.mp4", sizeBytes = 5L, sha256 = "abc"),
         )
-        MediaLibraryStore.add(
+        mediaLibraryStore.add(
             LibraryMovie(uri = documentUri, name = "new_name.mp4", sizeBytes = 5L, sha256 = "abc"),
         )
 
-        val movie = MediaLibraryStore.movies.value.single()
+        val movie = mediaLibraryStore.movies.value.single()
         assertEquals("new_name.mp4", movie.name)
         assertEquals("abc", movie.sha256)
     }
 
     @Test
     fun `different sha256 keeps records apart`() {
-        MediaLibraryStore.add(
+        mediaLibraryStore.add(
             LibraryMovie(uri = mediaUri, name = "film.mp4", sizeBytes = 10L, sha256 = "aaa"),
         )
-        MediaLibraryStore.add(
+        mediaLibraryStore.add(
             LibraryMovie(uri = documentUri, name = "film.mp4", sizeBytes = 10L, sha256 = "bbb"),
         )
 
-        assertEquals(2, MediaLibraryStore.movies.value.size)
+        assertEquals(2, mediaLibraryStore.movies.value.size)
     }
 
     @Test
     fun `different size keeps records apart`() {
-        MediaLibraryStore.add(
+        mediaLibraryStore.add(
             LibraryMovie(uri = mediaUri, name = "film.mp4", sizeBytes = 10L),
         )
-        MediaLibraryStore.add(
+        mediaLibraryStore.add(
             LibraryMovie(uri = documentUri, name = "film.mp4", sizeBytes = 20L),
         )
 
-        assertEquals(2, MediaLibraryStore.movies.value.size)
+        assertEquals(2, mediaLibraryStore.movies.value.size)
     }
 
     @Test
     fun `same name and size without hashes is not proof of duplicate`() {
-        MediaLibraryStore.add(LibraryMovie(uri = mediaUri, name = "film.mp4", sizeBytes = 10L))
-        MediaLibraryStore.add(LibraryMovie(uri = documentUri, name = "film.mp4", sizeBytes = 10L))
+        mediaLibraryStore.add(LibraryMovie(uri = mediaUri, name = "film.mp4", sizeBytes = 10L))
+        mediaLibraryStore.add(LibraryMovie(uri = documentUri, name = "film.mp4", sizeBytes = 10L))
 
-        assertEquals(2, MediaLibraryStore.movies.value.size)
+        assertEquals(2, mediaLibraryStore.movies.value.size)
     }
 
     @Test
@@ -202,7 +202,7 @@ class MediaLibraryStoreTest {
         val staleEntries = (0 until 100).map { index ->
             "content://media/external/video/media/$index"
         }
-        MediaLibraryStore.addAll(
+        mediaLibraryStore.addAll(
             staleEntries.map { uri -> LibraryMovie(uri = uri, name = "deleted.mp4") },
         )
         val newlyFound = LibraryMovie(
@@ -212,33 +212,33 @@ class MediaLibraryStoreTest {
         )
 
         val stale = MediaStoreScanner.staleMediaStoreUris(
-            existing = MediaLibraryStore.movies.value.map { it.uri },
+            existing = mediaLibraryStore.movies.value.map { it.uri },
             found = listOf(newlyFound.uri),
             scanComplete = true,
         )
-        MediaLibraryStore.reconcileScan(listOf(newlyFound), stale.toSet())
+        mediaLibraryStore.reconcileScan(listOf(newlyFound), stale.toSet())
 
-        assertEquals(listOf(newlyFound), MediaLibraryStore.movies.value)
+        assertEquals(listOf(newlyFound), mediaLibraryStore.movies.value)
     }
 
     @Test
     fun `provider failure preserves full library and successful retry refreshes it`() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val provider = registerMediaProvider(context).apply { externalMovieId = 101L }
-        MediaLibraryStore.addAll(
+        mediaLibraryStore.addAll(
             (1L..100L).map { id ->
                 LibraryMovie("${Media.EXTERNAL_CONTENT_URI}/$id", "stored.mp4", addedAt = 1, lastPlayedAt = id)
             },
         )
-        val stored = MediaLibraryStore.movies.value
+        val stored = mediaLibraryStore.movies.value
         val foundUri = "${Media.EXTERNAL_CONTENT_URI}/101"
         // The external query succeeds before the internal provider returns no cursor.
         assertFalse(MediaStoreScanner.refreshLibrary(context) { true })
-        assertEquals(stored, MediaLibraryStore.movies.value)
+        assertEquals(stored, mediaLibraryStore.movies.value)
 
         provider.internalAvailable = true
         assertTrue(MediaStoreScanner.refreshLibrary(context) { true })
-        assertEquals(foundUri, MediaLibraryStore.movies.value.single().uri)
+        assertEquals(foundUri, mediaLibraryStore.movies.value.single().uri)
     }
 
     @Test
@@ -250,14 +250,14 @@ class MediaLibraryStoreTest {
             onExternalQuery = { fullAccess = true }
         }
         val stored = LibraryMovie(mediaUri, "stored.mp4", addedAt = 1, sizeBytes = 20L)
-        MediaLibraryStore.add(stored)
+        mediaLibraryStore.add(stored)
 
         assertFalse(MediaStoreScanner.refreshLibrary(context) { fullAccess })
         assertTrue(fullAccess)
-        assertEquals(listOf(stored), MediaLibraryStore.movies.value)
+        assertEquals(listOf(stored), mediaLibraryStore.movies.value)
 
         assertFalse(MediaStoreScanner.refreshLibrary(context) { fullAccess })
-        assertTrue(MediaLibraryStore.movies.value.isEmpty())
+        assertTrue(mediaLibraryStore.movies.value.isEmpty())
     }
 
     private fun registerMediaProvider(context: Context) = TestMediaProvider().apply {
@@ -303,7 +303,7 @@ class MediaLibraryStoreTest {
     @Test
     fun `changed revision at same URI invalidates cached hash before deduplication`() {
         val oldSha = "a".repeat(64)
-        MediaLibraryStore.add(
+        mediaLibraryStore.add(
             LibraryMovie(
                 uri = mediaUri,
                 name = "film.mp4",
@@ -314,7 +314,7 @@ class MediaLibraryStoreTest {
                 contentRevision = "d:1|g:1|s:100",
             ),
         )
-        MediaLibraryStore.add(
+        mediaLibraryStore.add(
             LibraryMovie(
                 uri = documentUri,
                 name = "other.mp4",
@@ -323,9 +323,9 @@ class MediaLibraryStoreTest {
                 contentRevision = "d:1|g:1|s:100",
             ),
         )
-        assertEquals(2, MediaLibraryStore.movies.value.size)
+        assertEquals(2, mediaLibraryStore.movies.value.size)
 
-        MediaLibraryStore.reconcileScan(
+        mediaLibraryStore.reconcileScan(
             listOf(
                 LibraryMovie(
                     uri = mediaUri,
@@ -337,7 +337,7 @@ class MediaLibraryStoreTest {
             ),
             staleUris = emptySet(),
         )
-        val movies = MediaLibraryStore.movies.value
+        val movies = mediaLibraryStore.movies.value
         val updated = movies.first { it.uri == mediaUri }
         val other = movies.first { it.uri == documentUri }
         assertNull("replaced bytes must not keep the old fingerprint", updated.sha256)
@@ -350,7 +350,7 @@ class MediaLibraryStoreTest {
     @Test
     fun `same revision preserves cached hash and ordering metadata`() {
         val sha = "b".repeat(64)
-        MediaLibraryStore.add(
+        mediaLibraryStore.add(
             LibraryMovie(
                 uri = mediaUri,
                 name = "film.mp4",
@@ -361,7 +361,7 @@ class MediaLibraryStoreTest {
                 contentRevision = "d:1|g:1|s:100",
             ),
         )
-        MediaLibraryStore.reconcileScan(
+        mediaLibraryStore.reconcileScan(
             listOf(
                 LibraryMovie(
                     uri = mediaUri,
@@ -373,7 +373,7 @@ class MediaLibraryStoreTest {
             ),
             staleUris = emptySet(),
         )
-        val movie = MediaLibraryStore.movies.value.single()
+        val movie = mediaLibraryStore.movies.value.single()
         assertEquals(sha, movie.sha256)
         assertEquals(100L, movie.addedAt)
         assertEquals(150L, movie.lastPlayedAt)
@@ -381,7 +381,7 @@ class MediaLibraryStoreTest {
 
     @Test
     fun `discarding a cached hash preserves library ordering metadata`() {
-        MediaLibraryStore.add(
+        mediaLibraryStore.add(
             LibraryMovie(
                 uri = mediaUri,
                 name = "film.mp4",
@@ -393,7 +393,7 @@ class MediaLibraryStoreTest {
             ),
         )
 
-        MediaLibraryStore.upsertInfo(
+        mediaLibraryStore.upsertInfo(
             Uri.parse(mediaUri),
             name = "film.mp4",
             info = MediaInfo(name = "film.mp4", sizeBytes = 100L, sha256 = null),
@@ -401,7 +401,7 @@ class MediaLibraryStoreTest {
             contentRevision = "d:1|g:1|s:100",
         )
 
-        val movie = MediaLibraryStore.movies.value.single()
+        val movie = mediaLibraryStore.movies.value.single()
         assertNull(movie.sha256)
         assertEquals(100L, movie.addedAt)
         assertEquals(150L, movie.lastPlayedAt)
@@ -409,7 +409,7 @@ class MediaLibraryStoreTest {
 
     @Test
     fun `upsertInfo merges by content when uri differs`() {
-        MediaLibraryStore.add(
+        mediaLibraryStore.add(
             LibraryMovie(
                 uri = mediaUri,
                 name = "big_test.mp4",
@@ -419,13 +419,13 @@ class MediaLibraryStoreTest {
             ),
         )
 
-        MediaLibraryStore.upsertInfo(
+        mediaLibraryStore.upsertInfo(
             Uri.parse(documentUri),
             name = "big_test.mp4",
             info = MediaInfo(sizeBytes = 157_286_400L, durationMs = 123_000L, sha256 = "abc"),
         )
 
-        val movie = MediaLibraryStore.movies.value.single()
+        val movie = mediaLibraryStore.movies.value.single()
         assertEquals(mediaUri, movie.uri)
         assertEquals(123_000L, movie.durationMs)
         assertEquals("abc", movie.sha256)
@@ -435,7 +435,7 @@ class MediaLibraryStoreTest {
     @Test
     fun `merged duplicate keeps retained uri revision and hash across rescan`() {
         val sha = "c".repeat(64)
-        MediaLibraryStore.add(
+        mediaLibraryStore.add(
             LibraryMovie(
                 uri = mediaUri,
                 name = "film.mp4",
@@ -444,7 +444,7 @@ class MediaLibraryStoreTest {
                 contentRevision = "media:1",
             ),
         )
-        MediaLibraryStore.add(
+        mediaLibraryStore.add(
             LibraryMovie(
                 uri = documentUri,
                 name = "film.mp4",
@@ -453,12 +453,12 @@ class MediaLibraryStoreTest {
                 contentRevision = "document:9",
             ),
         )
-        val merged = MediaLibraryStore.movies.value.single()
+        val merged = mediaLibraryStore.movies.value.single()
         assertEquals(mediaUri, merged.uri)
         assertEquals("media:1", merged.contentRevision)
         assertEquals(sha, merged.sha256)
 
-        MediaLibraryStore.reconcileScan(
+        mediaLibraryStore.reconcileScan(
             listOf(
                 LibraryMovie(
                     uri = mediaUri,
@@ -469,20 +469,20 @@ class MediaLibraryStoreTest {
             ),
             staleUris = emptySet(),
         )
-        val scanned = MediaLibraryStore.movies.value.single()
+        val scanned = mediaLibraryStore.movies.value.single()
         assertEquals(sha, scanned.sha256)
         assertEquals("media:1", scanned.contentRevision)
     }
 
     @Test
     fun `upsertInfo keeps good name when probe failed`() {
-        MediaLibraryStore.add(
+        mediaLibraryStore.add(
             LibraryMovie(uri = mediaUri, name = "Good name.mp4", sizeBytes = 10L),
         )
 
-        MediaLibraryStore.upsertInfo(Uri.parse(mediaUri), name = null, info = null)
+        mediaLibraryStore.upsertInfo(Uri.parse(mediaUri), name = null, info = null)
 
-        assertEquals("Good name.mp4", MediaLibraryStore.movies.value.single().name)
+        assertEquals("Good name.mp4", mediaLibraryStore.movies.value.single().name)
     }
 
     @Test
@@ -495,31 +495,31 @@ class MediaLibraryStoreTest {
         // resetForTests уже отключил store: кладём «старый» файл до init.
         context.getSharedPreferences("trainchat_library", Context.MODE_PRIVATE)
             .edit().putString("movies_json", json).commit()
-        MediaLibraryStore.resetForTests()
-        MediaLibraryStore.init(context)
+        mediaLibraryStore.resetForTests()
+        mediaLibraryStore.init(context)
 
-        assertEquals(2, MediaLibraryStore.movies.value.size)
-        assertEquals(setOf(mediaUri, documentUri), MediaLibraryStore.movies.value.map { it.uri }.toSet())
+        assertEquals(2, mediaLibraryStore.movies.value.size)
+        assertEquals(setOf(mediaUri, documentUri), mediaLibraryStore.movies.value.map { it.uri }.toSet())
     }
 
     @Test
     fun `markPlayed and remove work by uri`() {
-        MediaLibraryStore.add(
+        mediaLibraryStore.add(
             LibraryMovie(uri = mediaUri, name = "test.mp4", sizeBytes = 1000L),
         )
 
-        MediaLibraryStore.markPlayed(Uri.parse(mediaUri), atMillis = 777L)
-        assertEquals(777L, MediaLibraryStore.movies.value.single().lastPlayedAt)
+        mediaLibraryStore.markPlayed(Uri.parse(mediaUri), atMillis = 777L)
+        assertEquals(777L, mediaLibraryStore.movies.value.single().lastPlayedAt)
 
-        MediaLibraryStore.remove(Uri.parse(mediaUri))
-        assertTrue(MediaLibraryStore.movies.value.isEmpty())
+        mediaLibraryStore.remove(Uri.parse(mediaUri))
+        assertTrue(mediaLibraryStore.movies.value.isEmpty())
     }
 
     @Test
     fun `record without metadata is keyed by uri`() {
         val movie = LibraryMovie(uri = mediaUri, name = "unknown.mp4")
-        assertEquals("uri:$mediaUri", MediaLibraryStore.identityOf(movie))
-        assertTrue(MediaLibraryStore.movies.value.isEmpty())
+        assertEquals("uri:$mediaUri", mediaLibraryStore.identityOf(movie))
+        assertTrue(mediaLibraryStore.movies.value.isEmpty())
     }
 
     @Test
@@ -529,11 +529,11 @@ class MediaLibraryStoreTest {
         // runCatching и открыть пустую библиотеку, а не упасть.
         context.getSharedPreferences("trainchat_library", Context.MODE_PRIVATE)
             .edit().putString("movies_json", "{ это не JSON [").commit()
-        MediaLibraryStore.resetForTests()
+        mediaLibraryStore.resetForTests()
 
-        MediaLibraryStore.init(context)
+        mediaLibraryStore.init(context)
 
-        assertTrue(MediaLibraryStore.movies.value.isEmpty())
+        assertTrue(mediaLibraryStore.movies.value.isEmpty())
     }
 
     @Test
@@ -541,7 +541,7 @@ class MediaLibraryStoreTest {
         // 101 уникальная запись: без метаданных ключ — URI, слиться не с чем,
         // поэтому список упирается в MAX_ITEMS (100), а не в дедупликацию.
         repeat(101) { index ->
-            MediaLibraryStore.add(
+            mediaLibraryStore.add(
                 LibraryMovie(
                     uri = "content://media/external/video/media/$index",
                     name = "movie_$index.mp4",
@@ -549,29 +549,29 @@ class MediaLibraryStoreTest {
             )
         }
 
-        assertEquals(100, MediaLibraryStore.movies.value.size)
+        assertEquals(100, mediaLibraryStore.movies.value.size)
         // Лимит не «съедает» повторы: каждая запись уникальна.
-        assertEquals(100, MediaLibraryStore.movies.value.map { it.uri }.distinct().size)
+        assertEquals(100, mediaLibraryStore.movies.value.map { it.uri }.distinct().size)
     }
 
     @Test
     fun `repeated upsert keeps one record and stable order`() {
-        MediaLibraryStore.add(
+        mediaLibraryStore.add(
             LibraryMovie(uri = mediaUri, name = "first.mp4", sizeBytes = 10L, addedAt = 1_000L),
         )
-        MediaLibraryStore.add(
+        mediaLibraryStore.add(
             LibraryMovie(uri = documentUri, name = "second.mp4", sizeBytes = 20L, addedAt = 2_000L),
         )
 
         repeat(3) {
-            MediaLibraryStore.upsertInfo(
+            mediaLibraryStore.upsertInfo(
                 Uri.parse(mediaUri),
                 name = "first.mp4",
                 info = MediaInfo(sizeBytes = 10L, durationMs = 5_000L, sha256 = "aaa"),
             )
         }
 
-        val movies = MediaLibraryStore.movies.value
+        val movies = mediaLibraryStore.movies.value
         // Повторный upsert не плодит дублей и не меняет состав списка.
         assertEquals(2, movies.size)
         // Сортировка по свежести: second.mp4 новее (addedAt=2000) и идёт первым.

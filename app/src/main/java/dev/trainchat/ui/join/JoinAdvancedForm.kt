@@ -21,7 +21,7 @@ internal fun ManualAddressForm(
     manualIp: String,
     manualAddressAllowed: Boolean,
     hasPayload: Boolean,
-    fieldModifier: Modifier,
+    modifier: Modifier,
     onChange: (String) -> Unit,
     onJoin: () -> Unit,
 ) {
@@ -32,7 +32,7 @@ internal fun ManualAddressForm(
     OutlinedTextField(
         value = manualIp,
         onValueChange = onChange,
-        modifier = fieldModifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth(),
         label = { Text(stringResource(R.string.join_host_address_label)) },
         enabled = manualAddressAllowed,
         isError = manualIpInvalid,
@@ -71,7 +71,7 @@ internal fun ManualAddressForm(
 
 @Suppress("FunctionNaming")
 @Composable
-internal fun RoomCodeForm(roomCode: String, fieldModifier: Modifier, onChange: (String) -> Unit, onJoin: () -> Unit) {
+internal fun RoomCodeForm(roomCode: String, modifier: Modifier, onChange: (String) -> Unit, onJoin: () -> Unit) {
     Text(
         text = stringResource(R.string.join_no_camera_hint),
         style = MaterialTheme.typography.labelSmall,
@@ -80,7 +80,7 @@ internal fun RoomCodeForm(roomCode: String, fieldModifier: Modifier, onChange: (
     OutlinedTextField(
         value = roomCode,
         onValueChange = onChange,
-        modifier = fieldModifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth(),
         label = { Text(stringResource(R.string.join_room_code_label)) },
         singleLine = true,
         shape = RoundedCornerShape(16.dp),

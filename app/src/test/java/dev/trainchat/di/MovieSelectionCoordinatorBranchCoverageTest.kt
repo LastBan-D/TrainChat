@@ -13,10 +13,10 @@ import androidx.core.net.toUri
 import androidx.test.core.app.ApplicationProvider
 import dev.trainchat.data.SettingsStore
 import dev.trainchat.media.LibraryMovie
-import dev.trainchat.media.MediaLibraryStore
 import dev.trainchat.media.MovieProbeTokens
 import dev.trainchat.media.MovieSelectionStore
 import dev.trainchat.media.ShaProbeGuard
+import dev.trainchat.media.mediaLibraryStore
 import dev.trainchat.proto.MediaInfo
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -53,8 +53,8 @@ class MovieSelectionCoordinatorBranchCoverageTest {
         SettingsStore.init(context)
         SettingsStore.movieUri = null
         SettingsStore.movieName = null
-        MediaLibraryStore.resetForTests()
-        MediaLibraryStore.init(context)
+        mediaLibraryStore.resetForTests()
+        mediaLibraryStore.init(context)
         MovieSelectionStore.clear()
     }
 
@@ -63,7 +63,7 @@ class MovieSelectionCoordinatorBranchCoverageTest {
         MovieSelectionStore.clear()
         SettingsStore.movieUri = null
         SettingsStore.movieName = null
-        MediaLibraryStore.resetForTests()
+        mediaLibraryStore.resetForTests()
     }
 
     private fun TestScope.coordinator(
@@ -105,7 +105,7 @@ class MovieSelectionCoordinatorBranchCoverageTest {
     fun `ensureMovieSha drops stale generation and retries after guard invalidation`() = runTest {
         val uri = tempMovie("gen.mp4")
         val key = uri.toString()
-        MediaLibraryStore.add(LibraryMovie(key, "A", addedAt = 1, contentRevision = "rev-1"))
+        mediaLibraryStore.add(LibraryMovie(key, "A", addedAt = 1, contentRevision = "rev-1"))
         MovieSelectionStore.select(uri, "A", contentRevision = "rev-1")
         SettingsStore.movieUri = key
 
@@ -122,7 +122,7 @@ class MovieSelectionCoordinatorBranchCoverageTest {
         runCurrent()
 
         assertEquals(1, reads)
-        assertNull(MediaLibraryStore.movies.value.single().sha256)
+        assertNull(mediaLibraryStore.movies.value.single().sha256)
         assertNull(MovieSelectionStore.info.value?.sha256)
 
         MovieSelectionStore.select(uri, "A", contentRevision = "rev-1")
@@ -141,7 +141,7 @@ class MovieSelectionCoordinatorBranchCoverageTest {
         runCurrent()
 
         assertEquals(2, secondReads)
-        assertEquals("fresh-hash", MediaLibraryStore.movies.value.single().sha256)
+        assertEquals("fresh-hash", mediaLibraryStore.movies.value.single().sha256)
         assertEquals("fresh-hash", MovieSelectionStore.info.value?.sha256)
     }
 
@@ -149,7 +149,7 @@ class MovieSelectionCoordinatorBranchCoverageTest {
     fun `ensureMovieSha ignores active picker probe and vanished library entry`() = runTest {
         val uri = tempMovie("skip.mp4")
         val key = uri.toString()
-        MediaLibraryStore.add(LibraryMovie(key, "A", addedAt = 1, contentRevision = "rev-1"))
+        mediaLibraryStore.add(LibraryMovie(key, "A", addedAt = 1, contentRevision = "rev-1"))
         MovieSelectionStore.select(uri, "A", contentRevision = "rev-1")
         SettingsStore.movieUri = key
         val tokens = MovieProbeTokens()
@@ -167,7 +167,7 @@ class MovieSelectionCoordinatorBranchCoverageTest {
         runCurrent()
 
         assertEquals(1, reads)
-        assertNull(MediaLibraryStore.movies.value.single().sha256)
+        assertNull(mediaLibraryStore.movies.value.single().sha256)
         assertNull(MovieSelectionStore.info.value?.sha256)
         tokens.finish(key, token)
 
@@ -178,12 +178,12 @@ class MovieSelectionCoordinatorBranchCoverageTest {
         })
         vanished.ensureMovieSha(uri, force = true)
         runCurrent()
-        MediaLibraryStore.remove(uri)
+        mediaLibraryStore.remove(uri)
         goneGate.complete("gone-hash")
         runCurrent()
 
         assertEquals(2, reads)
-        assertNull(MediaLibraryStore.movies.value.firstOrNull())
+        assertNull(mediaLibraryStore.movies.value.firstOrNull())
         assertNull(MovieSelectionStore.info.value?.sha256)
     }
 
@@ -191,7 +191,7 @@ class MovieSelectionCoordinatorBranchCoverageTest {
     fun `ensureMovieSha drops read when library metadata changes during probe`() = runTest {
         val uri = tempMovie("changed.mp4")
         val key = uri.toString()
-        MediaLibraryStore.add(LibraryMovie(key, "A", addedAt = 1, contentRevision = "rev-1"))
+        mediaLibraryStore.add(LibraryMovie(key, "A", addedAt = 1, contentRevision = "rev-1"))
         MovieSelectionStore.select(uri, "A", contentRevision = "rev-1")
         SettingsStore.movieUri = key
         val gate = CompletableDeferred<String>()
@@ -203,12 +203,12 @@ class MovieSelectionCoordinatorBranchCoverageTest {
 
         coordinator.ensureMovieSha(uri, force = true)
         runCurrent()
-        MediaLibraryStore.addAll(listOf(LibraryMovie(key, "A", addedAt = 1, contentRevision = "rev-2")))
+        mediaLibraryStore.addAll(listOf(LibraryMovie(key, "A", addedAt = 1, contentRevision = "rev-2")))
         gate.complete("stale-hash")
         runCurrent()
 
         assertEquals("stale read must be retried once", 2, reads)
-        assertEquals("fresh-hash", MediaLibraryStore.movies.value.single().sha256)
+        assertEquals("fresh-hash", mediaLibraryStore.movies.value.single().sha256)
         assertEquals("fresh-hash", MovieSelectionStore.info.value?.sha256)
 
         MovieSelectionStore.clear()
@@ -218,13 +218,13 @@ class MovieSelectionCoordinatorBranchCoverageTest {
         val cached = coordinator(readSha = { cachedGate.await() })
         cached.ensureMovieSha(uri, force = true)
         runCurrent()
-        MediaLibraryStore.addAll(
+        mediaLibraryStore.addAll(
             listOf(LibraryMovie(key, "A", addedAt = 2, contentRevision = "rev-1", sha256 = "cached")),
         )
         cachedGate.complete("late-hash")
         runCurrent()
 
-        assertEquals("cached", MediaLibraryStore.movies.value.single().sha256)
+        assertEquals("cached", mediaLibraryStore.movies.value.single().sha256)
         assertNull(MovieSelectionStore.info.value?.sha256)
     }
 
@@ -232,7 +232,7 @@ class MovieSelectionCoordinatorBranchCoverageTest {
     fun `ensureMovieSha fills missing selection info with hash-only metadata`() = runTest {
         val uri = tempMovie("hashonly.mp4")
         val key = uri.toString()
-        MediaLibraryStore.add(LibraryMovie(key, "A", addedAt = 1, contentRevision = "rev-1"))
+        mediaLibraryStore.add(LibraryMovie(key, "A", addedAt = 1, contentRevision = "rev-1"))
         MovieSelectionStore.select(uri, "A", contentRevision = "rev-1")
         SettingsStore.movieUri = key
         val coordinator = coordinator(readSha = { "only-hash" })
@@ -241,7 +241,7 @@ class MovieSelectionCoordinatorBranchCoverageTest {
         runCurrent()
 
         assertEquals(MediaInfo(sha256 = "only-hash"), MovieSelectionStore.info.value)
-        assertEquals("only-hash", MediaLibraryStore.movies.value.single().sha256)
+        assertEquals("only-hash", mediaLibraryStore.movies.value.single().sha256)
     }
 
     @Test
@@ -261,7 +261,7 @@ class MovieSelectionCoordinatorBranchCoverageTest {
         assertEquals("Meta", MovieSelectionStore.info.value?.name)
         assertEquals("rev-1", MovieSelectionStore.contentRevision.value)
         assertEquals(uri, MovieSelectionStore.uri.value)
-        val movie = MediaLibraryStore.movies.value.single()
+        val movie = mediaLibraryStore.movies.value.single()
         assertEquals("new", movie.name)
         assertEquals("new-hash", movie.sha256)
     }
@@ -270,7 +270,7 @@ class MovieSelectionCoordinatorBranchCoverageTest {
     fun `syncSelectedMovie covers info updates null revision and unchanged hashes`() = runTest {
         val uri = tempMovie("sync.mp4")
         val key = uri.toString()
-        MediaLibraryStore.add(LibraryMovie(key, "A", addedAt = 1, contentRevision = "rev-1"))
+        mediaLibraryStore.add(LibraryMovie(key, "A", addedAt = 1, contentRevision = "rev-1"))
         SettingsStore.movieUri = key
         SettingsStore.movieName = "Prev"
         var reads = 0
@@ -340,7 +340,7 @@ class MovieSelectionCoordinatorBranchCoverageTest {
     fun `restoreLastMovie uses library name and drops cached hash on unknown revision`() = runTest {
         val uri = tempMovie("restore.mp4")
         val key = uri.toString()
-        MediaLibraryStore.add(
+        mediaLibraryStore.add(
             LibraryMovie(
                 uri = key,
                 name = "LibName",
@@ -367,7 +367,7 @@ class MovieSelectionCoordinatorBranchCoverageTest {
         assertEquals("fresh-hash", MovieSelectionStore.info.value?.sha256)
         assertEquals("LibName", MovieSelectionStore.info.value?.name)
         assertNull(MovieSelectionStore.contentRevision.value)
-        assertEquals("fresh-hash", MediaLibraryStore.movies.value.single().sha256)
+        assertEquals("fresh-hash", mediaLibraryStore.movies.value.single().sha256)
         assertTrue("old cached hash must not surface", seen.none { it == "old-hash" })
         collector.cancel()
     }
@@ -376,7 +376,7 @@ class MovieSelectionCoordinatorBranchCoverageTest {
     fun `restoreLastMovie merges cached metadata when revision matches then revalidates`() = runTest {
         val uri = tempMovie("merge.mp4")
         val key = uri.toString()
-        MediaLibraryStore.add(
+        mediaLibraryStore.add(
             LibraryMovie(
                 uri = key,
                 name = "Cached",
@@ -403,7 +403,7 @@ class MovieSelectionCoordinatorBranchCoverageTest {
         assertEquals("Restored", MovieSelectionStore.info.value?.name)
         assertEquals(3_000L, MovieSelectionStore.info.value?.durationMs)
         assertTrue("cached hash must not be published before revalidation", seen.none { it == "old-hash" })
-        assertEquals("new-hash", MediaLibraryStore.movies.value.single().sha256)
+        assertEquals("new-hash", mediaLibraryStore.movies.value.single().sha256)
         assertEquals("rev-1", MovieSelectionStore.contentRevision.value)
         collector.cancel()
     }
@@ -424,7 +424,7 @@ class MovieSelectionCoordinatorBranchCoverageTest {
         assertNull(MovieSelectionStore.name.value)
         assertEquals(MediaInfo(sha256 = "rescued-hash"), MovieSelectionStore.info.value)
         assertEquals("rev-x", MovieSelectionStore.contentRevision.value)
-        assertEquals("rescued-hash", MediaLibraryStore.movies.value.single().sha256)
+        assertEquals("rescued-hash", mediaLibraryStore.movies.value.single().sha256)
     }
 
     @Test
@@ -452,7 +452,7 @@ class MovieSelectionCoordinatorBranchCoverageTest {
         assertEquals("rev-1", MovieSelectionStore.contentRevision.value)
         assertNull(MovieSelectionStore.info.value)
         assertEquals(0, reads)
-        assertTrue(MediaLibraryStore.movies.value.isEmpty())
+        assertTrue(mediaLibraryStore.movies.value.isEmpty())
         tokens.finish(key, token)
     }
 
@@ -460,7 +460,7 @@ class MovieSelectionCoordinatorBranchCoverageTest {
     fun `selectPickedMovie drops cached hash on unknown revision and publishes fresh sha`() = runTest {
         val uri = tempMovie("picked.mp4")
         val key = uri.toString()
-        MediaLibraryStore.add(
+        mediaLibraryStore.add(
             LibraryMovie(
                 uri = key,
                 name = "Old",
@@ -488,8 +488,8 @@ class MovieSelectionCoordinatorBranchCoverageTest {
         assertEquals("picked-fresh", MovieSelectionStore.info.value?.sha256)
         assertEquals("OldName", MovieSelectionStore.name.value)
         assertNull(MovieSelectionStore.contentRevision.value)
-        assertEquals("picked-fresh", MediaLibraryStore.movies.value.single().sha256)
-        assertEquals("rev-1", MediaLibraryStore.movies.value.single().contentRevision)
+        assertEquals("picked-fresh", mediaLibraryStore.movies.value.single().sha256)
+        assertEquals("rev-1", mediaLibraryStore.movies.value.single().contentRevision)
         assertFalse(MovieSelectionStore.probing.value)
     }
 
@@ -497,7 +497,7 @@ class MovieSelectionCoordinatorBranchCoverageTest {
     fun `selectPickedMovie merges unchanged cache and revalidates bytes`() = runTest {
         val uri = tempMovie("cache.mp4")
         val key = uri.toString()
-        MediaLibraryStore.add(
+        mediaLibraryStore.add(
             LibraryMovie(
                 uri = key,
                 name = "Cached",
@@ -532,7 +532,7 @@ class MovieSelectionCoordinatorBranchCoverageTest {
         assertEquals(4L, MovieSelectionStore.info.value?.sizeBytes)
         assertEquals(3_000L, MovieSelectionStore.info.value?.durationMs)
         assertEquals("new-hash", MovieSelectionStore.info.value?.sha256)
-        assertEquals("new-hash", MediaLibraryStore.movies.value.single().sha256)
+        assertEquals("new-hash", mediaLibraryStore.movies.value.single().sha256)
         assertEquals("rev-1", MovieSelectionStore.contentRevision.value)
         assertFalse(MovieSelectionStore.probing.value)
     }
@@ -541,7 +541,7 @@ class MovieSelectionCoordinatorBranchCoverageTest {
     fun `picker hash failure discards cached hash even when provider revision matches`() = runTest {
         val uri = tempMovie("unchanged-revision.mp4")
         val cached = MediaInfo(name = "Cached", sizeBytes = 4, sha256 = "stale-sha")
-        MediaLibraryStore.add(
+        mediaLibraryStore.add(
             LibraryMovie(
                 uri = uri.toString(),
                 name = "Cached",
@@ -563,7 +563,7 @@ class MovieSelectionCoordinatorBranchCoverageTest {
         runCurrent()
 
         assertNull(MovieSelectionStore.info.value?.sha256)
-        assertNull(MediaLibraryStore.movies.value.single().sha256)
+        assertNull(mediaLibraryStore.movies.value.single().sha256)
     }
 
     @Test
@@ -571,7 +571,7 @@ class MovieSelectionCoordinatorBranchCoverageTest {
         val previous = tempMovie("previous.mp4")
         val uri = Uri.parse("content://com.example.documents/document/newpick")
         val key = uri.toString()
-        MediaLibraryStore.add(
+        mediaLibraryStore.add(
             LibraryMovie(
                 uri = key,
                 name = "Prev",
@@ -596,7 +596,7 @@ class MovieSelectionCoordinatorBranchCoverageTest {
         assertNull(SettingsStore.movieName)
         assertEquals(key, SettingsStore.movieUri)
         assertFalse(MovieSelectionStore.probing.value)
-        val movie = MediaLibraryStore.movies.value.first { it.uri == key }
+        val movie = mediaLibraryStore.movies.value.first { it.uri == key }
         assertNull(movie.sha256)
         assertEquals("Prev", movie.name)
         assertEquals("rev-1", movie.contentRevision)
@@ -625,7 +625,7 @@ class MovieSelectionCoordinatorBranchCoverageTest {
         assertEquals("Other", MovieSelectionStore.name.value)
         assertEquals("other-hash", MovieSelectionStore.info.value?.sha256)
         assertEquals(other.toString(), SettingsStore.movieUri)
-        assertTrue(MediaLibraryStore.movies.value.none { it.uri == uri.toString() })
+        assertTrue(mediaLibraryStore.movies.value.none { it.uri == uri.toString() })
     }
 
     @Test
@@ -654,7 +654,7 @@ class MovieSelectionCoordinatorBranchCoverageTest {
         assertEquals(other, MovieSelectionStore.uri.value)
         assertEquals("other-hash", MovieSelectionStore.info.value?.sha256)
         assertEquals(other.toString(), SettingsStore.movieUri)
-        val original = MediaLibraryStore.movies.value.firstOrNull { it.uri == key }
+        val original = mediaLibraryStore.movies.value.firstOrNull { it.uri == key }
         assertTrue("metadata without hash may be published before the stale read", original != null)
         assertNull(original?.sha256)
     }
@@ -666,12 +666,12 @@ class MovieSelectionCoordinatorBranchCoverageTest {
         assertFalse(MovieSelectionStore.accessLost.value)
 
         val present = "content://media/external/video/media/present"
-        MediaLibraryStore.add(LibraryMovie(present, "Present", accessLost = false))
+        mediaLibraryStore.add(LibraryMovie(present, "Present", accessLost = false))
         coordinator.releaseGrantUnlessSelected(present)
         assertFalse(MovieSelectionStore.accessLost.value)
 
         val lost = "content://com.example.documents/document/lost"
-        MediaLibraryStore.add(LibraryMovie(lost, "Lost", accessLost = true))
+        mediaLibraryStore.add(LibraryMovie(lost, "Lost", accessLost = true))
         MovieSelectionStore.select(Uri.parse(present), "Present")
         coordinator.releaseGrantUnlessSelected(lost)
         assertFalse(MovieSelectionStore.accessLost.value)
@@ -860,7 +860,7 @@ class MovieSelectionCoordinatorBranchCoverageTest {
     fun `inspectDefault forgets movie when provider cannot open descriptor`() = runTest {
         val uri = Uri.parse("content://tests.movies/document/unopenable")
         val key = uri.toString()
-        MediaLibraryStore.add(LibraryMovie(key, "Gone", accessLost = false))
+        mediaLibraryStore.add(LibraryMovie(key, "Gone", accessLost = false))
         val provider = MovieProvider().apply { openFileResult = { null } }
         register("tests.movies", provider)
         SettingsStore.movieUri = key
@@ -877,7 +877,7 @@ class MovieSelectionCoordinatorBranchCoverageTest {
         assertNull(SettingsStore.movieName)
         assertNull(MovieSelectionStore.uri.value)
         assertFalse(MovieSelectionStore.accessLost.value)
-        assertTrue(MediaLibraryStore.movies.value.single().accessLost)
+        assertTrue(mediaLibraryStore.movies.value.single().accessLost)
         assertEquals(0, reads)
     }
 

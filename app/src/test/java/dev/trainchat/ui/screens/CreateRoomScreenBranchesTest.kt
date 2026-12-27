@@ -17,8 +17,8 @@ import dev.trainchat.MainActivity
 import dev.trainchat.R
 import dev.trainchat.connect.ConnectionStatus
 import dev.trainchat.data.InstallTokenCipher
-import dev.trainchat.di.AppGraph
-import dev.trainchat.media.MediaLibraryStore
+import dev.trainchat.di.appGraph
+import dev.trainchat.media.mediaLibraryStore
 import dev.trainchat.ui.theme.TrainChatTheme
 import javax.crypto.spec.SecretKeySpec
 import org.junit.After
@@ -30,7 +30,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
-/** Branch coverage for CreateRoomScreen driven through real AppGraph connection status. */
+/** Branch coverage for CreateRoomScreen driven through real appGraph connection status. */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "ru")
 @Suppress("DEPRECATION")
@@ -45,25 +45,25 @@ class CreateRoomScreenBranchesTest {
 
     @Before
     fun setUp() {
-        AppGraph.resetForTests()
-        MediaLibraryStore.resetForTests()
+        appGraph.resetForTests()
+        mediaLibraryStore.resetForTests()
         InstallTokenCipher.setKeySourceForTesting {
             SecretKeySpec(ByteArray(32) { it.toByte() }, "AES")
         }
         context.getSharedPreferences("trainchat", Context.MODE_PRIVATE).edit().clear().commit()
-        AppGraph.init(context)
+        appGraph.init(context)
     }
 
     @After
     fun tearDown() {
         scenario?.close()
         scenario = null
-        AppGraph.resetForTests()
-        MediaLibraryStore.resetForTests()
+        appGraph.resetForTests()
+        mediaLibraryStore.resetForTests()
     }
 
     private fun render(status: ConnectionStatus, onBack: () -> Unit = {}) {
-        AppGraph.connection.setStatusForTest(status)
+        appGraph.connection.setStatusForTest(status)
         val launched = ActivityScenario.launch(MainActivity::class.java)
         scenario = launched
         launched.onActivity { activity ->

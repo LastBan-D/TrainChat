@@ -203,7 +203,7 @@ object RoomHistoryRepository : SessionHistory {
         }
     }
 
-    /** Инициализация вне Main: вызывается из AppGraph на старте приложения. */
+    /** Инициализация вне Main: вызывается из appGraph на старте приложения. */
     fun initAsync(context: Context) {
         writeQueue.trySend { init(context) }
     }
@@ -432,14 +432,13 @@ object RoomHistoryRepository : SessionHistory {
         // а миграция повторится при следующем запуске.
     }
 
-    private fun dropLegacyPrefs(prefs: SharedPreferences): Boolean = prefs.edit()
-        .remove(LEGACY_KEY_ROLE)
-        .remove(LEGACY_KEY_PAYLOAD)
-        .remove(LEGACY_KEY_AT)
-        .commit()
-        .also { removed ->
-            if (!removed) DiagnosticsLog.add("история комнат: не удалось удалить старые настройки сессии")
-        }
+    private fun dropLegacyPrefs(prefs: SharedPreferences): Boolean = prefs.commitChanges {
+        remove(LEGACY_KEY_ROLE)
+        remove(LEGACY_KEY_PAYLOAD)
+        remove(LEGACY_KEY_AT)
+    }.also { removed ->
+        if (!removed) DiagnosticsLog.add("история комнат: не удалось удалить старые настройки сессии")
+    }
 
     /** Только для unit-тестов: эмулировать потерянное состояние в памяти. */
     internal fun clearLastSessionInMemoryForTests() {

@@ -1,7 +1,6 @@
 package dev.trainchat.ui.screens
 
 import android.content.Intent
-import android.net.Uri
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -11,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
@@ -24,6 +24,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -34,6 +35,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
+import androidx.core.net.toUri
 import dev.trainchat.BuildConfig
 import dev.trainchat.R
 import dev.trainchat.connect.ConnectionStatus
@@ -50,23 +52,16 @@ fun SettingsScreen(
     onDiagnostics: () -> Unit,
     state: SettingsStateHolder,
 ) {
-    var audioOffset by remember { mutableStateOf(state.audioOffsetMs) }
-    var showText by remember { mutableStateOf(state.showTextInNotifications) }
-    var keepAwake by remember { mutableStateOf(state.keepScreenOnInPlayer) }
-    var powerSaving by remember { mutableStateOf(state.powerSaving) }
-    var pauseInBackground by remember { mutableStateOf(state.pauseInBackground) }
     var confirmClear by remember { mutableStateOf(false) }
     var confirmRooms by remember { mutableStateOf(false) }
     var confirmDisconnect by remember { mutableStateOf(false) }
-    var showCrypto by remember { mutableStateOf(false) }
-    var updateResult by remember { mutableStateOf<VersionCheckResult?>(null) }
-    var checkingUpdate by remember { mutableStateOf(false) }
-    val scope = rememberCoroutineScope()
-    val context = LocalContext.current
     val status by state.connectionStatus.collectAsState()
     val connected = status != ConnectionStatus.Idle &&
         status != ConnectionStatus.RoomClosed &&
         status != ConnectionStatus.Failed
+    val playbackSettings = playbackSettings(state)
+    val updateSettings = updateSettings()
+    val securitySettings = securitySettings()
 
     Column(modifier = Modifier.fillMaxSize()) {
         TcScreenTopBar(title = stringResource(R.string.common_settings))
@@ -75,109 +70,9 @@ fun SettingsScreen(
             contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp, 4.dp, 16.dp, 32.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            item { TcSectionHeader(stringResource(R.string.settings_section_sound)) }
-            item {
-                Card(shape = RoundedCornerShape(18.dp)) {
-                    Column(modifier = Modifier.padding(16.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(stringResource(R.string.settings_audio_offset_title), modifier = Modifier.weight(1f))
-                            Text(
-                                text = stringResource(R.string.format_milliseconds, audioOffset),
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.primary,
-                            )
-                        }
-                        Slider(
-                            value = audioOffset.toFloat(),
-                            onValueChange = { audioOffset = it.toLong() },
-                            onValueChangeFinished = {
-                                state.setAudioOffset(audioOffset)
-                            },
-                            valueRange = -500f..500f,
-                        )
-                        Text(
-                            text = stringResource(R.string.settings_audio_offset_hint),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-            }
+            playbackSettings()
 
-            item { TcSectionHeader(stringResource(R.string.settings_section_notifications)) }
-            item {
-                Card(shape = RoundedCornerShape(18.dp)) {
-                    SettingRow(
-                        title = stringResource(R.string.settings_show_text_title),
-                        subtitle = stringResource(R.string.settings_show_text_subtitle),
-                        checked = showText,
-                        onCheckedChange = {
-                            showText = it
-                            state.setShowTextInNotifications(it)
-                        },
-                    )
-                }
-            }
-
-            item { TcSectionHeader(stringResource(R.string.settings_section_playback)) }
-            item {
-                Card(shape = RoundedCornerShape(18.dp)) {
-                    Column {
-                        SettingRow(
-                            title = stringResource(R.string.settings_keep_awake_title),
-                            subtitle = stringResource(R.string.settings_keep_awake_subtitle),
-                            checked = keepAwake,
-                            onCheckedChange = {
-                                keepAwake = it
-                                state.setKeepScreenOnInPlayer(it)
-                            },
-                        )
-                        SettingRow(
-                            title = stringResource(R.string.settings_power_saving_title),
-                            subtitle = stringResource(R.string.settings_power_saving_subtitle),
-                            checked = powerSaving,
-                            onCheckedChange = {
-                                powerSaving = it
-                                state.setPowerSaving(it)
-                            },
-                        )
-                        SettingRow(
-                            title = stringResource(R.string.settings_pause_background_title),
-                            subtitle = stringResource(R.string.settings_pause_background_subtitle),
-                            checked = pauseInBackground,
-                            onCheckedChange = {
-                                pauseInBackground = it
-                                state.setPauseInBackground(it)
-                            },
-                        )
-                    }
-                }
-            }
-
-            item { TcSectionHeader(stringResource(R.string.settings_section_security)) }
-            item {
-                Card(shape = RoundedCornerShape(18.dp)) {
-                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                text = stringResource(R.string.settings_crypto_title),
-                                modifier = Modifier.weight(1f),
-                                style = MaterialTheme.typography.bodyMedium,
-                            )
-                            TextButton(onClick = { showCrypto = !showCrypto }) {
-                                Text(if (showCrypto) stringResource(R.string.common_hide) else stringResource(R.string.common_details))
-                            }
-                        }
-                        if (showCrypto) {
-                            Text(
-                                text = stringResource(R.string.settings_crypto_body),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
-                }
-            }
+            securitySettings()
 
             item { TcSectionHeader(stringResource(R.string.settings_section_data)) }
             item {
@@ -226,55 +121,7 @@ fun SettingsScreen(
                 }
             }
 
-            item { TcSectionHeader(stringResource(R.string.settings_section_updates)) }
-            item {
-                Card(shape = RoundedCornerShape(18.dp)) {
-                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(
-                            enabled = !checkingUpdate,
-                            onClick = {
-                                checkingUpdate = true
-                                updateResult = null
-                                scope.launch {
-                                    updateResult = GithubReleaseChecker.check(BuildConfig.VERSION_NAME)
-                                    checkingUpdate = false
-                                }
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text(
-                                if (checkingUpdate) {
-                                    stringResource(R.string.settings_checking_update)
-                                } else {
-                                    stringResource(R.string.settings_check_update)
-                                },
-                            )
-                        }
-                        when (val result = updateResult) {
-                            is VersionCheckResult.UpdateAvailable -> {
-                                Text(stringResource(R.string.settings_update_available, result.release.version))
-                                TextButton(
-                                    onClick = {
-                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(result.release.url)))
-                                    },
-                                ) { Text(stringResource(R.string.settings_open_release)) }
-                            }
-                            is VersionCheckResult.UpToDate -> {
-                                Text(stringResource(R.string.settings_update_current, result.release.version))
-                            }
-                            is VersionCheckResult.Failed -> {
-                                val message = when (result.reason) {
-                                    VersionCheckResult.Reason.NETWORK -> R.string.settings_update_failed
-                                    VersionCheckResult.Reason.INVALID_RESPONSE -> R.string.settings_update_invalid_response
-                                    VersionCheckResult.Reason.SERVICE_UNAVAILABLE -> R.string.settings_update_service_unavailable
-                                }
-                                Text(stringResource(message))
-                            }
-                            null -> Unit
-                        }
-                    }
-                }
-            }
+            updateSettings()
 
             item {
                 Spacer(Modifier.height(8.dp))
@@ -287,55 +134,10 @@ fun SettingsScreen(
         }
     }
 
-    if (confirmClear) {
-        AlertDialog(
-            onDismissRequest = { confirmClear = false },
-            title = { Text(stringResource(R.string.dialog_clear_history_title)) },
-            text = { Text(stringResource(R.string.dialog_clear_history_message)) },
-            confirmButton = {
-                TextButton(onClick = {
-                    state.clearMessages()
-                    confirmClear = false
-                }) { Text(stringResource(R.string.common_clear)) }
-            },
-            dismissButton = {
-                TextButton(onClick = { confirmClear = false }) { Text(stringResource(R.string.common_cancel)) }
-            },
-        )
-    }
-
-    if (confirmRooms) {
-        AlertDialog(
-            onDismissRequest = { confirmRooms = false },
-            title = { Text(stringResource(R.string.dialog_clear_rooms_title)) },
-            text = { Text(stringResource(R.string.dialog_clear_rooms_message)) },
-            confirmButton = {
-                TextButton(onClick = {
-                    state.clearRooms()
-                    confirmRooms = false
-                }) { Text(stringResource(R.string.common_clear)) }
-            },
-            dismissButton = {
-                TextButton(onClick = { confirmRooms = false }) { Text(stringResource(R.string.common_cancel)) }
-            },
-        )
-    }
-
-    if (confirmDisconnect) {
-        AlertDialog(
-            onDismissRequest = { confirmDisconnect = false },
-            title = { Text(stringResource(R.string.dialog_disconnect_title)) },
-            text = { Text(stringResource(R.string.dialog_disconnect_message)) },
-            confirmButton = {
-                TextButton(onClick = {
-                    state.disconnect()
-                    confirmDisconnect = false
-                }) { Text(stringResource(R.string.common_disconnect)) }
-            },
-            dismissButton = {
-                TextButton(onClick = { confirmDisconnect = false }) { Text(stringResource(R.string.common_cancel)) }
-            },
-        )
+    SettingsDialogs(state, confirmClear, confirmRooms, confirmDisconnect) {
+        confirmClear = false
+        confirmRooms = false
+        confirmDisconnect = false
     }
 }
 
@@ -366,5 +168,245 @@ private fun SettingRow(
             )
         }
         Switch(checked = checked, onCheckedChange = null)
+    }
+}
+
+@Composable
+private fun playbackSettings(state: SettingsStateHolder): LazyListScope.() -> Unit {
+    var audioOffset by remember { mutableLongStateOf(state.audioOffsetMs) }
+    var showText by remember { mutableStateOf(state.showTextInNotifications) }
+    var keepAwake by remember { mutableStateOf(state.keepScreenOnInPlayer) }
+    var powerSaving by remember { mutableStateOf(state.powerSaving) }
+    var pauseInBackground by remember { mutableStateOf(state.pauseInBackground) }
+    return {
+        item { TcSectionHeader(stringResource(R.string.settings_section_sound)) }
+        item {
+            Card(shape = RoundedCornerShape(18.dp)) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(stringResource(R.string.settings_audio_offset_title), modifier = Modifier.weight(1f))
+                        Text(
+                            text = stringResource(R.string.format_milliseconds, audioOffset),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                    Slider(
+                        value = audioOffset.toFloat(),
+                        onValueChange = { audioOffset = it.toLong() },
+                        onValueChangeFinished = {
+                            state.setAudioOffset(audioOffset)
+                        },
+                        valueRange = -500f..500f,
+                    )
+                    Text(
+                        text = stringResource(R.string.settings_audio_offset_hint),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+
+        item { TcSectionHeader(stringResource(R.string.settings_section_notifications)) }
+        item {
+            Card(shape = RoundedCornerShape(18.dp)) {
+                SettingRow(
+                    title = stringResource(R.string.settings_show_text_title),
+                    subtitle = stringResource(R.string.settings_show_text_subtitle),
+                    checked = showText,
+                    onCheckedChange = {
+                        showText = it
+                        state.setShowTextInNotifications(it)
+                    },
+                )
+            }
+        }
+
+        item { TcSectionHeader(stringResource(R.string.settings_section_playback)) }
+        item {
+            Card(shape = RoundedCornerShape(18.dp)) {
+                Column {
+                    SettingRow(
+                        title = stringResource(R.string.settings_keep_awake_title),
+                        subtitle = stringResource(R.string.settings_keep_awake_subtitle),
+                        checked = keepAwake,
+                        onCheckedChange = {
+                            keepAwake = it
+                            state.setKeepScreenOnInPlayer(it)
+                        },
+                    )
+                    SettingRow(
+                        title = stringResource(R.string.settings_power_saving_title),
+                        subtitle = stringResource(R.string.settings_power_saving_subtitle),
+                        checked = powerSaving,
+                        onCheckedChange = {
+                            powerSaving = it
+                            state.setPowerSaving(it)
+                        },
+                    )
+                    SettingRow(
+                        title = stringResource(R.string.settings_pause_background_title),
+                        subtitle = stringResource(R.string.settings_pause_background_subtitle),
+                        checked = pauseInBackground,
+                        onCheckedChange = {
+                            pauseInBackground = it
+                            state.setPauseInBackground(it)
+                        },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Suppress("DEPRECATION")
+@Composable
+private fun updateSettings(): LazyListScope.() -> Unit {
+    var updateResult by remember { mutableStateOf<VersionCheckResult?>(null) }
+    var checkingUpdate by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    return {
+        item { TcSectionHeader(stringResource(R.string.settings_section_updates)) }
+        item {
+            Card(shape = RoundedCornerShape(18.dp)) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        enabled = !checkingUpdate,
+                        onClick = {
+                            checkingUpdate = true
+                            updateResult = null
+                            scope.launch {
+                                updateResult = GithubReleaseChecker.check(BuildConfig.VERSION_NAME)
+                                checkingUpdate = false
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            if (checkingUpdate) {
+                                stringResource(R.string.settings_checking_update)
+                            } else {
+                                stringResource(R.string.settings_check_update)
+                            },
+                        )
+                    }
+                    when (val result = updateResult) {
+                        is VersionCheckResult.UpdateAvailable -> {
+                            Text(stringResource(R.string.settings_update_available, result.release.version))
+                            TextButton(
+                                onClick = {
+                                    context.startActivity(Intent(Intent.ACTION_VIEW, result.release.url.toUri()))
+                                },
+                            ) { Text(stringResource(R.string.settings_open_release)) }
+                        }
+                        is VersionCheckResult.UpToDate -> {
+                            Text(stringResource(R.string.settings_update_current, result.release.version))
+                        }
+                        is VersionCheckResult.Failed -> {
+                            val message = when (result.reason) {
+                                VersionCheckResult.Reason.NETWORK -> R.string.settings_update_failed
+                                VersionCheckResult.Reason.INVALID_RESPONSE -> R.string.settings_update_invalid_response
+                                VersionCheckResult.Reason.SERVICE_UNAVAILABLE -> R.string.settings_update_service_unavailable
+                            }
+                            Text(stringResource(message))
+                        }
+                        null -> Unit
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun securitySettings(): LazyListScope.() -> Unit {
+    var showCrypto by remember { mutableStateOf(false) }
+    return {
+        item { TcSectionHeader(stringResource(R.string.settings_section_security)) }
+        item {
+            Card(shape = RoundedCornerShape(18.dp)) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = stringResource(R.string.settings_crypto_title),
+                            modifier = Modifier.weight(1f),
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        TextButton(onClick = { showCrypto = !showCrypto }) {
+                            Text(if (showCrypto) stringResource(R.string.common_hide) else stringResource(R.string.common_details))
+                        }
+                    }
+                    if (showCrypto) {
+                        Text(
+                            text = stringResource(R.string.settings_crypto_body),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsDialogs(
+    state: SettingsStateHolder,
+    confirmClear: Boolean,
+    confirmRooms: Boolean,
+    confirmDisconnect: Boolean,
+    dismiss: () -> Unit,
+) {
+    if (confirmClear) {
+        AlertDialog(
+            onDismissRequest = { dismiss() },
+            title = { Text(stringResource(R.string.dialog_clear_history_title)) },
+            text = { Text(stringResource(R.string.dialog_clear_history_message)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    state.clearMessages()
+                    dismiss()
+                }) { Text(stringResource(R.string.common_clear)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { dismiss() }) { Text(stringResource(R.string.common_cancel)) }
+            },
+        )
+    }
+
+    if (confirmRooms) {
+        AlertDialog(
+            onDismissRequest = { dismiss() },
+            title = { Text(stringResource(R.string.dialog_clear_rooms_title)) },
+            text = { Text(stringResource(R.string.dialog_clear_rooms_message)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    state.clearRooms()
+                    dismiss()
+                }) { Text(stringResource(R.string.common_clear)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { dismiss() }) { Text(stringResource(R.string.common_cancel)) }
+            },
+        )
+    }
+
+    if (confirmDisconnect) {
+        AlertDialog(
+            onDismissRequest = { dismiss() },
+            title = { Text(stringResource(R.string.dialog_disconnect_title)) },
+            text = { Text(stringResource(R.string.dialog_disconnect_message)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    state.disconnect()
+                    dismiss()
+                }) { Text(stringResource(R.string.common_disconnect)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { dismiss() }) { Text(stringResource(R.string.common_cancel)) }
+            },
+        )
     }
 }

@@ -60,12 +60,12 @@ private fun rememberPlaybackTicker(player: ExoPlayer, state: PlayerStateHolder):
     LaunchedEffect(player, lifecycle) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             while (isActive) {
-                ticker.positionMs.value = player.currentPosition.coerceAtLeast(0L)
-                ticker.durationMs.value = player.duration.takeIf { it > 0 } ?: 0L
+                ticker.positionMs.longValue = player.currentPosition.coerceAtLeast(0L)
+                ticker.durationMs.longValue = player.duration.takeIf { it > 0 } ?: 0L
                 ticker.syncErrorMs.value = if (state.connection.isHost) {
                     null
                 } else {
-                    state.sync.errorMsFor(ticker.positionMs.value)
+                    state.sync.errorMsFor(ticker.positionMs.longValue)
                 }
                 delay(500)
             }
@@ -86,16 +86,12 @@ fun PlayerScreen(
     state: PlayerStateHolder,
 ) {
     val context = LocalContext.current
-    val view = LocalView.current
     val uri by state.selectedUri.collectAsState()
     val movieName by state.selectedName.collectAsState()
     val unread by state.chat.unread.collectAsState()
     val frameGeneration by PlaybackController.frameGeneration.collectAsState()
     val playerToken by PlaybackController.playerToken.collectAsState()
     val playbackFailed by PlaybackController.playbackError.collectAsState()
-    val historyVisible = canShowChatHistory(state.chat.repository, state.chat.lastPayload)
-    val storedMessages by state.chat.messages.collectAsState()
-    val messages = if (historyVisible) storedMessages else emptyList()
     val peer by state.connection.peer.collectAsState()
     val connectionStatus by state.connection.status.collectAsState()
     val participants by state.connection.participants.collectAsState()
@@ -105,16 +101,7 @@ fun PlayerScreen(
     // Any missing side or incomplete metadata means synchronization is not
     // allowed; do not claim «In sync» just because one side is still null.
     val mediaInsufficient = mediaCompatibility == dev.trainchat.proto.MediaCompatibility.InsufficientMetadata
-    val mismatchLabel = if (mediaMismatch) {
-        val namedPeer = peer?.media?.name?.takeIf { it.isNotBlank() }
-        if (namedPeer != null) {
-            stringResource(R.string.player_mismatch_peer, namedPeer)
-        } else {
-            stringResource(R.string.player_mismatch_generic)
-        }
-    } else {
-        null
-    }
+    val mismatchLabel = mismatchLabel(mediaMismatch, peer?.media?.name)
 
     var menuVisible by remember { mutableStateOf(false) }
     var playerError by remember { mutableStateOf<String?>(null) }
@@ -139,21 +126,11 @@ fun PlayerScreen(
     // иначе весь экран (включая чат) пересобирался бы каждые 500 мс.
     val playbackTicker = rememberPlaybackTicker(player, state)
     val isPlaying by playbackTicker.isPlaying
-    val sync = state.sync
-    val activity = context as? android.app.Activity
 
     var controlInteraction by remember { mutableIntStateOf(0) }
-    LaunchedEffect(isPlaying, controlsVisible, menuVisible, controlInteraction) {
-        if (controlsVisible && isPlaying && !menuVisible) {
-            delay(3500)
-            controlsVisible = false
-        }
-    }
+    AutoHideControls(isPlaying, controlsVisible, menuVisible, controlInteraction) { controlsVisible = false }
 
-    LaunchedEffect(fullscreen) { onFullscreenChange(fullscreen) }
-    DisposableEffect(Unit) {
-        onDispose { onFullscreenChange(false) }
-    }
+    PlayerWindowEffects(player, fullscreen, isPlaying, state.keepScreenOn, onFullscreenChange)
 
     val handleBack = {
         when {
@@ -164,76 +141,12 @@ fun PlayerScreen(
     }
     BackHandler(onBack = handleBack)
 
-    DisposableEffect(fullscreen) {
-        val controller = activity?.window?.let {
-            androidx.core.view.WindowCompat.getInsetsController(it, view)
-        }
-        if (fullscreen) {
-            controller?.systemBarsBehavior =
-                androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-            controller?.hide(androidx.core.view.WindowInsetsCompat.Type.systemBars())
-        } else {
-            controller?.show(androidx.core.view.WindowInsetsCompat.Type.systemBars())
-        }
-        onDispose {
-            controller?.show(androidx.core.view.WindowInsetsCompat.Type.systemBars())
-        }
-    }
-
     PlaybackSyncBridge(player, playbackTicker) { playerError = playerFileErrorText }
 
-    DisposableEffect(isPlaying) {
-        view.keepScreenOn = isPlaying && state.keepScreenOn
-        onDispose { view.keepScreenOn = false }
-    }
-
-    // Глобальная «пауза в фоне» перенесена в AppGraph/BackgroundPauseController
-    // и слушает ProcessLifecycleOwner, а не lifecycle экрана PlayerScreen.
-
-    // Тик позиции живёт в rememberPlaybackTicker(player) выше: корень
-    // не читает позицию, чтобы бегущие секунды не инвалидировали весь экран.
-
-    // Медиа-элемент и подготовку привязывает app-lifetime MediaPreparationCoordinator:
-    // смена фильма в Chat/Library или через SystemUI не зависит от видимости Player.
-
-    DisposableEffect(player) {
-        onDispose {
-            if (PlaybackController.peek() === player && !player.isReleased) PlaybackController.saveProgress()
-        }
-    }
-
     val inRoom = connectionStatus != ConnectionStatus.Idle
-    // Новая комната открывается в том же составе экрана: не показываем
-    // панель в состоянии, оставшемся от прошлой комнаты. Сброс — только на
-    // переходе «были в комнате → вышли», чтобы не затирать восстановленный
-    // chat dock после process death, пока сессия ещё восстанавливается.
-    var wasInRoom by remember { mutableStateOf(inRoom) }
-    LaunchedEffect(inRoom) {
-        if (wasInRoom && !inRoom) chatState = ChatDockState.Peek
-        wasInRoom = inRoom
-    }
-    // Без связи панель всё равно открывается: внутри неё видно «Нет связи»,
-    // иначе нажатие на конверт молча ничего не делало.
-    // Лямбда запоминается по ключам: переданная «голой» она создавалась бы
-    // заново при каждой рекомпозиции корня, и дочерние композаблы не смогли
-    // бы пропустить обновление (см. M5 — стабильность колбэков).
-    val onChatClicked: () -> Unit = remember(inRoom, connectionStatus, chatState) {
-        {
-            chatState = when {
-                !inRoom -> ChatDockState.Hidden
-                connectionStatus != ConnectionStatus.Connected &&
-                    chatState == ChatDockState.Hidden -> ChatDockState.Half
-                chatState == ChatDockState.Full -> ChatDockState.Hidden
-                else -> chatState.step(expand = true)
-            }
-        }
-    }
+    val onChatClicked = rememberChatToggle(inRoom, connectionStatus, chatState) { chatState = it }
 
-    BoxWithConstraints(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color.Black),
-    ) {
+    BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black)) {
         val landscape = maxWidth > maxHeight
         val videoPanel: @Composable (Modifier) -> Unit = { videoModifier ->
             if (controlsVisible) {
@@ -254,40 +167,17 @@ fun PlayerScreen(
                     unread = unread,
                     menuContent = {
                         if (menuVisible) {
-                            DropdownMenu(
-                                expanded = true,
-                                onDismissRequest = { menuVisible = false },
-                            ) {
-                                DropdownMenuItem(
-                                    text = { Text(if (fullscreen) stringResource(R.string.player_menu_exit_fullscreen) else stringResource(R.string.player_menu_fullscreen)) },
-                                    onClick = {
-                                        menuVisible = false
-                                        fullscreen = !fullscreen
-                                        controlsVisible = true
-                                    },
-                                )
-                                DropdownMenuItem(
-                                    text = { Text(stringResource(R.string.player_menu_settings)) },
-                                    onClick = {
-                                        menuVisible = false
-                                        onOpenSettings()
-                                    },
-                                )
-                                DropdownMenuItem(
-                                    text = { Text(stringResource(R.string.common_diagnostics)) },
-                                    onClick = {
-                                        menuVisible = false
-                                        onOpenDiagnostics()
-                                    },
-                                )
-                                DropdownMenuItem(
-                                    text = { Text(stringResource(R.string.common_open_library)) },
-                                    onClick = {
-                                        menuVisible = false
-                                        onOpenLibrary()
-                                    },
-                                )
-                            }
+                            PlayerMenu(
+                                fullscreen,
+                                dismiss = { menuVisible = false },
+                                toggleFullscreen = {
+                                    fullscreen = !fullscreen
+                                    controlsVisible = true
+                                },
+                                onOpenSettings,
+                                onOpenDiagnostics,
+                                onOpenLibrary,
+                            )
                         }
                     },
                 )
@@ -306,7 +196,7 @@ fun PlayerScreen(
                 onTogglePlay = {
                     controlInteraction++
                     controlsVisible = true
-                    if (player.isPlaying || (player.playWhenReady && player.playbackState != Player.STATE_ENDED)) player.pause() else player.play()
+                    togglePlayback(player)
                 },
                 onSeek = {
                     controlInteraction++
@@ -324,42 +214,244 @@ fun PlayerScreen(
             )
         }
         val chatPanel: @Composable (Modifier) -> Unit = { chatModifier ->
-            ChatDock(
-                messages = messages,
-                unread = unread,
-                state = chatState,
-                connected = historyVisible && connectionStatus == ConnectionStatus.Connected,
-                onStateChange = { chatState = it },
-                onOpenFull = onOpenChat,
-                repository = state.chat.repository,
-                modifier = chatModifier,
-            )
+            PlayerChatPanel(state, unread, chatState, connectionStatus, { chatState = it }, onOpenChat, chatModifier)
         }
-        if (landscape) {
-            Row(modifier = Modifier.fillMaxSize().imePadding()) {
-                Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                    videoPanel(Modifier.weight(1f))
-                }
-                if (inRoom && chatState != ChatDockState.Hidden) {
-                    chatPanel(Modifier.width(340.dp).fillMaxHeight())
+        PlayerLayout(landscape, inRoom, chatState, videoPanel, chatPanel)
+    }
+}
+
+@Composable
+private fun PlayerMenu(
+    fullscreen: Boolean,
+    dismiss: () -> Unit,
+    toggleFullscreen: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onOpenDiagnostics: () -> Unit,
+    onOpenLibrary: () -> Unit,
+) {
+    DropdownMenu(
+        expanded = true,
+        onDismissRequest = { dismiss() },
+    ) {
+        DropdownMenuItem(
+            text = {
+                Text(
+                    stringResource(
+                        if (fullscreen) R.string.player_menu_exit_fullscreen else R.string.player_menu_fullscreen,
+                    ),
+                )
+            },
+            onClick = {
+                dismiss()
+                toggleFullscreen()
+            },
+        )
+        DropdownMenuItem(
+            text = { Text(stringResource(R.string.player_menu_settings)) },
+            onClick = {
+                dismiss()
+                onOpenSettings()
+            },
+        )
+        DropdownMenuItem(
+            text = { Text(stringResource(R.string.common_diagnostics)) },
+            onClick = {
+                dismiss()
+                onOpenDiagnostics()
+            },
+        )
+        DropdownMenuItem(
+            text = { Text(stringResource(R.string.common_open_library)) },
+            onClick = {
+                dismiss()
+                onOpenLibrary()
+            },
+        )
+    }
+}
+
+@Composable
+private fun PlayerLayout(
+    landscape: Boolean,
+    inRoom: Boolean,
+    chatState: ChatDockState,
+    videoPanel: @Composable (Modifier) -> Unit,
+    chatPanel: @Composable (Modifier) -> Unit,
+) {
+    if (landscape) {
+        Row(modifier = Modifier.fillMaxSize().imePadding()) {
+            Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                videoPanel(Modifier.weight(1f))
+            }
+            if (inRoom && chatState != ChatDockState.Hidden) {
+                chatPanel(Modifier.width(340.dp).fillMaxHeight())
+            }
+        }
+    } else {
+        BoxWithConstraints(modifier = Modifier.fillMaxSize().imePadding()) {
+            val chatHeight = when (chatState) {
+                ChatDockState.Hidden -> 32.dp + 44.dp * LocalDensity.current.fontScale
+                ChatDockState.Peek -> 160.dp
+                ChatDockState.Half -> maxHeight * 0.45f
+                ChatDockState.Full -> maxHeight * 0.82f
+            }
+            Column(modifier = Modifier.fillMaxSize()) {
+                videoPanel(Modifier.fillMaxWidth().weight(1f))
+                val animatedChatHeight by animateDpAsState(chatHeight, label = "chat-height")
+                if (inRoom) {
+                    chatPanel(Modifier.fillMaxWidth().height(animatedChatHeight))
                 }
             }
+        }
+    }
+}
+
+@OptIn(UnstableApi::class)
+@Composable
+private fun PlayerWindowEffects(
+    player: ExoPlayer,
+    fullscreen: Boolean,
+    isPlaying: Boolean,
+    keepAwake: Boolean,
+    onFullscreenChange: (Boolean) -> Unit,
+) {
+    val context = LocalContext.current
+    val view = LocalView.current
+    val activity = context as? android.app.Activity
+    LaunchedEffect(fullscreen) { onFullscreenChange(fullscreen) }
+    DisposableEffect(Unit) {
+        onDispose { onFullscreenChange(false) }
+    }
+    DisposableEffect(fullscreen) {
+        val controller = activity?.window?.let {
+            androidx.core.view.WindowCompat.getInsetsController(it, view)
+        }
+        if (fullscreen) {
+            controller?.systemBarsBehavior =
+                androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller?.hide(androidx.core.view.WindowInsetsCompat.Type.systemBars())
         } else {
-            BoxWithConstraints(modifier = Modifier.fillMaxSize().imePadding()) {
-                val chatHeight = when (chatState) {
-                    ChatDockState.Hidden -> 32.dp + 44.dp * LocalDensity.current.fontScale
-                    ChatDockState.Peek -> 160.dp
-                    ChatDockState.Half -> maxHeight * 0.45f
-                    ChatDockState.Full -> maxHeight * 0.82f
-                }
-                Column(modifier = Modifier.fillMaxSize()) {
-                    videoPanel(Modifier.fillMaxWidth().weight(1f))
-                    val animatedChatHeight by animateDpAsState(chatHeight, label = "chat-height")
-                    if (inRoom) {
-                        chatPanel(Modifier.fillMaxWidth().height(animatedChatHeight))
-                    }
-                }
-            }
+            controller?.show(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+        }
+        onDispose {
+            controller?.show(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+        }
+    }
+    DisposableEffect(isPlaying) {
+        view.keepScreenOn = isPlaying && keepAwake
+        onDispose { view.keepScreenOn = false }
+    }
+
+    // Глобальная «пауза в фоне» перенесена в appGraph/BackgroundPauseController
+    // и слушает ProcessLifecycleOwner, а не lifecycle экрана PlayerScreen.
+
+    // Тик позиции живёт в rememberPlaybackTicker(player) выше: корень
+    // не читает позицию, чтобы бегущие секунды не инвалидировали весь экран.
+
+    // Медиа-элемент и подготовку привязывает app-lifetime MediaPreparationCoordinator:
+    // смена фильма в Chat/Library или через SystemUI не зависит от видимости Player.
+
+    DisposableEffect(player) {
+        onDispose {
+            if (PlaybackController.peek() === player && !player.isReleased) PlaybackController.saveProgress()
+        }
+    }
+}
+
+@Composable
+private fun PlayerChatPanel(
+    state: PlayerStateHolder,
+    unread: Int,
+    chatState: ChatDockState,
+    connectionStatus: ConnectionStatus,
+    onStateChange: (ChatDockState) -> Unit,
+    onOpenChat: () -> Unit,
+    modifier: Modifier,
+) {
+    val historyVisible = canShowChatHistory(state.chat.repository, state.chat.lastPayload)
+    val storedMessages by state.chat.messages.collectAsState()
+    val messages = if (historyVisible) storedMessages else emptyList()
+    ChatDock(
+        messages = messages,
+        unread = unread,
+        state = chatState,
+        connected = historyVisible && connectionStatus == ConnectionStatus.Connected,
+        onStateChange = onStateChange,
+        onOpenFull = onOpenChat,
+        repository = state.chat.repository,
+        modifier = modifier,
+    )
+}
+
+private fun nextChatState(inRoom: Boolean, connectionStatus: ConnectionStatus, chatState: ChatDockState): ChatDockState = when {
+    !inRoom -> ChatDockState.Hidden
+    connectionStatus != ConnectionStatus.Connected &&
+        chatState == ChatDockState.Hidden -> ChatDockState.Half
+    chatState == ChatDockState.Full -> ChatDockState.Hidden
+    else -> chatState.step(expand = true)
+}
+
+@Composable
+private fun mismatchLabel(mediaMismatch: Boolean, peerName: String?): String? = if (mediaMismatch) {
+    val namedPeer = peerName?.takeIf { it.isNotBlank() }
+    if (namedPeer != null) {
+        stringResource(R.string.player_mismatch_peer, namedPeer)
+    } else {
+        stringResource(R.string.player_mismatch_generic)
+    }
+} else {
+    null
+}
+
+@Composable
+private fun rememberChatToggle(
+    inRoom: Boolean,
+    connectionStatus: ConnectionStatus,
+    chatState: ChatDockState,
+    change: (ChatDockState) -> Unit,
+): () -> Unit {
+    // Новая комната открывается в том же составе экрана: не показываем
+    // панель в состоянии, оставшемся от прошлой комнаты. Сброс — только на
+    // переходе «были в комнате → вышли», чтобы не затирать восстановленный
+    // chat dock после process death, пока сессия ещё восстанавливается.
+    var wasInRoom by remember { mutableStateOf(inRoom) }
+    LaunchedEffect(inRoom) {
+        if (wasInRoom && !inRoom) change(ChatDockState.Peek)
+        wasInRoom = inRoom
+    }
+    // Без связи панель всё равно открывается: внутри неё видно «Нет связи»,
+    // иначе нажатие на конверт молча ничего не делало.
+    // Лямбда запоминается по ключам: переданная «голой» она создавалась бы
+    // заново при каждой рекомпозиции корня, и дочерние композаблы не смогли
+    // бы пропустить обновление (см. M5 — стабильность колбэков).
+    return remember(inRoom, connectionStatus, chatState) {
+        {
+            change(nextChatState(inRoom, connectionStatus, chatState))
+        }
+    }
+}
+
+@OptIn(UnstableApi::class)
+private fun togglePlayback(player: ExoPlayer) {
+    if (player.isPlaying || (player.playWhenReady && player.playbackState != Player.STATE_ENDED)) {
+        player.pause()
+    } else {
+        player.play()
+    }
+}
+
+@Composable
+private fun AutoHideControls(
+    isPlaying: Boolean,
+    controlsVisible: Boolean,
+    menuVisible: Boolean,
+    controlInteraction: Int,
+    hide: () -> Unit,
+) {
+    LaunchedEffect(isPlaying, controlsVisible, menuVisible, controlInteraction) {
+        if (controlsVisible && isPlaying && !menuVisible) {
+            delay(3500)
+            hide()
         }
     }
 }

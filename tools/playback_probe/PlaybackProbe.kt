@@ -11,7 +11,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import dev.trainchat.connect.ConnectionStatus
 import dev.trainchat.crypto.PairingPayload
 import dev.trainchat.data.SettingsStore
-import dev.trainchat.di.AppGraph
+import dev.trainchat.di.appGraph
 import dev.trainchat.media.MovieLibrary
 import dev.trainchat.media.PlaybackController
 import dev.trainchat.proto.MediaInfo
@@ -80,26 +80,26 @@ class PlaybackProbe {
             SettingsStore.movieUri = uri.toString()
             SettingsStore.movieName = "Clip"
             SettingsStore.powerSaving = InstrumentationRegistry.getArguments().getString("power_saving") == "true"
-            if (host) AppGraph.connection.startHosting(port = 0)
+            if (host) appGraph.connection.startHosting(port = 0)
             if (!host) {
                 val threshold = InstrumentationRegistry.getArguments().getString("seek_threshold_ms")
                 if (threshold != null) {
-                    val field = AppGraph.sync.javaClass.getDeclaredField("drift")
+                    val field = appGraph.sync.javaClass.getDeclaredField("drift")
                     field.isAccessible = true
-                    field.set(AppGraph.sync, dev.trainchat.sync.DriftController(seekThresholdMs = threshold.toLong()))
+                    field.set(appGraph.sync, dev.trainchat.sync.DriftController(seekThresholdMs = threshold.toLong()))
                 }
             }
         }
         if (host) {
-            await("host pairing") { AppGraph.connection.pairing.value != null }
-            file("pair").writeText(checkNotNull(AppGraph.connection.pairing.value).encode())
-            await("guest approval") { AppGraph.connection.joinRequest.value != null }
-            ui { AppGraph.connection.approveJoin(true) }
+            await("host pairing") { appGraph.connection.pairing.value != null }
+            file("pair").writeText(checkNotNull(appGraph.connection.pairing.value).encode())
+            await("guest approval") { appGraph.connection.joinRequest.value != null }
+            ui { appGraph.connection.approveJoin(true) }
         } else {
             val payload = PairingPayload.decode(file("pair-input").readText())
-            ui { AppGraph.connection.join(payload) }
+            ui { appGraph.connection.join(payload) }
         }
-        await("connected") { AppGraph.connection.status.value == ConnectionStatus.Connected }
+        await("connected") { appGraph.connection.status.value == ConnectionStatus.Connected }
         compose.onNodeWithText(compose.activity.getString(R.string.action_open_player)).performClick()
         compose.waitUntil(30_000) {
             var ready = false
@@ -166,9 +166,9 @@ class PlaybackProbe {
                         }
                         if (!host && file("rejoin").isFile && commands.add("rejoin")) {
                             out.write("$now\tevent\trejoin\n")
-                            val payload = checkNotNull(AppGraph.connection.lastPayload.value)
-                            AppGraph.connection.disconnect()
-                            AppGraph.connection.join(payload)
+                            val payload = checkNotNull(appGraph.connection.lastPayload.value)
+                            appGraph.connection.disconnect()
+                            appGraph.connection.join(payload)
                         }
                         if (!host && file("alternate").isFile && commands.add("alternate")) {
                             out.write("$now\tevent\talternate\n")
@@ -182,9 +182,9 @@ class PlaybackProbe {
                             player.playbackState,
                             player.isPlaying,
                             player.playbackParameters.speed,
-                            AppGraph.connection.status.value,
+                            appGraph.connection.status.value,
                         ).joinToString("\t")
-                        val sync = AppGraph.sync
+                        val sync = appGraph.sync
                         val anchor = sync.remoteAnchor.value
                         val position = player.currentPosition
                         val decision = sync.correctionFor(position)
@@ -211,6 +211,6 @@ class PlaybackProbe {
     private fun await(phase: String, condition: () -> Boolean) {
         val deadline = SystemClock.elapsedRealtime() + 45_000
         while (!condition() && SystemClock.elapsedRealtime() < deadline) Thread.sleep(100)
-        check(condition()) { "$phase: ${AppGraph.connection.status.value} ${AppGraph.connection.error.value}" }
+        check(condition()) { "$phase: ${appGraph.connection.status.value} ${appGraph.connection.error.value}" }
     }
 }

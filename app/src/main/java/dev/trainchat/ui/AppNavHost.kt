@@ -50,9 +50,9 @@ import dev.trainchat.connect.ConnectionStatus
 import dev.trainchat.data.RoomHistoryIssue
 import dev.trainchat.data.RoomHistoryRepository
 import dev.trainchat.data.SettingsStore
-import dev.trainchat.di.AppGraph
 import dev.trainchat.di.InitialRouteAction
 import dev.trainchat.di.OpenChatAction
+import dev.trainchat.di.appGraph
 import dev.trainchat.di.decideInitialRoute
 import dev.trainchat.di.decideOpenChat
 import dev.trainchat.ui.components.TcBottomNav
@@ -74,18 +74,6 @@ import dev.trainchat.ui.state.PlayerStateHolder
 import dev.trainchat.ui.state.RoomsStateHolder
 import dev.trainchat.ui.state.SettingsStateHolder
 
-object Routes {
-    const val HOME = "home"
-    const val LIBRARY = "library"
-    const val ROOMS = "rooms"
-    const val SETTINGS = "settings"
-    const val CREATE = "create"
-    const val JOIN = "join"
-    const val WATCH = "watch"
-    const val CHAT = "chat"
-    const val DIAGNOSTICS = "diagnostics"
-}
-
 private fun shouldShowNotificationRationale(
     context: android.content.Context,
     connectionStatus: ConnectionStatus,
@@ -101,41 +89,41 @@ private fun shouldShowNotificationRationale(
 @Composable
 fun AppNavHost() {
     val navController = rememberNavController()
-    val chatState = remember { ChatStateStore(AppGraph.chat, AppGraph.connection, AppGraph.transport) }
-    val joinState = remember { JoinStateHolder(AppGraph.connection) }
+    val chatState = remember { ChatStateStore(appGraph.chat, appGraph.connection, appGraph.transport) }
+    val joinState = remember { JoinStateHolder(appGraph.connection) }
     val homeState = remember {
         HomeStateHolder(
-            connection = AppGraph.connection,
-            chat = AppGraph.chat,
+            connection = appGraph.connection,
+            chat = appGraph.chat,
             lastSession = RoomHistoryRepository.lastSession,
-            savedSessionUsable = AppGraph::hasSavedSession,
+            savedSessionUsable = appGraph::hasSavedSession,
         )
     }
     val roomsState = remember {
         RoomsStateHolder(
-            connection = AppGraph.connection,
+            connection = appGraph.connection,
             history = RoomHistoryRepository.entries,
             onClearHistory = RoomHistoryRepository::clearAsync,
         )
     }
     val libraryState = remember {
         LibraryStateHolder(
-            connection = AppGraph.connection,
-            releaseMovieGrant = AppGraph::releaseMovieGrantUnlessSelected,
-            onEnsureMovieSha = AppGraph::ensureMovieSha,
-            onSelectPickedMovie = AppGraph::selectPickedMovie,
-            onSelectLibraryMovie = AppGraph::selectLibraryMovie,
-            onSyncSelectedMovie = AppGraph::syncSelectedMovie,
+            connection = appGraph.connection,
+            releaseMovieGrant = appGraph::releaseMovieGrantUnlessSelected,
+            onEnsureMovieSha = appGraph::ensureMovieSha,
+            onSelectPickedMovie = appGraph::selectPickedMovie,
+            onSelectLibraryMovie = appGraph::selectLibraryMovie,
+            onSyncSelectedMovie = appGraph::syncSelectedMovie,
         )
     }
-    val settingsState = remember { SettingsStateHolder(AppGraph.connection, AppGraph.chat) }
+    val settingsState = remember { SettingsStateHolder(appGraph.connection, appGraph.chat) }
     val playerState = remember {
-        PlayerStateHolder(chatState, AppGraph.connection, AppGraph.sync) { player ->
-            AppGraph.applyRemoteState(player)
+        PlayerStateHolder(chatState, appGraph.connection, appGraph.sync) { player ->
+            appGraph.applyRemoteState(player)
         }
     }
-    val openChatTick by AppGraph.openChatEvents.collectAsState()
-    val joinRequest by AppGraph.connection.joinRequest.collectAsState()
+    val openChatTick by appGraph.openChatEvents.collectAsState()
+    val joinRequest by appGraph.connection.joinRequest.collectAsState()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
     val showBottomBar = TcRootTabs.any { it.route == currentRoute }
@@ -144,10 +132,10 @@ fun AppNavHost() {
     // LaunchedEffect не учитывает смену конфигурации (lint:
     // LocalContextGetResourceValueCall) и даёт устаревший язык.
     val roomClosedText = stringResource(R.string.toast_room_closed)
-    val connectionStatus by AppGraph.connection.status.collectAsState()
+    val connectionStatus by appGraph.connection.status.collectAsState()
     val historyLoaded by RoomHistoryRepository.loaded.collectAsState()
-    val pendingOpenChat by AppGraph.pendingOpenChat.collectAsState()
-    val chatHistoryRoom by AppGraph.chat.historyRoom.collectAsState()
+    val pendingOpenChat by appGraph.pendingOpenChat.collectAsState()
+    val chatHistoryRoom by appGraph.chat.historyRoom.collectAsState()
     var initialRouteHandled by remember { mutableStateOf(false) }
     var restoreRequested by remember { mutableStateOf(false) }
     var showNotificationRationale by remember { mutableStateOf(false) }
@@ -157,7 +145,7 @@ fun AppNavHost() {
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
         showNotificationDenied = !granted
-        if (granted) AppGraph.refreshSessionNotification()
+        if (granted) appGraph.refreshSessionNotification()
     }
 
     // Запрашиваем уведомления только после подключения: три permission-диалога
@@ -199,7 +187,7 @@ fun AppNavHost() {
             historyLoaded = historyLoaded,
             currentRoute = currentRoute,
             status = connectionStatus,
-            hasSavedSession = AppGraph.hasSavedSession(),
+            hasSavedSession = appGraph.hasSavedSession(),
         )
         when (action) {
             InitialRouteAction.WAIT -> Unit
@@ -207,7 +195,7 @@ fun AppNavHost() {
             InitialRouteAction.RESTORE_SESSION -> {
                 initialRouteHandled = true
                 restoreRequested = true
-                AppGraph.restoreLastSession()
+                appGraph.restoreLastSession()
             }
             InitialRouteAction.GO_HOME -> {
                 initialRouteHandled = true
@@ -224,17 +212,17 @@ fun AppNavHost() {
         val routeReady = historyLoaded && currentRoute != null
         val action = decideOpenChat(
             routeKnown = routeReady,
-            chatReady = AppGraph.isChatSessionReady(),
-            hasSavedSession = AppGraph.hasSavedSession(),
+            chatReady = appGraph.isChatSessionReady(),
+            hasSavedSession = appGraph.hasSavedSession(),
             status = connectionStatus,
         )
         if (action == OpenChatAction.WAIT_FOR_ROUTE) return@LaunchedEffect
-        AppGraph.consumeOpenChat(openChatTick)
+        appGraph.consumeOpenChat(openChatTick)
         when (action) {
             OpenChatAction.OPEN_CHAT -> navController.navigate(Routes.CHAT) { launchSingleTop = true }
             OpenChatAction.RESTORE_AND_OPEN -> {
-                AppGraph.markPendingOpenChat(true)
-                val host = AppGraph.restoreLastSession()
+                appGraph.markPendingOpenChat(true)
+                val host = appGraph.restoreLastSession()
                 restoreRequested = true
                 if (currentRoute == Routes.HOME) {
                     navController.navigate(if (host) Routes.CREATE else Routes.JOIN) {
@@ -243,7 +231,7 @@ fun AppNavHost() {
                 }
             }
             OpenChatAction.GO_HOME -> {
-                AppGraph.markPendingOpenChat(false)
+                appGraph.markPendingOpenChat(false)
                 if (currentRoute != Routes.HOME) goHome()
             }
             OpenChatAction.WAIT_FOR_ROUTE -> Unit
@@ -252,15 +240,15 @@ fun AppNavHost() {
 
     LaunchedEffect(pendingOpenChat, chatHistoryRoom, connectionStatus) {
         if (!pendingOpenChat) return@LaunchedEffect
-        if (AppGraph.isChatSessionReady()) {
-            AppGraph.markPendingOpenChat(false)
+        if (appGraph.isChatSessionReady()) {
+            appGraph.markPendingOpenChat(false)
             restoreRequested = false
             navController.navigate(Routes.CHAT) { launchSingleTop = true }
         } else if (connectionStatus == ConnectionStatus.Failed ||
             connectionStatus == ConnectionStatus.RoomClosed
         ) {
             // Terminal restore outcome: never auto-open Chat on a later room.
-            AppGraph.markPendingOpenChat(false)
+            appGraph.markPendingOpenChat(false)
             restoreRequested = false
             if (connectionStatus == ConnectionStatus.Failed) goHome()
         }
@@ -272,7 +260,7 @@ fun AppNavHost() {
             restoreRequested = false
         } else if (connectionStatus == ConnectionStatus.Failed && restoreRequested) {
             restoreRequested = false
-            AppGraph.markPendingOpenChat(false)
+            appGraph.markPendingOpenChat(false)
             if (currentRoute == Routes.CHAT || currentRoute == Routes.WATCH) goHome()
         }
     }
@@ -285,14 +273,14 @@ fun AppNavHost() {
         val decision = decideSessionEnd(sessionWasActive, connectionStatus)
         sessionWasActive = decision.newSessionWasActive
         if (decision.navigateHome) {
-            AppGraph.markPendingOpenChat(false)
+            appGraph.markPendingOpenChat(false)
             restoreRequested = false
             if (decision.showRoomClosedToast) {
                 Toast.makeText(context, roomClosedText, Toast.LENGTH_SHORT).show()
                 // RoomClosed нужен был только для сообщения и перехода на главный.
                 // Дальше приложение должно быть в обычном спящем режиме (Idle),
                 // иначе на главной остаётся карточка «Открыть комнату».
-                AppGraph.connection.disconnect()
+                appGraph.connection.disconnect()
             }
             navController.navigate(Routes.HOME) {
                 popUpTo(Routes.HOME) { inclusive = false }
@@ -347,8 +335,8 @@ fun AppNavHost() {
                         onWatch = { navigateSingle(Routes.WATCH) },
                         onOpenChat = { navigateSingle(Routes.CHAT) },
                         onRestoreSession = {
-                            if (AppGraph.hasSavedSession()) {
-                                val host = AppGraph.restoreLastSession()
+                            if (appGraph.hasSavedSession()) {
+                                val host = appGraph.restoreLastSession()
                                 navigateSingle(if (host) Routes.CREATE else Routes.JOIN)
                             }
                         },
@@ -422,7 +410,7 @@ fun AppNavHost() {
         }
     }
 
-    if (showNotificationRationale) {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && showNotificationRationale) {
         AlertDialog(
             onDismissRequest = { showNotificationRationale = false },
             title = { Text(stringResource(R.string.notifications_permission_title)) },
@@ -446,7 +434,7 @@ fun AppNavHost() {
         )
     }
 
-    if (showNotificationDenied) {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && showNotificationDenied) {
         val activity = context as? android.app.Activity
         val canRequestAgain = activity?.shouldShowRequestPermissionRationale(
             Manifest.permission.POST_NOTIFICATIONS,
@@ -486,19 +474,19 @@ fun AppNavHost() {
 
     joinRequest?.let { request ->
         AlertDialog(
-            onDismissRequest = { AppGraph.connection.approveJoin(request, false) },
+            onDismissRequest = { appGraph.connection.approveJoin(request, false) },
             title = { Text(stringResource(R.string.dialog_join_request_title)) },
             text = {
                 val name = request.peer.name.ifBlank { stringResource(R.string.common_peer) }
                 Text(stringResource(R.string.dialog_join_request_message, name))
             },
             confirmButton = {
-                TextButton(onClick = { AppGraph.connection.approveJoin(request, true) }) {
+                TextButton(onClick = { appGraph.connection.approveJoin(request, true) }) {
                     Text(stringResource(R.string.action_approve))
                 }
             },
             dismissButton = {
-                TextButton(onClick = { AppGraph.connection.approveJoin(request, false) }) {
+                TextButton(onClick = { appGraph.connection.approveJoin(request, false) }) {
                     Text(stringResource(R.string.action_reject))
                 }
             },
@@ -509,7 +497,7 @@ fun AppNavHost() {
 @Suppress("FunctionNaming")
 @Composable
 private fun HistoryStatus() {
-    val chatIssue by AppGraph.chat.historyIssue.collectAsState()
+    val chatIssue by appGraph.chat.historyIssue.collectAsState()
     val roomsIssue by RoomHistoryRepository.issue.collectAsState()
     if (chatIssue == null && roomsIssue == null) return
 
@@ -520,7 +508,7 @@ private fun HistoryStatus() {
             HistoryIssue.Clear -> R.string.chat_history_clear_error
             null -> null
         }
-        chatMessage?.let { HistoryError(it, AppGraph::retryChatHistory) }
+        chatMessage?.let { HistoryError(it, appGraph::retryChatHistory) }
 
         val roomsMessage = when (roomsIssue) {
             RoomHistoryIssue.Read -> R.string.rooms_history_read_error

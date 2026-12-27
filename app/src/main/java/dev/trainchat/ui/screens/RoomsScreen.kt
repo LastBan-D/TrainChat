@@ -136,25 +136,7 @@ fun RoomsScreen(
         // RoomClosed обрабатывает AppNavHost (toast + Home): здесь только Failed.
         if (status == ConnectionStatus.Failed) {
             item {
-                Card(
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.errorContainer,
-                    ),
-                    shape = RoundedCornerShape(16.dp),
-                ) {
-                    Column(modifier = Modifier.padding(16.dp)) {
-                        Text(
-                            text = stringResource(R.string.common_error_join_failed),
-                            style = MaterialTheme.typography.titleMedium,
-                        )
-                        Text(
-                            text = failure?.message
-                                ?: stringResource(R.string.rooms_error_fallback),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onErrorContainer,
-                        )
-                    }
-                }
+                RoomFailureCard(failure?.message)
             }
         }
 
@@ -198,53 +180,14 @@ fun RoomsScreen(
         }
     }
 
-    if (confirmClose) {
-        AlertDialog(
-            onDismissRequest = { confirmClose = false },
-            title = { Text(stringResource(R.string.dialog_close_room_title)) },
-            text = { Text(stringResource(R.string.dialog_close_room_message)) },
-            confirmButton = {
-                TextButton(onClick = {
-                    confirmClose = false
-                    state.connection.closeRoom()
-                }) { Text(stringResource(R.string.common_close)) }
-            },
-            dismissButton = {
-                TextButton(onClick = { confirmClose = false }) { Text(stringResource(R.string.common_cancel)) }
-            },
-        )
-    }
-
-    reconnectEntry?.let { entry ->
-        AlertDialog(
-            onDismissRequest = { reconnectEntry = null },
-            title = { Text(stringResource(R.string.dialog_reconnect_title)) },
-            text = {
-                val key = runCatching { dev.trainchat.crypto.RoomId.of(entry.toPayload()) }.getOrNull()
-                val suffix = if (key != null) stringResource(R.string.rooms_key_suffix, key) else ""
-                Text(
-                    if (entry.wasHost) {
-                        stringResource(R.string.rooms_reconnect_host, entry.displayName, suffix)
-                    } else {
-                        stringResource(R.string.rooms_reconnect_guest, entry.peerName ?: entry.displayName, suffix)
-                    },
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    reconnectEntry = null
-                    if (entry.wasHost) {
-                        onCreateRoom()
-                    } else {
-                        state.connection.join(entry.toPayload())
-                    }
-                }) { Text(if (entry.wasHost) stringResource(R.string.common_create) else stringResource(R.string.common_join)) }
-            },
-            dismissButton = {
-                TextButton(onClick = { reconnectEntry = null }) { Text(stringResource(R.string.common_cancel)) }
-            },
-        )
-    }
+    RoomDialogs(
+        state,
+        onCreateRoom,
+        confirmClose,
+        reconnectEntry,
+        onDismissClose = { confirmClose = false },
+        onDismissReconnect = { reconnectEntry = null },
+    )
 }
 
 @Composable
@@ -279,7 +222,7 @@ private fun ActiveRoomCard(
                 )
                 Column(modifier = Modifier.weight(1f).padding(start = 12.dp)) {
                     Text(
-                        text = if (isHost) stringResource(R.string.rooms_you_host) else stringResource(R.string.rooms_you_guest),
+                        text = stringResource(if (isHost) R.string.rooms_you_host else R.string.rooms_you_guest),
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.primary,
                     )
@@ -320,7 +263,7 @@ private fun ActiveRoomCard(
                                 style = MaterialTheme.typography.bodyMedium,
                             )
                             Text(
-                                text = if (participant.ready) stringResource(R.string.rooms_ready) else stringResource(R.string.rooms_not_ready),
+                                text = stringResource(if (participant.ready) R.string.rooms_ready else R.string.rooms_not_ready),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = if (participant.ready) {
                                     MaterialTheme.colorScheme.primary
@@ -336,7 +279,7 @@ private fun ActiveRoomCard(
                     onClick = onToggleReady,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text(if (me?.ready == true) stringResource(R.string.rooms_i_not_ready) else stringResource(R.string.rooms_i_ready))
+                    Text(stringResource(if (me?.ready == true) R.string.rooms_i_not_ready else R.string.rooms_i_ready))
                 }
             }
 
@@ -392,7 +335,7 @@ private fun HistoryRow(entry: RoomHistoryEntry, roomKey: String?, onClick: () ->
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                val role = if (entry.wasHost) stringResource(R.string.rooms_was_host) else stringResource(R.string.rooms_was_guest)
+                val role = stringResource(if (entry.wasHost) R.string.rooms_was_host else R.string.rooms_was_guest)
                 val roomLabel = if (roomKey != null) stringResource(R.string.rooms_key_label, roomKey) else ""
                 val lastConnected = formatRelativeTime(LocalResources.current, entry.lastConnectedAt)
                 Text(
@@ -402,6 +345,87 @@ private fun HistoryRow(entry: RoomHistoryEntry, roomKey: String?, onClick: () ->
                 )
             }
             Text("›", modifier = Modifier.clearAndSetSemantics { }, style = MaterialTheme.typography.titleLarge)
+        }
+    }
+}
+
+@Composable
+private fun RoomDialogs(
+    state: RoomsStateHolder,
+    onCreateRoom: () -> Unit,
+    confirmClose: Boolean,
+    reconnectEntry: RoomHistoryEntry?,
+    onDismissClose: () -> Unit,
+    onDismissReconnect: () -> Unit,
+) {
+    if (confirmClose) {
+        AlertDialog(
+            onDismissRequest = { onDismissClose() },
+            title = { Text(stringResource(R.string.dialog_close_room_title)) },
+            text = { Text(stringResource(R.string.dialog_close_room_message)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    onDismissClose()
+                    state.connection.closeRoom()
+                }) { Text(stringResource(R.string.common_close)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { onDismissClose() }) { Text(stringResource(R.string.common_cancel)) }
+            },
+        )
+    }
+
+    reconnectEntry?.let { entry ->
+        AlertDialog(
+            onDismissRequest = { onDismissReconnect() },
+            title = { Text(stringResource(R.string.dialog_reconnect_title)) },
+            text = {
+                val key = runCatching { dev.trainchat.crypto.RoomId.of(entry.toPayload()) }.getOrNull()
+                val suffix = if (key != null) stringResource(R.string.rooms_key_suffix, key) else ""
+                Text(
+                    if (entry.wasHost) {
+                        stringResource(R.string.rooms_reconnect_host, entry.displayName, suffix)
+                    } else {
+                        stringResource(R.string.rooms_reconnect_guest, entry.peerName ?: entry.displayName, suffix)
+                    },
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    onDismissReconnect()
+                    if (entry.wasHost) {
+                        onCreateRoom()
+                    } else {
+                        state.connection.join(entry.toPayload())
+                    }
+                }) { Text(stringResource(if (entry.wasHost) R.string.common_create else R.string.common_join)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { onDismissReconnect() }) { Text(stringResource(R.string.common_cancel)) }
+            },
+        )
+    }
+}
+
+@Composable
+private fun RoomFailureCard(message: String?) {
+    Card(
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.errorContainer,
+        ),
+        shape = RoundedCornerShape(16.dp),
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Text(
+                text = stringResource(R.string.common_error_join_failed),
+                style = MaterialTheme.typography.titleMedium,
+            )
+            Text(
+                text = message
+                    ?: stringResource(R.string.rooms_error_fallback),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onErrorContainer,
+            )
         }
     }
 }

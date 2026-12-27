@@ -51,7 +51,7 @@ class ChatRepository(
     private val identity: DeviceIdentity = SoftwareDeviceIdentity,
     /**
      * A7: если комната меняется, когда связь уже установлена, историю надо
-     * прочитать сразу — второй коллектор в AppGraph может не прислать
+     * прочитать сразу — второй коллектор в appGraph может не прислать
      * повторный `Connected`. В тестах по умолчанию связи нет.
      */
     isConnected: () -> Boolean = { false },
@@ -732,7 +732,7 @@ class ChatRepository(
 
     /**
      * Комната установила соединение — теперь можно прочитать её историю.
-     * Вызывается из AppGraph при `ConnectionStatus.Connected`.
+     * Вызывается из appGraph при `ConnectionStatus.Connected`.
      */
     fun activateRoom() {
         history.activateRoom()
@@ -856,7 +856,7 @@ class ChatRepository(
         }
         if (!committed) return null
 
-        return try {
+        return runCatching {
             if (!withContext(imageDispatcher) { imageValidator(base64) }) {
                 failSendIfInFlight(session, message.id)
                 return message.copy(status = MessageStatus.Failed)
@@ -908,10 +908,12 @@ class ChatRepository(
             ensureCurrentSession(session)
             val completed = completeSendStatus(session, message.id)
             message.copy(status = completed ?: MessageStatus.Failed)
-        } catch (cancelled: CancellationException) {
-            markFailedAfterCancellation(session, message.id)
-            throw cancelled
-        } catch (error: Throwable) {
+        }.getOrElse { error ->
+            if (error is CancellationException) {
+                markFailedAfterCancellation(session, message.id)
+                throw error
+            }
+            if (error is Error) throw error
             failSendIfInFlight(session, message.id)
             message.copy(status = MessageStatus.Failed)
         }

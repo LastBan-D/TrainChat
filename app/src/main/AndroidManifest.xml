@@ -2,7 +2,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
-    <!-- media3-exoplayer:1.11.1 приносит в merged манифест WAKE_LOCK, хотя
+    <!-- media3-exoplayer:1.11.2 приносит в merged манифест WAKE_LOCK, хотя
          setWakeMode в коде нет. Приложению он не нужен: убираем из мерджа. -->
     <uses-permission
         android:name="android.permission.WAKE_LOCK"
@@ -50,6 +50,7 @@
         android:required="false" />
 
     <application
+        tools:targetApi="33"
         android:localeConfig="@xml/locales_config"
         android:name=".TrainChatApplication"
         android:allowBackup="false"

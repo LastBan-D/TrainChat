@@ -1138,4 +1138,46 @@ class HistoryPersistenceBranchCoverageTest {
             clearing.dispose()
         }
     }
+
+    @Test
+    fun inactiveRollbackChangesOnlyTheRequestedRecordAcrossStorageModes() = runTest {
+        val h = harness()
+        try {
+            for (paging in listOf(true, false)) {
+                val room = "inactive-$paging"
+                h.store.supportsPaging = paging
+                h.store.seed(room, msg("a"), msg("b"))
+                h.persistence.rollbackInactive(room, "missing") { error("Missing record") }
+                h.persistence.rollbackInactive(room, "a") { null }
+                assertEquals(msg("a"), h.store.findById(room, "a"))
+                h.persistence.rollbackInactive(room, "a") { it.copy(text = "restored") }
+                assertEquals("restored", h.store.findById(room, "a")?.text)
+                assertEquals(msg("b"), h.store.findById(room, "b"))
+            }
+        } finally {
+            h.dispose()
+        }
+    }
+
+    @Test
+    fun inactiveRollbackRespectsPendingOverlayAndDeletion() = runTest {
+        val h = harness()
+        try {
+            h.store.seed("room", msg("a"), msg("deleted"))
+            h.store.pending = PendingChanges(
+                messages = listOf(msg("b"), msg("a", text = "pending")),
+                deletedIds = setOf("deleted"),
+            )
+            h.persistence.rollbackInactive("room", "deleted") { error("Deleted record") }
+            h.persistence.rollbackInactive("room", "a") { null }
+            h.persistence.rollbackInactive("room", "a") { it.copy(text = it.text + " restored") }
+            assertEquals(listOf(msg("b"), msg("a", text = "pending restored")), h.store.pending.messages)
+            assertEquals(setOf("deleted"), h.store.pending.deletedIds)
+            assertEquals(msg("a"), h.store.findById("room", "a"))
+            h.store.pendingReadable = false
+            h.persistence.rollbackInactive("room", "a") { error("Unreadable overlay") }
+        } finally {
+            h.dispose()
+        }
+    }
 }

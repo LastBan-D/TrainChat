@@ -159,22 +159,23 @@ class WifiHotspotController(context: Context) {
                 }
             }
 
-            try {
-                manager.startLocalOnlyHotspot(callback, Handler(Looper.getMainLooper()))
-            } catch (error: SecurityException) {
-                release(owner)
-                continuation.resumeWithException(
-                    WifiSetupException(
-                        "Нет разрешения на создание точки доступа Wi-Fi",
-                        error,
-                        WifiErrorKind.PERMISSION,
-                    ),
-                )
-            } catch (error: Throwable) {
-                release(owner)
-                continuation.resumeWithException(
-                    WifiSetupException("Не удалось запустить точку доступа", error),
-                )
+            runCatching { manager.startLocalOnlyHotspot(callback, Handler(Looper.getMainLooper())) }.onFailure { error ->
+                if (error is Error) throw error
+                if (error is SecurityException) {
+                    release(owner)
+                    continuation.resumeWithException(
+                        WifiSetupException(
+                            "Нет разрешения на создание точки доступа Wi-Fi",
+                            error,
+                            WifiErrorKind.PERMISSION,
+                        ),
+                    )
+                } else {
+                    release(owner)
+                    continuation.resumeWithException(
+                        WifiSetupException("Не удалось запустить точку доступа", error),
+                    )
+                }
             }
         }
     }
@@ -251,6 +252,11 @@ class WifiConnector(context: Context) {
                 kind = WifiErrorKind.PERMISSION,
             )
         }
+        checkRadiosEnabled()
+        return requestNetwork(manager, buildRequest(ssid, passphrase), timeoutMs)
+    }
+
+    private fun checkRadiosEnabled() {
         if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.S_V2) {
             val location = appContext.getSystemService(LocationManager::class.java)
             if (location?.isLocationEnabled == false) {
@@ -274,7 +280,6 @@ class WifiConnector(context: Context) {
         // пользователем и для несовместимого security type. Не открываем
         // второй (WPA3) системный диалог автоматически: повтор выполняется
         // только по явному действию пользователя на карточке ошибки.
-        return requestNetwork(manager, buildRequest(ssid, passphrase), timeoutMs)
     }
 
     private fun buildRequest(ssid: String, passphrase: String): NetworkRequest {
@@ -328,26 +333,27 @@ class WifiConnector(context: Context) {
         }
 
         callback = networkCallback
-        try {
-            manager.requestNetwork(request, networkCallback, timeoutMs)
-        } catch (error: SecurityException) {
-            callback = null
-            android.util.Log.e("TrainChatWifi", "requestNetwork SecurityException", error)
-            if (continuation.isActive) {
-                continuation.resumeWithException(
-                    WifiSetupException(
-                        "Нет разрешения на подключение к Wi-Fi",
-                        error,
-                        WifiErrorKind.PERMISSION,
-                    ),
-                )
-            }
-        } catch (error: Throwable) {
-            callback = null
-            if (continuation.isActive) {
-                continuation.resumeWithException(
-                    WifiSetupException("Не удалось запросить Wi-Fi сеть", error),
-                )
+        runCatching { manager.requestNetwork(request, networkCallback, timeoutMs) }.onFailure { error ->
+            if (error is Error) throw error
+            if (error is SecurityException) {
+                callback = null
+                android.util.Log.e("TrainChatWifi", "requestNetwork SecurityException", error)
+                if (continuation.isActive) {
+                    continuation.resumeWithException(
+                        WifiSetupException(
+                            "Нет разрешения на подключение к Wi-Fi",
+                            error,
+                            WifiErrorKind.PERMISSION,
+                        ),
+                    )
+                }
+            } else {
+                callback = null
+                if (continuation.isActive) {
+                    continuation.resumeWithException(
+                        WifiSetupException("Не удалось запросить Wi-Fi сеть", error),
+                    )
+                }
             }
         }
 

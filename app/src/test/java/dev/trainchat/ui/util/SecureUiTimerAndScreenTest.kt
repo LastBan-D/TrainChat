@@ -14,8 +14,8 @@ import androidx.test.core.app.ApplicationProvider
 import dev.trainchat.MainActivity
 import dev.trainchat.R
 import dev.trainchat.data.InstallTokenCipher
-import dev.trainchat.di.AppGraph
-import dev.trainchat.media.MediaLibraryStore
+import dev.trainchat.di.appGraph
+import dev.trainchat.media.mediaLibraryStore
 import java.time.Duration
 import javax.crypto.spec.SecretKeySpec
 import org.junit.After
@@ -45,8 +45,8 @@ class SecureUiTimerAndScreenTest {
 
     @Before
     fun setUp() {
-        AppGraph.resetForTests()
-        MediaLibraryStore.resetForTests()
+        appGraph.resetForTests()
+        mediaLibraryStore.resetForTests()
         InstallTokenCipher.setKeySourceForTesting {
             SecretKeySpec(ByteArray(32) { it.toByte() }, "AES")
         }
@@ -55,8 +55,8 @@ class SecureUiTimerAndScreenTest {
 
     @After
     fun tearDown() {
-        AppGraph.resetForTests()
-        MediaLibraryStore.resetForTests()
+        appGraph.resetForTests()
+        mediaLibraryStore.resetForTests()
     }
 
     @Test

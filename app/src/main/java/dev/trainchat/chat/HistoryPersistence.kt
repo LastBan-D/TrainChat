@@ -817,7 +817,7 @@ internal class HistoryPersistence(
 
     /**
      * Комната установила соединение — теперь можно прочитать её историю.
-     * Вызывается из AppGraph при `ConnectionStatus.Connected`.
+     * Вызывается из appGraph при `ConnectionStatus.Connected`.
      */
     @Suppress("CyclomaticComplexMethod", "LongMethod")
     fun activateRoom() {

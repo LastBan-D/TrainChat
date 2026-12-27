@@ -27,8 +27,8 @@ import dev.trainchat.connect.SessionHistory
 import dev.trainchat.data.InstallTokenCipher
 import dev.trainchat.data.RoomHistoryRepository
 import dev.trainchat.data.SettingsStore
-import dev.trainchat.media.MediaLibraryStore
 import dev.trainchat.media.MovieSelectionStore
+import dev.trainchat.media.mediaLibraryStore
 import dev.trainchat.sync.SyncEngine
 import dev.trainchat.ui.components.TcBottomNav
 import dev.trainchat.ui.screens.ChatScreen
@@ -90,7 +90,7 @@ class UiSmokeTest {
         val context = ApplicationProvider.getApplicationContext<android.content.Context>()
         context.getSharedPreferences("trainchat", android.content.Context.MODE_PRIVATE).edit().clear().commit()
         SettingsStore.init(context)
-        MediaLibraryStore.init(context)
+        mediaLibraryStore.init(context)
         scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
         val transport = SwitchableTransport(scope)
         val repository = ChatRepository(
@@ -122,7 +122,7 @@ class UiSmokeTest {
     @After
     fun tearDown() {
         scope.cancel()
-        MediaLibraryStore.resetForTests()
+        mediaLibraryStore.resetForTests()
     }
 
     @Test

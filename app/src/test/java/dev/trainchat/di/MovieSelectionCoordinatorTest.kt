@@ -5,10 +5,10 @@ import androidx.core.net.toUri
 import androidx.test.core.app.ApplicationProvider
 import dev.trainchat.data.SettingsStore
 import dev.trainchat.media.LibraryMovie
-import dev.trainchat.media.MediaLibraryStore
 import dev.trainchat.media.MovieProbeTokens
 import dev.trainchat.media.MovieSelectionStore
 import dev.trainchat.media.ShaProbeGuard
+import dev.trainchat.media.mediaLibraryStore
 import dev.trainchat.proto.MediaInfo
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -42,8 +42,8 @@ class MovieSelectionCoordinatorTest {
         SettingsStore.init(context)
         SettingsStore.movieUri = null
         SettingsStore.movieName = null
-        MediaLibraryStore.resetForTests()
-        MediaLibraryStore.init(context)
+        mediaLibraryStore.resetForTests()
+        mediaLibraryStore.init(context)
         MovieSelectionStore.clear()
     }
 
@@ -52,7 +52,7 @@ class MovieSelectionCoordinatorTest {
         MovieSelectionStore.clear()
         SettingsStore.movieUri = null
         SettingsStore.movieName = null
-        MediaLibraryStore.resetForTests()
+        mediaLibraryStore.resetForTests()
     }
 
     @Test
@@ -86,7 +86,7 @@ class MovieSelectionCoordinatorTest {
     fun `returning to A discards the first outstanding hash and reads A again`() = runTest {
         val a = folder.newFile("a.mp4").toUri()
         val b = folder.newFile("b.mp4").toUri()
-        MediaLibraryStore.add(LibraryMovie(a.toString(), "A"))
+        mediaLibraryStore.add(LibraryMovie(a.toString(), "A"))
         val old = CompletableDeferred<String>()
         val fresh = CompletableDeferred<String>()
         var reads = 0
@@ -111,7 +111,7 @@ class MovieSelectionCoordinatorTest {
         assertEquals(2, reads)
         assertEquals("A again", MovieSelectionStore.name.value)
         assertNull(MovieSelectionStore.info.value?.sha256)
-        assertNull(MediaLibraryStore.movies.value.single().sha256)
+        assertNull(mediaLibraryStore.movies.value.single().sha256)
         assertFalse(MovieSelectionStore.probing.value)
         fresh.complete("new-hash")
         runCurrent()
@@ -121,7 +121,7 @@ class MovieSelectionCoordinatorTest {
     @Test
     fun `reselecting the same URI while hashing reuses the active read`() = runTest {
         val uri = folder.newFile("a.mp4").toUri()
-        MediaLibraryStore.add(LibraryMovie(uri.toString(), "A"))
+        mediaLibraryStore.add(LibraryMovie(uri.toString(), "A"))
         val hash = CompletableDeferred<String>()
         var reads = 0
         val coordinator = MovieSelectionCoordinator(context, this, MovieProbeTokens(), ShaProbeGuard()) {
@@ -146,7 +146,7 @@ class MovieSelectionCoordinatorTest {
     fun `replacement at the same URI invalidates the old read`() = runTest {
         val file = folder.newFile("a.mp4").apply { writeText("old") }
         val uri = file.toUri()
-        MediaLibraryStore.add(LibraryMovie(uri.toString(), "A", sizeBytes = file.length()))
+        mediaLibraryStore.add(LibraryMovie(uri.toString(), "A", sizeBytes = file.length()))
         val firstHash = CompletableDeferred<String>()
         val cancelled = CompletableDeferred<Unit>()
         val newHash = CompletableDeferred<String>()
@@ -176,7 +176,7 @@ class MovieSelectionCoordinatorTest {
         runCurrent()
         assertEquals(2, reads)
         assertEquals("replacement-hash", MovieSelectionStore.info.value?.sha256)
-        assertEquals("replacement-hash", MediaLibraryStore.movies.value.single().sha256)
+        assertEquals("replacement-hash", mediaLibraryStore.movies.value.single().sha256)
     }
 
     @Test
@@ -215,7 +215,7 @@ class MovieSelectionCoordinatorTest {
     fun `startup revalidates a saved hash when the current revision cannot be verified`() = runTest {
         val file = folder.newFile("a.mp4").apply { writeText("cached") }
         val uri = file.toUri()
-        MediaLibraryStore.add(
+        mediaLibraryStore.add(
             LibraryMovie(
                 uri.toString(),
                 "Cached",
@@ -240,7 +240,7 @@ class MovieSelectionCoordinatorTest {
     fun `unknown revision revalidates bytes instead of trusting cached hash`() = runTest {
         val file = folder.newFile("a.mp4").apply { writeText("new content") }
         val uri = file.toUri()
-        MediaLibraryStore.add(
+        mediaLibraryStore.add(
             LibraryMovie(
                 uri.toString(),
                 "Cached",
@@ -259,7 +259,7 @@ class MovieSelectionCoordinatorTest {
         runCurrent()
         assertEquals(1, reads)
         assertEquals("fresh-hash", MovieSelectionStore.info.value?.sha256)
-        assertEquals("fresh-hash", MediaLibraryStore.movies.value.single().sha256)
+        assertEquals("fresh-hash", mediaLibraryStore.movies.value.single().sha256)
     }
 
     @Test
@@ -267,7 +267,7 @@ class MovieSelectionCoordinatorTest {
         val file = folder.newFile("same.mp4").apply { writeBytes(ByteArray(16) { 1 }) }
         val uri = file.toUri()
         val revision = "d:100|g:1|s:16"
-        MediaLibraryStore.add(
+        mediaLibraryStore.add(
             LibraryMovie(
                 uri.toString(),
                 "Same",
@@ -299,7 +299,7 @@ class MovieSelectionCoordinatorTest {
 
         assertEquals("new-hash", info?.sha256)
         assertTrue("cached hash must not be published before revalidation", seen.none { it == "old-hash" })
-        assertEquals("new-hash", MediaLibraryStore.movies.value.single().sha256)
+        assertEquals("new-hash", mediaLibraryStore.movies.value.single().sha256)
         collector.cancel()
     }
 
@@ -308,7 +308,7 @@ class MovieSelectionCoordinatorTest {
         val file = folder.newFile("picked.mp4").apply { writeBytes(ByteArray(16) { 1 }) }
         val uri = file.toUri()
         val revision = "d:200|g:1|s:16"
-        MediaLibraryStore.add(
+        mediaLibraryStore.add(
             LibraryMovie(
                 uri.toString(),
                 "Picked",
@@ -337,14 +337,14 @@ class MovieSelectionCoordinatorTest {
 
         assertEquals(1, reads)
         assertEquals("fresh-picked-hash", info?.sha256)
-        assertEquals("fresh-picked-hash", MediaLibraryStore.movies.value.single().sha256)
+        assertEquals("fresh-picked-hash", mediaLibraryStore.movies.value.single().sha256)
     }
 
     @Test
     fun `scan revision change invalidates selected hash and stale probe cannot restore it`() = runTest {
         val file = folder.newFile("a.mp4").apply { writeText("old") }
         val uri = file.toUri()
-        MediaLibraryStore.add(
+        mediaLibraryStore.add(
             LibraryMovie(
                 uri.toString(),
                 "A",
@@ -364,7 +364,7 @@ class MovieSelectionCoordinatorTest {
         coordinator.ensureMovieSha(uri, force = true)
         runCurrent()
         // A rescan publishes a new revision and clears the retired fingerprint.
-        MediaLibraryStore.addAll(
+        mediaLibraryStore.addAll(
             listOf(
                 LibraryMovie(
                     uri.toString(),
@@ -378,7 +378,7 @@ class MovieSelectionCoordinatorTest {
         coordinator.syncSelectedMovie(uri, "A", MediaInfo(name = "A", sizeBytes = file.length()), "rev-2")
         runCurrent()
         assertEquals("rev-2", MovieSelectionStore.contentRevision.value)
-        assertNull(MediaLibraryStore.movies.value.single().sha256)
+        assertNull(mediaLibraryStore.movies.value.single().sha256)
         old.complete("old-hash")
         runCurrent()
         assertNull(MovieSelectionStore.info.value?.sha256)
@@ -386,6 +386,6 @@ class MovieSelectionCoordinatorTest {
         fresh.complete("new-hash")
         runCurrent()
         assertEquals("new-hash", MovieSelectionStore.info.value?.sha256)
-        assertEquals("rev-2", MediaLibraryStore.movies.value.single().contentRevision)
+        assertEquals("rev-2", mediaLibraryStore.movies.value.single().contentRevision)
     }
 }

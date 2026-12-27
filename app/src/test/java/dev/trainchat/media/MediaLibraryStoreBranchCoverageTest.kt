@@ -38,14 +38,14 @@ class MediaLibraryStoreBranchCoverageTest {
 
     @Before
     fun setUp() {
-        MediaLibraryStore.resetForTests()
+        mediaLibraryStore.resetForTests()
         prefs.edit().clear().commit()
-        MediaLibraryStore.init(context)
+        mediaLibraryStore.init(context)
     }
 
     @After
     fun tearDown() {
-        MediaLibraryStore.resetForTests()
+        mediaLibraryStore.resetForTests()
     }
 
     private fun grant(uri: String) {
@@ -57,23 +57,23 @@ class MediaLibraryStoreBranchCoverageTest {
 
     @Test
     fun `init is idempotent and refresh before initialization is a no-op`() = runBlocking {
-        MediaLibraryStore.add(LibraryMovie(mediaUri, "Movie", addedAt = 1))
-        assertTrue(MediaLibraryStore.loaded.value)
+        mediaLibraryStore.add(LibraryMovie(mediaUri, "Movie", addedAt = 1))
+        assertTrue(mediaLibraryStore.loaded.value)
 
-        MediaLibraryStore.init(context)
+        mediaLibraryStore.init(context)
 
-        assertTrue(MediaLibraryStore.loaded.value)
-        assertEquals(listOf("Movie"), MediaLibraryStore.movies.value.map { it.name })
+        assertTrue(mediaLibraryStore.loaded.value)
+        assertEquals(listOf("Movie"), mediaLibraryStore.movies.value.map { it.name })
 
-        MediaLibraryStore.resetForTests()
-        MediaLibraryStore.refreshAccessState()
-        assertFalse(MediaLibraryStore.loaded.value)
-        assertTrue(MediaLibraryStore.movies.value.isEmpty())
+        mediaLibraryStore.resetForTests()
+        mediaLibraryStore.refreshAccessState()
+        assertFalse(mediaLibraryStore.loaded.value)
+        assertTrue(mediaLibraryStore.movies.value.isEmpty())
     }
 
     @Test
     fun `stored preferences are ordered capped and persisted back on init`() {
-        MediaLibraryStore.resetForTests()
+        mediaLibraryStore.resetForTests()
         val stored = (0 until 101).map { index ->
             LibraryMovie(
                 uri = "content://media/external/video/media/$index",
@@ -84,10 +84,10 @@ class MediaLibraryStoreBranchCoverageTest {
         }
         prefs.edit().putString("movies_json", json.encodeToString(stored)).commit()
 
-        MediaLibraryStore.init(context)
+        mediaLibraryStore.init(context)
 
-        assertTrue(MediaLibraryStore.loaded.value)
-        val loaded = MediaLibraryStore.movies.value
+        assertTrue(mediaLibraryStore.loaded.value)
+        val loaded = mediaLibraryStore.movies.value
         assertEquals(100, loaded.size)
         assertEquals("content://media/external/video/media/0", loaded.first().uri)
         assertFalse(loaded.any { it.uri == "content://media/external/video/media/1" })
@@ -95,18 +95,18 @@ class MediaLibraryStoreBranchCoverageTest {
 
     @Test
     fun `invalid stored json yields an empty initialized library`() {
-        MediaLibraryStore.resetForTests()
+        mediaLibraryStore.resetForTests()
         prefs.edit().putString("movies_json", "{not-json").commit()
 
-        MediaLibraryStore.init(context)
+        mediaLibraryStore.init(context)
 
-        assertTrue(MediaLibraryStore.loaded.value)
-        assertTrue(MediaLibraryStore.movies.value.isEmpty())
+        assertTrue(mediaLibraryStore.loaded.value)
+        assertTrue(mediaLibraryStore.movies.value.isEmpty())
     }
 
     @Test
     fun `upsertInfo applies discard rules blank names and timestamp fallbacks`() {
-        MediaLibraryStore.add(
+        mediaLibraryStore.add(
             LibraryMovie(
                 uri = mediaUri,
                 name = "Old name",
@@ -119,14 +119,14 @@ class MediaLibraryStoreBranchCoverageTest {
             ),
         )
 
-        MediaLibraryStore.upsertInfo(
+        mediaLibraryStore.upsertInfo(
             Uri.parse(mediaUri),
             name = "   ",
             info = MediaInfo(sizeBytes = 200L, durationMs = 6_000L, sha256 = "new"),
             discardCachedHash = true,
             contentRevision = "rev-1",
         )
-        val updated = MediaLibraryStore.movies.value.single()
+        val updated = mediaLibraryStore.movies.value.single()
         assertEquals("Old name", updated.name)
         assertEquals(200L, updated.sizeBytes)
         assertEquals(6_000L, updated.durationMs)
@@ -135,13 +135,13 @@ class MediaLibraryStoreBranchCoverageTest {
         assertEquals(20L, updated.lastPlayedAt)
         assertEquals("rev-1", updated.contentRevision)
 
-        MediaLibraryStore.upsertInfo(
+        mediaLibraryStore.upsertInfo(
             Uri.parse(mediaUri),
             name = null,
             info = null,
             discardCachedHash = true,
         )
-        val discarded = MediaLibraryStore.movies.value.single()
+        val discarded = mediaLibraryStore.movies.value.single()
         assertNull("discardCachedHash must drop the cached hash", discarded.sha256)
         assertEquals("Old name", discarded.name)
         assertEquals(200L, discarded.sizeBytes)
@@ -149,24 +149,24 @@ class MediaLibraryStoreBranchCoverageTest {
         assertEquals(10L, discarded.addedAt)
         assertEquals(20L, discarded.lastPlayedAt)
 
-        MediaLibraryStore.upsertInfo(Uri.parse(otherMediaUri), name = " ", info = null)
-        val pathNamed = MediaLibraryStore.movies.value.first { it.uri == otherMediaUri }
+        mediaLibraryStore.upsertInfo(Uri.parse(otherMediaUri), name = " ", info = null)
+        val pathNamed = mediaLibraryStore.movies.value.first { it.uri == otherMediaUri }
         assertEquals("22", pathNamed.name)
         assertTrue(pathNamed.addedAt > 0L)
 
-        MediaLibraryStore.upsertInfo(Uri.parse("content:"), name = null, info = null)
-        val defaultNamed = MediaLibraryStore.movies.value.first { it.uri == "content:" }
+        mediaLibraryStore.upsertInfo(Uri.parse("content:"), name = null, info = null)
+        val defaultNamed = mediaLibraryStore.movies.value.first { it.uri == "content:" }
         assertEquals(context.getString(dev.trainchat.R.string.common_video_name), defaultNamed.name)
 
-        MediaLibraryStore.addAll(listOf(LibraryMovie(docUri, "No time", addedAt = 0L)))
-        MediaLibraryStore.upsertInfo(Uri.parse(docUri), name = "No time", info = null)
-        val refreshedTime = MediaLibraryStore.movies.value.first { it.uri == docUri }
+        mediaLibraryStore.addAll(listOf(LibraryMovie(docUri, "No time", addedAt = 0L)))
+        mediaLibraryStore.upsertInfo(Uri.parse(docUri), name = "No time", info = null)
+        val refreshedTime = mediaLibraryStore.movies.value.first { it.uri == docUri }
         assertTrue("zero addedAt must be replaced with current time", refreshedTime.addedAt > 0L)
     }
 
     @Test
     fun `upsertInfo revision change clears hash and tracks SAF access state`() = runBlocking {
-        MediaLibraryStore.add(
+        mediaLibraryStore.add(
             LibraryMovie(
                 uri = docUri,
                 name = "Doc",
@@ -177,38 +177,38 @@ class MediaLibraryStoreBranchCoverageTest {
             ),
         )
 
-        MediaLibraryStore.upsertInfo(
+        mediaLibraryStore.upsertInfo(
             Uri.parse(docUri),
             name = "Doc",
             info = MediaInfo(sha256 = null),
             contentRevision = "rev-2",
         )
-        val changed = MediaLibraryStore.movies.value.single()
+        val changed = mediaLibraryStore.movies.value.single()
         assertNull("revision change must discard cached hash", changed.sha256)
         assertEquals("rev-2", changed.contentRevision)
         assertTrue("lost SAF access stays lost while no grant exists", changed.accessLost)
 
         grant(docUri)
-        MediaLibraryStore.refreshAccessState()
-        MediaLibraryStore.upsertInfo(
+        mediaLibraryStore.refreshAccessState()
+        mediaLibraryStore.upsertInfo(
             Uri.parse(docUri),
             name = "Doc 2",
             info = null,
             discardCachedHash = true,
             contentRevision = "rev-2",
         )
-        val restored = MediaLibraryStore.movies.value.single()
+        val restored = mediaLibraryStore.movies.value.single()
         assertFalse(restored.accessLost)
         assertEquals("Doc 2", restored.name)
 
-        MediaLibraryStore.upsertInfo(Uri.parse(otherDocUri), name = "Other", info = MediaInfo(sha256 = "s"))
-        val newSaf = MediaLibraryStore.movies.value.first { it.uri == otherDocUri }
+        mediaLibraryStore.upsertInfo(Uri.parse(otherDocUri), name = "Other", info = MediaInfo(sha256 = "s"))
+        val newSaf = mediaLibraryStore.movies.value.first { it.uri == otherDocUri }
         assertFalse("a new SAF entry without prior loss is not marked lost", newSaf.accessLost)
     }
 
     @Test
     fun `normalized sha merges entries and preserves metadata rules`() {
-        MediaLibraryStore.add(
+        mediaLibraryStore.add(
             LibraryMovie(
                 uri = docUri,
                 name = "Doc",
@@ -222,7 +222,7 @@ class MediaLibraryStoreBranchCoverageTest {
             ),
         )
 
-        MediaLibraryStore.addAll(
+        mediaLibraryStore.addAll(
             listOf(
                 LibraryMovie(
                     uri = mediaUri,
@@ -237,7 +237,7 @@ class MediaLibraryStoreBranchCoverageTest {
                 ),
             ),
         )
-        val merged = MediaLibraryStore.movies.value.single()
+        val merged = mediaLibraryStore.movies.value.single()
         assertEquals(mediaUri, merged.uri)
         assertEquals("Doc", merged.name)
         assertEquals("abc", merged.sha256)
@@ -248,7 +248,7 @@ class MediaLibraryStoreBranchCoverageTest {
         assertEquals("rev-media", merged.contentRevision)
         assertFalse(merged.accessLost)
 
-        MediaLibraryStore.addAll(
+        mediaLibraryStore.addAll(
             listOf(
                 LibraryMovie(
                     uri = mediaUri,
@@ -263,13 +263,13 @@ class MediaLibraryStoreBranchCoverageTest {
                 ),
             ),
         )
-        val keptHash = MediaLibraryStore.movies.value.single()
+        val keptHash = mediaLibraryStore.movies.value.single()
         assertEquals("New name", keptHash.name)
         assertEquals("abc", keptHash.sha256)
         assertEquals(50L, keptHash.addedAt)
         assertEquals(70L, keptHash.lastPlayedAt)
 
-        MediaLibraryStore.addAll(
+        mediaLibraryStore.addAll(
             listOf(
                 LibraryMovie(
                     uri = otherDocUri,
@@ -281,7 +281,7 @@ class MediaLibraryStoreBranchCoverageTest {
                 ),
             ),
         )
-        MediaLibraryStore.addAll(
+        mediaLibraryStore.addAll(
             listOf(
                 LibraryMovie(
                     uri = otherDocUri,
@@ -293,7 +293,7 @@ class MediaLibraryStoreBranchCoverageTest {
                 ),
             ),
         )
-        val learnedHash = MediaLibraryStore.movies.value.first { it.uri == otherDocUri }
+        val learnedHash = mediaLibraryStore.movies.value.first { it.uri == otherDocUri }
         assertEquals("new", learnedHash.sha256)
         assertEquals("B2", learnedHash.name)
         assertEquals(7L, learnedHash.addedAt)
@@ -301,7 +301,7 @@ class MediaLibraryStoreBranchCoverageTest {
 
     @Test
     fun `two saf uris with equal sha prefer the older uri and its revision`() {
-        MediaLibraryStore.add(
+        mediaLibraryStore.add(
             LibraryMovie(
                 uri = docUri,
                 name = "Old",
@@ -311,7 +311,7 @@ class MediaLibraryStoreBranchCoverageTest {
                 lastPlayedAt = null,
             ),
         )
-        MediaLibraryStore.add(
+        mediaLibraryStore.add(
             LibraryMovie(
                 uri = otherDocUri,
                 name = "New",
@@ -323,7 +323,7 @@ class MediaLibraryStoreBranchCoverageTest {
             ),
         )
 
-        val merged = MediaLibraryStore.movies.value.single()
+        val merged = mediaLibraryStore.movies.value.single()
         assertEquals(docUri, merged.uri)
         assertEquals("New", merged.name)
         assertEquals("same", merged.sha256)
@@ -335,7 +335,7 @@ class MediaLibraryStoreBranchCoverageTest {
 
     @Test
     fun `contentChanged rules clear hash only for revision size or unknown-duration changes`() {
-        MediaLibraryStore.add(
+        mediaLibraryStore.add(
             LibraryMovie(
                 uri = mediaUri,
                 name = "A",
@@ -345,7 +345,7 @@ class MediaLibraryStoreBranchCoverageTest {
                 contentRevision = "rev-1",
             ),
         )
-        MediaLibraryStore.addAll(
+        mediaLibraryStore.addAll(
             listOf(
                 LibraryMovie(
                     uri = mediaUri,
@@ -357,12 +357,12 @@ class MediaLibraryStoreBranchCoverageTest {
                 ),
             ),
         )
-        val knownRevision = MediaLibraryStore.movies.value.single()
+        val knownRevision = mediaLibraryStore.movies.value.single()
         assertEquals("old", knownRevision.sha256)
         assertEquals(100L, knownRevision.sizeBytes)
         assertEquals(7_000L, knownRevision.durationMs)
 
-        MediaLibraryStore.add(
+        mediaLibraryStore.add(
             LibraryMovie(
                 uri = otherDocUri,
                 name = "B",
@@ -372,7 +372,7 @@ class MediaLibraryStoreBranchCoverageTest {
                 contentRevision = null,
             ),
         )
-        MediaLibraryStore.addAll(
+        mediaLibraryStore.addAll(
             listOf(
                 LibraryMovie(
                     uri = otherDocUri,
@@ -384,12 +384,12 @@ class MediaLibraryStoreBranchCoverageTest {
                 ),
             ),
         )
-        val unknownRevision = MediaLibraryStore.movies.value.first { it.uri == otherDocUri }
+        val unknownRevision = mediaLibraryStore.movies.value.first { it.uri == otherDocUri }
         assertNull(unknownRevision.sha256)
         assertEquals(100L, unknownRevision.sizeBytes)
         assertEquals(7_000L, unknownRevision.durationMs)
 
-        MediaLibraryStore.add(
+        mediaLibraryStore.add(
             LibraryMovie(
                 uri = docUri,
                 name = "C",
@@ -399,7 +399,7 @@ class MediaLibraryStoreBranchCoverageTest {
                 contentRevision = "rev-a",
             ),
         )
-        MediaLibraryStore.addAll(
+        mediaLibraryStore.addAll(
             listOf(
                 LibraryMovie(
                     uri = docUri,
@@ -411,11 +411,11 @@ class MediaLibraryStoreBranchCoverageTest {
                 ),
             ),
         )
-        val revisionChanged = MediaLibraryStore.movies.value.first { it.uri == docUri }
+        val revisionChanged = mediaLibraryStore.movies.value.first { it.uri == docUri }
         assertNull(revisionChanged.sha256)
         assertEquals("rev-b", revisionChanged.contentRevision)
 
-        MediaLibraryStore.add(
+        mediaLibraryStore.add(
             LibraryMovie(
                 uri = "content://media/external/video/media/33",
                 name = "D",
@@ -425,7 +425,7 @@ class MediaLibraryStoreBranchCoverageTest {
                 contentRevision = "rev-c",
             ),
         )
-        MediaLibraryStore.addAll(
+        mediaLibraryStore.addAll(
             listOf(
                 LibraryMovie(
                     uri = "content://media/external/video/media/33",
@@ -437,14 +437,14 @@ class MediaLibraryStoreBranchCoverageTest {
                 ),
             ),
         )
-        val missingIncomingRevision = MediaLibraryStore.movies.value.first { it.uri.endsWith("/33") }
+        val missingIncomingRevision = mediaLibraryStore.movies.value.first { it.uri.endsWith("/33") }
         assertEquals("old-d", missingIncomingRevision.sha256)
         assertEquals("rev-c", missingIncomingRevision.contentRevision)
     }
 
     @Test
     fun `commit invalidation paths update hash revision and size changes`() {
-        MediaLibraryStore.add(
+        mediaLibraryStore.add(
             LibraryMovie(
                 uri = mediaUri,
                 name = "A",
@@ -457,38 +457,38 @@ class MediaLibraryStoreBranchCoverageTest {
             ),
         )
 
-        MediaLibraryStore.upsertInfo(
+        mediaLibraryStore.upsertInfo(
             Uri.parse(mediaUri),
             name = "A",
             info = MediaInfo(sizeBytes = 20L, durationMs = 5_000L, sha256 = "other"),
             contentRevision = "r1",
         )
-        val hashChanged = MediaLibraryStore.movies.value.single()
+        val hashChanged = mediaLibraryStore.movies.value.single()
         assertEquals("other", hashChanged.sha256)
         assertEquals("r1", hashChanged.contentRevision)
 
-        MediaLibraryStore.upsertInfo(
+        mediaLibraryStore.upsertInfo(
             Uri.parse(mediaUri),
             name = "A",
             info = MediaInfo(sizeBytes = 20L, durationMs = 5_000L, sha256 = "other"),
             contentRevision = "r2",
         )
-        val revisionChanged = MediaLibraryStore.movies.value.single()
+        val revisionChanged = mediaLibraryStore.movies.value.single()
         assertEquals("other", revisionChanged.sha256)
         assertEquals("r2", revisionChanged.contentRevision)
 
-        MediaLibraryStore.upsertInfo(
+        mediaLibraryStore.upsertInfo(
             Uri.parse(mediaUri),
             name = "A",
             info = MediaInfo(sizeBytes = 30L, durationMs = 5_000L, sha256 = "other"),
             contentRevision = "r2",
         )
-        val sizeChanged = MediaLibraryStore.movies.value.single()
+        val sizeChanged = mediaLibraryStore.movies.value.single()
         assertEquals(30L, sizeChanged.sizeBytes)
         assertEquals("other", sizeChanged.sha256)
         assertEquals("r2", sizeChanged.contentRevision)
 
-        MediaLibraryStore.add(
+        mediaLibraryStore.add(
             LibraryMovie(
                 uri = docUri,
                 name = "Doc",
@@ -500,7 +500,7 @@ class MediaLibraryStoreBranchCoverageTest {
                 accessLost = true,
             ),
         )
-        MediaLibraryStore.add(
+        mediaLibraryStore.add(
             LibraryMovie(
                 uri = otherMediaUri,
                 name = "Media",
@@ -512,36 +512,36 @@ class MediaLibraryStoreBranchCoverageTest {
                 accessLost = false,
             ),
         )
-        val accessChanged = MediaLibraryStore.movies.value.first { it.uri == otherMediaUri }
+        val accessChanged = mediaLibraryStore.movies.value.first { it.uri == otherMediaUri }
         assertEquals("shared", accessChanged.sha256)
         assertFalse(accessChanged.accessLost)
     }
 
     @Test
     fun `markPlayed defaults to current time and reorders the library`() {
-        MediaLibraryStore.add(LibraryMovie(mediaUri, "A", addedAt = 10L))
-        MediaLibraryStore.add(LibraryMovie(docUri, "B", addedAt = 20L))
+        mediaLibraryStore.add(LibraryMovie(mediaUri, "A", addedAt = 10L))
+        mediaLibraryStore.add(LibraryMovie(docUri, "B", addedAt = 20L))
 
-        MediaLibraryStore.markPlayed(Uri.parse(docUri))
+        mediaLibraryStore.markPlayed(Uri.parse(docUri))
 
-        val played = MediaLibraryStore.movies.value.first { it.uri == docUri }
+        val played = mediaLibraryStore.movies.value.first { it.uri == docUri }
         assertNotEquals(null, played.lastPlayedAt)
         assertTrue((played.lastPlayedAt ?: 0L) > 0L)
-        assertEquals(docUri, MediaLibraryStore.movies.value.first().uri)
+        assertEquals(docUri, mediaLibraryStore.movies.value.first().uri)
     }
 
     @Test
     fun `releasing a previous grant before initialization keeps the permission`() = runBlocking {
         grant(docUri)
-        MediaLibraryStore.resetForTests()
+        mediaLibraryStore.resetForTests()
 
-        MediaLibraryStore.setSelectedGrant(docUri)
-        MediaLibraryStore.setSelectedGrant(mediaUri)
-        MediaLibraryStore.init(context)
+        mediaLibraryStore.setSelectedGrant(docUri)
+        mediaLibraryStore.setSelectedGrant(mediaUri)
+        mediaLibraryStore.init(context)
 
         assertTrue(
             "uninitialized store must not release persisted grants",
-            MediaLibraryStore.hasPersistedAccess(docUri),
+            mediaLibraryStore.hasPersistedAccess(docUri),
         )
     }
 }

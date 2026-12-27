@@ -8,7 +8,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import dev.trainchat.MainActivity
 import dev.trainchat.connect.ConnectionStatus
 import dev.trainchat.crypto.RoomId
-import dev.trainchat.di.AppGraph
+import dev.trainchat.di.appGraph
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -46,15 +46,15 @@ class NotificationStaleDisconnectTest {
             val roomA = openRoom()
             val disconnectA = awaitDisconnectIntent()
 
-            withContext(Dispatchers.Main) { AppGraph.connection.closeRoom() }
+            withContext(Dispatchers.Main) { appGraph.connection.closeRoom() }
             withTimeout(10_000) {
-                AppGraph.connection.status.first { it == ConnectionStatus.Idle }
+                appGraph.connection.status.first { it == ConnectionStatus.Idle }
             }
 
             val roomB = openRoom()
             assertNotEquals(roomA, roomB)
             withTimeout(10_000) {
-                AppGraph.connection.status.first { it == ConnectionStatus.Hosting }
+                appGraph.connection.status.first { it == ConnectionStatus.Hosting }
             }
 
             // Сохранённое действие отключения комнаты A не должно закрывать B.
@@ -66,29 +66,29 @@ class NotificationStaleDisconnectTest {
                 // Действие отозвано: текущая комната заведомо не затронута.
             }
             withTimeoutOrNull(3_000) {
-                AppGraph.connection.status.first { it == ConnectionStatus.Idle }
+                appGraph.connection.status.first { it == ConnectionStatus.Idle }
             }
 
-            assertEquals(ConnectionStatus.Hosting, AppGraph.connection.status.value)
-            val currentPayload = AppGraph.connection.pairing.value
+            assertEquals(ConnectionStatus.Hosting, appGraph.connection.status.value)
+            val currentPayload = appGraph.connection.pairing.value
             assertNotNull(currentPayload)
             assertEquals(roomB, RoomId.of(checkNotNull(currentPayload)))
         } finally {
-            withContext(Dispatchers.Main) { AppGraph.connection.disconnect() }
+            withContext(Dispatchers.Main) { appGraph.connection.disconnect() }
         }
     }
 
     private suspend fun openRoom(): String {
-        withContext(Dispatchers.Main) { AppGraph.connection.startHosting(port = 0, bindHost = "127.0.0.1") }
-        val payload = withTimeoutOrNull(15_000) { AppGraph.connection.pairing.first { it != null } }
+        withContext(Dispatchers.Main) { appGraph.connection.startHosting(port = 0, bindHost = "127.0.0.1") }
+        val payload = withTimeoutOrNull(15_000) { appGraph.connection.pairing.first { it != null } }
         check(payload != null) { "Test room was not created" }
         val room = RoomId.of(payload)
         withContext(Dispatchers.Main) {
-            AppGraph.chat.switchRoom(room)
-            AppGraph.chat.activateRoom()
+            appGraph.chat.switchRoom(room)
+            appGraph.chat.activateRoom()
         }
         withTimeout(10_000) {
-            while (AppGraph.chat.send("fixture ready") == null) delay(50)
+            while (appGraph.chat.send("fixture ready") == null) delay(50)
         }
         return room
     }

@@ -9,8 +9,8 @@ import dev.trainchat.connect.ConnectionStatus
 import dev.trainchat.crypto.PairingPayload
 import dev.trainchat.data.InstallTokenCipher
 import dev.trainchat.data.SettingsStore
-import dev.trainchat.media.MediaLibraryStore
 import dev.trainchat.media.MovieSelectionStore
+import dev.trainchat.media.mediaLibraryStore
 import dev.trainchat.proto.DeviceInfo
 import dev.trainchat.proto.Participant
 import dev.trainchat.proto.Role
@@ -65,16 +65,16 @@ internal fun initCoverageUiEnvironment() {
     InstallTokenCipher.setKeySourceForTesting {
         SecretKeySpec(ByteArray(32) { it.toByte() }, "AES")
     }
-    MediaLibraryStore.resetForTests()
+    mediaLibraryStore.resetForTests()
     MovieSelectionStore.clear()
     val context = ApplicationProvider.getApplicationContext<Context>()
     context.getSharedPreferences("trainchat", Context.MODE_PRIVATE).edit().clear().commit()
     SettingsStore.init(context)
-    MediaLibraryStore.init(context)
+    mediaLibraryStore.init(context)
 }
 
 internal fun resetCoverageUiEnvironment() {
-    MediaLibraryStore.resetForTests()
+    mediaLibraryStore.resetForTests()
     MovieSelectionStore.clear()
 }
 

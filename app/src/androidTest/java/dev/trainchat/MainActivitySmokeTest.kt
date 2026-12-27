@@ -20,7 +20,7 @@ import dev.trainchat.crypto.PairingPayload
 import dev.trainchat.data.AndroidKeyStoreCipher
 import dev.trainchat.data.AtomicFileWriter
 import dev.trainchat.data.RoomHistoryRepository
-import dev.trainchat.di.AppGraph
+import dev.trainchat.di.appGraph
 import dev.trainchat.media.MediaPermissions
 import java.io.File
 import java.util.Base64
@@ -40,7 +40,7 @@ import org.junit.runner.RunWith
  * Инструментированный smoke на настоящем устройстве/эмуляторе.
  *
  * Robolectric-тесты (`UiSmokeTest`) проверяют композицию на подменённой
- * платформе; здесь важно, что Activity реально создаётся, `AppGraph`
+ * платформе; здесь важно, что Activity реально создаётся, `appGraph`
  * инициализируется, а Compose-дерево строится на настоящем Android.
  *
  * Тест отказа в разрешении рассчитан на чистую установку: `:app:connectedDebugAndroidTest`
@@ -57,7 +57,7 @@ class MainActivitySmokeTest {
 
     @Before
     fun resetConnection() {
-        AppGraph.connection.disconnect()
+        appGraph.connection.disconnect()
     }
 
     @Test

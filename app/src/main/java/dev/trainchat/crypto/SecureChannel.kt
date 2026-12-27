@@ -81,13 +81,17 @@ class SecureChannel(
 
     fun channelBinding(): ByteArray = if (_state.value == SecureChannelState.Ready) binding.copyOf() else ByteArray(0)
 
-    suspend fun handshake() {
+    private suspend fun beginHandshake() {
         lifecycleMutex.withLock {
             if (_state.value == SecureChannelState.Closed) throw java.io.IOException("канал закрыт")
             check(_state.value == SecureChannelState.Idle) { "рукопожатие уже начато" }
             _state.value = SecureChannelState.Handshaking
         }
-        try {
+    }
+
+    suspend fun handshake() {
+        beginHandshake()
+        runCatching {
             // Криптография — не для главного потока.
             val keys = withTimeout(timeout) {
                 withContext(workDispatcher) { exchange() }
@@ -107,23 +111,31 @@ class SecureChannel(
                 DiagnosticsLog.add("шифрование: канал готов (${role.name})")
                 decryptJob = scope.launch(workDispatcher) { decryptLoop() }
             }
-        } catch (timeoutError: TimeoutCancellationException) {
-            currentCoroutineContext().ensureActive()
-            lifecycleMutex.withLock {
-                if (_state.value != SecureChannelState.Closed) _state.value = SecureChannelState.Failed
+        }.onFailure { error ->
+            when (error) {
+                is TimeoutCancellationException -> failTimeout(error)
+                is CancellationException -> throw error
+                else -> failHandshake(error)
             }
-            DiagnosticsLog.add("шифрование: таймаут ${timeout.inWholeSeconds} с (${role.name})")
-            throw SecureChannelException("таймаут рукопожатия", timeoutError)
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (error: Throwable) {
-            lifecycleMutex.withLock {
-                if (_state.value != SecureChannelState.Closed) _state.value = SecureChannelState.Failed
-            }
-            val detail = errorChain(error)
-            DiagnosticsLog.add("шифрование: ошибка (${role.name}): $detail")
-            throw SecureChannelException("рукопожатие не удалось: $detail", error)
         }
+    }
+
+    private suspend fun failTimeout(timeoutError: TimeoutCancellationException): Nothing {
+        currentCoroutineContext().ensureActive()
+        lifecycleMutex.withLock {
+            if (_state.value != SecureChannelState.Closed) _state.value = SecureChannelState.Failed
+        }
+        DiagnosticsLog.add("шифрование: таймаут ${timeout.inWholeSeconds} с (${role.name})")
+        throw SecureChannelException("таймаут рукопожатия", timeoutError)
+    }
+
+    private suspend fun failHandshake(error: Throwable): Nothing {
+        lifecycleMutex.withLock {
+            if (_state.value != SecureChannelState.Closed) _state.value = SecureChannelState.Failed
+        }
+        val detail = errorChain(error)
+        DiagnosticsLog.add("шифрование: ошибка (${role.name}): $detail")
+        throw SecureChannelException("рукопожатие не удалось: $detail", error)
     }
 
     override suspend fun send(payload: ByteArray) {
@@ -181,9 +193,9 @@ class SecureChannel(
                 raw.send(Handshake.init(myPublic, psk))
                 val response = Handshake.parse(awaitFrame("RESPONSE"))
                 DiagnosticsLog.add("шифрование: гость получил ${response.kind}")
-                if (response.kind == Handshake.Kind.FAIL) {
+                check(response.kind != Handshake.Kind.FAIL) {
                     // Хост явно отверг ключ: повторять бессмысленно.
-                    throw IllegalStateException("хост отклонил ключ шифрования")
+                    "хост отклонил ключ шифрования"
                 }
                 check(response.kind == Handshake.Kind.RESPONSE) { "ожидался RESPONSE, пришёл ${response.kind}" }
                 check(
@@ -197,9 +209,7 @@ class SecureChannel(
                 DiagnosticsLog.add("шифрование: хост ждёт INIT")
                 val init = try {
                     Handshake.parse(awaitFrame("INIT"))
-                } catch (closed: java.io.IOException) {
-                    throw closed
-                } catch (malformed: Exception) {
+                } catch (malformed: IllegalArgumentException) {
                     // Несовместимый/битый кадр: сообщаем гостю, что повтор не поможет.
                     runCatching { raw.send(Handshake.fail()) }
                     throw malformed
@@ -282,19 +292,16 @@ class SecureChannel(
     private suspend fun decryptLoop() {
         try {
             raw.incoming.collect { frame ->
-                val plaintext = try {
-                    open(frame)
-                } catch (error: Throwable) {
+                val plaintext = runCatching { open(frame) }.getOrElse { error ->
                     // Fail-closed: один битый кадр означает, что дальше
                     // расшифровывать нечего (счётчик nonce ушёл вперёд).
                     failClosed(error)
+                    if (error is Error || error is CancellationException) throw error
                     throw CorruptFrame()
                 }
 
                 frames.send(plaintext)
             }
-        } catch (cancelled: CancellationException) {
-            throw cancelled
         } catch (_: CorruptFrame) {
             // Уже закрыты в failClosed(); дальше кадры не читаем.
         } finally {

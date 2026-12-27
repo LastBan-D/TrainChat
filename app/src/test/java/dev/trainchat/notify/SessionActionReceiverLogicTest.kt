@@ -5,7 +5,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Чистая проверка действия шторки без поднятия `AppGraph`.
+ * Чистая проверка действия шторки без поднятия `appGraph`.
  */
 class SessionActionReceiverLogicTest {
 

@@ -70,12 +70,12 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import dev.trainchat.R
 import dev.trainchat.media.LibraryMovie
-import dev.trainchat.media.MediaLibraryStore
 import dev.trainchat.media.MediaPermissions
 import dev.trainchat.media.MediaStoreScanner
 import dev.trainchat.media.MovieSelectionStore
 import dev.trainchat.media.asUri
 import dev.trainchat.media.autoMatchMovie
+import dev.trainchat.media.mediaLibraryStore
 import dev.trainchat.proto.MediaInfo
 import dev.trainchat.ui.components.MovieThumbnail
 import dev.trainchat.ui.components.TcEmptyState
@@ -95,15 +95,13 @@ fun LibraryScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val movies by MediaLibraryStore.movies.collectAsState()
+    val movies by mediaLibraryStore.movies.collectAsState()
     val selectedUri by MovieSelectionStore.uri.collectAsState()
-    val probing by MovieSelectionStore.probing.collectAsState()
 
     var query by rememberSaveable { mutableStateOf("") }
     var view by rememberSaveable { mutableStateOf(LibraryView.List) }
     var openPlayerAfterPicking by rememberSaveable { mutableStateOf(false) }
     var scanning by remember { mutableStateOf(false) }
-    val accessLost by MovieSelectionStore.accessLost.collectAsState()
     var error by remember { mutableStateOf<String?>(null) }
     var showMediaSettings by remember { mutableStateOf(false) }
     // Строки ошибок для корутин и permission-колбэков: внутри них
@@ -203,7 +201,7 @@ fun LibraryScreen(
     DisposableEffect(lifecycle) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
-                scope.launch { MediaLibraryStore.refreshAccessState() }
+                scope.launch { mediaLibraryStore.refreshAccessState() }
                 if (hasMediaAccess(context)) {
                     showMediaSettings = false
                     startScan(silent = true)
@@ -222,62 +220,7 @@ fun LibraryScreen(
         // Пока SHA-256 не посчитан, сверяем по размеру и длительности.
         .distinctBy { movie -> movie.sha256?.takeIf { it.isNotBlank() } ?: "uri:${movie.uri}" }
 
-    val selectedMovie = movies.firstOrNull { it.uri == selectedUri?.toString() }
-    LaunchedEffect(
-        selectedMovie?.contentRevision,
-        selectedMovie?.sha256,
-        selectedMovie?.sizeBytes,
-        selectedMovie?.name,
-        selectedMovie?.accessLost,
-    ) {
-        val movie = selectedMovie ?: return@LaunchedEffect
-        if (movie.accessLost) {
-            state.releaseMovieGrantUnlessSelected(movie.uri)
-            return@LaunchedEffect
-        }
-        state.syncSelectedMovie(
-            movie.asUri(),
-            movie.name,
-            MediaInfo(
-                name = movie.name,
-                sizeBytes = movie.sizeBytes,
-                durationMs = movie.durationMs,
-                sha256 = movie.sha256,
-            ),
-            movie.contentRevision,
-        )
-    }
-
-    // Если в комнате уже выбран фильм, автоматически подбираем его локально:
-    // сначала по SHA-256, затем по размеру и длительности.
-    //
-    // Только пока локально ничего не выбрано. Иначе автоподбор перебивал
-    // явный выбор: при открытии плеера `movies` пересортировывается
-    // (`markPlayed`), эффект перезапускается и возвращает фильм собеседника —
-    // в итоге открывался старый фильм вместо выбранного нового.
-    val peerInfo by state.connection.peer.collectAsState()
-    val remoteMedia = peerInfo?.media
-    LaunchedEffect(remoteMedia?.sha256, remoteMedia?.sizeBytes, remoteMedia?.durationMs, movies) {
-        val matched = autoMatchMovie(
-            movies = movies,
-            remote = remoteMedia,
-            localSelection = MovieSelectionStore.uri.value?.toString(),
-        ) ?: return@LaunchedEffect
-        // Auto-match must never launch the system picker on its own: only bind
-        // a currently accessible entry directly to the selected movie.
-        if (matched.accessLost) return@LaunchedEffect
-        state.selectLibraryMovie(
-            matched.asUri(),
-            matched.name,
-            MediaInfo(
-                name = matched.name,
-                sizeBytes = matched.sizeBytes,
-                durationMs = matched.durationMs,
-                sha256 = matched.sha256,
-            ),
-            matched.contentRevision,
-        )
-    }
+    ObserveMovieSelection(state, movies, selectedUri)
 
     Column(modifier = Modifier.fillMaxSize()) {
         TcScreenTopBar(
@@ -286,7 +229,9 @@ fun LibraryScreen(
                 IconButton(onClick = { view = if (view == LibraryView.Grid) LibraryView.List else LibraryView.Grid }) {
                     Icon(
                         imageVector = if (view == LibraryView.Grid) Icons.Filled.Menu else Icons.AutoMirrored.Filled.List,
-                        contentDescription = if (view == LibraryView.Grid) stringResource(R.string.lib_cd_as_list) else stringResource(R.string.lib_cd_as_grid),
+                        contentDescription = stringResource(
+                            if (view == LibraryView.Grid) R.string.lib_cd_as_list else R.string.lib_cd_as_grid,
+                        ),
                     )
                 }
                 IconButton(onClick = { pickMovie() }) {
@@ -307,95 +252,10 @@ fun LibraryScreen(
             shape = RoundedCornerShape(16.dp),
         )
 
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = when {
-                    scanning -> stringResource(R.string.lib_scanning)
-                    filtered.isEmpty() -> stringResource(R.string.lib_no_videos)
-                    else -> pluralStringResource(R.plurals.lib_video_count, filtered.size, filtered.size)
-                },
-                modifier = Modifier.weight(1f),
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            TextButton(onClick = { scanWithPermission() }, enabled = !scanning) {
-                Text(stringResource(R.string.lib_scan))
-            }
-        }
-
-        (error ?: stringResource(R.string.lib_error_movie_access).takeIf { accessLost })?.let {
-            Column(modifier = Modifier.padding(horizontal = 16.dp)) {
-                Text(
-                    text = it,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
-                )
-                if (showMediaSettings) {
-                    TextButton(onClick = ::openMediaSettings) {
-                        Text(stringResource(R.string.common_open_settings))
-                    }
-                }
-            }
-        }
-
-        if (scanning || probing) {
-            TcLoadingState(
-                message = if (scanning) stringResource(R.string.lib_loading_scanning) else stringResource(R.string.lib_loading_probe),
-                modifier = Modifier.fillMaxWidth(),
-            )
-        }
+        LibraryScanStatus(scanning, filtered.size, error, showMediaSettings, ::scanWithPermission, ::openMediaSettings)
 
         Box(modifier = Modifier.weight(1f)) {
-            when {
-                filtered.isEmpty() && !scanning && query.isNotBlank() -> TcEmptyState(
-                    title = stringResource(R.string.common_search_no_results),
-                    message = stringResource(R.string.common_search_no_results_hint),
-                    modifier = Modifier.fillMaxSize(),
-                    actionLabel = stringResource(R.string.common_search_reset),
-                    onAction = { query = "" },
-                )
-
-                filtered.isEmpty() && !scanning -> TcEmptyState(
-                    title = stringResource(R.string.lib_empty_title),
-                    message = stringResource(R.string.lib_empty_message),
-                    modifier = Modifier.fillMaxSize(),
-                    actionLabel = stringResource(R.string.common_add_movie),
-                    onAction = { pickMovie() },
-                )
-
-                view == LibraryView.Grid -> LazyVerticalGrid(
-                    columns = GridCells.Adaptive(150.dp),
-                    contentPadding = PaddingValues(16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    items(filtered, key = { it.uri }) { movie ->
-                        MovieGridCard(
-                            movie = movie,
-                            selected = movie.uri == selectedUri?.toString(),
-                            onClick = { select(movie) },
-                        )
-                    }
-                }
-
-                else -> LazyColumn(
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    items(filtered, key = { it.uri }) { movie ->
-                        MovieListRow(
-                            movie = movie,
-                            selected = movie.uri == selectedUri?.toString(),
-                            onClick = { select(movie) },
-                        )
-                    }
-                }
-            }
+            MovieResults(filtered, scanning, query, view, selectedUri, { query = "" }, { pickMovie() }, ::select)
         }
     }
 }
@@ -562,4 +422,177 @@ private fun hasMediaAccess(
 private fun fullMediaAccess(context: Context): Boolean = MediaPermissions.hasFullAccess(Build.VERSION.SDK_INT) { permission ->
     ContextCompat.checkSelfPermission(context, permission) ==
         PackageManager.PERMISSION_GRANTED
+}
+
+@Composable
+private fun ObserveMovieSelection(state: LibraryStateHolder, movies: List<LibraryMovie>, selectedUri: android.net.Uri?) {
+    val selectedMovie = movies.firstOrNull { it.uri == selectedUri?.toString() }
+    LaunchedEffect(
+        selectedMovie?.contentRevision,
+        selectedMovie?.sha256,
+        selectedMovie?.sizeBytes,
+        selectedMovie?.name,
+        selectedMovie?.accessLost,
+    ) {
+        val movie = selectedMovie ?: return@LaunchedEffect
+        if (movie.accessLost) {
+            state.releaseMovieGrantUnlessSelected(movie.uri)
+            return@LaunchedEffect
+        }
+        state.syncSelectedMovie(
+            movie.asUri(),
+            movie.name,
+            MediaInfo(
+                name = movie.name,
+                sizeBytes = movie.sizeBytes,
+                durationMs = movie.durationMs,
+                sha256 = movie.sha256,
+            ),
+            movie.contentRevision,
+        )
+    }
+
+    // Если в комнате уже выбран фильм, автоматически подбираем его локально:
+    // сначала по SHA-256, затем по размеру и длительности.
+    //
+    // Только пока локально ничего не выбрано. Иначе автоподбор перебивал
+    // явный выбор: при открытии плеера `movies` пересортировывается
+    // (`markPlayed`), эффект перезапускается и возвращает фильм собеседника —
+    // в итоге открывался старый фильм вместо выбранного нового.
+    val peerInfo by state.connection.peer.collectAsState()
+    val remoteMedia = peerInfo?.media
+    LaunchedEffect(remoteMedia?.sha256, remoteMedia?.sizeBytes, remoteMedia?.durationMs, movies) {
+        val matched = autoMatchMovie(
+            movies = movies,
+            remote = remoteMedia,
+            localSelection = MovieSelectionStore.uri.value?.toString(),
+        ) ?: return@LaunchedEffect
+        // Auto-match must never launch the system picker on its own: only bind
+        // a currently accessible entry directly to the selected movie.
+        if (matched.accessLost) return@LaunchedEffect
+        state.selectLibraryMovie(
+            matched.asUri(),
+            matched.name,
+            MediaInfo(
+                name = matched.name,
+                sizeBytes = matched.sizeBytes,
+                durationMs = matched.durationMs,
+                sha256 = matched.sha256,
+            ),
+            matched.contentRevision,
+        )
+    }
+}
+
+@Composable
+private fun MovieResults(
+    filtered: List<LibraryMovie>,
+    scanning: Boolean,
+    query: String,
+    view: LibraryView,
+    selectedUri: android.net.Uri?,
+    reset: () -> Unit,
+    pickMovie: () -> Unit,
+    select: (LibraryMovie) -> Unit,
+) {
+    when {
+        filtered.isEmpty() && !scanning && query.isNotBlank() -> TcEmptyState(
+            title = stringResource(R.string.common_search_no_results),
+            message = stringResource(R.string.common_search_no_results_hint),
+            modifier = Modifier.fillMaxSize(),
+            actionLabel = stringResource(R.string.common_search_reset),
+            onAction = reset,
+        )
+
+        filtered.isEmpty() && !scanning -> TcEmptyState(
+            title = stringResource(R.string.lib_empty_title),
+            message = stringResource(R.string.lib_empty_message),
+            modifier = Modifier.fillMaxSize(),
+            actionLabel = stringResource(R.string.common_add_movie),
+            onAction = { pickMovie() },
+        )
+
+        view == LibraryView.Grid -> LazyVerticalGrid(
+            columns = GridCells.Adaptive(150.dp),
+            contentPadding = PaddingValues(16.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            items(filtered, key = { it.uri }) { movie ->
+                MovieGridCard(
+                    movie = movie,
+                    selected = movie.uri == selectedUri?.toString(),
+                    onClick = { select(movie) },
+                )
+            }
+        }
+
+        else -> LazyColumn(
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            items(filtered, key = { it.uri }) { movie ->
+                MovieListRow(
+                    movie = movie,
+                    selected = movie.uri == selectedUri?.toString(),
+                    onClick = { select(movie) },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun LibraryScanStatus(
+    scanning: Boolean,
+    resultCount: Int,
+    error: String?,
+    showMediaSettings: Boolean,
+    scanWithPermission: () -> Unit,
+    openMediaSettings: () -> Unit,
+) {
+    val probing by MovieSelectionStore.probing.collectAsState()
+    val accessLost by MovieSelectionStore.accessLost.collectAsState()
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = when {
+                scanning -> stringResource(R.string.lib_scanning)
+                resultCount == 0 -> stringResource(R.string.lib_no_videos)
+                else -> pluralStringResource(R.plurals.lib_video_count, resultCount, resultCount)
+            },
+            modifier = Modifier.weight(1f),
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        TextButton(onClick = { scanWithPermission() }, enabled = !scanning) {
+            Text(stringResource(R.string.lib_scan))
+        }
+    }
+
+    (error ?: stringResource(R.string.lib_error_movie_access).takeIf { accessLost })?.let {
+        Column(modifier = Modifier.padding(horizontal = 16.dp)) {
+            Text(
+                text = it,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+            )
+            if (showMediaSettings) {
+                TextButton(onClick = openMediaSettings) {
+                    Text(stringResource(R.string.common_open_settings))
+                }
+            }
+        }
+    }
+
+    if (scanning || probing) {
+        TcLoadingState(
+            message = stringResource(if (scanning) R.string.lib_loading_scanning else R.string.lib_loading_probe),
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
 }

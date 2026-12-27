@@ -214,8 +214,7 @@ class SyncEngine(
      * @param currentPositionMs позиция локального плеера.
      */
     fun correctionFor(currentPositionMs: Long): Correction? {
-        if (isHost()) return null
-        if (!anchorIsFresh()) return null
+        if (isHost() || !anchorIsFresh()) return null
         val anchor = _remoteAnchor.value ?: return null
         val targetMs = targetFor(anchor) ?: return null
         val errorMs = targetMs - currentPositionMs
@@ -245,8 +244,7 @@ class SyncEngine(
 
     /** Текущее расхождение с хостом в миллисекундах — для индикатора в плеере. */
     fun errorMsFor(currentPositionMs: Long): Long? {
-        if (isHost()) return null
-        if (!anchorIsFresh()) return null
+        if (isHost() || !anchorIsFresh()) return null
         val anchor = _remoteAnchor.value ?: return null
         val targetMs = targetFor(anchor) ?: return null
         return targetMs - currentPositionMs

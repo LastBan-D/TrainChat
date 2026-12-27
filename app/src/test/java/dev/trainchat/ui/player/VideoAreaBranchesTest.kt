@@ -46,8 +46,8 @@ class VideoAreaBranchesTest {
 
     @Before
     fun setUp() {
-        ticker.positionMs.value = 0L
-        ticker.durationMs.value = 0L
+        ticker.positionMs.longValue = 0L
+        ticker.durationMs.longValue = 0L
         ticker.isPlaying.value = false
         ticker.isBuffering.value = false
         ticker.syncErrorMs.value = null

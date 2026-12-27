@@ -37,7 +37,7 @@ internal fun PlaybackSyncBridge(
         player.addListener(listener)
         playbackTicker.isPlaying.value = player.isPlaying
         playbackTicker.isBuffering.value = player.playbackState == Player.STATE_BUFFERING
-        playbackTicker.durationMs.value = player.duration.takeIf { it > 0 } ?: 0L
+        playbackTicker.durationMs.longValue = player.duration.takeIf { it > 0 } ?: 0L
         onDispose { player.removeListener(listener) }
     }
 }

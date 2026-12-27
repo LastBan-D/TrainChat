@@ -25,31 +25,31 @@ class MediaLibraryThumbnailInvalidationTest {
     @Before
     fun setUp() {
         context = ApplicationProvider.getApplicationContext()
-        MediaLibraryStore.resetForTests()
+        mediaLibraryStore.resetForTests()
         ThumbnailLoader.resetForTests()
         context.getSharedPreferences("trainchat_library", Context.MODE_PRIVATE).edit().clear().commit()
-        MediaLibraryStore.init(context)
+        mediaLibraryStore.init(context)
     }
 
     @After
     fun tearDown() {
-        MediaLibraryStore.resetForTests()
+        mediaLibraryStore.resetForTests()
         ThumbnailLoader.resetForTests()
     }
 
     @Test
     fun `markAccessLost invalidates only that thumbnail once`() {
-        MediaLibraryStore.add(LibraryMovie(uri = documentUri, name = "doc.mp4", addedAt = 1))
-        MediaLibraryStore.add(LibraryMovie(uri = otherUri, name = "media.mp4", addedAt = 2))
+        mediaLibraryStore.add(LibraryMovie(uri = documentUri, name = "doc.mp4", addedAt = 1))
+        mediaLibraryStore.add(LibraryMovie(uri = otherUri, name = "media.mp4", addedAt = 2))
         val docVersion = ThumbnailLoader.version(Uri.parse(documentUri)).value
         val otherVersion = ThumbnailLoader.version(Uri.parse(otherUri)).value
 
-        MediaLibraryStore.markAccessLost(documentUri)
+        mediaLibraryStore.markAccessLost(documentUri)
 
         assertTrue(ThumbnailLoader.version(Uri.parse(documentUri)).value > docVersion)
         assertEquals("unrelated thumbnail must not be invalidated", otherVersion, ThumbnailLoader.version(Uri.parse(otherUri)).value)
         val afterLoss = ThumbnailLoader.version(Uri.parse(documentUri)).value
-        MediaLibraryStore.markAccessLost(documentUri)
+        mediaLibraryStore.markAccessLost(documentUri)
         assertEquals("repeated markAccessLost is idempotent", afterLoss, ThumbnailLoader.version(Uri.parse(documentUri)).value)
     }
 
@@ -59,24 +59,24 @@ class MediaLibraryThumbnailInvalidationTest {
         runCatching {
             context.contentResolver.releasePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
-        MediaLibraryStore.add(LibraryMovie(uri = documentUri, name = "doc.mp4", addedAt = 1))
+        mediaLibraryStore.add(LibraryMovie(uri = documentUri, name = "doc.mp4", addedAt = 1))
         val before = ThumbnailLoader.version(uri).value
 
-        MediaLibraryStore.refreshAccessState()
+        mediaLibraryStore.refreshAccessState()
 
-        assertTrue(MediaLibraryStore.movies.value.single().accessLost)
+        assertTrue(mediaLibraryStore.movies.value.single().accessLost)
         assertTrue(ThumbnailLoader.version(uri).value > before)
     }
 
     @Test
     fun `content revision change invalidates thumbnail`() {
         val uri = Uri.parse(otherUri)
-        MediaLibraryStore.add(
+        mediaLibraryStore.add(
             LibraryMovie(uri = otherUri, name = "media.mp4", sizeBytes = 10L, contentRevision = "rev-1", addedAt = 1),
         )
         val before = ThumbnailLoader.version(uri).value
 
-        MediaLibraryStore.upsertInfo(
+        mediaLibraryStore.upsertInfo(
             uri = uri,
             name = "media.mp4",
             info = dev.trainchat.proto.MediaInfo(name = "media.mp4", sizeBytes = 10L),

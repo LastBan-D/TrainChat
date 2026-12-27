@@ -35,7 +35,7 @@ class ChatSyncService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent == null) {
-            // Система подняла сервис после смерти процесса, но AppGraph и
+            // Система подняла сервис после смерти процесса, но appGraph и
             // соединение не восстановлены: держать «Подключено» нельзя.
             stopSelf()
             return START_NOT_STICKY

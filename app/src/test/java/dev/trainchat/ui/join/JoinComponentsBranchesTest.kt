@@ -45,7 +45,7 @@ class JoinComponentsBranchesTest {
                     manualIp = "192.168.1.10",
                     manualAddressAllowed = true,
                     hasPayload = true,
-                    fieldModifier = Modifier,
+                    modifier = Modifier,
                     onChange = {},
                     onJoin = { joined = true },
                 )
@@ -65,7 +65,7 @@ class JoinComponentsBranchesTest {
                     manualIp = "bad host!",
                     manualAddressAllowed = true,
                     hasPayload = true,
-                    fieldModifier = Modifier,
+                    modifier = Modifier,
                     onChange = {},
                     onJoin = {},
                 )
@@ -83,7 +83,7 @@ class JoinComponentsBranchesTest {
                     manualIp = "192.168.1.10",
                     manualAddressAllowed = false,
                     hasPayload = true,
-                    fieldModifier = Modifier,
+                    modifier = Modifier,
                     onChange = {},
                     onJoin = {},
                 )
@@ -98,7 +98,7 @@ class JoinComponentsBranchesTest {
         var joined = false
         compose.setContent {
             TrainChatTheme {
-                RoomCodeForm(roomCode = "5|5555|abc", fieldModifier = Modifier, onChange = {}, onJoin = { joined = true })
+                RoomCodeForm(roomCode = "5|5555|abc", modifier = Modifier, onChange = {}, onJoin = { joined = true })
             }
         }
         compose.onNodeWithText(str(R.string.join_no_camera_hint)).assertIsDisplayed()
@@ -110,7 +110,7 @@ class JoinComponentsBranchesTest {
     fun `room code form disables join for blank code`() {
         compose.setContent {
             TrainChatTheme {
-                RoomCodeForm(roomCode = "", fieldModifier = Modifier, onChange = {}, onJoin = {})
+                RoomCodeForm(roomCode = "", modifier = Modifier, onChange = {}, onJoin = {})
             }
         }
         compose.onNodeWithText(str(R.string.join_by_code)).assertIsNotEnabled()

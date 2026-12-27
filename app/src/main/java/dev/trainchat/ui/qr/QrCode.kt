@@ -16,6 +16,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.core.graphics.createBitmap
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.WriterException
 import com.google.zxing.qrcode.QRCodeWriter
@@ -80,7 +81,7 @@ private fun generate(content: String, sizePx: Int): Bitmap {
             }
         }
     }
-    return Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888).apply {
+    return createBitmap(sizePx, sizePx).apply {
         setPixels(pixels, 0, sizePx, 0, 0, sizePx, sizePx)
     }
 }

@@ -22,7 +22,6 @@ ktlint {
 detekt {
     buildUponDefaultConfig = true
     config.setFrom(files("$rootDir/config/detekt/detekt.yml"))
-    baseline = file("$rootDir/config/detekt/baseline.xml")
     parallel = true
 }
 
@@ -85,6 +84,8 @@ android {
     defaultConfig {
         applicationId = "dev.trainchat"
         minSdk = 31
+        // API 37 requires a separate local-network permission migration for LAN pairing.
+        //noinspection OldTargetApi
         targetSdk = 36
         versionCode = 39
         versionName = "2.4.2"
