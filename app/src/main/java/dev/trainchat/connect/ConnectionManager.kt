@@ -434,7 +434,6 @@ class ConnectionManager(
         }
     }
 
-    @VisibleForTesting
     internal data class Established(
         val session: MessageSession,
         val channel: SecureChannel,

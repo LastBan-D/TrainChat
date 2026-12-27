@@ -240,7 +240,6 @@
     <string name="create_no_wifi_permission">Доступ к Wi-Fi не выдан, поэтому точка доступа не создана. Разрешите доступ в настройках или выберите общую сеть вручную.</string>
     <string name="create_waiting_approval">Гость просит подключиться. Подтвердите вход в диалоге.</string>
     <string name="create_failed_title">Не удалось создать комнату</string>
-    <string name="create_failed_fallback">Попробуйте общую сеть или проверьте разрешения.</string>
     <string name="create_qr_caption">Покажите этот код гостю</string>
     <string name="create_qr_failed">Не удалось создать QR-код. Используйте код комнаты.</string>
     <string name="create_key_label">Ключ: %1$s</string>
@@ -273,7 +272,6 @@
     <string name="diag_no_connection_hint">Если соединения нет: оба телефона должны быть в одной Wi-Fi-сети. Проверьте, что точка доступа включена и второй телефон к ней подключён.</string>
     <string name="diag_log_shared_note">Технический журнал соединения прикладывается к общему отчёту и не показывается на экране.</string>
     <string name="diag_log_title">Журнал</string>
-    <string name="diag_log_empty">Пока пусто</string>
     <string name="diag_share_log">Поделиться журналом</string>
     <string name="diag_share_subject">TrainChat: журнал подключения</string>
     <string name="diag_share_chooser">Отправить журнал</string>
