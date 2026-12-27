@@ -564,6 +564,10 @@ class MovieSelectionCoordinatorBranchCoverageTest {
 
         assertNull(MovieSelectionStore.info.value?.sha256)
         assertNull(mediaLibraryStore.movies.value.single().sha256)
+
+        // A queued observation can arrive after the picker has finished.
+        coordinator.syncSelectedMovie(uri, "Cached", cached, "rev-1")
+        assertNull(MovieSelectionStore.info.value?.sha256)
     }
 
     @Test

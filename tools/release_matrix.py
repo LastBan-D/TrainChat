@@ -1133,7 +1133,7 @@ def verify_player_controls(host, guest, checks, policy):
     seek_observations = {}
     for initiator in ROLES:
         seek_observations[initiator] = paused_seek_observation(
-            host, guest, initiator, policy, action=lambda device: device.click("+10"))
+            host, guest, initiator, policy, action=lambda device: device.click("+10 s"))
 
     checks["control_observations"] = {
         "play": {"before": before_play, "after": after_play},
@@ -1233,6 +1233,21 @@ def verify_player_replacement(host, guest, checks):
     checks["replacement_frame_markers"] = rendered
 
 
+def wait_player_status(device, prefix, description):
+    # Status is in the auto-hiding player bar. Reveal it again between observations.
+    for _ in range(18):
+        nodes = device.window(compressed=False)
+        if any(node.get("text", "").startswith(prefix) for node in nodes):
+            return
+        if _node_by_label(nodes, "More") is None:
+            frame = next((node for node in nodes
+                          if node.get("resource-id", "").startswith("trainchat_video_frame_")), None)
+            if frame is not None:
+                device.tap(frame)
+        time.sleep(0.4)
+    raise RuntimeError(f"{device.serial}: missing {description}")
+
+
 def check_mismatch(host, guest, matched, different, checks, policy):
     mismatch_policy = policy["playback"]["mismatch"]
     minimum_local_seek_ms = mismatch_policy["minimum_local_seek_ms"]
@@ -1261,7 +1276,7 @@ def check_mismatch(host, guest, matched, different, checks, policy):
         guest.click("Scan")
     guest.click(different.name, different.stem)
     for device in devices.values():
-        device.label("Different files")
+        wait_player_status(device, "Different files", "file mismatch")
     checks["different_files_visible"] = True
     checks["command_observations"] = {}
     for role, peer_role in (("guest", "host"), ("host", "guest")):
@@ -1287,7 +1302,7 @@ def check_mismatch(host, guest, matched, different, checks, policy):
         if frame is not None and any(node.get("content-desc") == "More" for node in nodes):
             actor.tap(frame)
             actor.tap(frame)
-        actor.click(seek)
+        actor.click(seek + " s")
         direction = -1 if seek == "−10" else 1
         def actor_seek_applied():
             state = media_state(actor)
@@ -1312,10 +1327,10 @@ def check_mismatch(host, guest, matched, different, checks, policy):
     guest.click("More")
     guest.click("Open library")
     guest.click(matched.name, matched.stem)
-    for device in devices.values():
-        device.find(lambda node: node.get("text", "").startswith("In sync"),
-                    "shared file in sync", attempts=18)
+    # The 65-second fixture can end during the two 30-second intervals.
     play(host)
+    for device in devices.values():
+        wait_player_status(device, "In sync", "shared file in sync")
     wait_until("Matched guest did not adopt host playback",
                lambda: (state := media_state(guest)) and state[0] == 3, timeout=30)
     def matched_positions_converged():
@@ -1361,8 +1376,7 @@ def check_player_relaunch(host, guest, devices, checks, video=None):
             if device.has_label("Different files"):
                 select_movie(device, video)
         for device in devices:
-            device.find(lambda node: node.get("text", "").startswith("In sync"),
-                        "shared file in sync after restart", attempts=18)
+            wait_player_status(device, "In sync", "shared file in sync after restart")
     if (state := media_state(host)) is None or state[0] != 3:
         ensure_media_playing(host)
     for device in devices:
@@ -1665,7 +1679,7 @@ def check_background_playback(host, guest, checks, policy):
 
     def seek_observation(initiator):
         return paused_seek_observation(
-            host, guest, initiator, policy, action=lambda device: device.click("+10"))
+            host, guest, initiator, policy, action=lambda device: device.click("+10 s"))
 
     ensure_playing(host)
     ensure_playing(guest)

@@ -14,9 +14,11 @@ import dev.trainchat.chat.MessageStatus
 import dev.trainchat.chat.RoomIncomingEvent
 import dev.trainchat.chat.RoomTransport
 import dev.trainchat.data.SettingsStore
+import dev.trainchat.proto.ChatAck
 import dev.trainchat.proto.ChatMessageWire
 import dev.trainchat.proto.Message
 import dev.trainchat.ui.theme.TrainChatTheme
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -129,6 +131,20 @@ class ChatDockMarkReadTest {
         composeTestRule.onNodeWithText("Фото").assertIsDisplayed()
     }
 
+    @Test
+    fun readReceiptSurvivesUnreadCountChange() {
+        transport.holdRead = true
+        composeTestRule.setContent {
+            val messages by repository.messages.collectAsState()
+            MarkReadWhenResumed(messages, repository, visible = true)
+        }
+        composeTestRule.waitUntil(timeoutMillis = 5_000) { repository.unread.value == 0 }
+        composeTestRule.waitForIdle()
+        transport.allowSend.complete(Unit)
+        composeTestRule.waitUntil(timeoutMillis = 5_000) { transport.sentRead.isCompleted }
+        assertEquals("incoming-1", runBlocking { transport.sentRead.await() })
+    }
+
     private class FakeTransport : RoomTransport {
         private val incomingFlow = MutableSharedFlow<Message>(extraBufferCapacity = 64)
         private val eventFlow = MutableSharedFlow<RoomIncomingEvent>(extraBufferCapacity = 64)
@@ -140,6 +156,15 @@ class ChatDockMarkReadTest {
             eventFlow.emit(RoomIncomingEvent(null, message))
         }
 
-        override suspend fun send(message: Message) = Unit
+        var holdRead = false
+        val allowSend = CompletableDeferred<Unit>()
+        val sentRead = CompletableDeferred<String>()
+
+        override suspend fun send(message: Message) {
+            if (message is ChatAck && message.read) {
+                if (holdRead) allowSend.await()
+                sentRead.complete(message.id)
+            }
+        }
     }
 }

@@ -35,8 +35,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -70,14 +72,18 @@ internal fun MarkReadWhenResumed(
     visible: Boolean,
 ) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    val unreadInWindow = messages.count {
-        !it.isMine && !it.isSystem && !it.hasIncompleteImage && it.status != MessageStatus.Read
-    }
-    LaunchedEffect(messages.size, unreadInWindow, lifecycle, visible) {
+    val currentMessages by rememberUpdatedState(messages)
+    LaunchedEffect(repository, lifecycle, visible) {
         if (!visible) return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            if (messages.any { !it.isMine }) {
-                repository.markRead()
+            // markRead updates local status before sending the receipt. Collect sequentially
+            // so that recomposition from this update cannot cancel the outgoing receipt.
+            snapshotFlow {
+                currentMessages.filter {
+                    !it.isMine && !it.isSystem && !it.hasIncompleteImage && it.status != MessageStatus.Read
+                }.map { it.id }
+            }.collect { unreadIds ->
+                if (unreadIds.isNotEmpty()) repository.markRead()
             }
         }
     }
