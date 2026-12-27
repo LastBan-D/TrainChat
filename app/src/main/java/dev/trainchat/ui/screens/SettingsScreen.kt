@@ -278,7 +278,7 @@ private fun updateSettings(): LazyListScope.() -> Unit {
                             checkingUpdate = true
                             updateResult = null
                             scope.launch {
-                                updateResult = GithubReleaseChecker.check(BuildConfig.VERSION_NAME)
+                                updateResult = GithubReleaseChecker.check(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE)
                                 checkingUpdate = false
                             }
                         },
@@ -297,7 +297,13 @@ private fun updateSettings(): LazyListScope.() -> Unit {
                             Text(stringResource(R.string.settings_update_available, result.release.version))
                             TextButton(
                                 onClick = {
-                                    context.startActivity(Intent(Intent.ACTION_VIEW, result.release.url.toUri()))
+                                    try {
+                                        context.startActivity(Intent(Intent.ACTION_VIEW, result.release.url.toUri()))
+                                    } catch (_: android.content.ActivityNotFoundException) {
+                                        showBrowserError(context)
+                                    } catch (_: SecurityException) {
+                                        showBrowserError(context)
+                                    }
                                 },
                             ) { Text(stringResource(R.string.settings_open_release)) }
                         }
@@ -409,4 +415,8 @@ private fun SettingsDialogs(
             },
         )
     }
+}
+
+private fun showBrowserError(context: android.content.Context) {
+    android.widget.Toast.makeText(context, R.string.settings_no_browser, android.widget.Toast.LENGTH_LONG).show()
 }

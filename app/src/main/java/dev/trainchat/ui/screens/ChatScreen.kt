@@ -109,12 +109,18 @@ fun ChatScreen(
     val draft = rememberSaveable { mutableStateOf("") }
     val reply = rememberSaveable { mutableStateOf<String?>(null) }
     val editing = rememberSaveable { mutableStateOf<String?>(null) }
+    val savedDraft = rememberSaveable { mutableStateOf("") }
+    val replyPreview = rememberSaveable { mutableStateOf("") }
+    val editPreview = rememberSaveable { mutableStateOf("") }
     val photoRoom = rememberSaveable { mutableStateOf<String?>(null) }
     val followBottom = rememberChatAutoscroll(listState)
     val editor = remember(state, scope, listState, followBottom) {
-        ChatEditor(state, scope, snackbarHostState, listState, draft, reply, editing, photoRoom, followBottom)
+        ChatEditor(
+            state, scope, snackbarHostState, listState, draft, reply, editing,
+            savedDraft, replyPreview, editPreview, photoRoom, followBottom,
+        )
     }
-    editor.ChatEffects(messages, byId)
+    editor.ChatEffects(messages)
     editor.ChatScroll(messages, hasNewer, showOlderHeader, ::requestOlder)
     val pickPhoto = editor.rememberPhotoPicker(hasNewer)
     Scaffold(
@@ -165,7 +171,7 @@ private fun chatDateLabel(millis: Long): String {
 @Composable
 private fun ComposerBanner(
     label: String,
-    message: ChatMessage,
+    preview: String,
     onClose: () -> Unit,
 ) {
     val photoLabel = stringResource(R.string.common_photo)
@@ -183,7 +189,7 @@ private fun ComposerBanner(
                 color = MaterialTheme.colorScheme.primary,
             )
             Text(
-                text = message.text.ifBlank { if (message.imageBase64 != null) photoLabel else stringResource(R.string.common_message) },
+                text = preview.ifBlank { photoLabel },
                 style = MaterialTheme.typography.bodySmall,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -276,7 +282,7 @@ private fun ChatEditor.ChatHeader(onBack: () -> Unit, connectionState: Connectio
 }
 
 @Composable
-private fun ChatEditor.ChatEffects(messages: List<ChatMessage>, byId: Map<String, ChatMessage>) {
+private fun ChatEditor.ChatEffects(messages: List<ChatMessage>) {
     val repository = state.repository
     val deliveryIssue by state.deliveryIssue.collectAsState()
     val historyRoom by repository.historyRoom.collectAsState()
@@ -309,21 +315,25 @@ private fun ChatEditor.ChatEffects(messages: List<ChatMessage>, byId: Map<String
     LaunchedEffect(historyRoom) {
         val room = historyRoom ?: return@LaunchedEffect
         if (lastRoom != null && lastRoom != room) {
+            finishEdit()
             draft = ""
             replyToId = null
-            editingId = null
+            replyPreview = ""
         }
         lastRoom = room
     }
-    LaunchedEffect(messages) {
-        if (messages.isEmpty()) return@LaunchedEffect
-        if (replyToId != null && replyToId !in byId) replyToId = null
-        if (editingId != null && editingId !in byId) editingId = null
+    val totalCount by repository.totalCount.collectAsState()
+    LaunchedEffect(messages, replyToId, totalCount, historyRoom) {
+        val room = historyRoom ?: return@LaunchedEffect
+        val target = replyToId ?: return@LaunchedEffect
+        if (messages.none { it.id == target } && !repository.containsReplyTarget(room, target)) {
+            if (replyToId == target && room == repository.historyRoom.value) replyToId = null
+        }
     }
     MarkReadWhenResumed(messages = messages, repository = repository, visible = true)
 
     LaunchedEffect(draft) {
-        if (draft.isNotBlank() && editingId?.let { byId[it] } == null) {
+        if (draft.isNotBlank() && editingId == null) {
             repository.notifyTyping()
         }
     }
@@ -429,11 +439,25 @@ private fun ChatEditor.rememberPhotoPicker(hasNewer: Boolean): () -> Unit {
     }
 }
 
+private suspend fun ChatEditor.submitEdit(targetId: String, text: String, room: String?, failure: String, retry: String) {
+    val repository = state.repository
+    fun stillEditing() = editingId == targetId && draft == text && room == repository.historyRoom.value
+    if (!repository.edit(targetId, text)) {
+        val result = snackbarHostState.showSnackbar(failure, retry)
+        if (result != androidx.compose.material3.SnackbarResult.ActionPerformed || !stillEditing()) return
+        if (!repository.edit(targetId, text)) {
+            snackbarHostState.showSnackbar(failure)
+            return
+        }
+    }
+    if (stillEditing()) finishEdit()
+}
+
 @Composable
 private fun ChatEditor.ChatInput(historyVisible: Boolean, hasNewer: Boolean, byId: Map<String, ChatMessage>, pickPhoto: () -> Unit) {
     val repository = state.repository
-    val replyTo = replyToId?.let { byId[it] }
-    val editing = editingId?.let { byId[it] }
+    val editing = editingId
+    val replyTo = replyToId.takeIf { editing == null }
     val retryActionText = stringResource(R.string.common_retry)
     val editFailedText = stringResource(R.string.chat_edit_failed)
     val sendFailedText = stringResource(R.string.chat_send_failed)
@@ -447,21 +471,18 @@ private fun ChatEditor.ChatInput(historyVisible: Boolean, hasNewer: Boolean, byI
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        replyTo?.let { message ->
+        replyTo?.let { id ->
             ComposerBanner(
                 label = stringResource(R.string.chat_reply_banner),
-                message = message,
+                preview = byId[id]?.text ?: replyPreview,
                 onClose = { replyToId = null },
             )
         }
-        editing?.let { message ->
+        editing?.let { id ->
             ComposerBanner(
                 label = stringResource(R.string.chat_editing_label),
-                message = message,
-                onClose = {
-                    editingId = null
-                    draft = ""
-                },
+                preview = byId[id]?.text ?: editPreview,
+                onClose = { finishEdit() },
             )
         }
 
@@ -496,26 +517,14 @@ private fun ChatEditor.ChatInput(historyVisible: Boolean, hasNewer: Boolean, byI
                     submitInFlight = true
                     val text = draft
                     val replyId = replyToId
-                    val editingMessage = editing
+                    val targetId = editingId
+                    val room = repository.historyRoom.value
 
                     scope.launch {
                         try {
-                            if (editingMessage != null) {
-                                val edited = repository.edit(editingMessage.id, text)
-                                if (edited) {
-                                    if (draft == text) draft = ""
-                                    if (editingId == editingMessage.id) editingId = null
-                                } else {
-                                    val result = snackbarHostState.showSnackbar(editFailedText, retryActionText)
-                                    if (result == androidx.compose.material3.SnackbarResult.ActionPerformed &&
-                                        repository.edit(editingMessage.id, text)
-                                    ) {
-                                        if (draft == text) draft = ""
-                                        if (editingId == editingMessage.id) editingId = null
-                                    } else if (result == androidx.compose.material3.SnackbarResult.ActionPerformed) {
-                                        snackbarHostState.showSnackbar(editFailedText)
-                                    }
-                                }
+                            if (room != repository.historyRoom.value) return@launch
+                            if (targetId != null) {
+                                submitEdit(targetId, text, room, editFailedText, retryActionText)
                             } else {
                                 val sent = repository.send(text, replyTo = replyId)
                                 if (sent == null) {
@@ -647,8 +656,8 @@ private fun ChatEditor.ChatItem(message: ChatMessage, replied: ChatMessage?, tim
         replied = replied,
         timeFormat = timeFormat,
         onReply = {
-            if (editingId != null) draft = ""
-            editingId = null
+            finishEdit()
+            replyPreview = message.text
             replyToId = message.id
         },
         onCopy = {
@@ -657,7 +666,8 @@ private fun ChatEditor.ChatItem(message: ChatMessage, replied: ChatMessage?, tim
         },
         onEdit = if (message.isMine && message.imageBase64 == null) {
             {
-                replyToId = null
+                if (editingId == null) savedDraft = draft
+                editPreview = message.text
                 editingId = message.id
                 draft = message.text
             }

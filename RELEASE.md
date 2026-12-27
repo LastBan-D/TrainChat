@@ -1,3 +1,10 @@
+# TrainChat 2.4.3 (40)
+
+Final maintenance scope and installation instructions are in [the release notes](docs/releases/2.4.3.md).
+Apply the full future-release procedure below with version 2.4.3, versionCode 40 and corresponding artifact paths.
+Keep the pinned 2.4.1 and 2.3.3 upgrade fixtures and verify the published 2.4.2 build 39 separately.
+The 2.4.2 exception does not apply to this release.
+
 # TrainChat release procedure
 
 The [implementation plan](PLAN.md) records the open work and its release criteria. Run the commands in PowerShell from the repository root. Run Gradle tasks one at a time and check each exit status.

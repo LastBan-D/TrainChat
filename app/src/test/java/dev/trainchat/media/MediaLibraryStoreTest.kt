@@ -3,14 +3,18 @@ package dev.trainchat.media
 import android.content.ContentProvider
 import android.content.ContentValues
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
+import android.content.SharedPreferences
 import android.content.pm.ProviderInfo
 import android.database.MatrixCursor
 import android.net.Uri
 import android.provider.MediaStore.Video.Media
 import androidx.test.core.app.ApplicationProvider
 import dev.trainchat.proto.MediaInfo
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -33,6 +37,49 @@ class MediaLibraryStoreTest {
 
     private val mediaUri = "content://media/external/video/media/21"
     private val documentUri = "content://com.android.providers.media.documents/document/video%3A21"
+
+    private suspend fun awaitGrantRelease() {
+        withTimeout(5_000) {
+            while (mediaLibraryStore.hasPersistedAccess(documentUri)) delay(10)
+        }
+        assertFalse(mediaLibraryStore.hasPersistedAccess(documentUri))
+    }
+
+    @Test
+    fun failedLibraryWriteRetainsGrantUntilNextCommit() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val uri = Uri.parse(documentUri)
+        context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        val prefs = context.getSharedPreferences("trainchat_library", Context.MODE_PRIVATE)
+        val failure = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val writes = object : SharedPreferences by prefs {
+            override fun edit(): SharedPreferences.Editor {
+                val delegate = prefs.edit()
+                return object : SharedPreferences.Editor by delegate {
+                    override fun commit(): Boolean {
+                        if (prefs.contains("movies_json") && failure.complete(Unit)) return false
+                        return delegate.commit()
+                    }
+                }
+            }
+        }
+        mediaLibraryStore.resetForTests()
+        mediaLibraryStore.init(
+            object : ContextWrapper(context) {
+                override fun getApplicationContext(): Context = this
+                override fun getSharedPreferences(name: String, mode: Int): SharedPreferences = writes
+            },
+        )
+        mediaLibraryStore.add(LibraryMovie(uri = documentUri, name = "fixture.mp4"))
+        withTimeout(5_000) {
+            while (!prefs.contains("movies_json")) delay(10)
+        }
+        mediaLibraryStore.remove(uri)
+        withTimeout(5_000) { failure.await() }
+        assertTrue(mediaLibraryStore.hasPersistedAccess(documentUri))
+        mediaLibraryStore.add(LibraryMovie(uri = mediaUri, name = "other.mp4"))
+        awaitGrantRelease()
+    }
 
     @Before
     fun setUp() {
@@ -87,7 +134,7 @@ class MediaLibraryStoreTest {
         assertTrue(mediaLibraryStore.hasPersistedAccess(documentUri))
 
         mediaLibraryStore.setSelectedGrant(mediaUri)
-        assertFalse(mediaLibraryStore.hasPersistedAccess(documentUri))
+        awaitGrantRelease()
     }
 
     @Test
@@ -111,7 +158,7 @@ class MediaLibraryStoreTest {
         assertTrue(mediaLibraryStore.hasPersistedAccess(documentUri))
 
         mediaLibraryStore.setSelectedGrant(null)
-        assertFalse(mediaLibraryStore.hasPersistedAccess(documentUri))
+        awaitGrantRelease()
     }
 
     @Test

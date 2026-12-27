@@ -10,10 +10,11 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 
-data class GithubRelease(val version: String, val url: String)
+data class GithubRelease(val version: String, val url: String, val build: Int? = null)
 
 sealed interface VersionCheckResult {
     data class UpdateAvailable(val release: GithubRelease) : VersionCheckResult
@@ -34,11 +35,16 @@ object GithubReleaseChecker {
     @androidx.annotation.VisibleForTesting
     internal var connectionFactory: (URL) -> HttpURLConnection = { it.openConnection() as HttpURLConnection }
 
-    suspend fun check(currentVersion: String): VersionCheckResult = check(currentVersion, ::fetchLatest)
+    suspend fun check(currentVersion: String, currentCode: Int? = null): VersionCheckResult = check(
+        currentVersion,
+        currentCode,
+        ::fetchLatest,
+    )
 
     @Suppress("ReturnCount") // Каждый исход ручной проверки маппится в отдельный понятный статус.
     internal suspend fun check(
         currentVersion: String,
+        currentCode: Int? = null,
         loadLatest: suspend () -> GithubRelease,
     ): VersionCheckResult {
         val current = parseVersion(currentVersion) ?: return VersionCheckResult.Failed(VersionCheckResult.Reason.INVALID_RESPONSE)
@@ -57,7 +63,8 @@ object GithubReleaseChecker {
         }
         val available = parseVersion(latest.version)
             ?: return VersionCheckResult.Failed(VersionCheckResult.Reason.INVALID_RESPONSE)
-        return if (available > current) {
+        val newerBuild = available == current && currentCode != null && (latest.build ?: 0) > currentCode
+        return if (available > current || newerBuild) {
             VersionCheckResult.UpdateAvailable(latest)
         } else {
             VersionCheckResult.UpToDate(latest)
@@ -70,7 +77,13 @@ object GithubReleaseChecker {
         val url = objectValue.getValue("html_url").jsonPrimitive.content
         require(url.startsWith("https://github.com/LastBan-D/TrainChat/releases/"))
         require(parseVersion(tag) != null)
-        GithubRelease(version = tag.removePrefix("v"), url = url)
+        val version = tag.removePrefix("v")
+        val pattern = Regex("""TrainChat-${Regex.escape(version)}-build(\d+)\.apk""")
+        val build = objectValue["assets"]?.jsonArray?.mapNotNull { asset ->
+            val name = asset.jsonObject["name"]?.jsonPrimitive?.content.orEmpty()
+            pattern.matchEntire(name)?.groupValues?.get(1)?.toIntOrNull()
+        }?.maxOrNull()
+        GithubRelease(version, url, build)
     }.getOrNull()
 
     private suspend fun fetchLatest(): GithubRelease = withContext(Dispatchers.IO) {

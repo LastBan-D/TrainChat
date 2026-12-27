@@ -1,3 +1,10 @@
+# TrainChat 2.4.3 (40)
+
+Final maintenance scope and installation instructions are in [the release notes](docs/releases/2.4.3.md).
+Apply the full future-release procedure below with version 2.4.3, versionCode 40 and corresponding artifact paths.
+Keep the pinned 2.4.1 and 2.3.3 upgrade fixtures and verify the published 2.4.2 build 39 separately.
+The 2.4.2 exception does not apply to this release.
+
 # TrainChat 2.4.2 final bug-fix release plan
 
 **Release scope: 2.4.2 (previous owner decision 2026-12-23: R-03 removed from scope and HOLD lifted; hosted CI, Dependency Review and CodeQL Kotlin analysis are recommended post-release checks for 2.4.2, not 2.4.2 release blockers, and remain gates for future releases).** TrainChat 2.4.2 (38) is the final planned bug-fix update, distributed through GitHub Releases. The supported use case is two people on Android 12 or later using local copies of the same video and chat over shared Wi-Fi. The published upgrade baseline is [TrainChat 2.4.1 (37)](https://github.com/LastBan-D/TrainChat/releases/tag/v2.4.1). Test on one integrated commit and publish the exact accepted production APK. The [follow-up review](docs/reviews/2026-12-22-follow-up-review.md) records the findings carried forward from the prior review.

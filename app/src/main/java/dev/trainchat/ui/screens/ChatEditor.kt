@@ -17,12 +17,27 @@ internal class ChatEditor(
     draftState: MutableState<String>,
     replyToIdState: MutableState<String?>,
     editingIdState: MutableState<String?>,
+    savedDraftState: MutableState<String>,
+    replyPreviewState: MutableState<String>,
+    editPreviewState: MutableState<String>,
     photoRoomState: MutableState<String?>,
     followBottomState: MutableState<Boolean>,
 ) {
     var draft by draftState
     var replyToId by replyToIdState
     var editingId by editingIdState
+    var savedDraft by savedDraftState
+    var replyPreview by replyPreviewState
+    var editPreview by editPreviewState
+
+    fun finishEdit() {
+        if (editingId == null) return
+        editingId = null
+        draft = savedDraft
+        savedDraft = ""
+        editPreview = ""
+    }
+
     var photoRoom by photoRoomState
     var followBottom by followBottomState
     var copiedText by mutableStateOf<String?>(null)

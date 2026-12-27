@@ -9,6 +9,19 @@ import org.junit.Test
 
 class GithubReleaseCheckerTest {
     @Test
+    fun newerApkForSameTag() = runBlocking {
+        val releaseUrl = "https://github.com/LastBan-D/TrainChat/releases/tag/v2.4.2"
+        val latest = requireNotNull(
+            GithubReleaseChecker.parseRelease(
+                """{"tag_name":"v2.4.2","html_url":"$releaseUrl","assets":[{"name":"TrainChat-2.4.2-build39.apk"}]}""",
+            ),
+        )
+        assertTrue(GithubReleaseChecker.check("2.4.2", 38) { latest } is VersionCheckResult.UpdateAvailable)
+        assertTrue(GithubReleaseChecker.check("2.4.2", 39) { latest } is VersionCheckResult.UpToDate)
+        assertTrue(GithubReleaseChecker.check("2.4.3", 40) { latest } is VersionCheckResult.UpToDate)
+    }
+
+    @Test
     fun `parses only releases from the project repository`() {
         assertEquals(
             GithubRelease("2.5.0", "https://github.com/LastBan-D/TrainChat/releases/tag/v2.5.0"),

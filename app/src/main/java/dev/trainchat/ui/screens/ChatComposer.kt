@@ -20,7 +20,7 @@ internal fun ChatComposer(
 ) {
     OutlinedTextField(
         value = draft,
-        onValueChange = { onDraftChange(it.take(ChatRepository.MAX_TEXT_CHARS)) },
+        onValueChange = { onDraftChange(limitChatText(it)) },
         modifier = modifier,
         placeholder = { Text(placeholder) },
         maxLines = if (compact) 3 else 4,
@@ -35,4 +35,10 @@ internal fun ChatComposer(
             null
         },
     )
+}
+
+internal fun limitChatText(text: String): String {
+    val limit = ChatRepository.MAX_TEXT_CHARS
+    if (text.length <= limit) return text
+    return text.take(if (text[limit - 1].isHighSurrogate()) limit - 1 else limit)
 }

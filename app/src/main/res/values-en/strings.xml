@@ -323,6 +323,7 @@
     <string name="settings_check_update">Check GitHub Releases</string>
     <string name="settings_checking_update">Checking…</string>
     <string name="settings_update_available">Version %1$s is available</string>
+    <string name="settings_no_browser">Could not open the link. Check that a browser is available.</string>
     <string name="settings_update_current">Latest version on GitHub (%1$s)</string>
     <string name="settings_update_failed">Could not check for updates. Check your internet connection.</string>
     <string name="settings_update_invalid_response">GitHub returned an invalid response. Try again later.</string>

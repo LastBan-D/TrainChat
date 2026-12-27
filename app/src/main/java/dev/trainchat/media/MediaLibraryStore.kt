@@ -75,6 +75,7 @@ class MediaLibraryStore internal constructor() {
     private var persistJob: Job? = null
     private var grantQueue = Channel<() -> Unit>(Channel.UNLIMITED)
     private var grantJob: Job? = null
+    private val protectedGrants = mutableSetOf<String>()
     private var persistedReads: Set<String>? = null
 
     private val _movies = MutableStateFlow<List<LibraryMovie>>(emptyList())
@@ -119,6 +120,7 @@ class MediaLibraryStore internal constructor() {
         grantQueue = Channel(Channel.UNLIMITED)
         persistJob = null
         grantJob = null
+        protectedGrants.clear()
         persistedReads = null
         initialized = false
         selectedGrantUri = null
@@ -135,9 +137,23 @@ class MediaLibraryStore internal constructor() {
         }
         persistJob = ioScope.launch {
             for (snapshot in persistQueue) {
-                runCatching {
+                val current = synchronized(this@MediaLibraryStore) {
+                    (snapshot == _movies.value).also { active ->
+                        if (active) protectedGrants.addAll(snapshot.map { it.uri })
+                    }
+                }
+                if (!current) continue
+                val written = runCatching {
                     appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                         .commitChanges { putString(KEY, json.encodeToString(snapshot)) }
+                }.getOrDefault(false)
+                if (written) {
+                    synchronized(this@MediaLibraryStore) {
+                        val retained = snapshot.map { it.uri }.toSet()
+                        val dropped = protectedGrants - retained
+                        protectedGrants.retainAll(retained)
+                        dropped.forEach(::releaseUnownedGrant)
+                    }
                 }
             }
         }
@@ -154,6 +170,7 @@ class MediaLibraryStore internal constructor() {
         val deduped = stored.fold(emptyList<LibraryMovie>()) { acc, movie -> mergeInto(acc, movie) }
         val ordered = deduped.sortedByDescending { it.lastPlayedAt ?: it.addedAt }.take(MAX_ITEMS)
         val dropped = stored.map { it.uri }.toSet() - ordered.map { it.uri }.toSet()
+        protectedGrants.addAll(stored.map { it.uri })
         _movies.value = ordered
         dropped.forEach(::releaseUnownedGrant)
         if (ordered != stored) persist()
@@ -274,6 +291,7 @@ class MediaLibraryStore internal constructor() {
     }
 
     private fun ownsGrant(uri: String): Boolean = uri == selectedGrantUri ||
+        uri in protectedGrants ||
         uri in probingGrantUris ||
         _movies.value.any { it.uri == uri }
 

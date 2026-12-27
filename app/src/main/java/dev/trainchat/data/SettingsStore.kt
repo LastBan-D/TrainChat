@@ -12,6 +12,8 @@ import androidx.core.content.edit
 @Suppress("TooManyFunctions") // Одна фасадная точка для настроек; значения по-прежнему живут в одном prefs-файле.
 object SettingsStore {
 
+    private const val MAX_POSITIONS = 500
+    private const val POSITION_ORDER = "position_order"
     private var prefs: SharedPreferences? = null
     private val lock = Any()
     private val hostPinLock = Any()
@@ -114,6 +116,7 @@ object SettingsStore {
             if (legacyKey == exactKey || !store.contains(legacyKey)) continue
             val oldValue = store.getLong(legacyKey, 0L).coerceAtLeast(0L)
             store.edit {
+                updatePositionOrder(store, exactKey, legacyKeys)
                 putLong(exactKey, oldValue)
                 legacyKeys.forEach { remove(it) }
             }
@@ -135,10 +138,19 @@ object SettingsStore {
             val exactKey = resumeKey(uri, revision, sha)
             val weakerKeys = weakerResumeKeys(uri, revision, sha).filter { it != exactKey }
             store.edit {
+                updatePositionOrder(store, exactKey, weakerKeys)
                 putLong(exactKey, positionMs.coerceAtLeast(0L))
                 weakerKeys.forEach { remove(it) }
             }
         }
+    }
+
+    private fun SharedPreferences.Editor.updatePositionOrder(store: SharedPreferences, key: String, removed: Collection<String>) {
+        val previous = store.getString(POSITION_ORDER, null)
+        val order = previous?.split(',') ?: store.all.keys.filter { it.startsWith("resume_") }
+        val updated = order.filter { it != key && it !in removed } + key
+        if (previous == null || updated != order) putString(POSITION_ORDER, updated.takeLast(MAX_POSITIONS).joinToString(","))
+        updated.dropLast(MAX_POSITIONS).forEach { remove(it) }
     }
 
     private fun String?.normalizedResumeRevision(): String? = this?.takeIf { it.isNotBlank() }
