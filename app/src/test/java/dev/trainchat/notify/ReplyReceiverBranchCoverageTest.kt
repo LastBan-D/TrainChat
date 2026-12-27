@@ -144,6 +144,27 @@ class ReplyReceiverBranchCoverageTest {
     }
 
     @Test
+    fun `reply started without a tracked notification preserves a newly shown message`() {
+        assertNull(ChatNotifier.currentInstance())
+        var finished = 0
+        dispatchNotificationReply(
+            context = context,
+            roomId = "room-1",
+            processToken = "token-1",
+            sessionInstanceId = "sess-1",
+            text = "hello",
+            send = { _, _, _, _, result ->
+                showNotification()
+                result(true)
+            },
+            finish = { finished++ },
+        )
+        assertEquals(1, finished)
+        assertNotNull(ChatNotifier.currentInstance())
+        assertEquals(1, shadowOf(manager).getAllNotifications().size)
+    }
+
+    @Test
     fun `dispatch cancels any notification when no instance was tracked and finishes on throw`() {
         showNotification()
         val previous = shadowOf(manager).getAllNotifications().single()
