@@ -91,6 +91,7 @@ class SwitchableTransport(
     private val verifier = SignedMessageVerifier()
     private val jobs = ConcurrentHashMap<MessageSession, Job>()
     private val inboundMutex = Mutex()
+
     @Volatile
     private var deliveryEpoch = 0L
     private val deliveries = linkedMapOf<Pair<String?, String>, DeliveryResult>()

@@ -49,7 +49,8 @@ object MediaStoreScanner {
             // The picker and SAF can also use the media authority, but aren't rows of either queried collection.
             val collection = uri.substringBeforeLast('/')
             (collection == "content://media/external/video/media" || collection == "content://media/internal/video/media") &&
-                uri.substringAfterLast('/').toLongOrNull() != null && uri !in foundSet
+                uri.substringAfterLast('/').toLongOrNull() != null &&
+                uri !in foundSet
         }
     }
 

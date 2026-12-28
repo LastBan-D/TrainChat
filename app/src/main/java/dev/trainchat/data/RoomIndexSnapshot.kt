@@ -5,7 +5,9 @@ package dev.trainchat.data
  * and stops editing the snapshot as soon as the manifest is published. A failed
  * commit can drop this snapshot without changing any blocks of the cached index.
  */
-internal class RoomIndexSnapshot(source: List<IndexEntry>) : AbstractList<IndexEntry>(), RandomAccess {
+internal class RoomIndexSnapshot(source: List<IndexEntry>) :
+    AbstractList<IndexEntry>(),
+    RandomAccess {
     private val blocks: MutableList<MutableList<IndexEntry>> = if (source is RoomIndexSnapshot) {
         source.blocks.toMutableList()
     } else {
@@ -19,8 +21,11 @@ internal class RoomIndexSnapshot(source: List<IndexEntry>) : AbstractList<IndexE
 
     private fun writable(block: Int): MutableList<IndexEntry> {
         if (owned.add(block)) {
-            if (block == blocks.size) blocks.add(ArrayList(BLOCK_SIZE))
-            else blocks[block] = blocks[block].toMutableList()
+            if (block == blocks.size) {
+                blocks.add(ArrayList(BLOCK_SIZE))
+            } else {
+                blocks[block] = blocks[block].toMutableList()
+            }
         }
         return blocks[block]
     }

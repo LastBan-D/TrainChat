@@ -492,12 +492,10 @@ internal class BoundedRoomStore(
     }
 
     @Synchronized
-    fun findRetryableMine(roomId: String, sinceMillis: Long, recipientKey: String? = null): List<ChatMessage> =
-        retryCandidates(roomId, sinceMillis, recipientKey, includeAttachments = true)
+    fun findRetryableMine(roomId: String, sinceMillis: Long, recipientKey: String? = null): List<ChatMessage> = retryCandidates(roomId, sinceMillis, recipientKey, includeAttachments = true)
 
     @Synchronized
-    fun findRetryableIds(roomId: String, sinceMillis: Long, recipientKey: String?): List<String> =
-        retryCandidates(roomId, sinceMillis, recipientKey, includeAttachments = false).map { it.id }
+    fun findRetryableIds(roomId: String, sinceMillis: Long, recipientKey: String?): List<String> = retryCandidates(roomId, sinceMillis, recipientKey, includeAttachments = false).map { it.id }
 
     private fun retryCandidates(
         roomId: String,
@@ -1184,7 +1182,9 @@ internal class BoundedRoomStore(
         val hadPendingManifest = hasPendingManifest(dir)
         val root = try {
             val incremental = dirtyShards != null && oldRefs.isNotEmpty()
-            val oldEntries = if (incremental) emptyMap() else {
+            val oldEntries = if (incremental) {
+                emptyMap()
+            } else {
                 manifestCache[roomDigest(manifest.roomId)]?.entries.orEmpty().groupBy { it.seq / INDEX_ENTRIES_PER_SHARD }
             }
             val groups = if (incremental) {

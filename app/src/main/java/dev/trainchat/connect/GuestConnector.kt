@@ -10,8 +10,8 @@ import dev.trainchat.net.WifiSetupException
 import dev.trainchat.proto.CloseReason
 import dev.trainchat.transport.BackoffPolicy
 import dev.trainchat.transport.Link
-import kotlinx.coroutines.CancellationException
 import kotlin.time.Duration.Companion.seconds
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 
 internal class PeerClosedException(val reason: CloseReason) : Exception(reason.wireValue)

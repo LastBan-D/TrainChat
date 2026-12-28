@@ -128,8 +128,7 @@ interface PagedMessageStore : MessageStore {
      * addressed to the returning [recipientKey] are selected even before the
      * current session boundary without leaking them to a different peer.
      */
-    fun findRetryableIds(roomId: String, sinceMillis: Long, recipientKey: String?): List<String>? =
-        findRetryableMine(roomId, sinceMillis, recipientKey).map { it.id }
+    fun findRetryableIds(roomId: String, sinceMillis: Long, recipientKey: String?): List<String>? = findRetryableMine(roomId, sinceMillis, recipientKey).map { it.id }
 
     fun findRetryableMine(roomId: String, sinceMillis: Long, recipientKey: String? = null): List<ChatMessage>
 

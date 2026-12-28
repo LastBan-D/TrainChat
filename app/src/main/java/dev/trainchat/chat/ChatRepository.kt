@@ -99,6 +99,7 @@ class ChatRepository(
     private val _messages = MutableStateFlow<List<ChatMessage>>(emptyList())
     override val messages: StateFlow<List<ChatMessage>> = _messages.asStateFlow()
     private val recentForNotifications = MutableStateFlow<List<ChatMessage>>(emptyList())
+
     @Volatile
     override var latestReceivedId: String? = null
         private set
