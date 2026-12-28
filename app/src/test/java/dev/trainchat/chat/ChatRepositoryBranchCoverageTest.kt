@@ -408,7 +408,7 @@ class ChatRepositoryBranchCoverageTest {
     }
 
     @Test
-    fun `retry rejects second image validation failure and committing retry status failure`() = runTest {
+    fun `retry validates image once and rejects committing retry status failure`() = runTest {
         val photoStore = PagedMemoryStore().apply {
             rooms["room-a"] = mutableListOf(
                 seed("photo", isMine = true, status = MessageStatus.Failed, imageBase64 = "AAAA"),
@@ -424,10 +424,10 @@ class ChatRepositoryBranchCoverageTest {
         )
         try {
             photo.startRoom()
-            assertFalse(photo.repository.retry("photo"))
-            assertTrue(photo.transport.sent.isEmpty())
-            assertEquals(2, validations)
-            assertEquals(MessageStatus.Failed, photoStore.findById("room-a", "photo")?.status)
+            assertTrue(photo.repository.retry("photo"))
+            assertEquals(1, validations)
+            assertEquals("photo", photo.transport.sent.filterIsInstance<ChatMessageWire>().single().id)
+            assertEquals(1, photo.transport.sent.filterIsInstance<ChatImageChunk>().size)
         } finally {
             photo.dispose()
         }
