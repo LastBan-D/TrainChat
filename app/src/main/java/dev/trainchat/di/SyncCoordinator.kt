@@ -135,21 +135,14 @@ internal class SyncCoordinator(
                     },
                 )
 
-                try {
+                val applied = applyRemoteCommand(command.action) {
                     when (command.action) {
                         PlaybackAction.PLAY -> player.play()
                         PlaybackAction.PAUSE -> player.pause()
                         PlaybackAction.SEEK -> player.seekTo(safePosition)
                     }
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (error: Exception) {
-                    RemoteControlGuard.clear()
-                    DiagnosticsLog.add(
-                        "хост: команда ${command.action} не применена: ${error.message}",
-                    )
-                    return@collect
                 }
+                if (!applied) return@collect
 
                 if (command.action == PlaybackAction.SEEK) {
                     DiagnosticsLog.add("хост: команда SEEK → $safePosition мс")
@@ -381,4 +374,15 @@ internal fun syncMediaAllowed(
 internal fun resolveActivePlayer(current: ExoPlayer?, observed: ExoPlayer?): ExoPlayer? {
     val replaced = current != null && current !== observed
     return if (observed == null || replaced) null else current
+}
+
+internal fun applyRemoteCommand(action: PlaybackAction, apply: () -> Unit): Boolean = try {
+    apply()
+    true
+} catch (cancelled: CancellationException) {
+    throw cancelled
+} catch (error: Exception) {
+    RemoteControlGuard.clear()
+    DiagnosticsLog.add("хост: команда $action не применена: ${error.message}")
+    false
 }

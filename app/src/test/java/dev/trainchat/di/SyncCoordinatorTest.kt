@@ -3,6 +3,7 @@ package dev.trainchat.di
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import dev.trainchat.media.PlaybackController
+import dev.trainchat.media.RemoteControlGuard
 import dev.trainchat.proto.MediaInfo
 import dev.trainchat.proto.PlaybackAction
 import dev.trainchat.sync.MAX_POSITION_MS
@@ -19,6 +20,13 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class SyncCoordinatorTest {
+
+    @Test
+    fun `failed command clears suppression for the next local seek`() {
+        RemoteControlGuard.markRemoteChange(123L)
+        assertFalse(applyRemoteCommand(PlaybackAction.SEEK) { error("player unavailable") })
+        assertFalse(RemoteControlGuard.shouldSuppress(123L))
+    }
 
     @Test
     fun `max sync position uses known duration bounded by protocol limit`() {
