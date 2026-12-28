@@ -494,10 +494,18 @@ internal class BoundedRoomStore(
     }
 
     @Synchronized
-    fun findRetryableMine(roomId: String, sinceMillis: Long, recipientKey: String? = null): List<ChatMessage> = retryCandidates(roomId, sinceMillis, recipientKey, includeAttachments = true)
+    fun findRetryableMine(
+        roomId: String,
+        sinceMillis: Long,
+        recipientKey: String? = null,
+    ): List<ChatMessage> = retryCandidates(roomId, sinceMillis, recipientKey, includeAttachments = true)
 
     @Synchronized
-    fun findRetryableIds(roomId: String, sinceMillis: Long, recipientKey: String?): List<String> = retryCandidates(roomId, sinceMillis, recipientKey, includeAttachments = false).map { it.id }
+    fun findRetryableIds(
+        roomId: String,
+        sinceMillis: Long,
+        recipientKey: String?,
+    ): List<String> = retryCandidates(roomId, sinceMillis, recipientKey, includeAttachments = false).map { it.id }
 
     private fun retryCandidates(
         roomId: String,

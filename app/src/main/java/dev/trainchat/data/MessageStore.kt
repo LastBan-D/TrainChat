@@ -900,7 +900,11 @@ class EncryptedMessageStore internal constructor(
         return File(directory, "history-${historyRoomDigest(roomId)}.pending.enc")
     }
 
-    private fun writerFor(t: File): AtomicFileWriter = if (t == file) writer else AtomicFileWriter(rename = AtomicFileWriter.Companion::atomicReplace)
+    private fun writerFor(t: File): AtomicFileWriter = if (t == file) {
+        writer
+    } else {
+        AtomicFileWriter(rename = AtomicFileWriter.Companion::atomicReplace)
+    }
 
     @Suppress("TooGenericExceptionCaught") // Ошибка Keystore/шифрования и атомарной записи должна стать результатом save=false.
     private fun saveTo(roomId: String, messages: List<ChatMessage>, target: File): Boolean {
