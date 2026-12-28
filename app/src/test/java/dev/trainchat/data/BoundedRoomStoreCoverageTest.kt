@@ -551,14 +551,16 @@ class BoundedRoomStoreCoverageTest {
     }
 
     @Test
-    fun `findById returns null when chunk exists but lacks the indexed record`() {
+    fun `findById reports corruption when chunk exists but lacks the indexed record`() {
         val cipher = TestCipher()
         assertTrue(store(cipher).save("room-a", listOf(message(0))))
         val inline = entries("room-a", cipher)
         val chunkId = inline.single().chunkId
         writeRootManifest("room-a", cipher, legacyManifest("room-a", listOf(entry("ghost", 0L, chunkId))))
 
-        assertNull(bounded(cipher).findById("room-a", "ghost"))
+        assertThrows(CiphertextCorruptedException::class.java) {
+            bounded(cipher).findById("room-a", "ghost")
+        }
     }
 
     @Test
@@ -667,6 +669,18 @@ class BoundedRoomStoreCoverageTest {
             listOf("fast" to "fast-sender", "legacy-read" to "legacy-peer-1", "legacy-unread" to "legacy-peer-2"),
             direct.findReadReceiptTargets("room-a"),
         )
+    }
+
+    @Test
+    fun `missing explicitly flagged retry row reports corruption`() {
+        val cipher = TestCipher()
+        assertTrue(store(cipher).save("room-a", listOf(message(0))))
+        val chunkId = entries("room-a", cipher).single().chunkId
+        val missing = entry("ghost", 0L, chunkId, mine = true).copy(failed = true)
+        writeRootManifest("room-a", cipher, legacyManifest("room-a", listOf(missing)))
+        assertThrows(CiphertextCorruptedException::class.java) {
+            bounded(cipher).findRetryableMine("room-a", sinceMillis = 0L)
+        }
     }
 
     @Test

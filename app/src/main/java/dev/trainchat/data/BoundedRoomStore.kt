@@ -532,7 +532,13 @@ internal class BoundedRoomStore(
         for ((chunkId, entries) in byChunk) {
             val storedById = readChunk(dir, roomId, chunkId).messages.associateBy { it.message.id }
             for (entry in entries.sortedBy { it.seq }) {
-                val stored = storedById[entry.id] ?: throw CiphertextCorruptedException("retry record missing from chunk")
+                val stored = storedById[entry.id]
+                if (stored == null) {
+                    if (entry.failed || entry.sending || entry.sent || entry.delivered) {
+                        throw CiphertextCorruptedException("retry record missing from chunk")
+                    }
+                    continue
+                }
                 if (stored.message.status in retryable) {
                     result += if (includeAttachments) materialize(dir, entry, stored) else stored.message
                 }
