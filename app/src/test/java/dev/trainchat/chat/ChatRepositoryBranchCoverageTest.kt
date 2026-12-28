@@ -191,6 +191,32 @@ class ChatRepositoryBranchCoverageTest {
     )
 
     @Test
+    fun `failed lookup suppresses ack and unavailable retry ids report a read failure`() = runTest {
+        val store = object : PagedMessageStore by PagedMemoryStore() {
+            override fun lookup(roomId: String, id: String): Result<ChatMessage?> = Result.failure(IllegalStateException("read"))
+
+            override fun findRetryableIds(roomId: String, sinceMillis: Long, recipientKey: String?): List<String>? = null
+        }
+        val f = fixture(store = store)
+        val log = dev.trainchat.diag.DiagnosticsLog
+        val error = "не удалось прочитать запись или очередь отправки"
+        try {
+            f.startRoom()
+            log.clear()
+            f.transport.deliver(wire("unknown"))
+            runCurrent()
+            assertTrue(log.asText().contains(error))
+            assertTrue(f.transport.sent.none { it is ChatAck })
+            assertTrue(f.repository.messages.value.none { it.id == "unknown" })
+            log.clear()
+            f.repository.retryFailed()
+            assertTrue(log.asText().contains(error))
+        } finally {
+            f.dispose()
+        }
+    }
+
+    @Test
     fun `incoming edit reaction and delete frames update repository and storage`() = runTest {
         val store = PagedMemoryStore().apply {
             rooms["room-a"] = mutableListOf(seed("m1"))
