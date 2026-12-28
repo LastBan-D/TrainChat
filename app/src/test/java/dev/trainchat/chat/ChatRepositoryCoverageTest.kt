@@ -335,7 +335,16 @@ class ChatRepositoryCoverageTest {
     }
 
     @Test
-    fun `loadOlder discards page when a same-generation mutation occurs during gate`() = runTest {
+    fun `loadOlder retries after one send during gate`() = runTest {
+        verifySendDuringLoad(changeTwice = false)
+    }
+
+    @Test
+    fun `loadOlder discards after sends during both reads`() = runTest {
+        verifySendDuringLoad(changeTwice = true)
+    }
+
+    private suspend fun TestScope.verifySendDuringLoad(changeTwice: Boolean) {
         val entered = CompletableDeferred<Unit>()
         val release = CompletableDeferred<Unit>()
         val store = PagedMemoryStore().apply {
@@ -364,10 +373,19 @@ class ChatRepositoryCoverageTest {
             val mutation = f.testScope.async { f.repository.send("newer") }
             f.testScope.runCurrent()
             assertNotNull(mutation.await())
+            var retries = 0
+            f.olderPageGate = {
+                retries++
+                if (changeTwice) assertNotNull(f.repository.send("second"))
+            }
             release.complete(Unit)
-            assertFalse(older.await())
-            assertTrue(f.repository.messages.value.none { it.id == "m0" })
-            assertTrue(f.repository.hasOlder.value)
+            assertEquals(!changeTwice, older.await())
+            assertEquals(1, retries)
+            val messages = f.repository.messages.value
+            assertEquals(!changeTwice, messages.any { it.id == "m0" })
+            assertTrue(messages.any { it.id == "m1" })
+            assertEquals(if (changeTwice) "second" else "newer", messages.last().text)
+            assertEquals(changeTwice, f.repository.hasOlder.value)
         } finally {
             f.dispose()
             Dispatchers.resetMain()
