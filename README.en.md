@@ -50,7 +50,7 @@ Android may request Wi-Fi permissions when you create or join a room. The QR sca
 
 ## Language support
 
-TrainChat supports Russian and English, with Russian as the fallback. On Android 13 and later, choose the language for TrainChat in Android's app language settings. On Android 12, TrainChat follows the system language. Project documentation in this branch is written in English.
+TrainChat supports Russian and English, with Russian as the fallback. On Android 13 and later, choose the language for TrainChat in Android's app language settings. On Android 12, TrainChat follows the system language. Release notes for the published 2.4.3 are in Russian; release status and current repair-branch notes are recorded in [README.md](README.md) and [CHANGELOG.md](CHANGELOG.md).
 
 ## Compatibility
 
@@ -61,7 +61,7 @@ TrainChat supports Russian and English, with Russian as the fallback. On Android
 
 ## Release and maintenance
 
-TrainChat 2.4.3 (build 40) is the final planned version. Install TrainChat-2.4.3-release.apk over 2.4.1 or 2.4.2 to keep local data. [Release notes in Russian](docs/releases/2.4.3.md)
+The latest stable release is TrainChat 2.4.3 (build 40). Install TrainChat-2.4.3-release.apk over 2.4.1 or 2.4.2 to keep local data. [Release notes in Russian](docs/releases/2.4.3.md)
 
 To update from 2.4.1, install the signed APK from the [latest GitHub release](https://github.com/LastBan-D/TrainChat/releases/latest) over the existing installation. Android verifies the shared signing certificate. Use compatible 2.4.x versions and the same local video on both devices.
 
@@ -100,7 +100,7 @@ Run Android instrumentation on a connected device or emulator.
 
 Use JDK 21, Android SDK 37.1 (`compileSdk 37`, minor 1), and Build Tools 37.0.0. Gradle targets JVM 21 for Kotlin and Java. Release builds use an external signing configuration. Install a debug build with `adb install -r app\build\outputs\apk\debug\app-debug.apk`. [Environment and signing setup](SETUP.md)
 
-CI triggers, Dependency Review, and CodeQL are listed in [CONTRIBUTING.md](CONTRIBUTING.md#ci-checks). The build uses Kotlin 2.4.21, which is within the pinned CodeQL extractor's supported range. Under the owner decision of 2026-12-23 (R-03 removed, HOLD lifted), hosted CI and CodeQL Kotlin analysis are recommended post-release checks for 2.4.2, not blockers for the 2.4.2 tag; they remain gates for future releases. See [CONTRIBUTING.md](CONTRIBUTING.md#ci-checks) and [PLAN.md](PLAN.md#owner-decision-2026-12-23-r-03-removed-hold-lifted).
+CI triggers, Dependency Review, and CodeQL are listed in [CONTRIBUTING.md](CONTRIBUTING.md#ci-checks). The build uses Kotlin 2.4.21, which is within the pinned CodeQL extractor's supported range. Under the historical owner decision of 2026-12-23 (R-03 removed, HOLD lifted), hosted CI and CodeQL Kotlin analysis were recommended post-release checks for 2.4.2 and remain gates for future releases; see [PLAN.md](PLAN.md) for the published 2.4.3 status and the historical 2.4.2 acceptance record. See [CONTRIBUTING.md](CONTRIBUTING.md#ci-checks) and [PLAN.md](PLAN.md#owner-decision-2026-12-23-r-03-removed-hold-lifted).
 
 ## How it works
 

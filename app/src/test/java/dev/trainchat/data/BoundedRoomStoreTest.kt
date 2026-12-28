@@ -514,7 +514,11 @@ class BoundedRoomStoreTest {
         assertTrue(root.walkTopDown().any { it.name.startsWith("att-") })
         assertTrue(store.clear())
         assertEquals(
-            setOf("discarded-${digest("room-a")}.enc", "discarded-${digest("room-b")}.enc"),
+            setOf(
+                "discarded-${digest("room-a")}-${digest("m0")}.enc",
+                "discarded-${digest("room-a")}-${digest("m2")}.enc",
+                "discarded-${digest("room-b")}-${digest("m1")}.enc",
+            ),
             root.walkTopDown().filter(File::isFile).map(File::getName).toSet(),
         )
     }
@@ -606,7 +610,10 @@ class BoundedRoomStoreTest {
 
         failing = false
         assertTrue(store.clear())
-        assertEquals(listOf("discarded-${digest("room-a")}.enc"), root.walkTopDown().filter(File::isFile).map(File::getName).toList())
+        assertEquals(
+            listOf("discarded-${digest("room-a")}-${digest("m0")}.enc"),
+            root.walkTopDown().filter(File::isFile).map(File::getName).toList(),
+        )
     }
 
     @Test
@@ -679,7 +686,10 @@ class BoundedRoomStoreTest {
         File(staging, "manifest.enc").writeText("staged")
 
         assertTrue(store.clear())
-        assertEquals(listOf("discarded-${digest("room-a")}.enc"), root.walkTopDown().filter(File::isFile).map(File::getName).toList())
+        assertEquals(
+            listOf("discarded-${digest("room-a")}-${digest("m0")}.enc"),
+            root.walkTopDown().filter(File::isFile).map(File::getName).toList(),
+        )
     }
 
     @Test

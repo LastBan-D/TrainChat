@@ -12,6 +12,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -26,10 +27,13 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Card
@@ -55,6 +59,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -217,7 +222,7 @@ fun LibraryScreen(
         .sortedByDescending { it.lastPlayedAt ?: it.addedAt }
         // Один и тот же файл может лежать в нескольких папках (WhatsApp,
         // Download, Movies). Показываем его один раз — самый свежий экземпляр.
-        // Пока SHA-256 не посчитан, сверяем по размеру и длительности.
+        // До расчёта SHA-256 различаем файлы по URI.
         .distinctBy { movie -> movie.sha256?.takeIf { it.isNotBlank() } ?: "uri:${movie.uri}" }
 
     ObserveMovieSelection(state, movies, selectedUri)
@@ -240,24 +245,80 @@ fun LibraryScreen(
             },
         )
 
-        OutlinedTextField(
-            value = query,
-            onValueChange = { query = it },
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp),
-            placeholder = { Text(stringResource(R.string.lib_search_hint)) },
-            leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
-            singleLine = true,
-            shape = RoundedCornerShape(16.dp),
-        )
-
-        LibraryScanStatus(scanning, filtered.size, error, showMediaSettings, ::scanWithPermission, ::openMediaSettings)
-
-        Box(modifier = Modifier.weight(1f)) {
-            MovieResults(filtered, scanning, query, view, selectedUri, { query = "" }, { pickMovie() }, ::select)
+        BoxWithConstraints(Modifier.weight(1f)) {
+            val empty = filtered.isEmpty() && !scanning
+            val shortViewport = maxHeight < 460.dp
+            // Keep the field mounted across the last match. Only empty content
+            // scrolls as a unit so the movie grid always has bounded height.
+            val scroll = if (empty) Modifier.verticalScroll(rememberScrollState()).padding(bottom = 16.dp) else Modifier
+            Column(Modifier.fillMaxSize().then(scroll)) {
+                LibrarySearchField(query, { query = it }) { query = "" }
+                LibraryScanStatus(scanning, filtered.size, error, showMediaSettings, ::scanWithPermission, ::openMediaSettings)
+                if (empty) {
+                    LibraryEmptyResults(query, shortViewport, { query = "" }, ::pickMovie)
+                } else {
+                    Box(modifier = Modifier.weight(1f)) {
+                        MovieResults(filtered, view, selectedUri, ::select)
+                    }
+                }
+            }
         }
     }
+}
+
+@Composable
+private fun LibraryEmptyResults(
+    query: String,
+    shortViewport: Boolean,
+    onResetSearch: () -> Unit,
+    onPickMovie: () -> Unit,
+) {
+    val hasQuery = query.isNotBlank()
+    TcEmptyState(
+        title = stringResource(
+            if (hasQuery) R.string.common_search_no_results else R.string.lib_empty_title,
+        ),
+        message = stringResource(
+            if (hasQuery) R.string.common_search_no_results_hint else R.string.lib_empty_message,
+        ),
+        modifier = Modifier.fillMaxWidth(),
+        actionLabel = stringResource(
+            if (hasQuery) R.string.common_search_reset else R.string.common_add_movie,
+        ),
+        onAction = if (hasQuery) onResetSearch else onPickMovie,
+        compact = shortViewport || LocalDensity.current.fontScale >= 1.2f,
+    )
+}
+
+@Composable
+private fun LibrarySearchField(
+    query: String,
+    onQueryChange: (String) -> Unit,
+    onClear: () -> Unit,
+) {
+    OutlinedTextField(
+        value = query,
+        onValueChange = onQueryChange,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp),
+        placeholder = { Text(stringResource(R.string.lib_search_hint)) },
+        leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+        trailingIcon = if (query.isNotEmpty()) {
+            {
+                IconButton(onClick = onClear) {
+                    Icon(
+                        Icons.Filled.Close,
+                        contentDescription = stringResource(R.string.common_search_reset),
+                    )
+                }
+            }
+        } else {
+            null
+        },
+        singleLine = true,
+        shape = RoundedCornerShape(16.dp),
+    )
 }
 
 @Composable
@@ -424,10 +485,17 @@ private fun fullMediaAccess(context: Context): Boolean = MediaPermissions.hasFul
         PackageManager.PERMISSION_GRANTED
 }
 
+internal fun selectedMovieForUri(
+    movies: List<LibraryMovie>,
+    selectedUri: android.net.Uri?,
+): LibraryMovie? = movies.firstOrNull { it.uri == selectedUri?.toString() }
+
 @Composable
 private fun ObserveMovieSelection(state: LibraryStateHolder, movies: List<LibraryMovie>, selectedUri: android.net.Uri?) {
-    val selectedMovie = movies.firstOrNull { it.uri == selectedUri?.toString() }
+    val selectedMovie = selectedMovieForUri(movies, selectedUri)
     LaunchedEffect(
+        selectedUri,
+        selectedMovie?.uri,
         selectedMovie?.contentRevision,
         selectedMovie?.sha256,
         selectedMovie?.sizeBytes,
@@ -487,31 +555,11 @@ private fun ObserveMovieSelection(state: LibraryStateHolder, movies: List<Librar
 @Composable
 private fun MovieResults(
     filtered: List<LibraryMovie>,
-    scanning: Boolean,
-    query: String,
     view: LibraryView,
     selectedUri: android.net.Uri?,
-    reset: () -> Unit,
-    pickMovie: () -> Unit,
     select: (LibraryMovie) -> Unit,
 ) {
     when {
-        filtered.isEmpty() && !scanning && query.isNotBlank() -> TcEmptyState(
-            title = stringResource(R.string.common_search_no_results),
-            message = stringResource(R.string.common_search_no_results_hint),
-            modifier = Modifier.fillMaxSize(),
-            actionLabel = stringResource(R.string.common_search_reset),
-            onAction = reset,
-        )
-
-        filtered.isEmpty() && !scanning -> TcEmptyState(
-            title = stringResource(R.string.lib_empty_title),
-            message = stringResource(R.string.lib_empty_message),
-            modifier = Modifier.fillMaxSize(),
-            actionLabel = stringResource(R.string.common_add_movie),
-            onAction = { pickMovie() },
-        )
-
         view == LibraryView.Grid -> LazyVerticalGrid(
             columns = GridCells.Adaptive(150.dp),
             contentPadding = PaddingValues(16.dp),

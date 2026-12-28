@@ -2,7 +2,9 @@ package dev.trainchat.crypto
 
 import javax.crypto.AEADBadTagException
 import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class CryptoPrimitivesTest {
@@ -40,6 +42,31 @@ class CryptoPrimitivesTest {
         assertThrows(AEADBadTagException::class.java) {
             CryptoPrimitives.aesGcmDecrypt(key, nonce, ciphertext)
         }
+    }
+
+    @Test
+    fun `decodePublicPoint round trips a valid key and delegates curve checks to the provider`() {
+        val pair = CryptoPrimitives.generateEphemeralKeyPair()
+        val params = CryptoPrimitives.paramsOf(pair.private)
+        val publicKey = pair.public as java.security.interfaces.ECPublicKey
+        val encoded = CryptoPrimitives.encodePublicPoint(publicKey)
+
+        assertEquals(publicKey as java.security.PublicKey, CryptoPrimitives.decodePublicPoint(encoded, params))
+        assertThrows(IllegalArgumentException::class.java) {
+            CryptoPrimitives.decodePublicPoint(encoded.copyOf(64), params)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            CryptoPrimitives.decodePublicPoint(byteArrayOf(3) + encoded.copyOfRange(1, 65), params)
+        }
+        // A degenerate (0, 0) point may be accepted by some platform providers as
+        // the point at infinity; whichever provider is used, it must never produce
+        // a usable ECDH secret for the session.
+        val offCurve = ByteArray(65) { 0 }.also { it[0] = 4 }
+        val degenerate = runCatching {
+            val decoded = CryptoPrimitives.decodePublicPoint(offCurve, params)
+            CryptoPrimitives.sharedSecret(pair.private, decoded)
+        }
+        assertTrue("degenerate EC point must not yield a shared secret", degenerate.isFailure)
     }
 
     @Test

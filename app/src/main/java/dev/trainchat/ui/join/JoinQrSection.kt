@@ -16,14 +16,15 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import dev.trainchat.R
-import dev.trainchat.crypto.PairingPayload
+import dev.trainchat.di.UiPairingPayload
+import dev.trainchat.di.decodePairingCode
 import dev.trainchat.diag.DiagnosticsLog
 import dev.trainchat.ui.qr.QrScanner
 
 /** Подсказка и сканер QR; разбор кадра остаётся за экраном входа. */
 @Composable
 internal fun JoinQrSection(
-    onDecoded: (PairingPayload) -> Unit,
+    onDecoded: (UiPairingPayload) -> Unit,
     onError: (String?) -> Unit,
     onCameraError: (String?) -> Unit = onError,
 ) {
@@ -55,9 +56,9 @@ internal fun JoinQrSection(
  */
 internal fun decodePairingQr(
     text: String,
-    onDecoded: (PairingPayload) -> Unit,
+    onDecoded: (UiPairingPayload) -> Unit,
     onError: (String?) -> Unit,
-) = runCatching { PairingPayload.decode(text) }.fold(
+) = runCatching { decodePairingCode(text) }.fold(
     onSuccess = { payload ->
         onDecoded(payload)
         true

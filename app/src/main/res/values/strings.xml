@@ -163,6 +163,7 @@
     <string name="player_sync_ok">Синхронно</string>
     <string name="player_sync_media_mismatch">Разные файлы</string>
     <string name="player_sync_media_checking">Проверка метаданных</string>
+    <string name="player_sync_media_checking_short">Проверка</string>
     <string name="player_participants_count">Участники: %1$d</string>
     <string name="player_sync_catching">Догоняем</string>
     <string name="player_sync_drift">%1$s · %2$s%3$d мс</string>

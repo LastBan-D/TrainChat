@@ -23,7 +23,8 @@ internal fun ChatComposer(
         onValueChange = { onDraftChange(limitChatText(it)) },
         modifier = modifier,
         placeholder = { Text(placeholder) },
-        maxLines = if (compact) 3 else 4,
+        singleLine = compact,
+        maxLines = if (compact) 1 else 4,
         supportingText = if (!compact && draft.length > ChatRepository.MAX_TEXT_CHARS - 500) {
             {
                 Text(

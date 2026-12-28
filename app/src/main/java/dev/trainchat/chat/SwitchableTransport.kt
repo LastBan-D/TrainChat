@@ -1,5 +1,6 @@
 package dev.trainchat.chat
 
+import dev.trainchat.diag.DiagnosticsLog
 import dev.trainchat.proto.ChatAck
 import dev.trainchat.proto.ChatDelete
 import dev.trainchat.proto.ChatEdit
@@ -53,7 +54,9 @@ import kotlinx.coroutines.withContext
 class SwitchableTransport(
     private val scope: CoroutineScope,
     private val localMedia: (() -> MediaInfo?)? = null,
-) : RoomTransport {
+) : RoomTransport,
+    ConnectionTransport,
+    PeerTargetedRoomTransport {
 
     data class DeliveryIssue(
         val messageType: String,
@@ -68,10 +71,10 @@ class SwitchableTransport(
     private val _anchorRequests = MutableSharedFlow<Unit>(extraBufferCapacity = 16)
 
     /** Emits when an authenticated peer advertises readiness and asks for a fresh anchor. */
-    val anchorRequests: Flow<Unit> = _anchorRequests.asSharedFlow()
+    override val anchorRequests: Flow<Unit> = _anchorRequests.asSharedFlow()
 
     private val _participants = MutableStateFlow<List<Participant>>(emptyList())
-    val participants: StateFlow<List<Participant>> = _participants.asStateFlow()
+    override val participants: StateFlow<List<Participant>> = _participants.asStateFlow()
 
     private val _deliveryIssue = MutableStateFlow<DeliveryIssue?>(null)
     val deliveryIssue: StateFlow<DeliveryIssue?> = _deliveryIssue.asStateFlow()
@@ -169,7 +172,7 @@ class SwitchableTransport(
 
     /** Гость: единственная сессия до хоста. */
     @Synchronized
-    fun attach(newSession: MessageSession) {
+    override fun attach(newSession: MessageSession) {
         detach()
         hostMode = false
         addPeer(newSession)
@@ -186,7 +189,7 @@ class SwitchableTransport(
     fun attachHostPeer(newSession: MessageSession, announce: Boolean = true): Boolean = tryAttachHostPeer(newSession, announce) == null
 
     @Synchronized
-    internal fun tryAttachHostPeer(newSession: MessageSession, announce: Boolean): CloseReason? {
+    override fun tryAttachHostPeer(newSession: MessageSession, announce: Boolean): CloseReason? {
         val raw = newSession.peer.value ?: return CloseReason.IdentityConflict
         val claimed = raw.id.trim()
         if (claimed.isEmpty() || claimed == localId) return CloseReason.IdentityConflict
@@ -217,7 +220,7 @@ class SwitchableTransport(
     }
 
     @Synchronized
-    fun remove(session: MessageSession): Boolean {
+    override fun remove(session: MessageSession): Boolean {
         val toRemove = roster.remove(session)
         jobs.remove(session)?.cancel()
         // Нет такой сессии — нечего публиковать: иначе поздний finally
@@ -228,7 +231,7 @@ class SwitchableTransport(
     }
 
     @Synchronized
-    fun detach() {
+    override fun detach() {
         jobs.values.forEach { it.cancel() }
         jobs.clear()
         roster.clear()
@@ -243,7 +246,7 @@ class SwitchableTransport(
      * не должно снимать уже подключённую новую.
      */
     @Synchronized
-    fun detach(session: MessageSession) {
+    override fun detach(session: MessageSession) {
         jobs.remove(session)?.cancel()
         val attached = roster.remove(session)
         if (attached.isEmpty()) return
@@ -259,7 +262,7 @@ class SwitchableTransport(
 
     /** Закрыть все живые сессии перед закрытием комнаты. */
     @Synchronized
-    fun closeAll() {
+    override fun closeAll() {
         val snapshot = roster.clear()
         jobs.values.forEach { it.cancel() }
         jobs.clear()
@@ -276,7 +279,7 @@ class SwitchableTransport(
     @androidx.annotation.VisibleForTesting
     internal fun activePeerJobCountForTest(): Int = jobs.size
 
-    fun broadcastSystem(kind: SystemEventKind, actorName: String?) {
+    override fun broadcastSystem(kind: SystemEventKind, actorName: String?) {
         val event = SystemEvent(
             kind = kind,
             actorName = actorName,
@@ -288,7 +291,7 @@ class SwitchableTransport(
         }
     }
 
-    fun setLocalReady(ready: Boolean) {
+    override fun setLocalReady(ready: Boolean) {
         localReady = ready
         if (hostMode) {
             publishParticipants()
@@ -313,6 +316,15 @@ class SwitchableTransport(
         if (targets.isNotEmpty()) sendToPeers(message, targets)
     }
 
+    override suspend fun sendToPeer(message: Message, recipientKey: String) {
+        val targets = roster.snapshot().filter { peer ->
+            "${peer.info.id}|${peer.info.signingKey}" == recipientKey
+        }
+        check(targets.size == 1) { "Исходный участник больше не подключён" }
+        sendToPeers(message, targets)
+    }
+
+    @Suppress("TooGenericExceptionCaught") // A failed peer stream is detached; cancellation still propagates.
     private fun addPeer(session: MessageSession, assignedId: String? = null, announce: Boolean = true) {
         val raw = session.peer.value
             ?: dev.trainchat.proto.DeviceInfo(role = dev.trainchat.proto.Role.GUEST, name = "")
@@ -324,21 +336,34 @@ class SwitchableTransport(
         roster.add(peer)
         // Проверка подписи — ECDSA + SHA-256: на Main она складывалась бы
         // с потоком кадров фото и вешала интерфейс.
-        jobs[session] = scope.launch(start = CoroutineStart.UNDISPATCHED) {
-            coroutineScope {
-                val inbox = Channel<Message>(Channel.BUFFERED)
-                // К моменту возврата из attach оба потока уже подписаны.
-                launch(start = CoroutineStart.UNDISPATCHED) {
-                    session.messages.collect { inbox.send(it) }
+        val peerJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                coroutineScope {
+                    val inbox = Channel<Message>(Channel.BUFFERED)
+                    // К моменту возврата из attach оба потока уже подписаны.
+                    launch(start = CoroutineStart.UNDISPATCHED) {
+                        session.messages.collect { message ->
+                            if (message !is dev.trainchat.proto.MediaUpdate) inbox.send(message)
+                        }
+                    }
+                    launch(start = CoroutineStart.UNDISPATCHED) {
+                        session.mediaUpdates.collect { inbox.send(it) }
+                    }
+                    launch(start = CoroutineStart.UNDISPATCHED) {
+                        session.roster.collect { inbox.send(it) }
+                    }
+                    withContext(workDispatcher) {
+                        for (message in inbox) inboundMutex.withLock { handle(peer, message) }
+                    }
                 }
-                launch(start = CoroutineStart.UNDISPATCHED) {
-                    session.roster.collect { inbox.send(it) }
-                }
-                withContext(workDispatcher) {
-                    for (message in inbox) inboundMutex.withLock { handle(peer, message) }
-                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                DiagnosticsLog.add("room peer receive failed (${failure.javaClass.simpleName})")
             }
         }
+        jobs[session] = peerJob
+        peerJob.invokeOnCompletion { remove(session) }
         if (hostMode && announce) publishParticipants()
     }
 
@@ -522,14 +547,23 @@ class SwitchableTransport(
     }
 
     /** Authenticated peer media is needed to gate host commands per sender. */
-    fun mediaForPeer(peerId: String): MediaInfo? = roster.snapshot().firstOrNull { it.info.id == peerId }?.info?.media
+    override fun mediaForPeer(peerId: String): MediaInfo? = roster.snapshot().firstOrNull { it.info.id == peerId }?.info?.media
 
     /** Живой DeviceInfo действующей сессии пира (медиа/ключ из сессии, не из ростера). */
-    fun peerInfo(peerId: String): DeviceInfo? = roster.snapshot().firstOrNull { it.info.id == peerId }
+    override fun peerInfo(peerId: String): DeviceInfo? = roster.snapshot().firstOrNull { it.info.id == peerId }
         ?.let { it.session.peer.value ?: it.info }
 
+    @Suppress("TooGenericExceptionCaught") // Relay errors are reported by sendToPeers; keep the origin reader alive.
     private suspend fun relay(origin: TransportPeer, message: Message) {
-        sendToPeers(message, router.relay(roster.snapshot(), origin))
+        try {
+            sendToPeers(message, router.relay(roster.snapshot(), origin))
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            // A transient relay failure must not stop reading from the origin;
+            // sendToPeers has already published the failed recipient set.
+            DiagnosticsLog.add("room relay failed (${failure.javaClass.simpleName})")
+        }
     }
 
     /** Отправки одному участнику выполняются последовательно, разным — независимо. */
@@ -598,7 +632,7 @@ class SwitchableTransport(
 
     /** Разослать актуальный состав всем подключённым гостям (вызывает хост). */
     @Synchronized
-    fun publishParticipants() {
+    override fun publishParticipants() {
         if (!hostMode) return
         val list = buildList {
             add(

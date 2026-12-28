@@ -337,7 +337,7 @@ class WifiConnector(context: Context) {
             if (error is Error) throw error
             if (error is SecurityException) {
                 callback = null
-                android.util.Log.e("TrainChatWifi", "requestNetwork SecurityException", error)
+                android.util.Log.e("TrainChatWifi", "requestNetwork denied (${error.javaClass.simpleName})")
                 if (continuation.isActive) {
                     continuation.resumeWithException(
                         WifiSetupException(

@@ -169,4 +169,16 @@ class DiagnosticsLogTest {
         assertFalse(exported.contains("192.168.1.25"))
         assertTrue(exported.contains("[IP]"))
     }
+
+    @Test
+    fun failureLoggingKeepsTypeAndContextButDropsExceptionText() {
+        DiagnosticsLog.clear()
+
+        DiagnosticsLog.addFailure("connection failed", IllegalStateException("SSID=PrivateRoom at 192.168.1.25"))
+
+        val exported = DiagnosticsLog.asText()
+        assertTrue(exported.contains("connection failed (IllegalStateException)"))
+        assertFalse(exported.contains("PrivateRoom"))
+        assertFalse(exported.contains("192.168.1.25"))
+    }
 }

@@ -12,14 +12,17 @@ import dev.trainchat.proto.Reaction
 import dev.trainchat.proto.Typing
 import dev.trainchat.test.installMainDispatcher
 import java.util.concurrent.CopyOnWriteArrayList
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
-import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -39,7 +42,22 @@ class ChatRepositoryBranchCoverageTest {
 
     private class TestTransport : RoomTransport {
         private val events = MutableSharedFlow<RoomIncomingEvent>(extraBufferCapacity = 256)
-        override val incomingEvents: Flow<RoomIncomingEvent> = events.asSharedFlow()
+        var failNextCollection = false
+        var collectionCount = 0
+        var activeCollectors = 0
+        override val incomingEvents: Flow<RoomIncomingEvent> = flow {
+            collectionCount += 1
+            activeCollectors += 1
+            try {
+                if (failNextCollection) {
+                    failNextCollection = false
+                    throw IllegalStateException("injected incoming source failure")
+                }
+                events.collect { emit(it) }
+            } finally {
+                activeCollectors -= 1
+            }
+        }
         override val incoming: Flow<Message> = incomingEvents.map { it.message }
         val sent = CopyOnWriteArrayList<Message>()
         var onSend: (suspend (Message) -> Unit)? = null
@@ -195,7 +213,19 @@ class ChatRepositoryBranchCoverageTest {
         val store = object : PagedMessageStore by PagedMemoryStore() {
             override fun lookup(roomId: String, id: String): Result<ChatMessage?> = Result.failure(IllegalStateException("read"))
 
-            override fun findRetryableIds(roomId: String, sinceMillis: Long, recipientKey: String?): List<String>? = null
+            override fun findRetryableIdsPage(
+                roomId: String,
+                sinceMillis: Long,
+                recipientKey: String?,
+                after: MessageScanCursor?,
+                limit: Int,
+            ): MessageScanPage<String>? = null
+
+            override fun findReadReceiptTargetsPage(
+                roomId: String,
+                after: MessageScanCursor?,
+                limit: Int,
+            ): MessageScanPage<Pair<String, String>>? = null
         }
         val f = fixture(store = store)
         val log = dev.trainchat.diag.DiagnosticsLog
@@ -211,6 +241,10 @@ class ChatRepositoryBranchCoverageTest {
             log.clear()
             f.repository.retryFailed()
             assertTrue(log.asText().contains(error))
+            log.clear()
+            f.repository.resendReadReceipts()
+            assertTrue(log.asText().contains(error))
+            assertTrue(f.transport.sent.none { it is ChatAck && it.read })
         } finally {
             f.dispose()
         }
@@ -473,6 +507,199 @@ class ChatRepositoryBranchCoverageTest {
             assertEquals(MessageStatus.Failed, blockedStore.findById("room-a", "failed")?.status)
         } finally {
             blocked.dispose()
+        }
+    }
+
+    @Test
+    fun `repository restarts completed receive source only on explicit start`() = runTest {
+        val transport = TestTransport().apply { failNextCollection = true }
+        val f = fixture(transport = transport)
+        try {
+            f.repository.start()
+            f.repository.switchRoom("room-a")
+            f.testScope.runCurrent()
+
+            assertEquals(1, transport.collectionCount)
+            assertEquals(0, transport.activeCollectors)
+            transport.deliver(wire(id = "before-restart"))
+            f.testScope.runCurrent()
+            assertTrue(f.repository.messages.value.isEmpty())
+
+            f.repository.start()
+            f.repository.start()
+            f.testScope.runCurrent()
+            assertEquals(2, transport.collectionCount)
+            assertEquals(1, transport.activeCollectors)
+
+            transport.deliver(wire(id = "after-restart"))
+            f.testScope.runCurrent()
+            assertEquals(listOf("after-restart"), f.repository.messages.value.map { it.id })
+            assertEquals(listOf("after-restart"), transport.sent.filterIsInstance<ChatAck>().map { it.id })
+
+            f.repository.close()
+            f.repository.start()
+            f.testScope.runCurrent()
+            assertEquals(2, transport.collectionCount)
+            assertEquals(0, transport.activeCollectors)
+        } finally {
+            f.dispose()
+        }
+    }
+
+    @Test
+    fun `manual retry does not duplicate a message while its initial send is active`() = runTest {
+        val transport = TestTransport()
+        val gate = CompletableDeferred<Unit>()
+        var holdFirstSend = true
+        transport.onSend = { message ->
+            if (message is ChatMessageWire && holdFirstSend) {
+                holdFirstSend = false
+                gate.await()
+            }
+        }
+        val f = fixture(transport = transport, store = MemoryStore())
+        try {
+            f.startRoom()
+            val initialSend = async(start = CoroutineStart.UNDISPATCHED) { f.repository.send("one message") }
+            f.testScope.runCurrent()
+
+            assertEquals(1, transport.sent.filterIsInstance<ChatMessageWire>().size)
+            assertFalse(f.repository.retry("gen-0"))
+            assertEquals(1, transport.sent.filterIsInstance<ChatMessageWire>().size)
+
+            gate.complete(Unit)
+            f.testScope.runCurrent()
+            assertEquals(MessageStatus.Sent, initialSend.await()?.status)
+        } finally {
+            gate.complete(Unit)
+            f.dispose()
+        }
+    }
+
+    @Test
+    fun `manual retry does not duplicate an active photo send`() = runTest {
+        val transport = TestTransport()
+        val gate = CompletableDeferred<Unit>()
+        var holdFirstHeader = true
+        transport.onSend = { message ->
+            if (message is ChatMessageWire && holdFirstHeader) {
+                holdFirstHeader = false
+                gate.await()
+            }
+        }
+        val f = fixture(transport = transport, store = MemoryStore())
+        try {
+            f.startRoom()
+            val initialSend = async(start = CoroutineStart.UNDISPATCHED) { f.repository.sendImage("AAAA") }
+            f.testScope.runCurrent()
+
+            assertEquals(1, transport.sent.filterIsInstance<ChatMessageWire>().size)
+            assertFalse(f.repository.retry("gen-0"))
+            assertEquals(1, transport.sent.filterIsInstance<ChatMessageWire>().size)
+
+            gate.complete(Unit)
+            f.testScope.runCurrent()
+            assertEquals(MessageStatus.Sent, initialSend.await()?.status)
+            assertEquals(1, transport.sent.filterIsInstance<ChatImageChunk>().size)
+        } finally {
+            gate.complete(Unit)
+            f.dispose()
+        }
+    }
+
+    @Test
+    fun `retry recovery scans more than two bounded pages`() = runTest {
+        val store = PagedMemoryStore().apply {
+            rooms["room-a"] = (0 until 121).map { index ->
+                seed("stored-$index", isMine = true, status = MessageStatus.Failed, sentAtMillis = index.toLong())
+            }.toMutableList()
+        }
+        var pageCalls = 0
+        val paged = object : PagedMessageStore by store {
+            override fun findRetryableIdsPage(
+                roomId: String,
+                sinceMillis: Long,
+                recipientKey: String?,
+                after: MessageScanCursor?,
+                limit: Int,
+            ): MessageScanPage<String>? {
+                pageCalls += 1
+                return store.findRetryableIdsPage(roomId, sinceMillis, recipientKey, after, limit)
+            }
+        }
+        val f = fixture(store = paged)
+        try {
+            f.startRoom()
+            f.repository.retryFailed()
+
+            assertEquals(121, f.transport.sent.filterIsInstance<ChatMessageWire>().size)
+            assertEquals(3, pageCalls)
+        } finally {
+            f.dispose()
+        }
+    }
+
+    @Test
+    fun `read receipt recovery scans more than two bounded pages`() = runTest {
+        val store = PagedMemoryStore().apply {
+            rooms["room-a"] = (0 until 121).map { index ->
+                seed("read-$index", status = MessageStatus.Read, sentAtMillis = index.toLong())
+            }.toMutableList()
+            storedReadTargets = rooms.getValue("room-a").map { it.id to it.senderId.orEmpty() }
+        }
+        var pageCalls = 0
+        val paged = object : PagedMessageStore by store {
+            override fun findReadReceiptTargetsPage(
+                roomId: String,
+                after: MessageScanCursor?,
+                limit: Int,
+            ): MessageScanPage<Pair<String, String>>? {
+                pageCalls += 1
+                return store.findReadReceiptTargetsPage(roomId, after, limit)
+            }
+        }
+        val f = fixture(store = paged)
+        try {
+            f.startRoom()
+            f.repository.resendReadReceipts()
+
+            assertEquals(121, f.transport.sent.filterIsInstance<ChatAck>().count { it.read })
+            assertEquals(3, pageCalls)
+        } finally {
+            f.dispose()
+        }
+    }
+
+    @Test
+    fun `concurrent automatic retry scan is skipped instead of replaying a completed scan`() = runTest {
+        val store = PagedMemoryStore().apply {
+            rooms["room-a"] = listOf(
+                seed("first", isMine = true, status = MessageStatus.Failed),
+                seed("second", isMine = true, status = MessageStatus.Failed, sentAtMillis = 2L),
+            ).toMutableList()
+        }
+        val transport = TestTransport()
+        val gate = CompletableDeferred<Unit>()
+        transport.onSend = { message ->
+            if (message is ChatMessageWire && message.id == "first") gate.await()
+        }
+        val f = fixture(transport = transport, store = store)
+        try {
+            f.startRoom()
+            val firstScan = async(start = CoroutineStart.UNDISPATCHED) { f.repository.retryFailed() }
+            f.testScope.runCurrent()
+            assertEquals(1, transport.sent.filterIsInstance<ChatMessageWire>().size)
+
+            f.repository.retryFailed()
+            assertEquals(1, transport.sent.filterIsInstance<ChatMessageWire>().size)
+
+            gate.complete(Unit)
+            f.testScope.runCurrent()
+            firstScan.await()
+            assertEquals(2, transport.sent.filterIsInstance<ChatMessageWire>().size)
+        } finally {
+            gate.complete(Unit)
+            f.dispose()
         }
     }
 

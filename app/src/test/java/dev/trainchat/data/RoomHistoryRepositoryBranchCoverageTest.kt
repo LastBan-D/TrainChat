@@ -255,7 +255,7 @@ class RoomHistoryRepositoryBranchCoverageTest {
     }
 
     @Test
-    fun `remember matches every room identity field before updating an entry`() {
+    fun `remember updates display name for the same room and separates room identity`() {
         RoomHistoryRepository.init(context)
         val base = payload(pskByte = 1, hostAddress = "192.168.1.5")
         RoomHistoryRepository.rememberAsync(base, "Peer A", wasHost = false)
@@ -268,7 +268,7 @@ class RoomHistoryRepositoryBranchCoverageTest {
             base to "Peer B",
             base to "Peer A",
         )
-        val expectedSizes = listOf(2, 3, 4, 5)
+        val expectedSizes = listOf(2, 3, 3, 4)
         for ((index, variant) in variants.withIndex()) {
             val (payload, peerName) = variant
             val wasHost = index == 3
@@ -278,20 +278,28 @@ class RoomHistoryRepositoryBranchCoverageTest {
         }
         RoomHistoryRepository.rememberAsync(base.copy(pskBase64 = payload(pskByte = 2).pskBase64), "Peer A", false)
         RoomHistoryRepository.awaitWritesForTests()
-        assertEquals(6, RoomHistoryRepository.entries.value.size)
+        assertEquals(5, RoomHistoryRepository.entries.value.size)
 
         RoomHistoryRepository.rememberAsync(base, "Peer A", wasHost = false)
         RoomHistoryRepository.awaitWritesForTests()
-        assertEquals("identical identity updates the existing entry", 6, RoomHistoryRepository.entries.value.size)
+        assertEquals("identical identity updates the existing entry", 5, RoomHistoryRepository.entries.value.size)
         assertEquals(
             1,
             RoomHistoryRepository.entries.value.count {
                 it.port == base.port &&
                     it.hostAddress == base.hostAddress &&
-                    it.peerName == "Peer A" &&
                     !it.wasHost &&
                     it.pskBase64 == base.pskBase64
             },
+        )
+        assertEquals(
+            "Peer A",
+            RoomHistoryRepository.entries.value.single {
+                it.port == base.port &&
+                    it.hostAddress == base.hostAddress &&
+                    !it.wasHost &&
+                    it.pskBase64 == base.pskBase64
+            }.peerName,
         )
     }
 

@@ -278,8 +278,11 @@ private fun updateSettings(): LazyListScope.() -> Unit {
                             checkingUpdate = true
                             updateResult = null
                             scope.launch {
-                                updateResult = GithubReleaseChecker.check(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE)
-                                checkingUpdate = false
+                                try {
+                                    updateResult = GithubReleaseChecker.check(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE)
+                                } finally {
+                                    checkingUpdate = false
+                                }
                             }
                         },
                         modifier = Modifier.fillMaxWidth(),

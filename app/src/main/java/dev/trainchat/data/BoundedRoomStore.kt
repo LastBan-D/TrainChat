@@ -1,6 +1,8 @@
 package dev.trainchat.data
 
 import dev.trainchat.chat.HistoryLoad
+import dev.trainchat.chat.MessageScanCursor
+import dev.trainchat.chat.MessageScanPage
 import dev.trainchat.diag.DiagnosticsLog
 import dev.trainchat.model.ChatMessage
 import dev.trainchat.model.MessageStatus
@@ -95,7 +97,7 @@ internal object RoomStoreDiagnostics {
     }
 }
 
-@Suppress("TooManyFunctions")
+@Suppress("TooManyFunctions", "LargeClass") // Staged extraction is tracked under section 6.1 of the audit.
 internal class BoundedRoomStore(
     private val root: File,
     private val legacyFile: File,
@@ -246,6 +248,7 @@ internal class BoundedRoomStore(
         var committed = false
         val writtenChunks = mutableListOf<String>()
         val newlyWrittenAttachments = mutableListOf<String>()
+        val verifiedAttachmentSamples = mutableMapOf<String, String>()
         val staleAttachmentCandidates = mutableSetOf<String>()
         var nextSequence = manifest.nextSequence
         var tailKey: String? = entries.lastOrNull()?.chunkId
@@ -259,7 +262,7 @@ internal class BoundedRoomStore(
 
         try {
             for (message in messages) {
-                val stored = storeMessage(dir, message, newlyWrittenAttachments)
+                val stored = storeMessage(dir, message, newlyWrittenAttachments, verifiedAttachmentSamples)
                 val position = positionOf(message.id)
                 if (position != null) {
                     val oldEntry = entries[position]
@@ -507,6 +510,43 @@ internal class BoundedRoomStore(
         recipientKey: String?,
     ): List<String> = retryCandidates(roomId, sinceMillis, recipientKey, includeAttachments = false).map { it.id }
 
+    @Synchronized
+    fun findRetryableIdsPage(
+        roomId: String,
+        sinceMillis: Long,
+        recipientKey: String?,
+        after: MessageScanCursor?,
+        limit: Int,
+    ): MessageScanPage<String> {
+        val pageSize = limit.coerceIn(1, MAX_RECOVERY_SCAN_PAGE_SIZE)
+        val manifest = readManifestIfPresent(roomId, roomDir(roomId)) ?: return MessageScanPage(emptyList(), null)
+        val candidates = manifest.entries.asSequence()
+            .filter { it.isRetryCandidate(sinceMillis, recipientKey) }
+            .filter { after == null || it.sentAtMillis > after.sentAtMillis || it.sentAtMillis == after.sentAtMillis && it.id > after.id }
+            .sortedWith(compareBy<IndexEntry> { it.sentAtMillis }.thenBy { it.id })
+            .take(pageSize + 1)
+            .toList()
+        val hasMore = candidates.size > pageSize
+        val page = candidates.take(pageSize)
+        val retryable = setOf(MessageStatus.Failed, MessageStatus.Sending, MessageStatus.Sent, MessageStatus.Delivered)
+        val chunks = page.groupBy { it.chunkId }.mapValues { (chunkId, _) ->
+            readChunk(roomDir(roomId), roomId, chunkId).messages.associateBy { it.message.id }
+        }
+        val ids = page.mapNotNull { entry ->
+            val stored = chunks[entry.chunkId]?.get(entry.id)
+            if (stored == null) {
+                if (entry.hasRetryFlag) throw CiphertextCorruptedException("retry record missing from chunk")
+                null
+            } else {
+                entry.id.takeIf { stored.message.status in retryable }
+            }
+        }
+        return MessageScanPage(
+            items = ids,
+            nextCursor = page.lastOrNull()?.takeIf { hasMore }?.let { MessageScanCursor(it.sentAtMillis, it.id) },
+        )
+    }
+
     private fun retryCandidates(
         roomId: String,
         sinceMillis: Long,
@@ -585,6 +625,47 @@ internal class BoundedRoomStore(
     }
 
     @Synchronized
+    fun findReadReceiptTargetsPage(
+        roomId: String,
+        after: MessageScanCursor?,
+        limit: Int,
+    ): MessageScanPage<Pair<String, String>> {
+        val pageSize = limit.coerceIn(1, MAX_RECOVERY_SCAN_PAGE_SIZE)
+        val manifest = readManifestIfPresent(roomId, roomDir(roomId)) ?: return MessageScanPage(emptyList(), null)
+        val candidates = manifest.entries.asSequence()
+            .filter { entry ->
+                (!entry.mine && entry.read && !entry.pendingImage && !entry.senderId.isNullOrBlank()) ||
+                    (!entry.mine && !entry.pendingImage && entry.senderId == null && (entry.read || !entry.unread))
+            }
+            .filter { after == null || it.sentAtMillis > after.sentAtMillis || it.sentAtMillis == after.sentAtMillis && it.id > after.id }
+            .sortedWith(compareBy<IndexEntry> { it.sentAtMillis }.thenBy { it.id })
+            .take(pageSize + 1)
+            .toList()
+        val hasMore = candidates.size > pageSize
+        val page = candidates.take(pageSize)
+        val legacyChunks = page.filter { it.senderId.isNullOrBlank() }
+            .groupBy { it.chunkId }
+            .mapValues { (chunkId, _) ->
+                readChunk(roomDir(roomId), roomId, chunkId).messages.associateBy { it.message.id }
+            }
+        val targets = page.mapNotNull { entry ->
+            val sender = entry.senderId?.takeIf { it.isNotBlank() } ?: legacyChunks[entry.chunkId]
+                ?.get(entry.id)
+                ?.message
+                ?.takeIf {
+                    !it.isMine && !it.isSystem && it.status == MessageStatus.Read && !it.hasIncompleteImage
+                }
+                ?.senderId
+                ?.takeIf { it.isNotBlank() }
+            sender?.let { entry.id to it }
+        }
+        return MessageScanPage(
+            items = targets,
+            nextCursor = page.lastOrNull()?.takeIf { hasMore }?.let { MessageScanCursor(it.sentAtMillis, it.id) },
+        )
+    }
+
+    @Synchronized
     fun unreadCount(roomId: String): Int? {
         if (roomId in migrationPendingRooms) return null
         val manifest = readManifestIfPresent(roomId, roomDir(roomId))
@@ -643,7 +724,7 @@ internal class BoundedRoomStore(
                 }
             }
             for (message in messages) {
-                val stored = storeMessage(dir, message, newAttachments)
+                val stored = storeMessage(dir, message, newAttachments, attachmentSamples)
                 val attachment = stored.attachmentFile
                 if (attachment != null && message.imageBase64 != null) {
                     attachmentSamples.putIfAbsent(attachment, message.imageBase64)
@@ -889,6 +970,7 @@ internal class BoundedRoomStore(
     ) {
         private val entries = mutableListOf<IndexEntry>()
         private val messageIds = mutableSetOf<String>()
+        private val attachmentSamples = mutableMapOf<String, String>()
         private var sequence = 0L
         private var chunkId = newChunkId()
         private val chunk = mutableListOf<StoredMessage>()
@@ -901,11 +983,7 @@ internal class BoundedRoomStore(
             // Legacy snapshots with duplicate IDs cannot form a valid index.
             if (!messageIds.add(message.id)) return
             try {
-                val stored = storeMessage(dir, message, mutableListOf())
-                val attachment = stored.attachmentFile
-                if (attachment != null && readAttachment(dir, attachment) != message.imageBase64) {
-                    throw IOException("staged attachment mismatch")
-                }
+                val stored = storeMessage(dir, message, mutableListOf(), attachmentSamples)
                 val estimate = encodedEstimate(message)
                 if (chunk.isNotEmpty() &&
                     (chunk.size >= MAX_MESSAGES_PER_CHUNK || chunkPayload + estimate > MAX_CHUNK_PAYLOAD_CHARS)
@@ -1275,10 +1353,12 @@ internal class BoundedRoomStore(
         RoomStoreDiagnostics.chunkWritten()
     }
 
+    @Suppress("ThrowsCount", "TooGenericExceptionCaught") // Reuse only proven corrupt ciphertext; propagate I/O and key failures.
     private fun storeMessage(
         dir: File,
         message: ChatMessage,
         newlyWrittenAttachments: MutableList<String>,
+        verifiedAttachmentSamples: MutableMap<String, String>,
     ): StoredMessage {
         val image = message.imageBase64
         if (image == null) return StoredMessage(message = message.copy(imageBase64 = null), attachmentFile = null)
@@ -1287,12 +1367,34 @@ internal class BoundedRoomStore(
         val name = "att-$digest.enc"
         val target = File(File(dir, ATTACHMENTS), name)
         val existed = target.exists() || File(target.parentFile, target.name + ".tmp").exists()
-        if (!target.exists()) {
+
+        val cachedSample = verifiedAttachmentSamples[name]
+        if (cachedSample != null) {
+            if (cachedSample != image) throw CiphertextCorruptedException("attachment digest collision")
+            return StoredMessage(message = message.copy(imageBase64 = null), attachmentFile = name)
+        }
+
+        val existingImage = if (target.exists()) {
+            try {
+                readAttachment(dir, name)
+            } catch (failure: Exception) {
+                if (!failure.isCorruptCiphertext()) throw failure
+                null
+            }
+        } else {
+            null
+        }
+        if (existingImage != null && existingImage != image) {
+            throw CiphertextCorruptedException("attachment digest collision")
+        }
+        if (existingImage == null) {
             val bytes = cipher.encryptArtifact(artifactPath(dir, "$ATTACHMENTS/$name"), imageBytes)
             if (!AtomicFileWriter().writeAtomic(target, bytes)) throw IOException("attachment write failed")
             RoomStoreDiagnostics.attachmentWritten()
             if (!existed) newlyWrittenAttachments += name
+            if (readAttachment(dir, name) != image) throw IOException("attachment write verification failed")
         }
+        verifiedAttachmentSamples[name] = image
         return StoredMessage(message = message.copy(imageBase64 = null), attachmentFile = name)
     }
 
@@ -1406,6 +1508,7 @@ internal class BoundedRoomStore(
     }
 
     companion object {
+        private const val MAX_RECOVERY_SCAN_PAGE_SIZE = 50
         const val ROOM_SCHEMA_VERSION = 3
 
         private const val LEGACY_ROOM_SCHEMA_VERSION = 2

@@ -4,13 +4,24 @@ import android.content.Context
 import android.net.Uri
 import android.os.Looper
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import dev.trainchat.R
 import dev.trainchat.chat.ChatRepository
@@ -190,6 +201,56 @@ class PlayerScreenExtraBranchesTest {
         chatIcon.performClick()
         compose.waitForIdle()
         compose.onNodeWithText(str(R.string.player_dock_expand)).assertIsDisplayed()
+    }
+
+    @Test
+    fun `landscape full chat allocates more width than half chat`() {
+        val dockState = mutableStateOf(ChatDockState.Half)
+        compose.setContent {
+            TrainChatTheme {
+                Box(Modifier.width(800.dp).height(400.dp)) {
+                    PlayerLayout(
+                        landscape = true,
+                        inRoom = true,
+                        chatState = dockState.value,
+                        videoPanel = { Box(it.testTag("video-allocation")) },
+                        chatPanel = { Box(it.testTag("chat-allocation")) },
+                    )
+                }
+            }
+        }
+        compose.waitForIdle()
+        val halfVideoWidth = compose.onNodeWithTag("video-allocation").fetchSemanticsNode().boundsInRoot.width
+
+        compose.runOnIdle { dockState.value = ChatDockState.Full }
+        compose.waitForIdle()
+        val fullVideoWidth = compose.onNodeWithTag("video-allocation").fetchSemanticsNode().boundsInRoot.width
+
+        assertTrue("Full must reduce video width to make more room for chat", fullVideoWidth < halfVideoWidth)
+    }
+
+    @Test
+    fun `dock draft survives hide and reopening but clears on room switch`() {
+        val connection = FakeConnectionStateView(status = ConnectionStatus.Connected, peer = samplePeer("Аня"))
+        render(connection)
+        compose.onNodeWithContentDescription(str(R.string.common_chat)).performClick()
+        compose.waitForIdle()
+        compose.onNode(hasSetTextAction()).performTextInput("Draft survives")
+        compose.waitForIdle()
+
+        compose.onNodeWithContentDescription(str(R.string.common_chat)).performClick()
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription(str(R.string.common_chat)).performClick()
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription(str(R.string.common_chat)).performClick()
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription(str(R.string.common_chat)).performClick()
+        compose.waitForIdle()
+        compose.onNode(hasSetTextAction()).assertTextContains("Draft survives")
+
+        runBlocking { repository.switchRoom("player-extra-room-b") }
+        compose.waitForIdle()
+        compose.onNode(hasSetTextAction()).assertTextContains("")
     }
 
     @Test

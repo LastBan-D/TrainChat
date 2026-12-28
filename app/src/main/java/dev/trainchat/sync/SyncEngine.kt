@@ -298,19 +298,25 @@ class SyncEngine(
                 _commands.emit(message)
             }
 
-            is Pong -> {
-                // Игнорируем Pong от liveness/heartbeat и от чужих пингов.
-                val sentAt = pendingPings.remove(message.nonce) ?: return
-                val receivedAt = clockNanos()
-                val hostReceived = message.receivedAtNanos
-                val hostSent = message.sentAtNanos
-                val offset = ((hostReceived - sentAt) + (hostSent - receivedAt)) / 2
-                offsets.add(offset)
-                _pongCount.update { it + 1 }
-            }
+            is Pong -> handlePong(message)
 
             else -> Unit
         }
+    }
+
+    private fun handlePong(message: Pong) {
+        // Игнорируем Pong от liveness/heartbeat и от чужих пингов.
+        val sentAt = pendingPings.remove(message.nonce) ?: return
+        val receivedAt = clockNanos()
+        val elapsed = receivedAt - sentAt
+        if (elapsed < 0L || elapsed > PENDING_PING_TTL_NANOS) return
+        val offset = try {
+            (Math.addExact(Math.subtractExact(message.receivedAtNanos, sentAt), Math.subtractExact(message.sentAtNanos, receivedAt))) / 2
+        } catch (_: ArithmeticException) {
+            return
+        }
+        offsets.add(offset)
+        _pongCount.update { it + 1 }
     }
 
     private fun needsPing(playing: Boolean, localChange: Long): Boolean = playing ||

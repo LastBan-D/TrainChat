@@ -1,4 +1,4 @@
-package dev.trainchat.ui.player
+package dev.trainchat.di
 
 import android.net.Uri
 import androidx.media3.common.MediaItem

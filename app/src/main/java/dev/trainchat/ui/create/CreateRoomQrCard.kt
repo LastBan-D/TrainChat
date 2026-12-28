@@ -21,7 +21,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import dev.trainchat.R
-import dev.trainchat.crypto.PairingPayload
+import dev.trainchat.di.UiPairingPayload
 import dev.trainchat.ui.qr.QrCode
 import dev.trainchat.ui.util.copySensitiveClipboard
 
@@ -31,7 +31,7 @@ import dev.trainchat.ui.util.copySensitiveClipboard
  */
 @Composable
 internal fun CreateRoomQrCard(
-    payload: PairingPayload,
+    payload: UiPairingPayload,
     addresses: List<String>,
     showCode: Boolean,
     onShowCodeChange: (Boolean) -> Unit,

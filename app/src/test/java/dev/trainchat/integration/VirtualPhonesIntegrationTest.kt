@@ -1,6 +1,7 @@
 package dev.trainchat.integration
 
 import dev.trainchat.chat.ChatRepository
+import dev.trainchat.chat.PagedMemoryStore
 import dev.trainchat.chat.SwitchableTransport
 import dev.trainchat.crypto.SecureChannel
 import dev.trainchat.crypto.SecureChannelException
@@ -17,18 +18,23 @@ import dev.trainchat.transport.FakeLinkPair
 import dev.trainchat.transport.Link
 import java.util.Base64
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.Timeout
@@ -39,6 +45,16 @@ import org.junit.rules.Timeout
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class VirtualPhonesIntegrationTest {
+
+    @Before
+    fun installMain() {
+        Dispatchers.setMain(UnconfinedTestDispatcher())
+    }
+
+    @After
+    fun restoreMain() {
+        Dispatchers.resetMain()
+    }
 
     @Rule
     @JvmField
@@ -110,6 +126,7 @@ class VirtualPhonesIntegrationTest {
     }
 
     @Test
+    @Suppress("LongMethod") // Keep the full scenario on one authenticated connection.
     fun `full session between two virtual phones`() = runTest {
         val dispatcher = UnconfinedTestDispatcher(testScheduler)
         DiagnosticsLog.clear()
@@ -119,33 +136,48 @@ class VirtualPhonesIntegrationTest {
 
         val hostTransport = SwitchableTransport(backgroundScope)
         val guestTransport = SwitchableTransport(backgroundScope)
+        val hostPeer = checkNotNull(hostLink.session.peer.value)
+        val guestPeer = checkNotNull(guestLink.session.peer.value)
+        val hostPeerKey = "${hostPeer.id}|${hostPeer.signingKey}"
+        val guestPeerKey = "${guestPeer.id}|${guestPeer.signingKey}"
         var hostId = 0
         var guestId = 0
 
         val hostChat = ChatRepository(
             transport = hostTransport,
             scope = backgroundScope,
+            store = PagedMemoryStore(),
             clock = { 1_000L },
             newId = { "h-${++hostId}" },
             localId = "host-device",
             localName = "Pixel",
             imageDispatcher = UnconfinedTestDispatcher(testScheduler),
+            storageDispatcher = UnconfinedTestDispatcher(testScheduler),
             imageValidator = { true },
+            isConnected = { true },
+            currentPeerKey = { hostPeerKey },
         )
         val guestChat = ChatRepository(
             transport = guestTransport,
             scope = backgroundScope,
+            store = PagedMemoryStore(),
             clock = { 2_000L },
             newId = { "g-${++guestId}" },
             localId = "guest-device",
             localName = "Galaxy",
             imageDispatcher = UnconfinedTestDispatcher(testScheduler),
+            storageDispatcher = UnconfinedTestDispatcher(testScheduler),
             imageValidator = { true },
+            isConnected = { true },
+            currentPeerKey = { guestPeerKey },
         )
         hostTransport.attach(hostLink.session)
         guestTransport.attach(guestLink.session)
         hostChat.start()
         guestChat.start()
+        hostChat.switchRoom("virtual-room")
+        guestChat.switchRoom("virtual-room")
+        runCurrent()
         val hostSync = SyncEngine(hostTransport, backgroundScope, isHost = { true })
         val guestSync = SyncEngine(guestTransport, backgroundScope, isHost = { false })
         hostSync.start()

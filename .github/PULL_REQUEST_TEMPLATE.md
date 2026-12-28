@@ -4,7 +4,10 @@
 ## How it was verified
 <!-- List checks run and their results. -->
 - [ ] `:app:testDebugUnitTest` — passed
+- [ ] `check_coverage.py` — all six JaCoCo counters at 80%
 - [ ] `:app:lintDebug` — 0 errors
+- [ ] `:app:ktlintCheck` — passed
+- [ ] `:app:detekt` — passed
 - [ ] `:app:assembleDebug` — passed
 
 ## Checklist

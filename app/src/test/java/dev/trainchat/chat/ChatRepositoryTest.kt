@@ -6,21 +6,37 @@ import dev.trainchat.proto.ChatEdit
 import dev.trainchat.proto.ChatImageChunk
 import dev.trainchat.proto.ChatMessageWire
 import dev.trainchat.proto.Typing
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ChatRepositoryTest {
+
+    @Before
+    fun installMain() {
+        Dispatchers.setMain(UnconfinedTestDispatcher())
+    }
+
+    @After
+    fun restoreMain() {
+        Dispatchers.resetMain()
+    }
+
     @Test
     fun `notification reply for another room is rejected`() = runTest {
         val transport = FakeTransport()
@@ -739,17 +755,23 @@ class ChatRepositoryTest {
     @Test
     fun `deleting own message removes it everywhere`() = runTest {
         val transport = FakeTransport()
+        val store = PagedMemoryStore()
         val repository = ChatRepository(
             transport = transport,
             scope = backgroundScope,
+            store = store,
             clock = { 1L },
             newId = { "del-1" },
+            storageDispatcher = UnconfinedTestDispatcher(testScheduler),
+            isConnected = { true },
+            currentPeerKey = { "guest|peer-key" },
         )
         repository.start()
         runCurrent()
 
+        repository.switchRoom("delete-room")
         repository.send("удали меня")
-        repository.delete("del-1")
+        assertTrue(repository.delete("del-1"))
 
         assertTrue(repository.messages.value.isEmpty())
         assertTrue(transport.sent.any { it is ChatDelete && it.id == "del-1" })

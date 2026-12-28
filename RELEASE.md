@@ -1,9 +1,6 @@
-# TrainChat 2.4.3 (40)
+# Published TrainChat 2.4.3 (40)
 
-Final maintenance scope and installation instructions are in [the release notes](docs/releases/2.4.3.md).
-Apply the full future-release procedure below with version 2.4.3, versionCode 40 and corresponding artifact paths.
-Keep the pinned 2.4.1 and 2.3.3 upgrade fixtures and verify the published 2.4.2 build 39 separately.
-The 2.4.2 exception does not apply to this release.
+Installation instructions for the current stable release are in [the release notes](docs/releases/2.4.3.md). VersionCode 40 is already published. The current `fix/build-41` branch uses versionCode 41 only as an unpublished work build; this is not release approval. No next release version is approved. The historical 2.4.2/38 examples below must not be used as current version or artifact values. Keep the pinned 2.4.1 and 2.3.3 upgrade fixtures and verify the published 2.4.2 build 39 separately.
 
 # TrainChat release procedure
 
@@ -47,7 +44,7 @@ $buildOutputs = 'dist/2.4.2-build-outputs/app/outputs'
 
 ```powershell
 .\gradlew.bat :app:createDebugUnitTestCoverageReport
-python tools/check_coverage.py app/build/reports/coverage/test/debug/report.xml --minimum-line-coverage 27
+python tools/check_coverage.py app/build/reports/coverage/test/debug/report.xml --by-package --minimum-line-coverage 80 --minimum-branch-coverage 80 --minimum-instruction-coverage 80 --minimum-method-coverage 80 --minimum-class-coverage 80 --minimum-complexity-coverage 80
 python tools/check_locales.py
 python -m unittest discover -s tools
 .\gradlew.bat :app:lintDebug
@@ -57,6 +54,8 @@ python -m unittest discover -s tools
 .\gradlew.bat :app:assembleRelease
 .\gradlew.bat :app:bundleRelease
 ```
+
+Coverage must meet the same six 80% JaCoCo counter thresholds enforced by [CI](.github/workflows/ci.yml). If the local XML is not fresh, use the result artifact from CI for the exact commit being reviewed.
 
 Check the following:
 

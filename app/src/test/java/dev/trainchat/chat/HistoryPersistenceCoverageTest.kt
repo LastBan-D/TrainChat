@@ -14,6 +14,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
@@ -89,6 +91,9 @@ class HistoryPersistenceCoverageTest {
         var saveCalls = 0
         var clearCalls = 0
         var onSave: ((String, List<ChatMessage>) -> Unit)? = null
+
+        @Volatile
+        var onBeforeUpsert: (() -> Unit)? = null
 
         fun seed(room: String, vararg messages: ChatMessage) {
             records.getOrPut(room) { mutableListOf() }.addAll(messages)
@@ -177,6 +182,7 @@ class HistoryPersistenceCoverageTest {
         override fun findById(roomId: String, id: String): ChatMessage? = records[roomId]?.firstOrNull { it.id == id }
 
         override fun upsertMessages(roomId: String, messages: List<ChatMessage>): Boolean {
+            onBeforeUpsert?.invoke()
             if (failUpsert) throw IllegalStateException("upsert failed")
             val list = records.getOrPut(roomId) { mutableListOf() }
             messages.forEach { message ->
@@ -224,6 +230,7 @@ class HistoryPersistenceCoverageTest {
     private class RecordingHost(
         val messages: MutableStateFlow<List<ChatMessage>>,
     ) : HistoryPersistence.Host {
+        private val stateLock = kotlinx.coroutines.sync.Mutex()
         var stateLockGate: (suspend () -> Unit)? = null
         var roomSwitched: String? = null
         var historyLoaded: List<ChatMessage>? = null
@@ -235,6 +242,9 @@ class HistoryPersistenceCoverageTest {
         val loadErrors = mutableListOf<String>()
         var clearedCount = 0
         var revisionChanges = 0
+
+        @Volatile
+        var revisionValue = 0L
 
         override fun onRoomSwitched(room: String) {
             roomSwitched = room
@@ -272,14 +282,17 @@ class HistoryPersistenceCoverageTest {
             messages.value = emptyList()
         }
 
-        override suspend fun <T> withStateLock(block: suspend () -> T): T {
+        override suspend fun <T> withStateLock(block: suspend () -> T): T = stateLock.withLock {
             stateLockGate?.invoke()
-            return block()
+            block()
         }
 
         override fun onHistoryRevisionChanged() {
             revisionChanges += 1
+            revisionValue += 1
         }
+
+        override fun currentHistoryRevision(): Long = revisionValue
     }
 
     private class Harness(
@@ -358,6 +371,9 @@ class HistoryPersistenceCoverageTest {
             h.activate()
             assertFalse(h.persistence.isPendingMode())
             assertTrue(h.persistence.persistPending("room-a", h.persistence.generation, listOf(msg("m1"))))
+            assertFalse(
+                h.persistence.persistPending("room-a", h.persistence.generation, listOf(msg("m1")), requirePending = true),
+            )
             assertTrue(h.host.pagedLoaded.orEmpty().isEmpty())
         } finally {
             h.dispose()
@@ -803,8 +819,8 @@ class HistoryPersistenceCoverageTest {
         }
     }
 
-    @Test
-    fun `switchRoom refuses stale generation and clear issue and restores persist suppression`() = runTest {
+    @Test(timeout = 15_000)
+    fun `clear queued behind state lock preserves switch and clear failures stay recoverable`() = runTest {
         val h = harness()
         try {
             h.activate()
@@ -812,11 +828,12 @@ class HistoryPersistenceCoverageTest {
             h.host.stateLockGate = {
                 if (gateArmed) {
                     gateArmed = false
-                    h.persistence.clear()
+                    h.testScope.launch { h.persistence.clear() }
                 }
             }
             h.persistence.switchRoom("room-b")
-            assertEquals("room-a", h.persistence.room.value)
+            h.testScope.runCurrent()
+            assertEquals("room-b", h.persistence.room.value)
             assertFalse(h.persistence.isPendingMode())
 
             h.store.failClear = true
@@ -827,7 +844,7 @@ class HistoryPersistenceCoverageTest {
             val generationBefore = h.persistence.generation
             h.persistence.switchRoom("room-c")
             assertEquals(generationBefore, h.persistence.generation)
-            assertEquals("room-a", h.persistence.room.value)
+            assertEquals("room-b", h.persistence.room.value)
             assertEquals(HistoryIssue.Clear, h.persistence.issue.value)
         } finally {
             h.dispose()
@@ -882,8 +899,8 @@ class HistoryPersistenceCoverageTest {
         }
     }
 
-    @Test
-    fun `commitSwitchUnderStateLock refuses stale generation and clear issue`() = runTest {
+    @Test(timeout = 15_000)
+    fun `clear requested from state lock is ordered after room switch`() = runTest {
         val h = harness()
         try {
             h.activate()
@@ -891,15 +908,26 @@ class HistoryPersistenceCoverageTest {
             h.host.stateLockGate = {
                 if (armed) {
                     armed = false
-                    h.persistence.clear()
+                    h.testScope.launch { h.persistence.clear() }
                 }
             }
-            // No active snapshot: commitSwitchUnderStateLock is used for the initial switch.
+            h.persistence.switchRoom("room-b")
+            h.testScope.runCurrent()
+            assertEquals("room-b", h.persistence.room.value)
+            assertNull(h.persistence.issue.value)
+
             val fresh = harness()
             try {
-                fresh.host.stateLockGate = { fresh.persistence.clear() }
+                var freshArmed = true
+                fresh.host.stateLockGate = {
+                    if (freshArmed) {
+                        freshArmed = false
+                        fresh.testScope.launch { fresh.persistence.clear() }
+                    }
+                }
                 fresh.persistence.switchRoom("room-a")
-                assertNull(fresh.persistence.room.value)
+                fresh.testScope.runCurrent()
+                assertEquals("room-a", fresh.persistence.room.value)
             } finally {
                 fresh.dispose()
             }
@@ -1706,6 +1734,80 @@ class HistoryPersistenceCoverageTest {
                     .exceptionOrNull() is CancellationException,
             )
             assertTrue(runCatching { h.persistence.clearStore(cancellationStore) }.exceptionOrNull() is CancellationException)
+        } finally {
+            h.dispose()
+        }
+    }
+
+    @Test
+    fun `settlePagedPending storage write does not hold the repository state lock`() = runTest {
+        val h = harness()
+        try {
+            h.store.pending = PendingChanges(messages = listOf(msg("p1")))
+            h.store.failUpsert = true
+            h.activate()
+            assertTrue(h.persistence.isPendingMode())
+            h.store.failUpsert = false
+
+            val stateLockFree = CompletableDeferred<Unit>()
+            var freeDuringWrite = false
+            h.store.onBeforeUpsert = {
+                try {
+                    val probe = Thread {
+                        kotlinx.coroutines.runBlocking {
+                            h.host.withStateLock { stateLockFree.complete(Unit) }
+                        }
+                    }
+                    probe.isDaemon = true
+                    probe.start()
+                    freeDuringWrite = runCatching {
+                        kotlinx.coroutines.runBlocking {
+                            kotlinx.coroutines.withTimeout(1_000L) { stateLockFree.await() }
+                        }
+                    }.isSuccess
+                    probe.join(1_000L)
+                } finally {
+                    h.store.onBeforeUpsert = null
+                }
+            }
+
+            h.persistence.flushNow()
+            h.testScope.runCurrent()
+
+            assertTrue("state lock must stay free while settle writes to storage", freeDuringWrite)
+            assertFalse(h.persistence.isPendingMode())
+            assertNotNull(h.store.findById("room-a", "p1"))
+            assertEquals(listOf("p1"), h.host.pagedLoaded?.map { it.id })
+        } finally {
+            h.dispose()
+        }
+    }
+
+    @Test
+    fun `settlePagedPending skips stale publication when revision changes during storage write`() = runTest {
+        val h = harness()
+        try {
+            h.store.pending = PendingChanges(messages = listOf(msg("p1")))
+            h.store.failUpsert = true
+            h.activate()
+            assertTrue(h.persistence.isPendingMode())
+            h.store.failUpsert = false
+
+            h.store.onBeforeUpsert = {
+                try {
+                    h.host.revisionValue += 1
+                } finally {
+                    h.store.onBeforeUpsert = null
+                }
+            }
+            h.host.pagedLoaded = null
+            h.persistence.flushNow()
+            h.testScope.runCurrent()
+
+            assertNull("stale settled page must not overwrite a newer commit", h.host.pagedLoaded)
+            assertTrue(h.host.revisionChanges > 0)
+            assertFalse(h.persistence.isPendingMode())
+            assertNotNull(h.store.findById("room-a", "p1"))
         } finally {
             h.dispose()
         }

@@ -1,6 +1,6 @@
 # Contributing to TrainChat
 
-TrainChat 2.4.2 is the final planned update. Active development and routine fixes end with this release. These instructions support reproducing builds and verification results.
+TrainChat 2.4.3 (versionCode 40) is the published stable release. The `fix/build-41` branch is an unpublished work build with versionCode 41; it does not authorize a release or establish the next release version. These instructions support reproducing builds and verification results.
 
 ## Environment
 
@@ -14,6 +14,8 @@ Before each commit, run from the repository root:
 
 ```powershell
 .\gradlew.bat :app:testDebugUnitTest
+.\gradlew.bat :app:createDebugUnitTestCoverageReport
+python tools/check_coverage.py app/build/reports/coverage/test/debug/report.xml --by-package --minimum-line-coverage 80 --minimum-branch-coverage 80 --minimum-instruction-coverage 80 --minimum-method-coverage 80 --minimum-class-coverage 80 --minimum-complexity-coverage 80
 .\gradlew.bat :app:lintDebug
 .\gradlew.bat :app:ktlintCheck
 .\gradlew.bat :app:detekt
@@ -22,6 +24,7 @@ Before each commit, run from the repository root:
 ```
 
 - Tests must pass: 0 failures, 0 errors.
+- Coverage must pass all six JaCoCo counters at 80% (`--by-package`); use a fresh report or CI results for the reviewed commit.
 - Lint must report 0 errors; do not add new warnings.
 - ktlint and detekt must have no new findings.
 - In CI, `assembleRelease` checks R8 and signs with a temporary key. Locally it requires `keystore.properties` (see `RELEASE.md`).
@@ -57,7 +60,7 @@ Write the descriptive part in English, on one line, and do not use “WIP” in 
 Include in the PR description:
 
 - what changed and why (link to a task/review in `PLAN.md` or a review report);
-- which checks were run (tests, lint, assembleDebug, with results);
+- which checks were run (tests, JaCoCo coverage with all six counters at 80%, `ktlintCheck`, `detekt`, `lintDebug`, `assembleDebug`, and instrumentation where applicable, with results);
 - if the protocol or history format changes, how compatibility with older versions is handled;
 - if dependencies changed, whether `*.lockfile` and `gradle/verification-metadata.xml` were updated (otherwise a clean build fails; see `RELEASE.md`).
 

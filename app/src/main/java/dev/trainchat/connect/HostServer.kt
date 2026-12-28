@@ -157,7 +157,7 @@ internal class HostServer(
                     // экран навсегда застревает в «Восстанавливаем связь».
                     if (!lifecycle.isCurrent()) return@coroutineScope
                     failures++
-                    DiagnosticsLog.add("хост: ожидание не удалось: ${error.message}")
+                    DiagnosticsLog.addFailure("хост: ожидание не удалось", error)
                     lifecycle.status(ConnectionStatus.Reconnecting)
                     delay(backoff.delayFor(failures))
                     continue
@@ -200,7 +200,7 @@ internal class HostServer(
                 if (permit == null) {
                     DiagnosticsLog.add(
                         "хост: отклонено до аутентификации " +
-                            "(${preAuthLimiter.activeCount()}/${PreAuthLimiter.MAX_TOTAL}, $remote)",
+                            "(${preAuthLimiter.activeCount()}/${PreAuthLimiter.MAX_TOTAL})",
                     )
                     bestEffort { link.close() }
                     continue

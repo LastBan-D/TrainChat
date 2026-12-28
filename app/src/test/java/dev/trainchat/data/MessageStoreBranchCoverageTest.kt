@@ -273,17 +273,17 @@ class MessageStoreBranchCoverageTest {
 
         DiagnosticsLog.clear()
         assertFalse(boundedStore.save("room-a", listOf(message("new"))))
-        assertTrue(DiagnosticsLog.asText().contains("bounded room commit failed"))
+        assertTrue(DiagnosticsLog.asText().contains("не удалось сохранить комнату (IOException)"))
 
         now += 60_000L
         DiagnosticsLog.clear()
         assertFalse(boundedStore.upsertMessages("room-a", listOf(message("m1"))))
-        assertTrue(DiagnosticsLog.asText().contains("bounded record commit failed"))
+        assertTrue(DiagnosticsLog.asText().contains("не удалось сохранить комнату (IOException)"))
 
         now += 60_000L
         DiagnosticsLog.clear()
         assertFalse(boundedStore.deleteMessages("room-a", setOf("m0")))
-        assertTrue(DiagnosticsLog.asText().contains("bounded delete failed"))
+        assertTrue(DiagnosticsLog.asText().contains("не удалось сохранить комнату (IOException)"))
 
         assertFalse(boundedStore.markAllRead("room-a"))
         assertFalse(boundedStore.markRead("room-a", setOf("m0")))
@@ -397,12 +397,12 @@ class MessageStoreBranchCoverageTest {
             readBytes = { ByteArray(0) },
         )
         assertFalse(blockedStore.save("room-a", listOf(message("a"))))
-        assertTrue(DiagnosticsLog.asText().contains("не удалось создать каталог истории"))
+        assertTrue(DiagnosticsLog.asText().contains("не удалось сохранить комнату (IOException)"))
 
         DiagnosticsLog.clear()
         val blockedPending = store(cipher, boundedDir = File(blocker, "nested"))
         assertFalse(blockedPending.savePending("room-a", listOf(message("p"))))
-        assertTrue(DiagnosticsLog.asText().contains("не удалось создать каталог истории"))
+        assertTrue(DiagnosticsLog.asText().contains("не удалось сохранить комнату (IOException)"))
         assertFalse(File(blocker, "nested").exists())
     }
 

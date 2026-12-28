@@ -133,7 +133,7 @@ class SecureChannel(
         lifecycleMutex.withLock {
             if (_state.value != SecureChannelState.Closed) _state.value = SecureChannelState.Failed
         }
-        val detail = errorChain(error)
+        val detail = error.javaClass.simpleName
         DiagnosticsLog.add("шифрование: ошибка (${role.name}): $detail")
         throw SecureChannelException("рукопожатие не удалось: $detail", error)
     }
@@ -320,9 +320,7 @@ class SecureChannel(
      */
     private suspend fun failClosed(error: Throwable) {
         _state.compareAndSet(SecureChannelState.Ready, SecureChannelState.Failed)
-        DiagnosticsLog.add(
-            "шифрование: битый кадр (${role.name}): ${errorChain(error)} — канал закрыт",
-        )
+        DiagnosticsLog.addFailure("шифрование: битый кадр (${role.name}) — канал закрыт", error)
         frames.close()
         (raw as? Link)?.let { link -> runCatching { link.close() } }
     }
@@ -336,10 +334,5 @@ class SecureChannel(
 
         /** Лимит полезной нагрузки: 65535 байт кадра минус 16 байт GCM-тега. */
         const val MAX_PLAINTEXT: Int = 0xFFFF - 16
-
-        fun errorChain(error: Throwable): String = generateSequence(error) { it.cause }
-            .mapNotNull { it.message ?: it::class.simpleName }
-            .distinct()
-            .joinToString(" → ")
     }
 }

@@ -258,7 +258,6 @@ object RoomHistoryRepository : SessionHistory {
             val existing = _entries.value.firstOrNull {
                 it.port == payload.port &&
                     it.hostAddress == payload.hostAddress &&
-                    it.peerName == peerName &&
                     it.wasHost == wasHost &&
                     it.pskBase64 == payload.pskBase64
             }

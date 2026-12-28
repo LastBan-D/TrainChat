@@ -1,5 +1,6 @@
 package dev.trainchat.chat
 
+import dev.trainchat.diag.DiagnosticsLog
 import dev.trainchat.model.hasIncompleteImage
 import dev.trainchat.proto.ChatAck
 import dev.trainchat.proto.ChatDelete
@@ -11,6 +12,7 @@ import dev.trainchat.proto.SystemEvent
 import dev.trainchat.proto.SystemEventKind
 import dev.trainchat.proto.Typing
 import dev.trainchat.util.bestEffort
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -59,6 +61,12 @@ internal class ChatInbox(
 
         suspend fun append(session: ChatSessionSnapshot, message: ChatMessage): Boolean
 
+        suspend fun appendIncoming(session: ChatSessionSnapshot, message: ChatMessage): Boolean {
+            if (!append(session, message)) return false
+            incrementUnread(session)
+            return true
+        }
+
         suspend fun updateStatus(session: ChatSessionSnapshot, id: String, status: MessageStatus): Boolean
 
         suspend fun editText(session: ChatSessionSnapshot, id: String, text: String): Boolean
@@ -89,36 +97,63 @@ internal class ChatInbox(
     private val receivedThisSession = BoundedDedupSet(maxTrackedIds)
     private val pendingImages = ImageChunkAssembler(scope, imageDispatcher, imageValidator)
     private var typingExpireJob: Job? = null
+    private var receiveJob: Job? = null
+    private var closed = false
 
-    fun start(): Job = scope.launch(start = CoroutineStart.UNDISPATCHED) { receiveMessages() }
+    @Synchronized
+    fun start(): Job {
+        receiveJob?.takeIf { it.isActive }?.let { return it }
+        if (closed) return Job().also(Job::cancel)
+        return scope.launch(start = CoroutineStart.UNDISPATCHED) { receiveMessages() }.also { receiveJob = it }
+    }
 
+    @Suppress("TooGenericExceptionCaught") // Isolate arbitrary Exceptions per event; CancellationException and Error remain visible.
     private suspend fun receiveMessages() {
-        transport.incomingEvents.collect { event ->
-            if (!isReady()) return@collect
-            val session = host.captureSession() ?: return@collect
-            if (event.roomId != null && event.roomId != session.roomId) return@collect
-            val message = event.message
-            try {
-                when (message) {
-                    is ChatMessageWire -> onIncoming(session, message)
-                    is ChatAck -> onAck(session, message)
-                    is ChatImageChunk -> onImageChunk(session, message)
-                    is Typing -> if (
-                        (message.senderId?.length ?: 0) <= MAX_ID_CHARS &&
-                        (message.senderName?.length ?: 0) <= dev.trainchat.proto.MAX_DEVICE_NAME_CHARS
-                    ) {
-                        onTyping(session, message.active)
+        try {
+            transport.incomingEvents.collect { event ->
+                val message = event.message
+                try {
+                    if (!isReady()) return@collect
+                    val session = host.captureSession() ?: return@collect
+                    if (event.roomId != null && event.roomId != session.roomId) return@collect
+                    when (message) {
+                        is ChatMessageWire -> onIncoming(session, message)
+                        is ChatAck -> onAck(session, message)
+                        is ChatImageChunk -> onImageChunk(session, message)
+                        is Typing -> if (
+                            (message.senderId?.length ?: 0) <= MAX_ID_CHARS &&
+                            (message.senderName?.length ?: 0) <= dev.trainchat.proto.MAX_DEVICE_NAME_CHARS
+                        ) {
+                            onTyping(session, message.active)
+                        }
+                        is ChatEdit -> onEdit(session, message)
+                        is ChatDelete -> onDelete(session, message.id, message.senderId, message.senderKey)
+                        is Reaction -> onReaction(session, message)
+                        is SystemEvent -> onSystem(session, message)
+                        else -> Unit
                     }
-                    is ChatEdit -> onEdit(session, message)
-                    is ChatDelete -> onDelete(session, message.id, message.senderId, message.senderKey)
-                    is Reaction -> onReaction(session, message)
-                    is SystemEvent -> onSystem(session, message)
-                    else -> Unit
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: IncomingHistoryUnavailable) {
+                    forgetIncompleteImage(message)
+                    // A failed lookup is not a missing ID. Do not overwrite or acknowledge it.
+                } catch (failure: Exception) {
+                    forgetIncompleteImage(message)
+                    DiagnosticsLog.add("chat inbox: event failed (${failure.javaClass.simpleName})")
                 }
-            } catch (_: IncomingHistoryUnavailable) {
-                // A failed lookup is not a missing ID. Do not overwrite or acknowledge it.
-                return@collect
             }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            DiagnosticsLog.add("chat inbox: incoming source failed (${failure.javaClass.simpleName})")
+        }
+    }
+
+    private fun forgetIncompleteImage(message: dev.trainchat.proto.Message) {
+        when (message) {
+            is ChatMessageWire -> if (message.imageChunks != null) pendingImages.remove(message.id)
+            is ChatImageChunk -> pendingImages.remove(message.messageId)
+            else -> Unit
         }
     }
 
@@ -155,7 +190,11 @@ internal class ChatInbox(
         seenReactions.remove("$localId|$messageId|$emoji")
     }
 
+    @Synchronized
     fun close() {
+        closed = true
+        receiveJob?.cancel()
+        receiveJob = null
         pendingImages.clear()
         typingExpireJob?.cancel()
     }
@@ -258,13 +297,12 @@ internal class ChatInbox(
                 imagePending = chunkCount != null && wire.imageBase64 == null,
             )
             // Принимаем и подтверждаем только после устойчивой записи.
-            if (!host.append(session, message)) {
+            if (!host.appendIncoming(session, message)) {
                 if (chunkCount != null) pendingImages.remove(wire.id)
                 return
             }
             seen.add(wire.id)
             if (wire.senderId != localId) receivedThisSession.add(wire.id)
-            host.incrementUnread(session)
             if (chunkCount == null) sendDeliveredAck(session, wire.id, wire.senderId)
         }
     }

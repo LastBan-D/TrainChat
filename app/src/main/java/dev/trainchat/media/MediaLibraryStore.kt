@@ -18,6 +18,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.Serializable
@@ -39,6 +40,13 @@ data class LibraryMovie(
     val accessLost: Boolean = false,
     val fallbackName: Boolean = false,
 )
+
+sealed interface MediaLibraryLoadState {
+    data object NotStarted : MediaLibraryLoadState
+    data object Loading : MediaLibraryLoadState
+    data object Ready : MediaLibraryLoadState
+    data class Failed(val error: Throwable) : MediaLibraryLoadState
+}
 
 /**
  * Локальный реестр фильмов. Хранит только собственные URI, выбранные
@@ -66,9 +74,13 @@ class MediaLibraryStore internal constructor() {
 
     @Volatile
     private var initialized = false
+    private var initEpoch = 0
 
     private val _loaded = MutableStateFlow(false)
     val loaded: StateFlow<Boolean> = _loaded.asStateFlow()
+
+    private val _loadState = MutableStateFlow<MediaLibraryLoadState>(MediaLibraryLoadState.NotStarted)
+    val loadState: StateFlow<MediaLibraryLoadState> = _loadState.asStateFlow()
 
     private var ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var persistQueue = Channel<List<LibraryMovie>>(Channel.CONFLATED)
@@ -85,29 +97,56 @@ class MediaLibraryStore internal constructor() {
     private val probingGrantUris = mutableMapOf<String, Int>()
 
     @VisibleForTesting
+    @Suppress("TooGenericExceptionCaught") // Preference providers can throw platform-specific exceptions; keep initialization retryable.
     fun init(context: Context) {
         if (initialized) return
+        val epoch = ++initEpoch
         initialized = true
         appContext = context.applicationContext
+        _loadState.value = MediaLibraryLoadState.Loading
+        _loaded.value = false
         ensurePersistWorker()
-        loadFromPreferences()
-        runBlocking { refreshAccessState() }
-        _loaded.value = true
+        try {
+            loadFromPreferences()
+            runBlocking { refreshAccessState() }
+            finishInitialization(epoch)
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            failInitialization(epoch, cancelled)
+            throw cancelled
+        } catch (error: Exception) {
+            failInitialization(epoch, error)
+        }
     }
 
     /** Production-вход: чтение SharedPreferences и JSON идёт только на IO. */
+    @Synchronized
+    @Suppress("TooGenericExceptionCaught") // Preference providers can throw platform-specific exceptions; keep initialization retryable.
     fun initAsync(context: Context, restoredSelection: String? = null) {
         if (initialized) return
+        val epoch = ++initEpoch
         appContext = context.applicationContext
         selectedGrantUri = restoredSelection
         initialized = true
+        _loadState.value = MediaLibraryLoadState.Loading
+        _loaded.value = false
         ensurePersistWorker()
         ioScope.launch {
-            loadFromPreferences()
-            refreshAccessState()
-            _loaded.value = true
+            try {
+                loadFromPreferences()
+                refreshAccessState()
+                finishInitialization(epoch)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                failInitialization(epoch, cancelled)
+                throw cancelled
+            } catch (error: Exception) {
+                failInitialization(epoch, error)
+            }
         }
     }
+
+    suspend fun awaitReady(): Boolean = loadState.first {
+        it is MediaLibraryLoadState.Ready || it is MediaLibraryLoadState.Failed
+    } is MediaLibraryLoadState.Ready
 
     @VisibleForTesting
     @Synchronized
@@ -116,6 +155,7 @@ class MediaLibraryStore internal constructor() {
         persistQueue.close()
         grantQueue.close()
         ioScope.cancel()
+        initEpoch += 1
         ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         persistQueue = Channel(Channel.CONFLATED)
         grantQueue = Channel(Channel.UNLIMITED)
@@ -124,10 +164,27 @@ class MediaLibraryStore internal constructor() {
         protectedGrants.clear()
         persistedReads = null
         initialized = false
+        _loadState.value = MediaLibraryLoadState.NotStarted
         selectedGrantUri = null
         probingGrantUris.clear()
         _loaded.value = false
         _movies.value = emptyList()
+    }
+
+    @Synchronized
+    private fun finishInitialization(epoch: Int) {
+        if (epoch != initEpoch) return
+        initialized = true
+        _loaded.value = true
+        _loadState.value = MediaLibraryLoadState.Ready
+    }
+
+    @Synchronized
+    private fun failInitialization(epoch: Int, error: Throwable) {
+        if (epoch != initEpoch) return
+        initialized = false
+        _loaded.value = false
+        _loadState.value = MediaLibraryLoadState.Failed(error)
     }
 
     private fun ensurePersistWorker() {

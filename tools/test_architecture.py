@@ -15,6 +15,10 @@ BOUNDARY_PAIRS = (
     ("crypto", "proto"),
     ("di", "notify"),
 )
+# P1-13: UI must obtain infrastructure capabilities through di/holders rather
+# than importing data/crypto/net/service directly.
+UI_FORBIDDEN = frozenset({"data", "crypto", "net", "service"})
+UI_MIGRATION_ALLOWLIST = frozenset()
 PACKAGE_PATTERN = re.compile(r"^package dev\.trainchat\.([\w.]+)", re.MULTILINE)
 IMPORT_PATTERN = re.compile(r"^import dev\.trainchat\.([\w.]+)", re.MULTILINE)
 FULLY_QUALIFIED = re.compile(r"\bdev\.trainchat\.(\w+)")
@@ -60,8 +64,9 @@ def referenced_packages(text: str) -> set[str]:
     if package_match is None:
         return set()
     source_package = package_match.group(1).split(".", 1)[0]
-    targets = {imported.split(".", 1)[0] for imported in IMPORT_PATTERN.findall(text)}
-    targets.update(FULLY_QUALIFIED.findall(code_without_comments_or_strings(text)))
+    code = code_without_comments_or_strings(text)
+    targets = {imported.split(".", 1)[0] for imported in IMPORT_PATTERN.findall(code)}
+    targets.update(FULLY_QUALIFIED.findall(code))
     targets.discard(source_package)
     return targets
 
@@ -105,6 +110,30 @@ class ArchitectureTest(unittest.TestCase):
     def test_connection_and_chat_ports_are_declared(self) -> None:
         self.assertIn("interface RoomTransport", (SOURCE / "dev/trainchat/chat/RoomTransport.kt").read_text())
         self.assertIn("interface SessionHistory", (SOURCE / "dev/trainchat/connect/SessionHistory.kt").read_text())
+
+    def test_connection_uses_a_transport_port_and_di_does_not_import_ui(self) -> None:
+        connection_sources = "\n".join(
+            path.read_text(encoding="utf-8")
+            for path in (SOURCE / "dev/trainchat/connect").rglob("*.kt")
+        )
+        self.assertIn("import dev.trainchat.chat.ConnectionTransport", connection_sources)
+        self.assertNotIn("import dev.trainchat.chat.SwitchableTransport", connection_sources)
+        self.assertNotIn("ui", import_graph().get("di", set()))
+
+    def test_ui_does_not_depend_on_infrastructure_packages(self) -> None:
+        violations = []
+        for source in sorted((SOURCE / "dev/trainchat/ui").rglob("*.kt")):
+            rel = source.relative_to(SOURCE).as_posix()
+            if rel in UI_MIGRATION_ALLOWLIST:
+                continue
+            deps = referenced_packages(source.read_text(encoding="utf-8")) & UI_FORBIDDEN
+            if deps:
+                violations.append(f"{rel}: {sorted(deps)}")
+        self.assertEqual([], violations, "UI direct infrastructure dependencies found")
+
+    def test_ui_migration_allowlist_only_lists_existing_files(self) -> None:
+        existing = {p.relative_to(SOURCE).as_posix() for p in (SOURCE / "dev/trainchat/ui").rglob("*.kt")}
+        self.assertTrue(UI_MIGRATION_ALLOWLIST.issubset(existing))
 
     def test_regular_import_is_a_dependency(self) -> None:
         text = ("package dev.trainchat.chat\n"

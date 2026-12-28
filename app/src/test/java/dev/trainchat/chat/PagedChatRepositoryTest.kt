@@ -31,15 +31,20 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -660,6 +665,111 @@ class PagedChatRepositoryTest {
         }
     }
 
+    @Test(timeout = 15_000)
+    fun `clear queued behind room switch keeps new room ready`() = runTest {
+        installMainDispatcher()
+        val ioExecutor = Executors.newFixedThreadPool(2)
+        val io = ioExecutor.asCoroutineDispatcher()
+        try {
+            val root = File(folder.root, "chat-history")
+            val legacyFile = File(folder.root, "history.enc")
+            val cipher = TestCipher()
+            val raw = EncryptedMessageStore(file = legacyFile, cipher = cipher, roomDirectory = root)
+            assertTrue(raw.save("room-a", listOf(seedMessage("seed-a"))))
+            val gated = GatedPagedStore(raw)
+            var expectedRoom = "room-a"
+            var nextId = 0
+            val repository = ChatRepository(
+                transport = TestTransport(),
+                scope = backgroundScope,
+                newId = { "after-clear-${nextId++}" },
+                store = gated,
+                isConnected = { true },
+                expectedRoom = { expectedRoom },
+                storageDispatcher = io,
+            )
+            repository.start()
+            repository.switchRoom("room-a")
+            awaitReal { repository.messages.value.map { it.id } == listOf("seed-a") }
+
+            gated.arm.set(true)
+            val blockedSend = async { repository.send("accepted before room switch") }
+            gated.entered.await()
+            expectedRoom = "room-b"
+            val switch = async { repository.switchRoom("room-b") }
+            runCurrent()
+            assertFalse(switch.isCompleted)
+
+            repository.clear()
+            val afterClear = async { repository.send("new room remains writable") }
+            runCurrent()
+            assertFalse(afterClear.isCompleted)
+            gated.release.countDown()
+            awaitReal { blockedSend.isCompleted && switch.isCompleted && afterClear.isCompleted }
+            blockedSend.await()
+            assertEquals("room-b", repository.historyRoom.value)
+            assertTrue(repository.isChatReady())
+            assertNotNull(afterClear.await())
+            repository.flushNow()
+            repository.close()
+
+            val reopened = EncryptedMessageStore(file = legacyFile, cipher = cipher, roomDirectory = root)
+            assertTrue(reopened.load("room-a").isEmpty())
+            assertEquals(listOf("after-clear-1"), reopened.load("room-b").map { it.id })
+        } finally {
+            shutdownAndWait(ioExecutor)
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test
+    fun `clear before room switches preserves ordered transitions`() = runTest {
+        val dispatcher = installMainDispatcher()
+        try {
+            val root = File(folder.root, "chat-history")
+            val legacyFile = File(folder.root, "history.enc")
+            val cipher = TestCipher()
+            val store = EncryptedMessageStore(file = legacyFile, cipher = cipher, roomDirectory = root)
+            assertTrue(store.save("room-a", listOf(seedMessage("seed-a"))))
+            var expectedRoom = "room-a"
+            val repository = ChatRepository(
+                transport = TestTransport(),
+                scope = backgroundScope,
+                newId = { "after-clear" },
+                store = store,
+                isConnected = { true },
+                expectedRoom = { expectedRoom },
+                storageDispatcher = dispatcher,
+            )
+            repository.start()
+            repository.switchRoom("room-a")
+            awaitReal { repository.messages.value.map { it.id } == listOf("seed-a") }
+
+            repository.clear()
+            expectedRoom = "room-b"
+            val toB = async { repository.switchRoom("room-b") }
+            awaitReal { toB.isCompleted }
+            toB.await()
+            assertEquals("room-b", repository.historyRoom.value)
+            assertTrue(repository.isChatReady())
+
+            expectedRoom = "room-c"
+            repository.switchRoom("room-c")
+            assertEquals("room-c", repository.historyRoom.value)
+            assertTrue(repository.isChatReady())
+            assertNotNull(repository.send("room c remains writable"))
+            repository.flushNow()
+            repository.close()
+
+            val reopened = EncryptedMessageStore(file = legacyFile, cipher = cipher, roomDirectory = root)
+            assertTrue(reopened.load("room-a").isEmpty())
+            assertTrue(reopened.load("room-b").isEmpty())
+            assertEquals(listOf("after-clear"), reopened.load("room-c").map { it.id })
+        } finally {
+            Dispatchers.resetMain()
+        }
+    }
+
     @Test
     fun `cleared and deleted incoming messages stay gone across reconnect and reopen`() = runTest {
         val dispatcher = installMainDispatcher()
@@ -1021,22 +1131,16 @@ class PagedChatRepositoryTest {
             transport.deliver(Typing(active = true, senderId = "peer"))
             gated.release.countDown()
 
-            // Без runCurrent(): публикация истории на Main остаётся в очереди,
-            // пока входящий путь на реальных потоках уже пытается сохраниться.
-            val sentinelDeadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(2_000)
-            while (!repository.peerTyping.value && System.nanoTime() < sentinelDeadline) {
-                Thread.sleep(5)
+            // The state flow is an explicit completion signal from the ordered event collector.
+            withContext(Dispatchers.IO) {
+                withTimeout(2_000) { repository.peerTyping.first { it } }
             }
 
             runCurrent()
-            runCatching {
-                awaitReal(2_000) { repository.messages.value.any { it.id == "first-1" } }
+            transport.awaitSent(2_000) {
+                it is ChatAck && it.id == "first-1" && !it.read
             }
-            runCatching {
-                awaitReal(2_000) {
-                    transport.sent.any { it is ChatAck && it.id == "first-1" && !it.read }
-                }
-            }
+            runCurrent()
 
             assertTrue(
                 "incoming message during activation must reach the window",
@@ -1611,6 +1715,62 @@ class PagedChatRepositoryTest {
         }
     }
 
+    @Test(timeout = 15_000)
+    fun `new incoming message waits behind delayed room read commit`() = runTest {
+        val dispatcher = installMainDispatcher()
+        val gated = GatedPagedStore(
+            EncryptedMessageStore(
+                file = File(folder.root, "history.enc"),
+                cipher = TestCipher(),
+                roomDirectory = File(folder.root, "chat-history"),
+            ),
+        )
+        try {
+            assertTrue(gated.save("room-a", listOf(seedMessage("before"))))
+            val transport = TestTransport()
+            val repository = ChatRepository(
+                transport = transport,
+                scope = backgroundScope,
+                store = gated,
+                isConnected = { true },
+            )
+            repository.start()
+            repository.switchRoom("room-a")
+            awaitReal { repository.messages.value.map { it.id } == listOf("before") }
+
+            gated.armMarkAll.set(true)
+            val read = backgroundScope.launch { repository.markRead() }
+            gated.markAllEntered.await()
+            val incoming = backgroundScope.launch {
+                transport.deliver(
+                    ChatMessageWire(
+                        id = "during-read",
+                        text = "arrived during read commit",
+                        sentAtMillis = 2_000L,
+                        senderId = "peer",
+                    ),
+                )
+            }
+            runCurrent()
+
+            assertFalse(
+                "new frame is held until the bulk read boundary is durable",
+                repository.messages.value.any { it.id == "during-read" },
+            )
+            assertFalse(read.isCompleted)
+            gated.releaseMarkAll.countDown()
+            awaitReal { read.isCompleted && incoming.isCompleted && repository.messages.value.any { it.id == "during-read" } }
+
+            assertEquals(MessageStatus.Read, gated.findById("room-a", "before")?.status)
+            assertEquals(MessageStatus.Delivered, gated.findById("room-a", "during-read")?.status)
+            assertEquals(1, repository.unread.value)
+            repository.close()
+        } finally {
+            gated.releaseMarkAll.countDown()
+            Dispatchers.resetMain()
+        }
+    }
+
     @Test
     fun `pending mark read never marks stored incomplete photo`() = runTest {
         val dispatcher = installMainDispatcher()
@@ -1753,20 +1913,17 @@ class PagedChatRepositoryTest {
                 ),
             )
             fun duplicatePhotoAcked(): Boolean = transport.sent.any { it is ChatAck && it.id == "dup-photo" && it.read }
-            val ackDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
-            while (!duplicatePhotoAcked() && System.nanoTime() < ackDeadline) {
-                Thread.sleep(5)
-            }
+            transport.awaitSent(5_000) { it is ChatAck && it.id == "dup-photo" && it.read }
             assertTrue(
                 "duplicates during pending activation must be answered from the stored record",
                 duplicatePhotoAcked(),
             )
             gated.release.countDown()
-            awaitReal(5_000) {
+            awaitStoreCondition(gated, 5_000) {
                 raw.findById("room-a", "dup-text")?.status == MessageStatus.Read &&
-                    raw.findById("room-a", "dup-photo")?.imageBase64 == "AQID" &&
-                    repository.messages.value.any { it.id == "dup-photo" && it.imageBase64 == "AQID" }
+                    raw.findById("room-a", "dup-photo")?.imageBase64 == "AQID"
             }
+            runCurrent()
             assertEquals(MessageStatus.Read, raw.findById("room-a", "dup-text")?.status)
             val storedPhoto = raw.findById("room-a", "dup-photo")
             assertEquals("AQID", storedPhoto?.imageBase64)
@@ -1901,7 +2058,7 @@ class PagedChatRepositoryTest {
                 transport.sent.none { it is ChatMessageWire && it.id == "queued-1" },
             )
             gated.release.countDown()
-            awaitReal(5_000) {
+            awaitStoreCondition(gated, 5_000) {
                 transport.sent.any { it is ChatMessageWire && it.id == "queued-1" } &&
                     raw.findById("room-a", "queued-1")?.status == MessageStatus.Sent
             }
@@ -2560,6 +2717,7 @@ class PagedChatRepositoryTest {
                 isMine = true,
                 status = MessageStatus.Sent,
                 senderId = "local",
+                recipientKey = "guest|peer-key",
             )
             assertTrue(store.save("room-a", listOf(own)))
             val transport = DeleteGateTransport()
@@ -2570,6 +2728,7 @@ class PagedChatRepositoryTest {
                 store = store,
                 isConnected = { true },
                 storageDispatcher = dispatcher,
+                currentPeerKey = { "guest|peer-key" },
             )
             repository.start()
             repository.switchRoom("room-a")
@@ -2598,7 +2757,9 @@ class PagedChatRepositoryTest {
         }
     }
 
-    private class DeleteGateTransport : RoomTransport {
+    private class DeleteGateTransport :
+        RoomTransport,
+        PeerTargetedRoomTransport {
         private val flow = MutableSharedFlow<Message>(extraBufferCapacity = 64)
         override val incoming: Flow<Message> = flow
         val sent = CopyOnWriteArrayList<Message>()
@@ -2607,7 +2768,17 @@ class PagedChatRepositoryTest {
         var blockDelete = true
 
         override suspend fun send(message: Message) {
+            send(message, targeted = false)
+        }
+
+        override suspend fun sendToPeer(message: Message, recipientKey: String) {
+            assertEquals("guest|peer-key", recipientKey)
+            send(message, targeted = true)
+        }
+
+        private suspend fun send(message: Message, targeted: Boolean) {
             if (blockDelete && message is ChatDelete) {
+                assertTrue("delete must use the peer-targeted transport entry point", targeted)
                 deleteEntered.complete(Unit)
                 deleteGate.await()
             }
@@ -2620,12 +2791,25 @@ class PagedChatRepositoryTest {
         assertTrue("storage executor did not terminate", executor.awaitTermination(5, TimeUnit.SECONDS))
     }
 
+    private suspend fun TestScope.awaitStoreCondition(
+        store: GatedOpenStore,
+        timeoutMs: Long = 5_000L,
+        condition: () -> Boolean,
+    ) {
+        withContext(Dispatchers.IO) {
+            withTimeout(timeoutMs) {
+                while (!condition()) store.writeSignals.receive()
+            }
+        }
+        runCurrent()
+    }
+
     private suspend fun TestScope.awaitReal(timeoutMs: Long = 5_000L, condition: () -> Boolean) {
         val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs)
         while (!condition()) {
             runCurrent()
             if (System.nanoTime() > deadline) throw AssertionError("condition was not met in ${timeoutMs}ms")
-            Thread.sleep(5)
+            withContext(Dispatchers.IO) { delay(5) }
         }
         runCurrent()
     }
@@ -2653,6 +2837,9 @@ class PagedChatRepositoryTest {
         val arm = AtomicBoolean(false)
         val entered = CompletableDeferred<Unit>()
         val release = CountDownLatch(1)
+        val armMarkAll = AtomicBoolean(false)
+        val markAllEntered = CompletableDeferred<Unit>()
+        val releaseMarkAll = CountDownLatch(1)
 
         override fun upsertMessages(roomId: String, messages: List<ChatMessage>): Boolean {
             if (arm.compareAndSet(true, false)) {
@@ -2661,12 +2848,21 @@ class PagedChatRepositoryTest {
             }
             return delegate.upsertMessages(roomId, messages)
         }
+
+        override fun markAllRead(roomId: String): Boolean {
+            if (armMarkAll.compareAndSet(true, false)) {
+                markAllEntered.complete(Unit)
+                releaseMarkAll.await(5, TimeUnit.SECONDS)
+            }
+            return delegate.markAllRead(roomId)
+        }
     }
 
     private class GatedOpenStore(private val delegate: PagedMessageStore) : PagedMessageStore by delegate {
         val arm = AtomicBoolean(false)
         val entered = CountDownLatch(1)
         val release = CountDownLatch(1)
+        val writeSignals = Channel<Unit>(Channel.UNLIMITED)
 
         override fun openRoom(roomId: String, limit: Int): HistoryLoad {
             if (arm.compareAndSet(true, false)) {
@@ -2674,6 +2870,30 @@ class PagedChatRepositoryTest {
                 release.await(10, TimeUnit.SECONDS)
             }
             return delegate.openRoom(roomId, limit)
+        }
+
+        override fun upsertMessages(roomId: String, messages: List<ChatMessage>): Boolean {
+            val saved = delegate.upsertMessages(roomId, messages)
+            if (saved) writeSignals.trySend(Unit)
+            return saved
+        }
+
+        override fun markRead(roomId: String, ids: Set<String>): Boolean {
+            val saved = delegate.markRead(roomId, ids)
+            if (saved) writeSignals.trySend(Unit)
+            return saved
+        }
+
+        override fun markAllRead(roomId: String): Boolean {
+            val saved = delegate.markAllRead(roomId)
+            if (saved) writeSignals.trySend(Unit)
+            return saved
+        }
+
+        override fun savePendingChanges(roomId: String, changes: PendingChanges): Boolean {
+            val saved = delegate.savePendingChanges(roomId, changes)
+            if (saved) writeSignals.trySend(Unit)
+            return saved
         }
     }
 
@@ -2737,6 +2957,7 @@ class PagedChatRepositoryTest {
 
         // Реестр/коллектор M-04 пишут с реальных потоков хранилища.
         val sent = CopyOnWriteArrayList<Message>()
+        private val sentEvents = Channel<Message>(Channel.UNLIMITED)
 
         suspend fun deliver(message: Message) {
             flow.emit(message)
@@ -2744,6 +2965,18 @@ class PagedChatRepositoryTest {
 
         override suspend fun send(message: Message) {
             sent += message
+            sentEvents.send(message)
+        }
+
+        suspend fun awaitSent(timeoutMs: Long, condition: (Message) -> Boolean) {
+            withContext(Dispatchers.IO) {
+                withTimeout(timeoutMs) {
+                    if (sent.any(condition)) return@withTimeout
+                    while (true) {
+                        if (condition(sentEvents.receive())) return@withTimeout
+                    }
+                }
+            }
         }
     }
 

@@ -1,4 +1,4 @@
-package dev.trainchat.ui.player
+package dev.trainchat.di
 
 /** Player-side decisions kept separate from Media3 listener registration for deterministic tests. */
 internal data class PlaybackEndPolicy(

@@ -463,6 +463,48 @@ class SwitchableTransportCoverageTest {
     }
 
     @Test
+    fun `temporary relay failure keeps the origin reader active and chat relay resumes`() = runTest {
+        val (firstHost, firstGuest) = connect("first")
+        var failNextRelay = false
+        val (secondHost, secondGuest) = connect(
+            "second",
+            beforeSend = {
+                if (failNextRelay) {
+                    failNextRelay = false
+                    error("relay failure")
+                }
+            },
+        )
+        val host = transport()
+        val second = SwitchableTransport(backgroundScope).apply { configureLocal("second", "Second") }
+        assertTrue(host.attachHostPeer(firstHost))
+        assertTrue(host.attachHostPeer(secondHost))
+        second.attach(secondGuest)
+        val hostIncoming = collect(host)
+        val relayed = collect(second)
+        runCurrent()
+
+        failNextRelay = true
+        firstGuest.send(Typing(active = true, senderId = "forged", senderName = "Forged"))
+        runCurrent()
+        assertEquals(listOf(true), hostIncoming.filterIsInstance<Typing>().map { it.active })
+        assertEquals(setOf("second"), host.deliveryIssue.value?.failedPeerIds)
+        assertEquals("Typing", host.deliveryIssue.value?.messageType)
+
+        firstGuest.send(Typing(active = false, senderId = "forged", senderName = "Forged"))
+        firstGuest.send(sign(ChatMessageWire(id = "after-relay", text = "still received", sentAtMillis = 1L, senderId = "first"), ""))
+        runCurrent()
+
+        assertEquals(listOf(true, false), hostIncoming.filterIsInstance<Typing>().map { it.active })
+        assertEquals(listOf("after-relay"), hostIncoming.filterIsInstance<ChatMessageWire>().map { it.id })
+        assertEquals(listOf(false), relayed.filterIsInstance<Typing>().map { it.active })
+        assertEquals(listOf("after-relay"), relayed.filterIsInstance<ChatMessageWire>().map { it.id })
+        assertEquals(2, host.activePeerJobCountForTest())
+        assertEquals(setOf("second"), host.deliveryResult.value?.deliveredPeerIds)
+        assertTrue(host.deliveryResult.value?.failedPeerIds.isNullOrEmpty())
+    }
+
+    @Test
     fun `host accepts legacy unsigned media update from compat peer`() = runTest {
         val (hostSession, guestSession) = connect("guest", legacyGuestHello = true)
         assertTrue(hostSession.peerUsesLegacySigningDomain)
@@ -472,6 +514,26 @@ class SwitchableTransportCoverageTest {
 
         val media = MediaInfo(name = "legacy.mp4", sizeBytes = 42, sha256 = "sha")
         guestSession.send(MediaUpdate(media = media, senderId = "guest"))
+        runCurrent()
+
+        assertEquals(media, host.mediaForPeer("guest"))
+        assertEquals(media, hostSession.peer.value?.media)
+    }
+
+    @Test
+    fun `host validates and applies latest media update received before transport attach`() = runTest {
+        val identity = EphemeralIdentity()
+        val (hostSession, guestSession) = connect("guest", identity = identity)
+        val host = transport().apply { setRoomBinding("room-a", "room-a") }
+        val media = MediaInfo(name = "early-film.mp4", sizeBytes = 42, sha256 = "early-sha")
+        guestSession.send(MediaUpdate(media = MediaInfo(name = "forged.mp4"), senderId = "guest"))
+        guestSession.send(
+            sign(MediaUpdate(media = media, requestAnchor = false, senderId = "guest"), "room-a", identity),
+        )
+        runCurrent()
+
+        assertNull(hostSession.peer.value?.media)
+        assertTrue(host.attachHostPeer(hostSession))
         runCurrent()
 
         assertEquals(media, host.mediaForPeer("guest"))
@@ -508,6 +570,38 @@ class SwitchableTransportCoverageTest {
         assertEquals(setOf("bad"), host.deliveryResult.value?.failedPeerIds)
         assertEquals(setOf("bad"), host.deliveryIssue.value?.failedPeerIds)
         assertEquals("ChatMessageWire", host.deliveryIssue.value?.messageType)
+    }
+
+    @Test
+    fun `sendToPeer only sends to the exact original peer identity`() = runTest {
+        val (firstHost, firstGuest) = connect("first", identity = EphemeralIdentity())
+        val (secondHost, secondGuest) = connect("second", identity = EphemeralIdentity())
+        val host = transport()
+        val firstReceived = mutableListOf<Message>()
+        val secondReceived = mutableListOf<Message>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            firstGuest.messages.collect { firstReceived += it }
+        }
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            secondGuest.messages.collect { secondReceived += it }
+        }
+        assertTrue(host.attachHostPeer(firstHost))
+        assertTrue(host.attachHostPeer(secondHost))
+        runCurrent()
+
+        val originalPeer = requireNotNull(host.peerInfo("first"))
+        host.sendToPeer(ChatDelete(id = "message-1", senderId = "host"), "${originalPeer.id}|${originalPeer.signingKey}")
+        runCurrent()
+
+        assertEquals(listOf("message-1"), firstReceived.filterIsInstance<ChatDelete>().map { it.id })
+        assertTrue(secondReceived.none { it is ChatDelete })
+        try {
+            host.sendToPeer(ChatDelete(id = "message-2", senderId = "host"), "first|replacement-key")
+            fail("expected the replaced peer identity to be rejected")
+        } catch (_: IllegalStateException) {
+            // A reconnect by another installation must not receive the old delete.
+        }
+        assertTrue(secondReceived.none { it is ChatDelete })
     }
 
     @Test

@@ -1,6 +1,6 @@
 package dev.trainchat.sync
 
-import dev.trainchat.chat.ChatTransport
+import dev.trainchat.chat.RoomTransport
 import dev.trainchat.proto.Message
 import dev.trainchat.proto.Ping
 import dev.trainchat.proto.PlaybackAction
@@ -27,7 +27,7 @@ import org.junit.Test
 @OptIn(ExperimentalCoroutinesApi::class)
 class SyncEngineTest {
 
-    private class FakeTransport : ChatTransport {
+    private class FakeTransport : RoomTransport {
         private val flow = MutableSharedFlow<Message>(extraBufferCapacity = 64)
         override val incoming = flow.asSharedFlow()
         val sent = mutableListOf<Message>()
@@ -117,6 +117,113 @@ class SyncEngineTest {
         )
         runCurrent()
         assertEquals(11L, engine.offsetMs())
+    }
+
+    @Test
+    fun `late pong beyond ttl does not update offset or counters`() = runTest {
+        var now = 1_000_000_000L
+        val transport = FakeTransport()
+        val engine = SyncEngine(
+            transport = transport,
+            scope = backgroundScope,
+            isHost = { false },
+            clockNanos = { now },
+        )
+        engine.start()
+        engine.setPlaybackActive(true)
+        runCurrent()
+        val ping = transport.sent.filterIsInstance<Ping>().first()
+
+        now += SyncEngine.PENDING_PING_TTL_NANOS + 1
+        transport.deliver(
+            Pong(
+                nonce = ping.nonce,
+                receivedAtNanos = ping.sentAtNanos - 30_000_000_000L,
+                sentAtNanos = ping.sentAtNanos - 30_000_000_000L,
+            ),
+        )
+        runCurrent()
+
+        assertNull(engine.offsetMs())
+        assertEquals(0, engine.sampleCount())
+        assertEquals(0, engine.pongCount.value)
+    }
+
+    @Test
+    fun `pong at ttl boundary and negative offset are accepted`() = runTest {
+        var now = 2_000_000_000L
+        val transport = FakeTransport()
+        val engine = SyncEngine(
+            transport = transport,
+            scope = backgroundScope,
+            isHost = { false },
+            clockNanos = { now },
+        )
+        engine.start()
+        engine.setPlaybackActive(true)
+        runCurrent()
+        val ping = transport.sent.filterIsInstance<Ping>().first()
+
+        now += SyncEngine.PENDING_PING_TTL_NANOS
+        val hostTime = ping.sentAtNanos + SyncEngine.PENDING_PING_TTL_NANOS / 2
+        transport.deliver(Pong(nonce = ping.nonce, receivedAtNanos = hostTime, sentAtNanos = hostTime))
+        runCurrent()
+
+        assertEquals(0L, engine.offsetMs())
+        assertEquals(1, engine.sampleCount())
+        assertEquals(1, engine.pongCount.value)
+
+        engine.stop()
+        now = 3_000_000_000L
+        val negativeTransport = FakeTransport()
+        val negativeEngine = SyncEngine(
+            transport = negativeTransport,
+            scope = backgroundScope,
+            isHost = { false },
+            clockNanos = { now },
+        )
+        negativeEngine.start()
+        negativeEngine.setPlaybackActive(true)
+        runCurrent()
+        val negativePing = negativeTransport.sent.filterIsInstance<Ping>().first()
+        now += 10_000_000L
+        val behindBy = 200_000_000L
+        negativeTransport.deliver(
+            Pong(
+                nonce = negativePing.nonce,
+                receivedAtNanos = negativePing.sentAtNanos - behindBy,
+                sentAtNanos = negativePing.sentAtNanos - behindBy,
+            ),
+        )
+        runCurrent()
+
+        assertEquals(-205L, negativeEngine.offsetMs())
+        assertEquals(1, negativeEngine.pongCount.value)
+    }
+
+    @Test
+    fun `pong timestamp arithmetic overflow is rejected`() = runTest {
+        var now = 4_000_000_000L
+        val transport = FakeTransport()
+        val engine = SyncEngine(
+            transport = transport,
+            scope = backgroundScope,
+            isHost = { false },
+            clockNanos = { now },
+        )
+        engine.start()
+        engine.setPlaybackActive(true)
+        runCurrent()
+        val ping = transport.sent.filterIsInstance<Ping>().first()
+        now += 1_000_000L
+        transport.deliver(
+            Pong(nonce = ping.nonce, receivedAtNanos = Long.MAX_VALUE, sentAtNanos = Long.MIN_VALUE),
+        )
+        runCurrent()
+
+        assertNull(engine.offsetMs())
+        assertEquals(0, engine.sampleCount())
+        assertEquals(0, engine.pongCount.value)
     }
 
     @Test

@@ -16,6 +16,7 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ApplicationProvider
@@ -329,6 +330,7 @@ class ScreensStateBranchesTest {
         }
         compose.onNodeWithText(str(R.string.home_now_watching)).assertIsDisplayed()
         compose.onNodeWithText("Матрица").assertIsDisplayed()
+        compose.onNodeWithText(str(R.string.common_watch)).performScrollTo()
         compose.onNodeWithText(str(R.string.common_watch)).performClick()
         assertTrue("watch click must propagate", watchClicked)
         compose.onNodeWithText(str(R.string.common_chat)).performClick()

@@ -34,8 +34,9 @@ import androidx.compose.ui.unit.dp
 import dev.trainchat.R
 import dev.trainchat.connect.ConnectionFailureKind
 import dev.trainchat.connect.ConnectionStatus
-import dev.trainchat.crypto.PairingPayload
-import dev.trainchat.net.WifiPermissions
+import dev.trainchat.di.UiPairingPayload
+import dev.trainchat.di.UiWifiPermissions
+import dev.trainchat.di.decodePairingCode
 import dev.trainchat.ui.components.TcScreenTopBar
 import dev.trainchat.ui.components.TcStatusPill
 import dev.trainchat.ui.join.JoinCameraDeniedCard
@@ -78,7 +79,7 @@ fun JoinRoomScreen(
     // saved-state Bundle система может записать на диск, и секрет переживёт процесс.
     var roomCode by remember { mutableStateOf("") }
     var showAdvanced by rememberSaveable { mutableStateOf(false) }
-    var lastPayload by remember { mutableStateOf<PairingPayload?>(null) }
+    var lastPayload by remember { mutableStateOf<UiPairingPayload?>(null) }
     // After rotation the remember-only payload is gone, but ConnectionManager
     // keeps the current one (without writing PSK into saved state). Use that
     // fallback only while the current entry attempt is active or failed, never
@@ -237,7 +238,7 @@ fun JoinRoomScreen(
                             scanError = null
                             // Проверяем разрешение вживую: пользователь мог выдать
                             // Wi-Fi в настройках, пока экран не пересоздавался.
-                            if (!WifiPermissions.allGranted(context)) {
+                            if (!UiWifiPermissions.allGranted(context)) {
                                 permissions.requestWifi()
                             } else {
                                 currentPayload?.let { connection.join(it) }
@@ -273,7 +274,7 @@ fun JoinRoomScreen(
                         modifier = Modifier.scrollIntoViewOnFocus(codeRequester),
                         onChange = { roomCode = it },
                         onJoin = {
-                            runCatching { PairingPayload.decode(roomCode.trim()) }
+                            runCatching { decodePairingCode(roomCode.trim()) }
                                 .onSuccess {
                                     lastPayload = it
                                     scanError = null

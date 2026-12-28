@@ -4,8 +4,11 @@ import dev.trainchat.model.ChatMessage
 import dev.trainchat.model.MessageStatus
 import dev.trainchat.model.hasIncompleteImage
 
-internal class PagedMemoryStore : PagedMessageStore {
+internal class PagedMemoryStore :
+    PagedMessageStore,
+    PendingDeleteStore {
     val rooms = mutableMapOf<String, MutableList<ChatMessage>>()
+    private val pendingDeleteQueue = mutableListOf<PendingDeleteIntent>()
     var openOutcome: HistoryLoad? = null
     var openHasOlder: Boolean? = null
     var olderOutcome: HistoryLoad? = null
@@ -15,6 +18,7 @@ internal class PagedMemoryStore : PagedMessageStore {
     var failClear = false
     var failPending = false
     var failClearPending = false
+    var failRememberPendingDelete = false
     var storedReadTargets: List<Pair<String, String>> = emptyList()
     var unreadCountResult: Int? = null
     var pending: PendingChanges? = null
@@ -92,6 +96,18 @@ internal class PagedMemoryStore : PagedMessageStore {
         records(roomId).removeAll { it.id in ids }
         return true
     }
+
+    override fun rememberPendingDelete(intent: PendingDeleteIntent): Boolean {
+        if (failRememberPendingDelete) return false
+        val existing = pendingDeleteQueue.firstOrNull { it.roomId == intent.roomId && it.messageId == intent.messageId }
+        if (existing != null) return existing == intent
+        pendingDeleteQueue += intent
+        return true
+    }
+
+    override fun pendingDeleteIntents(): List<PendingDeleteIntent> = pendingDeleteQueue.toList()
+
+    override fun completePendingDelete(intent: PendingDeleteIntent): Boolean = pendingDeleteQueue.removeAll { it == intent }
 
     override fun markAllRead(roomId: String): Boolean {
         onMarkAllRead?.invoke()

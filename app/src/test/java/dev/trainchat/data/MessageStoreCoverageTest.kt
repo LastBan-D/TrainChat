@@ -1,6 +1,7 @@
 package dev.trainchat.data
 
 import dev.trainchat.chat.HistoryLoad
+import dev.trainchat.chat.PendingDeleteIntent
 import dev.trainchat.diag.DiagnosticsLog
 import dev.trainchat.model.ChatMessage
 import dev.trainchat.model.MessageStatus
@@ -8,12 +9,14 @@ import java.io.File
 import java.security.MessageDigest
 import java.security.UnrecoverableKeyException
 import javax.crypto.AEADBadTagException
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -372,6 +375,142 @@ class MessageStoreCoverageTest {
     }
 
     @Test
+    fun `pending delete intent survives reopen and is removed only after local commit`() {
+        val cipher = FakeCipher()
+        val store = store(cipher, boundedDir = roomDirectory)
+        val intent = PendingDeleteIntent(
+            roomId = "room-a",
+            messageId = "message-1",
+            recipientKey = "guest-a|signing-key",
+            signingRoomId = "full-room-signing-id",
+        )
+
+        assertTrue(store.rememberPendingDelete(intent))
+        val intentFile = roomDirectory.listFiles().orEmpty().single { it.name.startsWith("delete-intent-") }
+        assertFalse(intentFile.name.contains(intent.messageId))
+        assertEquals(listOf(intent), store(cipher, boundedDir = roomDirectory).pendingDeleteIntents())
+        assertTrue(store.completePendingDelete(intent))
+        assertEquals(emptyList<PendingDeleteIntent>(), store(cipher, boundedDir = roomDirectory).pendingDeleteIntents())
+    }
+
+    @Test
+    fun `delete outbox preserves original ownership on duplicate and conflicting operations`() {
+        val store = store()
+        val intent = PendingDeleteIntent("room-a", "message-1", "original-peer", "signing-room")
+        val conflict = intent.copy(recipientKey = "replacement-peer")
+
+        assertTrue(store.completePendingDelete(intent))
+        assertTrue(store.rememberPendingDelete(intent))
+        assertTrue(store.rememberPendingDelete(intent))
+        assertFalse(store.rememberPendingDelete(conflict))
+        assertFalse(store.completePendingDelete(conflict))
+        assertEquals(listOf(intent), store.pendingDeleteIntents())
+        assertTrue(store.completePendingDelete(intent))
+    }
+
+    @Test
+    fun `delete outbox rejects incomplete records and reports unavailable storage`() {
+        val cipher = FakeCipher()
+        val store = store(cipher, boundedDir = roomDirectory)
+        val intent = PendingDeleteIntent("room-a", "message-1", "original-peer", "signing-room")
+
+        assertEquals(emptyList<PendingDeleteIntent>(), store.pendingDeleteIntents())
+        for (invalid in listOf(
+            intent.copy(roomId = ""),
+            intent.copy(messageId = ""),
+            intent.copy(recipientKey = ""),
+            intent.copy(signingRoomId = ""),
+        )) {
+            assertFalse(store.rememberPendingDelete(invalid))
+        }
+        cipher.failEncrypt = true
+        assertFalse(store.rememberPendingDelete(intent))
+        cipher.failEncrypt = false
+        assertTrue(store.rememberPendingDelete(intent))
+        assertNull(store(cipher, boundedDir = roomDirectory, listFiles = { null }).pendingDeleteIntents())
+
+        cipher.failDecryptWith = IllegalStateException("store unavailable")
+        assertNull(store.pendingDeleteIntents())
+        assertFalse(store.completePendingDelete(intent))
+        cipher.failDecryptWith = null
+        assertEquals(listOf(intent), store.pendingDeleteIntents())
+    }
+
+    @Test
+    fun `delete outbox refuses to create entries under a regular file`() {
+        val directory = folder.newFile("unavailable")
+        val store = store(boundedDir = directory)
+        val intent = PendingDeleteIntent("room-a", "message-1", "original-peer", "signing-room")
+
+        assertFalse(store.rememberPendingDelete(intent))
+        assertNull(store.pendingDeleteIntents())
+    }
+
+    @Test
+    fun `delete outbox propagates cancellation without dropping the durable intent`() {
+        val cipher = FakeCipher()
+        val store = store(cipher, boundedDir = roomDirectory)
+        val intent = PendingDeleteIntent("room-a", "message-1", "original-peer", "signing-room")
+        assertTrue(store.rememberPendingDelete(intent))
+
+        cipher.failDecryptWith = CancellationException("cancelled")
+        assertThrows(CancellationException::class.java) { store.rememberPendingDelete(intent) }
+        assertThrows(CancellationException::class.java) { store.pendingDeleteIntents() }
+        assertThrows(CancellationException::class.java) { store.completePendingDelete(intent) }
+        cipher.failDecryptWith = null
+        assertEquals(listOf(intent), store.pendingDeleteIntents())
+    }
+
+    @Test
+    fun `delete outbox recovers staging copy and rejects corrupt or misbound records`() {
+        val cipher = FakeCipher()
+        val store = store(cipher, boundedDir = roomDirectory)
+        val intent = PendingDeleteIntent("room-a", "message-1", "original-peer", "signing-room")
+        assertTrue(store.rememberPendingDelete(intent))
+        val target = roomDirectory.listFiles().orEmpty().single()
+        val staged = File(roomDirectory, "${target.name}.tmp")
+        assertTrue(target.renameTo(staged))
+        assertEquals(listOf(intent), store.pendingDeleteIntents())
+        assertFalse(staged.exists())
+
+        val record = mapOf(
+            "roomId" to intent.roomId,
+            "messageId" to intent.messageId,
+            "recipientKey" to intent.recipientKey,
+            "signingRoomId" to intent.signingRoomId,
+        )
+        for (invalid in listOf(
+            "{",
+            json.encodeToString(record).dropLast(1) + ""","schemaVersion":2}""",
+            json.encodeToString(record + ("messageId" to "wrong-id")),
+        )) {
+            target.writeBytes(cipher.encryptArtifact(target.name, invalid.toByteArray()))
+            assertNull(store.pendingDeleteIntents())
+            assertTrue(File(roomDirectory, "${target.name}.bak").delete())
+        }
+    }
+
+    @Test
+    fun `key reset clears pending deletes and their sidecars`() {
+        val cipher = FakeCipher()
+        val store = store(cipher, boundedDir = roomDirectory)
+        val intent = PendingDeleteIntent("room-a", "message-1", "original-peer", "signing-room")
+        assertTrue(store.save("room-a", listOf(message("seed"))))
+        assertTrue(store.rememberPendingDelete(intent))
+        val target = roomDirectory.listFiles().orEmpty().single { it.name.startsWith("delete-intent-") }
+        val staged = File(roomDirectory, "${target.name}.tmp")
+        target.copyTo(staged)
+
+        cipher.failDecryptWith = UnrecoverableKeyException("key invalidated")
+        assertEquals(HistoryLoad.Error, store.loadOutcome("room-a"))
+        assertTrue(store.clear())
+        assertEquals(1, cipher.resetKeyCalls)
+        assertFalse(target.exists())
+        assertFalse(staged.exists())
+        assertEquals(emptyList<PendingDeleteIntent>(), store.pendingDeleteIntents())
+    }
+
+    @Test
     fun `non bounded mark all read skips mine system incomplete and already read`() {
         val store = store()
         val messages = listOf(
@@ -519,7 +658,7 @@ class MessageStoreCoverageTest {
 
         assertFalse(store(cipher).savePending("room-a", listOf(message("p"))))
         assertFalse(File(folder.root, "history-${digest("room-a")}.pending.enc").exists())
-        assertTrue(DiagnosticsLog.asText().contains("не удалось сохранить комнату room-a"))
+        assertTrue(DiagnosticsLog.asText().contains("не удалось сохранить комнату (AEADBadTagException)"))
     }
 
     @Test
@@ -531,9 +670,10 @@ class MessageStoreCoverageTest {
             assertFalse(store.save("room-a", listOf(message("m$attempt"))))
         }
 
-        val saveLines = DiagnosticsLog.entries.value.filter { it.contains("не удалось сохранить комнату room-a") }
+        val saveLines = DiagnosticsLog.entries.value.filter { it.contains("не удалось сохранить комнату") }
         assertEquals(1, saveLines.size)
         assertTrue(saveLines.single().contains("AEADBadTagException"))
+        assertFalse(saveLines.single().contains("room-a"))
     }
 
     private fun encodeStored(

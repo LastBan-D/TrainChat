@@ -780,6 +780,58 @@ class ChatPersistenceTest {
     }
 
     @Test
+    fun `pending append and read allow receipt snapshots before publication`() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(dispatcher)
+        try {
+            val store = SwitchableRoomStore()
+            store.failingRooms += "room-a"
+            val transport = FakeTransport()
+            val repository = ChatRepository(
+                transport = transport,
+                scope = backgroundScope,
+                store = store,
+                storageDispatcher = dispatcher,
+            )
+            repository.start()
+            repository.switchRoom("room-a")
+            repository.activateRoom()
+            runCurrent()
+            val observed = mutableListOf<MessageStatus?>()
+            store.beforePendingWrite = {
+                runBlocking {
+                    kotlinx.coroutines.withTimeout(2_000) { repository.resendReadReceipts() }
+                }
+                observed += repository.messages.value.firstOrNull()?.status
+            }
+            transport.deliver(ChatMessageWire(id = "incoming", text = "one", sentAtMillis = 1L, senderId = "peer"))
+            runCurrent()
+            repository.markRead()
+            assertEquals(listOf(null, MessageStatus.Delivered), observed)
+            assertEquals(MessageStatus.Read, repository.messages.value.single().status)
+        } finally {
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test
+    fun `cancelled storage releases writer and state locks in order`() = runTest {
+        val lock = HistoryStateLock()
+        val writing = launch {
+            lock.withLock {
+                lock.duringStorage { kotlinx.coroutines.awaitCancellation() }
+            }
+        }
+        runCurrent()
+        val next = async { lock.withLock { 42 } }
+        runCurrent()
+        assertFalse(next.isCompleted)
+        assertTrue(lock.snapshot { true })
+        writing.cancelAndJoin()
+        assertEquals(42, next.await())
+    }
+
+    @Test
     fun `failed pending write rejects outgoing and incoming and keeps original history`() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         kotlinx.coroutines.Dispatchers.setMain(dispatcher)
@@ -924,6 +976,7 @@ class ChatPersistenceTest {
                 isConnected = { true },
                 persistDebounceMs = 100,
                 storageDispatcher = dispatcher,
+                currentPeerKey = { "guest|peer-key" },
             )
             repository.start()
             repository.switchRoom("room-a")
@@ -985,6 +1038,7 @@ class ChatPersistenceTest {
                         isMine = true,
                         status = MessageStatus.Sent,
                         senderId = "local",
+                        recipientKey = "guest|peer-key",
                     ),
                 ),
             )
@@ -996,6 +1050,7 @@ class ChatPersistenceTest {
                 isConnected = { true },
                 persistDebounceMs = 100,
                 storageDispatcher = dispatcher,
+                currentPeerKey = { "guest|peer-key" },
             )
             repository.start()
             repository.switchRoom("room-a")
@@ -1025,12 +1080,16 @@ class ChatPersistenceTest {
         }
     }
 
-    private class SwitchableRoomStore : dev.trainchat.chat.MessageStore {
+    private class SwitchableRoomStore :
+        dev.trainchat.chat.MessageStore,
+        dev.trainchat.chat.PendingDeleteStore {
         val rooms = mutableMapOf<String, List<ChatMessage>>()
         val pending = mutableMapOf<String, List<ChatMessage>>()
         val failingRooms = mutableSetOf<String>()
+        var beforePendingWrite: () -> Unit = {}
         var failPendingWrites = false
         var baseSaves = 0
+        private val pendingDeletes = mutableListOf<dev.trainchat.chat.PendingDeleteIntent>()
 
         fun seed(room: String, messages: List<ChatMessage>) {
             rooms[room] = messages
@@ -1056,6 +1115,7 @@ class ChatPersistenceTest {
         override fun loadPending(roomId: String): List<ChatMessage>? = pending[roomId].orEmpty()
 
         override fun savePending(roomId: String, messages: List<ChatMessage>): Boolean {
+            beforePendingWrite()
             if (failPendingWrites) return false
             pending[roomId] = messages
             return true
@@ -1069,8 +1129,18 @@ class ChatPersistenceTest {
         override fun clear(): Boolean {
             rooms.clear()
             pending.clear()
+            pendingDeletes.clear()
             return true
         }
+
+        override fun rememberPendingDelete(intent: dev.trainchat.chat.PendingDeleteIntent): Boolean {
+            if (intent !in pendingDeletes) pendingDeletes += intent
+            return true
+        }
+
+        override fun pendingDeleteIntents(): List<dev.trainchat.chat.PendingDeleteIntent> = pendingDeletes.toList()
+
+        override fun completePendingDelete(intent: dev.trainchat.chat.PendingDeleteIntent): Boolean = pendingDeletes.remove(intent)
     }
 
     /** Имитация одного history.enc: файл принадлежит только одной комнате. */

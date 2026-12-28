@@ -83,6 +83,9 @@ internal class HistoryPersistence(
          * be discarded.
          */
         fun onHistoryRevisionChanged() {}
+
+        /** Current repository history revision; read while [withStateLock] is held. */
+        fun currentHistoryRevision(): Long = 0L
     }
 
     private val _issue = MutableStateFlow<HistoryIssue?>(null)
@@ -178,8 +181,11 @@ internal class HistoryPersistence(
         revivedIds: Set<String> = emptySet(),
         markReadIds: Set<String>? = null,
         upserts: List<ChatMessage> = emptyList(),
+        requirePending: Boolean = false,
     ): Boolean {
-        if (!isPendingMode()) return true
+        // A concurrent flush can close the overlay before we even enter this
+        // method. A committing writer must then retry against the paged store.
+        if (!isPendingMode()) return !requirePending
         val messageStore = store ?: return true
         return withContext(storageDispatcher) {
             mutex.withLock {
@@ -857,12 +863,12 @@ internal class HistoryPersistence(
             val merged = withContext(Dispatchers.Main.immediate) {
                 host.withStateLock {
                     if (generation != this@HistoryPersistence.generation || roomId != room) return@withStateLock null
-                    // Re-read the fresh overlay under the state lock without the
-                    // history mutex: concurrent commits that observed pending mode
-                    // have already finished writing it, and this publication must not
-                    // publish a stale pendingChanges snapshot or drop tombstones.
+                    // Re-read the fresh overlay under the state lock and the history
+                    // mutex: concurrent commits that observed pending mode have already
+                    // finished writing it, and post-publication settle uses the same
+                    // mutex so this publication cannot publish a stale overlay.
                     val prepared = withContext(storageDispatcher) {
-                        prepareActivation(messageStore, paged, room, outcome)
+                        mutex.withLock { prepareActivation(messageStore, paged, room, outcome) }
                     }
                     if (generation != this@HistoryPersistence.generation || roomId != room) return@withStateLock null
                     val freshPending = prepared.pending
@@ -927,11 +933,18 @@ internal class HistoryPersistence(
                 storeClearJob?.join()
                 bestEffort {
                     withContext(Dispatchers.Main.immediate) {
-                        host.withStateLock {
-                            if (generation != this@HistoryPersistence.generation || roomId != room || !mayPersistHistory()) {
-                                return@withStateLock
+                        val expectedRevision = host.withStateLock {
+                            if (generation != this@HistoryPersistence.generation ||
+                                roomId != room ||
+                                !mayPersistHistory()
+                            ) {
+                                null
+                            } else {
+                                host.currentHistoryRevision()
                             }
-                            settlePagedPending(paged, messageStore, room, generation)
+                        }
+                        if (expectedRevision != null) {
+                            settlePagedPending(paged, messageStore, room, generation, expectedRevision)
                         }
                     }
                 }
@@ -1309,16 +1322,11 @@ internal class HistoryPersistence(
                 if (paged != null) {
                     bestEffort {
                         withContext(Dispatchers.Main.immediate) {
-                            host.withStateLock {
-                                if (generation != this@HistoryPersistence.generation || roomId != room) return@withStateLock
-                                if (!mayPersistHistory()) return@withStateLock
-                                // Пока ждали лок, могло прийти новое сообщение: старый
-                                // снапшот не должен затереть более свежий (его запишет
-                                // следующий debounce / ближайший flush).
-                                if (snapshot != messages.value) return@withStateLock
-                                if (migrationPending || pendingActive) {
-                                    settlePagedPending(paged, messageStore, room, generation)
-                                }
+                            val expectedRevision = host.withStateLock {
+                                capturePagedFlushRevision(generation, room, snapshot)
+                            }
+                            if (expectedRevision != null) {
+                                settlePagedPending(paged, messageStore, room, generation, expectedRevision)
                             }
                         }
                     }
@@ -1365,14 +1373,11 @@ internal class HistoryPersistence(
             if (paged != null) {
                 if (!migrationPending && !pendingActive) return@withContext
                 withContext(Dispatchers.Main.immediate) {
-                    host.withStateLock {
-                        if (generation != this@HistoryPersistence.generation) return@withStateLock
-                        if (roomId != room || !mayPersistHistory()) return@withStateLock
-                        if (!migrationPending && !pendingActive) return@withStateLock
-                        // Пока ждали лок, могло прийти новое сообщение: старый
-                        // снапшот не должен затереть более свежий.
-                        if (snapshot != messages.value) return@withStateLock
-                        settlePagedPending(paged, messageStore, room, generation)
+                    val expectedRevision = host.withStateLock {
+                        capturePagedFlushRevision(generation, room, snapshot)
+                    }
+                    if (expectedRevision != null) {
+                        settlePagedPending(paged, messageStore, room, generation, expectedRevision)
                     }
                 }
             } else {
@@ -1389,8 +1394,26 @@ internal class HistoryPersistence(
     }
 
     /**
+     * Snapshot/generation check performed under the state lock immediately before
+     * paged settle. Returns the revision observed under the state lock, or null when
+     * settle must be skipped. A newer message that arrived while waiting for the lock
+     * must not be overwritten by the old snapshot; its own commit will flush it later.
+     */
+    private fun capturePagedFlushRevision(
+        generation: Int,
+        room: String,
+        snapshot: List<ChatMessage>,
+    ): Long? {
+        if (generation != this.generation || roomId != room || !mayPersistHistory()) return null
+        if (snapshot != messages.value || (!migrationPending && !pendingActive)) return null
+        return host.currentHistoryRevision()
+    }
+
+    /**
      * Post-publication/background pending maintenance for a paged room.
-     * Caller must hold the state lock (and be on Main for publication callbacks).
+     * Storage I/O runs under the history mutex outside the state lock; publication
+     * takes the state lock briefly and re-checks generation, room and revision so a
+     * commit in the gap cannot be overwritten by a stale settled page.
      */
     @Suppress("CyclomaticComplexMethod", "LongMethod")
     private suspend fun settlePagedPending(
@@ -1398,9 +1421,11 @@ internal class HistoryPersistence(
         messageStore: MessageStore,
         room: String,
         generation: Int,
+        expectedRevision: Long,
     ) {
         if (generation != this.generation || roomId != room || !mayPersistHistory()) return
         var publication: PagedPublication? = null
+        var flushed = false
         withContext(storageDispatcher) {
             mutex.withLock {
                 if (generation != this@HistoryPersistence.generation || roomId != room || !mayPersistHistory()) return@withLock
@@ -1436,7 +1461,7 @@ internal class HistoryPersistence(
                     loadFailed = false
                     // A successful migration makes the overlay applicable to the
                     // new store: flush it instead of leaving it for an unknown later retry.
-                    flushPagedPendingLocked(paged, messageStore, room, generation, freshPending)
+                    flushed = flushPagedPendingLocked(paged, messageStore, room, generation, freshPending)
                     publication = settled
                 } else {
                     when {
@@ -1445,26 +1470,29 @@ internal class HistoryPersistence(
                             _issue.value = HistoryIssue.Save
                         }
                         pendingHasChanges(freshPending) -> {
-                            flushPagedPendingLocked(paged, messageStore, room, generation, freshPending)
+                            flushed = flushPagedPendingLocked(paged, messageStore, room, generation, freshPending)
                         }
                         else -> pendingActive = false
                     }
                 }
             }
         }
-        val settledPublication = publication
-        if (settledPublication != null &&
-            generation == this@HistoryPersistence.generation &&
-            roomId == room
-        ) {
-            host.onPagedHistoryLoaded(
-                loaded = settledPublication.messages,
-                oldestCursor = settledPublication.oldestCursor,
-                hasOlder = settledPublication.hasOlder,
-                totalCount = settledPublication.totalCount,
-                unreadCount = settledPublication.unreadCount,
-            )
-            host.onHistoryRevisionChanged()
+        withContext(Dispatchers.Main.immediate) {
+            host.withStateLock {
+                if (generation == this@HistoryPersistence.generation && roomId == room) {
+                    val settledPublication = publication
+                    if (settledPublication != null && host.currentHistoryRevision() == expectedRevision) {
+                        host.onPagedHistoryLoaded(
+                            loaded = settledPublication.messages,
+                            oldestCursor = settledPublication.oldestCursor,
+                            hasOlder = settledPublication.hasOlder,
+                            totalCount = settledPublication.totalCount,
+                            unreadCount = settledPublication.unreadCount,
+                        )
+                    }
+                    if (flushed || settledPublication != null) host.onHistoryRevisionChanged()
+                }
+            }
         }
     }
 
@@ -1475,13 +1503,13 @@ internal class HistoryPersistence(
         room: String,
         generation: Int,
         pendingOverride: PendingChanges? = null,
-    ) {
-        if (generation != this.generation || roomId != room || !mayPersistHistory()) return
+    ): Boolean {
+        if (generation != this.generation || roomId != room || !mayPersistHistory()) return false
         val pending = pendingOverride ?: loadPendingSafe(messageStore, room)
         if (pending == null) {
             pendingActive = true
             _issue.value = HistoryIssue.Save
-            return
+            return false
         }
         // A room-wide read applies to rows already stored in the room, before the pending
         // overlay is written: records accepted after the read action must remain unread.
@@ -1498,15 +1526,15 @@ internal class HistoryPersistence(
             if (clearPendingSafe(messageStore, room)) {
                 pendingActive = false
                 _issue.compareAndSet(HistoryIssue.Save, null)
-                host.onHistoryRevisionChanged()
-            } else {
-                pendingActive = true
-                _issue.value = HistoryIssue.Save
+                return true
             }
+            pendingActive = true
+            _issue.value = HistoryIssue.Save
         } else {
             pendingActive = true
             _issue.value = HistoryIssue.Save
         }
+        return false
     }
 
     /** Retry a failed legacy import from its authenticated source without writing a partial page over it. */
@@ -1531,24 +1559,28 @@ internal class HistoryPersistence(
         return loaded
     }
 
-    /** Полная очистка истории (файл на диске тоже). */
-    fun clear() {
-        // Устаревшая загрузка, начатая до очистки, не должна вернуть историю.
-        generation += 1
-        loadJob?.cancel()
-        loadJob = null
-        suppressPersist = false
-        loadFailed = false
-        pendingActive = false
-        migrationPending = false
-        roomLoaded = false
-        // Файл удалён, но комната остаётся активной: иначе после «Очистить
-        // историю» при живом соединении новые сообщения жили бы только
-        // в памяти (повторного Connected не будет, activateRoom не позовут).
-        roomActive = isConnected()
-        val generation = generation
-        host.onHistoryCleared()
-        scheduleClear(generation)
+    /** Полная очистка истории (файл на диске тоже), упорядоченная со сменой комнаты. */
+    suspend fun clear() {
+        switchMutex.withLock {
+            host.withStateLock {
+                // Устаревшая загрузка, начатая до очистки, не должна вернуть историю.
+                generation += 1
+                loadJob?.cancel()
+                loadJob = null
+                suppressPersist = false
+                loadFailed = false
+                pendingActive = false
+                migrationPending = false
+                roomLoaded = false
+                // Файл удалён, но комната остаётся активной: иначе после «Очистить
+                // историю» при живом соединении новые сообщения жили бы только
+                // в памяти (повторного Connected не будет, activateRoom не позовут).
+                roomActive = isConnected()
+                val generation = generation
+                host.onHistoryCleared()
+                scheduleClear(generation)
+            }
+        }
     }
 
     suspend fun retryClear() {

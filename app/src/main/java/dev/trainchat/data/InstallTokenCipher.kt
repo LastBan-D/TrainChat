@@ -12,7 +12,10 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
-/** AES-GCM wrapper for the install-wide reconnect secret. */
+/**
+ * AES-GCM wrapper for the install-wide reconnect secret. This uses its own key alias,
+ * string prefix, and install-token AAD; it is deliberately not the room-history file format.
+ */
 internal object InstallTokenCipher {
     private const val KEY_ALIAS = "trainchat_install_token"
     private const val PREFIX = "v1:"

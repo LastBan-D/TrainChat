@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Looper
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.LifecycleRegistry
 import androidx.lifecycle.ProcessLifecycleOwner
 import androidx.media3.common.MediaItem
 import androidx.test.core.app.ApplicationProvider
@@ -23,6 +24,7 @@ import kotlinx.coroutines.test.TestCoroutineScheduler
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import org.junit.After
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -153,5 +155,37 @@ class BackgroundPauseExtraCoverageTest {
         } finally {
             owner.lifecycle.removeObserver(observer)
         }
+    }
+
+    @Test
+    fun `graph lifecycle reset and restart leave one observer for each stop action`() {
+        val owner = object : androidx.lifecycle.LifecycleOwner {
+            val registry = LifecycleRegistry(this)
+            override val lifecycle: Lifecycle get() = registry
+        }
+        owner.registry.handleLifecycleEvent(Lifecycle.Event.ON_CREATE)
+        owner.registry.handleLifecycleEvent(Lifecycle.Event.ON_START)
+        var backgroundChecks = 0
+        var joinRejections = 0
+        val backgroundPause = BackgroundPauseController(
+            sync = engine(),
+            player = { null },
+            settingEnabled = {
+                backgroundChecks += 1
+                true
+            },
+            lifecycle = owner.registry,
+        )
+        val bindings = AppLifecycleBindings(owner.registry, backgroundPause) { joinRejections += 1 }
+
+        bindings.start()
+        bindings.stop()
+        bindings.start()
+        backgroundChecks = 0
+        owner.registry.handleLifecycleEvent(Lifecycle.Event.ON_STOP)
+
+        assertEquals(1, backgroundChecks)
+        assertEquals(1, joinRejections)
+        bindings.stop()
     }
 }

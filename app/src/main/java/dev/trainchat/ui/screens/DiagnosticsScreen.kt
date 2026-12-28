@@ -34,14 +34,12 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import dev.trainchat.R
-import dev.trainchat.data.SettingsStore
 import dev.trainchat.di.appGraph
+import dev.trainchat.di.localInterfaceCount as readLocalInterfaceCount
+import dev.trainchat.di.uiAudioOffsetMs
 import dev.trainchat.diag.DiagnosticsLog
-import dev.trainchat.net.LocalAddresses
 import dev.trainchat.ui.components.connectionPresentation
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -76,7 +74,7 @@ fun DiagnosticsScreen(onBack: () -> Unit) {
     LaunchedEffect(lifecycle) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             while (true) {
-                localInterfaceCount = withContext(Dispatchers.IO) { LocalAddresses.entries().size }
+                localInterfaceCount = readLocalInterfaceCount()
                 delay(5_000)
             }
         }
@@ -124,7 +122,7 @@ fun DiagnosticsScreen(onBack: () -> Unit) {
                     stringResource(R.string.diag_row_unread) to unread.toString(),
                     stringResource(R.string.diag_row_audio_offset) to stringResource(
                         R.string.format_milliseconds,
-                        SettingsStore.audioOffsetMs,
+                        uiAudioOffsetMs,
                     ),
                 ),
             )

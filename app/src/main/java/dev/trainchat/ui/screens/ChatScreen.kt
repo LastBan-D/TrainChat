@@ -144,22 +144,14 @@ fun ChatScreen(
     }
 }
 
-private val chatDayFormat = SimpleDateFormat("yyyyMMdd", Locale.US)
-
-private fun sameDay(first: Long, second: Long): Boolean = chatDayFormat.format(Date(first)) == chatDayFormat.format(Date(second))
-
 @Composable
-private fun chatDateLabel(millis: Long): String {
-    val today = chatDayFormat.format(Date())
-    val day = chatDayFormat.format(Date(millis))
-    return when (day) {
-        today -> stringResource(R.string.chat_date_today)
-        chatDayFormat.format(Date(System.currentTimeMillis() - 86_400_000L)) ->
-            stringResource(R.string.chat_date_yesterday)
+private fun chatDateLabel(millis: Long): String = when (chatRelativeDay(millis, System.currentTimeMillis())) {
+    ChatRelativeDay.Today -> stringResource(R.string.chat_date_today)
+    ChatRelativeDay.Yesterday -> stringResource(R.string.chat_date_yesterday)
+    ChatRelativeDay.Other -> {
         // Локаль берём из конфигурации: Locale.getDefault() в composable
-        // не наблюдается Compose и даёт устаревший язык до перезапуска
-        // (lint: NonObservableLocale).
-        else -> SimpleDateFormat("d MMMM yyyy", LocalConfiguration.current.locales[0])
+        // не наблюдается Compose и даёт устаревший язык до перезапуска.
+        SimpleDateFormat("d MMMM yyyy", LocalConfiguration.current.locales[0])
             .format(Date(millis))
     }
 }
@@ -762,7 +754,7 @@ private fun ChatEditor.ChatHistory(
         }
         itemsIndexed(messages, key = { _, message -> message.id }) { index, message ->
             val previous = messages.getOrNull(index - 1)
-            if (previous == null || !sameDay(previous.sentAtMillis, message.sentAtMillis)) {
+            if (previous == null || !sameChatDay(previous.sentAtMillis, message.sentAtMillis)) {
                 Text(
                     text = chatDateLabel(message.sentAtMillis),
                     modifier = Modifier

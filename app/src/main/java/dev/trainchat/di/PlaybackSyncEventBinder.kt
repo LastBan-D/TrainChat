@@ -1,4 +1,4 @@
-package dev.trainchat.ui.player
+package dev.trainchat.di
 
 import androidx.annotation.OptIn
 import androidx.media3.common.Player
@@ -139,7 +139,7 @@ internal suspend fun bindPlaybackSyncEvents(
             reason: Int,
         ) {
             if (!isActivePlayer()) return
-            if (reason != SEEK_DISCONTINUITY) return
+            if (reason != Player.DISCONTINUITY_REASON_SEEK) return
             when (playbackSeekRoute(connection.isHost)) {
                 PlaybackSeekRoute.HostAnchor -> {
                     DiagnosticsLog.add("хост: перемотка → ${newPosition.positionMs} мс")
@@ -172,8 +172,6 @@ internal suspend fun bindPlaybackSyncEvents(
         sync.clearLocalPauseHold()
     }
 }
-
-private const val SEEK_DISCONTINUITY = 1
 
 /** Keeps a local pause in effect while the request is in flight and until the host confirms it. */
 internal class GuestLocalPauseDispatcher(

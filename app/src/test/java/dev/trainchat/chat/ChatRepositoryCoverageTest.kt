@@ -38,18 +38,27 @@ import org.junit.Test
 
 /** Targets repository validation, failure rollback, paging guards and ack filtering. */
 @OptIn(ExperimentalCoroutinesApi::class)
+@Suppress("LargeClass") // Tests share controllable repository, transport and storage fixtures.
 class ChatRepositoryCoverageTest {
 
-    private class TestTransport : RoomTransport {
+    private class TestTransport :
+        RoomTransport,
+        PeerTargetedRoomTransport {
         private val events = MutableSharedFlow<RoomIncomingEvent>(extraBufferCapacity = 256)
         override val incomingEvents: Flow<RoomIncomingEvent> = events.asSharedFlow()
         override val incoming: Flow<Message> = incomingEvents.map { it.message }
         val sent = CopyOnWriteArrayList<Message>()
+        val targetedSends = CopyOnWriteArrayList<Pair<String, Message>>()
         var onSend: (suspend (Message) -> Unit)? = null
 
         override suspend fun send(message: Message) {
             sent += message
             onSend?.invoke(message)
+        }
+
+        override suspend fun sendToPeer(message: Message, recipientKey: String) {
+            targetedSends += recipientKey to message
+            send(message)
         }
 
         suspend fun deliver(message: Message) {
@@ -843,9 +852,9 @@ class ChatRepositoryCoverageTest {
     @Test
     fun `delete of inactive room still removes record from original room`() = runTest {
         val store = PagedMemoryStore().apply {
-            rooms["room-a"] = mutableListOf(seed("m1", isMine = true))
+            rooms["room-a"] = mutableListOf(seed("m1", isMine = true, recipientKey = "guest|peer-key"))
         }
-        val f = fixture(store = store)
+        val f = fixture(store = store, peerKey = "guest|peer-key")
         try {
             f.startRoom()
             f.transport.onSend = { message ->
@@ -866,9 +875,9 @@ class ChatRepositoryCoverageTest {
     @Test
     fun `delete during clear of active room removes message from window`() = runTest {
         val store = PagedMemoryStore().apply {
-            rooms["room-a"] = mutableListOf(seed("m1", isMine = true))
+            rooms["room-a"] = mutableListOf(seed("m1", isMine = true, recipientKey = "guest|peer-key"))
         }
-        val f = fixture(store = store)
+        val f = fixture(store = store, peerKey = "guest|peer-key")
         try {
             f.startRoom()
             f.transport.onSend = { message ->
@@ -890,15 +899,235 @@ class ChatRepositoryCoverageTest {
     @Test
     fun `delete failed transport send leaves message intact`() = runTest {
         val store = PagedMemoryStore().apply {
-            rooms["room-a"] = mutableListOf(seed("m1", isMine = true))
+            rooms["room-a"] = mutableListOf(seed("m1", isMine = true, recipientKey = "guest|peer-key"))
         }
-        val f = fixture(store = store)
+        val f = fixture(store = store, peerKey = "guest|peer-key")
         try {
             f.startRoom()
             f.transport.onSend = { if (it is ChatDelete) error("send failed") }
 
             assertFalse(f.repository.delete("m1"))
             assertNotNull(f.repository.messages.value.firstOrNull { it.id == "m1" })
+        } finally {
+            f.dispose()
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test
+    fun `delete requires durable intent before sending any peer frame`() = runTest {
+        val store = PagedMemoryStore().apply {
+            rooms["room-a"] = mutableListOf(seed("m1", isMine = true, recipientKey = "guest|peer-key"))
+            failRememberPendingDelete = true
+        }
+        val f = fixture(store = store, peerKey = "guest|peer-key")
+        try {
+            f.startRoom()
+
+            assertFalse(f.repository.delete("m1"))
+            assertTrue(f.transport.sent.none { it is ChatDelete })
+            assertNotNull(f.repository.messages.value.firstOrNull { it.id == "m1" })
+        } finally {
+            f.dispose()
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test
+    fun `delete retry waits for the original peer after local commit failure`() = runTest {
+        val originalRecipient = "guest-a|peer-key-a"
+        val replacementRecipient = "guest-b|peer-key-b"
+        val store = PagedMemoryStore().apply {
+            rooms["room-a"] = mutableListOf(seed("m1", isMine = true, recipientKey = originalRecipient))
+        }
+        val f = fixture(store = store, peerKey = originalRecipient)
+        try {
+            f.startRoom()
+            f.transport.onSend = { message ->
+                if (message is ChatDelete && f.transport.targetedSends.size == 1) store.failWrites = true
+            }
+
+            assertFalse(f.repository.delete("m1"))
+            assertNotNull(f.repository.messages.value.firstOrNull { it.id == "m1" })
+            assertEquals(listOf(originalRecipient), f.transport.targetedSends.map { it.first })
+
+            store.failWrites = false
+            f.peerKey = replacementRecipient
+            f.transport.onSend = null
+            f.repository.retryPendingDeletes()
+            runCurrent()
+            assertEquals("replacement peer must not receive the old delete", 1, f.transport.targetedSends.size)
+            assertNotNull(f.repository.messages.value.firstOrNull { it.id == "m1" })
+
+            f.peerKey = originalRecipient
+            f.repository.retryPendingDeletes()
+            runCurrent()
+
+            assertEquals(listOf(originalRecipient, originalRecipient), f.transport.targetedSends.map { it.first })
+            assertNull(store.findById("room-a", "m1"))
+            assertTrue(store.pendingDeleteIntents().isEmpty())
+        } finally {
+            f.dispose()
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test
+    fun `pending delete skips an active send and retries after a transport failure`() = runTest {
+        val recipient = "guest|peer-key"
+        val store = PagedMemoryStore().apply {
+            rooms["room-a"] = mutableListOf(seed("m1", isMine = true, recipientKey = recipient))
+        }
+        val f = fixture(store = store, peerKey = recipient)
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        try {
+            f.startRoom()
+            f.transport.onSend = { message ->
+                if (message is ChatDelete) {
+                    entered.complete(Unit)
+                    release.await()
+                    error("peer disconnected")
+                }
+            }
+
+            val outgoing = async { f.repository.delete("m1") }
+            entered.await()
+            assertFalse(f.repository.delete("m1"))
+            f.repository.retryPendingDeletes()
+            assertEquals(1, f.transport.targetedSends.size)
+            release.complete(Unit)
+            assertFalse(outgoing.await())
+
+            f.repository.retryPendingDeletes()
+            assertEquals(2, f.transport.targetedSends.size)
+            assertNotNull(store.findById("room-a", "m1"))
+            assertEquals(1, store.pendingDeleteIntents().size)
+
+            f.transport.onSend = null
+            f.repository.retryPendingDeletes()
+            assertNull(store.findById("room-a", "m1"))
+            assertTrue(store.pendingDeleteIntents().isEmpty())
+        } finally {
+            release.complete(Unit)
+            f.dispose()
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test
+    fun `pending delete skips other rooms and signing domains`() = runTest {
+        val recipient = "guest|peer-key"
+        val store = PagedMemoryStore()
+        val f = fixture(store = store, peerKey = recipient, signingRoomId = { "current-domain" })
+        try {
+            f.startRoom()
+            val otherRoom = PendingDeleteIntent("room-b", "m1", recipient, "current-domain")
+            val otherDomain = PendingDeleteIntent("room-a", "m1", recipient, "old-domain")
+            assertTrue(store.rememberPendingDelete(otherRoom))
+            assertTrue(store.rememberPendingDelete(otherDomain))
+
+            f.repository.retryPendingDeletes()
+
+            assertEquals(emptyList<Pair<String, Message>>(), f.transport.targetedSends)
+            assertEquals(setOf(otherRoom, otherDomain), store.pendingDeleteIntents().toSet())
+        } finally {
+            f.dispose()
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test
+    fun `outbox operations wait until history belongs to the connected room`() = runTest {
+        val recipient = "guest|peer-key"
+        var expectedRoom = "room-a"
+        val store = PagedMemoryStore().apply {
+            rooms["room-a"] = mutableListOf(seed("m1", isMine = true, recipientKey = recipient))
+        }
+        val f = fixture(store = store, peerKey = recipient, expectedRoom = { expectedRoom })
+        try {
+            f.startRoom()
+            val intent = PendingDeleteIntent("room-a", "m1", recipient, "room-a")
+            assertTrue(store.rememberPendingDelete(intent))
+            expectedRoom = "room-b"
+
+            assertFalse(f.repository.delete("m1"))
+            f.repository.retryPendingDeletes()
+
+            assertEquals(listOf(intent), store.pendingDeleteIntents())
+            assertTrue(f.transport.targetedSends.isEmpty())
+        } finally {
+            f.dispose()
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test
+    fun `delete queues intent for the original peer and never broadcasts a legacy row`() = runTest {
+        val recipient = "guest|peer-key"
+        val store = PagedMemoryStore().apply {
+            rooms["room-a"] = mutableListOf(
+                seed("original", isMine = true, recipientKey = recipient),
+                seed("legacy", isMine = true),
+            )
+        }
+        val f = fixture(store = store, peerKey = "other|other-key")
+        try {
+            f.startRoom()
+
+            assertFalse(f.repository.delete("missing"))
+            assertFalse(f.repository.delete("original"))
+            assertTrue(f.repository.delete("legacy"))
+            assertNull(store.findById("room-a", "legacy"))
+            assertNotNull(store.findById("room-a", "original"))
+            assertTrue(f.transport.sent.none { it is ChatDelete })
+            assertEquals(listOf(recipient), store.pendingDeleteIntents().map { it.recipientKey })
+        } finally {
+            f.dispose()
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test
+    fun `peer-owned message stays in history when no durable outbox is available`() = runTest {
+        val recipient = "guest|peer-key"
+        val store = MemoryStore().apply {
+            rooms["room-a"] = mutableListOf(seed("m1", isMine = true, recipientKey = recipient))
+        }
+        val f = fixture(store = store, peerKey = recipient)
+        try {
+            f.startRoom()
+            assertFalse(f.repository.delete("m1"))
+            f.repository.retryPendingDeletes()
+            assertEquals(listOf("m1"), f.repository.messages.value.map { it.id })
+            assertTrue(f.transport.targetedSends.isEmpty())
+        } finally {
+            f.dispose()
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test
+    fun `cancelled retry keeps the durable delete available for the next connection`() = runTest {
+        val recipient = "guest|peer-key"
+        val store = PagedMemoryStore().apply {
+            rooms["room-a"] = mutableListOf(seed("m1", isMine = true, recipientKey = recipient))
+        }
+        val f = fixture(store = store, peerKey = recipient)
+        try {
+            f.startRoom()
+            val intent = PendingDeleteIntent("room-a", "m1", recipient, "room-a")
+            assertTrue(store.rememberPendingDelete(intent))
+            f.transport.onSend = { if (it is ChatDelete) throw CancellationException("disconnected") }
+
+            val failure = runCatching { f.repository.retryPendingDeletes() }.exceptionOrNull()
+            assertTrue(failure is CancellationException)
+            assertEquals(listOf(intent), store.pendingDeleteIntents())
+
+            f.transport.onSend = null
+            f.repository.retryPendingDeletes()
+            assertTrue(store.pendingDeleteIntents().isEmpty())
+            assertNull(store.findById("room-a", "m1"))
         } finally {
             f.dispose()
             Dispatchers.resetMain()
@@ -1287,9 +1516,9 @@ class ChatRepositoryCoverageTest {
     @Test
     fun `delete of own message propagates cancellation`() = runTest {
         val store = PagedMemoryStore().apply {
-            rooms["room-a"] = mutableListOf(seed("m1", isMine = true))
+            rooms["room-a"] = mutableListOf(seed("m1", isMine = true, recipientKey = "guest|peer-key"))
         }
-        val f = fixture(store = store)
+        val f = fixture(store = store, peerKey = "guest|peer-key")
         try {
             f.startRoom()
             f.transport.onSend = { if (it is ChatDelete) throw CancellationException("cancelled") }

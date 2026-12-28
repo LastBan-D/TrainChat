@@ -65,7 +65,7 @@
 .\gradlew.bat :app:assembleDebug
 ```
 
-Для тестов на устройстве или эмуляторе выполните ` .\gradlew.bat :app:connectedDebugAndroidTest --no-configuration-cache `. Для релизной сборки нужна внешняя конфигурация подписи.
+Для тестов на устройстве или эмуляторе выполните `.\gradlew.bat :app:connectedDebugAndroidTest --no-configuration-cache`. Для релизной сборки нужна внешняя конфигурация подписи.
 
 [Настройка окружения](SETUP.md) · [Правила разработки](CONTRIBUTING.md) · [План](PLAN.md) · [Порядок выпуска](RELEASE.md) · [Технические подробности на английском](README.en.md)
 

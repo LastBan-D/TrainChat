@@ -151,6 +151,7 @@
     <string name="player_sync_ok">In sync</string>
     <string name="player_sync_media_mismatch">Different files</string>
     <string name="player_sync_media_checking">Checking media</string>
+    <string name="player_sync_media_checking_short">Checking</string>
     <string name="player_participants_count">Participants: %1$d</string>
     <string name="player_sync_catching">Catching up</string>
     <string name="player_sync_drift">%1$s · %2$s%3$d ms</string>

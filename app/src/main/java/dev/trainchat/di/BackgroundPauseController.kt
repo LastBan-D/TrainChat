@@ -21,6 +21,7 @@ internal class BackgroundPauseController(
     private val sync: SyncEngine,
     private val player: () -> ExoPlayer?,
     private val settingEnabled: () -> Boolean,
+    private val lifecycle: Lifecycle = ProcessLifecycleOwner.get().lifecycle,
 ) {
     private val observer = LifecycleEventObserver { _, event ->
         when (event) {
@@ -31,7 +32,11 @@ internal class BackgroundPauseController(
     }
 
     fun start() {
-        ProcessLifecycleOwner.get().lifecycle.addObserver(observer)
+        lifecycle.addObserver(observer)
+    }
+
+    fun stop() {
+        lifecycle.removeObserver(observer)
     }
 
     internal fun handle(event: AppLifecycleEvent) {

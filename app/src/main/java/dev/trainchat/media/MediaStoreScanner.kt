@@ -7,14 +7,13 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 
 /** Сканирование видео через MediaStore. Не копирует файлы и не читает содержимое. */
 object MediaStoreScanner {
 
     internal suspend fun refreshLibrary(context: Context, hasFullAccess: () -> Boolean): Boolean {
-        mediaLibraryStore.loaded.first { it }
+        if (!mediaLibraryStore.awaitReady()) return false
         val hadFullAccess = hasFullAccess()
         val existing = mediaLibraryStore.movies.value.map { it.uri }
         val result = scanResult(context, tracked = if (hadFullAccess) existing.toSet() else emptySet())

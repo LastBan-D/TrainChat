@@ -207,6 +207,7 @@ class ChatReactionAndHistoryTest {
         assertEquals(1, repository.trackedReactionCount())
 
         repository.clear()
+        runCurrent()
 
         assertEquals("очистка истории сбрасывает и реакции", 0, repository.trackedReactionCount())
     }
@@ -922,6 +923,7 @@ class ChatReactionAndHistoryTest {
             // Очистка идёт через общий планировщик: switchRoom ждёт
             // storeClearJob, поэтому поздняя запись не воскрешает файл.
             repository.clear()
+            runCurrent()
             repository.switchRoom("room-2")
 
             assertTrue(

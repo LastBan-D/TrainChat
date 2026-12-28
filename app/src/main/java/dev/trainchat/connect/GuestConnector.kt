@@ -80,7 +80,7 @@ internal class GuestConnector(
                     // Wi-Fi выключили/сеть пропала на секунду — это не повод
                     // сдаваться: продолжаем цикл и пробуем снова.
                     failures++
-                    DiagnosticsLog.add("гость: Wi-Fi временно недоступен: ${error.message}")
+                    DiagnosticsLog.addFailure("гость: Wi-Fi временно недоступен", error)
                     lifecycle.status(ConnectionStatus.Reconnecting)
                     delay(reconnectDelay(failures))
                 }
@@ -101,9 +101,7 @@ internal class GuestConnector(
                         wifiFailures++
                         if (lifecycle.onWifiFailure(error, wifiFailures)) return
                         failures++
-                        DiagnosticsLog.add(
-                            "гость: Wi-Fi временно недоступен: ${error.message}",
-                        )
+                        DiagnosticsLog.addFailure("гость: Wi-Fi временно недоступен", error)
                         lifecycle.status(ConnectionStatus.Reconnecting)
                         delay(reconnectDelay(failures))
                         continue
@@ -183,7 +181,7 @@ internal class GuestConnector(
                     return
                 } catch (error: Throwable) {
                     failures++
-                    DiagnosticsLog.add("гость: попытка не удалась: ${error.message}")
+                    DiagnosticsLog.addFailure("гость: попытка не удалась", error)
                     // Ошибка могла всплыть уже после нового join(): тогда
                     // закрывать общее состояние нельзя.
                     if (!lifecycle.isCurrent()) return

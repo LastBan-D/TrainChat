@@ -1,9 +1,15 @@
 package dev.trainchat.ui.screens
 
 import android.content.Context
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasSetTextAction
@@ -13,6 +19,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import dev.trainchat.R
 import dev.trainchat.chat.ChatMessage
@@ -176,7 +183,30 @@ class ChatDockExtraBranchesTest {
         compose.onNodeWithText("Аня").assertIsDisplayed()
         compose.onNodeWithText("Привет").assertIsDisplayed()
         compose.onNodeWithText("👍 2").assertIsDisplayed()
-        compose.onAllNodesWithText(str(R.string.common_photo)).assertCountEquals(2)
+        compose.onAllNodesWithText(str(R.string.common_photo)).assertCountEquals(1)
+    }
+
+    @Test
+    fun `compact composer preserves a 48dp touch target in a short landscape panel`() {
+        repository = createRepository()
+        compose.setContent {
+            TrainChatTheme {
+                Box(Modifier.width(800.dp).height(96.dp)) {
+                    ChatDock(
+                        messages = emptyList(),
+                        unread = 0,
+                        state = ChatDockState.Full,
+                        connected = true,
+                        onStateChange = {},
+                        onOpenFull = {},
+                        repository = repository,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+            }
+        }
+        compose.waitForIdle()
+        compose.onNode(hasSetTextAction()).assertHeightIsAtLeast(48.dp)
     }
 
     @Test
@@ -309,6 +339,8 @@ class ChatDockExtraBranchesTest {
         assertEquals(MessageStatus.Failed, failed.status)
         compose.onNodeWithText(str(R.string.common_retry)).performClick()
         waitForText(str(R.string.chat_state_failed))
+        waitForText(str(R.string.chat_resend_failed))
+        compose.onAllNodesWithText(str(R.string.chat_resend_failed)).assertCountEquals(1)
         assertEquals(failed.id, repository.messages.value.single().id)
         assertEquals(MessageStatus.Failed, repository.messages.value.single().status)
     }

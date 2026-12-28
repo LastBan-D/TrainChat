@@ -64,6 +64,11 @@ object DiagnosticsLog {
         _entries.value = lines.toList()
     }
 
+    /** Add failure context without copying exception text, which may contain private data. */
+    fun addFailure(context: String, error: Throwable) {
+        add("$context (${error.javaClass.simpleName})")
+    }
+
     @Synchronized
     fun clear() {
         lines.clear()

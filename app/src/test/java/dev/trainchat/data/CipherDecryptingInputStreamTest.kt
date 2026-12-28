@@ -2,12 +2,14 @@ package dev.trainchat.data
 
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.io.InputStream
 import javax.crypto.AEADBadTagException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
 import org.junit.Test
 
@@ -50,6 +52,35 @@ class CipherDecryptingInputStreamTest {
             }
         }
         assertArrayEquals(plain, output.toByteArray())
+    }
+
+    @Test
+    fun `empty plaintext zero length reads and tiny input slices reach eof cleanly`() {
+        val key = newKey()
+        val (emptyIv, emptyCiphertext) = encrypt(key, ByteArray(0))
+        val emptyStream = CipherDecryptingInputStream(ByteArrayInputStream(emptyCiphertext), decryptCipher(key, emptyIv))
+        assertEquals(0, emptyStream.read(ByteArray(4), 0, 0))
+        assertEquals(-1, emptyStream.read())
+        emptyStream.close()
+        emptyStream.close()
+
+        val plain = ByteArray(72) { (it * 17).toByte() }
+        val (iv, ciphertext) = encrypt(key, plain)
+        val oneByteAtATime = object : InputStream() {
+            private var zeroReadReturned = false
+            private val delegate = ByteArrayInputStream(ciphertext)
+            override fun read(): Int = delegate.read()
+            override fun read(target: ByteArray, offset: Int, length: Int): Int {
+                if (length == 0) return 0
+                if (!zeroReadReturned) {
+                    zeroReadReturned = true
+                    return 0
+                }
+                return delegate.read(target, offset, minOf(length, 1))
+            }
+        }
+        val decrypted = CipherDecryptingInputStream(oneByteAtATime, decryptCipher(key, iv)).use { it.readBytes() }
+        assertArrayEquals(plain, decrypted)
     }
 
     private fun newKey(): SecretKey = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()

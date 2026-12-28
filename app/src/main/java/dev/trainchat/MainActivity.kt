@@ -72,7 +72,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun tryInit(): Boolean = runCatching { appGraph.init(applicationContext) }
-        .onFailure { DiagnosticsLog.add("init: ${it.message ?: it::class.simpleName}") }
+        .onFailure { DiagnosticsLog.addFailure("init", it) }
         .isSuccess
 
     override fun onNewIntent(intent: Intent) {

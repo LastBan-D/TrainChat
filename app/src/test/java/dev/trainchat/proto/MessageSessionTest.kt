@@ -3,7 +3,9 @@ package dev.trainchat.proto
 import dev.trainchat.crypto.DeviceIdentity
 import dev.trainchat.transport.FakeLinkPair
 import dev.trainchat.transport.FrameChannel
+import kotlin.coroutines.CoroutineContext
 import kotlin.time.Duration.Companion.seconds
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
@@ -28,6 +30,39 @@ import org.junit.Test
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class MessageSessionTest {
+
+    private class TrackingDispatcher : CoroutineDispatcher() {
+        var dispatchCount = 0
+
+        override fun dispatch(context: CoroutineContext, block: Runnable) {
+            dispatchCount += 1
+            block.run()
+        }
+    }
+
+    @Test
+    fun `encoding and frame send use the session work dispatcher`() = runTest {
+        val pair = FakeLinkPair.create()
+        val dispatcher = TrackingDispatcher()
+        val session = MessageSession(
+            channel = pair.a,
+            local = DeviceInfo(Role.HOST, "Host"),
+            scope = backgroundScope,
+            workDispatcher = dispatcher,
+        )
+
+        session.send(Typing(active = true))
+
+        assertTrue(dispatcher.dispatchCount > 0)
+        assertEquals(Typing(active = true), MessageCodec.decode(pair.b.incoming.first()))
+
+        val dispatchCountAfterText = dispatcher.dispatchCount
+        val imageFrame = ChatImageChunk(messageId = "photo", index = 0, total = 1, data = "AAAA")
+        session.send(imageFrame)
+
+        assertTrue(dispatcher.dispatchCount > dispatchCountAfterText)
+        assertEquals(imageFrame, MessageCodec.decode(pair.b.incoming.first()))
+    }
 
     @Test
     fun `only transport failures before hello are transient`() = runTest {

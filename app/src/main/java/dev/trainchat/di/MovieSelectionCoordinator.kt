@@ -21,7 +21,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
@@ -166,7 +165,7 @@ internal class MovieSelectionCoordinator(
         val uri = key.toUri()
         mediaLibraryStore.setSelectedGrant(key)
         scope.launch {
-            mediaLibraryStore.loaded.first { it }
+            if (!mediaLibraryStore.awaitReady()) return@launch
             val file = inspect(uri)
             if (MovieSelectionStore.uri.value != null || SettingsStore.movieUri != key) return@launch
             if (file == null) {

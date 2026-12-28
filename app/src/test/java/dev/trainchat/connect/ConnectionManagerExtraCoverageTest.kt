@@ -253,6 +253,35 @@ class ConnectionManagerExtraCoverageTest {
     }
 
     @Test
+    fun `terminal failure closes active peer and ignores a late failure from old attempt`() = runTest {
+        val fake = newFakeConnection()
+        try {
+            connectFakeGuest(fake)
+            val failedAttempt = fake.manager.generationForTest()
+            assertEquals(1, fake.guestTransport.activePeerJobCountForTest())
+
+            fake.manager.failForTest(IllegalStateException("terminal failure"), failedAttempt)
+            runCurrent()
+
+            assertEquals(ConnectionStatus.Failed, fake.manager.status.value)
+            assertNotNull(fake.manager.failure.value)
+            assertNull(fake.manager.peer.value)
+            assertEquals(0, fake.guestTransport.activePeerJobCountForTest())
+
+            fake.manager.join(fake.payload)
+            runCurrent()
+            assertNull("a new attempt clears the prior failure", fake.manager.failure.value)
+            val statusAfterRestart = fake.manager.status.value
+            fake.manager.failForTest(IllegalStateException("late old failure"), failedAttempt)
+
+            assertEquals(statusAfterRestart, fake.manager.status.value)
+            assertNull("a stale callback cannot fail the new attempt", fake.manager.failure.value)
+        } finally {
+            fake.cleanup()
+        }
+    }
+
+    @Test
     fun `closeRoom without role still schedules disconnect and clears history`() = runTest {
         val scope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
         try {

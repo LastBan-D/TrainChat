@@ -4,18 +4,22 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Add
@@ -33,6 +37,8 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -41,12 +47,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import dev.trainchat.R
 import dev.trainchat.connect.ConnectionStatus
 import dev.trainchat.media.MovieSelectionStore
@@ -77,12 +87,7 @@ fun HomeScreen(
     val movieName by MovieSelectionStore.name.collectAsState()
     val movieInfo by MovieSelectionStore.info.collectAsState()
     var showStartSheet by remember { mutableStateOf(false) }
-    // initAsync читает зашифрованный файл в IO: ждём flow, иначе кнопка
-    // «Вернуться» может не появиться на первом кадре после старта.
-    val lastSession by state.lastSession.collectAsState()
-    val canRestore = remember(status, lastSession) {
-        status == ConnectionStatus.Idle && state.hasSavedSession()
-    }
+    val canRestore = rememberCanRestoreSession(status, state)
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -101,7 +106,7 @@ fun HomeScreen(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "TrainChat",
+                        text = stringResource(R.string.app_name),
                         style = MaterialTheme.typography.headlineMedium,
                         fontWeight = FontWeight.Bold,
                     )
@@ -147,6 +152,7 @@ fun HomeScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
                     .padding(horizontal = 20.dp)
                     .padding(bottom = 28.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -166,7 +172,7 @@ fun HomeScreen(
                         showStartSheet = false
                         onCreateRoom()
                     },
-                    modifier = Modifier.fillMaxWidth().height(52.dp),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
                 ) {
                     Icon(Icons.Filled.Add, contentDescription = null)
                     Spacer(Modifier.width(8.dp))
@@ -177,7 +183,7 @@ fun HomeScreen(
                         showStartSheet = false
                         onJoinRoom()
                     },
-                    modifier = Modifier.fillMaxWidth().height(52.dp),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
                 ) {
                     Icon(Icons.Filled.Person, contentDescription = null)
                     Spacer(Modifier.width(8.dp))
@@ -186,6 +192,28 @@ fun HomeScreen(
             }
         }
     }
+}
+
+@Composable
+private fun rememberCanRestoreSession(status: ConnectionStatus, state: HomeStateHolder): Boolean {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    // initAsync читает зашифрованный файл в IO: ждём flow, иначе кнопка
+    // «Вернуться» может не появиться на первом кадре после старта.
+    val lastSession by state.lastSession.collectAsState()
+    var canRestore by remember { mutableStateOf(false) }
+    LaunchedEffect(status, lastSession, state) {
+        canRestore = status == ConnectionStatus.Idle && state.hasSavedSession()
+    }
+    DisposableEffect(lifecycle, status, lastSession, state) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                canRestore = status == ConnectionStatus.Idle && state.hasSavedSession()
+            }
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
+    return canRestore
 }
 
 @Composable
@@ -274,49 +302,53 @@ private fun LazyListScope.movieSection(
                     containerColor = MaterialTheme.colorScheme.surfaceVariant,
                 ),
             ) {
-                Row(
-                    modifier = Modifier.padding(14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(64.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(MaterialTheme.colorScheme.primaryContainer),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.PlayArrow,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier.size(30.dp),
-                        )
-                    }
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = movieName ?: stringResource(R.string.home_no_movie),
-                            style = MaterialTheme.typography.titleMedium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        val meta = listOfNotNull(
-                            formatDuration(movieInfo?.durationMs, LocalResources.current.configuration.locales[0]),
-                            formatFileSize(LocalResources.current, movieInfo?.sizeBytes),
-                        ).joinToString(" · ")
-                        if (meta.isNotBlank()) {
+                BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                    val compact = maxWidth < 430.dp || LocalDensity.current.fontScale >= 1.2f
+                    val titleAndMetadata: @Composable (Modifier) -> Unit = { textModifier ->
+                        Column(modifier = textModifier) {
                             Text(
-                                text = meta,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                text = movieName ?: stringResource(R.string.home_no_movie),
+                                style = MaterialTheme.typography.titleMedium,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
                             )
+                            MovieMetadata(movieInfo)
                         }
                     }
-                    Button(
-                        onClick = onWatch,
-                        modifier = Modifier.height(40.dp),
-                    ) {
-                        Text(stringResource(R.string.common_watch))
+                    if (compact) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.Top,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                HomeMovieIcon()
+                                titleAndMetadata(Modifier.weight(1f))
+                            }
+                            Button(
+                                onClick = onWatch,
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 40.dp),
+                            ) {
+                                Text(stringResource(R.string.common_watch))
+                            }
+                        }
+                    } else {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            HomeMovieIcon()
+                            titleAndMetadata(Modifier.weight(1f))
+                            Button(
+                                onClick = onWatch,
+                                modifier = Modifier.heightIn(min = 40.dp),
+                            ) {
+                                Text(stringResource(R.string.common_watch))
+                            }
+                        }
                     }
                 }
             }
@@ -353,6 +385,46 @@ private fun LazyListScope.movieSection(
                     Text("›", modifier = Modifier.clearAndSetSemantics { }, style = MaterialTheme.typography.headlineMedium)
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun HomeMovieIcon() {
+    Box(
+        modifier = Modifier
+            .size(64.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(MaterialTheme.colorScheme.primaryContainer),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = Icons.Filled.PlayArrow,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+            modifier = Modifier.size(30.dp),
+        )
+    }
+}
+
+@Composable
+private fun MovieMetadata(movieInfo: dev.trainchat.proto.MediaInfo?) {
+    val duration = formatDuration(movieInfo?.durationMs, LocalResources.current.configuration.locales[0])
+    val size = formatFileSize(LocalResources.current, movieInfo?.sizeBytes)
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        if (duration != null) {
+            Text(
+                text = duration,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        if (!size.isNullOrBlank()) {
+            Text(
+                text = size,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
 }

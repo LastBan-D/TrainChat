@@ -5,11 +5,13 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -25,11 +27,14 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -44,6 +49,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -99,16 +105,18 @@ internal fun ChatDock(
     onStateChange: (ChatDockState) -> Unit,
     onOpenFull: () -> Unit,
     repository: ChatRepository,
+    draft: MutableState<String>? = null,
     modifier: Modifier = Modifier,
 ) {
     val listState = rememberLazyListState()
     val historyRoom by repository.historyRoom.collectAsState()
-    val draft = rememberSaveable { mutableStateOf("") }
+    val dockDraft = draft ?: rememberSaveable { mutableStateOf("") }
     var lastRoom by rememberSaveable { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
     val followBottom = rememberChatAutoscroll(listState)
-    val editor = remember(repository, scope, listState, followBottom) {
-        DockEditor(repository, scope, listState, draft, followBottom)
+    val editor = remember(repository, scope, listState, snackbarHostState, followBottom, dockDraft) {
+        DockEditor(repository, scope, listState, snackbarHostState, dockDraft, followBottom)
     }
 
     LaunchedEffect(historyRoom) {
@@ -140,36 +148,53 @@ internal fun ChatDock(
         visible = state == ChatDockState.Half || state == ChatDockState.Full,
     )
 
-    Surface(
-        modifier = modifier,
-        color = MaterialTheme.colorScheme.surface,
-        tonalElevation = 3.dp,
-    ) {
-        Column(modifier = Modifier.fillMaxSize()) {
-            DockHeader(if (hasNewer && messages.isNotEmpty()) recent else messages, unread, state, connected, onStateChange)
-            if (state != ChatDockState.Hidden && state != ChatDockState.Peek) {
-                editor.DockHistory(
-                    messages,
+    BoxWithConstraints(modifier = modifier) {
+        val compact = maxHeight < 220.dp
+        Surface(
+            modifier = Modifier.fillMaxSize(),
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 3.dp,
+        ) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                DockHeader(
+                    if (hasNewer && messages.isNotEmpty()) recent else messages,
+                    unread,
+                    state,
                     connected,
-                    hasNewer,
-                    loadingOlder,
-                    olderHistoryIssue,
-                    showOlderHeader,
-                    requestOlder,
-                    Modifier.weight(1f).fillMaxWidth(),
+                    onStateChange,
+                    onOpenFull,
+                    compact,
                 )
-                editor.DockComposer(connected, hasNewer, onOpenFull)
-            } else if (state == ChatDockState.Peek) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.End,
-                ) {
-                    TextButton(onClick = onOpenFull) { Text(stringResource(R.string.player_open_chat)) }
+                if (state != ChatDockState.Hidden && state != ChatDockState.Peek) {
+                    if (!compact) {
+                        editor.DockHistory(
+                            messages,
+                            connected,
+                            hasNewer,
+                            loadingOlder,
+                            olderHistoryIssue,
+                            showOlderHeader,
+                            requestOlder,
+                            Modifier.weight(1f).fillMaxWidth(),
+                        )
+                    }
+                    editor.DockComposer(connected, hasNewer, onOpenFull, compact)
+                } else if (state == ChatDockState.Peek) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.End,
+                    ) {
+                        TextButton(onClick = onOpenFull) { Text(stringResource(R.string.player_open_chat)) }
+                    }
                 }
             }
         }
+        SnackbarHost(
+            hostState = snackbarHostState,
+            modifier = Modifier.align(Alignment.BottomCenter).padding(12.dp),
+        )
     }
 }
 
@@ -187,41 +212,45 @@ private fun DockHeader(
     state: ChatDockState,
     connected: Boolean,
     onStateChange: (ChatDockState) -> Unit,
+    onOpenFull: () -> Unit,
+    compact: Boolean,
 ) {
     val photoLabel = stringResource(R.string.common_photo)
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(18.dp)
-            .clickable(onClickLabel = stringResource(R.string.common_chat)) {
-                onStateChange(state.step(expand = state != ChatDockState.Full))
-            }
-            .pointerInput(state) {
-                var dragTotal = 0f
-                val dragThreshold = 30.dp.toPx()
-                detectVerticalDragGestures(
-                    onDragStart = { dragTotal = 0f },
-                    onDragCancel = { dragTotal = 0f },
-                    onVerticalDrag = { _, delta -> dragTotal += delta },
-                    onDragEnd = {
-                        if (dragTotal < -dragThreshold) {
-                            onStateChange(state.step(expand = true))
-                        } else if (dragTotal > dragThreshold) {
-                            onStateChange(state.step(expand = false))
-                        }
-                        dragTotal = 0f
-                    },
-                )
-            },
-        contentAlignment = Alignment.Center,
-    ) {
+    if (!compact) {
         Box(
             modifier = Modifier
-                .width(36.dp)
-                .height(4.dp)
-                .clip(CircleShape)
-                .background(MaterialTheme.colorScheme.outlineVariant),
-        )
+                .fillMaxWidth()
+                .height(18.dp)
+                .clickable(onClickLabel = stringResource(R.string.common_chat)) {
+                    onStateChange(state.step(expand = state != ChatDockState.Full))
+                }
+                .pointerInput(state) {
+                    var dragTotal = 0f
+                    val dragThreshold = 30.dp.toPx()
+                    detectVerticalDragGestures(
+                        onDragStart = { dragTotal = 0f },
+                        onDragCancel = { dragTotal = 0f },
+                        onVerticalDrag = { _, delta -> dragTotal += delta },
+                        onDragEnd = {
+                            if (dragTotal < -dragThreshold) {
+                                onStateChange(state.step(expand = true))
+                            } else if (dragTotal > dragThreshold) {
+                                onStateChange(state.step(expand = false))
+                            }
+                            dragTotal = 0f
+                        },
+                    )
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            Box(
+                modifier = Modifier
+                    .width(36.dp)
+                    .height(4.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.outlineVariant),
+            )
+        }
     }
     Row(
         modifier = Modifier
@@ -229,35 +258,52 @@ private fun DockHeader(
             .clickable {
                 onStateChange(state.step(expand = state != ChatDockState.Full))
             }
-            .padding(horizontal = 16.dp, vertical = 6.dp),
+            .then(if (compact) Modifier.heightIn(min = 40.dp) else Modifier)
+            .padding(horizontal = 16.dp, vertical = if (compact) 0.dp else 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = chatTitle(unread),
                 style = MaterialTheme.typography.titleMedium,
-            )
-            val lastMessage = messages.lastOrNull()
-            val lastPreview = when {
-                lastMessage == null -> stringResource(R.string.common_no_messages)
-                lastMessage.text.isNotBlank() -> lastMessage.text
-                lastMessage.imageBase64 != null -> photoLabel
-                else -> stringResource(R.string.common_message)
-            }
-            Text(
-                text = if (!connected) {
-                    stringResource(R.string.player_chat_offline)
-                } else {
-                    lastPreview
-                },
-                style = MaterialTheme.typography.bodySmall,
-                color = if (connected) {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                } else {
-                    MaterialTheme.colorScheme.error
-                },
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+            )
+            if (state == ChatDockState.Hidden || state == ChatDockState.Peek || !connected) {
+                val lastMessage = messages.lastOrNull()
+                val lastPreview = when {
+                    lastMessage == null -> stringResource(R.string.common_no_messages)
+                    lastMessage.text.isNotBlank() -> lastMessage.text
+                    lastMessage.imageBase64 != null -> photoLabel
+                    else -> stringResource(R.string.common_message)
+                }
+                Text(
+                    text = if (!connected) {
+                        stringResource(R.string.player_chat_offline)
+                    } else {
+                        lastPreview
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (connected) {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    } else {
+                        MaterialTheme.colorScheme.error
+                    },
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        if (compact && state != ChatDockState.Hidden && state != ChatDockState.Peek) {
+            val openFullLabel = stringResource(R.string.player_open_full_chat)
+            Text(
+                text = openFullLabel,
+                modifier = Modifier.clickable(
+                    onClickLabel = openFullLabel,
+                    role = Role.Button,
+                    onClick = onOpenFull,
+                ).padding(horizontal = 8.dp, vertical = 4.dp),
+                maxLines = 1,
             )
         }
         Text(
@@ -269,12 +315,13 @@ private fun DockHeader(
             },
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.primary,
+            maxLines = 1,
         )
     }
 }
 
 @Composable
-private fun DockEditor.DockComposer(connected: Boolean, hasNewer: Boolean, onOpenFull: () -> Unit) {
+private fun DockEditor.DockComposer(connected: Boolean, hasNewer: Boolean, onOpenFull: () -> Unit, compact: Boolean) {
     val sendFailedText = stringResource(R.string.chat_send_failed)
     if (!connected) {
         Surface(
@@ -300,7 +347,8 @@ private fun DockEditor.DockComposer(connected: Boolean, hasNewer: Boolean, onOpe
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(8.dp),
+            .heightIn(min = 56.dp)
+            .padding(horizontal = 8.dp, vertical = if (compact) 0.dp else 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         ChatComposer(
@@ -309,7 +357,7 @@ private fun DockEditor.DockComposer(connected: Boolean, hasNewer: Boolean, onOpe
                 draft = it
                 if (sendFailed) sendFailed = false
             },
-            modifier = Modifier.weight(1f),
+            modifier = Modifier.weight(1f).heightIn(min = if (compact) 56.dp else 48.dp),
             placeholder = stringResource(if (connected) R.string.common_message else R.string.common_no_connection),
             compact = true,
         )
@@ -344,19 +392,22 @@ private fun DockEditor.DockComposer(connected: Boolean, hasNewer: Boolean, onOpe
             Icon(Icons.AutoMirrored.Filled.Send, contentDescription = stringResource(R.string.common_send))
         }
     }
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 4.dp),
-        horizontalArrangement = Arrangement.End,
-    ) {
-        TextButton(onClick = onOpenFull) { Text(stringResource(R.string.player_open_full_chat)) }
+    if (!compact) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.End,
+        ) {
+            TextButton(onClick = onOpenFull) { Text(stringResource(R.string.player_open_full_chat)) }
+        }
     }
 }
 
 @Composable
 private fun DockEditor.DockMessage(message: ChatMessage, connected: Boolean) {
     val photoLabel = stringResource(R.string.common_photo)
+    val retryFailedText = stringResource(R.string.chat_resend_failed)
     if (message.isSystem) {
         Text(
             text = message.text,
@@ -415,7 +466,13 @@ private fun DockEditor.DockMessage(message: ChatMessage, connected: Boolean) {
                     )
                     TextButton(
                         enabled = connected,
-                        onClick = { scope.launch { repository.retry(message.id) } },
+                        onClick = {
+                            scope.launch {
+                                if (!repository.retry(message.id)) {
+                                    snackbarHostState.showSnackbar(retryFailedText)
+                                }
+                            }
+                        },
                     ) {
                         Text(stringResource(R.string.common_retry))
                     }

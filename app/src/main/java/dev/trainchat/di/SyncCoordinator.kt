@@ -379,5 +379,5 @@ internal fun resolveActivePlayer(current: ExoPlayer?, observed: ExoPlayer?): Exo
 internal fun applyRemoteCommand(action: PlaybackAction, apply: () -> Unit): Boolean = runCatching(apply).onFailure { error ->
     if (error !is Exception || error is CancellationException) throw error
     RemoteControlGuard.clear()
-    DiagnosticsLog.add("хост: команда $action не применена: ${error.message}")
+    DiagnosticsLog.addFailure("хост: команда $action не применена", error)
 }.isSuccess

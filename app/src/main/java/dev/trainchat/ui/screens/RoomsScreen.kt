@@ -4,12 +4,14 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -37,6 +39,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -45,7 +48,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.trainchat.R
 import dev.trainchat.connect.ConnectionStatus
-import dev.trainchat.data.RoomHistoryEntry
+import dev.trainchat.di.UiRoomHistoryEntry
+import dev.trainchat.di.roomKeyOf
 import dev.trainchat.proto.Participant
 import dev.trainchat.ui.components.TcAvatar
 import dev.trainchat.ui.components.TcSectionHeader
@@ -73,7 +77,7 @@ fun RoomsScreen(
     val recentRooms = remember(history) { buildRecentRoomRows(history) }
 
     var confirmClose by remember { mutableStateOf(false) }
-    var reconnectEntry by remember { mutableStateOf<RoomHistoryEntry?>(null) }
+    var reconnectEntry by remember { mutableStateOf<UiRoomHistoryEntry?>(null) }
 
     val active = status != ConnectionStatus.Idle &&
         status != ConnectionStatus.RoomClosed &&
@@ -116,20 +120,7 @@ fun RoomsScreen(
             }
         } else {
             item {
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Button(
-                        onClick = onCreateRoom,
-                        modifier = Modifier.weight(1f).height(48.dp),
-                    ) {
-                        Text(stringResource(R.string.common_create_room))
-                    }
-                    FilledTonalButton(
-                        onClick = onJoinRoom,
-                        modifier = Modifier.weight(1f).height(48.dp),
-                    ) {
-                        Text(stringResource(R.string.common_join_room))
-                    }
-                }
+                RoomEntryActions(onCreateRoom, onJoinRoom)
             }
         }
 
@@ -168,15 +159,14 @@ fun RoomsScreen(
                     onClick = { reconnectEntry = row.entry },
                 )
             }
-        }
-
-        item {
-            Spacer(Modifier.height(8.dp))
-            Text(
-                text = stringResource(R.string.rooms_reconnect_hint),
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            item {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = stringResource(R.string.rooms_reconnect_hint),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         }
     }
 
@@ -188,6 +178,35 @@ fun RoomsScreen(
         onDismissClose = { confirmClose = false },
         onDismissReconnect = { reconnectEntry = null },
     )
+}
+
+@Composable
+private fun RoomEntryActions(
+    onCreateRoom: () -> Unit,
+    onJoinRoom: () -> Unit,
+) {
+    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+        val stackActions = maxWidth < 440.dp || LocalDensity.current.fontScale >= 1.2f
+        if (stackActions) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = onCreateRoom, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                    Text(stringResource(R.string.common_create_room))
+                }
+                FilledTonalButton(onClick = onJoinRoom, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                    Text(stringResource(R.string.common_join_room))
+                }
+            }
+        } else {
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Button(onClick = onCreateRoom, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) {
+                    Text(stringResource(R.string.common_create_room))
+                }
+                FilledTonalButton(onClick = onJoinRoom, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) {
+                    Text(stringResource(R.string.common_join_room))
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -300,7 +319,7 @@ private fun ActiveRoomCard(
 }
 
 @Composable
-private fun HistoryRow(entry: RoomHistoryEntry, roomKey: String?, onClick: () -> Unit) {
+private fun HistoryRow(entry: UiRoomHistoryEntry, roomKey: String?, onClick: () -> Unit) {
     Card(
         modifier = Modifier
             .fillMaxWidth()
@@ -354,7 +373,7 @@ private fun RoomDialogs(
     state: RoomsStateHolder,
     onCreateRoom: () -> Unit,
     confirmClose: Boolean,
-    reconnectEntry: RoomHistoryEntry?,
+    reconnectEntry: UiRoomHistoryEntry?,
     onDismissClose: () -> Unit,
     onDismissReconnect: () -> Unit,
 ) {
@@ -380,7 +399,7 @@ private fun RoomDialogs(
             onDismissRequest = { onDismissReconnect() },
             title = { Text(stringResource(R.string.dialog_reconnect_title)) },
             text = {
-                val key = runCatching { dev.trainchat.crypto.RoomId.of(entry.toPayload()) }.getOrNull()
+                val key = runCatching { roomKeyOf(entry) }.getOrNull()
                 val suffix = if (key != null) stringResource(R.string.rooms_key_suffix, key) else ""
                 Text(
                     if (entry.wasHost) {

@@ -63,7 +63,7 @@ class ChatSyncService : Service() {
                 }
             },
             stop = { error ->
-                DiagnosticsLog.add("сервис: foreground запрещён: ${error.message}")
+                DiagnosticsLog.addFailure("сервис: foreground запрещён", error)
                 stopSelf()
             },
         )

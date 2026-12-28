@@ -33,6 +33,7 @@ import dev.trainchat.chat.ChatRepository
 import dev.trainchat.chat.HistoryLoad
 import dev.trainchat.chat.MessageStatus
 import dev.trainchat.chat.PagedMessageStore
+import dev.trainchat.chat.PeerTargetedRoomTransport
 import dev.trainchat.chat.RoomIncomingEvent
 import dev.trainchat.chat.RoomTransport
 import dev.trainchat.chat.SwitchableTransport
@@ -116,8 +117,9 @@ class ChatScreenExtraBranchesTest {
         scope = scope,
         clock = { System.currentTimeMillis() },
         newId = { "ui-${idSeq++}" },
-        store = store,
+        store = store ?: ChatUiPagedStore(),
         isConnected = { true },
+        currentPeerKey = { "peer|key" },
         expectedRoom = expectedRoom,
         storageDispatcher = Dispatchers.Unconfined,
         imageDispatcher = Dispatchers.Unconfined,
@@ -662,7 +664,9 @@ class ChatScreenExtraBranchesTest {
         return file
     }
 
-    private class ScriptedTransport : RoomTransport {
+    private class ScriptedTransport :
+        RoomTransport,
+        PeerTargetedRoomTransport {
         private val events = MutableSharedFlow<RoomIncomingEvent>(extraBufferCapacity = 128)
         override val incomingEvents: Flow<RoomIncomingEvent> = events.asSharedFlow()
         override val incoming: Flow<Message> = incomingEvents.map { it.message }
@@ -670,6 +674,11 @@ class ChatScreenExtraBranchesTest {
 
         override suspend fun send(message: Message) {
             if (failSend) error("transport disabled")
+        }
+
+        override suspend fun sendToPeer(message: Message, recipientKey: String) {
+            assertEquals("peer|key", recipientKey)
+            send(message)
         }
 
         suspend fun deliver(message: Message) {

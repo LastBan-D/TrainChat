@@ -3,7 +3,6 @@ package dev.trainchat.di
 import android.content.Context
 import android.os.Build
 import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ProcessLifecycleOwner
 import androidx.media3.exoplayer.ExoPlayer
 import dev.trainchat.chat.ChatMessageSigning
@@ -71,6 +70,7 @@ class AppGraph internal constructor() {
     private lateinit var scope: CoroutineScope
     private lateinit var notifications: ChatNotificationCoordinator
     private lateinit var appContext: Context
+    private var lifecycleBindings: AppLifecycleBindings? = null
 
     /**
      * Токены текущих picker-probe по URI: выбор A → B и возврат к A через
@@ -105,6 +105,7 @@ class AppGraph internal constructor() {
     @Suppress("TooGenericExceptionCaught")
     fun init(context: Context) {
         if (initialized) return
+        stopLifecycleBindings()
         // initialized = true — только последняя строка init: при сбое (Keystore,
         // запись настроек) повторный init не должен считать граф готовым.
         // Повтор после позднего сбоя: гасим scope прежней попытки, чтобы её
@@ -122,6 +123,7 @@ class AppGraph internal constructor() {
             // Неуспешная попытка не оставляет работающих коллекторов и не
             // публикует частично собранный граф.
             if (::scope.isInitialized) scope.cancel()
+            stopLifecycleBindings()
             initialized = false
             throw error
         }
@@ -129,11 +131,17 @@ class AppGraph internal constructor() {
 
     @androidx.annotation.VisibleForTesting
     internal fun resetForTests() {
+        stopLifecycleBindings()
         if (::scope.isInitialized) scope.cancel()
         if (::connection.isInitialized) runCatching { connection.disconnect() }
         initialized = false
         initAttemptHook = null
         deferredOpenChat = false
+    }
+
+    private fun stopLifecycleBindings() {
+        lifecycleBindings?.stop()
+        lifecycleBindings = null
     }
 
     @Suppress("CyclomaticComplexMethod", "LongMethod")
@@ -147,9 +155,7 @@ class AppGraph internal constructor() {
         // Одна упавшая корутина не должна молча уносить приложение:
         // пишем причину в диагностику, остальные задачи продолжают работу.
         val crashHandler = CoroutineExceptionHandler { _, error ->
-            DiagnosticsLog.add(
-                "необработанная ошибка корутины: ${error.message ?: error::class.simpleName}",
-            )
+            DiagnosticsLog.addFailure("необработанная ошибка корутины", error)
         }
         scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + crashHandler)
         initAttemptHook?.invoke()
@@ -222,7 +228,10 @@ class AppGraph internal constructor() {
         scope.launch {
             connection.lastPayload.collect { payload ->
                 val roomId = payload?.let { runCatching { RoomId.of(it) }.getOrNull() }
-                if (roomId != null) chat.switchRoom(roomId)
+                if (roomId != null) {
+                    chat.switchRoom(roomId)
+                    if (connection.status.value == ConnectionStatus.Connected) chat.retryPendingDeletes()
+                }
                 // Хост эмитит Hosting до создания payload: раннее уведомление
                 // несло бы чужой/пустой id сессии. Обновляем сервис с реальным id.
                 if (roomId != null &&
@@ -270,7 +279,7 @@ class AppGraph internal constructor() {
         scope.launch {
             PlaybackController.player.collectLatest { player ->
                 if (player == null) return@collectLatest
-                dev.trainchat.ui.player.bindPlaybackSyncEvents(player, connection, sync, connection::hasCompatibleGuest)
+                bindPlaybackSyncEvents(player, connection, sync, connection::hasCompatibleGuest)
             }
         }
 
@@ -298,7 +307,9 @@ class AppGraph internal constructor() {
         // устаревший быстрый ответ из него всё равно будет отклонён по session id.
         scope.launch {
             connection.status.collect { status ->
-                if (status == ConnectionStatus.Idle ||
+                if (status == ConnectionStatus.Connected) {
+                    chat.retryPendingDeletes()
+                } else if (status == ConnectionStatus.Idle ||
                     status == ConnectionStatus.RoomClosed ||
                     status == ConnectionStatus.Failed
                 ) {
@@ -343,14 +354,21 @@ class AppGraph internal constructor() {
         }
 
         ConnectionObserver(scope, connection, chat, sync, ::startService, ::stopService).start()
-        ProcessLifecycleOwner.get().lifecycle.addObserver(
-            LifecycleEventObserver { _, event ->
-                if (event == Lifecycle.Event.ON_STOP && connection.joinRequest.value != null) {
-                    DiagnosticsLog.add("подключение отклонено: подтверждение доступно только на экране")
-                    connection.joinRequest.value?.let { connection.approveJoin(it, false) }
-                }
-            },
-        )
+        val processLifecycle = ProcessLifecycleOwner.get().lifecycle
+        lifecycleBindings = AppLifecycleBindings(
+            lifecycle = processLifecycle,
+            backgroundPause = BackgroundPauseController(
+                sync = sync,
+                player = { PlaybackController.peek() },
+                settingEnabled = { SettingsStore.pauseInBackground },
+                lifecycle = processLifecycle,
+            ),
+        ) {
+            connection.joinRequest.value?.let {
+                DiagnosticsLog.add("подключение отклонено: подтверждение доступно только на экране")
+                connection.approveJoin(it, false)
+            }
+        }.also { it.start() }
         scope.launch {
             connection.joinRequest.collect { request ->
                 val appIsVisible = ProcessLifecycleOwner.get().lifecycle.currentState
@@ -361,11 +379,6 @@ class AppGraph internal constructor() {
                 }
             }
         }
-        BackgroundPauseController(
-            sync = sync,
-            player = { PlaybackController.peek() },
-            settingEnabled = { SettingsStore.pauseInBackground },
-        ).start()
     }
 
     private fun startService(status: ConnectionStatus) {
@@ -374,7 +387,7 @@ class AppGraph internal constructor() {
         runCatching {
             ChatSyncService.start(appContext, status, currentSessionId())
         }.onFailure {
-            DiagnosticsLog.add("сервис: запуск отклонён системой: ${it.message}")
+            DiagnosticsLog.addFailure("сервис: запуск отклонён системой", it)
         }
     }
 

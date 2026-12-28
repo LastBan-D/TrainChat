@@ -3,14 +3,21 @@ package dev.trainchat.ui.player
 import android.content.Context
 import android.net.Uri
 import android.os.Looper
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertHeightIsEqualTo
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertWidthIsEqualTo
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.doubleClick
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -25,6 +32,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipe
+import androidx.compose.ui.unit.dp
 import androidx.media3.common.DeviceInfo
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackParameters
@@ -125,6 +133,7 @@ class VideoAreaInteractionsCoverageTest {
         onTap: () -> Unit = {},
         onTogglePlay: () -> Unit = {},
         onSeek: (Long) -> Unit = {},
+        onScrub: () -> Unit = {},
     ) {
         compose.setContent {
             TrainChatTheme {
@@ -140,6 +149,7 @@ class VideoAreaInteractionsCoverageTest {
                     onTap = onTap,
                     onTogglePlay = onTogglePlay,
                     onSeek = onSeek,
+                    onScrub = onScrub,
                     onOpenLibrary = {},
                     onRetryError = {},
                     landscape = landscape,
@@ -150,9 +160,44 @@ class VideoAreaInteractionsCoverageTest {
     }
 
     @Test
+    fun `video viewport keeps allocated bounds when controls change`() {
+        val controlsVisible = mutableStateOf(true)
+        compose.setContent {
+            TrainChatTheme {
+                Box(Modifier.width(320.dp).height(400.dp)) {
+                    VideoArea(
+                        player = player.proxy,
+                        playerToken = 1L,
+                        frameGeneration = 7L,
+                        uri = null,
+                        mismatchLabel = null,
+                        playerError = null,
+                        ticker = ticker,
+                        controlsVisible = controlsVisible.value,
+                        onTap = {},
+                        onTogglePlay = {},
+                        onSeek = {},
+                        onOpenLibrary = {},
+                        onRetryError = {},
+                        landscape = false,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+            }
+        }
+        compose.waitForIdle()
+        compose.onNodeWithTag("trainchat_video_viewport").assertWidthIsEqualTo(320.dp).assertHeightIsEqualTo(400.dp)
+
+        compose.runOnIdle { controlsVisible.value = false }
+        compose.waitForIdle()
+        compose.onNodeWithTag("trainchat_video_viewport").assertWidthIsEqualTo(320.dp).assertHeightIsEqualTo(400.dp)
+    }
+
+    @Test
     fun `single tap on video overlay invokes onTap`() {
         var taps = 0
         val seeks = mutableListOf<Long>()
+        var scrubChanges = 0
         render(
             uri = Uri.parse("content://movie/1"),
             controlsVisible = false,
@@ -203,6 +248,7 @@ class VideoAreaInteractionsCoverageTest {
     fun `controls expose pause back forward and slider actions`() {
         val seeks = mutableListOf<Long>()
         var toggles = 0
+        var scrubChanges = 0
         ticker.positionMs.longValue = 25_000L
         ticker.durationMs.longValue = 60_000L
         ticker.isPlaying.value = true
@@ -211,6 +257,7 @@ class VideoAreaInteractionsCoverageTest {
             controlsVisible = true,
             onTogglePlay = { toggles += 1 },
             onSeek = { seeks += it },
+            onScrub = { scrubChanges += 1 },
         )
 
         compose.onNodeWithContentDescription(str(R.string.player_cd_pause)).assertIsDisplayed()
@@ -240,10 +287,19 @@ class VideoAreaInteractionsCoverageTest {
         assertEquals(10_000L, seeks.last())
 
         val beforeSwipe = seeks.size
+        val scrubBeforeSwipe = scrubChanges
         slider.performTouchInput {
-            swipe(centerLeft, centerRight, durationMillis = 200L)
+            swipe(
+                Offset(width * 0.42f, height * 0.5f),
+                Offset(width * 0.9f, height * 0.5f),
+                durationMillis = 300L,
+            )
         }
         compose.waitForIdle()
+        assertTrue(
+            "slider drag must update scrub progress, bounds=${slider.fetchSemanticsNode().boundsInRoot}",
+            scrubChanges > scrubBeforeSwipe,
+        )
         assertTrue("slider swipe must complete with a seek", seeks.size > beforeSwipe)
         assertTrue(seeks.last() in 0L..60_000L)
     }

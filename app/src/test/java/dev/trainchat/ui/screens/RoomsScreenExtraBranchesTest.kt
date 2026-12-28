@@ -132,6 +132,7 @@ class RoomsScreenExtraBranchesTest {
         )
         val connection = FakeConnectionStateView()
         render(connection, history = listOf(entry))
+        compose.onNodeWithText(str(R.string.rooms_reconnect_hint)).assertIsDisplayed()
         compose.onNodeWithText(str(R.string.rooms_was_guest), substring = true).assertIsDisplayed()
         compose.onAllNodesWithText("#", substring = true).assertCountEquals(0)
 

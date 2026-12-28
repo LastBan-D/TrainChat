@@ -33,8 +33,8 @@ import androidx.core.net.toUri
 import dev.trainchat.R
 import dev.trainchat.connect.ConnectionFailureKind
 import dev.trainchat.connect.ConnectionStatus
+import dev.trainchat.di.UiWifiPermissions
 import dev.trainchat.di.appGraph
-import dev.trainchat.net.WifiPermissions
 import dev.trainchat.ui.components.TcScreenTopBar
 import dev.trainchat.ui.components.TcStatusPill
 import dev.trainchat.ui.create.CreateFailedCard
@@ -78,11 +78,11 @@ fun CreateRoomScreen(onBack: () -> Unit) {
     }
 
     fun startHotspot() {
-        if (WifiPermissions.allGranted(context)) {
+        if (UiWifiPermissions.allGranted(context)) {
             connection.startHosting(createHotspot = true)
         } else {
             pendingHotspot = true
-            wifiPermission.launch(WifiPermissions.required())
+            wifiPermission.launch(UiWifiPermissions.required())
         }
     }
 

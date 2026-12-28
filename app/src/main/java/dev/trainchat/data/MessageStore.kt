@@ -4,8 +4,12 @@ import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import dev.trainchat.chat.HistoryLoad
+import dev.trainchat.chat.MessageScanCursor
+import dev.trainchat.chat.MessageScanPage
 import dev.trainchat.chat.PagedMessageStore
 import dev.trainchat.chat.PendingChanges
+import dev.trainchat.chat.PendingDeleteIntent
+import dev.trainchat.chat.PendingDeleteStore
 import dev.trainchat.chat.StoredUnreadMetadata
 import dev.trainchat.diag.DiagnosticsLog
 import dev.trainchat.model.ChatMessage
@@ -44,6 +48,15 @@ internal data class StoredPendingHistory(
     val markAllRead: Boolean = false,
     /** Absent in overlays written before read boundaries were recorded (legacy boolean overlay). */
     val readIds: List<String>? = null,
+)
+
+@kotlinx.serialization.Serializable
+private data class StoredPendingDeleteIntent(
+    val roomId: String,
+    val messageId: String,
+    val recipientKey: String,
+    val signingRoomId: String,
+    val schemaVersion: Int = 1,
 )
 
 @kotlinx.serialization.Serializable
@@ -150,7 +163,10 @@ internal interface HistoryFileCipher {
     fun resetKey()
 }
 
-/** AES-256-GCM, ключ в Android Keystore; наружу не выходит. */
+/**
+ * AES-256-GCM for chat history and bounded artifacts. Its key is distinct from room history
+ * and install tokens; artifact AAD also binds each encrypted file to its relative path.
+ */
 internal object AndroidKeyStoreHistoryFileCipher : HistoryFileCipher {
 
     override fun encryptArtifact(path: String, plain: ByteArray): ByteArray {
@@ -386,6 +402,7 @@ internal class CipherDecryptingInputStream(
  * @param writer атомарная запись (tmp + fsync + rename); по умолчанию
  *   использует тот же шов [rename].
  */
+@Suppress("TooManyFunctions") // File and index responsibilities are staged for extraction under section 6.1.
 class EncryptedMessageStore internal constructor(
     private val file: File,
     private val cipher: HistoryFileCipher = AndroidKeyStoreHistoryFileCipher,
@@ -399,7 +416,8 @@ class EncryptedMessageStore internal constructor(
     private val onStagingCreated: (File) -> Unit = {},
     private val logClockMillis: () -> Long = { System.nanoTime() / 1_000_000L },
 ) : PagedMessageStore,
-    StoredUnreadMetadata {
+    StoredUnreadMetadata,
+    PendingDeleteStore {
 
     /** Production stores use one encrypted file per room and migrate the old history.enc lazily. */
     constructor(context: Context) : this(
@@ -431,9 +449,91 @@ class EncryptedMessageStore internal constructor(
     private val lostKeyRooms = mutableSetOf<String>()
     private val failedRooms = mutableSetOf<String>()
     private val discarded = DiscardedMessageStore(roomDirectory ?: file.absoluteFile.parentFile, cipher)
+    private val pendingDeleteWriter = AtomicFileWriter(rename = AtomicFileWriter.Companion::atomicReplace)
 
     @Synchronized
     override fun wasDiscarded(roomId: String, id: String): Boolean? = discarded.contains(roomId, id)
+
+    @Synchronized
+    @Suppress("TooGenericExceptionCaught") // Storage provider failures are reported through the outbox result.
+    override fun rememberPendingDelete(intent: PendingDeleteIntent): Boolean = try {
+        require(intent.roomId.isNotBlank() && intent.messageId.isNotBlank())
+        require(intent.recipientKey.isNotBlank() && intent.signingRoomId.isNotBlank())
+        val target = pendingDeleteFile(intent.roomId, intent.messageId)
+        readPendingDelete(target)?.let { existing ->
+            return existing == intent
+        }
+        val directory = target.parentFile ?: return false
+        if (!directory.isDirectory && !directory.mkdirs()) return false
+        val stored = StoredPendingDeleteIntent(
+            roomId = intent.roomId,
+            messageId = intent.messageId,
+            recipientKey = intent.recipientKey,
+            signingRoomId = intent.signingRoomId,
+        )
+        val plain = historyJson.encodeToString(stored).toByteArray(Charsets.UTF_8)
+        val bytes = cipher.encryptArtifact(target.name, plain)
+        pendingDeleteWriter.writeAtomic(target, bytes)
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (error: Exception) {
+        DiagnosticsLog.add("история: не удалось сохранить очередь удаления (${error.javaClass.simpleName})")
+        false
+    }
+
+    @Synchronized
+    @Suppress("TooGenericExceptionCaught") // Storage provider failures are reported through the outbox result.
+    override fun pendingDeleteIntents(): List<PendingDeleteIntent>? = try {
+        val directory = roomDirectory ?: file.absoluteFile.parentFile ?: return emptyList()
+        if (!directory.exists()) return emptyList()
+        val children = listFiles(directory) ?: return null
+        val names = children.mapNotNull { child ->
+            PENDING_DELETE_ARTIFACT.matchEntire(child.name)?.groupValues?.get(1)
+        }.distinct()
+        names.mapNotNull { name -> readPendingDelete(File(directory, name)) }
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (error: Exception) {
+        DiagnosticsLog.add("история: не удалось прочитать очередь удаления (${error.javaClass.simpleName})")
+        null
+    }
+
+    @Synchronized
+    @Suppress("TooGenericExceptionCaught") // Storage provider failures are reported through the outbox result.
+    override fun completePendingDelete(intent: PendingDeleteIntent): Boolean = try {
+        val target = pendingDeleteFile(intent.roomId, intent.messageId)
+        val existing = readPendingDelete(target) ?: return true
+        if (existing != intent) return false
+        pendingDeleteWriter.clear(target)
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (error: Exception) {
+        DiagnosticsLog.add("история: не удалось подтвердить удаление (${error.javaClass.simpleName})")
+        false
+    }
+
+    private fun readPendingDelete(target: File): PendingDeleteIntent? = pendingDeleteWriter.readRecoverable(target) { candidate ->
+        val plain = cipher.decryptArtifact(target.name, candidate.readBytes()).toString(Charsets.UTF_8)
+        val stored = try {
+            historyJson.decodeFromString<StoredPendingDeleteIntent>(plain)
+        } catch (_: SerializationException) {
+            throw CiphertextCorruptedException("invalid pending delete intent")
+        }
+        if (stored.schemaVersion != 1 ||
+            target != pendingDeleteFile(stored.roomId, stored.messageId)
+        ) {
+            throw CiphertextCorruptedException("pending delete intent belongs to another record")
+        }
+        PendingDeleteIntent(stored.roomId, stored.messageId, stored.recipientKey, stored.signingRoomId)
+    }
+
+    private fun pendingDeleteFile(roomId: String, messageId: String): File {
+        val directory = roomDirectory ?: file.absoluteFile.parentFile ?: file.absoluteFile
+        return File(
+            directory,
+            "delete-intent-${historyRoomDigest(roomId)}-${historyRoomDigest(messageId)}.enc",
+        )
+    }
 
     @Synchronized
     @Suppress("TooGenericExceptionCaught") // Keystore и файловый слой могут вернуть разные типы ошибок.
@@ -504,12 +604,12 @@ class EncryptedMessageStore internal constructor(
             if (roomId in failedRooms) return false
             return try {
                 store.replaceAll(roomId, messages).also { saved ->
-                    if (!saved) logSaveFailure(roomId, IOException("bounded room commit failed"))
+                    if (!saved) logSaveFailure(IOException("bounded room commit failed"))
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                logSaveFailure(roomId, error)
+                logSaveFailure(error)
                 false
             }
         }
@@ -588,12 +688,12 @@ class EncryptedMessageStore internal constructor(
         if (roomId in failedRooms) return false
         return try {
             store.upsertMessages(roomId, messages).also { saved ->
-                if (!saved) logSaveFailure(roomId, IOException("bounded record commit failed"))
+                if (!saved) logSaveFailure(IOException("bounded record commit failed"))
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
-            logSaveFailure(roomId, error)
+            logSaveFailure(error)
             false
         }
     }
@@ -611,12 +711,12 @@ class EncryptedMessageStore internal constructor(
         return try {
             if (!discarded.remember(roomId, ids)) return false
             store.deleteMessages(roomId, ids).also { saved ->
-                if (!saved) logSaveFailure(roomId, IOException("bounded delete failed"))
+                if (!saved) logSaveFailure(IOException("bounded delete failed"))
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
-            logSaveFailure(roomId, error)
+            logSaveFailure(error)
             false
         }
     }
@@ -691,6 +791,27 @@ class EncryptedMessageStore internal constructor(
     }
 
     @Synchronized
+    @Suppress("TooGenericExceptionCaught")
+    override fun findRetryableIdsPage(
+        roomId: String,
+        sinceMillis: Long,
+        recipientKey: String?,
+        after: MessageScanCursor?,
+        limit: Int,
+    ): MessageScanPage<String>? {
+        val store = bounded ?: return super<PagedMessageStore>.findRetryableIdsPage(roomId, sinceMillis, recipientKey, after, limit)
+        if (roomId in failedRooms) return null
+        return try {
+            store.findRetryableIdsPage(roomId, sinceMillis, recipientKey, after, limit)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            DiagnosticsLog.add("история: не удалось прочитать очередь отправки (${error.javaClass.simpleName})")
+            null
+        }
+    }
+
+    @Synchronized
     override fun findRetryableMine(roomId: String, sinceMillis: Long, recipientKey: String?): List<ChatMessage> {
         val store = bounded
         if (store == null) {
@@ -717,6 +838,7 @@ class EncryptedMessageStore internal constructor(
     }
 
     @Synchronized
+    @Suppress("TooGenericExceptionCaught")
     override fun findReadReceiptTargets(roomId: String): List<Pair<String, String>> {
         val store = bounded
         if (store == null) {
@@ -735,8 +857,28 @@ class EncryptedMessageStore internal constructor(
             store.findReadReceiptTargets(roomId)
         } catch (cancelled: CancellationException) {
             throw cancelled
-        } catch (_: Exception) {
+        } catch (error: Exception) {
+            DiagnosticsLog.add("история: не удалось прочитать подтверждения (${error.javaClass.simpleName})")
             emptyList()
+        }
+    }
+
+    @Synchronized
+    @Suppress("TooGenericExceptionCaught")
+    override fun findReadReceiptTargetsPage(
+        roomId: String,
+        after: MessageScanCursor?,
+        limit: Int,
+    ): MessageScanPage<Pair<String, String>>? {
+        val store = bounded ?: return super<PagedMessageStore>.findReadReceiptTargetsPage(roomId, after, limit)
+        if (roomId in failedRooms) return null
+        return try {
+            store.findReadReceiptTargetsPage(roomId, after, limit)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            DiagnosticsLog.add("история: не удалось прочитать подтверждения (${error.javaClass.simpleName})")
+            null
         }
     }
 
@@ -876,12 +1018,12 @@ class EncryptedMessageStore internal constructor(
         )
         val bytes = cipher.encryptArtifact(target.name, historyJson.encodeToString(payload).toByteArray(Charsets.UTF_8))
         writerFor(target).writeAtomic(target, bytes).also { saved ->
-            if (!saved) logSaveFailure(roomId, IOException("не удалось заменить ${target.name}"))
+            if (!saved) logSaveFailure(IOException("не удалось заменить ${target.name}"))
         }
     } catch (cancelled: CancellationException) {
         throw cancelled
     } catch (error: Exception) {
-        logSaveFailure(roomId, error)
+        logSaveFailure(error)
         false
     }
 
@@ -917,12 +1059,12 @@ class EncryptedMessageStore internal constructor(
                 }
             }
             writerFor(target).writeAtomic(target, bytes).also { saved ->
-                if (!saved) logSaveFailure(roomId, IOException("не удалось заменить ${target.name}"))
+                if (!saved) logSaveFailure(IOException("не удалось заменить ${target.name}"))
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
-            logSaveFailure(roomId, error)
+            logSaveFailure(error)
             false
         }
     }
@@ -949,11 +1091,22 @@ class EncryptedMessageStore internal constructor(
         if (!cleared || !writer.clear(file)) return false
         if (lostKeyRooms.isNotEmpty()) {
             if (!discarded.clearBeforeKeyReset(listFiles)) return false
+            if (!clearPendingDeleteArtifactsForKeyReset()) return false
             cipher.resetKey()
         }
         lostKeyRooms.clear()
         failedRooms.clear()
         return true
+    }
+
+    private fun clearPendingDeleteArtifactsForKeyReset(): Boolean {
+        val directory = roomDirectory ?: file.absoluteFile.parentFile ?: return true
+        if (!directory.exists()) return true
+        val children = listFiles(directory) ?: return false
+        val names = children.mapNotNull { child ->
+            PENDING_DELETE_ARTIFACT.matchEntire(child.name)?.groupValues?.get(1)
+        }.distinct()
+        return names.all { name -> pendingDeleteWriter.clear(File(directory, name)) }
     }
 
     private fun rememberDiscardedSnapshot(target: File): Boolean {
@@ -1002,7 +1155,7 @@ class EncryptedMessageStore internal constructor(
      * Троттлинг: сбой записи может повторяться каждые 3 секунды, и без
      * ограничения диагностика разрастается до тысяч одинаковых строк.
      */
-    private fun logSaveFailure(roomId: String, e: Exception) {
+    private fun logSaveFailure(e: Exception) {
         val now = logClockMillis()
         synchronized(logLock) {
             val previous = lastSaveErrorLogAt
@@ -1015,10 +1168,7 @@ class EncryptedMessageStore internal constructor(
             } else {
                 ""
             }
-            DiagnosticsLog.add(
-                "история: не удалось сохранить комнату $roomId " +
-                    "(${e.javaClass.simpleName}: ${e.message})$suppressed",
-            )
+            DiagnosticsLog.addFailure("история: не удалось сохранить комнату$suppressed", e)
             lastSaveErrorLogAt = now
             suppressedSaveErrors = 0
         }
@@ -1026,6 +1176,7 @@ class EncryptedMessageStore internal constructor(
 
     private companion object {
         val ROOM_HISTORY_ARTIFACT = Regex("""(history-[0-9a-f]{64}(?:\.pending)?\.enc)(?:\.tmp(?:\.write)?|\.bak)?""")
+        val PENDING_DELETE_ARTIFACT = Regex("""(delete-intent-[0-9a-f]{64}-[0-9a-f]{64}\.enc)(?:\.tmp(?:\.write)?|\.bak)?""")
         const val SAVE_ERROR_LOG_INTERVAL_MS = 60_000L
     }
 }
