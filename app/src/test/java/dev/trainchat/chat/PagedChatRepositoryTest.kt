@@ -1059,7 +1059,38 @@ class PagedChatRepositoryTest {
     }
 
     @Test
-    fun `older page after gated delete is discarded and reloaded without the deleted record`() = runTest {
+    fun `older page is discarded after a second revision change`() = runTest {
+        val dispatcher = installMainDispatcher()
+        try {
+            val (_, _, _, raw) = seededRoom()
+            var reads = 0
+            lateinit var repository: ChatRepository
+            repository = ChatRepository(
+                transport = TestTransport(),
+                scope = backgroundScope,
+                store = raw,
+                isConnected = { true },
+                storageDispatcher = dispatcher,
+                olderPageGate = {
+                    reads++
+                    assertTrue(repository.delete("m$reads"))
+                },
+            )
+            repository.start()
+            repository.switchRoom("room-a")
+            runCurrent()
+            assertFalse(repository.loadOlder())
+            assertEquals(2, reads)
+            assertEquals((10 until 60).map { "m$it" }, repository.messages.value.map { it.id })
+            assertTrue(repository.hasOlder.value)
+            repository.close()
+        } finally {
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test
+    fun `older page after gated delete is retried without the deleted record`() = runTest {
         val dispatcher = installMainDispatcher()
         try {
             val (root, legacyFile, cipher, raw) = seededRoom()
@@ -1084,12 +1115,7 @@ class PagedChatRepositoryTest {
             assertTrue(repository.delete("m2"))
             gate.complete(Unit)
             runCurrent()
-            assertFalse("stale page must be discarded", loading.await())
-            assertEquals((10 until 60).map { "m$it" }, repository.messages.value.map { it.id })
-            assertTrue(repository.hasOlder.value)
-            assertNull(raw.findById("room-a", "m2"))
-
-            assertTrue(repository.loadOlder())
+            assertTrue(loading.await())
             assertEquals((0 until 60).map { "m$it" }.filter { it != "m2" }, repository.messages.value.map { it.id })
             assertEquals(59, repository.messages.value.size)
             assertEquals("m0", repository.messages.value.first().id)
@@ -1126,10 +1152,7 @@ class PagedChatRepositoryTest {
             assertTrue(repository.react("m2", "👍"))
             gate.complete(Unit)
             runCurrent()
-            assertFalse(loading.await())
-            assertEquals((10 until 60).map { "m$it" }, repository.messages.value.map { it.id })
-
-            assertTrue(repository.loadOlder())
+            assertTrue(loading.await())
             val loaded = repository.messages.value.first { it.id == "m2" }
             assertEquals(mapOf("👍" to 1), loaded.reactions)
             assertEquals(mapOf("👍" to 1), raw.findById("room-a", "m2")?.reactions)
@@ -1165,10 +1188,7 @@ class PagedChatRepositoryTest {
             assertEquals(0, repository.unread.value)
             gate.complete(Unit)
             runCurrent()
-            assertFalse(loading.await())
-            assertEquals((10 until 60).map { "m$it" }, repository.messages.value.map { it.id })
-
-            assertTrue(repository.loadOlder())
+            assertTrue(loading.await())
             assertEquals(MessageStatus.Read, repository.messages.value.first { it.id == "m2" }.status)
             assertEquals(MessageStatus.Read, raw.findById("room-a", "m2")?.status)
             assertEquals(0, repository.unread.value)
@@ -2394,7 +2414,7 @@ class PagedChatRepositoryTest {
     }
 
     @Test
-    fun `pendingLoadOlderIsDiscardedWhenFlushedDuringGate`() = runTest {
+    fun `pendingLoadOlderIsRetriedWhenFlushedDuringGate`() = runTest {
         val dispatcher = installMainDispatcher()
         try {
             val root = File(folder.root, "chat-history")
@@ -2449,10 +2469,7 @@ class PagedChatRepositoryTest {
             assertTrue(store.loadPendingChanges("room-a")?.messages.orEmpty().isEmpty())
             gate.complete(Unit)
             runCurrent()
-            assertFalse("stale older page must be discarded after flush", loading.await())
-            assertEquals((10 until 60).map { "m$it" } + "p0", repository.messages.value.map { it.id })
-
-            assertTrue(repository.loadOlder())
+            assertTrue(loading.await())
             assertEquals((0 until 60).filter { it != 5 }.map { "m$it" } + "p0", repository.messages.value.map { it.id })
             assertEquals("edited-old", repository.messages.value.first { it.id == "m4" }.text)
             assertTrue(repository.messages.value.none { it.id == "m5" })
