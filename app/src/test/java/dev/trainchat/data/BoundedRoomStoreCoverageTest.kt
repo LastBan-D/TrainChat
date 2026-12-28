@@ -223,6 +223,24 @@ class BoundedRoomStoreCoverageTest {
     )
 
     @Test
+    fun `snapshot append inherits positions without changing the prior blocks`() {
+        val original = RoomIndexSnapshot(List(128) { entry("m$it", it.toLong(), "a") })
+        val before = legacyManifest("room-a", original)
+        assertEquals(127, before.positions["m127"])
+        val next = RoomIndexSnapshot(original)
+        next[127] = next[127].copy(chunkId = "b")
+        next.append(entry("new", 128L, "b"))
+        val after = legacyManifest("room-a", next)
+        after.inheritPositions(before)
+        assertEquals(128, after.positions["new"])
+        assertEquals("new", next[128].id)
+        assertEquals("a", original[127].chunkId)
+        assertNull(before.positions["new"])
+        assertThrows(IllegalArgumentException::class.java) { original[128] = next[128] }
+        assertThrows(IndexOutOfBoundsException::class.java) { next[129] }
+    }
+
+    @Test
     fun `openLatest and loadOlder reject non positive page limits`() {
         val cipher = TestCipher()
         val direct = bounded(cipher)
