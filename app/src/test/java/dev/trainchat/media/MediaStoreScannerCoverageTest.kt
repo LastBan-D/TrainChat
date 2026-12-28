@@ -57,6 +57,24 @@ class MediaStoreScannerCoverageTest {
     ): Array<Any?> = arrayOf(id, name, duration, size, added, modified, generation)
 
     @Test
+    fun `full refresh tracks rows past 200 and prunes missing favorites`() = runBlocking {
+        provider.externalRows = (1L..205L).map { row(it, "$it.mp4", 1L, 1L) }
+        val present = "${Media.EXTERNAL_CONTENT_URI}/205"
+        val missing = "${Media.EXTERNAL_CONTENT_URI}/206"
+        mediaLibraryStore.addAll(
+            listOf(
+                LibraryMovie(present, "present.mp4", addedAt = 1, lastPlayedAt = Long.MAX_VALUE),
+                LibraryMovie(missing, "missing.mp4", addedAt = 2, lastPlayedAt = Long.MAX_VALUE),
+            ),
+        )
+        assertEquals(200, MediaStoreScanner.scan(context).size)
+        assertTrue(MediaStoreScanner.refreshLibrary(context) { true })
+        val refreshed = mediaLibraryStore.movies.value
+        assertTrue(refreshed.any { it.uri == present })
+        assertTrue(refreshed.none { it.uri == missing })
+    }
+
+    @Test
     fun `scan decodes optional columns and revision metadata`() = runBlocking {
         provider.externalRows = listOf(
             row(1L, "good.mp4", 120_000L, 5_000L, added = 3L, modified = 10L, generation = 2L),
