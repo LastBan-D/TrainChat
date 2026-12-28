@@ -573,8 +573,8 @@ class ChatRepository(
             pending != null && stored != null -> history.mergeOverBase(stored, pending)
             pending != null -> pending
             else -> stored
-        } ?: return null
-        return found.takeIf { ownsHistory(session) }
+        }
+        return found?.takeIf { ownsHistory(session) }
     }
 
     private suspend fun mutateRecord(
@@ -615,6 +615,12 @@ class ChatRepository(
 
     suspend fun openRecentHistory(): Boolean = loadHistoryWindow(HistoryDirection.Recent)
 
+    private fun historyAvailable(direction: HistoryDirection, retry: Boolean, hasAnchor: Boolean): Boolean = when (direction) {
+        HistoryDirection.Older -> (oldestCursor != null || hasAnchor) &&
+            (_hasOlder.value || (retry && _olderHistoryIssue.value))
+        HistoryDirection.Newer, HistoryDirection.Recent -> _hasNewer.value
+    }
+
     @Suppress("ReturnCount")
     private suspend fun loadHistoryWindow(direction: HistoryDirection, retry: Boolean = false): Boolean {
         if (store?.pagedStoreOrNull == null) return false
@@ -623,12 +629,7 @@ class ChatRepository(
         val request = stateMutex.withLock {
             if (!isCurrentSession(session) || _loadingOlder.value) return false
             val anchor = if (direction == HistoryDirection.Older) _messages.value.firstOrNull() else _messages.value.lastOrNull()
-            val available = when (direction) {
-                HistoryDirection.Older -> (oldestCursor != null || anchor != null) &&
-                    (_hasOlder.value || (retry && _olderHistoryIssue.value))
-                HistoryDirection.Newer, HistoryDirection.Recent -> _hasNewer.value
-            }
-            if (!available) return false
+            if (!historyAvailable(direction, retry, anchor != null)) return false
             _loadingOlder.value = true
             HistoryWindowRequest(oldestCursor, anchor?.id, historyRevision)
         }

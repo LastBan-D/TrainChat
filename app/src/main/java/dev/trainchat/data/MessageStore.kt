@@ -556,14 +556,12 @@ class EncryptedMessageStore internal constructor(
     @Synchronized
     override fun lookup(roomId: String, id: String): Result<ChatMessage?> {
         if (roomId in failedRooms) return Result.failure(java.io.IOException("Room unavailable"))
-        return try {
+        return runCatching {
             val store = bounded
-            Result.success(if (store != null) store.findById(roomId, id) else load(roomId).firstOrNull { it.id == id })
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (error: Exception) {
+            if (store != null) store.findById(roomId, id) else load(roomId).firstOrNull { it.id == id }
+        }.onFailure { error ->
+            if (error !is Exception || error is CancellationException) throw error
             DiagnosticsLog.add("история: ошибка поиска записи (${error.javaClass.simpleName})")
-            Result.failure(error)
         }
     }
 
@@ -902,9 +900,7 @@ class EncryptedMessageStore internal constructor(
         return File(directory, "history-${historyRoomDigest(roomId)}.pending.enc")
     }
 
-    private fun writerFor(t: File): AtomicFileWriter = if (t == file) writer else newWriter()
-
-    private fun newWriter(): AtomicFileWriter = AtomicFileWriter(rename = AtomicFileWriter.Companion::atomicReplace)
+    private fun writerFor(t: File): AtomicFileWriter = if (t == file) writer else AtomicFileWriter(rename = AtomicFileWriter.Companion::atomicReplace)
 
     @Suppress("TooGenericExceptionCaught") // Ошибка Keystore/шифрования и атомарной записи должна стать результатом save=false.
     private fun saveTo(roomId: String, messages: List<ChatMessage>, target: File): Boolean {

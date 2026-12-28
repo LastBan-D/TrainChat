@@ -82,12 +82,20 @@ data class PendingChanges(
     val readIds: Set<String>? = null,
 )
 
+interface MessageLookup {
+    fun findById(roomId: String, id: String): ChatMessage?
+
+    fun lookup(roomId: String, id: String): Result<ChatMessage?> = Result.success(findById(roomId, id))
+}
+
 /**
  * Bounded store operations used by the production repository. Older snapshot stores keep the
  * [MessageStore] adapter above, while the encrypted per-room implementation overrides these with
  * paged reads and copy-on-write record commits.
  */
-interface PagedMessageStore : MessageStore {
+interface PagedMessageStore :
+    MessageStore,
+    MessageLookup {
     /** False for snapshot adapters that expose the interface only for test compatibility. */
     val supportsPaging: Boolean get() = true
 
@@ -99,10 +107,6 @@ interface PagedMessageStore : MessageStore {
 
     /** Loads the nearest page on either side of a retained message. */
     fun loadRelative(roomId: String, anchorId: String, limit: Int, newer: Boolean): HistoryLoad = HistoryLoad.Error
-
-    fun findById(roomId: String, id: String): ChatMessage?
-
-    fun lookup(roomId: String, id: String): Result<ChatMessage?> = Result.success(findById(roomId, id))
 
     /** Inserts or updates bounded records atomically before returning true. */
     fun upsertMessages(roomId: String, messages: List<ChatMessage>): Boolean
