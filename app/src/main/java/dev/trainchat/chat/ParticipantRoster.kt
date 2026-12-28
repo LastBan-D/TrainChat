@@ -8,6 +8,7 @@ internal data class TransportPeer(
     val session: MessageSession,
     val info: DeviceInfo,
     val ready: Boolean = false,
+    val sendLock: kotlinx.coroutines.sync.Mutex = kotlinx.coroutines.sync.Mutex(),
 )
 
 /** Serializes membership and publishes immutable snapshots to concurrent peer actors. */

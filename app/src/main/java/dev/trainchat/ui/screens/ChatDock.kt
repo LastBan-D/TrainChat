@@ -56,6 +56,7 @@ import dev.trainchat.chat.MessageStatus
 import dev.trainchat.model.hasIncompleteImage
 import dev.trainchat.ui.chat.NewerHistoryControls
 import dev.trainchat.ui.chat.loadHistoryKeepingAnchor
+import dev.trainchat.ui.chat.olderHistoryAction
 import dev.trainchat.ui.chat.rememberChatAutoscroll
 import kotlinx.coroutines.launch
 
@@ -124,12 +125,7 @@ internal fun ChatDock(
     val loadingOlder by repository.loadingOlder.collectAsState()
     val olderHistoryIssue by repository.olderHistoryIssue.collectAsState()
     val showOlderHeader = hasOlder || loadingOlder || olderHistoryIssue
-    fun requestOlder() {
-        if ((!hasOlder && !olderHistoryIssue) || loadingOlder) return
-        scope.launch {
-            loadHistoryKeepingAnchor(repository, listState, retry = olderHistoryIssue)
-        }
-    }
+    val requestOlder = remember(scope, repository, listState) { olderHistoryAction(scope, repository, listState) }
 
     // Как в ChatScreen: следуем за новыми сообщениями, пока пользователь не
     // отлистал вверх. Иначе док дёргал список вниз при каждом сообщении.
@@ -159,7 +155,7 @@ internal fun ChatDock(
                     loadingOlder,
                     olderHistoryIssue,
                     showOlderHeader,
-                    ::requestOlder,
+                    requestOlder,
                     Modifier.weight(1f).fillMaxWidth(),
                 )
                 editor.DockComposer(connected, hasNewer, onOpenFull)

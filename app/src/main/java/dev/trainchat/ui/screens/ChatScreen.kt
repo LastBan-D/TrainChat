@@ -65,6 +65,7 @@ import dev.trainchat.connect.ConnectionStatus
 import dev.trainchat.media.ImageCompressor
 import dev.trainchat.ui.chat.NewerHistoryControls
 import dev.trainchat.ui.chat.loadHistoryKeepingAnchor
+import dev.trainchat.ui.chat.olderHistoryAction
 import dev.trainchat.ui.chat.rememberChatAutoscroll
 import dev.trainchat.ui.state.ChatStateStore
 import dev.trainchat.ui.util.canShowChatHistory
@@ -100,12 +101,7 @@ fun ChatScreen(
     val listState = rememberLazyListState()
     val byId = remember(messages) { messages.associateBy { it.id } }
     val showOlderHeader = hasOlder || loadingOlder || olderHistoryIssue
-    fun requestOlder() {
-        if ((!hasOlder && !olderHistoryIssue) || loadingOlder) return
-        scope.launch {
-            loadHistoryKeepingAnchor(repository, listState, retry = olderHistoryIssue)
-        }
-    }
+    val requestOlder = remember(scope, repository, listState) { olderHistoryAction(scope, repository, listState) }
     val draft = rememberSaveable { mutableStateOf("") }
     val reply = rememberSaveable { mutableStateOf<String?>(null) }
     val editing = rememberSaveable { mutableStateOf<String?>(null) }
@@ -121,7 +117,7 @@ fun ChatScreen(
         )
     }
     editor.ChatEffects(messages)
-    editor.ChatScroll(messages, hasNewer, showOlderHeader, ::requestOlder)
+    editor.ChatScroll(messages, hasNewer, showOlderHeader, requestOlder)
     val pickPhoto = editor.rememberPhotoPicker(hasNewer)
     Scaffold(
         modifier = Modifier.imePadding(),
@@ -140,7 +136,7 @@ fun ChatScreen(
                     showOlderHeader,
                     loadingOlder,
                     olderHistoryIssue,
-                    ::requestOlder,
+                    requestOlder,
                     Modifier.fillMaxWidth().weight(1f).padding(horizontal = 16.dp),
                 )
             }

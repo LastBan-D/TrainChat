@@ -5,6 +5,8 @@ import android.content.Context
 import android.provider.MediaStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 
@@ -15,7 +17,7 @@ object MediaStoreScanner {
         mediaLibraryStore.loaded.first { it }
         val hadFullAccess = hasFullAccess()
         val existing = mediaLibraryStore.movies.value.map { it.uri }
-        val result = scanResult(context)
+        val result = scanResult(context, tracked = if (hadFullAccess) existing.toSet() else emptySet())
         // Applying a failed scan can evict stored entries at the library size limit.
         if (result.queryFailed) return false
         val found = result.movies
@@ -43,7 +45,12 @@ object MediaStoreScanner {
     ): List<String> {
         if (!scanComplete) return emptyList()
         val foundSet = found.toSet()
-        return existing.filter { it.startsWith("content://media/") && it !in foundSet }
+        return existing.filter { uri ->
+            // The picker and SAF can also use the media authority, but aren't rows of either queried collection.
+            val collection = uri.substringBeforeLast('/')
+            (collection == "content://media/external/video/media" || collection == "content://media/internal/video/media") &&
+                uri.substringAfterLast('/').toLongOrNull() != null && uri !in foundSet
+        }
     }
 
     suspend fun scan(
@@ -53,7 +60,11 @@ object MediaStoreScanner {
 
     private data class ScanResult(val movies: List<LibraryMovie>, val complete: Boolean, val queryFailed: Boolean)
 
-    private suspend fun scanResult(context: Context, limit: Int = 200): ScanResult = withContext(Dispatchers.IO) {
+    private suspend fun scanResult(
+        context: Context,
+        limit: Int = 200,
+        tracked: Set<String> = emptySet(),
+    ): ScanResult = withContext(Dispatchers.IO) {
         val collections = listOf(
             MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
             MediaStore.Video.Media.INTERNAL_CONTENT_URI,
@@ -92,11 +103,14 @@ object MediaStoreScanner {
                     val modifiedIndex = cursor.getColumnIndex(MediaStore.Video.Media.DATE_MODIFIED)
                     val generationIndex = cursor.getColumnIndex(MediaStore.Video.Media.GENERATION_MODIFIED)
 
-                    while (cursor.moveToNext() && found.size < limit) {
+                    // Stream the remaining cursor windows only to reconcile existing library items.
+                    while ((found.size < limit || tracked.isNotEmpty()) && cursor.moveToNext()) {
+                        currentCoroutineContext().ensureActive()
                         val id = cursor.getLong(idIndex)
+                        val uri = ContentUris.withAppendedId(collection, id)
+                        if (found.size >= limit && uri.toString() !in tracked) continue
                         val displayName = cursor.getString(nameIndex)
                         val name = resolveMovieName(context, displayName)
-                        val uri = ContentUris.withAppendedId(collection, id)
                         val size = cursor.getLong(sizeIndex).takeIf { it > 0 }
                         val modified = if (modifiedIndex >= 0 && !cursor.isNull(modifiedIndex)) {
                             cursor.getLong(modifiedIndex).takeIf { it > 0 }
@@ -126,8 +140,8 @@ object MediaStoreScanner {
                 queryFailed = true
             }
         }
-        // A bounded result cannot prove that omitted entries disappeared.
-        ScanResult(found, complete = !queryFailed && found.size < limit, queryFailed = queryFailed)
+        val complete = !queryFailed && (tracked.isNotEmpty() || found.size < limit)
+        ScanResult(found, complete = complete, queryFailed = queryFailed)
     }
 
     internal fun resolveMovieName(context: Context, name: String?): String = name?.takeIf(String::isNotBlank)

@@ -171,7 +171,7 @@ internal class BoundedRoomStore(
         require(limit > 0) { "page limit must be positive" }
         val dir = roomDir(roomId)
         val manifest = readManifestIfPresent(roomId, dir) ?: return HistoryLoad.Empty
-        val anchor = manifest.entries.indexOfFirst { it.id == anchorId }
+        val anchor = manifest.positions[anchorId] ?: -1
         if (anchor < 0) return HistoryLoad.Empty
         val from = if (newer) anchor + 1 else (anchor - limit).coerceAtLeast(0)
         val to = if (newer) from + minOf(limit, manifest.entries.size - from) else anchor
@@ -217,9 +217,10 @@ internal class BoundedRoomStore(
     fun findById(roomId: String, id: String): ChatMessage? {
         val dir = roomDir(roomId)
         val manifest = readManifestIfPresent(roomId, dir) ?: return null
-        val entry = manifest.entries.firstOrNull { it.id == id } ?: return null
+        val entry = manifest.positions[id]?.let(manifest.entries::get) ?: return null
         val chunk = readChunk(dir, roomId, entry.chunkId)
-        val stored = chunk.messages.firstOrNull { it.message.id == id } ?: return null
+        val stored = chunk.messages.firstOrNull { it.message.id == id }
+            ?: throw CiphertextCorruptedException("indexed message missing from chunk")
         return materialize(dir, entry, stored)
     }
 
@@ -235,32 +236,30 @@ internal class BoundedRoomStore(
         ensureDir(dir)
         ensureDir(File(dir, ATTACHMENTS))
 
-        val originalChunks = manifest.entries.mapTo(mutableSetOf()) { it.chunkId }
-        val entries = manifest.entries.toMutableList()
-        val entryPositions = entries.withIndex().associate { (index, entry) -> entry.id to index }.toMutableMap()
+        val originalChunks = mutableSetOf<String>()
+        val entries = RoomIndexSnapshot(manifest.entries)
+        val newPositions = mutableMapOf<String, Int>()
+        fun positionOf(id: String): Int? = newPositions[id] ?: manifest.positions[id]
         val buckets = mutableMapOf<String, MutableList<StoredMessage>>()
         val dirtyBuckets = mutableSetOf<String>()
         var committed = false
         val writtenChunks = mutableListOf<String>()
         val newlyWrittenAttachments = mutableListOf<String>()
         val staleAttachmentCandidates = mutableSetOf<String>()
-        val oldAttachments = manifest.entries.mapNotNullTo(mutableSetOf()) { it.attachmentFile }
         var nextSequence = manifest.nextSequence
         var tailKey: String? = entries.lastOrNull()?.chunkId
         var tailPayload = -1
 
         fun loadBucket(key: String): MutableList<StoredMessage> = buckets.getOrPut(key) {
-            if (key in originalChunks) {
-                readChunk(dir, roomId, key).messages.toMutableList()
-            } else {
-                mutableListOf()
-            }
+            // Fresh buckets are inserted in buckets at creation.
+            originalChunks += key
+            readChunk(dir, roomId, key).messages.toMutableList()
         }
 
         try {
             for (message in messages) {
-                val stored = storeMessage(dir, message, newlyWrittenAttachments, oldAttachments)
-                val position = entryPositions[message.id]
+                val stored = storeMessage(dir, message, newlyWrittenAttachments)
+                val position = positionOf(message.id)
                 if (position != null) {
                     val oldEntry = entries[position]
                     val bucketKey = oldEntry.chunkId
@@ -302,8 +301,8 @@ internal class BoundedRoomStore(
                     list += stored
                     dirtyBuckets += chosenKey
                     val seq = nextSequence++
-                    entries += entryFor(message, seq, chosenKey, stored.attachmentFile)
-                    entryPositions[message.id] = entries.lastIndex
+                    entries.append(entryFor(message, seq, chosenKey, stored.attachmentFile))
+                    newPositions[message.id] = entries.lastIndex
                 }
             }
 
@@ -318,17 +317,25 @@ internal class BoundedRoomStore(
                 writeChunk(dir, roomId, physicalId, contents)
                 writtenChunks += physicalId
             }
-            val finalEntries = entries.map { entry ->
-                val mapped = remap[entry.chunkId]
-                if (mapped == null) entry else entry.copy(chunkId = mapped)
+            val dirtyShards = mutableSetOf<Long>()
+            for (bucket in dirtyBuckets) {
+                for (stored in buckets.getValue(bucket)) {
+                    val index = positionOf(stored.message.id) ?: continue
+                    val entry = entries[index]
+                    if (entry.chunkId != bucket) continue
+                    remap[bucket]?.let { entries[index] = entry.copy(chunkId = it) }
+                    dirtyShards += entry.seq / INDEX_ENTRIES_PER_SHARD
+                }
             }
-            val updated = manifest.copy(entries = finalEntries, nextSequence = nextSequence)
-            if (!writeManifest(dir, updated) { committed = true }) throw IOException("manifest commit failed")
+            val updated = manifest.copy(entries = entries, nextSequence = nextSequence)
+            if (!writeManifest(dir, updated, manifest, dirtyShards) { committed = true }) {
+                throw IOException("manifest commit failed")
+            }
             // Only artifacts known to be replaced by this commit are removed; no
             // whole-directory scan is needed for a single-record append or edit.
             finishCommit {
                 deleteChunks(dir, remap.keys)
-                deleteUnreferencedAttachments(dir, staleAttachmentCandidates, finalEntries)
+                deleteUnreferencedAttachments(dir, staleAttachmentCandidates, entries)
             }
             return true
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
@@ -339,7 +346,10 @@ internal class BoundedRoomStore(
             if (!committed && !hasPendingManifest(dir)) {
                 // Fresh chunk ids are unreferenced by the old manifest; committed old chunks stay intact.
                 deleteChunks(dir, writtenChunks)
-                deleteNewAttachments(dir, newlyWrittenAttachments, oldAttachments)
+                if (newlyWrittenAttachments.isNotEmpty()) {
+                    val previous = manifest.entries.mapNotNullTo(mutableSetOf()) { it.attachmentFile }
+                    deleteNewAttachments(dir, newlyWrittenAttachments, previous)
+                }
             }
         }
     }
@@ -482,7 +492,19 @@ internal class BoundedRoomStore(
     }
 
     @Synchronized
-    fun findRetryableMine(roomId: String, sinceMillis: Long, recipientKey: String? = null): List<ChatMessage> {
+    fun findRetryableMine(roomId: String, sinceMillis: Long, recipientKey: String? = null): List<ChatMessage> =
+        retryCandidates(roomId, sinceMillis, recipientKey, includeAttachments = true)
+
+    @Synchronized
+    fun findRetryableIds(roomId: String, sinceMillis: Long, recipientKey: String?): List<String> =
+        retryCandidates(roomId, sinceMillis, recipientKey, includeAttachments = false).map { it.id }
+
+    private fun retryCandidates(
+        roomId: String,
+        sinceMillis: Long,
+        recipientKey: String?,
+        includeAttachments: Boolean,
+    ): List<ChatMessage> {
         val dir = roomDir(roomId)
         val manifest = readManifestIfPresent(roomId, dir) ?: return emptyList()
         val candidates = manifest.entries.filter { entry ->
@@ -510,9 +532,10 @@ internal class BoundedRoomStore(
         for ((chunkId, entries) in byChunk) {
             val storedById = readChunk(dir, roomId, chunkId).messages.associateBy { it.message.id }
             for (entry in entries.sortedBy { it.seq }) {
-                val stored = storedById[entry.id] ?: continue
-                val message = materialize(dir, entry, stored)
-                if (message.status in retryable) result += message
+                val stored = storedById[entry.id] ?: throw CiphertextCorruptedException("retry record missing from chunk")
+                if (stored.message.status in retryable) {
+                    result += if (includeAttachments) materialize(dir, entry, stored) else stored.message
+                }
             }
         }
         return result.sortedBy { it.sentAtMillis }
@@ -618,7 +641,7 @@ internal class BoundedRoomStore(
                 }
             }
             for (message in messages) {
-                val stored = storeMessage(dir, message, newAttachments, oldAttachments)
+                val stored = storeMessage(dir, message, newAttachments)
                 val attachment = stored.attachmentFile
                 if (attachment != null && message.imageBase64 != null) {
                     attachmentSamples.putIfAbsent(attachment, message.imageBase64)
@@ -876,7 +899,7 @@ internal class BoundedRoomStore(
             // Legacy snapshots with duplicate IDs cannot form a valid index.
             if (!messageIds.add(message.id)) return
             try {
-                val stored = storeMessage(dir, message, mutableListOf(), emptySet())
+                val stored = storeMessage(dir, message, mutableListOf())
                 val attachment = stored.attachmentFile
                 if (attachment != null && readAttachment(dir, attachment) != message.imageBase64) {
                     throw IOException("staged attachment mismatch")
@@ -1039,7 +1062,7 @@ internal class BoundedRoomStore(
     private fun findSequence(roomId: String, id: String): Long? {
         val dir = roomDir(roomId)
         val manifest = readManifestIfPresent(roomId, dir) ?: return null
-        return manifest.entries.firstOrNull { it.id == id }?.seq
+        return manifest.positions[id]?.let { manifest.entries[it].seq }
     }
 
     @Suppress("ThrowsCount")
@@ -1143,36 +1166,58 @@ internal class BoundedRoomStore(
     }
 
     @Suppress("ThrowsCount")
-    private fun writeManifest(dir: File, manifest: RoomManifest, onCommitted: () -> Unit = {}): Boolean {
+    private fun writeManifest(
+        dir: File,
+        manifest: RoomManifest,
+        previous: RoomManifest? = null,
+        dirtyShards: Set<Long>? = null,
+        onCommitted: () -> Unit = {},
+    ): Boolean {
         val createdShards = mutableListOf<File>()
         val oldRefs = manifest.indexShards.associateBy { it.bucket }
         val hadPendingManifest = hasPendingManifest(dir)
         val root = try {
-            val oldEntries = manifestCache[roomDigest(manifest.roomId)]?.entries.orEmpty()
-                .groupBy { it.seq / INDEX_ENTRIES_PER_SHARD }
-            val refs = manifest.entries.groupBy { it.seq / INDEX_ENTRIES_PER_SHARD }
-                .toSortedMap()
-                .map { (bucket, entries) ->
-                    val old = oldRefs[bucket]
-                    if (old != null && entries == oldEntries[bucket]) {
-                        return@map old.copy(unreadCount = entries.count { it.unread })
-                    }
-                    val payload = json.encodeToString(
-                        StoredIndexShard(roomId = manifest.roomId, bucket = bucket, entries = entries),
-                    ).toByteArray(Charsets.UTF_8)
-                    val digest = sha256Hex(payload)
-                    if (old != null && old.entryCount == entries.size && old.sha256 == digest) {
-                        old.copy(unreadCount = entries.count { it.unread })
-                    } else {
-                        val id = newChunkId()
-                        val target = File(dir, "index-$id.enc")
-                        val encrypted = cipher.encryptArtifact(artifactPath(dir, target.name), payload)
-                        if (!AtomicFileWriter().writeAtomic(target, encrypted)) throw IOException("index shard write failed")
-                        createdShards += target
-                        RoomStoreDiagnostics.indexShardWritten()
-                        IndexShardRef(bucket, id, entries.size, digest, entries.count { it.unread })
-                    }
+            val incremental = dirtyShards != null && oldRefs.isNotEmpty()
+            val oldEntries = if (incremental) emptyMap() else {
+                manifestCache[roomDigest(manifest.roomId)]?.entries.orEmpty().groupBy { it.seq / INDEX_ENTRIES_PER_SHARD }
+            }
+            val groups = if (incremental) {
+                checkNotNull(dirtyShards).associateWith { bucket ->
+                    val start = bucket * INDEX_ENTRIES_PER_SHARD
+                    val offset = manifest.entries.binarySearchBy(start) { it.seq }.let { if (it < 0) -it - 1 else it }
+                    var end = offset
+                    while (end < manifest.entries.size && manifest.entries[end].seq / INDEX_ENTRIES_PER_SHARD == bucket) end++
+                    manifest.entries.subList(offset, end)
                 }
+            } else {
+                manifest.entries.groupBy { it.seq / INDEX_ENTRIES_PER_SHARD }
+            }
+            val changed = groups.map { (bucket, entries) ->
+                val old = oldRefs[bucket]
+                if (old != null && entries == oldEntries[bucket]) {
+                    return@map old.copy(unreadCount = entries.count { it.unread })
+                }
+                val payload = json.encodeToString(
+                    StoredIndexShard(roomId = manifest.roomId, bucket = bucket, entries = entries),
+                ).toByteArray(Charsets.UTF_8)
+                val digest = sha256Hex(payload)
+                if (old != null && old.entryCount == entries.size && old.sha256 == digest) {
+                    old.copy(unreadCount = entries.count { it.unread })
+                } else {
+                    val id = newChunkId()
+                    val target = File(dir, "index-$id.enc")
+                    val encrypted = cipher.encryptArtifact(artifactPath(dir, target.name), payload)
+                    if (!AtomicFileWriter().writeAtomic(target, encrypted)) throw IOException("index shard write failed")
+                    createdShards += target
+                    RoomStoreDiagnostics.indexShardWritten()
+                    IndexShardRef(bucket, id, entries.size, digest, entries.count { it.unread })
+                }
+            }
+            val refs = if (incremental) {
+                (oldRefs.values.filterNot { it.bucket in groups } + changed).sortedBy { it.bucket }
+            } else {
+                changed.sortedBy { it.bucket }
+            }
             val updatedRoot = manifest.copy(
                 schemaVersion = SHARDED_ROOM_SCHEMA_VERSION,
                 entries = emptyList(),
@@ -1193,6 +1238,7 @@ internal class BoundedRoomStore(
         onCommitted()
         val committed = root.copy(entries = manifest.entries)
         val staging = ".staging-" in dir.name
+        if (previous != null) committed.inheritPositions(previous)
         if (!staging) cacheManifest(committed)
         RoomStoreDiagnostics.manifestWritten()
         finishCommit {
@@ -1256,7 +1302,6 @@ internal class BoundedRoomStore(
         dir: File,
         message: ChatMessage,
         newlyWrittenAttachments: MutableList<String>,
-        oldAttachments: Set<String>,
     ): StoredMessage {
         val image = message.imageBase64
         if (image == null) return StoredMessage(message = message.copy(imageBase64 = null), attachmentFile = null)
@@ -1549,7 +1594,24 @@ internal data class RoomManifest(
     @SerialName("n") val nextSequence: Long = 0L,
     @SerialName("e") val entries: List<IndexEntry> = emptyList(),
     @SerialName("x") val indexShards: List<IndexShardRef> = emptyList(),
-)
+) {
+    // Owned by the synchronized store. Only append operations preserve positions.
+    @kotlinx.serialization.Transient
+    private var cachedPositions: MutableMap<String, Int>? = null
+
+    val positions: MutableMap<String, Int>
+        get() = cachedPositions ?: HashMap<String, Int>(entries.size).also { map ->
+            entries.forEachIndexed { index, entry -> map[entry.id] = index }
+            cachedPositions = map
+        }
+
+    fun inheritPositions(previous: RoomManifest) {
+        val map = previous.positions
+        for (index in previous.entries.size until entries.size) map[entries[index].id] = index
+        cachedPositions = map
+        previous.cachedPositions = null
+    }
+}
 
 @Serializable
 internal data class IndexShardRef(

@@ -144,9 +144,11 @@ internal class SyncCoordinator(
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (error: Exception) {
+                    RemoteControlGuard.clear()
                     DiagnosticsLog.add(
                         "хост: команда ${command.action} не применена: ${error.message}",
                     )
+                    return@collect
                 }
 
                 if (command.action == PlaybackAction.SEEK) {

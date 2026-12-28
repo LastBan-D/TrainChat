@@ -551,15 +551,19 @@ class EncryptedMessageStore internal constructor(
     }
 
     @Synchronized
-    override fun findById(roomId: String, id: String): ChatMessage? {
-        val store = bounded ?: return load(roomId).firstOrNull { it.id == id }
-        if (roomId in failedRooms) return null
+    override fun findById(roomId: String, id: String): ChatMessage? = lookup(roomId, id).getOrNull()
+
+    @Synchronized
+    override fun lookup(roomId: String, id: String): Result<ChatMessage?> {
+        if (roomId in failedRooms) return Result.failure(java.io.IOException("Room unavailable"))
         return try {
-            store.findById(roomId, id)
+            val store = bounded
+            Result.success(if (store != null) store.findById(roomId, id) else load(roomId).firstOrNull { it.id == id })
         } catch (cancelled: CancellationException) {
             throw cancelled
-        } catch (_: Exception) {
-            null
+        } catch (error: Exception) {
+            DiagnosticsLog.add("история: ошибка поиска записи (${error.javaClass.simpleName})")
+            Result.failure(error)
         }
     }
 
@@ -672,6 +676,19 @@ class EncryptedMessageStore internal constructor(
             throw cancelled
         } catch (_: Exception) {
             false
+        }
+    }
+
+    @Synchronized
+    override fun findRetryableIds(roomId: String, sinceMillis: Long, recipientKey: String?): List<String>? {
+        val store = bounded ?: return findRetryableMine(roomId, sinceMillis, recipientKey).map { it.id }
+        if (roomId in failedRooms) return null
+        return try {
+            store.findRetryableIds(roomId, sinceMillis, recipientKey)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
         }
     }
 

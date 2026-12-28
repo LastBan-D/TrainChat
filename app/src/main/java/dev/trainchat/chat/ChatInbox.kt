@@ -98,21 +98,26 @@ internal class ChatInbox(
             val session = host.captureSession() ?: return@collect
             if (event.roomId != null && event.roomId != session.roomId) return@collect
             val message = event.message
-            when (message) {
-                is ChatMessageWire -> onIncoming(session, message)
-                is ChatAck -> onAck(session, message)
-                is ChatImageChunk -> onImageChunk(session, message)
-                is Typing -> if (
-                    (message.senderId?.length ?: 0) <= MAX_ID_CHARS &&
-                    (message.senderName?.length ?: 0) <= dev.trainchat.proto.MAX_DEVICE_NAME_CHARS
-                ) {
-                    onTyping(session, message.active)
+            try {
+                when (message) {
+                    is ChatMessageWire -> onIncoming(session, message)
+                    is ChatAck -> onAck(session, message)
+                    is ChatImageChunk -> onImageChunk(session, message)
+                    is Typing -> if (
+                        (message.senderId?.length ?: 0) <= MAX_ID_CHARS &&
+                        (message.senderName?.length ?: 0) <= dev.trainchat.proto.MAX_DEVICE_NAME_CHARS
+                    ) {
+                        onTyping(session, message.active)
+                    }
+                    is ChatEdit -> onEdit(session, message)
+                    is ChatDelete -> onDelete(session, message.id, message.senderId, message.senderKey)
+                    is Reaction -> onReaction(session, message)
+                    is SystemEvent -> onSystem(session, message)
+                    else -> Unit
                 }
-                is ChatEdit -> onEdit(session, message)
-                is ChatDelete -> onDelete(session, message.id, message.senderId, message.senderKey)
-                is Reaction -> onReaction(session, message)
-                is SystemEvent -> onSystem(session, message)
-                else -> Unit
+            } catch (_: IncomingHistoryUnavailable) {
+                // A failed lookup is not a missing ID. Do not overwrite or acknowledge it.
+                return@collect
             }
         }
     }
@@ -452,3 +457,5 @@ internal class ChatInbox(
 private fun String.sanitizePeerName(): String = filterNot { Character.isISOControl(it) }
     .trim()
     .take(dev.trainchat.proto.MAX_DEVICE_NAME_CHARS)
+
+internal class IncomingHistoryUnavailable : Exception()

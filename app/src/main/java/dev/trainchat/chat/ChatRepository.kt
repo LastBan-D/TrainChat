@@ -99,6 +99,9 @@ class ChatRepository(
     private val _messages = MutableStateFlow<List<ChatMessage>>(emptyList())
     override val messages: StateFlow<List<ChatMessage>> = _messages.asStateFlow()
     private val recentForNotifications = MutableStateFlow<List<ChatMessage>>(emptyList())
+    @Volatile
+    override var latestReceivedId: String? = null
+        private set
     override val notificationMessages: StateFlow<List<ChatMessage>> = recentForNotifications.asStateFlow()
 
     val historyIssue: StateFlow<HistoryIssue?> get() = history.issue
@@ -162,6 +165,7 @@ class ChatRepository(
                 }
                 lastTypingSentAt = -10_000L
                 _messages.value = emptyList()
+                latestReceivedId = null
                 recentForNotifications.value = emptyList()
                 _unread.value = 0
                 _peerTyping.value = false
@@ -242,6 +246,7 @@ class ChatRepository(
             override fun onHistoryCleared() {
                 lastTypingSentAt = -10_000L
                 _messages.value = emptyList()
+                latestReceivedId = null
                 recentForNotifications.value = emptyList()
                 _unread.value = 0
                 _peerTyping.value = false
@@ -287,7 +292,7 @@ class ChatRepository(
             override fun isCurrentSession(session: ChatSessionSnapshot): Boolean = this@ChatRepository.isCurrentSession(session)
 
             override suspend fun findMessage(session: ChatSessionSnapshot, id: String): ChatMessage? = stateMutex.withLock {
-                findMessageInSession(session, id)
+                findMessageInSession(session, id, inbound = true)
             }
 
             override suspend fun wasDiscarded(session: ChatSessionSnapshot, id: String): Boolean? {
@@ -535,7 +540,11 @@ class ChatRepository(
         return stateMutex.withLock { findMessageInSession(session, id) != null }
     }
 
-    private suspend fun findMessageInSession(session: ChatSessionSnapshot, id: String): ChatMessage? {
+    private suspend fun findMessageInSession(
+        session: ChatSessionSnapshot,
+        id: String,
+        inbound: Boolean = false,
+    ): ChatMessage? {
         if (!ownsHistory(session)) return null
         _messages.value.firstOrNull { it.id == id }?.let { return it }
         val room = session.roomId ?: return null
@@ -548,7 +557,14 @@ class ChatRepository(
         val pending = pendingState?.message
         val paged = store?.pagedStoreOrNull
         val stored = if (paged != null) {
-            withContext(storageDispatcher) { paged.findById(room, id) }
+            withContext(storageDispatcher) { paged.lookup(room, id) }.getOrElse {
+                if (!history.isPendingMode()) {
+                    history.reportReadFailure(room, session.generation)
+                    if (inbound) throw IncomingHistoryUnavailable()
+                    return null
+                }
+                null
+            }
         } else {
             null
         }
@@ -616,30 +632,41 @@ class ChatRepository(
             HistoryWindowRequest(oldestCursor, anchor?.id, historyRevision)
         }
         return try {
-            var actualDirection = direction
-            val outcome = when (direction) {
-                HistoryDirection.Older -> {
-                    val loaded = history.loadOlderPage(room, session.generation, request.cursor, HISTORY_PAGE_SIZE, request.anchorId)
-                    olderPageGate?.invoke()
-                    loaded
-                }
-                HistoryDirection.Newer -> {
-                    val loaded = request.anchorId?.let { history.loadNewerPage(room, session.generation, it, HISTORY_PAGE_SIZE) }
-                    if (loaded == null || loaded == HistoryLoad.Empty) {
-                        actualDirection = HistoryDirection.Recent
-                        history.loadRecentPage(room, session.generation, HISTORY_PAGE_SIZE)
-                    } else {
+            var revision = request.revision
+            var published = false
+            for (attempt in 0..1) {
+                var actualDirection = direction
+                val outcome = when (direction) {
+                    HistoryDirection.Older -> {
+                        val loaded = history.loadOlderPage(room, session.generation, request.cursor, HISTORY_PAGE_SIZE, request.anchorId)
+                        olderPageGate?.invoke()
                         loaded
                     }
+                    HistoryDirection.Newer -> {
+                        val loaded = request.anchorId?.let { history.loadNewerPage(room, session.generation, it, HISTORY_PAGE_SIZE) }
+                        if (loaded == null || loaded == HistoryLoad.Empty) {
+                            actualDirection = HistoryDirection.Recent
+                            history.loadRecentPage(room, session.generation, HISTORY_PAGE_SIZE)
+                        } else {
+                            loaded
+                        }
+                    }
+                    HistoryDirection.Recent -> history.loadRecentPage(room, session.generation, HISTORY_PAGE_SIZE)
                 }
-                HistoryDirection.Recent -> history.loadRecentPage(room, session.generation, HISTORY_PAGE_SIZE)
-            }
-            stateMutex.withLock {
-                if (!isCurrentSession(session) || request.revision != historyRevision) {
-                    return@withLock false
+                val retryRead = stateMutex.withLock {
+                    if (!isCurrentSession(session)) return@withLock false
+                    if (revision == historyRevision) {
+                        published = publishHistoryWindow(actualDirection, outcome)
+                        return@withLock false
+                    }
+                    // Refresh once after a concurrent status update, never across a moved boundary.
+                    val edge = if (direction == HistoryDirection.Older) _messages.value.firstOrNull() else _messages.value.lastOrNull()
+                    revision = historyRevision
+                    attempt == 0 && request.anchorId == edge?.id && oldestCursor == request.cursor
                 }
-                publishHistoryWindow(actualDirection, outcome)
+                if (!retryRead) break
             }
+            published
         } finally {
             withContext(NonCancellable) {
                 stateMutex.withLock {
@@ -1164,8 +1191,11 @@ class ChatRepository(
             .map { it.id }
         val storedIds = if (paged != null && room != null) {
             withContext(storageDispatcher) {
-                paged.findRetryableMine(room, sinceMillis, recipient)
-            }.filter { it.status in retryableStatuses }.map { it.id }
+                paged.findRetryableIds(room, sinceMillis, recipient)
+            } ?: run {
+                history.reportReadFailure(room, session.generation)
+                emptyList()
+            }
         } else {
             emptyList()
         }
@@ -1225,9 +1255,6 @@ class ChatRepository(
         if (!startRetryStatus(session, id)) return false
         try {
             if (message.imageBase64 != null) {
-                if (!withContext(imageDispatcher) { imageValidator(message.imageBase64) }) {
-                    throw IllegalArgumentException("Некорректное изображение")
-                }
                 val chunks = withContext(imageDispatcher) {
                     val parts = splitByUtf8Bytes(message.imageBase64, IMAGE_CHUNK_BYTES)
                     parts.mapIndexed { index, part ->
@@ -1561,6 +1588,7 @@ class ChatRepository(
 
     private fun append(message: ChatMessage) {
         if (message.isMine) inbox.rememberOwn(message.id)
+        if (message.isUnreadIncoming) latestReceivedId = message.id
         setRecentForNotifications(recentForNotifications.value + message)
         _totalCount.value += 1
         if (_hasNewer.value) return

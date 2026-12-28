@@ -1,6 +1,7 @@
 package dev.trainchat.chat
 
 import androidx.annotation.VisibleForTesting
+import dev.trainchat.diag.DiagnosticsLog
 import dev.trainchat.model.MessageStatus
 import dev.trainchat.model.hasIncompleteImage
 import dev.trainchat.model.isUnreadIncoming
@@ -85,6 +86,12 @@ internal class HistoryPersistence(
     }
 
     private val _issue = MutableStateFlow<HistoryIssue?>(null)
+    fun reportReadFailure(room: String, expectedGeneration: Int) {
+        if (roomId != room || generation != expectedGeneration) return
+        DiagnosticsLog.add("история: не удалось прочитать запись или очередь отправки")
+        if (!roomLoaded) _issue.compareAndSet(null, HistoryIssue.Read)
+    }
+
     val issue: StateFlow<HistoryIssue?> = _issue.asStateFlow()
 
     private val _room = MutableStateFlow<String?>(null)

@@ -11,6 +11,7 @@ import dev.trainchat.proto.CloseReason
 import dev.trainchat.transport.BackoffPolicy
 import dev.trainchat.transport.Link
 import kotlinx.coroutines.CancellationException
+import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.delay
 
 internal class PeerClosedException(val reason: CloseReason) : Exception(reason.wireValue)
@@ -81,7 +82,7 @@ internal class GuestConnector(
                     failures++
                     DiagnosticsLog.add("гость: Wi-Fi временно недоступен: ${error.message}")
                     lifecycle.status(ConnectionStatus.Reconnecting)
-                    delay(backoff.delayFor(failures))
+                    delay(reconnectDelay(failures))
                 }
             } else if (manualHost == null) {
                 address = payload.hostAddress
@@ -104,7 +105,7 @@ internal class GuestConnector(
                             "гость: Wi-Fi временно недоступен: ${error.message}",
                         )
                         lifecycle.status(ConnectionStatus.Reconnecting)
-                        delay(backoff.delayFor(failures))
+                        delay(reconnectDelay(failures))
                         continue
                     }
                 }
@@ -124,7 +125,7 @@ internal class GuestConnector(
                             retryPayloadAddress = !payload.hasWifi && payload.hostAddress != null
                             lifecycle.status(ConnectionStatus.Reconnecting)
                             DiagnosticsLog.add("гость: хост не найден, повтор")
-                            delay(backoff.delayFor(failures))
+                            delay(reconnectDelay(failures))
                             continue
                         }
                         retryPayloadAddress = false
@@ -153,7 +154,7 @@ internal class GuestConnector(
                         failures++
                         DiagnosticsLog.add("гость: хост не подтвердил вовремя, повтор")
                         lifecycle.status(ConnectionStatus.Reconnecting)
-                        delay(backoff.delayFor(failures))
+                        delay(reconnectDelay(failures))
                         continue
                     }
                     if (closeReason != null) {
@@ -170,7 +171,7 @@ internal class GuestConnector(
                     if (closed.reason == CloseReason.ApprovalTimeout) {
                         failures++
                         lifecycle.status(ConnectionStatus.Reconnecting)
-                        delay(backoff.delayFor(failures))
+                        delay(reconnectDelay(failures))
                         continue
                     }
                     lifecycle.onClosed(closed.reason)
@@ -202,7 +203,7 @@ internal class GuestConnector(
                             network = null
                         }
                     }
-                    delay(backoff.delayFor(failures))
+                    delay(reconnectDelay(failures))
                 }
             }
         } catch (cancelled: CancellationException) {
@@ -210,5 +211,11 @@ internal class GuestConnector(
         } catch (error: Throwable) {
             if (lifecycle.isCurrent()) lifecycle.fail(error)
         }
+    }
+
+    private fun reconnectDelay(failures: Int) = when {
+        failures >= 20 -> maxOf(backoff.delayFor(failures), 30.seconds)
+        failures >= 10 -> maxOf(backoff.delayFor(failures), 15.seconds)
+        else -> backoff.delayFor(failures)
     }
 }

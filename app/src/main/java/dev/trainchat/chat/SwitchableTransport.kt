@@ -30,6 +30,8 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainCoroutineDispatcher
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
@@ -78,6 +80,7 @@ class SwitchableTransport(
         val messageType: String,
         val deliveredPeerIds: Set<String>,
         val failedPeerIds: Set<String>,
+        val messageId: String? = null,
     )
 
     private val _deliveryResult = MutableStateFlow<DeliveryResult?>(null)
@@ -88,7 +91,9 @@ class SwitchableTransport(
     private val verifier = SignedMessageVerifier()
     private val jobs = ConcurrentHashMap<MessageSession, Job>()
     private val inboundMutex = Mutex()
-    private val deliveryMutex = Mutex()
+    @Volatile
+    private var deliveryEpoch = 0L
+    private val deliveries = linkedMapOf<Pair<String?, String>, DeliveryResult>()
 
     @Volatile
     private var hostMode = false
@@ -258,6 +263,8 @@ class SwitchableTransport(
         jobs.values.forEach { it.cancel() }
         jobs.clear()
         _deliveryIssue.value = null
+        deliveryEpoch++
+        deliveries.clear()
         _deliveryResult.value = null
         _participants.value = emptyList()
         scope.launch {
@@ -524,39 +531,68 @@ class SwitchableTransport(
         sendToPeers(message, router.relay(roster.snapshot(), origin))
     }
 
-    /** Сохраняет одинаковый порядок рассылки у всех участников комнаты. */
+    /** Отправки одному участнику выполняются последовательно, разным — независимо. */
     @Suppress("TooGenericExceptionCaught") // One broken peer must not stop delivery to the rest of the room.
-    private suspend fun sendToPeers(message: Message, snapshot: List<TransportPeer>) = deliveryMutex.withLock {
-        val deliveredPeerIds = linkedSetOf<String>()
-        var lastError: Throwable? = null
-        val failedPeerIds = linkedSetOf<String>()
-        val fallbackDomain = signingRoomId.ifBlank { roomId }
-        snapshot.forEach { peer ->
-            try {
-                // Хост с разнородными по версии гостями подписывает кадр под
-                // домен каждого пира (compat-режим фиксируется на сессию).
-                val peerDomain = sessionSigningRoom(peer.session, fallbackDomain)
-                val outgoing = resigner?.invoke(message, peerDomain) ?: message
-                peer.session.send(outgoing)
-                deliveredPeerIds += peer.info.id
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Exception) {
-                lastError = error
-                failedPeerIds += peer.info.id
-            }
+    private suspend fun sendToPeers(message: Message, snapshot: List<TransportPeer>) {
+        if (snapshot.isEmpty()) return
+        val epoch = deliveryEpoch
+        val domain = signingRoomId.ifBlank { roomId }
+        // Copies of one peer share the same FIFO mutex, including after a media update.
+        val outcomes = coroutineScope {
+            snapshot.map { peer ->
+                async(start = CoroutineStart.UNDISPATCHED) {
+                    peer.sendLock.withLock {
+                        try {
+                            val peerDomain = sessionSigningRoom(peer.session, domain)
+                            peer.session.send(resigner?.invoke(message, peerDomain) ?: message)
+                            null
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (error: Exception) {
+                            error
+                        }
+                    }
+                }
+            }.awaitAll()
         }
-        _deliveryIssue.value = failedPeerIds.takeIf { it.isNotEmpty() }?.let {
-            DeliveryIssue(message::class.simpleName ?: "Message", it)
+        val delivered = linkedSetOf<String>()
+        val failed = linkedSetOf<String>()
+        snapshot.forEachIndexed { index, peer ->
+            if (outcomes[index] == null) delivered += peer.info.id else failed += peer.info.id
         }
-        _deliveryResult.value = DeliveryResult(
-            messageType = message::class.simpleName ?: "Message",
-            deliveredPeerIds = deliveredPeerIds,
-            failedPeerIds = failedPeerIds,
-        )
-        if (deliveredPeerIds.isEmpty() && snapshot.isNotEmpty()) {
-            throw lastError ?: IllegalStateException("Сообщение не доставлено")
+        val result = recordDelivery(epoch, message, delivered, failed)
+        if (delivered.isEmpty() || result?.deliveredPeerIds?.isEmpty() == true) {
+            throw outcomes.filterNotNull().lastOrNull() ?: IllegalStateException("Сообщение не доставлено")
         }
+    }
+
+    @Synchronized
+    private fun recordDelivery(
+        epoch: Long,
+        message: Message,
+        delivered: Set<String>,
+        failed: Set<String>,
+    ): DeliveryResult? {
+        if (epoch != deliveryEpoch) return null
+        val key = when (message) {
+            is ChatMessageWire -> message.senderId to message.id
+            is ChatImageChunk -> message.senderId to message.messageId
+            else -> null
+        }
+        val prior = if (message is ChatImageChunk && key != null) deliveries[key] else null
+        val complete = prior?.deliveredPeerIds?.intersect(delivered) ?: delivered
+        val missed = failed + prior?.failedPeerIds.orEmpty() + (prior?.deliveredPeerIds.orEmpty() - delivered)
+        val type = message::class.simpleName ?: "Message"
+        val result = DeliveryResult(type, complete, missed, key?.second)
+        if (key != null) {
+            deliveries[key] = result
+            if (deliveries.size > 256) deliveries.remove(deliveries.keys.first())
+            _deliveryIssue.value = missed.takeIf { it.isNotEmpty() }?.let { DeliveryIssue(type, it) }
+        } else if (failed.isNotEmpty()) {
+            _deliveryIssue.value = DeliveryIssue(type, failed)
+        }
+        _deliveryResult.value = result
+        return result
     }
 
     /** Разослать актуальный состав всем подключённым гостям (вызывает хост). */
