@@ -110,6 +110,7 @@ class MediaLibraryStore internal constructor() {
     }
 
     @VisibleForTesting
+    @Synchronized
     internal fun resetForTests() {
         persistJob?.cancel()
         persistQueue.close()
