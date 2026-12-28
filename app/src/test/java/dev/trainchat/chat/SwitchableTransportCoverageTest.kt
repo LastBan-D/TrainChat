@@ -106,13 +106,21 @@ class SwitchableTransportCoverageTest {
         legacyGuestHello: Boolean = false,
         legacyHostHello: Boolean = false,
         failingGuestSend: Throwable? = null,
+        beforeSend: (suspend () -> Unit)? = null,
     ): Pair<MessageSession, MessageSession> {
         val link = FakeLinkPair.create()
         val dispatcher = UnconfinedTestDispatcher(testScheduler)
         val hostChannel = if (legacyGuestHello) StripV2Proof(link.a) else link.a
         val guestChannel = if (legacyHostHello) StripV2Proof(link.b) else link.b
         val hostSession = MessageSession(
-            channel = if (failingGuestSend != null) {
+            channel = if (beforeSend != null) {
+                object : FrameChannel by hostChannel {
+                    override suspend fun send(payload: ByteArray) {
+                        beforeSend()
+                        hostChannel.send(payload)
+                    }
+                }
+            } else if (failingGuestSend != null) {
                 FailingChannel(hostChannel).apply {
                     failure = failingGuestSend
                 }
@@ -177,6 +185,39 @@ class SwitchableTransportCoverageTest {
             }
             else -> message
         }
+    }
+
+    @Test
+    fun `slow peer queues chunks while fast peer progresses and a missed chunk stays failed`() = runTest {
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        var armed = false
+        var slow = 0
+        var fast = 0
+        val host = transport()
+        val (first, _) = connect("slow", beforeSend = {
+            if (armed) {
+                slow++
+                if (slow == 1) gate.await()
+                if (slow == 2) error("lost chunk")
+            }
+        })
+        val (second, _) = connect("fast", beforeSend = { if (armed) fast++ })
+        assertTrue(host.attachHostPeer(first))
+        assertTrue(host.attachHostPeer(second))
+        runCurrent()
+        armed = true
+        launch { host.send(ChatMessageWire(id = "p", text = "", sentAtMillis = 1L, senderId = "host", imageChunks = 2)) }
+        runCurrent()
+        launch { host.send(ChatImageChunk("p", 0, 2, "AAAA", senderId = "host")) }
+        runCurrent()
+        assertEquals(2, fast)
+        assertEquals(1, slow)
+        gate.complete(Unit)
+        runCurrent()
+        host.send(ChatImageChunk("p", 1, 2, "BBBB", senderId = "host"))
+        assertEquals(3, slow)
+        assertEquals(setOf("fast"), host.deliveryResult.value?.deliveredPeerIds)
+        assertEquals(setOf("slow"), host.deliveryResult.value?.failedPeerIds)
     }
 
     @Test
