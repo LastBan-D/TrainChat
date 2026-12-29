@@ -26,7 +26,8 @@ class GithubReleaseCheckerTest {
         val url = "https://github.com/LastBan-D/TrainChat/releases/tag/v2.4.4"
         val latest = requireNotNull(
             GithubReleaseChecker.parseRelease(
-                """{"tag_name":"v2.4.4","html_url":"$url","body":"VersionCode: 42\nInstall over the previous version.","assets":[{"name":"TrainChat-2.4.4-release.apk"}]}""",
+                """{"tag_name":"v2.4.4","html_url":"$url","body":"VersionCode: 42\nInstall over the previous version.",""" +
+                    """"assets":[{"name":"TrainChat-2.4.4-release.apk"}]}""",
             ),
         )
         assertEquals(42, latest.build)

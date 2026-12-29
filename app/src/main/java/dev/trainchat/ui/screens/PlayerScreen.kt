@@ -82,6 +82,7 @@ private fun rememberPlaybackTicker(player: ExoPlayer, state: PlayerStateHolder):
 
 @OptIn(UnstableApi::class)
 @Composable
+@Suppress("LongMethod")
 fun PlayerScreen(
     onBack: () -> Unit,
     onOpenChat: () -> Unit,

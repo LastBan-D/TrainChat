@@ -109,6 +109,7 @@ internal class AtomicFileWriter(
         false
     }
 
+    @Suppress("TooGenericExceptionCaught")
     private fun syncDirectorySafely(directory: File?) {
         if (directory == null) return
         try {
@@ -127,6 +128,7 @@ internal class AtomicFileWriter(
         }
 
         /** File contents are synced before rename; sync the directory entry too. */
+        @Suppress("TooGenericExceptionCaught")
         private fun fsyncDirectory(directory: File) {
             try {
                 val descriptor = Os.open(directory.absolutePath, OsConstants.O_RDONLY, 0) ?: return

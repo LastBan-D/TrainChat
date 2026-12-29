@@ -94,6 +94,7 @@ import kotlinx.coroutines.launch
 private enum class LibraryView { Grid, List }
 
 @Composable
+@Suppress("CyclomaticComplexMethod")
 fun LibraryScreen(
     onOpenPlayer: () -> Unit,
     state: LibraryStateHolder,

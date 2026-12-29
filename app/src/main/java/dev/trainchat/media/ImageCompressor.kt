@@ -42,6 +42,7 @@ object ImageCompressor {
         }
     }
 
+    @Suppress("NestedBlockDepth")
     private fun copySource(context: Context, uri: Uri, snapshot: File): Boolean = try {
         context.contentResolver.openInputStream(uri)?.use { source ->
             snapshot.outputStream().use { output ->
