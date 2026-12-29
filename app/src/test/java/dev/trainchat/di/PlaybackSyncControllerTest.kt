@@ -1,4 +1,4 @@
-package dev.trainchat.ui.player
+package dev.trainchat.di
 
 import dev.trainchat.proto.PlaybackAction
 import kotlinx.coroutines.CompletableDeferred

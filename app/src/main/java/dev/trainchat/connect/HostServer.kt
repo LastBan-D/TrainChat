@@ -91,6 +91,7 @@ internal class HostServer(
 
             val addresses = withContext(Dispatchers.IO) { localAddressEntries() }
             val displayAddresses = addresses.map { "${it.iface}: ${it.address}" }
+            if (!lifecycle.isCurrent()) return@coroutineScope
             lifecycle.addresses(displayAddresses)
             DiagnosticsLog.add("хост: найдено интерфейсов: ${displayAddresses.size}")
             val roomEntry = RoomSubnet.roomInterface(addresses, createHotspot, wifiInterfaceNames())
@@ -121,6 +122,7 @@ internal class HostServer(
                 signingKey().takeIf { it.isNotBlank() }
             }
 
+            if (!lifecycle.isCurrent()) return@coroutineScope
             lifecycle.room(
                 PairingPayload(
                     port = listenPort,
@@ -138,7 +140,7 @@ internal class HostServer(
             lifecycle.status(ConnectionStatus.Hosting)
             DiagnosticsLog.add("хост: комната создана, порт $listenPort")
 
-            launch {
+            val responder = launch {
                 DiagnosticsLog.add("хост: UDP-ответчик запущен")
                 bestEffort { UdpDiscovery.respond(listenPort, deviceName, psk, roomBindAddress) }
             }
@@ -155,9 +157,12 @@ internal class HostServer(
                     // При закрытии комнаты accept() падает с "socket closed".
                     // Нельзя выставлять Reconnecting после disconnect(), иначе
                     // экран навсегда застревает в «Восстанавливаем связь».
-                    if (!lifecycle.isCurrent()) return@coroutineScope
+                    if (!lifecycle.isCurrent()) {
+                        responder.cancel()
+                        return@coroutineScope
+                    }
                     failures++
-                    DiagnosticsLog.add("хост: ожидание не удалось: ${error.message}")
+                    DiagnosticsLog.addFailure("хост: ожидание не удалось", error)
                     lifecycle.status(ConnectionStatus.Reconnecting)
                     delay(backoff.delayFor(failures))
                     continue
@@ -200,7 +205,7 @@ internal class HostServer(
                 if (permit == null) {
                     DiagnosticsLog.add(
                         "хост: отклонено до аутентификации " +
-                            "(${preAuthLimiter.activeCount()}/${PreAuthLimiter.MAX_TOTAL}, $remote)",
+                            "(${preAuthLimiter.activeCount()}/${PreAuthLimiter.MAX_TOTAL})",
                     )
                     bestEffort { link.close() }
                     continue

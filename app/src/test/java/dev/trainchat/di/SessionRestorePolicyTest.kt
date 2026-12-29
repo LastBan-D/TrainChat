@@ -13,6 +13,24 @@ import org.junit.Test
 class SessionRestorePolicyTest {
 
     @Test
+    fun `notification waits for history during each active guest connection stage`() {
+        val stages = listOf(
+            ConnectionStatus.Searching,
+            ConnectionStatus.Connecting,
+            ConnectionStatus.Handshaking,
+            ConnectionStatus.WaitingApproval,
+            ConnectionStatus.Connected,
+            ConnectionStatus.Reconnecting,
+        )
+        for (stage in stages) {
+            assertEquals(OpenChatAction.WAIT_FOR_ROUTE, decideOpenChat(true, false, false, stage))
+        }
+        for (terminal in listOf(ConnectionStatus.RoomClosed, ConnectionStatus.Failed)) {
+            assertEquals(OpenChatAction.GO_HOME, decideOpenChat(true, false, true, terminal))
+        }
+    }
+
+    @Test
     fun `old last session json without stage decodes with default stage`() {
         val json = Json { ignoreUnknownKeys = true }
         val decoded = json.decodeFromString<LastSession>(
@@ -122,6 +140,10 @@ class SessionRestorePolicyTest {
 
     @Test
     fun `open chat from notification opens only a ready chat or restores saved session`() {
+        assertEquals(
+            OpenChatAction.WAIT_FOR_ROUTE,
+            decideOpenChat(true, chatReady = false, hasSavedSession = true, status = ConnectionStatus.Connecting),
+        )
         assertEquals(
             OpenChatAction.OPEN_CHAT,
             decideOpenChat(true, chatReady = true, hasSavedSession = false, status = ConnectionStatus.Connected),

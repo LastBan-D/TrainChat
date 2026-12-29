@@ -1,6 +1,7 @@
 package dev.trainchat.ui.screens
 
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -12,6 +13,7 @@ internal class DockEditor(
     val repository: ChatRepository,
     val scope: CoroutineScope,
     val listState: LazyListState,
+    val snackbarHostState: SnackbarHostState,
     draftState: MutableState<String>,
     followBottomState: MutableState<Boolean>,
 ) {

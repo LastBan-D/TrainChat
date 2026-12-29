@@ -14,7 +14,9 @@ import dev.trainchat.proto.Role
 import dev.trainchat.proto.SystemEvent
 import dev.trainchat.proto.SystemEventKind
 import dev.trainchat.proto.Typing
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
@@ -26,6 +28,7 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -70,9 +73,10 @@ class ChatInboxCoverageTest {
             signAck = { it },
             systemText = ChatInbox::defaultSystemText,
         )
+        var receiveJob: Job? = null
 
         fun start() {
-            inbox.start()
+            receiveJob = inbox.start()
             testScope.runCurrent()
         }
 
@@ -299,6 +303,58 @@ class ChatInboxCoverageTest {
         h.deliver(incoming(id = "good", imageBase64 = "SAFE"))
         assertEquals(listOf("good"), h.host.appended.map { it.id })
         assertEquals(listOf("good"), h.sent.filterIsInstance<ChatAck>().map { it.id })
+    }
+
+    @Test
+    fun `image validation exception does not stop following incoming messages`() = runTest {
+        var failValidation = true
+        val h = harness(
+            imageValidator = {
+                if (failValidation) throw IllegalStateException("injected image validation failure")
+                true
+            },
+        ).apply { start() }
+
+        h.deliver(incoming(id = "bad-photo", imageBase64 = "AAAA"))
+        failValidation = false
+        h.deliver(incoming(id = "after", text = "still received"))
+
+        assertEquals(listOf("after"), h.host.appended.map { it.id })
+        assertEquals(listOf("after"), h.sent.filterIsInstance<ChatAck>().map { it.id })
+        assertFalse(h.inbox.wasReceived("bad-photo"))
+        assertTrue(h.inbox.wasReceived("after"))
+    }
+
+    @Test
+    fun `receive start is idempotent while active and close prevents restart`() = runTest {
+        val h = harness()
+        val first = h.inbox.start()
+        val duplicate = h.inbox.start()
+        testScheduler.runCurrent()
+
+        assertSame(first, duplicate)
+        h.deliver(incoming(id = "once"))
+        assertEquals(listOf("once"), h.host.appended.map { it.id })
+        assertEquals(listOf("once"), h.sent.filterIsInstance<ChatAck>().map { it.id })
+
+        h.inbox.close()
+        val afterClose = h.inbox.start()
+        h.deliver(incoming(id = "ignored-after-close"))
+
+        assertTrue(afterClose.isCancelled)
+        assertEquals(listOf("once"), h.host.appended.map { it.id })
+    }
+
+    @Test
+    fun `cancellation from event processing is propagated and stops that subscription`() = runTest {
+        val h = harness(imageValidator = { throw CancellationException("cancel validation") }).apply { start() }
+
+        h.deliver(incoming(id = "cancelled-photo", imageBase64 = "AAAA"))
+        h.deliver(incoming(id = "after-cancel"))
+
+        assertTrue(h.receiveJob?.isCancelled == true)
+        assertTrue(h.host.appended.isEmpty())
+        assertTrue(h.sent.isEmpty())
     }
 
     @Test

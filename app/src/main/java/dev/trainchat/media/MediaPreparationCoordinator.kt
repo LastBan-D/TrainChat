@@ -133,6 +133,18 @@ internal class MediaPreparationCoordinator(
         // bring a brand-new hash: an unconfirmed legacy position must not be
         // relabelled under a freshly verified SHA that may belong to a
         // replacement file. Normal legacy positions are rewritten on the next save.
+        if (shaLearned && PlaybackController.awaitingResumeHash) {
+            PlaybackController.awaitingResumeHash = false
+            val player = snapshot.player
+            val soloResume = identityCallbacksAvailable && !isConnected()
+            if (soloResume &&
+                player != null &&
+                PlaybackController.ownsResumePosition(player, uriString, snapshot.generation)
+            ) {
+                val exact = readResumePosition(uriString, boundRevision, sha, migrateLegacy = false)
+                if (exact > 0L) player.seekTo(exact)
+            }
+        }
         if (revisionLearned && !shaLearned && !isConnected()) {
             runCatching { readResumePosition(uriString, boundRevision, boundSha256, migrateLegacy = true) }
         }
@@ -189,6 +201,7 @@ internal class MediaPreparationCoordinator(
             sha256 = sha,
         )
         if (submitted) {
+            if (isConnected() || startFresh) PlaybackController.awaitingResumeHash = false
             bind(player, uriString, snapshot, sha)
             markPlayed(uri)
         } else if (isSubmittedSameItem(player, uriString, snapshot.generation)) {

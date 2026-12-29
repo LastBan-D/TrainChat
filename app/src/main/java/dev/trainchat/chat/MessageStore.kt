@@ -57,6 +57,24 @@ interface MessageStore {
     fun clearPending(roomId: String): Boolean = true
 }
 
+/** Durable retry information for a locally committed delete sent to one original peer. */
+data class PendingDeleteIntent(
+    val roomId: String,
+    val messageId: String,
+    val recipientKey: String,
+    val signingRoomId: String,
+)
+
+/** Storage capability required before sending a delete that may need recovery after process death. */
+interface PendingDeleteStore {
+    fun rememberPendingDelete(intent: PendingDeleteIntent): Boolean
+
+    /** null means the intent directory could not be read. */
+    fun pendingDeleteIntents(): List<PendingDeleteIntent>?
+
+    fun completePendingDelete(intent: PendingDeleteIntent): Boolean
+}
+
 /** Extra unread metadata exposed by the bounded paged store without loading pages. */
 internal interface StoredUnreadMetadata {
     /** Number of unread incoming records whose photo header is still incomplete; null if unavailable. */
@@ -82,25 +100,122 @@ data class PendingChanges(
     val readIds: Set<String>? = null,
 )
 
+interface MessageLookup {
+    fun findById(roomId: String, id: String): ChatMessage?
+
+    fun lookup(roomId: String, id: String): Result<ChatMessage?> = Result.success(findById(roomId, id))
+}
+
+/** Opaque in-process boundary for a bounded scan of stored messages. */
+data class MessageScanCursor(val sentAtMillis: Long, val id: String)
+
+/** One bounded page; null [nextCursor] means the scan reached the end. */
+data class MessageScanPage<T>(val items: List<T>, val nextCursor: MessageScanCursor?)
+
+/**
+ * Recovery scan operations are separate from regular page mutations so the repository can depend
+ * on a narrow port for resumable reconnect walks.
+ */
+interface PagedMessageScanStore :
+    MessageStore,
+    MessageLookup {
+    fun findRetryableIds(
+        roomId: String,
+        sinceMillis: Long,
+        recipientKey: String?,
+    ): List<String>? = findRetryableMine(roomId, sinceMillis, recipientKey).map { it.id }
+
+    fun findRetryableMine(roomId: String, sinceMillis: Long, recipientKey: String? = null): List<ChatMessage>
+
+    fun findReadReceiptTargets(roomId: String): List<Pair<String, String>> {
+        val loaded = (openRoom(roomId, READ_RECEIPT_SCAN_PAGE) as? HistoryLoad.Loaded)?.messages.orEmpty()
+        return loaded.filter {
+            !it.isMine && !it.isSystem && it.status == MessageStatus.Read && !it.hasIncompleteImage
+        }.mapNotNull { message ->
+            message.senderId?.takeIf { it.isNotBlank() }?.let { message.id to it }
+        }
+    }
+
+    fun openRoom(roomId: String, limit: Int): HistoryLoad
+
+    fun findRetryableIdsPage(
+        roomId: String,
+        sinceMillis: Long,
+        recipientKey: String?,
+        after: MessageScanCursor?,
+        limit: Int,
+    ): MessageScanPage<String>? = try {
+        val ordered = findRetryableIds(roomId, sinceMillis, recipientKey)?.mapNotNull { id ->
+            val lookup = lookup(roomId, id)
+            if (lookup.isFailure) return null
+            lookup.getOrNull()?.let { it.id to it.sentAtMillis }
+        }?.sortedWith(compareBy<Pair<String, Long>> { it.second }.thenBy { it.first }) ?: return null
+        val afterCursor = ordered.filter { (id, sentAt) ->
+            after == null || sentAt > after.sentAtMillis || sentAt == after.sentAtMillis && id > after.id
+        }
+        val pageSize = limit.coerceAtLeast(1)
+        val page = afterCursor.take(pageSize + 1)
+        val hasMore = page.size > pageSize
+        val visible = page.take(pageSize)
+        MessageScanPage(
+            items = visible.map { it.first },
+            nextCursor = visible.lastOrNull()?.takeIf { hasMore }?.let { MessageScanCursor(it.second, it.first) },
+        )
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        null
+    }
+
+    fun findReadReceiptTargetsPage(
+        roomId: String,
+        after: MessageScanCursor?,
+        limit: Int,
+    ): MessageScanPage<Pair<String, String>>? = try {
+        val ordered = findReadReceiptTargets(roomId).mapNotNull { (id, sender) ->
+            val lookup = lookup(roomId, id)
+            if (lookup.isFailure) return null
+            lookup.getOrNull()?.let { Triple(it.sentAtMillis, id, sender) }
+        }.sortedWith(compareBy<Triple<Long, String, String>> { it.first }.thenBy { it.second })
+        val afterCursor = ordered.filter { candidate ->
+            after == null ||
+                candidate.first > after.sentAtMillis ||
+                candidate.first == after.sentAtMillis &&
+                candidate.second > after.id
+        }
+        val pageSize = limit.coerceAtLeast(1)
+        val page = afterCursor.take(pageSize + 1)
+        val hasMore = page.size > pageSize
+        val visible = page.take(pageSize)
+        MessageScanPage(
+            items = visible.map { it.second to it.third },
+            nextCursor = visible.lastOrNull()?.takeIf { hasMore }?.let { MessageScanCursor(it.first, it.second) },
+        )
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        null
+    }
+
+    companion object {
+        const val READ_RECEIPT_SCAN_PAGE = 100_000
+    }
+}
+
 /**
  * Bounded store operations used by the production repository. Older snapshot stores keep the
  * [MessageStore] adapter above, while the encrypted per-room implementation overrides these with
  * paged reads and copy-on-write record commits.
  */
-interface PagedMessageStore : MessageStore {
+interface PagedMessageStore : PagedMessageScanStore {
     /** False for snapshot adapters that expose the interface only for test compatibility. */
     val supportsPaging: Boolean get() = true
-
-    /** Opens the newest page. [HistoryLoad.Loaded.oldestCursor] can be passed to [loadOlder]. */
-    fun openRoom(roomId: String, limit: Int): HistoryLoad
 
     /** Loads messages older than [beforeCursor], keeping stable local order. */
     fun loadOlder(roomId: String, beforeCursor: Long, limit: Int): HistoryLoad
 
     /** Loads the nearest page on either side of a retained message. */
     fun loadRelative(roomId: String, anchorId: String, limit: Int, newer: Boolean): HistoryLoad = HistoryLoad.Error
-
-    fun findById(roomId: String, id: String): ChatMessage?
 
     /** Inserts or updates bounded records atomically before returning true. */
     fun upsertMessages(roomId: String, messages: List<ChatMessage>): Boolean
@@ -121,28 +236,11 @@ interface PagedMessageStore : MessageStore {
         return updated.isEmpty() || upsertMessages(roomId, updated)
     }
 
-    /**
-     * Returns unacknowledged outgoing records, including paged-out rows. Messages
-     * addressed to the returning [recipientKey] are selected even before the
-     * current session boundary without leaking them to a different peer.
-     */
-    fun findRetryableMine(roomId: String, sinceMillis: Long, recipientKey: String? = null): List<ChatMessage>
-
-    /** Stored incoming read rows whose read receipt may need a resend after reconnect. */
-    fun findReadReceiptTargets(roomId: String): List<Pair<String, String>> {
-        val loaded = (openRoom(roomId, READ_RECEIPT_SCAN_PAGE) as? HistoryLoad.Loaded)?.messages.orEmpty()
-        return loaded.filter {
-            !it.isMine && !it.isSystem && it.status == MessageStatus.Read && !it.hasIncompleteImage
-        }.mapNotNull { message ->
-            message.senderId?.takeIf { it.isNotBlank() }?.let { message.id to it }
-        }
-    }
-
     /** Remaining unread count in the stored room after a partial/room-wide read. */
     fun unreadCount(roomId: String): Int? = null
 
     companion object {
-        const val READ_RECEIPT_SCAN_PAGE = 100_000
+        const val READ_RECEIPT_SCAN_PAGE = PagedMessageScanStore.READ_RECEIPT_SCAN_PAGE
     }
 }
 

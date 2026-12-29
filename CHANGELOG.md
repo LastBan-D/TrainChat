@@ -2,9 +2,31 @@
 
 Entries from 2.3.2 onward are added after checks on two emulators (physical devices are a separate decision). Release notes are in `docs/releases/`, review reports are in `docs/reviews/`, and the release procedure is in `RELEASE.md`.
 
+## 2.4.4 · build 42 · pending acceptance
+
+The [2.4.4 candidate](docs/releases/2.4.4.md) supersedes internal build 41. The published stable version remains 2.4.3 until acceptance is complete.
+
+- Rooms accept one guest identity per host session. Outgoing text, photos, edits and quick replies stay bound to the intended peer.
+- Recovery advances through filtered pages and checkpoints read boundaries before merging new messages.
+- Library load failures can be retried. Playback restores the exact saved position after delayed content verification and preserves local audio pauses across reconnects.
+
+- Chat deletion retries retain an encrypted durable intent and target the exact saved peer identity. Diagnostics no longer copy raw exception messages or full Wi-Fi security stack traces.
+- Chat and player UI fixes cover failed dock retries, calendar-day labels, changed library URIs with matching metadata, playback keep-awake updates, resumed session state, update-check cleanup, and QR callback recovery.
+- Connection transport ports and playback/lifecycle bindings reduce UI-to-network coupling while preserving the existing connection and playback paths.
+- Guava is pinned to 33.8.0-android with updated dependency locks and SHA-256 verification metadata; compatibility and final CI/build checks are still being verified.
+
+## 2.4.3 — published stable release
+
+TrainChat 2.4.3 (`versionCode 40`) is published at tag `v2.4.3`; see the [GitHub Release](https://github.com/LastBan-D/TrainChat/releases/tag/v2.4.3) and [release notes](docs/releases/2.4.3.md).
+
+- Replies and edits remain bound to the correct message while older chat pages load; stale replies are not sent as standalone messages.
+- Delivery/read status is corrected when a recipient opens the chat, and cancel/save restores the draft with its selected reply.
+- Emoji length handling, the player chat dock's latest message, library content fingerprints, persisted viewing positions, and manual update version parsing were corrected.
+- Library document access is retained until changes commit. Release and installation details are in the linked notes.
+
 ## 2.4.2 — bounded history and release hardening
 
-TrainChat 2.4.2 (38) is the final planned bug-fix update. Active development ends with this release. See the [release notes](docs/releases/2.4.2.md) and [acceptance plan](PLAN.md#5-release-decision-and-handoff).
+Historical scope statement from 2026-12-23: at that time 2.4.2 (38) was described as the final planned bug-fix update, later superseded by the published 2.4.3 and the follow-up work above. See the [release notes](docs/releases/2.4.2.md) and [historical acceptance plan](PLAN.md#5-release-decision-and-handoff).
 
 - Bounded encrypted per-room history: manifest, immutable encrypted chunks and content-addressed encrypted photo attachments; 50-message initial page and on-demand older pages in Chat and the Player chat dock with scroll preservation; incremental record commits for edits, deletes, reactions and read state; bounded decoded bitmap caches for chat photos and library thumbnails (4 MiB each).
 - Streaming migration for 2.3.3 single-file and 2.4.0/2.4.1 per-room snapshots with staging, per-record/per-attachment verification and atomic commit; source files stay intact on migration failure and retry safely.

@@ -109,6 +109,10 @@ class MessageSession(
     private val _messages = MutableSharedFlow<Message>(extraBufferCapacity = 64)
     val messages: Flow<Message> = _messages.asSharedFlow()
 
+    /** Latest stateful media frame survives the auth/pin window before transport attachment. */
+    private val _mediaUpdates = MutableSharedFlow<MediaUpdate>(replay = 1, extraBufferCapacity = 16)
+    val mediaUpdates: Flow<MediaUpdate> = _mediaUpdates.asSharedFlow()
+
     /**
      * Состав комнаты приходит сразу после Hello, а подписчик транспорта может
      * появиться позже (просадка планировщика). `messages` не имеет replay и
@@ -174,7 +178,9 @@ class MessageSession(
     }
 
     suspend fun send(message: Message) {
-        channel.send(MessageCodec.encode(message))
+        withContext(workDispatcher) {
+            channel.send(MessageCodec.encode(message))
+        }
     }
 
     suspend fun close() {
@@ -456,6 +462,7 @@ class MessageSession(
             is MediaUpdate -> {
                 // Медиа меняет только подписанный MediaUpdate после проверки в
                 // транспорте: здесь лишь эмитим кадр, включая requestAnchor=false.
+                _mediaUpdates.emit(message)
                 _messages.emit(message)
             }
 

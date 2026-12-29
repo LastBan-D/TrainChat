@@ -101,6 +101,30 @@ class ImageChunkAssemblerCoverageTest {
     }
 
     @Test
+    fun `add rejects partial blank identities out of bounds indexes and accepts exact chunk size`() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val scope = CoroutineScope(SupervisorJob() + dispatcher)
+        try {
+            val assembler = ImageChunkAssembler(scope, dispatcher) { false }
+            assertTrue(assembler.begin("blank-id", 1, null, "key"))
+            assertNull(assembler.add(chunk(messageId = "blank-id", senderId = null, senderKey = "key")))
+            assertTrue(assembler.begin("blank-key-only", 1, "sender", null))
+            assertNull(assembler.add(chunk(messageId = "blank-key-only", senderId = "sender", senderKey = null)))
+            assertTrue(assembler.begin("blank-id-only", 1, " ", "key"))
+            assertNull(assembler.add(chunk(messageId = "blank-id-only", senderId = " ", senderKey = "key")))
+
+            assertTrue(assembler.begin("photo", 2, "sender", "key"))
+            assertNull(assembler.add(chunk(messageId = "photo", index = -1, total = 2)))
+            assertNull(assembler.add(chunk(messageId = "photo", index = 2, total = 2)))
+            val maxChunk = "A".repeat(ChatRepository.IMAGE_CHUNK_BYTES + 16)
+            assertNull(assembler.add(chunk(messageId = "photo", index = 0, total = 2, data = maxChunk)))
+            assertEquals(maxChunk.length, assembler.pendingCharacterCount)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
     fun `assembly rejects validator failure and pending removal during validation`() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val scope = CoroutineScope(SupervisorJob() + dispatcher)

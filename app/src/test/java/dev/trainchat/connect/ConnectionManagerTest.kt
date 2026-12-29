@@ -150,6 +150,54 @@ class ConnectionManagerTest {
     }
 
     @Test
+    fun `terminal host failure releases pending handshake socket and admission slots`() = runBlocking {
+        val manager = ConnectionManager(
+            context,
+            scope,
+            "Host",
+            SwitchableTransport(scope),
+            localDeviceId = "host-id",
+        )
+        host = manager
+        manager.startHosting(port = 0, bindHost = "127.0.0.1")
+        val payload = withTimeout(5_000) { manager.pairing.first { it != null } }!!
+        val attemptGeneration = manager.generationForTest()
+
+        java.net.Socket(payload.hostAddress, payload.port).use { client ->
+            client.soTimeout = 2_000
+            val input = client.getInputStream()
+            withTimeout(5_000) {
+                while (manager.peerJobCountForTest() == 0 || manager.preAuthSlotCountForTest() == 0) delay(10)
+            }
+            assertTrue(manager.peerJobCountForTest() > 0)
+            assertTrue(manager.preAuthSlotCountForTest() > 0)
+            manager.failForTest(IllegalStateException("terminal host failure"), attemptGeneration)
+            withTimeout(5_000) {
+                while (manager.peerJobCountForTest() != 0 || manager.preAuthSlotCountForTest() != 0) delay(10)
+            }
+
+            assertEquals(ConnectionStatus.Failed, manager.status.value)
+            assertNotNull(manager.failure.value)
+            val socketClosed = runCatching { input.read() }.fold(
+                onSuccess = { it == -1 },
+                onFailure = { true },
+            )
+            assertTrue("terminal failure closes the accepted socket", socketClosed)
+        }
+
+        withTimeout(2_000) {
+            while (runCatching {
+                    java.net.ServerSocket().use { socket ->
+                        socket.bind(java.net.InetSocketAddress("127.0.0.1", payload.port))
+                    }
+                }.isFailure
+            ) {
+                delay(20)
+            }
+        }
+    }
+
+    @Test
     fun `room remains connected when local address inventory refreshes`() = runBlocking {
         val roomAddress = AtomicReference("127.0.0.1")
         val hostManager = ConnectionManager(
@@ -260,8 +308,9 @@ class ConnectionManagerTest {
             val hostKey = payload.hostSigningKey
             assertNotNull("QR v5 должен содержать ключ хоста", hostKey)
 
-            guestManager.joinAt(payload, "127.0.0.1")
+            guestManager.joinAt(payload.copy(hostAddress = "192.0.2.1"), "127.0.0.1")
             withTimeout(10_000) { guestManager.status.first { it == ConnectionStatus.Connected } }
+            assertEquals(payload, guestManager.lastPayload.value)
             val roomId = dev.trainchat.crypto.RoomId.signingIdOfPsk(payload.psk())
             assertEquals(hostKey, SettingsStore.pinnedHostKey(roomId))
 

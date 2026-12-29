@@ -20,6 +20,8 @@ import androidx.compose.ui.res.stringResource
 import dev.trainchat.R
 import dev.trainchat.chat.ChatRepository
 import dev.trainchat.ui.screens.ChatAutoscrollPolicy
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
 
 @Composable
 internal fun rememberChatAutoscroll(listState: LazyListState): MutableState<Boolean> {
@@ -50,6 +52,17 @@ internal fun rememberChatAutoscroll(listState: LazyListState): MutableState<Bool
         }
     }
     return followBottom
+}
+
+internal fun olderHistoryAction(
+    scope: CoroutineScope,
+    repository: ChatRepository,
+    listState: LazyListState,
+): () -> Unit = {
+    val retry = repository.olderHistoryIssue.value
+    if ((repository.hasOlder.value || retry) && !repository.loadingOlder.value) {
+        scope.launch { loadHistoryKeepingAnchor(repository, listState, retry = retry) }
+    }
 }
 
 internal suspend fun loadHistoryKeepingAnchor(

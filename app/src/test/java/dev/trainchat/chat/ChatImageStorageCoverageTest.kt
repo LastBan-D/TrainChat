@@ -93,9 +93,21 @@ class ChatImageStorageCoverageTest {
         val jpeg = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte())
         val webp = byteArrayOf(0x52, 0x49, 0x46, 0x46, 0, 0, 0, 0, 0x57, 0x45, 0x42, 0x50)
         val unknown = byteArrayOf(0, 1, 2, 3)
+        val shortJpeg = byteArrayOf(0xFF.toByte(), 0xD8.toByte())
+        val riffWithoutWebp = byteArrayOf(0x52, 0x49, 0x46, 0x46, 0, 0, 0, 0, 0x41, 0x56, 0x49, 0x46)
+        val webpWithoutRiff = byteArrayOf(0x52, 0x49, 0x46, 0x58, 0, 0, 0, 0, 0x57, 0x45, 0x42, 0x50)
 
-        val results = listOf(png, jpeg, webp, unknown).map(::detectImageMime)
-        assertEquals(listOf("image/png", "image/jpeg", "image/webp", null), results)
+        val results = listOf(png, jpeg, webp, unknown, shortJpeg, riffWithoutWebp, webpWithoutRiff, ByteArray(0))
+            .map(::detectImageMime)
+        assertEquals(
+            listOf("image/png", "image/jpeg", "image/webp", null, null, null, null, null),
+            results,
+        )
+        assertFalse(isSafeChatImageBounds("image/png", 0, 8))
+        assertFalse(isSafeChatImageBounds("image/png", 8, 0))
+        assertFalse(isSafeChatImageBounds("image/png", 4_096, 4_096))
+        assertFalse(isSafeChatImageBounds("image/gif", 8, 8))
+        assertTrue(isSafeChatImageBounds("image/webp", 4_096, 1))
     }
 
     @Test

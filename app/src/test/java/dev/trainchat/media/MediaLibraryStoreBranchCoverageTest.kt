@@ -1,10 +1,14 @@
 package dev.trainchat.media
 
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
+import android.content.SharedPreferences
 import android.net.Uri
 import androidx.test.core.app.ApplicationProvider
 import dev.trainchat.proto.MediaInfo
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -94,14 +98,45 @@ class MediaLibraryStoreBranchCoverageTest {
     }
 
     @Test
-    fun `invalid stored json yields an empty initialized library`() {
+    fun `invalid stored json fails without replacing the source`() {
         mediaLibraryStore.resetForTests()
         prefs.edit().putString("movies_json", "{not-json").commit()
 
         mediaLibraryStore.init(context)
 
-        assertTrue(mediaLibraryStore.loaded.value)
+        assertFalse(mediaLibraryStore.loaded.value)
+        assertTrue(mediaLibraryStore.loadState.value is MediaLibraryLoadState.Failed)
+        assertEquals("{not-json", prefs.getString("movies_json", null))
         assertTrue(mediaLibraryStore.movies.value.isEmpty())
+    }
+
+    @Test
+    fun `preference access failure is explicit retryable and does not replace stored library`() = runBlocking {
+        mediaLibraryStore.resetForTests()
+        val stored = LibraryMovie(mediaUri, "Saved movie", addedAt = 12L)
+        prefs.edit().putString("movies_json", json.encodeToString(listOf(stored))).commit()
+        val failFirstRead = AtomicBoolean(true)
+        val flakyContext = object : ContextWrapper(context) {
+            override fun getApplicationContext(): Context = this
+
+            override fun getSharedPreferences(name: String, mode: Int): SharedPreferences {
+                if (failFirstRead.compareAndSet(true, false)) error("preferences temporarily unavailable")
+                return context.getSharedPreferences(name, mode)
+            }
+        }
+
+        mediaLibraryStore.initAsync(flakyContext)
+        val failed = mediaLibraryStore.loadState.first { it is MediaLibraryLoadState.Failed }
+        assertTrue(failed is MediaLibraryLoadState.Failed)
+        assertFalse(mediaLibraryStore.loaded.value)
+        assertFalse(mediaLibraryStore.awaitReady())
+        assertEquals(listOf(stored), json.decodeFromString<List<LibraryMovie>>(prefs.getString("movies_json", null)!!))
+
+        mediaLibraryStore.initAsync(flakyContext)
+
+        assertTrue(mediaLibraryStore.awaitReady())
+        assertTrue(mediaLibraryStore.loaded.value)
+        assertEquals(listOf(stored), mediaLibraryStore.movies.value)
     }
 
     @Test

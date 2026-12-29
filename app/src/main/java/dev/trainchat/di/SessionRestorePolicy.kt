@@ -52,5 +52,11 @@ fun decideOpenChat(
     !routeKnown -> OpenChatAction.WAIT_FOR_ROUTE
     chatReady -> OpenChatAction.OPEN_CHAT
     hasSavedSession && status == ConnectionStatus.Idle -> OpenChatAction.RESTORE_AND_OPEN
+    status == ConnectionStatus.Connected ||
+        status == ConnectionStatus.Reconnecting ||
+        status == ConnectionStatus.Searching ||
+        status == ConnectionStatus.Connecting ||
+        status == ConnectionStatus.Handshaking ||
+        status == ConnectionStatus.WaitingApproval -> OpenChatAction.WAIT_FOR_ROUTE
     else -> OpenChatAction.GO_HOME
 }

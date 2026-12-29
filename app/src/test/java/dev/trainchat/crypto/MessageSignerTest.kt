@@ -4,6 +4,7 @@ import java.security.KeyPairGenerator
 import java.security.Signature
 import java.security.spec.ECGenParameterSpec
 import java.util.Base64
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -86,6 +87,40 @@ class MessageSignerTest {
     }
 
     @Test
+    fun `2 4 x chat signing fixture preserves v1 canonical bytes`() {
+        val payload = MessageSigner.chatPayload(
+            roomId = "room-a",
+            senderId = "alice",
+            id = "m1",
+            sentAtMillis = 1_000L,
+            replyTo = null,
+            text = "привет",
+            imageBase64 = null,
+            imageChunks = null,
+        )
+
+        assertEquals(
+            "747261696e636861742f7369672f763100636861740000000006726f6f6d2d6100000005616c696365" +
+                "000000026d310000000431303030000000000000000cd0bfd180d0b8d0b2d0b5d1820000000000000000",
+            payload.toHexString(),
+        )
+        assertTrue(
+            payload.contentEquals(
+                MessageSigner.chatPayload(
+                    roomId = "room-a",
+                    senderId = "alice",
+                    id = "m1",
+                    sentAtMillis = 1_000L,
+                    replyTo = "",
+                    text = "привет",
+                    imageBase64 = "",
+                    imageChunks = null,
+                ),
+            ),
+        )
+    }
+
+    @Test
     fun `missing signature or key is rejected`() {
         val payload = MessageSigner.reactionPayload("room", "alice", "m1", "👍")
 
@@ -107,5 +142,9 @@ class MessageSignerTest {
             signature.update(data)
             return Base64.getEncoder().encodeToString(signature.sign())
         }
+    }
+
+    private fun ByteArray.toHexString(): String = joinToString("") { byte ->
+        "%02x".format(byte.toInt() and 0xFF)
     }
 }

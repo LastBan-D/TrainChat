@@ -65,6 +65,7 @@ import dev.trainchat.connect.ConnectionStatus
 import dev.trainchat.media.ImageCompressor
 import dev.trainchat.ui.chat.NewerHistoryControls
 import dev.trainchat.ui.chat.loadHistoryKeepingAnchor
+import dev.trainchat.ui.chat.olderHistoryAction
 import dev.trainchat.ui.chat.rememberChatAutoscroll
 import dev.trainchat.ui.state.ChatStateStore
 import dev.trainchat.ui.util.canShowChatHistory
@@ -100,12 +101,7 @@ fun ChatScreen(
     val listState = rememberLazyListState()
     val byId = remember(messages) { messages.associateBy { it.id } }
     val showOlderHeader = hasOlder || loadingOlder || olderHistoryIssue
-    fun requestOlder() {
-        if ((!hasOlder && !olderHistoryIssue) || loadingOlder) return
-        scope.launch {
-            loadHistoryKeepingAnchor(repository, listState, retry = olderHistoryIssue)
-        }
-    }
+    val requestOlder = remember(scope, repository, listState) { olderHistoryAction(scope, repository, listState) }
     val draft = rememberSaveable { mutableStateOf("") }
     val reply = rememberSaveable { mutableStateOf<String?>(null) }
     val editing = rememberSaveable { mutableStateOf<String?>(null) }
@@ -121,7 +117,7 @@ fun ChatScreen(
         )
     }
     editor.ChatEffects(messages)
-    editor.ChatScroll(messages, hasNewer, showOlderHeader, ::requestOlder)
+    editor.ChatScroll(messages, hasNewer, showOlderHeader, requestOlder)
     val pickPhoto = editor.rememberPhotoPicker(hasNewer)
     Scaffold(
         modifier = Modifier.imePadding(),
@@ -140,7 +136,7 @@ fun ChatScreen(
                     showOlderHeader,
                     loadingOlder,
                     olderHistoryIssue,
-                    ::requestOlder,
+                    requestOlder,
                     Modifier.fillMaxWidth().weight(1f).padding(horizontal = 16.dp),
                 )
             }
@@ -148,22 +144,14 @@ fun ChatScreen(
     }
 }
 
-private val chatDayFormat = SimpleDateFormat("yyyyMMdd", Locale.US)
-
-private fun sameDay(first: Long, second: Long): Boolean = chatDayFormat.format(Date(first)) == chatDayFormat.format(Date(second))
-
 @Composable
-private fun chatDateLabel(millis: Long): String {
-    val today = chatDayFormat.format(Date())
-    val day = chatDayFormat.format(Date(millis))
-    return when (day) {
-        today -> stringResource(R.string.chat_date_today)
-        chatDayFormat.format(Date(System.currentTimeMillis() - 86_400_000L)) ->
-            stringResource(R.string.chat_date_yesterday)
+private fun chatDateLabel(millis: Long): String = when (chatRelativeDay(millis, System.currentTimeMillis())) {
+    ChatRelativeDay.Today -> stringResource(R.string.chat_date_today)
+    ChatRelativeDay.Yesterday -> stringResource(R.string.chat_date_yesterday)
+    ChatRelativeDay.Other -> {
         // Локаль берём из конфигурации: Locale.getDefault() в composable
-        // не наблюдается Compose и даёт устаревший язык до перезапуска
-        // (lint: NonObservableLocale).
-        else -> SimpleDateFormat("d MMMM yyyy", LocalConfiguration.current.locales[0])
+        // не наблюдается Compose и даёт устаревший язык до перезапуска.
+        SimpleDateFormat("d MMMM yyyy", LocalConfiguration.current.locales[0])
             .format(Date(millis))
     }
 }
@@ -664,7 +652,7 @@ private fun ChatEditor.ChatItem(message: ChatMessage, replied: ChatMessage?, tim
             copySensitiveClipboard(context, message.text)
             copiedText = message.text
         },
-        onEdit = if (message.isMine && message.imageBase64 == null) {
+        onEdit = if (message.isMine && message.imageBase64 == null && message.recipientKey != null) {
             {
                 if (editingId == null) savedDraft = draft
                 editPreview = message.text
@@ -766,7 +754,7 @@ private fun ChatEditor.ChatHistory(
         }
         itemsIndexed(messages, key = { _, message -> message.id }) { index, message ->
             val previous = messages.getOrNull(index - 1)
-            if (previous == null || !sameDay(previous.sentAtMillis, message.sentAtMillis)) {
+            if (previous == null || !sameChatDay(previous.sentAtMillis, message.sentAtMillis)) {
                 Text(
                     text = chatDateLabel(message.sentAtMillis),
                     modifier = Modifier

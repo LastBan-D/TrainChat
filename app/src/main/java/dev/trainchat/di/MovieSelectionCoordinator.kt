@@ -21,7 +21,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
@@ -39,9 +38,11 @@ internal class MovieSelectionCoordinator(
     private val pickerProbeTokens: MovieProbeTokens,
     private val shaProbes: ShaProbeGuard,
     private val inspectFile: (suspend (Uri) -> MovieFileState?)? = null,
+    private val restoreProbe: suspend (Uri, String?) -> MediaInfo? = { uri, name -> MediaProbe.probe(appContext, uri, name) },
     private val readSha: suspend (Uri) -> String? = { MediaProbe.sha256(appContext, it) },
 ) {
     private var selectionRequest = 0L
+    private var restoreGeneration: Long? = null
     private var pickedGeneration: Long? = null
     private var pickerJob: Job? = null
     private var hashJob: Job? = null
@@ -141,6 +142,7 @@ internal class MovieSelectionCoordinator(
         if (pickerProbeTokens.isActive(key)) return
         // A queued library observation may predate the picker clearing a stale
         // fingerprint, even if the provider reports the same revision.
+        if (restoreGeneration == MovieSelectionStore.generation.value && info?.sha256 != null) return
         val picked = pickedGeneration == MovieSelectionStore.generation.value
         if (picked && info?.sha256 != null && libraryMovie(key)?.sha256 != info.sha256) return
         if (!name.isNullOrBlank() && name != MovieSelectionStore.name.value) {
@@ -166,7 +168,7 @@ internal class MovieSelectionCoordinator(
         val uri = key.toUri()
         mediaLibraryStore.setSelectedGrant(key)
         scope.launch {
-            mediaLibraryStore.loaded.first { it }
+            if (!mediaLibraryStore.awaitReady()) return@launch
             val file = inspect(uri)
             if (MovieSelectionStore.uri.value != null || SettingsStore.movieUri != key) return@launch
             if (file == null) {
@@ -178,7 +180,8 @@ internal class MovieSelectionCoordinator(
             val name = SettingsStore.movieName ?: previous?.name
             MovieSelectionStore.select(uri, name, contentRevision = file.revision)
             val generation = MovieSelectionStore.generation.value
-            val metadata = MediaProbe.probe(appContext, uri, name)
+            restoreGeneration = generation
+            val metadata = restoreProbe(uri, name)
             if (!isCurrent(uri, generation) || pickerProbeTokens.isActive(key)) return@launch
             val unknownRevision = previous?.sha256 != null &&
                 (file.revision == null || previous.contentRevision != file.revision)
@@ -261,11 +264,12 @@ internal class MovieSelectionCoordinator(
                 val current = isCurrentPicker(uri, generation, token)
                 pickerProbeTokens.finish(key, token)
                 if (current) MovieSelectionStore.setProbing(false)
-                if (MovieSelectionStore.uri.value == uri &&
-                    SettingsStore.movieUri == key &&
+                val selected = MovieSelectionStore.uri.value
+                if (selected != null &&
+                    SettingsStore.movieUri == selected.toString() &&
                     MovieSelectionStore.info.value?.sha256 == null
                 ) {
-                    ensureMovieSha(uri)
+                    ensureMovieSha(selected, force = true)
                 }
             }
         }

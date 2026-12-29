@@ -38,6 +38,20 @@ class GithubReleaseCheckerTest {
     }
 
     @Test
+    fun `malformed asset entries and non numeric builds are ignored`() {
+        val url = "https://github.com/LastBan-D/TrainChat/releases/tag/v2.4.3"
+        val release = requireNotNull(
+            GithubReleaseChecker.parseRelease(
+                """{"tag_name":"v2.4.3","html_url":"$url","assets":[{},{"name":"TrainChat-2.4.3-buildX.apk"},{"name":"trainchat.apk"}]}""",
+            ),
+        )
+        assertEquals("2.4.3", release.version)
+        assertEquals(null, release.build)
+        assertEquals(null, GithubReleaseChecker.parseRelease("""{"tag_name":"v2.4.3","html_url":"$url","assets":{}}"""))
+        assertEquals(null, GithubReleaseChecker.parseRelease("""{"tag_name":"v2.4.3","html_url":"$url","assets":[{"name":{"x":1}}]}"""))
+    }
+
+    @Test
     fun `compares installed version and ignores development suffix`() = runBlocking {
         val newer = GithubReleaseChecker.check("2.4.0-dev") {
             GithubRelease("v2.5.0", "https://github.com/LastBan-D/TrainChat/releases/tag/v2.5.0")

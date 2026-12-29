@@ -146,6 +146,11 @@ object ChatNotifier {
         return true
     }
 
+    fun setPreviewEnabled(context: Context, enabled: Boolean) {
+        SettingsStore.showTextInNotifications = enabled
+        if (!enabled) cancel(context)
+    }
+
     fun cancel(context: Context) {
         shown = null
         context.getSystemService(NotificationManager::class.java)

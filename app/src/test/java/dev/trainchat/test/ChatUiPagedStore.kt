@@ -4,9 +4,14 @@ import dev.trainchat.chat.ChatMessage
 import dev.trainchat.chat.HistoryLoad
 import dev.trainchat.chat.MessageStatus
 import dev.trainchat.chat.PagedMessageStore
+import dev.trainchat.chat.PendingDeleteIntent
+import dev.trainchat.chat.PendingDeleteStore
 
-internal class ChatUiPagedStore : PagedMessageStore {
+internal class ChatUiPagedStore :
+    PagedMessageStore,
+    PendingDeleteStore {
     val rooms = mutableMapOf<String, MutableList<ChatMessage>>()
+    val pendingDeletes = mutableListOf<PendingDeleteIntent>()
     var openOutcome: HistoryLoad? = null
     var loadOlderOutcome: HistoryLoad? = null
     var failWrites = false
@@ -23,6 +28,15 @@ internal class ChatUiPagedStore : PagedMessageStore {
         rooms.clear()
         return true
     }
+
+    override fun rememberPendingDelete(intent: PendingDeleteIntent): Boolean {
+        if (intent !in pendingDeletes) pendingDeletes += intent
+        return true
+    }
+
+    override fun pendingDeleteIntents(): List<PendingDeleteIntent> = pendingDeletes.toList()
+
+    override fun completePendingDelete(intent: PendingDeleteIntent): Boolean = pendingDeletes.remove(intent)
 
     override fun openRoom(roomId: String, limit: Int): HistoryLoad {
         openOutcome?.let { return it }

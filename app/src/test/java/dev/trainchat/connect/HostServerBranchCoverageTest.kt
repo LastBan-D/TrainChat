@@ -133,7 +133,51 @@ class HostServerBranchCoverageTest {
         assertTrue(stale.servers.isEmpty())
     }
 
-    private class StubLifecycle(private val current: Boolean = true) : HostServer.Lifecycle {
+    @Test
+    fun `retired host cannot publish a room after delayed key lookup`() = kotlinx.coroutines.runBlocking {
+        val lifecycle = StubLifecycle()
+        val entered = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val gate = java.util.concurrent.CountDownLatch(1)
+        val server = HostServer(
+            scope = this,
+            deviceName = "Host",
+            hotspot = WifiHotspotController(context),
+            localAddressEntries = { emptyList() },
+            backoff = BackoffPolicy(),
+            peerJobs = Collections.synchronizedSet(mutableSetOf<Job>()),
+            preAuthLimiter = PreAuthLimiter(),
+            signingKey = {
+                entered.complete(Unit)
+                check(gate.await(5, java.util.concurrent.TimeUnit.SECONDS))
+                "key"
+            },
+            wifiInterfaceNames = { emptySet() },
+        )
+        val attempt = launch { server.run(false, null, 0, "127.0.0.1", lifecycle) }
+        kotlinx.coroutines.withTimeout(5_000) { entered.await() }
+        lifecycle.current = false
+        lifecycle.servers.single().close()
+        gate.countDown()
+        kotlinx.coroutines.withTimeout(5_000) { attempt.join() }
+        assertTrue(lifecycle.rooms.isEmpty())
+        assertEquals(listOf(ConnectionStatus.Hosting), lifecycle.statuses)
+    }
+
+    @Test
+    fun `retired server closes its discovery child after accept exits`() = kotlinx.coroutines.runBlocking {
+        val lifecycle = StubLifecycle()
+        val attempt = launch { server().run(false, null, 0, "127.0.0.1", lifecycle) }
+        kotlinx.coroutines.withTimeout(5_000) {
+            while (lifecycle.rooms.isEmpty()) kotlinx.coroutines.delay(10)
+        }
+        lifecycle.current = false
+        lifecycle.servers.single().close()
+        kotlinx.coroutines.withTimeout(5_000) { attempt.join() }
+        assertTrue(attempt.children.none())
+        assertEquals(1, lifecycle.rooms.size)
+    }
+
+    private class StubLifecycle(var current: Boolean = true) : HostServer.Lifecycle {
         val statuses = mutableListOf<ConnectionStatus>()
         val addresses = mutableListOf<List<String>>()
         val servers = mutableListOf<TcpServer>()

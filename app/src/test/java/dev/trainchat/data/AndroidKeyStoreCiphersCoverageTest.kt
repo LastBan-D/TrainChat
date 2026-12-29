@@ -1,6 +1,7 @@
 package dev.trainchat.data
 
 import android.security.keystore.KeyGenParameterSpec
+import android.util.Base64
 import dev.trainchat.chat.HistoryLoad
 import dev.trainchat.model.ChatMessage
 import dev.trainchat.model.MessageStatus
@@ -263,6 +264,29 @@ class AndroidKeyStoreCiphersCoverageTest {
         assertFalse(AndroidKeyStoreCipher.needsRewrite(sealed))
         assertEquals("room list", AndroidKeyStoreCipher.decrypt(sealed).toString(Charsets.UTF_8))
         assertEquals(key, secretKey("trainchat_room_history"))
+    }
+
+    @Test
+    fun `chat history room history and install token keep separate keystore purposes`() {
+        val chatPayload = "chat history".toByteArray(Charsets.UTF_8)
+        val chatCiphertext = AndroidKeyStoreHistoryFileCipher.encrypt(chatPayload)
+        val roomCiphertext = AndroidKeyStoreCipher.encrypt("room list".toByteArray(Charsets.UTF_8))
+        val tokenKey = secretKey("trainchat_install_token")
+        InstallTokenCipher.setKeySourceForTesting { tokenKey }
+        try {
+            val wrappedToken = InstallTokenCipher.encrypt("0123456789abcdef0123456789abcdef")
+            assertEquals("0123456789abcdef0123456789abcdef", InstallTokenCipher.decrypt(wrappedToken))
+
+            assertThrows(AEADBadTagException::class.java) { AndroidKeyStoreCipher.decrypt(chatCiphertext) }
+            assertThrows(AEADBadTagException::class.java) { AndroidKeyStoreHistoryFileCipher.decrypt(roomCiphertext) }
+            assertThrows(AEADBadTagException::class.java) {
+                AndroidKeyStoreHistoryFileCipher.decrypt(
+                    Base64.decode(wrappedToken.removePrefix("v1:"), Base64.NO_WRAP),
+                )
+            }
+        } finally {
+            InstallTokenCipher.setKeySourceForTesting(null)
+        }
     }
 
     @Test

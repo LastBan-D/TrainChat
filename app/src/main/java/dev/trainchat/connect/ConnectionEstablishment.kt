@@ -1,6 +1,6 @@
 package dev.trainchat.connect
 
-import dev.trainchat.chat.SwitchableTransport
+import dev.trainchat.chat.ConnectionTransport
 import dev.trainchat.crypto.DeviceIdentity
 import dev.trainchat.crypto.SecureChannel
 import dev.trainchat.diag.DiagnosticsLog
@@ -46,7 +46,7 @@ internal data class ApprovedGuest(val deviceId: String, val signingKey: String)
 @Suppress("LongParameterList", "TooGenericExceptionCaught", "ThrowsCount")
 internal class ConnectionEstablishment(
     private val scope: CoroutineScope,
-    private val transport: SwitchableTransport,
+    private val transport: ConnectionTransport,
     private val handshake: SessionHandshake,
     private val deviceName: String,
     private val localDeviceId: String,

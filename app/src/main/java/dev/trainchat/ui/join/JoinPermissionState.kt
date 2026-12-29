@@ -38,7 +38,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import dev.trainchat.R
-import dev.trainchat.net.WifiPermissions
+import dev.trainchat.di.UiWifiPermissions
 
 /** Состояние запросов Wi-Fi и камеры на экране входа. */
 @Immutable
@@ -63,7 +63,7 @@ internal fun rememberJoinPermissionState(
 ): JoinPermissionState {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    val wifiGrantedInitially = WifiPermissions.allGranted(context)
+    val wifiGrantedInitially = UiWifiPermissions.allGranted(context)
     var wifiGranted by remember { mutableStateOf(wifiGrantedInitially) }
     var permissionResolved by remember { mutableStateOf(wifiGrantedInitially) }
     var cameraGranted by remember {
@@ -79,7 +79,7 @@ internal fun rememberJoinPermissionState(
     androidx.compose.runtime.DisposableEffect(lifecycle, context) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
-                val wifi = WifiPermissions.allGranted(context)
+                val wifi = UiWifiPermissions.allGranted(context)
                 wifiGranted = wifi
                 permissionResolved = true
                 cameraGranted = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
@@ -109,7 +109,7 @@ internal fun rememberJoinPermissionState(
     ) { grants ->
         val granted = grants.isNotEmpty() &&
             grants.values.all { it } &&
-            WifiPermissions.allGranted(context)
+            UiWifiPermissions.allGranted(context)
         wifiGranted = granted
         permissionResolved = true
         if (granted) {
@@ -120,7 +120,7 @@ internal fun rememberJoinPermissionState(
 
     LaunchedEffect(Unit) {
         if (!wifiGranted) {
-            wifiPermissionLauncher.launch(WifiPermissions.required())
+            wifiPermissionLauncher.launch(UiWifiPermissions.required())
         } else {
             requestCameraIfNeeded()
         }
@@ -133,7 +133,7 @@ internal fun rememberJoinPermissionState(
         cameraDenied = cameraDenied,
         requestWifi = {
             permissionResolved = false
-            wifiPermissionLauncher.launch(WifiPermissions.required())
+            wifiPermissionLauncher.launch(UiWifiPermissions.required())
         },
         requestCamera = ::requestCameraIfNeeded,
         openAppSettings = { openAppSettings(context) },

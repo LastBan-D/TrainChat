@@ -113,11 +113,7 @@ internal class SyncCoordinator(
         scope.launch {
             sync.commands.collect { command ->
                 val player = PlaybackController.peek() ?: return@collect
-                val allowed = if (connection.isHost) {
-                    command.senderId?.let { mediaAllowed(it, player) } == true
-                } else {
-                    mediaAllowed(player = player)
-                }
+                val allowed = connection.isHost && command.senderId?.let { mediaAllowed(it, player) } == true
                 if (!allowed) {
                     sync.invalidateRemoteAnchor()
                     restoreNormalSpeed(player)
@@ -135,19 +131,14 @@ internal class SyncCoordinator(
                     },
                 )
 
-                try {
+                val applied = applyRemoteCommand(command.action) {
                     when (command.action) {
                         PlaybackAction.PLAY -> player.play()
                         PlaybackAction.PAUSE -> player.pause()
                         PlaybackAction.SEEK -> player.seekTo(safePosition)
                     }
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (error: Exception) {
-                    DiagnosticsLog.add(
-                        "хост: команда ${command.action} не применена: ${error.message}",
-                    )
                 }
+                if (!applied) return@collect
 
                 if (command.action == PlaybackAction.SEEK) {
                     DiagnosticsLog.add("хост: команда SEEK → $safePosition мс")
@@ -379,4 +370,29 @@ internal fun syncMediaAllowed(
 internal fun resolveActivePlayer(current: ExoPlayer?, observed: ExoPlayer?): ExoPlayer? {
     val replaced = current != null && current !== observed
     return if (observed == null || replaced) null else current
+}
+
+internal fun applyRemoteCommand(action: PlaybackAction, apply: () -> Unit): Boolean = runCatching(apply).onFailure { error ->
+    if (error !is Exception || error is CancellationException) throw error
+    RemoteControlGuard.clear()
+    DiagnosticsLog.addFailure("хост: команда $action не применена", error)
+}.isSuccess
+
+internal class MediaAdvertisement {
+    private var advertised = false
+
+    fun next(
+        ready: Boolean,
+        media: dev.trainchat.proto.MediaInfo?,
+        host: Boolean,
+        sender: String,
+    ): dev.trainchat.proto.MediaUpdate? {
+        if (!ready && !advertised) return null
+        advertised = ready
+        return dev.trainchat.proto.MediaUpdate(
+            media = media.takeIf { ready },
+            requestAnchor = ready && !host,
+            senderId = sender,
+        )
+    }
 }

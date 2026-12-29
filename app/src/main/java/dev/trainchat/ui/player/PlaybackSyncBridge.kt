@@ -10,7 +10,7 @@ import androidx.media3.exoplayer.ExoPlayer
 
 /**
  * Screen-only display state for the player. Network-facing synchronization lives in
- * [bindPlaybackSyncEvents] at app/session lifetime so it survives leaving Player or rotation.
+ * by the app/session lifetime event binder, which survives leaving Player or rotation.
  */
 @Composable
 @Suppress("FunctionNaming")

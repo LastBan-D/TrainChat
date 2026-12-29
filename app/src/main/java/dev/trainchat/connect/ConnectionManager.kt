@@ -6,7 +6,7 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import androidx.annotation.VisibleForTesting
 import dev.trainchat.R
-import dev.trainchat.chat.SwitchableTransport
+import dev.trainchat.chat.ConnectionTransport
 import dev.trainchat.crypto.DeviceIdentity
 import dev.trainchat.crypto.PairingPayload
 import dev.trainchat.crypto.SecureChannel
@@ -57,7 +57,7 @@ class ConnectionManager(
     context: Context,
     private val scope: CoroutineScope,
     private val deviceName: String,
-    private val transport: SwitchableTransport,
+    private val transport: ConnectionTransport,
     private val localDeviceId: String = java.util.UUID.randomUUID().toString(),
     /** Ключ подписи установки: в проде — Android Keystore, в тестах — софт. */
     private val identity: DeviceIdentity = SoftwareDeviceIdentity,
@@ -220,6 +220,7 @@ class ConnectionManager(
         roleOfSession = Role.HOST
         val attemptGeneration = generation
         job = scope.launch {
+            val attempt = coroutineContext[kotlinx.coroutines.Job]
             hostServer.run(
                 createHotspot,
                 restore,
@@ -246,13 +247,13 @@ class ConnectionManager(
                         saveSession(Role.HOST, stage = "hosting")
                     }
 
-                    override fun fail(error: Throwable) = this@ConnectionManager.fail(error)
+                    override fun fail(error: Throwable) = this@ConnectionManager.fail(error, attemptGeneration)
 
                     override fun hotspotLost(error: WifiSetupException) {
                         if (!isCurrent()) return
-                        generation++
-                        disconnect()
-                        fail(error)
+                        attempt?.cancel()
+                        _lastPayload.value = null
+                        fail(error, attemptGeneration)
                     }
 
                     // Isolate peer failures from the host accept loop. Cancellation still propagates.
@@ -263,9 +264,9 @@ class ConnectionManager(
                         } catch (cancelled: CancellationException) {
                             throw cancelled
                         } catch (rejected: ConnectionRejectedException) {
-                            DiagnosticsLog.add("хост: гость отклонён: ${rejected.message}")
+                            DiagnosticsLog.addFailure("хост: гость отклонён", rejected)
                         } catch (error: Exception) {
-                            DiagnosticsLog.add("хост: ошибка сессии: ${error.message}")
+                            DiagnosticsLog.addFailure("хост: ошибка сессии", error)
                         }
                     }
                 },
@@ -295,13 +296,22 @@ class ConnectionManager(
                         _status.value = status
                     }
 
-                    override fun onWifiFailure(error: WifiSetupException, failures: Int): Boolean = failWifiIfNeeded(error, failures)
+                    override fun establishedAddress(address: String) {
+                        if (isCurrent() && !payload.hasWifi) _lastPayload.value = payload.copy(hostAddress = address)
+                    }
+
+                    override fun onWifiFailure(
+                        error: WifiSetupException,
+                        failures: Int,
+                    ): Boolean = failWifiIfNeeded(error, failures, attemptGeneration)
 
                     override fun onClosed(reason: CloseReason) = handleGuestClose(reason, attemptGeneration)
 
                     override fun closeChannel() = this@ConnectionManager.closeChannel()
 
-                    override fun fail(error: Throwable) = this@ConnectionManager.fail(error)
+                    override fun fail(error: Throwable) {
+                        this@ConnectionManager.fail(error, attemptGeneration)
+                    }
 
                     override suspend fun onConnected(link: Link, onEstablished: () -> Unit): CloseReason? {
                         val psk = payload.psk()
@@ -433,6 +443,18 @@ class ConnectionManager(
             bestEffort { established.channel.close() }
         }
     }
+
+    @VisibleForTesting
+    internal fun generationForTest(): Int = generation
+
+    @VisibleForTesting
+    internal fun failForTest(error: Throwable, attemptGeneration: Int? = null) = fail(error, attemptGeneration)
+
+    @VisibleForTesting
+    internal fun peerJobCountForTest(): Int = synchronized(peerJobs) { peerJobs.size }
+
+    @VisibleForTesting
+    internal fun preAuthSlotCountForTest(): Int = preAuthLimiter.activeCount()
 
     internal data class Established(
         val session: MessageSession,
@@ -598,8 +620,8 @@ class ConnectionManager(
                     }
                 }
             }
-            _status.value = ConnectionStatus.Connected
             onEstablished()
+            _status.value = ConnectionStatus.Connected
             if (isStillWanted()) saveSession(role, stage = "connected")
             DiagnosticsLog.add("соединение установлено")
 
@@ -659,7 +681,7 @@ class ConnectionManager(
      * @return true, если ошибка Wi-Fi уже переведена в терминальный статус
      *         `Failed` и цикл подключения должен завершиться.
      */
-    private fun failWifiIfNeeded(error: WifiSetupException, failures: Int): Boolean {
+    private fun failWifiIfNeeded(error: WifiSetupException, failures: Int, attemptGeneration: Int): Boolean {
         val giveUp = ConnectionFailurePolicy.shouldGiveUp(error, failures)
         if (ConnectionFailurePolicy.isTransientWifiError(error) && !giveUp) return false
         if (giveUp) {
@@ -673,9 +695,10 @@ class ConnectionManager(
                     error,
                     WifiErrorKind.NETWORK_UNAVAILABLE,
                 ),
+                attemptGeneration,
             )
         } else {
-            fail(error)
+            fail(error, attemptGeneration)
         }
         return true
     }
@@ -707,8 +730,10 @@ class ConnectionManager(
         closeChannel()
     }
 
-    private fun fail(error: Throwable) {
+    private fun fail(error: Throwable, attemptGeneration: Int? = null) {
         if (error is CancellationException) throw error
+        if (attemptGeneration != null && attemptGeneration != generation) return
+        generation++
         val kind = ConnectionFailurePolicy.classify(error)
         // Тексты ConnectionRejectedException захардкожены (часто русские, для диагностики);
         // на карточку ошибки — локализованный ресурс, иначе EN-локаль показывает русский.
@@ -716,23 +741,32 @@ class ConnectionManager(
             is ConnectionRejectedException -> appContext.getString(R.string.connection_handshake_failed)
             is ProtocolHandshakeTimeoutException -> appContext.getString(R.string.connection_handshake_timeout)
             is WifiSetupException -> {
-                DiagnosticsLog.add("ошибка Wi-Fi [${error.kind}]: ${error.message}")
+                DiagnosticsLog.addFailure("ошибка Wi-Fi [${error.kind}]", error)
                 appContext.getString(ConnectionFailurePolicy.wifiFailureMessageRes(error.kind))
             }
             else -> {
                 // Raw technical text stays in diagnostics only; user-facing
                 // cards always show a localized resource for the failure kind.
-                DiagnosticsLog.add("ошибка [$kind]: ${error.message ?: error::class.simpleName}")
+                DiagnosticsLog.addFailure("ошибка [$kind]", error)
                 appContext.getString(R.string.connection_failed_generic)
             }
         }
         setFailure(kind = kind, message = message)
-        // Ошибка после start() (например, сбой Android Keystore в signingKey)
-        // не должна оставлять слушающий сокет/порт открытыми до следующего reset.
+        // A terminal failure must release pending handshakes as well as the
+        // attached session. Keep Failed visible and leave the last payload for retry.
+        val peersToCancel = synchronized(peerJobs) { peerJobs.toList() }
+        peersToCancel.forEach { it.cancel() }
+        peerJobs.clear()
+        preAuthLimiter.reset()
+        approvedGuests = java.util.concurrent.ConcurrentHashMap()
         tcpServer?.close()
         tcpServer = null
         hotspot.stop()
         wifiConnector.release()
+        transport.closeAll()
         closeChannel()
+        peerApproval.cancel()
+        _pairing.value = null
+        _localAddresses.value = emptyList()
     }
 }

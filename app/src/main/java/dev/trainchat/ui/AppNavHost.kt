@@ -35,6 +35,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -47,14 +48,20 @@ import androidx.navigation.compose.rememberNavController
 import dev.trainchat.R
 import dev.trainchat.chat.HistoryIssue
 import dev.trainchat.connect.ConnectionStatus
-import dev.trainchat.data.RoomHistoryIssue
-import dev.trainchat.data.RoomHistoryRepository
-import dev.trainchat.data.SettingsStore
 import dev.trainchat.di.InitialRouteAction
 import dev.trainchat.di.OpenChatAction
+import dev.trainchat.di.UiRoomHistoryIssue
 import dev.trainchat.di.appGraph
 import dev.trainchat.di.decideInitialRoute
 import dev.trainchat.di.decideOpenChat
+import dev.trainchat.di.uiClearRoomHistory
+import dev.trainchat.di.uiLastSession
+import dev.trainchat.di.uiMarkNotificationPermissionAsked
+import dev.trainchat.di.uiNotificationPermissionAsked
+import dev.trainchat.di.uiRetryRoomHistoryAsync
+import dev.trainchat.di.uiRoomHistoryEntries
+import dev.trainchat.di.uiRoomHistoryIssue
+import dev.trainchat.di.uiRoomHistoryLoaded
 import dev.trainchat.ui.components.TcBottomNav
 import dev.trainchat.ui.components.TcRootTabs
 import dev.trainchat.ui.screens.ChatScreen
@@ -80,7 +87,7 @@ private fun shouldShowNotificationRationale(
 ): Boolean {
     if (connectionStatus != ConnectionStatus.Connected) return false
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return false
-    if (SettingsStore.notificationPermissionAsked) return false
+    if (uiNotificationPermissionAsked) return false
     return ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
         PackageManager.PERMISSION_GRANTED
 }
@@ -95,15 +102,15 @@ fun AppNavHost() {
         HomeStateHolder(
             connection = appGraph.connection,
             chat = appGraph.chat,
-            lastSession = RoomHistoryRepository.lastSession,
+            lastSession = uiLastSession,
             savedSessionUsable = appGraph::hasSavedSession,
         )
     }
     val roomsState = remember {
         RoomsStateHolder(
             connection = appGraph.connection,
-            history = RoomHistoryRepository.entries,
-            onClearHistory = RoomHistoryRepository::clearAsync,
+            history = uiRoomHistoryEntries,
+            onClearHistory = ::uiClearRoomHistory,
         )
     }
     val libraryState = remember {
@@ -133,7 +140,7 @@ fun AppNavHost() {
     // LocalContextGetResourceValueCall) и даёт устаревший язык.
     val roomClosedText = stringResource(R.string.toast_room_closed)
     val connectionStatus by appGraph.connection.status.collectAsState()
-    val historyLoaded by RoomHistoryRepository.loaded.collectAsState()
+    val historyLoaded by uiRoomHistoryLoaded.collectAsState()
     val pendingOpenChat by appGraph.pendingOpenChat.collectAsState()
     val chatHistoryRoom by appGraph.chat.historyRoom.collectAsState()
     var initialRouteHandled by remember { mutableStateOf(false) }
@@ -181,8 +188,8 @@ fun AppNavHost() {
     // Защищённый маршрут (chat/watch/join/create), восстановленный системой
     // после kill процесса, не должен открываться без комнаты: либо один раз
     // восстанавливаем сохранённую сессию, либо уходим на Home.
-    LaunchedEffect(historyLoaded, currentRoute, connectionStatus) {
-        if (initialRouteHandled) return@LaunchedEffect
+    LaunchedEffect(historyLoaded, currentRoute, connectionStatus, openChatTick) {
+        if (openChatTick > 0 || initialRouteHandled) return@LaunchedEffect
         val action = decideInitialRoute(
             historyLoaded = historyLoaded,
             currentRoute = currentRoute,
@@ -207,7 +214,7 @@ fun AppNavHost() {
     // Переход в чат из уведомления: одноразовое событие. Без активной
     // комнаты не открываем пустой Chat; при сохранённой сессии сначала
     // восстанавливаем её и откроем чат после загрузки истории.
-    LaunchedEffect(openChatTick, historyLoaded, currentRoute, connectionStatus) {
+    LaunchedEffect(openChatTick, historyLoaded, currentRoute, connectionStatus, chatHistoryRoom) {
         if (openChatTick <= 0) return@LaunchedEffect
         val routeReady = historyLoaded && currentRoute != null
         val action = decideOpenChat(
@@ -217,11 +224,13 @@ fun AppNavHost() {
             status = connectionStatus,
         )
         if (action == OpenChatAction.WAIT_FOR_ROUTE) return@LaunchedEffect
+        initialRouteHandled = true
         appGraph.consumeOpenChat(openChatTick)
         when (action) {
             OpenChatAction.OPEN_CHAT -> navController.navigate(Routes.CHAT) { launchSingleTop = true }
             OpenChatAction.RESTORE_AND_OPEN -> {
                 appGraph.markPendingOpenChat(true)
+                if (restoreRequested) return@LaunchedEffect
                 val host = appGraph.restoreLastSession()
                 restoreRequested = true
                 if (currentRoute == Routes.HOME) {
@@ -298,6 +307,7 @@ fun AppNavHost() {
     }
 
     Scaffold(
+        containerColor = if (currentRoute == Routes.WATCH) Color.Black else MaterialTheme.colorScheme.background,
         contentWindowInsets = if (currentRoute == Routes.WATCH && playerFullscreen) {
             WindowInsets(0, 0, 0, 0)
         } else {
@@ -417,7 +427,7 @@ fun AppNavHost() {
             text = { Text(stringResource(R.string.notifications_permission_body)) },
             confirmButton = {
                 TextButton(onClick = {
-                    SettingsStore.notificationPermissionAsked = true
+                    uiMarkNotificationPermissionAsked()
                     showNotificationRationale = false
                     notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
                 }) {
@@ -498,7 +508,7 @@ fun AppNavHost() {
 @Composable
 private fun HistoryStatus() {
     val chatIssue by appGraph.chat.historyIssue.collectAsState()
-    val roomsIssue by RoomHistoryRepository.issue.collectAsState()
+    val roomsIssue by uiRoomHistoryIssue.collectAsState()
     if (chatIssue == null && roomsIssue == null) return
 
     Column(modifier = Modifier.statusBarsPadding()) {
@@ -511,12 +521,12 @@ private fun HistoryStatus() {
         chatMessage?.let { HistoryError(it, appGraph::retryChatHistory) }
 
         val roomsMessage = when (roomsIssue) {
-            RoomHistoryIssue.Read -> R.string.rooms_history_read_error
-            RoomHistoryIssue.Save -> R.string.rooms_history_save_error
-            RoomHistoryIssue.Clear -> R.string.rooms_history_clear_error
+            UiRoomHistoryIssue.Read -> R.string.rooms_history_read_error
+            UiRoomHistoryIssue.Save -> R.string.rooms_history_save_error
+            UiRoomHistoryIssue.Clear -> R.string.rooms_history_clear_error
             null -> null
         }
-        roomsMessage?.let { HistoryError(it, RoomHistoryRepository::retryAsync) }
+        roomsMessage?.let { HistoryError(it, ::uiRetryRoomHistoryAsync) }
     }
 }
 

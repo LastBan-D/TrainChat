@@ -10,8 +10,10 @@ import dev.trainchat.net.WifiSetupException
 import dev.trainchat.proto.CloseReason
 import dev.trainchat.transport.BackoffPolicy
 import dev.trainchat.transport.Link
+import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 
 internal class PeerClosedException(val reason: CloseReason) : Exception(reason.wireValue)
 
@@ -27,6 +29,7 @@ internal class GuestConnector(
         fun status(status: ConnectionStatus)
         fun onWifiFailure(error: WifiSetupException, failures: Int): Boolean
         fun onClosed(reason: CloseReason)
+        fun establishedAddress(address: String) = Unit
         fun closeChannel()
         fun fail(error: Throwable)
 
@@ -79,9 +82,9 @@ internal class GuestConnector(
                     // Wi-Fi выключили/сеть пропала на секунду — это не повод
                     // сдаваться: продолжаем цикл и пробуем снова.
                     failures++
-                    DiagnosticsLog.add("гость: Wi-Fi временно недоступен: ${error.message}")
+                    DiagnosticsLog.addFailure("гость: Wi-Fi временно недоступен", error)
                     lifecycle.status(ConnectionStatus.Reconnecting)
-                    delay(backoff.delayFor(failures))
+                    delay(reconnectDelay(failures))
                 }
             } else if (manualHost == null) {
                 address = payload.hostAddress
@@ -100,11 +103,9 @@ internal class GuestConnector(
                         wifiFailures++
                         if (lifecycle.onWifiFailure(error, wifiFailures)) return
                         failures++
-                        DiagnosticsLog.add(
-                            "гость: Wi-Fi временно недоступен: ${error.message}",
-                        )
+                        DiagnosticsLog.addFailure("гость: Wi-Fi временно недоступен", error)
                         lifecycle.status(ConnectionStatus.Reconnecting)
-                        delay(backoff.delayFor(failures))
+                        delay(reconnectDelay(failures))
                         continue
                     }
                 }
@@ -117,14 +118,19 @@ internal class GuestConnector(
                     } else {
                         lifecycle.status(ConnectionStatus.Searching)
                         DiagnosticsLog.add("гость: ищем хост по UDP")
-                        val found = discover(payload.port, payload.psk(), network)
+                        val found = try {
+                            discover(payload.port, payload.psk(), network)
+                        } catch (_: java.io.IOException) {
+                            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                            null
+                        }
                         if (found == null) {
                             failures++
                             // Следующий раунд — снова адрес из кода комнаты.
                             retryPayloadAddress = !payload.hasWifi && payload.hostAddress != null
                             lifecycle.status(ConnectionStatus.Reconnecting)
                             DiagnosticsLog.add("гость: хост не найден, повтор")
-                            delay(backoff.delayFor(failures))
+                            delay(reconnectDelay(failures))
                             continue
                         }
                         retryPayloadAddress = false
@@ -142,6 +148,7 @@ internal class GuestConnector(
                     // Recoverable failures are counted until a session actually succeeds;
                     // opening TCP or starting a handshake is not yet a usable session.
                     val closeReason = lifecycle.onConnected(link) {
+                        if (lifecycle.isCurrent() && !payload.hasWifi) lifecycle.establishedAddress(target)
                         failures = 0
                         retryPayloadAddress = false
                     }
@@ -153,7 +160,7 @@ internal class GuestConnector(
                         failures++
                         DiagnosticsLog.add("гость: хост не подтвердил вовремя, повтор")
                         lifecycle.status(ConnectionStatus.Reconnecting)
-                        delay(backoff.delayFor(failures))
+                        delay(reconnectDelay(failures))
                         continue
                     }
                     if (closeReason != null) {
@@ -170,7 +177,7 @@ internal class GuestConnector(
                     if (closed.reason == CloseReason.ApprovalTimeout) {
                         failures++
                         lifecycle.status(ConnectionStatus.Reconnecting)
-                        delay(backoff.delayFor(failures))
+                        delay(reconnectDelay(failures))
                         continue
                     }
                     lifecycle.onClosed(closed.reason)
@@ -182,7 +189,7 @@ internal class GuestConnector(
                     return
                 } catch (error: Throwable) {
                     failures++
-                    DiagnosticsLog.add("гость: попытка не удалась: ${error.message}")
+                    DiagnosticsLog.addFailure("гость: попытка не удалась", error)
                     // Ошибка могла всплыть уже после нового join(): тогда
                     // закрывать общее состояние нельзя.
                     if (!lifecycle.isCurrent()) return
@@ -202,7 +209,7 @@ internal class GuestConnector(
                             network = null
                         }
                     }
-                    delay(backoff.delayFor(failures))
+                    delay(reconnectDelay(failures))
                 }
             }
         } catch (cancelled: CancellationException) {
@@ -210,5 +217,11 @@ internal class GuestConnector(
         } catch (error: Throwable) {
             if (lifecycle.isCurrent()) lifecycle.fail(error)
         }
+    }
+
+    private fun reconnectDelay(failures: Int) = when {
+        failures >= 20 -> maxOf(backoff.delayFor(failures), 30.seconds)
+        failures >= 10 -> maxOf(backoff.delayFor(failures), 15.seconds)
+        else -> backoff.delayFor(failures)
     }
 }

@@ -88,6 +88,7 @@ class ChatEditorRegressionTest {
             scope = scope,
             store = EncryptedMessageStore(context),
             isConnected = { true },
+            currentPeerKey = { "guest|fixture" },
             storageDispatcher = Dispatchers.IO,
             localId = "local",
             localName = "Local",
@@ -138,7 +139,9 @@ class ChatEditorRegressionTest {
             check(repository.totalCount.value == messageCount)
             val latest = EncryptedMessageStore(context).openRoom(roomId, 50)
             check(latest is dev.trainchat.chat.HistoryLoad.Loaded)
-            check(latest.messages.single { it.text == "Edited text only" }.id == "diag-198")
+            val edited = latest.messages.single { it.text == "Edited text only" }
+            check(edited.id == "diag-198")
+            check(edited.recipientKey == "guest|fixture")
         } finally {
             repository.close()
             scope.cancel()
@@ -155,6 +158,7 @@ class ChatEditorRegressionTest {
         text = "Synthetic diagnostic message $index ".repeat(5),
         sentAtMillis = 1_700_000_000_000L + index,
         isMine = index % 2 == 0,
+        recipientKey = if (index % 2 == 0) "guest|fixture" else null,
         status = MessageStatus.Read,
     )
 }

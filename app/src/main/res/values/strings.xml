@@ -163,6 +163,7 @@
     <string name="player_sync_ok">Синхронно</string>
     <string name="player_sync_media_mismatch">Разные файлы</string>
     <string name="player_sync_media_checking">Проверка метаданных</string>
+    <string name="player_sync_media_checking_short">Проверка</string>
     <string name="player_participants_count">Участники: %1$d</string>
     <string name="player_sync_catching">Догоняем</string>
     <string name="player_sync_drift">%1$s · %2$s%3$d мс</string>
@@ -325,7 +326,8 @@
     <string name="dialog_clear_history_title">Очистить историю?</string>
     <string name="dialog_clear_history_message">Все сохранённые истории чатов будут удалены с этого телефона безвозвратно.</string>
     <string name="dialog_clear_rooms_title">Очистить историю комнат?</string>
-    <string name="dialog_clear_rooms_message">Список недавних комнат будет удалён с этого телефона.</string>
+    <string name="dialog_clear_rooms_message">Недавние комнаты исчезнут с этого телефона. Вернуться в последнюю комнату из списка будет нельзя. Переписка сохранится.</string>
+    <string name="lib_storage_error">Не удалось загрузить или сохранить медиатеку. Повторите попытку.</string>
     <string name="dialog_disconnect_title">Отключиться?</string>
     <string name="dialog_disconnect_message">Комната закроется для всех участников.</string>
 

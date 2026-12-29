@@ -392,6 +392,7 @@ class ChatRepositoryExtraCoverageTest {
                 seed("mem-valid", status = MessageStatus.Read),
                 seed("mem-blank", status = MessageStatus.Read, senderId = " "),
                 seed("mem-incomplete", status = MessageStatus.Read, imagePending = true),
+                seed("stored", status = MessageStatus.Read),
             )
             storedReadTargets = listOf("stored" to "peer")
         }

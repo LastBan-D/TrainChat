@@ -18,6 +18,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.Serializable
@@ -39,6 +40,13 @@ data class LibraryMovie(
     val accessLost: Boolean = false,
     val fallbackName: Boolean = false,
 )
+
+sealed interface MediaLibraryLoadState {
+    data object NotStarted : MediaLibraryLoadState
+    data object Loading : MediaLibraryLoadState
+    data object Ready : MediaLibraryLoadState
+    data class Failed(val error: Throwable) : MediaLibraryLoadState
+}
 
 /**
  * Локальный реестр фильмов. Хранит только собственные URI, выбранные
@@ -66,9 +74,13 @@ class MediaLibraryStore internal constructor() {
 
     @Volatile
     private var initialized = false
+    private var initEpoch = 0
 
     private val _loaded = MutableStateFlow(false)
     val loaded: StateFlow<Boolean> = _loaded.asStateFlow()
+
+    private val _loadState = MutableStateFlow<MediaLibraryLoadState>(MediaLibraryLoadState.NotStarted)
+    val loadState: StateFlow<MediaLibraryLoadState> = _loadState.asStateFlow()
 
     private var ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var persistQueue = Channel<List<LibraryMovie>>(Channel.CONFLATED)
@@ -85,48 +97,104 @@ class MediaLibraryStore internal constructor() {
     private val probingGrantUris = mutableMapOf<String, Int>()
 
     @VisibleForTesting
+    @Suppress("TooGenericExceptionCaught") // Preference providers can throw platform-specific exceptions; keep initialization retryable.
     fun init(context: Context) {
         if (initialized) return
+        val epoch = ++initEpoch
         initialized = true
         appContext = context.applicationContext
+        _loadState.value = MediaLibraryLoadState.Loading
+        _loaded.value = false
         ensurePersistWorker()
-        loadFromPreferences()
-        runBlocking { refreshAccessState() }
-        _loaded.value = true
-    }
-
-    /** Production-вход: чтение SharedPreferences и JSON идёт только на IO. */
-    fun initAsync(context: Context, restoredSelection: String? = null) {
-        if (initialized) return
-        appContext = context.applicationContext
-        selectedGrantUri = restoredSelection
-        initialized = true
-        ensurePersistWorker()
-        ioScope.launch {
+        try {
             loadFromPreferences()
-            refreshAccessState()
-            _loaded.value = true
+            runBlocking { refreshAccessState() }
+            finishInitialization(epoch)
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            failInitialization(epoch, cancelled)
+            throw cancelled
+        } catch (error: Exception) {
+            failInitialization(epoch, error)
         }
     }
 
+    /** Production-вход: чтение SharedPreferences и JSON идёт только на IO. */
+    @Synchronized
+    @Suppress("TooGenericExceptionCaught") // Preference providers can throw platform-specific exceptions; keep initialization retryable.
+    fun initAsync(context: Context, restoredSelection: String? = null) {
+        if (initialized) return
+        val epoch = ++initEpoch
+        appContext = context.applicationContext
+        selectedGrantUri = restoredSelection
+        initialized = true
+        _loadState.value = MediaLibraryLoadState.Loading
+        _loaded.value = false
+        ensurePersistWorker()
+        ioScope.launch {
+            try {
+                loadFromPreferences()
+                refreshAccessState()
+                finishInitialization(epoch)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                failInitialization(epoch, cancelled)
+                throw cancelled
+            } catch (error: Exception) {
+                failInitialization(epoch, error)
+            }
+        }
+    }
+
+    @Synchronized
+    fun retryLoad() {
+        if (_loadState.value is MediaLibraryLoadState.Failed) initAsync(appContext, selectedGrantUri)
+        if (_saveFailed.value) persist()
+    }
+
+    private val _saveFailed = MutableStateFlow(false)
+    val saveFailed = _saveFailed.asStateFlow()
+
+    suspend fun awaitReady(): Boolean = loadState.first {
+        it is MediaLibraryLoadState.Ready || it is MediaLibraryLoadState.Failed
+    } is MediaLibraryLoadState.Ready
+
     @VisibleForTesting
+    @Synchronized
     internal fun resetForTests() {
         persistJob?.cancel()
         persistQueue.close()
         grantQueue.close()
         ioScope.cancel()
+        initEpoch += 1
         ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         persistQueue = Channel(Channel.CONFLATED)
         grantQueue = Channel(Channel.UNLIMITED)
         persistJob = null
         grantJob = null
         protectedGrants.clear()
+        _saveFailed.value = false
         persistedReads = null
         initialized = false
+        _loadState.value = MediaLibraryLoadState.NotStarted
         selectedGrantUri = null
         probingGrantUris.clear()
         _loaded.value = false
         _movies.value = emptyList()
+    }
+
+    @Synchronized
+    private fun finishInitialization(epoch: Int) {
+        if (epoch != initEpoch) return
+        initialized = true
+        _loaded.value = true
+        _loadState.value = MediaLibraryLoadState.Ready
+    }
+
+    @Synchronized
+    private fun failInitialization(epoch: Int, error: Throwable) {
+        if (epoch != initEpoch) return
+        initialized = false
+        _loaded.value = false
+        _loadState.value = MediaLibraryLoadState.Failed(error)
     }
 
     private fun ensurePersistWorker() {
@@ -147,6 +215,7 @@ class MediaLibraryStore internal constructor() {
                     appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                         .commitChanges { putString(KEY, json.encodeToString(snapshot)) }
                 }.getOrDefault(false)
+                _saveFailed.value = !written
                 if (written) {
                     synchronized(this@MediaLibraryStore) {
                         val retained = snapshot.map { it.uri }.toSet()
@@ -164,7 +233,7 @@ class MediaLibraryStore internal constructor() {
         val raw = appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .getString(KEY, null)
         val stored = raw?.let {
-            runCatching { json.decodeFromString<List<LibraryMovie>>(it) }.getOrDefault(emptyList())
+            json.decodeFromString<List<LibraryMovie>>(it)
         } ?: emptyList()
         // Сливаем только записи с подтверждённым одинаковым содержимым.
         val deduped = stored.fold(emptyList<LibraryMovie>()) { acc, movie -> mergeInto(acc, movie) }
@@ -311,6 +380,7 @@ class MediaLibraryStore internal constructor() {
 
     /** A dropped entry releases its grant after the last selection or probe lets it go. */
     private fun commitMovies(movies: List<LibraryMovie>) {
+        if (_loadState.value is MediaLibraryLoadState.Failed) return
         val previousMovies = _movies.value
         val previous = previousMovies.map { it.uri }.toSet()
         val next = movies
@@ -507,7 +577,7 @@ class MediaLibraryStore internal constructor() {
             else -> new.addedAt
         }
         val lastPlayedAt = listOfNotNull(old.lastPlayedAt, new.lastPlayedAt).maxOrNull()
-        val uri = preferredUri(old.uri, new.uri)
+        val uri = accessibleUri(old, new)
         val revision = if (uri == old.uri) old.contentRevision else new.contentRevision
         val named = if (new.name.isBlank() || (new.fallbackName && old.name.isNotBlank())) old else new
         return LibraryMovie(
@@ -529,6 +599,12 @@ class MediaLibraryStore internal constructor() {
     }
 
     private fun isMediaStoreUri(uri: String): Boolean = uri.startsWith("content://media/")
+
+    private fun accessibleUri(old: LibraryMovie, new: LibraryMovie): String = when {
+        old.accessLost != new.accessLost -> if (old.accessLost) new.uri else old.uri
+        new.uri == selectedGrantUri && persistedReads?.contains(new.uri) == true -> new.uri
+        else -> preferredUri(old.uri, new.uri)
+    }
 
     private fun preferredUri(a: String, b: String): String = when {
         a == b -> a

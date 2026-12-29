@@ -9,6 +9,8 @@ data class RoomIncomingEvent(val roomId: String?, val message: Message)
 
 /** Порт чата к активному транспорту комнаты. */
 interface RoomTransport {
+    fun soleRecipient(): String? = null
+    val requiresRecipient: Boolean get() = false
     val incoming: Flow<Message>
 
     /** Tagged by transports that can bind each decoded frame to a room. */
@@ -20,6 +22,7 @@ interface RoomTransport {
     fun setRoomId(roomId: String) = Unit
 }
 
-/** @deprecated use [RoomTransport]. */
-@Deprecated("Use RoomTransport")
-typealias ChatTransport = RoomTransport
+/** A delete frame can only be sent to the peer that owned the original message. */
+interface PeerTargetedRoomTransport {
+    suspend fun sendToPeer(message: Message, recipientKey: String)
+}

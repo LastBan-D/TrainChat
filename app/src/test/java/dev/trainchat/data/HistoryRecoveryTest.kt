@@ -206,7 +206,7 @@ class HistoryRecoveryTest {
         }
     }
 
-    @Test fun cancellingSwitchWhileClearOvertakesWriteAllowsLaterFlush() = runBlocking {
+    @Test fun cancellingSwitchReleasesQueuedClearAndAllowsLaterFlush() = runBlocking {
         val writing = CompletableDeferred<Unit>()
         val clearing = CompletableDeferred<Unit>()
         val releaseWrite = CountDownLatch(1)
@@ -234,10 +234,10 @@ class HistoryRecoveryTest {
                 try {
                     withTimeout(5_000) { writing.await() }
                     chat.clear()
+                    switching.cancel()
                     releaseWrite.countDown()
+                    switching.join()
                     withTimeout(5_000) { clearing.await() }
-                    assertTrue(switching.isActive)
-                    switching.cancelAndJoin()
                 } finally {
                     releaseClear.countDown()
                     releaseWrite.countDown()

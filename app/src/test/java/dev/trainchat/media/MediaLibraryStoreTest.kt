@@ -46,6 +46,78 @@ class MediaLibraryStoreTest {
     }
 
     @Test
+    fun `scan restores only accessible media rows and keeps inaccessible documents`() {
+        val unavailable = LibraryMovie(documentUri, "Document", accessLost = true)
+        val media = LibraryMovie(mediaUri, "Film", accessLost = true)
+        val other = media.copy(uri = "$mediaUri-2")
+        mediaLibraryStore.addAll(listOf(unavailable, media, other))
+        mediaLibraryStore.reconcileScan(
+            listOf(media.copy(accessLost = false), other, unavailable),
+            emptySet(),
+        )
+        val movies = mediaLibraryStore.movies.value.associateBy { it.uri }
+        assertFalse(movies.getValue(mediaUri).accessLost)
+        assertTrue(movies.getValue(other.uri).accessLost)
+        assertTrue(movies.getValue(documentUri).accessLost)
+    }
+
+    @Test
+    fun `unreadable duplicate cannot replace accessible copy even when selected`() {
+        mediaLibraryStore.add(LibraryMovie(documentUri, "Original", sha256 = "same"))
+        mediaLibraryStore.setSelectedGrant(mediaUri)
+        mediaLibraryStore.add(LibraryMovie(mediaUri, "", sha256 = "same", accessLost = true))
+        val kept = mediaLibraryStore.movies.value.single()
+        assertEquals(documentUri, kept.uri)
+        assertEquals("Original", kept.name)
+        assertFalse(kept.accessLost)
+    }
+
+    @Test
+    fun `verified selected document wins even when MediaStore has the same hash`() = runBlocking {
+        mediaLibraryStore.add(LibraryMovie(mediaUri, "Original", sha256 = "same"))
+        mediaLibraryStore.setSelectedGrant(documentUri)
+        mediaLibraryStore.takeReadGrant(Uri.parse(documentUri))
+        mediaLibraryStore.add(LibraryMovie(documentUri, "Picked", sha256 = "same"))
+        assertEquals(documentUri, mediaLibraryStore.movies.value.single().uri)
+    }
+
+    @Test
+    fun corruptLibrarySurvivesUntilExplicitRetry() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val prefs = context.getSharedPreferences("trainchat_library", Context.MODE_PRIVATE)
+        mediaLibraryStore.resetForTests()
+        prefs.edit().putString("movies_json", "{broken").commit()
+        mediaLibraryStore.initAsync(context)
+        assertFalse(mediaLibraryStore.awaitReady())
+        mediaLibraryStore.add(LibraryMovie(mediaUri, "ignored"))
+        assertTrue(mediaLibraryStore.movies.value.isEmpty())
+        assertEquals("{broken", prefs.getString("movies_json", null))
+        prefs.edit().putString("movies_json", """[{"uri":"$documentUri","name":"A"}]""").commit()
+        mediaLibraryStore.retryLoad()
+        assertTrue(mediaLibraryStore.awaitReady())
+        assertEquals(documentUri, mediaLibraryStore.movies.value.single().uri)
+    }
+
+    @Test
+    fun inaccessibleCopyLosesToVerifiedDocument() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val prefs = context.getSharedPreferences("trainchat_library", Context.MODE_PRIVATE)
+        mediaLibraryStore.add(LibraryMovie(mediaUri, "A", sha256 = "same", accessLost = true))
+        mediaLibraryStore.setSelectedGrant(documentUri)
+        mediaLibraryStore.takeReadGrant(Uri.parse(documentUri))
+        mediaLibraryStore.add(LibraryMovie(documentUri, "B", sha256 = "same"))
+        mediaLibraryStore.setSelectedGrant("content://other/C")
+        assertEquals(documentUri, mediaLibraryStore.movies.value.single().uri)
+        withTimeout(5_000) {
+            while (prefs.getString("movies_json", null)?.contains(documentUri) != true) delay(10)
+        }
+        mediaLibraryStore.resetForTests()
+        mediaLibraryStore.init(context)
+        assertEquals(documentUri, mediaLibraryStore.movies.value.single().uri)
+        assertTrue(mediaLibraryStore.hasPersistedAccess(documentUri))
+    }
+
+    @Test
     fun failedLibraryWriteRetainsGrantUntilNextCommit() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val uri = Uri.parse(documentUri)
@@ -77,8 +149,12 @@ class MediaLibraryStoreTest {
         mediaLibraryStore.remove(uri)
         withTimeout(5_000) { failure.await() }
         assertTrue(mediaLibraryStore.hasPersistedAccess(documentUri))
-        mediaLibraryStore.add(LibraryMovie(uri = mediaUri, name = "other.mp4"))
+        withTimeout(5_000) {
+            while (!mediaLibraryStore.saveFailed.value) delay(10)
+        }
+        mediaLibraryStore.retryLoad()
         awaitGrantRelease()
+        assertFalse(mediaLibraryStore.saveFailed.value)
     }
 
     @Before

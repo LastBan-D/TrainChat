@@ -24,7 +24,8 @@ import org.robolectric.annotation.Config
 @Config(sdk = [34])
 class GuestConnectorTest {
     @Test
-    fun `establishment failures keep counting until a session is usable`() = runBlocking {
+    fun `establishment failures keep counting until a session is usable`() = kotlinx.coroutines.test.runTest {
+        val times = mutableListOf<Long>()
         val context = ApplicationProvider.getApplicationContext<Context>()
         val delays = mutableListOf<Int>()
         val backoff = object : BackoffPolicy() {
@@ -38,6 +39,7 @@ class GuestConnectorTest {
             wifiConnector = WifiConnector(context),
             backoff = backoff,
             openLink = { _, _, _ ->
+                times += testScheduler.currentTime
                 attempts++
                 FakeLink()
             },
@@ -67,18 +69,22 @@ class GuestConnectorTest {
             }
 
             override suspend fun onConnected(link: Link, onEstablished: () -> Unit): CloseReason? = when (attempts) {
-                1, 2, 3 -> throw IllegalStateException("session failed before Connected")
-                4 -> {
+                in 1..20 -> throw IllegalStateException("session failed before Connected")
+                21 -> {
                     onEstablished()
                     null
                 }
-                5 -> throw IllegalStateException("session failed after a previous success")
+                22 -> throw IllegalStateException("session failed after a previous success")
                 else -> CloseReason.RoomClosed
             }
         }
         connector.run(payload, manualHost = "127.0.0.1", lifecycle = lifecycle)
-        assertEquals(listOf(1, 2, 3, 1), delays)
-        assertEquals(6, attempts)
+        assertEquals((1..20).toList() + 1, delays)
+        assertEquals(0L, times[9] - times[8])
+        assertEquals(15_000L, times[10] - times[9])
+        assertEquals(15_000L, times[19] - times[18])
+        assertEquals(30_000L, times[20] - times[19])
+        assertEquals(23, attempts)
         assertTrue(failures.isEmpty())
         assertEquals(listOf(CloseReason.RoomClosed), closed)
     }
@@ -164,7 +170,7 @@ class GuestConnectorTest {
             },
             discover = { _, _, _ ->
                 discoveryCalls++
-                null
+                throw java.io.IOException("temporary UDP failure")
             },
         )
         val payload = PairingPayload(

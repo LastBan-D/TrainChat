@@ -1,6 +1,7 @@
 package dev.trainchat.data
 
 import dev.trainchat.chat.HistoryLoad
+import dev.trainchat.chat.MessageScanCursor
 import dev.trainchat.model.ChatMessage
 import dev.trainchat.model.MessageStatus
 import java.io.File
@@ -56,6 +57,7 @@ class BoundedRoomStoreCoverageTest {
         var failOnEncryptNumber: Int? = null
         var failOnDecryptNumber: Int? = null
         var failOnDecryptThrowable: Throwable = IllegalStateException("injected decrypt failure")
+        var failAttachmentDecryptWith: Throwable? = null
         var failManifestEncryptWith: Throwable? = null
         var failDecryptWith: Throwable? = null
         var resetKeyCalls = 0
@@ -80,6 +82,11 @@ class BoundedRoomStoreCoverageTest {
             return bytes.copyOfRange(1, bytes.size)
                 .map { (it.toInt() xor 0x5A).toByte() }
                 .toByteArray()
+        }
+
+        override fun decryptArtifact(path: String, bytes: ByteArray): ByteArray {
+            if ("attachments" in path) failAttachmentDecryptWith?.let { throw it }
+            return decrypt(bytes)
         }
 
         override fun resetKey() {
@@ -221,6 +228,24 @@ class BoundedRoomStoreCoverageTest {
         sentAtMillis = sentAtMillis,
         attachmentFile = attachmentFile,
     )
+
+    @Test
+    fun `snapshot append inherits positions without changing the prior blocks`() {
+        val original = RoomIndexSnapshot(List(128) { entry("m$it", it.toLong(), "a") })
+        val before = legacyManifest("room-a", original)
+        assertEquals(127, before.positions["m127"])
+        val next = RoomIndexSnapshot(original)
+        next[127] = next[127].copy(chunkId = "b")
+        next.append(entry("new", 128L, "b"))
+        val after = legacyManifest("room-a", next)
+        after.inheritPositions(before)
+        assertEquals(128, after.positions["new"])
+        assertEquals("new", next[128].id)
+        assertEquals("a", original[127].chunkId)
+        assertNull(before.positions["new"])
+        assertThrows(IllegalArgumentException::class.java) { original[128] = next[128] }
+        assertThrows(IndexOutOfBoundsException::class.java) { next[129] }
+    }
 
     @Test
     fun `openLatest and loadOlder reject non positive page limits`() {
@@ -551,14 +576,16 @@ class BoundedRoomStoreCoverageTest {
     }
 
     @Test
-    fun `findById returns null when chunk exists but lacks the indexed record`() {
+    fun `findById reports corruption when chunk exists but lacks the indexed record`() {
         val cipher = TestCipher()
         assertTrue(store(cipher).save("room-a", listOf(message(0))))
         val inline = entries("room-a", cipher)
         val chunkId = inline.single().chunkId
         writeRootManifest("room-a", cipher, legacyManifest("room-a", listOf(entry("ghost", 0L, chunkId))))
 
-        assertNull(bounded(cipher).findById("room-a", "ghost"))
+        assertThrows(CiphertextCorruptedException::class.java) {
+            bounded(cipher).findById("room-a", "ghost")
+        }
     }
 
     @Test
@@ -667,6 +694,63 @@ class BoundedRoomStoreCoverageTest {
             listOf("fast" to "fast-sender", "legacy-read" to "legacy-peer-1", "legacy-unread" to "legacy-peer-2"),
             direct.findReadReceiptTargets("room-a"),
         )
+    }
+
+    @Test
+    fun `retry and read receipt scans return all rows in bounded pages`() {
+        val cipher = TestCipher()
+        val retries = (0 until 121).map { index ->
+            message(index, isMine = true, status = MessageStatus.Failed, sentAt = index.toLong(), imageBase64 = null)
+        }
+        val receipts = (0 until 121).map { index ->
+            message(
+                index = 1_000 + index,
+                isMine = false,
+                status = MessageStatus.Read,
+                sentAt = index.toLong(),
+                senderId = "peer-$index",
+                imageBase64 = null,
+            )
+        }
+        assertTrue(store(cipher).save("room-a", retries + receipts))
+        val direct = bounded(cipher)
+
+        val retryIds = mutableListOf<String>()
+        var retryCursor: MessageScanCursor? = null
+        var retryPages = 0
+        do {
+            val page = direct.findRetryableIdsPage("room-a", 0L, null, retryCursor, limit = 50)
+            retryIds += page.items
+            retryCursor = page.nextCursor
+            retryPages += 1
+        } while (retryCursor != null)
+
+        val readTargets = mutableListOf<Pair<String, String>>()
+        var readCursor: MessageScanCursor? = null
+        var readPages = 0
+        do {
+            val page = direct.findReadReceiptTargetsPage("room-a", readCursor, limit = 50)
+            readTargets += page.items
+            readCursor = page.nextCursor
+            readPages += 1
+        } while (readCursor != null)
+
+        assertEquals(121, retryIds.size)
+        assertEquals(3, retryPages)
+        assertEquals(121, readTargets.size)
+        assertEquals(3, readPages)
+    }
+
+    @Test
+    fun `missing explicitly flagged retry row reports corruption`() {
+        val cipher = TestCipher()
+        assertTrue(store(cipher).save("room-a", listOf(message(0))))
+        val chunkId = entries("room-a", cipher).single().chunkId
+        val missing = entry("ghost", 0L, chunkId, mine = true).copy(failed = true)
+        writeRootManifest("room-a", cipher, legacyManifest("room-a", listOf(missing)))
+        assertThrows(CiphertextCorruptedException::class.java) {
+            bounded(cipher).findRetryableMine("room-a", sinceMillis = 0L)
+        }
     }
 
     @Test
@@ -1314,6 +1398,65 @@ class BoundedRoomStoreCoverageTest {
         val rolledBack = store(cipher).load("room-a").single()
         assertEquals("message 0", rolledBack.text)
         assertEquals("photo", rolledBack.imageBase64)
+    }
+
+    @Test
+    fun `upsert repairs a corrupt shared attachment before committing another reference`() {
+        val cipher = TestCipher()
+        assertTrue(store(cipher).save("room-a", listOf(message(0, imageBase64 = "shared"))))
+        val attachment = File(roomDir("room-a"), "attachments/att-${digest("shared")}.enc")
+        attachment.writeBytes(cipher.encrypt("damaged".toByteArray(Charsets.UTF_8)))
+
+        assertTrue(bounded(cipher).upsertMessages("room-a", listOf(message(1, imageBase64 = "shared"))))
+
+        val reopened = store(cipher)
+        assertEquals("shared", reopened.lookup("room-a", "m0").getOrThrow()?.imageBase64)
+        assertEquals("shared", reopened.lookup("room-a", "m1").getOrThrow()?.imageBase64)
+    }
+
+    @Test
+    fun `upsert validates a shared existing attachment once per batch`() {
+        val cipher = TestCipher()
+        val messages = listOf(
+            message(0, imageBase64 = "shared"),
+            message(1, imageBase64 = "shared"),
+        )
+        assertTrue(store(cipher).save("room-a", messages))
+        RoomStoreDiagnostics.reset()
+
+        assertTrue(bounded(cipher).upsertMessages("room-a", messages.map { it.copy(text = "updated") }))
+
+        assertEquals(1L, RoomStoreDiagnostics.snapshot()["attachments_read"])
+    }
+
+    @Test
+    fun `upsert does not replace an attachment when reading fails`() {
+        val cipher = TestCipher()
+        assertTrue(store(cipher).save("room-a", listOf(message(0, imageBase64 = "shared"))))
+        val attachment = File(roomDir("room-a"), "attachments/att-${digest("shared")}.enc")
+        val originalBytes = cipher.encrypt("damaged".toByteArray(Charsets.UTF_8))
+        attachment.writeBytes(originalBytes)
+        cipher.failAttachmentDecryptWith = IllegalStateException("key unavailable")
+
+        assertFalse(bounded(cipher).upsertMessages("room-a", listOf(message(1, imageBase64 = "shared"))))
+
+        assertTrue(originalBytes.contentEquals(attachment.readBytes()))
+        assertNull(store(cipher).findById("room-a", "m1"))
+    }
+
+    @Test
+    fun `upsert keeps a corrupt attachment when atomic repair write fails`() {
+        val cipher = TestCipher()
+        assertTrue(store(cipher).save("room-a", listOf(message(0, imageBase64 = "shared"))))
+        val attachment = File(roomDir("room-a"), "attachments/att-${digest("shared")}.enc")
+        val originalBytes = cipher.encrypt("damaged".toByteArray(Charsets.UTF_8))
+        attachment.writeBytes(originalBytes)
+        cipher.failOnEncryptNumber = cipher.encryptCalls + 1
+
+        assertFalse(bounded(cipher).upsertMessages("room-a", listOf(message(1, imageBase64 = "shared"))))
+
+        assertTrue(originalBytes.contentEquals(attachment.readBytes()))
+        assertNull(store(cipher).findById("room-a", "m1"))
     }
 
     @Test

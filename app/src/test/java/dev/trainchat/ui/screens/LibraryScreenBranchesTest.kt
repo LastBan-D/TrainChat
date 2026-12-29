@@ -9,6 +9,7 @@ import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -263,6 +264,19 @@ class LibraryScreenBranchesTest {
     }
 
     @Test
+    fun `same metadata selection resolves by the new movie URI`() {
+        val first = movie(
+            uri = "content://movie/first",
+            name = "Одинаковое имя",
+            sizeBytes = 1_000L,
+            durationMs = 10_000L,
+            contentRevision = "same-revision",
+        )
+        val second = first.copy(uri = "content://movie/second")
+        assertEquals(second.uri, selectedMovieForUri(listOf(first, second), Uri.parse(second.uri))?.uri)
+    }
+
+    @Test
     fun `no remote peer movie keeps local selection empty`() {
         val matching = movie(
             uri = "content://movie/1",
@@ -444,5 +458,30 @@ class LibraryScreenBranchesTest {
         compose.waitForIdle()
         compose.onNodeWithText(str(R.string.common_search_no_results)).assertIsDisplayed()
         compose.onNodeWithText(str(R.string.common_search_reset)).assertIsDisplayed()
+    }
+
+    @Test
+    fun `one nonmatching movie exposes reset and reset restores the movie`() {
+        mediaLibraryStore.addAll(listOf(movie(uri = "content://movie/only", name = "Единственный фильм")))
+        val holder = LibraryStateHolder(FakeConnectionStateView(), {}, {}, { _, _ -> })
+        render(holder)
+        compose.onNodeWithText("Единственный фильм").assertIsDisplayed()
+
+        compose.onNodeWithText(str(R.string.lib_search_hint)).performTextInput("T")
+        compose.onNodeWithText("T").assertIsFocused().performTextInput("rainMissing")
+        compose.onNodeWithText("TrainMissing").assertIsFocused()
+        compose.waitForIdle()
+        compose.onNodeWithText(str(R.string.common_search_no_results)).assertIsDisplayed()
+        compose.onNodeWithText(str(R.string.common_search_reset)).assertIsDisplayed()
+        compose.onNodeWithText(str(R.string.common_search_reset)).performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("Единственный фильм").assertIsDisplayed()
+
+        compose.onNodeWithText(str(R.string.lib_search_hint)).performTextInput("другой запрос")
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription(str(R.string.common_search_reset)).assertIsDisplayed()
+        compose.onNodeWithContentDescription(str(R.string.common_search_reset)).performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("Единственный фильм").assertIsDisplayed()
     }
 }

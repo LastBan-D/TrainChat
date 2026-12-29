@@ -9,38 +9,63 @@ import dev.trainchat.proto.ChatImageChunk
 import dev.trainchat.proto.ChatMessageWire
 import dev.trainchat.proto.Message
 import dev.trainchat.proto.Reaction
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 
 /** Исходящие сообщения несут подпись установки, проверяемую по полям. */
 @OptIn(ExperimentalCoroutinesApi::class)
 class ChatSigningTest {
 
-    private class RecordingTransport : ChatTransport {
+    @Before
+    fun installMain() {
+        Dispatchers.setMain(UnconfinedTestDispatcher())
+    }
+
+    @After
+    fun restoreMain() {
+        Dispatchers.resetMain()
+    }
+
+    private class RecordingTransport :
+        RoomTransport,
+        PeerTargetedRoomTransport {
         val sent = mutableListOf<Message>()
         override val incoming = MutableSharedFlow<Message>()
         override suspend fun send(message: Message) {
             sent += message
         }
+
+        override suspend fun sendToPeer(message: Message, recipientKey: String) {
+            send(message)
+        }
     }
 
-    private fun TestScope.repo(transport: ChatTransport) = ChatRepository(
+    private fun TestScope.repo(transport: RoomTransport) = ChatRepository(
         transport = transport,
         scope = backgroundScope,
         clock = { 1_000L },
         newId = { "m1" },
+        store = PagedMemoryStore(),
         localId = "alice",
         localName = "Alice",
         imageDispatcher = UnconfinedTestDispatcher(testScheduler),
+        storageDispatcher = UnconfinedTestDispatcher(testScheduler),
         imageValidator = { true },
+        isConnected = { true },
+        currentPeerKey = { "guest|peer-key" },
     )
 
     @Test

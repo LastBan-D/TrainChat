@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Email
@@ -27,6 +28,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.trainchat.R
@@ -44,11 +46,13 @@ internal fun PlayerTopBar(
     isHost: Boolean,
     mediaMismatch: Boolean,
     mediaInsufficient: Boolean = false,
+    compactStatus: Boolean = false,
     onBack: () -> Unit,
     onMenu: () -> Unit,
     onChat: () -> Unit,
     unread: Int,
     menuContent: @Composable () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     // Обычное val, а не делегат: локальный val даёт smart cast (значение
     // Long? проверяется на null ниже), у делегированного свойства его нет.
@@ -74,7 +78,7 @@ internal fun PlayerTopBar(
         else -> stringResource(R.string.common_no_connection)
     }
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             // Стабильный контраст поверх светлых кадров видео и на обоих темах.
             .background(PlayerTopBarScrim)
@@ -86,7 +90,7 @@ internal fun PlayerTopBar(
         }
         Text(
             text = title,
-            modifier = Modifier.weight(1f),
+            modifier = Modifier.weight(1f).semantics { contentDescription = title },
             style = MaterialTheme.typography.titleMedium,
             color = Color.White,
             maxLines = 1,
@@ -121,11 +125,17 @@ internal fun PlayerTopBar(
             } else {
                 syncLabel
             }
+            val displayStatus = displayStatusLabel(compactStatus, mediaInsufficient, driftLabel)
             Text(
-                text = driftLabel,
+                text = displayStatus,
                 style = MaterialTheme.typography.labelSmall,
                 color = Color.White,
-                modifier = Modifier.padding(horizontal = 6.dp),
+                modifier = Modifier
+                    .widthIn(max = if (compactStatus) 84.dp else 160.dp)
+                    .padding(horizontal = 4.dp)
+                    .semantics { contentDescription = driftLabel },
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
         if (hasRoom) {
@@ -154,4 +164,14 @@ internal fun PlayerTopBar(
             menuContent()
         }
     }
+}
+
+@Composable
+private fun displayStatusLabel(
+    compactStatus: Boolean,
+    mediaInsufficient: Boolean,
+    fullLabel: String,
+): String = when {
+    compactStatus && mediaInsufficient -> stringResource(R.string.player_sync_media_checking_short)
+    else -> fullLabel
 }

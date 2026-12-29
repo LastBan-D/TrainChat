@@ -1,5 +1,6 @@
 package dev.trainchat.chat
 
+import dev.trainchat.diag.DiagnosticsLog
 import dev.trainchat.proto.ChatAck
 import dev.trainchat.proto.ChatDelete
 import dev.trainchat.proto.ChatEdit
@@ -30,6 +31,8 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainCoroutineDispatcher
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
@@ -50,8 +53,11 @@ import kotlinx.coroutines.withContext
  */
 class SwitchableTransport(
     private val scope: CoroutineScope,
+    private val pairedRoom: Boolean = false,
     private val localMedia: (() -> MediaInfo?)? = null,
-) : RoomTransport {
+) : RoomTransport,
+    ConnectionTransport,
+    PeerTargetedRoomTransport {
 
     data class DeliveryIssue(
         val messageType: String,
@@ -66,10 +72,10 @@ class SwitchableTransport(
     private val _anchorRequests = MutableSharedFlow<Unit>(extraBufferCapacity = 16)
 
     /** Emits when an authenticated peer advertises readiness and asks for a fresh anchor. */
-    val anchorRequests: Flow<Unit> = _anchorRequests.asSharedFlow()
+    override val anchorRequests: Flow<Unit> = _anchorRequests.asSharedFlow()
 
     private val _participants = MutableStateFlow<List<Participant>>(emptyList())
-    val participants: StateFlow<List<Participant>> = _participants.asStateFlow()
+    override val participants: StateFlow<List<Participant>> = _participants.asStateFlow()
 
     private val _deliveryIssue = MutableStateFlow<DeliveryIssue?>(null)
     val deliveryIssue: StateFlow<DeliveryIssue?> = _deliveryIssue.asStateFlow()
@@ -78,6 +84,7 @@ class SwitchableTransport(
         val messageType: String,
         val deliveredPeerIds: Set<String>,
         val failedPeerIds: Set<String>,
+        val messageId: String? = null,
     )
 
     private val _deliveryResult = MutableStateFlow<DeliveryResult?>(null)
@@ -88,10 +95,14 @@ class SwitchableTransport(
     private val verifier = SignedMessageVerifier()
     private val jobs = ConcurrentHashMap<MessageSession, Job>()
     private val inboundMutex = Mutex()
-    private val deliveryMutex = Mutex()
+
+    @Volatile
+    private var deliveryEpoch = 0L
+    private val deliveries = linkedMapOf<Pair<String?, String>, DeliveryResult>()
 
     @Volatile
     private var hostMode = false
+    private var pairedIdentity: Pair<String, String?>? = null
 
     @Volatile
     private var localId: String = ""
@@ -163,7 +174,7 @@ class SwitchableTransport(
 
     /** Гость: единственная сессия до хоста. */
     @Synchronized
-    fun attach(newSession: MessageSession) {
+    override fun attach(newSession: MessageSession) {
         detach()
         hostMode = false
         addPeer(newSession)
@@ -180,10 +191,12 @@ class SwitchableTransport(
     fun attachHostPeer(newSession: MessageSession, announce: Boolean = true): Boolean = tryAttachHostPeer(newSession, announce) == null
 
     @Synchronized
-    internal fun tryAttachHostPeer(newSession: MessageSession, announce: Boolean): CloseReason? {
+    override fun tryAttachHostPeer(newSession: MessageSession, announce: Boolean): CloseReason? {
         val raw = newSession.peer.value ?: return CloseReason.IdentityConflict
         val claimed = raw.id.trim()
         if (claimed.isEmpty() || claimed == localId) return CloseReason.IdentityConflict
+        val identity = claimed to raw.signingKey
+        if (pairedRoom && pairedIdentity != null && pairedIdentity != identity) return CloseReason.JoinRejected
         // A relay cannot re-sign another guest's frames. Check before evicting
         // a previous session so a rejected upgrade leaves the roster intact.
         val peers = roster.snapshot()
@@ -201,6 +214,7 @@ class SwitchableTransport(
                 scope.launch { it.session.close() }
             }
         }
+        if (pairedRoom) pairedIdentity = identity
         hostMode = true
         // ConnectionManager передаёт announce = false и публикует roster
         // после отправки Welcome: иначе RoomParticipants мог обогнать Welcome
@@ -211,7 +225,7 @@ class SwitchableTransport(
     }
 
     @Synchronized
-    fun remove(session: MessageSession): Boolean {
+    override fun remove(session: MessageSession): Boolean {
         val toRemove = roster.remove(session)
         jobs.remove(session)?.cancel()
         // Нет такой сессии — нечего публиковать: иначе поздний finally
@@ -222,7 +236,8 @@ class SwitchableTransport(
     }
 
     @Synchronized
-    fun detach() {
+    override fun detach() {
+        pairedIdentity = null
         jobs.values.forEach { it.cancel() }
         jobs.clear()
         roster.clear()
@@ -237,7 +252,7 @@ class SwitchableTransport(
      * не должно снимать уже подключённую новую.
      */
     @Synchronized
-    fun detach(session: MessageSession) {
+    override fun detach(session: MessageSession) {
         jobs.remove(session)?.cancel()
         val attached = roster.remove(session)
         if (attached.isEmpty()) return
@@ -253,11 +268,14 @@ class SwitchableTransport(
 
     /** Закрыть все живые сессии перед закрытием комнаты. */
     @Synchronized
-    fun closeAll() {
+    override fun closeAll() {
+        pairedIdentity = null
         val snapshot = roster.clear()
         jobs.values.forEach { it.cancel() }
         jobs.clear()
         _deliveryIssue.value = null
+        deliveryEpoch++
+        deliveries.clear()
         _deliveryResult.value = null
         _participants.value = emptyList()
         scope.launch {
@@ -268,7 +286,7 @@ class SwitchableTransport(
     @androidx.annotation.VisibleForTesting
     internal fun activePeerJobCountForTest(): Int = jobs.size
 
-    fun broadcastSystem(kind: SystemEventKind, actorName: String?) {
+    override fun broadcastSystem(kind: SystemEventKind, actorName: String?) {
         val event = SystemEvent(
             kind = kind,
             actorName = actorName,
@@ -280,7 +298,7 @@ class SwitchableTransport(
         }
     }
 
-    fun setLocalReady(ready: Boolean) {
+    override fun setLocalReady(ready: Boolean) {
         localReady = ready
         if (hostMode) {
             publishParticipants()
@@ -305,6 +323,19 @@ class SwitchableTransport(
         if (targets.isNotEmpty()) sendToPeers(message, targets)
     }
 
+    override fun soleRecipient(): String? = roster.snapshot().singleOrNull()?.info?.let { "${it.id}|${it.signingKey}" }
+
+    override val requiresRecipient: Boolean get() = pairedRoom
+
+    override suspend fun sendToPeer(message: Message, recipientKey: String) {
+        val targets = roster.snapshot().filter { peer ->
+            "${peer.info.id}|${peer.info.signingKey}" == recipientKey
+        }
+        check(targets.size == 1) { "Исходный участник больше не подключён" }
+        sendToPeers(message, targets)
+    }
+
+    @Suppress("TooGenericExceptionCaught") // A failed peer stream is detached; cancellation still propagates.
     private fun addPeer(session: MessageSession, assignedId: String? = null, announce: Boolean = true) {
         val raw = session.peer.value
             ?: dev.trainchat.proto.DeviceInfo(role = dev.trainchat.proto.Role.GUEST, name = "")
@@ -316,21 +347,34 @@ class SwitchableTransport(
         roster.add(peer)
         // Проверка подписи — ECDSA + SHA-256: на Main она складывалась бы
         // с потоком кадров фото и вешала интерфейс.
-        jobs[session] = scope.launch(start = CoroutineStart.UNDISPATCHED) {
-            coroutineScope {
-                val inbox = Channel<Message>(Channel.BUFFERED)
-                // К моменту возврата из attach оба потока уже подписаны.
-                launch(start = CoroutineStart.UNDISPATCHED) {
-                    session.messages.collect { inbox.send(it) }
+        val peerJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                coroutineScope {
+                    val inbox = Channel<Message>(Channel.BUFFERED)
+                    // К моменту возврата из attach оба потока уже подписаны.
+                    launch(start = CoroutineStart.UNDISPATCHED) {
+                        session.messages.collect { message ->
+                            if (message !is dev.trainchat.proto.MediaUpdate) inbox.send(message)
+                        }
+                    }
+                    launch(start = CoroutineStart.UNDISPATCHED) {
+                        session.mediaUpdates.collect { inbox.send(it) }
+                    }
+                    launch(start = CoroutineStart.UNDISPATCHED) {
+                        session.roster.collect { inbox.send(it) }
+                    }
+                    withContext(workDispatcher) {
+                        for (message in inbox) inboundMutex.withLock { handle(peer, message) }
+                    }
                 }
-                launch(start = CoroutineStart.UNDISPATCHED) {
-                    session.roster.collect { inbox.send(it) }
-                }
-                withContext(workDispatcher) {
-                    for (message in inbox) inboundMutex.withLock { handle(peer, message) }
-                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                DiagnosticsLog.add("room peer receive failed (${failure.javaClass.simpleName})")
             }
         }
+        jobs[session] = peerJob
+        peerJob.invokeOnCompletion { remove(session) }
         if (hostMode && announce) publishParticipants()
     }
 
@@ -514,54 +558,92 @@ class SwitchableTransport(
     }
 
     /** Authenticated peer media is needed to gate host commands per sender. */
-    fun mediaForPeer(peerId: String): MediaInfo? = roster.snapshot().firstOrNull { it.info.id == peerId }?.info?.media
+    override fun mediaForPeer(peerId: String): MediaInfo? = roster.snapshot().firstOrNull { it.info.id == peerId }?.info?.media
 
     /** Живой DeviceInfo действующей сессии пира (медиа/ключ из сессии, не из ростера). */
-    fun peerInfo(peerId: String): DeviceInfo? = roster.snapshot().firstOrNull { it.info.id == peerId }
+    override fun peerInfo(peerId: String): DeviceInfo? = roster.snapshot().firstOrNull { it.info.id == peerId }
         ?.let { it.session.peer.value ?: it.info }
 
+    @Suppress("TooGenericExceptionCaught") // Relay errors are reported by sendToPeers; keep the origin reader alive.
     private suspend fun relay(origin: TransportPeer, message: Message) {
-        sendToPeers(message, router.relay(roster.snapshot(), origin))
+        try {
+            sendToPeers(message, router.relay(roster.snapshot(), origin))
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            // A transient relay failure must not stop reading from the origin;
+            // sendToPeers has already published the failed recipient set.
+            DiagnosticsLog.add("room relay failed (${failure.javaClass.simpleName})")
+        }
     }
 
-    /** Сохраняет одинаковый порядок рассылки у всех участников комнаты. */
+    /** Отправки одному участнику выполняются последовательно, разным — независимо. */
     @Suppress("TooGenericExceptionCaught") // One broken peer must not stop delivery to the rest of the room.
-    private suspend fun sendToPeers(message: Message, snapshot: List<TransportPeer>) = deliveryMutex.withLock {
-        val deliveredPeerIds = linkedSetOf<String>()
-        var lastError: Throwable? = null
-        val failedPeerIds = linkedSetOf<String>()
-        val fallbackDomain = signingRoomId.ifBlank { roomId }
-        snapshot.forEach { peer ->
-            try {
-                // Хост с разнородными по версии гостями подписывает кадр под
-                // домен каждого пира (compat-режим фиксируется на сессию).
-                val peerDomain = sessionSigningRoom(peer.session, fallbackDomain)
-                val outgoing = resigner?.invoke(message, peerDomain) ?: message
-                peer.session.send(outgoing)
-                deliveredPeerIds += peer.info.id
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Exception) {
-                lastError = error
-                failedPeerIds += peer.info.id
-            }
+    private suspend fun sendToPeers(message: Message, snapshot: List<TransportPeer>) {
+        if (snapshot.isEmpty()) return
+        val epoch = deliveryEpoch
+        val domain = signingRoomId.ifBlank { roomId }
+        // Copies of one peer share the same FIFO mutex, including after a media update.
+        val outcomes = coroutineScope {
+            snapshot.map { peer ->
+                async(start = CoroutineStart.UNDISPATCHED) {
+                    peer.sendLock.withLock {
+                        try {
+                            val peerDomain = sessionSigningRoom(peer.session, domain)
+                            peer.session.send(resigner?.invoke(message, peerDomain) ?: message)
+                            null
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (error: Exception) {
+                            error
+                        }
+                    }
+                }
+            }.awaitAll()
         }
-        _deliveryIssue.value = failedPeerIds.takeIf { it.isNotEmpty() }?.let {
-            DeliveryIssue(message::class.simpleName ?: "Message", it)
+        val delivered = linkedSetOf<String>()
+        val failed = linkedSetOf<String>()
+        snapshot.forEachIndexed { index, peer ->
+            if (outcomes[index] == null) delivered += peer.info.id else failed += peer.info.id
         }
-        _deliveryResult.value = DeliveryResult(
-            messageType = message::class.simpleName ?: "Message",
-            deliveredPeerIds = deliveredPeerIds,
-            failedPeerIds = failedPeerIds,
-        )
-        if (deliveredPeerIds.isEmpty() && snapshot.isNotEmpty()) {
-            throw lastError ?: IllegalStateException("Сообщение не доставлено")
+        val result = recordDelivery(epoch, message, delivered, failed)
+        if (delivered.isEmpty() || result?.deliveredPeerIds?.isEmpty() == true) {
+            throw outcomes.filterNotNull().lastOrNull() ?: IllegalStateException("Сообщение не доставлено")
         }
+    }
+
+    @Synchronized
+    private fun recordDelivery(
+        epoch: Long,
+        message: Message,
+        delivered: Set<String>,
+        failed: Set<String>,
+    ): DeliveryResult? {
+        if (epoch != deliveryEpoch) return null
+        val key = when (message) {
+            is ChatMessageWire -> message.senderId to message.id
+            is ChatImageChunk -> message.senderId to message.messageId
+            else -> null
+        }
+        val prior = if (message is ChatImageChunk && key != null) deliveries[key] else null
+        val complete = prior?.deliveredPeerIds?.intersect(delivered) ?: delivered
+        val missed = failed + prior?.failedPeerIds.orEmpty() + (prior?.deliveredPeerIds.orEmpty() - delivered)
+        val type = message::class.simpleName ?: "Message"
+        val result = DeliveryResult(type, complete, missed, key?.second)
+        if (key != null) {
+            deliveries[key] = result
+            if (deliveries.size > 256) deliveries.remove(deliveries.keys.first())
+            _deliveryIssue.value = missed.takeIf { it.isNotEmpty() }?.let { DeliveryIssue(type, it) }
+        } else if (failed.isNotEmpty()) {
+            _deliveryIssue.value = DeliveryIssue(type, failed)
+        }
+        _deliveryResult.value = result
+        return result
     }
 
     /** Разослать актуальный состав всем подключённым гостям (вызывает хост). */
     @Synchronized
-    fun publishParticipants() {
+    override fun publishParticipants() {
         if (!hostMode) return
         val list = buildList {
             add(

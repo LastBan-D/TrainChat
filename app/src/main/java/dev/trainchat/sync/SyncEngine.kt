@@ -22,6 +22,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 
 /** Верхняя граница позиции воспроизведения (7 суток) для сетевых сообщений. */
 internal const val MAX_POSITION_MS: Long = 604_800_000L
@@ -55,6 +56,7 @@ class SyncEngine(
     /** Локальный id для подписи команд гостя. */
     private val localId: () -> String = { "" },
     /** Подписывает PlaybackCommand ключом установки (в тестах может быть identity). */
+    private val commandContext: () -> Any? = { null },
     private val signCommand: suspend (PlaybackCommand) -> PlaybackCommand = { it },
 ) {
 
@@ -81,6 +83,8 @@ class SyncEngine(
     /** Команды гостя, которые хост должен применить. */
     val commands: SharedFlow<PlaybackCommand> = _commands.asSharedFlow()
 
+    private val commandLock = kotlinx.coroutines.sync.Mutex()
+    private var connectionEpoch = 0L
     private var job: Job? = null
     private var pingJob: Job? = null
 
@@ -108,6 +112,19 @@ class SyncEngine(
      */
     @Volatile
     private var localPauseHold: Boolean = false
+
+    @Volatile
+    private var audioPaused = false
+
+    fun holdAudioPause() {
+        audioPaused = true
+        invalidateRemoteAnchor()
+    }
+
+    fun resumeAudio() {
+        audioPaused = false
+        clearLocalPauseHold()
+    }
 
     fun holdLocalPause() {
         val anchor = _remoteAnchor.value
@@ -145,6 +162,7 @@ class SyncEngine(
     }
 
     fun stop() {
+        connectionEpoch++
         job?.cancel()
         pingJob?.cancel()
         job = null
@@ -183,16 +201,16 @@ class SyncEngine(
     suspend fun sendCommand(action: PlaybackAction, positionMs: Long): Boolean {
         if (isHost()) return false
         if (positionMs !in 0L..MAX_POSITION_MS) return false
-        transport.send(
-            signCommand(
-                PlaybackCommand(
-                    action = action,
-                    positionMs = positionMs,
-                    senderId = localId(),
-                ),
-            ),
-        )
-        return true
+        val epoch = connectionEpoch
+        val context = commandContext()
+        fun current() = !isHost() && epoch == connectionEpoch && context == commandContext()
+        return commandLock.withLock {
+            if (!current()) return@withLock false
+            val signed = signCommand(PlaybackCommand(action = action, positionMs = positionMs, senderId = localId()))
+            if (!current()) return@withLock false
+            transport.send(signed)
+            true
+        }
     }
 
     /**
@@ -205,7 +223,8 @@ class SyncEngine(
     }
 
     /** Есть якорь, полученный после последнего локального действия. */
-    fun anchorIsFresh(): Boolean = !localPauseHold &&
+    fun anchorIsFresh(): Boolean = !audioPaused &&
+        !localPauseHold &&
         _remoteAnchor.value != null &&
         anchorReceivedAtNanos > localChangeAtNanos.value
 
@@ -279,7 +298,7 @@ class SyncEngine(
                 if (message.positionMs !in 0L..MAX_POSITION_MS) return
                 // While holding a local pause, a stale host anchor with playing=true
                 // (published before the host processes our PAUSE) must not resume audio.
-                if (localPauseHold && message.playing) return
+                if ((localPauseHold || audioPaused) && message.playing) return
                 // An anchor published by the host before it received our local
                 // pause/seek may arrive after that local action. Compare by host
                 // clock (localNanos + estimated offset) and discard it; if the
@@ -298,19 +317,25 @@ class SyncEngine(
                 _commands.emit(message)
             }
 
-            is Pong -> {
-                // Игнорируем Pong от liveness/heartbeat и от чужих пингов.
-                val sentAt = pendingPings.remove(message.nonce) ?: return
-                val receivedAt = clockNanos()
-                val hostReceived = message.receivedAtNanos
-                val hostSent = message.sentAtNanos
-                val offset = ((hostReceived - sentAt) + (hostSent - receivedAt)) / 2
-                offsets.add(offset)
-                _pongCount.update { it + 1 }
-            }
+            is Pong -> handlePong(message)
 
             else -> Unit
         }
+    }
+
+    private fun handlePong(message: Pong) {
+        // Игнорируем Pong от liveness/heartbeat и от чужих пингов.
+        val sentAt = pendingPings.remove(message.nonce) ?: return
+        val receivedAt = clockNanos()
+        val elapsed = receivedAt - sentAt
+        if (elapsed < 0L || elapsed > PENDING_PING_TTL_NANOS) return
+        val offset = try {
+            (Math.addExact(Math.subtractExact(message.receivedAtNanos, sentAt), Math.subtractExact(message.sentAtNanos, receivedAt))) / 2
+        } catch (_: ArithmeticException) {
+            return
+        }
+        offsets.add(offset)
+        _pongCount.update { it + 1 }
     }
 
     private fun needsPing(playing: Boolean, localChange: Long): Boolean = playing ||

@@ -13,7 +13,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import dev.trainchat.R
-import dev.trainchat.crypto.PairingPayload
+import dev.trainchat.di.isValidManualHost
 
 @Suppress("FunctionNaming")
 @Composable
@@ -28,7 +28,7 @@ internal fun ManualAddressForm(
     // Та же схема валидации, что у кнопок ниже: поле красным,
     // кнопка заблокирована, пока адрес не стал валидным.
     val manualIpInvalid =
-        manualIp.isNotBlank() && !PairingPayload.isValidManualHost(manualIp)
+        manualIp.isNotBlank() && !isValidManualHost(manualIp)
     OutlinedTextField(
         value = manualIp,
         onValueChange = onChange,

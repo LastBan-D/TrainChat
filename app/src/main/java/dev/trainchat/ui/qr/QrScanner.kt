@@ -27,8 +27,10 @@ import com.google.zxing.DecodeHintType
 import com.google.zxing.MultiFormatReader
 import com.google.zxing.PlanarYUVLuminanceSource
 import com.google.zxing.common.HybridBinarizer
+import dev.trainchat.diag.DiagnosticsLog
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Сканер QR-кодов на CameraX + ZXing.
@@ -77,7 +79,8 @@ fun QrScanner(
                 val provider = try {
                     providerFuture.get()
                 } catch (error: Exception) {
-                    if (!disposed.get()) reportError(error.message)
+                    DiagnosticsLog.add("QR provider: ${error.javaClass.simpleName}")
+                    if (!disposed.get()) reportError(null)
                     return@addListener
                 }
                 cameraProvider = provider
@@ -89,18 +92,27 @@ fun QrScanner(
                     .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                     .build()
 
-                var lastReported: String? = null
+                val lastReported = AtomicReference<String?>(null)
                 analysis.setAnalyzer(decodeExecutor) { image ->
                     // Кадр закрываем всегда: исключение при декодировании иначе
                     // оставит ImageProxy открытым и анализ встанет навсегда.
                     try {
                         if (!disposed.get() && !resultPending.get()) {
                             val text = decode(image)
-                            if (text != null && text != lastReported && resultPending.compareAndSet(false, true)) {
-                                lastReported = text
+                            if (text != null && text != lastReported.get() && resultPending.compareAndSet(false, true)) {
+                                lastReported.set(text)
                                 mainHandler.post {
-                                    if (!disposed.get() && !acceptResult(text)) {
-                                        resultPending.set(false)
+                                    var accepted = false
+                                    try {
+                                        accepted = !disposed.get() && acceptResult(text)
+                                    } catch (error: Exception) {
+                                        DiagnosticsLog.add("QR callback: ${error.javaClass.simpleName}")
+                                        if (!disposed.get()) reportError(null)
+                                    } finally {
+                                        if (!accepted) {
+                                            lastReported.compareAndSet(text, null)
+                                            resultPending.set(false)
+                                        }
                                     }
                                 }
                             }
@@ -121,9 +133,10 @@ fun QrScanner(
                         analysis,
                     )
                 } catch (error: Exception) {
+                    DiagnosticsLog.add("QR bind: ${error.javaClass.simpleName}")
                     // Камера недоступна — экран непустой: вызывающий покажет ошибку
                     // и ручной ввод кода вместо пустой карточки.
-                    if (!disposed.get()) reportError(error.message)
+                    if (!disposed.get()) reportError(null)
                 }
                 // Страховка на будущее: сегодня listener и dispose — один
                 // main-поток (ранний return выше уже достаточен). Если

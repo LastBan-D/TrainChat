@@ -107,6 +107,21 @@ class SwitchableTransportTest {
     }
 
     @Test
+    fun `paired room rejects a different guest until closed and accepts the original guest again`() = runTest {
+        val host = SwitchableTransport(backgroundScope, pairedRoom = true).apply { configureLocal("host", "Host") }
+        val (first, _) = connect("first")
+        val (other, _) = connect("other")
+        val (returning, _) = connect("first")
+        assertTrue(host.attachHostPeer(first))
+        assertEquals(dev.trainchat.proto.CloseReason.JoinRejected, host.tryAttachHostPeer(other, announce = false))
+        host.remove(first)
+        assertEquals(dev.trainchat.proto.CloseReason.JoinRejected, host.tryAttachHostPeer(other, announce = false))
+        assertTrue(host.attachHostPeer(returning))
+        host.closeAll()
+        assertTrue(host.attachHostPeer(other))
+    }
+
+    @Test
     fun `host resolves media for the authenticated sender among multiple guests`() = runTest {
         val firstMedia = MediaInfo(name = "first.mp4", sizeBytes = 10, sha256 = "first-hash")
         val secondMedia = MediaInfo(name = "second.mp4", sizeBytes = 20, sha256 = "second-hash")

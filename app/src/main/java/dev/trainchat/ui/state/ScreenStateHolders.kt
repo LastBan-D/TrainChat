@@ -6,10 +6,21 @@ import androidx.media3.exoplayer.ExoPlayer
 import dev.trainchat.chat.ChatRepository
 import dev.trainchat.chat.SwitchableTransport
 import dev.trainchat.connect.ConnectionStateView
-import dev.trainchat.data.LastSession
-import dev.trainchat.data.RoomHistoryEntry
-import dev.trainchat.data.RoomHistoryRepository
-import dev.trainchat.data.SettingsStore
+import dev.trainchat.di.UiLastSession
+import dev.trainchat.di.UiRoomHistoryEntry
+import dev.trainchat.di.uiAudioOffsetMs
+import dev.trainchat.di.uiClearRoomHistory
+import dev.trainchat.di.uiKeepScreenOnInPlayer
+import dev.trainchat.di.uiPauseInBackground
+import dev.trainchat.di.uiPowerSaving
+import dev.trainchat.di.uiResumePosition
+import dev.trainchat.di.uiSaveResumePosition
+import dev.trainchat.di.uiSetAudioOffsetMs
+import dev.trainchat.di.uiSetKeepScreenOnInPlayer
+import dev.trainchat.di.uiSetPauseInBackground
+import dev.trainchat.di.uiSetPowerSaving
+import dev.trainchat.di.uiSetShowTextInNotifications
+import dev.trainchat.di.uiShowTextInNotifications
 import dev.trainchat.media.MovieSelectionStore
 import dev.trainchat.media.PlaybackController
 import dev.trainchat.media.mediaLibraryStore
@@ -19,7 +30,7 @@ import kotlinx.coroutines.flow.StateFlow
 class HomeStateHolder(
     val connection: ConnectionStateView,
     val chat: ChatRepository,
-    val lastSession: StateFlow<LastSession?>,
+    val lastSession: StateFlow<UiLastSession?>,
     private val savedSessionUsable: () -> Boolean,
 ) {
     fun hasSavedSession(): Boolean = savedSessionUsable()
@@ -27,7 +38,7 @@ class HomeStateHolder(
 
 class RoomsStateHolder(
     val connection: ConnectionStateView,
-    val history: StateFlow<List<RoomHistoryEntry>>,
+    val history: StateFlow<List<UiRoomHistoryEntry>>,
     private val onClearHistory: () -> Unit,
 ) {
     fun clearHistory() = onClearHistory()
@@ -97,7 +108,7 @@ class PlayerStateHolder(
     val contentGeneration get() = MovieSelectionStore.contentGeneration
     val contentRevision get() = MovieSelectionStore.contentRevision
     val playerGeneration get() = PlaybackController.generation
-    val keepScreenOn get() = SettingsStore.keepScreenOnInPlayer
+    val keepScreenOn get() = uiKeepScreenOnInPlayer
 
     fun player(context: Context): ExoPlayer = PlaybackController.get(context)
     fun markPlayed(uri: Uri) = mediaLibraryStore.markPlayed(uri)
@@ -105,7 +116,7 @@ class PlayerStateHolder(
         uri: String,
         revision: String? = contentRevision.value,
         sha256: String? = selectedMedia.value?.sha256,
-    ): Long = SettingsStore.resumePosition(uri, revision, sha256)
+    ): Long = uiResumePosition(uri, revision, sha256)
 
     fun saveResumePosition(
         uri: String,
@@ -113,7 +124,7 @@ class PlayerStateHolder(
         rev: String? = contentRevision.value,
         sha256: String? = selectedMedia.value?.sha256,
     ) {
-        SettingsStore.setResumePosition(uri, ms, rev, sha256)
+        uiSaveResumePosition(uri, ms, rev, sha256)
     }
     suspend fun applyRemoteState(player: ExoPlayer) = applyRemote(player)
 }
@@ -127,28 +138,18 @@ class SettingsStateHolder(
     private val chat: ChatRepository,
 ) {
     val connectionStatus get() = connection.status
-    val audioOffsetMs get() = SettingsStore.audioOffsetMs
-    val showTextInNotifications get() = SettingsStore.showTextInNotifications
-    val keepScreenOnInPlayer get() = SettingsStore.keepScreenOnInPlayer
-    val powerSaving get() = SettingsStore.powerSaving
-    val pauseInBackground get() = SettingsStore.pauseInBackground
+    val audioOffsetMs get() = uiAudioOffsetMs
+    val showTextInNotifications get() = uiShowTextInNotifications
+    val keepScreenOnInPlayer get() = uiKeepScreenOnInPlayer
+    val powerSaving get() = uiPowerSaving
+    val pauseInBackground get() = uiPauseInBackground
 
-    fun setAudioOffset(value: Long) {
-        SettingsStore.audioOffsetMs = value
-    }
-    fun setShowTextInNotifications(value: Boolean) {
-        SettingsStore.showTextInNotifications = value
-    }
-    fun setKeepScreenOnInPlayer(value: Boolean) {
-        SettingsStore.keepScreenOnInPlayer = value
-    }
-    fun setPowerSaving(value: Boolean) {
-        SettingsStore.powerSaving = value
-    }
-    fun setPauseInBackground(value: Boolean) {
-        SettingsStore.pauseInBackground = value
-    }
+    fun setAudioOffset(value: Long) = uiSetAudioOffsetMs(value)
+    fun setShowTextInNotifications(value: Boolean) = uiSetShowTextInNotifications(value)
+    fun setKeepScreenOnInPlayer(value: Boolean) = uiSetKeepScreenOnInPlayer(value)
+    fun setPowerSaving(value: Boolean) = uiSetPowerSaving(value)
+    fun setPauseInBackground(value: Boolean) = uiSetPauseInBackground(value)
     fun clearMessages() = chat.clear()
-    fun clearRooms() = RoomHistoryRepository.clearAsync()
+    fun clearRooms() = uiClearRoomHistory()
     fun disconnect() = connection.closeRoom()
 }

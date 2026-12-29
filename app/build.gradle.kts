@@ -87,8 +87,8 @@ android {
         // API 37 requires a separate local-network permission migration for LAN pairing.
         //noinspection OldTargetApi
         targetSdk = 36
-        versionCode = 40
-        versionName = "2.4.3"
+        versionCode = 42
+        versionName = "2.4.4"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -221,6 +221,8 @@ dependencies {
     implementation(libs.androidx.media3.exoplayer)
     implementation(libs.androidx.media3.session)
     implementation(libs.androidx.media3.ui)
+    // Override Media3's older transitive Guava until its published metadata advances.
+    runtimeOnly(libs.google.guava)
     implementation(libs.androidx.profileinstaller)
     baselineProfile(project(":baselineprofile"))
 

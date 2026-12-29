@@ -4,13 +4,24 @@ import android.content.Context
 import android.net.Uri
 import android.os.Looper
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import dev.trainchat.R
 import dev.trainchat.chat.ChatRepository
@@ -190,6 +201,65 @@ class PlayerScreenExtraBranchesTest {
         chatIcon.performClick()
         compose.waitForIdle()
         compose.onNodeWithText(str(R.string.player_dock_expand)).assertIsDisplayed()
+    }
+
+    @Test
+    fun `landscape full chat allocates more width than half chat`() {
+        val dockState = mutableStateOf(ChatDockState.Half)
+        val size = mutableStateOf(800 to 400)
+        compose.setContent {
+            TrainChatTheme {
+                Box(Modifier.width(size.value.first.dp).height(size.value.second.dp)) {
+                    PlayerLayout(
+                        landscape = true,
+                        inRoom = true,
+                        chatState = dockState.value,
+                        videoPanel = { Box(it.testTag("video-allocation")) },
+                        chatPanel = { Box(it.testTag("chat-allocation")) },
+                    )
+                }
+            }
+        }
+        compose.waitForIdle()
+        for (window in listOf(400 to 300, 480 to 320, 800 to 400)) {
+            var previous = 0f
+            for (state in listOf(ChatDockState.Peek, ChatDockState.Half, ChatDockState.Full)) {
+                compose.runOnIdle {
+                    size.value = window
+                    dockState.value = state
+                }
+                compose.waitForIdle()
+                val video = compose.onNodeWithTag("video-allocation").fetchSemanticsNode().boundsInRoot.width
+                val chat = compose.onNodeWithTag("chat-allocation").fetchSemanticsNode().boundsInRoot.width
+                assertTrue("video visible at $window $state", video > 0f)
+                assertTrue("chat grows at $window $state", chat > previous)
+                previous = chat
+            }
+        }
+    }
+
+    @Test
+    fun `dock draft survives hide and reopening but clears on room switch`() {
+        val connection = FakeConnectionStateView(status = ConnectionStatus.Connected, peer = samplePeer("Аня"))
+        render(connection)
+        compose.onNodeWithContentDescription(str(R.string.common_chat)).performClick()
+        compose.waitForIdle()
+        compose.onNode(hasSetTextAction()).performTextInput("Draft survives")
+        compose.waitForIdle()
+
+        compose.onNodeWithContentDescription(str(R.string.common_chat)).performClick()
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription(str(R.string.common_chat)).performClick()
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription(str(R.string.common_chat)).performClick()
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription(str(R.string.common_chat)).performClick()
+        compose.waitForIdle()
+        compose.onNode(hasSetTextAction()).assertTextContains("Draft survives")
+
+        runBlocking { repository.switchRoom("player-extra-room-b") }
+        compose.waitForIdle()
+        compose.onNode(hasSetTextAction()).assertTextContains("")
     }
 
     @Test

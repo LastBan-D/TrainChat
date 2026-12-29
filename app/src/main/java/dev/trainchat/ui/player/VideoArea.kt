@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -48,6 +47,7 @@ import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.zIndex
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
@@ -89,15 +89,14 @@ internal fun VideoArea(
 ) {
     val rendered = rememberFirstVideoFrame(player, uri, frameGeneration)
     val videoLabel = stringResource(R.string.common_video_name)
-    Column(modifier = modifier.semantics { testTagsAsResourceId = true }) {
+    Box(
+        modifier = modifier.fillMaxSize()
+            .testTag("trainchat_video_viewport")
+            .semantics { testTagsAsResourceId = true },
+    ) {
         Box(
-            modifier = (
-                if (landscape) {
-                    Modifier.fillMaxWidth().weight(1f)
-                } else {
-                    Modifier.fillMaxWidth().aspectRatio(16f / 9f)
-                }
-                ).videoFrameMarker(rendered && uri != null, playerToken, frameGeneration, videoLabel),
+            modifier = Modifier.fillMaxSize()
+                .videoFrameMarker(rendered && uri != null, playerToken, frameGeneration, videoLabel),
             contentAlignment = Alignment.Center,
         ) {
             if (uri == null) {
@@ -126,6 +125,7 @@ internal fun VideoArea(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
+                        .padding(bottom = if (controlsVisible) 104.dp else 0.dp)
                         .pointerInput(player) {
                             detectTapGestures(
                                 onTap = { onTap() },
@@ -167,35 +167,7 @@ internal fun VideoArea(
                     )
                 }
                 if (playerError != null) {
-                    Card(
-                        modifier = Modifier
-                            .align(Alignment.Center)
-                            .padding(16.dp),
-                        colors = CardDefaults.cardColors(
-                            containerColor = MaterialTheme.colorScheme.errorContainer,
-                        ),
-                    ) {
-                        Column(modifier = Modifier.padding(14.dp)) {
-                            Text(
-                                text = stringResource(R.string.player_error_title),
-                                style = MaterialTheme.typography.titleMedium,
-                            )
-                            Text(
-                                text = playerError,
-                                style = MaterialTheme.typography.bodySmall,
-                                maxLines = 3,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Row(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)) {
-                                TextButton(onClick = onRetryError) {
-                                    Text(stringResource(R.string.common_retry))
-                                }
-                                TextButton(onClick = onOpenLibrary) {
-                                    Text(stringResource(R.string.common_open_library))
-                                }
-                            }
-                        }
-                    }
+                    PlayerErrorOverlay(playerError, onRetryError, onOpenLibrary)
                 }
             }
         }
@@ -205,7 +177,30 @@ internal fun VideoArea(
                 onTogglePlay = onTogglePlay,
                 onSeek = onSeek,
                 onScrub = onScrub,
+                landscape = landscape,
+                modifier = Modifier.align(Alignment.BottomCenter).zIndex(1f),
             )
+        }
+    }
+}
+
+@Composable
+private fun androidx.compose.foundation.layout.BoxScope.PlayerErrorOverlay(
+    playerError: String,
+    onRetryError: () -> Unit,
+    onOpenLibrary: () -> Unit,
+) {
+    Card(
+        modifier = Modifier.align(Alignment.Center).padding(16.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
+    ) {
+        Column(modifier = Modifier.padding(14.dp)) {
+            Text(text = stringResource(R.string.player_error_title), style = MaterialTheme.typography.titleMedium)
+            Text(text = playerError, style = MaterialTheme.typography.bodySmall, maxLines = 3, overflow = TextOverflow.Ellipsis)
+            Row(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)) {
+                TextButton(onClick = onRetryError) { Text(stringResource(R.string.common_retry)) }
+                TextButton(onClick = onOpenLibrary) { Text(stringResource(R.string.common_open_library)) }
+            }
         }
     }
 }
@@ -254,6 +249,8 @@ private fun PlayerControls(
     onTogglePlay: () -> Unit,
     onSeek: (Long) -> Unit,
     onScrub: () -> Unit,
+    landscape: Boolean,
+    modifier: Modifier,
 ) {
     // Единственное место, читающее тик в теле: инвалидация каждые 500 мс
     // остаётся внутри панели управления и не задевает остальной экран.
@@ -263,10 +260,10 @@ private fun PlayerControls(
     var scrub by remember { mutableFloatStateOf(-1f) }
     val sliderValue = if (scrub >= 0f) scrub else positionMs.toFloat()
     Column(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .background(PlayerControlsScrim)
-            .padding(horizontal = 12.dp, vertical = 4.dp),
+            .padding(horizontal = if (landscape) 20.dp else 12.dp, vertical = 4.dp),
     ) {
         val locale = LocalResources.current.configuration.locales[0]
         val positionLabel = stringResource(R.string.player_position_label, formatPosition(sliderValue.toLong(), locale))

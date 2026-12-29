@@ -321,6 +321,63 @@ class MovieSelectionCoordinatorCoverageTest {
     }
 
     @Test
+    fun `failed picker resumes the cancelled hash of the restored movie once`() = runTest {
+        val uri = folder.newFile("resume.mp4").toUri()
+        val key = uri.toString()
+        mediaLibraryStore.add(LibraryMovie(key, "A"))
+        MovieSelectionStore.select(uri, "A")
+        SettingsStore.movieUri = key
+        val inspection = CompletableDeferred<MovieFileState?>()
+        val first = CompletableDeferred<String>()
+        var reads = 0
+        val coordinator = coordinator(
+            inspectFile = { inspection.await() },
+            readSha = { if (++reads == 1) first.await() else "fresh" },
+        )
+        coordinator.ensureMovieSha(uri)
+        runCurrent()
+        coordinator.selectPickedMovie(Uri.parse("content://example/missing"))
+        runCurrent()
+        inspection.complete(null)
+        MovieSelectionStore.probing.first { !it }
+        runCurrent()
+        assertEquals(uri, MovieSelectionStore.uri.value)
+        assertEquals("fresh", MovieSelectionStore.info.value?.sha256)
+        assertEquals(2, reads)
+    }
+
+    @Test
+    fun `restore ignores cached sha during metadata and byte reads`() = runTest {
+        val uri = folder.newFile("restore.mp4").toUri()
+        val key = uri.toString()
+        mediaLibraryStore.add(LibraryMovie(key, "A", sha256 = "old", contentRevision = "rev"))
+        SettingsStore.movieUri = key
+        val metadata = CompletableDeferred<MediaInfo?>()
+        val hash = CompletableDeferred<String>()
+        val coordinator = MovieSelectionCoordinator(
+            context,
+            this,
+            MovieProbeTokens(),
+            ShaProbeGuard(),
+            inspectFile = { MovieFileState(16, 100, "rev") },
+            readSha = { hash.await() },
+            restoreProbe = { _, _ -> metadata.await() },
+        )
+        coordinator.restoreLastMovie()
+        runCurrent()
+        assertEquals(uri, MovieSelectionStore.uri.value)
+        repeat(2) {
+            coordinator.syncSelectedMovie(uri, "A", MediaInfo(sha256 = "old"), "rev")
+            assertNull(MovieSelectionStore.info.value?.sha256)
+            metadata.complete(MediaInfo(name = "A"))
+            runCurrent()
+        }
+        hash.complete("fresh")
+        runCurrent()
+        assertEquals("fresh", MovieSelectionStore.info.value?.sha256)
+    }
+
+    @Test
     fun `selectPickedMovie restores previous selection when file is unavailable`() = runTest {
         val previousUri = folder.newFile("previous.mp4").toUri()
         val missingUri = Uri.parse("content://com.example.documents/document/missing")

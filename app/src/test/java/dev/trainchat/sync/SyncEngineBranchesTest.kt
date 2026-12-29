@@ -24,7 +24,7 @@ import org.junit.Test
 @OptIn(ExperimentalCoroutinesApi::class)
 class SyncEngineBranchesTest {
 
-    private class FakeTransport : dev.trainchat.chat.ChatTransport {
+    private class FakeTransport : dev.trainchat.chat.RoomTransport {
         private val flow = MutableSharedFlow<Message>(extraBufferCapacity = 128)
         override val incoming = flow.asSharedFlow()
         val sent = mutableListOf<Message>()

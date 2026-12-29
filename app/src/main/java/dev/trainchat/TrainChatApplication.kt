@@ -35,7 +35,7 @@ class TrainChatApplication : Application() {
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
-            DiagnosticsLog.add("init: ${error.message ?: error::class.simpleName}")
+            DiagnosticsLog.addFailure("init", error)
             false
         }
     }

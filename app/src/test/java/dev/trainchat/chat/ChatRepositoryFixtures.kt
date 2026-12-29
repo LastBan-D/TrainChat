@@ -6,7 +6,9 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 
-internal class FakeTransport : ChatTransport {
+internal class FakeTransport :
+    RoomTransport,
+    PeerTargetedRoomTransport {
     private val incomingFlow = MutableSharedFlow<Message>(extraBufferCapacity = 64)
     private val eventFlow = MutableSharedFlow<RoomIncomingEvent>(extraBufferCapacity = 64)
 
@@ -14,6 +16,8 @@ internal class FakeTransport : ChatTransport {
     override val incomingEvents = eventFlow.asSharedFlow()
 
     val sent = mutableListOf<Message>()
+    val targets = mutableListOf<String>()
+    var sendGate: CompletableDeferred<Unit>? = null
     var failNextSend = false
     var cancelNextSend = false
     var deleteEntered: CompletableDeferred<Unit>? = null
@@ -44,6 +48,12 @@ internal class FakeTransport : ChatTransport {
             error("нет связи")
         }
         sent += message
+    }
+
+    override suspend fun sendToPeer(message: Message, recipientKey: String) {
+        sendGate?.await()
+        targets += recipientKey
+        send(message)
     }
 }
 

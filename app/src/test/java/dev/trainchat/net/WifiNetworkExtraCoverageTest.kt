@@ -141,10 +141,19 @@ class WifiNetworkExtraCoverageTest {
 
         val network = network(7)
         callback.onAvailable(network)
-        assertTrue(connector.isAvailable(network))
-
-        callback.onUnavailable()
         assertFalse(connector.isAvailable(network))
+        val next = backgroundScope.async(start = CoroutineStart.UNDISPATCHED) {
+            connector.connect("Next", "password456")
+        }
+        val newer = network(8)
+        checkNotNull(DeferredConnectivityShadow.lastCallback).onAvailable(newer)
+        next.await()
+        callback.onAvailable(network)
+        callback.onUnavailable()
+        callback.onLost(newer)
+        assertFalse(connector.isAvailable(network))
+        assertTrue(connector.isAvailable(newer))
+        connector.release()
     }
 
     @Implements(ConnectivityManager::class)

@@ -5,6 +5,7 @@ import android.content.ContextWrapper
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isSelectable
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -264,7 +265,7 @@ class MainActivitySmokeTest {
     private fun appText(resource: Int): String = compose.activity.getString(resource)
 
     private fun openTab(label: String) {
-        compose.onNode(hasText(label) and isSelectable()).performClick()
+        compose.onNode((hasContentDescription(label) or hasText(label)) and isSelectable()).performClick()
     }
 
     private fun waitForText(text: String, timeoutMillis: Long = 15_000) {
