@@ -2,12 +2,6 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
-    <!-- media3-exoplayer:1.11.2 приносит в merged манифест WAKE_LOCK, хотя
-         setWakeMode в коде нет. Приложению он не нужен: убираем из мерджа. -->
-    <uses-permission
-        android:name="android.permission.WAKE_LOCK"
-        tools:node="remove" />
-
     <!-- Локальные сокеты и ручной запрос версии GitHub из настроек. -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />

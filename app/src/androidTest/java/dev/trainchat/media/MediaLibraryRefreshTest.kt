@@ -44,7 +44,7 @@ class MediaLibraryRefreshTest {
             val first = insertVideo(context, inserted, "$fixtureId/first", 1)
             val second = insertVideo(context, inserted, "$fixtureId/second", 2)
             val copy = insertVideo(context, inserted, "$fixtureId/copy", 1)
-            assertTrue(MediaStoreScanner.refreshLibrary(context) { false })
+            assertEquals(MediaStoreScanner.RefreshResult.FOUND, MediaStoreScanner.refreshLibrary(context) { false })
 
             val uriStrings = inserted.map(Uri::toString).toSet()
             val scanned = mediaLibraryStore.movies.value.filter { it.uri in uriStrings }
@@ -84,7 +84,7 @@ class MediaLibraryRefreshTest {
         mediaLibraryStore.init(context)
         try {
             val uri = insertVideo(context, inserted, "$fixtureId/replace", 1)
-            assertTrue(MediaStoreScanner.refreshLibrary(context) { false })
+            assertEquals(MediaStoreScanner.RefreshResult.FOUND, MediaStoreScanner.refreshLibrary(context) { false })
             val first = mediaLibraryStore.movies.value.first { it.uri == uri.toString() }
             val firstRevision = first.contentRevision
             assertTrue("provider should expose modification metadata", !firstRevision.isNullOrBlank())
@@ -104,7 +104,7 @@ class MediaLibraryRefreshTest {
                 if (cursor.moveToFirst()) cursor.getLong(0) else null
             }
             assertEquals("provider row must expose the same size", 128L, sizeAfter)
-            assertTrue(MediaStoreScanner.refreshLibrary(context) { false })
+            assertEquals(MediaStoreScanner.RefreshResult.FOUND, MediaStoreScanner.refreshLibrary(context) { false })
             val scanned = mediaLibraryStore.movies.value.first { it.uri == uri.toString() }
             val newHash = checkNotNull(MediaProbe.sha256(context, uri))
             assertNotEquals("fingerprint must reflect replaced bytes", oldHash, newHash)

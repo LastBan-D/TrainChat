@@ -21,6 +21,7 @@ internal class DiscardedMessageStore(private val directory: File, private val ci
 
     fun remember(roomId: String, ids: Collection<String>): Boolean {
         if (ids.isEmpty()) return true
+        if (directory.exists() && !directory.isDirectory) return false
         val stored = read(roomId)
         val missing = ids.asSequence().distinct().filterNot { it in stored.ids }.toList()
         if (missing.isEmpty()) return true

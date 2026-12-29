@@ -668,6 +668,7 @@ class ConnectionManager(
     }
 
     /** Use OS-reported names when OEM Wi-Fi interfaces do not follow common naming patterns. */
+    @Suppress("DEPRECATION") // This synchronous snapshot must include non-default local Wi-Fi networks.
     private fun wifiInterfaceNames(): Set<String> {
         val manager = appContext.getSystemService(ConnectivityManager::class.java) ?: return emptySet()
         return manager.allNetworks.mapNotNull { network ->

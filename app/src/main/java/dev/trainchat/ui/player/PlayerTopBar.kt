@@ -45,14 +45,14 @@ internal fun PlayerTopBar(
     syncError: State<Long?>,
     isHost: Boolean,
     mediaMismatch: Boolean,
-    mediaInsufficient: Boolean = false,
-    compactStatus: Boolean = false,
     onBack: () -> Unit,
     onMenu: () -> Unit,
     onChat: () -> Unit,
     unread: Int,
     menuContent: @Composable () -> Unit,
     modifier: Modifier = Modifier,
+    mediaInsufficient: Boolean = false,
+    compactStatus: Boolean = false,
 ) {
     // Обычное val, а не делегат: локальный val даёт smart cast (значение
     // Long? проверяется на null ниже), у делегированного свойства его нет.

@@ -409,4 +409,6 @@
     <string name="connection_wifi_invalid">Не удалось настроить сеть комнаты. Проверьте данные комнаты</string>
     <string name="connection_wifi_failed">Не удалось настроить Wi-Fi. Попробуйте ещё раз</string>
     <string name="connection_failed_generic">Не удалось подключиться. Попробуйте ещё раз</string>
+    <string name="library_scan_failed">Не удалось прочитать медиатеку. Повторите поиск или выберите файл вручную.</string>
+    <string name="player_verification_failed">Не удалось прочитать видео для сверки.</string>
 </resources>

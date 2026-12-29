@@ -105,8 +105,8 @@ internal fun ChatDock(
     onStateChange: (ChatDockState) -> Unit,
     onOpenFull: () -> Unit,
     repository: ChatRepository,
-    draft: MutableState<String>? = null,
     modifier: Modifier = Modifier,
+    draft: MutableState<String>? = null,
 ) {
     val listState = rememberLazyListState()
     val historyRoom by repository.historyRoom.collectAsState()

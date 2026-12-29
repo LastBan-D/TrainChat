@@ -22,6 +22,20 @@ class GithubReleaseCheckerTest {
     }
 
     @Test
+    fun `published release apk uses versionCode from release notes`() = runBlocking {
+        val url = "https://github.com/LastBan-D/TrainChat/releases/tag/v2.4.4"
+        val latest = requireNotNull(
+            GithubReleaseChecker.parseRelease(
+                """{"tag_name":"v2.4.4","html_url":"$url","body":"VersionCode: 42\nInstall over the previous version.",""" +
+                    """"assets":[{"name":"TrainChat-2.4.4-release.apk"}]}""",
+            ),
+        )
+        assertEquals(42, latest.build)
+        assertTrue(GithubReleaseChecker.check("2.4.4", 41) { latest } is VersionCheckResult.UpdateAvailable)
+        assertTrue(GithubReleaseChecker.check("2.4.4", 42) { latest } is VersionCheckResult.UpToDate)
+    }
+
+    @Test
     fun `parses only releases from the project repository`() {
         assertEquals(
             GithubRelease("2.5.0", "https://github.com/LastBan-D/TrainChat/releases/tag/v2.5.0"),

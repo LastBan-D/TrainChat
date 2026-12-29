@@ -94,6 +94,7 @@ import kotlinx.coroutines.launch
 private enum class LibraryView { Grid, List }
 
 @Composable
+@Suppress("CyclomaticComplexMethod")
 fun LibraryScreen(
     onOpenPlayer: () -> Unit,
     state: LibraryStateHolder,
@@ -114,6 +115,7 @@ fun LibraryScreen(
     // (LocalContextGetResourceValueCall).
     val notFoundText = stringResource(R.string.lib_error_not_found)
     val noMediaPermissionText = stringResource(R.string.lib_error_no_permission)
+    val scanFailedText = stringResource(R.string.library_scan_failed)
 
     val picker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument(),
@@ -156,9 +158,13 @@ fun LibraryScreen(
         scope.launch {
             error = null
             try {
-                val found = MediaStoreScanner.refreshLibrary(context) { fullMediaAccess(context) }
-                if (!found && !silent) {
-                    error = notFoundText
+                val result = MediaStoreScanner.refreshLibrary(context) { fullMediaAccess(context) }
+                if (!silent) {
+                    error = when (result) {
+                        MediaStoreScanner.RefreshResult.FOUND -> null
+                        MediaStoreScanner.RefreshResult.EMPTY -> notFoundText
+                        MediaStoreScanner.RefreshResult.FAILED -> scanFailedText
+                    }
                 }
             } finally {
                 scanning = false

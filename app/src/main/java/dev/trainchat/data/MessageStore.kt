@@ -510,6 +510,17 @@ class EncryptedMessageStore internal constructor(
 
     @Synchronized
     @Suppress("TooGenericExceptionCaught") // Storage provider failures are reported through the outbox result.
+    override fun hasPendingDelete(roomId: String, messageId: String): Boolean? = try {
+        readPendingDelete(pendingDeleteFile(roomId, messageId)) != null
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (error: Exception) {
+        DiagnosticsLog.add("история: статус удаления неизвестен (${error.javaClass.simpleName})")
+        null
+    }
+
+    @Synchronized
+    @Suppress("TooGenericExceptionCaught") // Storage provider failures are reported through the outbox result.
     override fun completePendingDelete(intent: PendingDeleteIntent): Boolean = try {
         val target = pendingDeleteFile(intent.roomId, intent.messageId)
         val existing = readPendingDelete(target) ?: return true

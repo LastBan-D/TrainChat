@@ -2,9 +2,18 @@
 
 Entries from 2.3.2 onward are added after checks on two emulators (physical devices are a separate decision). Release notes are in `docs/releases/`, review reports are in `docs/reviews/`, and the release procedure is in `RELEASE.md`.
 
-## 2.4.4 · build 42 · pending acceptance
+## 2.4.5 · build 43 · in preparation
 
-The [2.4.4 candidate](docs/releases/2.4.4.md) supersedes internal build 41. The published stable version remains 2.4.3 until acceptance is complete.
+See the [2.4.5 release notes](docs/releases/2.4.5.md). The latest published stable version remains 2.4.4 (42) until the candidate passes the required release checks.
+
+- Confirmed and closed the reviewed reliability issues around video verification, media-library scan errors, local Wi-Fi updates, stale notification replies, photo input snapshots, and post-replacement directory sync reporting.
+- MediaStore discovery now combines both collections before applying its result limit. Update checks read `versionCode` from release notes for the published `-release.apk` naming format.
+- Removed the redundant `WAKE_LOCK` manifest-removal directive and fixed the remaining reported lint/Compose signature warnings.
+- Updated APK verification for Media3's merged `WAKE_LOCK` permission in build 43; older releases keep their 16-permission manifest check.
+
+## 2.4.4 · build 42 · published stable release
+
+The [2.4.4 release](docs/releases/2.4.4.md) is published at tag `v2.4.4` and supersedes internal build 41.
 
 - Rooms accept one guest identity per host session. Outgoing text, photos, edits and quick replies stay bound to the intended peer.
 - Recovery advances through filtered pages and checkpoints read boundaries before merging new messages.

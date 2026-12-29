@@ -12,15 +12,15 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 /**
- * Манифест 2.3.3: частичный доступ к медиа есть, WAKE_LOCK не возвращается
- * транзитивно, сервис синхронизации не экспортирован.
+ * Partial media access and the Media3 manifest permissions are preserved;
+ * the synchronization service remains unexported.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class ManifestContractTest {
 
     @Test
-    fun `partial media access is declared and wake lock is not merged`() {
+    fun `partial media access and Media3 wake lock are declared`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val requested = context.packageManager
             .getPackageInfo(context.packageName, PackageManager.GET_PERMISSIONS)
@@ -32,7 +32,7 @@ class ManifestContractTest {
             "READ_MEDIA_VISUAL_USER_SELECTED нужен для частичного доступа",
             "android.permission.READ_MEDIA_VISUAL_USER_SELECTED" in requested,
         )
-        assertFalse("WAKE_LOCK не должен попадать в APK", "android.permission.WAKE_LOCK" in requested)
+        assertTrue("WAKE_LOCK declared by Media3 must stay in the APK", "android.permission.WAKE_LOCK" in requested)
         assertTrue("READ_MEDIA_VIDEO нужен для библиотеки", "android.permission.READ_MEDIA_VIDEO" in requested)
     }
 

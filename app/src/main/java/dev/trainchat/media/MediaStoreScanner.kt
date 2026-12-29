@@ -12,13 +12,15 @@ import kotlinx.coroutines.withContext
 /** Сканирование видео через MediaStore. Не копирует файлы и не читает содержимое. */
 object MediaStoreScanner {
 
-    internal suspend fun refreshLibrary(context: Context, hasFullAccess: () -> Boolean): Boolean {
-        if (!mediaLibraryStore.awaitReady()) return false
+    internal enum class RefreshResult { FOUND, EMPTY, FAILED }
+
+    internal suspend fun refreshLibrary(context: Context, hasFullAccess: () -> Boolean): RefreshResult {
+        if (!mediaLibraryStore.awaitReady()) return RefreshResult.FAILED
         val hadFullAccess = hasFullAccess()
         val existing = mediaLibraryStore.movies.value.map { it.uri }
         val result = scanResult(context, tracked = if (hadFullAccess) existing.toSet() else emptySet())
         // Applying a failed scan can evict stored entries at the library size limit.
-        if (result.queryFailed) return false
+        if (result.queryFailed) return RefreshResult.FAILED
         val found = result.movies
         // Удаляем только MediaStore-записи после полного успешного обхода
         // обоих каталогов. Ошибка/отсутствие курсора и SAF-гранты не означают,
@@ -34,7 +36,7 @@ object MediaStoreScanner {
         }
         withContext(Dispatchers.IO) { mediaLibraryStore.reconcileScan(found, stale) }
         mediaLibraryStore.refreshAccessState()
-        return found.isNotEmpty()
+        return if (found.isNotEmpty()) RefreshResult.FOUND else RefreshResult.EMPTY
     }
 
     internal fun staleMediaStoreUris(
@@ -82,6 +84,7 @@ object MediaStoreScanner {
         )
 
         for (collection in collections) {
+            var collected = 0
             try {
                 val cursor = context.contentResolver.query(
                     collection,
@@ -104,11 +107,12 @@ object MediaStoreScanner {
                     val generationIndex = cursor.getColumnIndex(MediaStore.Video.Media.GENERATION_MODIFIED)
 
                     // Stream the remaining cursor windows only to reconcile existing library items.
-                    while ((found.size < limit || tracked.isNotEmpty()) && cursor.moveToNext()) {
+                    while ((collected < limit || tracked.isNotEmpty()) && cursor.moveToNext()) {
                         currentCoroutineContext().ensureActive()
                         val id = cursor.getLong(idIndex)
                         val uri = ContentUris.withAppendedId(collection, id)
-                        if (found.size >= limit && uri.toString() !in tracked) continue
+                        if (collected >= limit && uri.toString() !in tracked) continue
+                        collected++
                         val displayName = cursor.getString(nameIndex)
                         val name = resolveMovieName(context, displayName)
                         val size = cursor.getLong(sizeIndex).takeIf { it > 0 }
@@ -141,7 +145,11 @@ object MediaStoreScanner {
             }
         }
         val complete = !queryFailed && (tracked.isNotEmpty() || found.size < limit)
-        ScanResult(found, complete = complete, queryFailed = queryFailed)
+        val newest = found.sortedByDescending { it.addedAt }
+        val selected = newest.take(limit)
+        val selectedUris = selected.mapTo(mutableSetOf()) { it.uri }
+        val retained = newest.filter { it.uri in tracked && it.uri !in selectedUris }
+        ScanResult(selected + retained, complete = complete, queryFailed = queryFailed)
     }
 
     internal fun resolveMovieName(context: Context, name: String?): String = name?.takeIf(String::isNotBlank)

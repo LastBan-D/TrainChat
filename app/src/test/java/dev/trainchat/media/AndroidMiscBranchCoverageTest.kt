@@ -343,7 +343,7 @@ class AndroidMiscBranchCoverageTest {
     }
 
     @Test
-    fun `image compressor returns null when the second decode open fails or is absent`() {
+    fun `image compressor decodes one stable snapshot when the provider changes on a later open`() {
         val source = writeImage("decode-source.jpg", bitmapBytes(48, 24))
 
         val throwing = ImageProvider { call ->
@@ -351,13 +351,19 @@ class AndroidMiscBranchCoverageTest {
             source
         }
         registerProvider("test.image.decodefail", throwing)
-        assertNull(ImageCompressor.toBase64Jpeg(context, Uri.parse("content://test.image.decodefail/1")))
-        assertEquals(2, throwing.opens)
+        val firstSnapshot = decoded(ImageCompressor.toBase64Jpeg(context, Uri.parse("content://test.image.decodefail/1")))
+        assertEquals(48, firstSnapshot.width)
+        assertEquals(24, firstSnapshot.height)
+        firstSnapshot.recycle()
+        assertEquals(1, throwing.opens)
 
         val missing = ImageProvider { call -> if (call == 2) null else source }
         registerProvider("test.image.decodemissing", missing)
-        assertNull(ImageCompressor.toBase64Jpeg(context, Uri.parse("content://test.image.decodemissing/1")))
-        assertEquals(2, missing.opens)
+        val secondSnapshot = decoded(ImageCompressor.toBase64Jpeg(context, Uri.parse("content://test.image.decodemissing/1")))
+        assertEquals(48, secondSnapshot.width)
+        assertEquals(24, secondSnapshot.height)
+        secondSnapshot.recycle()
+        assertEquals(1, missing.opens)
     }
 
     @Test
