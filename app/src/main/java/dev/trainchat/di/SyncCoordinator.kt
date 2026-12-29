@@ -113,11 +113,7 @@ internal class SyncCoordinator(
         scope.launch {
             sync.commands.collect { command ->
                 val player = PlaybackController.peek() ?: return@collect
-                val allowed = if (connection.isHost) {
-                    command.senderId?.let { mediaAllowed(it, player) } == true
-                } else {
-                    mediaAllowed(player = player)
-                }
+                val allowed = connection.isHost && command.senderId?.let { mediaAllowed(it, player) } == true
                 if (!allowed) {
                     sync.invalidateRemoteAnchor()
                     restoreNormalSpeed(player)
@@ -381,3 +377,22 @@ internal fun applyRemoteCommand(action: PlaybackAction, apply: () -> Unit): Bool
     RemoteControlGuard.clear()
     DiagnosticsLog.addFailure("хост: команда $action не применена", error)
 }.isSuccess
+
+internal class MediaAdvertisement {
+    private var advertised = false
+
+    fun next(
+        ready: Boolean,
+        media: dev.trainchat.proto.MediaInfo?,
+        host: Boolean,
+        sender: String,
+    ): dev.trainchat.proto.MediaUpdate? {
+        if (!ready && !advertised) return null
+        advertised = ready
+        return dev.trainchat.proto.MediaUpdate(
+            media = media.takeIf { ready },
+            requestAnchor = ready && !host,
+            senderId = sender,
+        )
+    }
+}

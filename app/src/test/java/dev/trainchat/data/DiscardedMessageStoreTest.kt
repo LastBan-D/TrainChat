@@ -40,6 +40,34 @@ class DiscardedMessageStoreTest {
     }
 
     @Test
+    fun `bulk markers survive interrupted write and retry without rewriting existing ids`() {
+        val directory = folder.newFolder("bulk")
+        val delegate = RecordingCipher()
+        var calls = 0
+        val cipher = object : HistoryFileCipher by delegate {
+            override fun encryptArtifact(path: String, plain: ByteArray): ByteArray {
+                if (++calls == 101) throw java.io.IOException("storage full")
+                return delegate.encryptArtifact(path, plain)
+            }
+        }
+        val ids = List(1000) { "bulk-$it" }
+        val before = directory.usableSpace
+        val start = System.nanoTime()
+        val failure = runCatching { DiscardedMessageStore(directory, cipher).remember("room", ids) }
+        assertTrue(failure.exceptionOrNull() is java.io.IOException)
+        assertEquals(100, directory.listFiles()!!.size)
+        assertTrue(DiscardedMessageStore(directory, cipher).remember("room", ids))
+        val files = directory.listFiles()!!
+        val elapsed = (System.nanoTime() - start) / 1_000_000
+        val bytes = files.sumOf { it.length() }
+        println("Bulk markers: files=0->${files.size} bytes=$bytes free=$before->${directory.usableSpace} ms=$elapsed")
+        assertEquals(ids.size, files.size)
+        assertEquals(1001, calls)
+        val reopened = DiscardedMessageStore(directory, cipher)
+        assertTrue(ids.all { reopened.contains("room", it) == true })
+    }
+
+    @Test
     fun `many single deletes write only the new marker instead of a growing aggregate`() {
         val directory = folder.newFolder("history")
         val cipher = RecordingCipher()

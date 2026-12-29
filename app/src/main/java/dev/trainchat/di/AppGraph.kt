@@ -26,7 +26,6 @@ import dev.trainchat.media.ShaProbeGuard
 import dev.trainchat.media.mediaLibraryStore
 import dev.trainchat.notify.ChatNotificationCoordinator
 import dev.trainchat.notify.NotificationActionGateway
-import dev.trainchat.proto.MediaUpdate
 import dev.trainchat.service.ChatSyncService
 import dev.trainchat.sync.SyncEngine
 import dev.trainchat.util.bestEffort
@@ -167,7 +166,7 @@ class AppGraph internal constructor() {
 
         movieSelection.restoreLastMovie()
 
-        transport = SwitchableTransport(scope) { MovieSelectionStore.info.value }
+        transport = SwitchableTransport(scope, pairedRoom = true) { MovieSelectionStore.info.value }
         transport.configureLocal(deviceId, deviceName)
         val identity = AndroidKeyStoreDeviceIdentity
         chat = ChatRepository(
@@ -260,6 +259,7 @@ class AppGraph internal constructor() {
             powerSaving = { SettingsStore.powerSaving },
             playbackActiveProvider = { playbackIntent(PlaybackController.peek()) },
             localId = { deviceId },
+            commandContext = { Triple(currentSessionId(), MovieSelectionStore.contentGeneration.value, connection.status.value) },
             signCommand = { syncSigning.sign(it) },
         )
         syncCoordinator = SyncCoordinator(scope, connection, sync).also { it.start() }
@@ -323,6 +323,7 @@ class AppGraph internal constructor() {
         // A replacement at the same URI waits until the player has prepared the new
         // verified content generation before the room sees a matching fingerprint.
         scope.launch {
+            var advertisement = MediaAdvertisement()
             // Статус — пятый вход combine: медиа, подготовленное до Connected
             // (во время одобрения), публикуется при переходе в Connected, а не теряется.
             kotlinx.coroutines.flow.combine(
@@ -337,19 +338,13 @@ class AppGraph internal constructor() {
                 val readyToAdvertise = player != null &&
                     uri != null &&
                     PlaybackController.isPreparedFor(player, uri.toString(), generation)
-                if (readyToAdvertise && status == ConnectionStatus.Connected) {
-                    bestEffort {
-                        transport.send(
-                            syncSigning.sign(
-                                MediaUpdate(
-                                    media = info,
-                                    requestAnchor = !connection.isHost,
-                                    senderId = deviceId,
-                                ),
-                            ),
-                        )
-                    }
+                if (status != ConnectionStatus.Connected) {
+                    advertisement = MediaAdvertisement()
+                    return@collect
                 }
+                val update = advertisement.next(readyToAdvertise, info, connection.isHost, deviceId) ?: return@collect
+                if (!readyToAdvertise) sync.invalidateRemoteAnchor()
+                bestEffort { transport.send(syncSigning.sign(update)) }
             }
         }
 
@@ -527,10 +522,12 @@ class AppGraph internal constructor() {
         val inactive = status == ConnectionStatus.Idle ||
             status == ConnectionStatus.RoomClosed ||
             status == ConnectionStatus.Failed
+        val owner = if (initialized) connection.peer.value?.let(::peerQueueKey) else null
         if (!initialized ||
+            owner == null ||
             !dev.trainchat.notify.NotificationReplyContext.isCurrentProcess(
                 processToken,
-                notificationProcessToken,
+                "$notificationProcessToken|$owner",
             ) ||
             roomId.isBlank() ||
             !isCurrentNotificationSession(sessionInstanceId, currentSessionId(), inactive) ||
@@ -546,7 +543,10 @@ class AppGraph internal constructor() {
             // Не обрываем ожидание таймером: ранний onResult(false) при живом
             // send давал дубль после позднего успеха. Задача живёт до результата
             // и сама снимает только своё уведомление (см. dispatchNotificationReply).
-            val sent = runCatching { chat.sendInRoom(roomId, text) }.getOrNull()
+            val sent = runCatching {
+                if (connection.peer.value?.let(::peerQueueKey) != owner || currentSessionId() != sessionInstanceId) return@runCatching null
+                chat.sendInRoom(roomId, text)
+            }.getOrNull()
             onResult(sent != null && sent.status != dev.trainchat.chat.MessageStatus.Failed)
         }
     }

@@ -98,13 +98,15 @@ class MediaLibraryStoreBranchCoverageTest {
     }
 
     @Test
-    fun `invalid stored json yields an empty initialized library`() {
+    fun `invalid stored json fails without replacing the source`() {
         mediaLibraryStore.resetForTests()
         prefs.edit().putString("movies_json", "{not-json").commit()
 
         mediaLibraryStore.init(context)
 
-        assertTrue(mediaLibraryStore.loaded.value)
+        assertFalse(mediaLibraryStore.loaded.value)
+        assertTrue(mediaLibraryStore.loadState.value is MediaLibraryLoadState.Failed)
+        assertEquals("{not-json", prefs.getString("movies_json", null))
         assertTrue(mediaLibraryStore.movies.value.isEmpty())
     }
 

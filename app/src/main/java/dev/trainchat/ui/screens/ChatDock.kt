@@ -142,14 +142,13 @@ internal fun ChatDock(
         if (!ChatAutoscrollPolicy.shouldScroll(messages.size, editor.followBottom)) return@LaunchedEffect
         listState.animateScrollToItem(messages.lastIndex + if (showOlderHeader) 1 else 0)
     }
-    MarkReadWhenResumed(
-        messages = messages,
-        repository = repository,
-        visible = state == ChatDockState.Half || state == ChatDockState.Full,
-    )
-
     BoxWithConstraints(modifier = modifier) {
         val compact = maxHeight < 220.dp
+        MarkReadWhenResumed(
+            messages = messages,
+            repository = repository,
+            visible = !compact && (state == ChatDockState.Half || state == ChatDockState.Full),
+        )
         Surface(
             modifier = Modifier.fillMaxSize(),
             color = MaterialTheme.colorScheme.surface,
@@ -378,6 +377,10 @@ private fun DockEditor.DockComposer(connected: Boolean, hasNewer: Boolean, onOpe
                                 sendFailed = true
                             } else {
                                 if (draft == text) draft = ""
+                                if (sent.status == MessageStatus.Failed && compact) {
+                                    sendFailed = true
+                                    onOpenFull()
+                                }
                                 followBottom = true
                                 if (hasNewer) repository.openRecentHistory()
                             }

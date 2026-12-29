@@ -13,6 +13,7 @@ import dev.trainchat.transport.Link
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 
 internal class PeerClosedException(val reason: CloseReason) : Exception(reason.wireValue)
 
@@ -28,6 +29,7 @@ internal class GuestConnector(
         fun status(status: ConnectionStatus)
         fun onWifiFailure(error: WifiSetupException, failures: Int): Boolean
         fun onClosed(reason: CloseReason)
+        fun establishedAddress(address: String) = Unit
         fun closeChannel()
         fun fail(error: Throwable)
 
@@ -116,7 +118,12 @@ internal class GuestConnector(
                     } else {
                         lifecycle.status(ConnectionStatus.Searching)
                         DiagnosticsLog.add("гость: ищем хост по UDP")
-                        val found = discover(payload.port, payload.psk(), network)
+                        val found = try {
+                            discover(payload.port, payload.psk(), network)
+                        } catch (_: java.io.IOException) {
+                            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                            null
+                        }
                         if (found == null) {
                             failures++
                             // Следующий раунд — снова адрес из кода комнаты.
@@ -141,6 +148,7 @@ internal class GuestConnector(
                     // Recoverable failures are counted until a session actually succeeds;
                     // opening TCP or starting a handshake is not yet a usable session.
                     val closeReason = lifecycle.onConnected(link) {
+                        if (lifecycle.isCurrent() && !payload.hasWifi) lifecycle.establishedAddress(target)
                         failures = 0
                         retryPayloadAddress = false
                     }

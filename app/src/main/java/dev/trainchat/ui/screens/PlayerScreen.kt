@@ -370,17 +370,20 @@ internal fun PlayerLayout(
     chatPanel: @Composable (Modifier) -> Unit,
 ) {
     if (landscape) {
-        Row(modifier = Modifier.fillMaxSize().imePadding()) {
-            Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                videoPanel(Modifier.fillMaxSize())
-            }
-            if (inRoom && chatState != ChatDockState.Hidden) {
-                val chatWidth = when (chatState) {
-                    ChatDockState.Half -> 290.dp
-                    ChatDockState.Full -> 430.dp
-                    else -> 340.dp
+        BoxWithConstraints(Modifier.fillMaxSize().imePadding()) {
+            val available = maxWidth
+            Row(modifier = Modifier.fillMaxSize()) {
+                Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                    videoPanel(Modifier.fillMaxSize())
                 }
-                chatPanel(Modifier.width(chatWidth).fillMaxHeight())
+                if (inRoom && chatState != ChatDockState.Hidden) {
+                    val chatWidth = when (chatState) {
+                        ChatDockState.Half -> minOf(290.dp, available * 0.55f)
+                        ChatDockState.Full -> minOf(430.dp, available * 0.70f)
+                        else -> minOf(240.dp, available * 0.40f)
+                    }
+                    chatPanel(Modifier.width(chatWidth).fillMaxHeight())
+                }
             }
         }
     } else {

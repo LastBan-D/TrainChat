@@ -63,6 +63,8 @@ object PlaybackController {
     val submittedContent: StateFlow<PreparedContent?> = _submittedContent.asStateFlow()
 
     /** Content generation that reached readiness for the current player/item. */
+    internal var awaitingResumeHash = false
+
     private val _preparedContent = MutableStateFlow<PreparedContent?>(null)
     val preparedContent: StateFlow<PreparedContent?> = _preparedContent.asStateFlow()
 
@@ -145,6 +147,7 @@ object PlaybackController {
         lastSubmittedStartPositionMs = startPositionMs.coerceAtLeast(0L)
         if (startPositionMs > 0L) player.seekTo(startPositionMs)
         player.prepare()
+        awaitingResumeHash = startPositionMs == 0L && sha256 == null
         true
     }
 
@@ -220,6 +223,10 @@ object PlaybackController {
                     ),
                 )
             }
+        }
+
+        override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
+            if (instance === player && reason == Player.DISCONTINUITY_REASON_SEEK) awaitingResumeHash = false
         }
 
         override fun onPlayerError(error: PlaybackException) {
@@ -310,7 +317,7 @@ object PlaybackController {
             submittedIdentity ?: return
         }
         val duration = runCatching { player.duration }.getOrDefault(0L)
-        if (duration <= 0L) return
+        if (duration <= 0L || (awaitingResumeHash && identity.sha256 != null)) return
         val position = runCatching { player.currentPosition }.getOrDefault(-1L)
         if (position < 0L) return
         val save = if (position < duration - 5_000L) position else 0L

@@ -490,7 +490,17 @@ class EncryptedMessageStore internal constructor(
         val names = children.mapNotNull { child ->
             PENDING_DELETE_ARTIFACT.matchEntire(child.name)?.groupValues?.get(1)
         }.distinct()
-        names.mapNotNull { name -> readPendingDelete(File(directory, name)) }
+        val valid = names.mapNotNull { name ->
+            try {
+                readPendingDelete(File(directory, name))
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                DiagnosticsLog.add("история: пропущена повреждённая запись удаления (${error.javaClass.simpleName})")
+                null
+            }
+        }
+        valid.takeUnless { names.isNotEmpty() && it.isEmpty() }
     } catch (cancelled: CancellationException) {
         throw cancelled
     } catch (error: Exception) {

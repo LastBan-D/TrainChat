@@ -83,6 +83,22 @@ class ChatNotifierTest {
     }
 
     @Test
+    fun `turning off previews removes existing messaging style and extras`() {
+        dev.trainchat.data.SettingsStore.init(context)
+        ChatNotifier.setPreviewEnabled(context, true)
+        val rows = listOf(message("secret body", mine = false))
+        ChatNotifier.show(context, rows, "Guest", roomId = "room", processToken = "token")
+        val shown = shadowOf(manager).getAllNotifications().single()
+        assertNotNull(NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(shown))
+        ChatNotifier.setPreviewEnabled(context, false)
+        assertTrue(shadowOf(manager).getAllNotifications().isEmpty())
+        ChatNotifier.show(context, rows, "Guest", roomId = "room", processToken = "token")
+        val hidden = shadowOf(manager).getAllNotifications().single()
+        assertFalse(hidden.extras.toString().contains("secret body"))
+        assertEquals(null, NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(hidden))
+    }
+
+    @Test
     fun `cancel removes the notification`() {
         ChatNotifier.show(context, listOf(message("hello", mine = false)), "Гость", roomId = "room-1", processToken = "process-1")
         ChatNotifier.cancel(context)

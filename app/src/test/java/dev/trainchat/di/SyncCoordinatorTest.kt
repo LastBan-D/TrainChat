@@ -22,6 +22,23 @@ import org.robolectric.annotation.Config
 class SyncCoordinatorTest {
 
     @Test
+    fun `only one withdrawal between ready films and only guest requests an anchor`() {
+        for (host in listOf(true, false)) {
+            val state = MediaAdvertisement()
+            val a = MediaInfo(name = "A")
+            val b = MediaInfo(name = "B")
+            assertEquals(a, state.next(true, a, host, "local")?.media)
+            val withdrawn = checkNotNull(state.next(false, b, host, "local"))
+            assertNull(withdrawn.media)
+            assertFalse(withdrawn.requestAnchor)
+            assertNull(state.next(false, null, host, "local"))
+            val ready = checkNotNull(state.next(true, b, host, "local"))
+            assertEquals(b, ready.media)
+            assertEquals(!host, ready.requestAnchor)
+        }
+    }
+
+    @Test
     fun `failed command clears suppression for the next local seek`() {
         RemoteControlGuard.markRemoteChange(123L)
         assertFalse(applyRemoteCommand(PlaybackAction.SEEK) { error("player unavailable") })

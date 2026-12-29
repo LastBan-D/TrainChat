@@ -243,6 +243,9 @@ class ScreensStateBranchesTest {
             }
         }
         compose.onNodeWithText(str(R.string.common_clear)).performClick()
+        assertEquals(false, cleared)
+        compose.onNode(hasText(str(R.string.common_clear)) and hasAnyAncestor(isDialog())).performClick()
+        compose.waitForIdle()
         assertTrue("clear history callback must run", cleared)
 
         compose.onNodeWithText("Зал").performClick()

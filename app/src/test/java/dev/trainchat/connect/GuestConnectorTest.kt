@@ -170,7 +170,7 @@ class GuestConnectorTest {
             },
             discover = { _, _, _ ->
                 discoveryCalls++
-                null
+                throw java.io.IOException("temporary UDP failure")
             },
         )
         val payload = PairingPayload(

@@ -9,6 +9,8 @@ data class RoomIncomingEvent(val roomId: String?, val message: Message)
 
 /** Порт чата к активному транспорту комнаты. */
 interface RoomTransport {
+    fun soleRecipient(): String? = null
+    val requiresRecipient: Boolean get() = false
     val incoming: Flow<Message>
 
     /** Tagged by transports that can bind each decoded frame to a room. */

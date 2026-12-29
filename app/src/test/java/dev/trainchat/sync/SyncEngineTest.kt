@@ -495,6 +495,61 @@ class SyncEngineTest {
     }
 
     @Test
+    fun `audio safety pause survives reconnect and failed command until explicit play`() = runTest {
+        val transport = FakeTransport()
+        val engine = SyncEngine(transport, backgroundScope, { false })
+        engine.start()
+        engine.holdAudioPause()
+        engine.clearLocalPauseHold()
+        engine.stop()
+        engine.start()
+        transport.deliver(PlaybackAnchorMessage(positionMs = 100, hostTimeNanos = 100, playing = true))
+        runCurrent()
+        assertNull(engine.remoteAnchor.value)
+        engine.resumeAudio()
+        transport.deliver(PlaybackAnchorMessage(positionMs = 100, hostTimeNanos = 101, playing = true))
+        runCurrent()
+        assertNotNull(engine.remoteAnchor.value)
+    }
+
+    @Test
+    fun `commands stay ordered across delayed signing and expire on room change`() = runTest {
+        val transport = FakeTransport()
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        var room = "a"
+        val engine = SyncEngine(
+            transport,
+            backgroundScope,
+            { false },
+            commandContext = { room },
+            signCommand = {
+                if (it.action == PlaybackAction.PLAY) gate.await()
+                it
+            },
+        )
+        launch { engine.sendCommand(PlaybackAction.PLAY, 10) }
+        launch { engine.sendCommand(PlaybackAction.PAUSE, 11) }
+        runCurrent()
+        assertTrue(transport.sent.isEmpty())
+        gate.complete(Unit)
+        runCurrent()
+        val actions = transport.sent.filterIsInstance<PlaybackCommand>().map { it.action }
+        assertEquals(listOf(PlaybackAction.PLAY, PlaybackAction.PAUSE), actions)
+        val stale = SyncEngine(
+            transport,
+            backgroundScope,
+            { false },
+            commandContext = { room },
+            signCommand = {
+                room = "b"
+                it
+            },
+        )
+        assertFalse(stale.sendCommand(PlaybackAction.PLAY, 12))
+        assertEquals(2, transport.sent.size)
+    }
+
+    @Test
     fun `local pause hold ignores playing anchors until host confirms pause or user plays`() = runTest {
         var now = 4_000_000_000L
         val transport = FakeTransport()

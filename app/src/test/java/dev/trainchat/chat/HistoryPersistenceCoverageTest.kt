@@ -1466,12 +1466,10 @@ class HistoryPersistenceCoverageTest {
         val h = harness()
         try {
             h.store.pending = PendingChanges(messages = listOf(msg("p1")), deletedIds = setOf("d1"), markAllRead = true)
-            h.store.failUpsert = true
+            h.store.failMarkAllRead = true
             h.activate()
-            h.store.failUpsert = false
             assertTrue(h.persistence.isPendingMode())
 
-            h.store.failMarkAllRead = true
             h.persistence.flushNow()
             assertEquals(HistoryIssue.Save, h.persistence.issue.value)
             assertTrue(h.persistence.isPendingMode())

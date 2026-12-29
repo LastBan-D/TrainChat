@@ -1514,6 +1514,12 @@ internal class HistoryPersistence(
         // A room-wide read applies to rows already stored in the room, before the pending
         // overlay is written: records accepted after the read action must remain unread.
         var saved = !pending.markAllRead || markAllReadRecords(paged, room)
+        if (saved && pending.markAllRead) {
+            // Retire the room-wide operation before inserting later unread rows.
+            // A crash or failed cleanup can then replay only the original read set.
+            val checkpoint = pending.copy(markAllRead = false, messages = effectivePendingMessages(pending))
+            saved = savePendingSafe(messageStore, room, checkpoint)
+        }
         // Deferred merge: a duplicate created while the base record was not
         // reachable must not overwrite its completed photo or Read status, while
         // explicit upsert reactions remain authoritative (rolled-back keys disappear).

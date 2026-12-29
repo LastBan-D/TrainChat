@@ -251,6 +251,7 @@ internal class ChatInbox(
                 if (wire.imageBase64 != existing.imageBase64) return
                 // Дублю отвечаем сохранённым статусом: если прочтение уже было
                 // помечено, а его ack потерялся, retry собеседника восстановит Read.
+                if (!wire.senderKey.isNullOrBlank()) receivedThisSession.add(wire.id)
                 sendAck(
                     session,
                     wire.id,
@@ -260,6 +261,7 @@ internal class ChatInbox(
                 return
             }
             if (existing.imageBase64 != null) {
+                if (!wire.senderKey.isNullOrBlank()) receivedThisSession.add(wire.id)
                 sendAck(
                     session,
                     wire.id,

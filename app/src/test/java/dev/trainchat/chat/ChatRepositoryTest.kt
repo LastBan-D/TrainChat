@@ -8,6 +8,7 @@ import dev.trainchat.proto.ChatMessageWire
 import dev.trainchat.proto.Typing
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
@@ -35,6 +36,43 @@ class ChatRepositoryTest {
     @After
     fun restoreMain() {
         Dispatchers.resetMain()
+    }
+
+    @Test
+    fun `invalid photo metadata and wrong room do not create an outgoing record`() = runTest {
+        val transport = FakeTransport()
+        var room = "room"
+        val chat = ChatRepository(transport, backgroundScope, expectedRoom = { room })
+        chat.start()
+        chat.switchRoom(room)
+        runCurrent()
+        assertNull(chat.sendImage("QUJD", caption = "x".repeat(4097)))
+        assertNull(chat.sendImage("QUJD", replyTo = " "))
+        assertNull(chat.send("text", replyTo = " "))
+        room = "other"
+        assertNull(chat.sendImage("QUJD"))
+        assertFalse(chat.edit("missing", "new"))
+        assertTrue(chat.messages.value.isEmpty())
+        assertTrue(transport.sent.isEmpty())
+    }
+
+    @Test
+    fun `paired transport never broadcasts offline text photos or edits without an owner`() = runTest {
+        val transport = SwitchableTransport(backgroundScope, pairedRoom = true)
+        val chat = ChatRepository(
+            transport,
+            backgroundScope,
+            imageDispatcher = UnconfinedTestDispatcher(testScheduler),
+            imageValidator = { true },
+        )
+        chat.start()
+        chat.switchRoom("room")
+        runCurrent()
+        val text = checkNotNull(chat.send("private"))
+        assertEquals(MessageStatus.Failed, text.status)
+        assertFalse(chat.edit(text.id, "new"))
+        assertEquals(MessageStatus.Failed, chat.sendImage("QUJD")?.status)
+        assertEquals("private", chat.messages.value.first().text)
     }
 
     @Test
@@ -396,6 +434,65 @@ class ChatRepositoryTest {
 
         assertEquals(MessageStatus.Failed, result?.status)
         assertEquals(MessageStatus.Failed, repository.messages.value.single().status)
+    }
+
+    @Test
+    fun `new room recovers while old scan waits for a peer`() = runTest {
+        val transport = FakeTransport()
+        var owner = "a|key"
+        val chat = ChatRepository(transport, backgroundScope, currentPeerKey = { owner })
+        chat.start()
+        chat.switchRoom("a")
+        runCurrent()
+        transport.failNextSend = true
+        chat.send("A")
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        transport.sendGate = gate
+        val old = async { chat.retryFailed() }
+        runCurrent()
+        assertFalse(old.isCompleted)
+        owner = "b|key"
+        chat.switchRoom("b")
+        runCurrent()
+        transport.sendGate = null
+        transport.failNextSend = true
+        chat.send("B")
+        chat.retryFailed()
+        assertEquals(1, transport.sent.filterIsInstance<ChatMessageWire>().count { it.text == "B" })
+        gate.complete(Unit)
+        old.await()
+        assertEquals(1, transport.sent.filterIsInstance<ChatMessageWire>().count { it.text == "B" })
+    }
+
+    @Test
+    fun `a replacement peer receives no text edits or photo chunks during a delayed send`() = runTest {
+        val transport = FakeTransport()
+        var owner = "a|key"
+        val chat = ChatRepository(
+            transport,
+            backgroundScope,
+            currentPeerKey = { owner },
+            imageValidator = { true },
+            imageDispatcher = UnconfinedTestDispatcher(testScheduler),
+        )
+        chat.start()
+        chat.switchRoom("room")
+        runCurrent()
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        transport.sendGate = gate
+        val text = async { chat.send("private") }
+        val image = async { chat.sendImage("A".repeat(90_000)) }
+        runCurrent()
+        assertFalse(text.isCompleted)
+        assertFalse(image.isCompleted)
+        owner = "b|key"
+        gate.complete(Unit)
+        val sent = checkNotNull(text.await())
+        assertNotNull(image.await())
+        chat.edit(sent.id, "updated")
+        assertTrue(transport.sent.size >= 4)
+        assertEquals(transport.sent.size, transport.targets.size)
+        assertEquals(setOf("a|key"), transport.targets.toSet())
     }
 
     @Test

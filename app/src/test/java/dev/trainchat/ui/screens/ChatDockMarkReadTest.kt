@@ -1,12 +1,14 @@
 package dev.trainchat.ui.screens
 
 import android.content.Context
+import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import dev.trainchat.chat.ChatMessage
 import dev.trainchat.chat.ChatRepository
@@ -80,11 +82,13 @@ class ChatDockMarkReadTest {
     @Test
     fun `dock marks incoming read only when expanded and resumed`() {
         val dockState = mutableStateOf(ChatDockState.Peek)
+        val height = mutableStateOf(180.dp)
         composeTestRule.setContent {
             val messages by repository.messages.collectAsState()
             val unread by repository.unread.collectAsState()
             TrainChatTheme {
                 ChatDock(
+                    modifier = androidx.compose.ui.Modifier.height(height.value),
                     messages = messages,
                     unread = unread,
                     state = dockState.value,
@@ -99,6 +103,10 @@ class ChatDockMarkReadTest {
         assertEquals("peek dock must not mark messages read", 1, repository.unread.value)
 
         composeTestRule.runOnIdle { dockState.value = ChatDockState.Half }
+        composeTestRule.waitForIdle()
+        assertEquals(1, repository.unread.value)
+        assertEquals(false, transport.sentRead.isCompleted)
+        composeTestRule.runOnIdle { height.value = 300.dp }
         composeTestRule.waitForIdle()
         composeTestRule.waitUntil(timeoutMillis = 5_000) { repository.unread.value == 0 }
         assertEquals(0, repository.unread.value)

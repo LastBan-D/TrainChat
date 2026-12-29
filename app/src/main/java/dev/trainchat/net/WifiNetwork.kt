@@ -306,14 +306,20 @@ class WifiConnector(context: Context) {
     ): Network = suspendCancellableCoroutine { continuation ->
         val networkCallback = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
-                currentNetwork = network
-                available = true
-                if (continuation.isActive) continuation.resume(network)
+                synchronized(this@WifiConnector) {
+                    if (callback !== this || !continuation.isActive) return
+                    currentNetwork = network
+                    available = true
+                    continuation.resume(network)
+                }
             }
 
             override fun onUnavailable() {
-                available = false
-                currentNetwork = null
+                synchronized(this@WifiConnector) {
+                    if (callback !== this) return
+                    available = false
+                    currentNetwork = null
+                }
                 if (continuation.isActive) {
                     continuation.resumeWithException(
                         WifiSetupException(
@@ -325,18 +331,20 @@ class WifiConnector(context: Context) {
             }
 
             override fun onLost(network: Network) {
-                if (currentNetwork == network) {
-                    available = false
-                    currentNetwork = null
+                synchronized(this@WifiConnector) {
+                    if (callback === this && currentNetwork == network) {
+                        available = false
+                        currentNetwork = null
+                    }
                 }
             }
         }
 
-        callback = networkCallback
+        synchronized(this) { callback = networkCallback }
         runCatching { manager.requestNetwork(request, networkCallback, timeoutMs) }.onFailure { error ->
             if (error is Error) throw error
             if (error is SecurityException) {
-                callback = null
+                releaseIfOwner(networkCallback)
                 android.util.Log.e("TrainChatWifi", "requestNetwork denied (${error.javaClass.simpleName})")
                 if (continuation.isActive) {
                     continuation.resumeWithException(
@@ -348,7 +356,7 @@ class WifiConnector(context: Context) {
                     )
                 }
             } else {
-                callback = null
+                releaseIfOwner(networkCallback)
                 if (continuation.isActive) {
                     continuation.resumeWithException(
                         WifiSetupException("Не удалось запросить Wi-Fi сеть", error),
@@ -357,7 +365,7 @@ class WifiConnector(context: Context) {
             }
         }
 
-        continuation.invokeOnCancellation { release() }
+        continuation.invokeOnCancellation { releaseIfOwner(networkCallback) }
     }
 
     fun isAvailable(network: Network): Boolean = available && currentNetwork == network
@@ -378,6 +386,12 @@ class WifiConnector(context: Context) {
         return properties.dhcpServerAddress?.hostAddress
     }
 
+    @Synchronized
+    private fun releaseIfOwner(owner: ConnectivityManager.NetworkCallback) {
+        if (callback === owner) release()
+    }
+
+    @Synchronized
     fun release() {
         try {
             callback?.let { connectivityManager?.unregisterNetworkCallback(it) }

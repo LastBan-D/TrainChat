@@ -211,13 +211,14 @@ private fun playbackSettings(state: SettingsStateHolder): LazyListScope.() -> Un
         item { TcSectionHeader(stringResource(R.string.settings_section_notifications)) }
         item {
             Card(shape = RoundedCornerShape(18.dp)) {
+                val notificationContext = LocalContext.current
                 SettingRow(
                     title = stringResource(R.string.settings_show_text_title),
                     subtitle = stringResource(R.string.settings_show_text_subtitle),
                     checked = showText,
                     onCheckedChange = {
                         showText = it
-                        state.setShowTextInNotifications(it)
+                        dev.trainchat.notify.ChatNotifier.setPreviewEnabled(notificationContext, it)
                     },
                 )
             }
@@ -386,20 +387,7 @@ private fun SettingsDialogs(
     }
 
     if (confirmRooms) {
-        AlertDialog(
-            onDismissRequest = { dismiss() },
-            title = { Text(stringResource(R.string.dialog_clear_rooms_title)) },
-            text = { Text(stringResource(R.string.dialog_clear_rooms_message)) },
-            confirmButton = {
-                TextButton(onClick = {
-                    state.clearRooms()
-                    dismiss()
-                }) { Text(stringResource(R.string.common_clear)) }
-            },
-            dismissButton = {
-                TextButton(onClick = { dismiss() }) { Text(stringResource(R.string.common_cancel)) }
-            },
-        )
+        ClearRoomsDialog(state::clearRooms, dismiss)
     }
 
     if (confirmDisconnect) {
@@ -422,4 +410,22 @@ private fun SettingsDialogs(
 
 private fun showBrowserError(context: android.content.Context) {
     android.widget.Toast.makeText(context, R.string.settings_no_browser, android.widget.Toast.LENGTH_LONG).show()
+}
+
+@Composable
+internal fun ClearRoomsDialog(confirm: () -> Unit, dismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = { dismiss() },
+        title = { Text(stringResource(R.string.dialog_clear_rooms_title)) },
+        text = { Text(stringResource(R.string.dialog_clear_rooms_message)) },
+        confirmButton = {
+            TextButton(onClick = {
+                confirm()
+                dismiss()
+            }) { Text(stringResource(R.string.common_clear)) }
+        },
+        dismissButton = {
+            TextButton(onClick = { dismiss() }) { Text(stringResource(R.string.common_cancel)) }
+        },
+    )
 }

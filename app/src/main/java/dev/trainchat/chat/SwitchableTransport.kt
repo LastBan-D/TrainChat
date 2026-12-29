@@ -53,6 +53,7 @@ import kotlinx.coroutines.withContext
  */
 class SwitchableTransport(
     private val scope: CoroutineScope,
+    private val pairedRoom: Boolean = false,
     private val localMedia: (() -> MediaInfo?)? = null,
 ) : RoomTransport,
     ConnectionTransport,
@@ -101,6 +102,7 @@ class SwitchableTransport(
 
     @Volatile
     private var hostMode = false
+    private var pairedIdentity: Pair<String, String?>? = null
 
     @Volatile
     private var localId: String = ""
@@ -193,6 +195,8 @@ class SwitchableTransport(
         val raw = newSession.peer.value ?: return CloseReason.IdentityConflict
         val claimed = raw.id.trim()
         if (claimed.isEmpty() || claimed == localId) return CloseReason.IdentityConflict
+        val identity = claimed to raw.signingKey
+        if (pairedRoom && pairedIdentity != null && pairedIdentity != identity) return CloseReason.JoinRejected
         // A relay cannot re-sign another guest's frames. Check before evicting
         // a previous session so a rejected upgrade leaves the roster intact.
         val peers = roster.snapshot()
@@ -210,6 +214,7 @@ class SwitchableTransport(
                 scope.launch { it.session.close() }
             }
         }
+        if (pairedRoom) pairedIdentity = identity
         hostMode = true
         // ConnectionManager передаёт announce = false и публикует roster
         // после отправки Welcome: иначе RoomParticipants мог обогнать Welcome
@@ -232,6 +237,7 @@ class SwitchableTransport(
 
     @Synchronized
     override fun detach() {
+        pairedIdentity = null
         jobs.values.forEach { it.cancel() }
         jobs.clear()
         roster.clear()
@@ -263,6 +269,7 @@ class SwitchableTransport(
     /** Закрыть все живые сессии перед закрытием комнаты. */
     @Synchronized
     override fun closeAll() {
+        pairedIdentity = null
         val snapshot = roster.clear()
         jobs.values.forEach { it.cancel() }
         jobs.clear()
@@ -315,6 +322,10 @@ class SwitchableTransport(
         }
         if (targets.isNotEmpty()) sendToPeers(message, targets)
     }
+
+    override fun soleRecipient(): String? = roster.snapshot().singleOrNull()?.info?.let { "${it.id}|${it.signingKey}" }
+
+    override val requiresRecipient: Boolean get() = pairedRoom
 
     override suspend fun sendToPeer(message: Message, recipientKey: String) {
         val targets = roster.snapshot().filter { peer ->

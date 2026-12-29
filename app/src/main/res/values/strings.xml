@@ -326,7 +326,8 @@
     <string name="dialog_clear_history_title">Очистить историю?</string>
     <string name="dialog_clear_history_message">Все сохранённые истории чатов будут удалены с этого телефона безвозвратно.</string>
     <string name="dialog_clear_rooms_title">Очистить историю комнат?</string>
-    <string name="dialog_clear_rooms_message">Список недавних комнат будет удалён с этого телефона.</string>
+    <string name="dialog_clear_rooms_message">Недавние комнаты исчезнут с этого телефона. Вернуться в последнюю комнату из списка будет нельзя. Переписка сохранится.</string>
+    <string name="lib_storage_error">Не удалось загрузить или сохранить медиатеку. Повторите попытку.</string>
     <string name="dialog_disconnect_title">Отключиться?</string>
     <string name="dialog_disconnect_message">Комната закроется для всех участников.</string>
 

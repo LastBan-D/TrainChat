@@ -92,6 +92,33 @@ class MediaPreparationCoordinatorTest {
     }
 
     @Test
+    fun `late exact hash restores once without overwriting user seek`() = runTest {
+        val player = PlaybackController.get(context)
+        val uri = Uri.parse("content://test/late")
+        val sha = "a".repeat(64)
+        SettingsStore.setResumePosition(uri.toString(), 120_000L, "r", sha)
+        MediaPreparationCoordinator(
+            scope = backgroundScope,
+            isConnected = { false },
+            markPlayed = {},
+            resumePosition = { _, _ -> 0L },
+            saveResumePosition = { _, _, _ -> },
+            resumePositionFor = SettingsStore::resumePosition,
+            saveResumePositionFor = { _, _, _, _ -> },
+        ).start()
+        MovieSelectionStore.select(uri, "A", MediaInfo(name = "A"), "r")
+        runCurrent()
+        testScheduler.advanceTimeBy(11_000)
+        MovieSelectionStore.setInfo(MediaInfo(name = "A", sha256 = sha))
+        runCurrent()
+        assertEquals(120_000L, player.currentPosition)
+        player.seekTo(45_000L)
+        MovieSelectionStore.setInfo(MediaInfo(name = "renamed", sha256 = sha))
+        runCurrent()
+        assertEquals(45_000L, player.currentPosition)
+    }
+
+    @Test
     fun `sameRevisionReplacementStartsNewContentAtZero`() = runTest {
         val uri = Uri.parse("content://test/replaced-same-rev-${System.nanoTime()}")
         val revision = "d:100|g:1|s:16"

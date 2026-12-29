@@ -92,6 +92,8 @@ internal suspend fun bindPlaybackSyncEvents(
             val localCommand = reason == Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST ||
                 reason == Player.PLAY_WHEN_READY_CHANGE_REASON_REMOTE ||
                 audioInterruptionPause
+            if (audioInterruptionPause) sync.holdAudioPause()
+            if (playWhenReady && localCommand) sync.resumeAudio()
             if (connection.isHost) {
                 publishImmediately(player.currentPosition)
             } else if (

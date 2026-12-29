@@ -220,6 +220,7 @@ class ConnectionManager(
         roleOfSession = Role.HOST
         val attemptGeneration = generation
         job = scope.launch {
+            val attempt = coroutineContext[kotlinx.coroutines.Job]
             hostServer.run(
                 createHotspot,
                 restore,
@@ -250,6 +251,8 @@ class ConnectionManager(
 
                     override fun hotspotLost(error: WifiSetupException) {
                         if (!isCurrent()) return
+                        attempt?.cancel()
+                        _lastPayload.value = null
                         fail(error, attemptGeneration)
                     }
 
@@ -291,6 +294,10 @@ class ConnectionManager(
 
                     override fun status(status: ConnectionStatus) {
                         _status.value = status
+                    }
+
+                    override fun establishedAddress(address: String) {
+                        if (isCurrent() && !payload.hasWifi) _lastPayload.value = payload.copy(hostAddress = address)
                     }
 
                     override fun onWifiFailure(
@@ -613,8 +620,8 @@ class ConnectionManager(
                     }
                 }
             }
-            _status.value = ConnectionStatus.Connected
             onEstablished()
+            _status.value = ConnectionStatus.Connected
             if (isStillWanted()) saveSession(role, stage = "connected")
             DiagnosticsLog.add("соединение установлено")
 

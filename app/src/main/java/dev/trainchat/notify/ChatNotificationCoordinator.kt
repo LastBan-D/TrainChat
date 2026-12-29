@@ -40,6 +40,14 @@ class ChatNotificationCoordinator(
 
         scope.launch {
             repository.notificationMessages.collect { messages ->
+                val shown = lastNotifiedId
+                if (shown != null &&
+                    latestMessages.takeLast(5).any { old ->
+                        messages.none { it.id == old.id && it.text == old.text }
+                    }
+                ) {
+                    ChatNotifier.cancelIfCurrent(context, ChatNotifier.Instance(sessionInstanceId(), shown))
+                }
                 latestMessages = messages
                 val latest = latestIncoming()
                 if (latest == null && messages.none { it.id == lastNotifiedId && it.isUnreadIncoming }) {
@@ -87,7 +95,7 @@ class ChatNotificationCoordinator(
             messages,
             peerName = resolvePeerName(context, peerName()),
             roomId = repository.currentRoomId,
-            processToken = processToken,
+            processToken = replyToken(processToken, latest.senderId, latest.senderKey),
             sessionInstanceId = sessionInstanceId(),
         )
         if (shown) lastNotifiedId = latest.id
@@ -96,3 +104,8 @@ class ChatNotificationCoordinator(
 
 internal fun resolvePeerName(context: Context, name: String?): String = name?.takeIf(String::isNotBlank)
     ?: context.getString(dev.trainchat.R.string.common_peer)
+
+internal fun replyToken(process: String, sender: String?, key: String?): String {
+    if (sender.isNullOrBlank() || key.isNullOrBlank()) return process
+    return "$process|$sender|$key"
+}

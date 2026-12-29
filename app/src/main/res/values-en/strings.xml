@@ -300,7 +300,8 @@
     <string name="dialog_clear_history_title">Clear history?</string>
     <string name="dialog_clear_history_message">All saved chat histories will be permanently deleted from this phone.</string>
     <string name="dialog_clear_rooms_title">Clear room history?</string>
-    <string name="dialog_clear_rooms_message">The list of recent rooms will be deleted from this phone.</string>
+    <string name="dialog_clear_rooms_message">Recent rooms will be removed from this phone. You will no longer be able to resume the last session. Your messages will be kept.</string>
+    <string name="lib_storage_error">Could not load or save your library. Try again.</string>
     <string name="dialog_disconnect_title">Disconnect?</string>
     <string name="dialog_disconnect_message">The room will be closed to all participants.</string>
     <string name="dialog_join_request_title">Connect?</string>

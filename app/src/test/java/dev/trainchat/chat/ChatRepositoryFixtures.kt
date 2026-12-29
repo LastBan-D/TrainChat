@@ -16,6 +16,8 @@ internal class FakeTransport :
     override val incomingEvents = eventFlow.asSharedFlow()
 
     val sent = mutableListOf<Message>()
+    val targets = mutableListOf<String>()
+    var sendGate: CompletableDeferred<Unit>? = null
     var failNextSend = false
     var cancelNextSend = false
     var deleteEntered: CompletableDeferred<Unit>? = null
@@ -49,6 +51,8 @@ internal class FakeTransport :
     }
 
     override suspend fun sendToPeer(message: Message, recipientKey: String) {
+        sendGate?.await()
+        targets += recipientKey
         send(message)
     }
 }

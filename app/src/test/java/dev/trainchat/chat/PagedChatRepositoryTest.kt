@@ -1371,12 +1371,20 @@ class PagedChatRepositoryTest {
             val goodManifest = manifest.readBytes()
             manifest.writeBytes(byteArrayOf(1, 2, 3, 4))
             val store = EncryptedMessageStore(file = legacy, cipher = cipher, roomDirectory = root)
+            var rejected = false
+            val gated = object : PagedMessageStore by store {
+                override fun clearPending(roomId: String): Boolean {
+                    if (rejected) return store.clearPending(roomId)
+                    rejected = true
+                    return false
+                }
+            }
             val transport = TestTransport()
             val repository = ChatRepository(
                 transport = transport,
                 scope = backgroundScope,
                 clock = { 5_000L },
-                store = store,
+                store = gated,
                 isConnected = { true },
                 storageDispatcher = dispatcher,
             )
@@ -1403,6 +1411,9 @@ class PagedChatRepositoryTest {
             File(roomDir, "manifest.enc.bak").delete()
             manifest.writeBytes(goodManifest)
             repository.activateRoom()
+            runCurrent()
+            assertTrue(rejected)
+            repository.flushNow()
             runCurrent()
             assertNull(repository.historyIssue.value)
             assertEquals(1, repository.unread.value)
@@ -1936,6 +1947,133 @@ class PagedChatRepositoryTest {
         } finally {
             repoScope.cancel()
             shutdownAndWait(ioExecutor)
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test
+    fun `verified duplicate becomes eligible for immediate read after restart`() = runTest {
+        val dispatcher = installMainDispatcher()
+        try {
+            val store = EncryptedMessageStore(
+                file = File(folder.root, "history.enc"),
+                cipher = TestCipher(),
+                roomDirectory = File(folder.root, "chat-history"),
+            )
+            val saved = seedMessage("verified").copy(senderKey = "key", status = MessageStatus.Delivered)
+            assertTrue(store.save("room", listOf(saved)))
+            val transport = TestTransport()
+            val chat = ChatRepository(transport, backgroundScope, store = store, isConnected = { true }, storageDispatcher = dispatcher)
+            chat.start()
+            chat.switchRoom("room")
+            runCurrent()
+            transport.deliver(
+                ChatMessageWire(
+                    id = saved.id,
+                    senderId = saved.senderId,
+                    senderKey = "key",
+                    text = saved.text,
+                    sentAtMillis = saved.sentAtMillis,
+                ),
+            )
+            runCurrent()
+            chat.markRead()
+            runCurrent()
+            assertEquals(1, transport.sent.filterIsInstance<ChatAck>().count { it.id == saved.id && it.read })
+            chat.close()
+        } finally {
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test
+    fun `empty recovery pages before target is recovered for stored message after process restart`() = runTest {
+        val dispatcher = installMainDispatcher()
+        try {
+            val root = File(folder.root, "chat-history")
+            val legacy = File(folder.root, "history.enc")
+            val cipher = TestCipher()
+            val store = EncryptedMessageStore(file = legacy, cipher = cipher, roomDirectory = root)
+            val seeded = (0 until 120).map { index ->
+                if (index == 50) {
+                    seedMessage("m2").copy(
+                        sentAtMillis = 1_000L + index,
+                        status = MessageStatus.Read,
+                        senderKey = "peer-key",
+                    )
+                } else if (index < 50) {
+                    seedMessage("old$index").copy(sentAtMillis = 1_000L + index, senderId = null, status = MessageStatus.Read)
+                } else {
+                    seedMessage("m$index").copy(sentAtMillis = 1_000L + index)
+                }
+            }
+            assertTrue(store.save("room-a", seeded))
+            val transport = TestTransport()
+            val receiver = ChatRepository(
+                transport = transport,
+                scope = backgroundScope,
+                store = store,
+                isConnected = { true },
+                storageDispatcher = dispatcher,
+            )
+            receiver.start()
+            receiver.switchRoom("room-a")
+            runCurrent()
+            assertTrue("m2 must be outside the latest page", receiver.messages.value.none { it.id == "m2" })
+
+            receiver.resendReadReceipts()
+            runCurrent()
+            assertTrue(
+                "stored Read receipt outside the loaded page must be replayed",
+                transport.sent.filterIsInstance<ChatAck>().count { it.id == "m2" && it.read && it.to == "peer" } == 1,
+            )
+            receiver.close()
+
+            // Sender side: Delivered (not just Sent/Failed) is replayed so the receiver
+            // can answer with its stored Read state even after a process restart.
+            val senderStore = EncryptedMessageStore(file = legacy, cipher = cipher, roomDirectory = root)
+            val delivered = ChatMessage(
+                id = "mine-delivered",
+                text = "hello",
+                sentAtMillis = 1_000L,
+                isMine = true,
+                status = MessageStatus.Failed,
+                recipientKey = "peer|peer-key",
+            )
+            assertTrue(
+                senderStore.save(
+                    "room-b",
+                    (0 until 120).map { index ->
+                        if (index == 50) {
+                            delivered
+                        } else {
+                            delivered.copy(
+                                id = "r$index",
+                                sentAtMillis = 950L + index,
+                                status = MessageStatus.Read,
+                            )
+                        }
+                    },
+                ),
+            )
+            val senderTransport = TestTransport()
+            val sender = ChatRepository(
+                transport = senderTransport,
+                scope = backgroundScope,
+                store = senderStore,
+                isConnected = { true },
+                storageDispatcher = dispatcher,
+                currentPeerKey = { "peer|peer-key" },
+            )
+            sender.start()
+            sender.switchRoom("room-b")
+            runCurrent()
+            sender.retryFailed(sinceMillis = 0L)
+            runCurrent()
+            assertTrue(senderTransport.sent.count { it is ChatMessageWire && it.id == "mine-delivered" } == 1)
+            assertEquals(MessageStatus.Sent, senderStore.findById("room-b", "mine-delivered")?.status)
+            sender.close()
+        } finally {
             Dispatchers.resetMain()
         }
     }
@@ -2703,6 +2841,61 @@ class PagedChatRepositoryTest {
     }
 
     @Test(timeout = 15_000)
+    fun `delayedRetryFinishesBeforeDeleteAndReopen`() = runTest {
+        val dispatcher = installMainDispatcher()
+        try {
+            val root = File(folder.root, "chat-history")
+            val legacy = File(folder.root, "history.enc")
+            val cipher = TestCipher()
+            val store = EncryptedMessageStore(file = legacy, cipher = cipher, roomDirectory = root)
+            val own = ChatMessage(
+                id = "mine-1",
+                text = "delete me",
+                sentAtMillis = 1_000L,
+                isMine = true,
+                status = MessageStatus.Sent,
+                senderId = "local",
+                recipientKey = "guest|peer-key",
+            )
+            assertTrue(store.save("room-a", listOf(own)))
+            val transport = FakeTransport()
+            val gate = CompletableDeferred<Unit>()
+            transport.sendGate = gate
+            val repository = ChatRepository(
+                transport = transport,
+                scope = backgroundScope,
+                clock = { 5_000L },
+                store = store,
+                isConnected = { true },
+                storageDispatcher = dispatcher,
+                currentPeerKey = { "guest|peer-key" },
+            )
+            repository.start()
+            repository.switchRoom("room-a")
+            runCurrent()
+            assertEquals(listOf("mine-1"), repository.messages.value.map { it.id })
+
+            val retry = async { repository.retry("mine-1") }
+            runCurrent()
+            val delete = async { repository.delete("mine-1") }
+            runCurrent()
+            assertFalse(delete.isCompleted)
+            gate.complete(Unit)
+            runCurrent()
+            assertTrue(retry.await())
+            assertTrue(delete.await())
+            assertTrue(transport.sent.first() is ChatMessageWire)
+            assertTrue(transport.sent.last() is ChatDelete)
+            repository.close()
+            val fresh = EncryptedMessageStore(file = legacy, cipher = cipher, roomDirectory = root)
+            assertNull(fresh.findById("room-a", "mine-1"))
+            assertTrue(fresh.pendingDeleteIntents().orEmpty().isEmpty())
+        } finally {
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test(timeout = 15_000)
     fun `deleteOwnMessageDuringRoomSwitchStillRemovesOriginalRoomRecord`() = runTest {
         val dispatcher = installMainDispatcher()
         try {
@@ -2739,6 +2932,9 @@ class PagedChatRepositoryTest {
             runCurrent()
             assertTrue(transport.deleteEntered.isCompleted)
             assertFalse(deleting.isCompleted)
+            assertFalse(repository.retry("mine-1"))
+            assertFalse(repository.edit("mine-1", "late"))
+            assertTrue(transport.sent.isEmpty())
 
             repository.switchRoom("room-b")
             runCurrent()
@@ -2782,6 +2978,7 @@ class PagedChatRepositoryTest {
                 deleteEntered.complete(Unit)
                 deleteGate.await()
             }
+            if (message is ChatMessageWire) assertTrue(targeted)
             sent += message
         }
     }

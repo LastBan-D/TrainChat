@@ -652,7 +652,7 @@ private fun ChatEditor.ChatItem(message: ChatMessage, replied: ChatMessage?, tim
             copySensitiveClipboard(context, message.text)
             copiedText = message.text
         },
-        onEdit = if (message.isMine && message.imageBase64 == null) {
+        onEdit = if (message.isMine && message.imageBase64 == null && message.recipientKey != null) {
             {
                 if (editingId == null) savedDraft = draft
                 editPreview = message.text

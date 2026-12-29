@@ -188,8 +188,8 @@ fun AppNavHost() {
     // Защищённый маршрут (chat/watch/join/create), восстановленный системой
     // после kill процесса, не должен открываться без комнаты: либо один раз
     // восстанавливаем сохранённую сессию, либо уходим на Home.
-    LaunchedEffect(historyLoaded, currentRoute, connectionStatus) {
-        if (initialRouteHandled) return@LaunchedEffect
+    LaunchedEffect(historyLoaded, currentRoute, connectionStatus, openChatTick) {
+        if (openChatTick > 0 || initialRouteHandled) return@LaunchedEffect
         val action = decideInitialRoute(
             historyLoaded = historyLoaded,
             currentRoute = currentRoute,
@@ -214,7 +214,7 @@ fun AppNavHost() {
     // Переход в чат из уведомления: одноразовое событие. Без активной
     // комнаты не открываем пустой Chat; при сохранённой сессии сначала
     // восстанавливаем её и откроем чат после загрузки истории.
-    LaunchedEffect(openChatTick, historyLoaded, currentRoute, connectionStatus) {
+    LaunchedEffect(openChatTick, historyLoaded, currentRoute, connectionStatus, chatHistoryRoom) {
         if (openChatTick <= 0) return@LaunchedEffect
         val routeReady = historyLoaded && currentRoute != null
         val action = decideOpenChat(
@@ -224,11 +224,13 @@ fun AppNavHost() {
             status = connectionStatus,
         )
         if (action == OpenChatAction.WAIT_FOR_ROUTE) return@LaunchedEffect
+        initialRouteHandled = true
         appGraph.consumeOpenChat(openChatTick)
         when (action) {
             OpenChatAction.OPEN_CHAT -> navController.navigate(Routes.CHAT) { launchSingleTop = true }
             OpenChatAction.RESTORE_AND_OPEN -> {
                 appGraph.markPendingOpenChat(true)
+                if (restoreRequested) return@LaunchedEffect
                 val host = appGraph.restoreLastSession()
                 restoreRequested = true
                 if (currentRoute == Routes.HOME) {

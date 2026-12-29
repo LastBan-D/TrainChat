@@ -253,7 +253,7 @@ fun LibraryScreen(
             val scroll = if (empty) Modifier.verticalScroll(rememberScrollState()).padding(bottom = 16.dp) else Modifier
             Column(Modifier.fillMaxSize().then(scroll)) {
                 LibrarySearchField(query, { query = it }) { query = "" }
-                LibraryScanStatus(scanning, filtered.size, error, showMediaSettings, ::scanWithPermission, ::openMediaSettings)
+                LibraryStorageStatus(scanning, filtered.size, error, showMediaSettings, ::scanWithPermission, ::openMediaSettings)
                 if (empty) {
                     LibraryEmptyResults(query, shortViewport, { query = "" }, ::pickMovie)
                 } else {
@@ -588,6 +588,28 @@ private fun MovieResults(
             }
         }
     }
+}
+
+@Composable
+private fun LibraryStorageStatus(
+    scanning: Boolean,
+    count: Int,
+    error: String?,
+    settings: Boolean,
+    scan: () -> Unit,
+    open: () -> Unit,
+) {
+    val loadState by mediaLibraryStore.loadState.collectAsState()
+    val saveFailed by mediaLibraryStore.saveFailed.collectAsState()
+    val failed = loadState is dev.trainchat.media.MediaLibraryLoadState.Failed || saveFailed
+    LibraryScanStatus(
+        scanning,
+        count,
+        if (failed) stringResource(R.string.lib_storage_error) else error,
+        settings && !failed,
+        if (failed) mediaLibraryStore::retryLoad else scan,
+        open,
+    )
 }
 
 @Composable

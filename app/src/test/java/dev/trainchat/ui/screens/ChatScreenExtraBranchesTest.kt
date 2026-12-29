@@ -491,7 +491,8 @@ class ChatScreenExtraBranchesTest {
         var expected = ROOM
         val store = ChatUiPagedStore().apply {
             rooms[ROOM] = mutableListOf(
-                message("own-1", "Моё A", isMine = true, status = MessageStatus.Sent, sentAtMillis = 1_000L),
+                message("own-1", "Моё A", isMine = true, status = MessageStatus.Sent, sentAtMillis = 1_000L)
+                    .copy(recipientKey = "peer|key"),
                 message("in-1", "Чужое A", sentAtMillis = 2_000L),
             )
             rooms["room-b"] = mutableListOf(message("in-b", "Чужое B", sentAtMillis = 3_000L))

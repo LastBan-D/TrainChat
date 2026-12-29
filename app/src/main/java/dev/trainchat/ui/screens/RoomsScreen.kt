@@ -76,6 +76,8 @@ fun RoomsScreen(
 
     val recentRooms = remember(history) { buildRecentRoomRows(history) }
 
+    var confirmClear by remember { mutableStateOf(false) }
+    if (confirmClear) ClearRoomsDialog(state::clearHistory) { confirmClear = false }
     var confirmClose by remember { mutableStateOf(false) }
     var reconnectEntry by remember { mutableStateOf<UiRoomHistoryEntry?>(null) }
 
@@ -136,7 +138,7 @@ fun RoomsScreen(
                 title = stringResource(R.string.rooms_recent_title),
                 actionLabel = if (history.isNotEmpty()) stringResource(R.string.common_clear) else null,
                 onAction = if (history.isNotEmpty()) {
-                    state::clearHistory
+                    { confirmClear = true }
                 } else {
                     null
                 },

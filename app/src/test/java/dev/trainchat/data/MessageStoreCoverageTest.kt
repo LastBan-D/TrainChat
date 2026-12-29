@@ -437,6 +437,21 @@ class MessageStoreCoverageTest {
     }
 
     @Test
+    fun `corrupt delete does not block a verified operation in another room`() {
+        val store = store(boundedDir = roomDirectory)
+        val first = PendingDeleteIntent("room-a", "one", "peer", "room-a")
+        val second = PendingDeleteIntent("room-b", "two", "peer", "room-b")
+        assertTrue(store.rememberPendingDelete(first))
+        val bad = roomDirectory.listFiles()!!.single()
+        bad.writeBytes(byteArrayOf(1, 2, 3))
+        assertTrue(store.rememberPendingDelete(second))
+        assertEquals(listOf(second), store.pendingDeleteIntents())
+        assertTrue(store.completePendingDelete(second))
+        assertNull(store.pendingDeleteIntents())
+        assertTrue(roomDirectory.listFiles()!!.single().readBytes().contentEquals(byteArrayOf(1, 2, 3)))
+    }
+
+    @Test
     fun `delete outbox refuses to create entries under a regular file`() {
         val directory = folder.newFile("unavailable")
         val store = store(boundedDir = directory)

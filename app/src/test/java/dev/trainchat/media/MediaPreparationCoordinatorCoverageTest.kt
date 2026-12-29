@@ -144,7 +144,7 @@ class MediaPreparationCoordinatorCoverageTest {
         runCurrent()
 
         assertEquals("hash refinement must not resubmit", mediaId, PlaybackController.peek()?.currentMediaItem?.mediaId)
-        assertTrue("hash-only refinement must not migrate legacy slots", migrated.isEmpty())
+        assertEquals("only an exact lookup is allowed", listOf(false), migrated)
     }
 
     @Test

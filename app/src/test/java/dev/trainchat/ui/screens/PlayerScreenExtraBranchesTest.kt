@@ -206,9 +206,10 @@ class PlayerScreenExtraBranchesTest {
     @Test
     fun `landscape full chat allocates more width than half chat`() {
         val dockState = mutableStateOf(ChatDockState.Half)
+        val size = mutableStateOf(800 to 400)
         compose.setContent {
             TrainChatTheme {
-                Box(Modifier.width(800.dp).height(400.dp)) {
+                Box(Modifier.width(size.value.first.dp).height(size.value.second.dp)) {
                     PlayerLayout(
                         landscape = true,
                         inRoom = true,
@@ -220,13 +221,21 @@ class PlayerScreenExtraBranchesTest {
             }
         }
         compose.waitForIdle()
-        val halfVideoWidth = compose.onNodeWithTag("video-allocation").fetchSemanticsNode().boundsInRoot.width
-
-        compose.runOnIdle { dockState.value = ChatDockState.Full }
-        compose.waitForIdle()
-        val fullVideoWidth = compose.onNodeWithTag("video-allocation").fetchSemanticsNode().boundsInRoot.width
-
-        assertTrue("Full must reduce video width to make more room for chat", fullVideoWidth < halfVideoWidth)
+        for (window in listOf(400 to 300, 480 to 320, 800 to 400)) {
+            var previous = 0f
+            for (state in listOf(ChatDockState.Peek, ChatDockState.Half, ChatDockState.Full)) {
+                compose.runOnIdle {
+                    size.value = window
+                    dockState.value = state
+                }
+                compose.waitForIdle()
+                val video = compose.onNodeWithTag("video-allocation").fetchSemanticsNode().boundsInRoot.width
+                val chat = compose.onNodeWithTag("chat-allocation").fetchSemanticsNode().boundsInRoot.width
+                assertTrue("video visible at $window $state", video > 0f)
+                assertTrue("chat grows at $window $state", chat > previous)
+                previous = chat
+            }
+        }
     }
 
     @Test

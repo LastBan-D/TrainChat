@@ -144,6 +144,15 @@ class MediaLibraryStore internal constructor() {
         }
     }
 
+    @Synchronized
+    fun retryLoad() {
+        if (_loadState.value is MediaLibraryLoadState.Failed) initAsync(appContext, selectedGrantUri)
+        if (_saveFailed.value) persist()
+    }
+
+    private val _saveFailed = MutableStateFlow(false)
+    val saveFailed = _saveFailed.asStateFlow()
+
     suspend fun awaitReady(): Boolean = loadState.first {
         it is MediaLibraryLoadState.Ready || it is MediaLibraryLoadState.Failed
     } is MediaLibraryLoadState.Ready
@@ -162,6 +171,7 @@ class MediaLibraryStore internal constructor() {
         persistJob = null
         grantJob = null
         protectedGrants.clear()
+        _saveFailed.value = false
         persistedReads = null
         initialized = false
         _loadState.value = MediaLibraryLoadState.NotStarted
@@ -205,6 +215,7 @@ class MediaLibraryStore internal constructor() {
                     appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                         .commitChanges { putString(KEY, json.encodeToString(snapshot)) }
                 }.getOrDefault(false)
+                _saveFailed.value = !written
                 if (written) {
                     synchronized(this@MediaLibraryStore) {
                         val retained = snapshot.map { it.uri }.toSet()
@@ -222,7 +233,7 @@ class MediaLibraryStore internal constructor() {
         val raw = appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .getString(KEY, null)
         val stored = raw?.let {
-            runCatching { json.decodeFromString<List<LibraryMovie>>(it) }.getOrDefault(emptyList())
+            json.decodeFromString<List<LibraryMovie>>(it)
         } ?: emptyList()
         // Сливаем только записи с подтверждённым одинаковым содержимым.
         val deduped = stored.fold(emptyList<LibraryMovie>()) { acc, movie -> mergeInto(acc, movie) }
@@ -369,6 +380,7 @@ class MediaLibraryStore internal constructor() {
 
     /** A dropped entry releases its grant after the last selection or probe lets it go. */
     private fun commitMovies(movies: List<LibraryMovie>) {
+        if (_loadState.value is MediaLibraryLoadState.Failed) return
         val previousMovies = _movies.value
         val previous = previousMovies.map { it.uri }.toSet()
         val next = movies
@@ -565,7 +577,7 @@ class MediaLibraryStore internal constructor() {
             else -> new.addedAt
         }
         val lastPlayedAt = listOfNotNull(old.lastPlayedAt, new.lastPlayedAt).maxOrNull()
-        val uri = preferredUri(old.uri, new.uri)
+        val uri = accessibleUri(old, new)
         val revision = if (uri == old.uri) old.contentRevision else new.contentRevision
         val named = if (new.name.isBlank() || (new.fallbackName && old.name.isNotBlank())) old else new
         return LibraryMovie(
@@ -587,6 +599,12 @@ class MediaLibraryStore internal constructor() {
     }
 
     private fun isMediaStoreUri(uri: String): Boolean = uri.startsWith("content://media/")
+
+    private fun accessibleUri(old: LibraryMovie, new: LibraryMovie): String = when {
+        old.accessLost != new.accessLost -> if (old.accessLost) new.uri else old.uri
+        new.uri == selectedGrantUri && persistedReads?.contains(new.uri) == true -> new.uri
+        else -> preferredUri(old.uri, new.uri)
+    }
 
     private fun preferredUri(a: String, b: String): String = when {
         a == b -> a

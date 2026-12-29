@@ -23,6 +23,43 @@ import org.robolectric.annotation.Config
 @Config(sdk = [34])
 class ChatNotificationCoordinatorTest {
     @Test
+    fun `missing identity cannot produce a peer bound reply token`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        assertEquals(context.getString(dev.trainchat.R.string.common_peer), resolvePeerName(context, "  "))
+        for (missing in listOf(null, "", "  ")) {
+            assertEquals("process", replyToken("process", missing, "key"))
+            assertEquals("process", replyToken("process", "guest", missing))
+        }
+    }
+
+    @Test
+    fun `removing earlier text clears the notification even with the same latest id`() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val manager = shadowOf(context.getSystemService(NotificationManager::class.java))
+        val source = FakeChatNotificationState()
+        val coordinator = ChatNotificationCoordinator(context, source, backgroundScope, processToken = "proc")
+        coordinator.start()
+        coordinator.setAppVisible(false)
+        val latest = incomingMessage()
+        source.messages.value = listOf(latest.copy(id = "prior"), latest)
+        runCurrent()
+        assertEquals(1, manager.getAllNotifications().size)
+        coordinator.setAppVisible(true)
+        source.messages.value = listOf(latest)
+        runCurrent()
+        assertTrue(manager.getAllNotifications().isEmpty())
+    }
+
+    @Test
+    fun `reply identity follows the author even when host session stays open`() {
+        val token = replyToken("process", "A", "key")
+        assertEquals("process|A|key", token)
+        assertTrue(token != replyToken("process", "B", "key"))
+        assertTrue(token != replyToken("process", "A", "other"))
+        assertEquals(token, replyToken("process", "A", "key"))
+    }
+
+    @Test
     fun `only complete latest incoming notifies and replacing history cancels current alert`() = runTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val manager = shadowOf(context.getSystemService(NotificationManager::class.java))
@@ -75,6 +112,15 @@ class ChatNotificationCoordinatorTest {
         source.messages.value = listOf(incomingMessage())
         runCurrent()
         assertEquals("одинаковое сообщение не создаёт второе уведомление", 1, shadowOf(manager).getAllNotifications().size)
+
+        coordinator.setAppVisible(true)
+        source.messages.value = listOf(incomingMessage().copy(text = "edited"))
+        runCurrent()
+        assertTrue(shadowOf(manager).getAllNotifications().isEmpty())
+        source.messages.value = listOf(incomingMessage().copy(id = "next"))
+        source.latestReceivedId = "next"
+        coordinator.setAppVisible(false)
+        runCurrent()
 
         // Resuming the app does not dismiss an unread notification; only
         // reading the message (unread == 0) or ending the session cancels it.

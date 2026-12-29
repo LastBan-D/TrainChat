@@ -308,8 +308,9 @@ class ConnectionManagerTest {
             val hostKey = payload.hostSigningKey
             assertNotNull("QR v5 должен содержать ключ хоста", hostKey)
 
-            guestManager.joinAt(payload, "127.0.0.1")
+            guestManager.joinAt(payload.copy(hostAddress = "192.0.2.1"), "127.0.0.1")
             withTimeout(10_000) { guestManager.status.first { it == ConnectionStatus.Connected } }
+            assertEquals(payload, guestManager.lastPayload.value)
             val roomId = dev.trainchat.crypto.RoomId.signingIdOfPsk(payload.psk())
             assertEquals(hostKey, SettingsStore.pinnedHostKey(roomId))
 

@@ -7,6 +7,7 @@ import dev.trainchat.connect.ConnectionStatus
 import dev.trainchat.data.RoomHistoryRepository
 import dev.trainchat.sync.SyncEngine
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 internal class ConnectionObserver(
@@ -17,6 +18,7 @@ internal class ConnectionObserver(
     private val startService: (ConnectionStatus) -> Unit,
     private val stopService: () -> Unit,
 ) {
+    private var recovery: kotlinx.coroutines.Job? = null
     private var sessionStartedAtMillis = 0L
 
     fun start() {
@@ -30,6 +32,7 @@ internal class ConnectionObserver(
                     status = status,
                     now = System.currentTimeMillis(),
                 )
+                recovery?.cancel()
                 when (status) {
                     ConnectionStatus.Idle,
                     ConnectionStatus.RoomClosed,
@@ -43,6 +46,7 @@ internal class ConnectionObserver(
                         // История комнаты читается только после установки связи:
                         // чужой QR или неудачный join не должны её затирать.
                         startService(status)
+                        dev.trainchat.media.PlaybackController.awaitingResumeHash = false
                         sync.start()
                         connection.lastPayload.value?.takeIf { !it.hasWifi }?.let { payload ->
                             RoomHistoryRepository.rememberAsync(
@@ -56,7 +60,16 @@ internal class ConnectionObserver(
                         // следующей эмиссией статуса раньше старта корутины.
                         // Retry/resend стартуют после публикации истории этого поколения.
                         val since = sessionStartedAtMillis
-                        chat.activateRoomAndResume(sinceMillis = since)
+                        val target = connection.lastPayload.value?.let { dev.trainchat.crypto.RoomId.of(it) }
+                        val instance = connection.sessionInstanceId.value
+                        recovery = scope.launch {
+                            if (target != null) chat.historyRoom.first { it == target }
+                            if (connection.status.value == ConnectionStatus.Connected &&
+                                instance == connection.sessionInstanceId.value
+                            ) {
+                                chat.activateRoomAndResume(sinceMillis = since)
+                            }
+                        }
                     }
 
                     ConnectionStatus.StartingHotspot,
