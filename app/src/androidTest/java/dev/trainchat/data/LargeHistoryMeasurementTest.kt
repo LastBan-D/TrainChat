@@ -1,5 +1,6 @@
 package dev.trainchat.data
 
+import android.annotation.SuppressLint
 import android.content.ContextWrapper
 import android.graphics.Bitmap
 import android.os.Bundle
@@ -241,6 +242,7 @@ class LargeHistoryMeasurementTest {
         .digest(value.toByteArray(Charsets.UTF_8))
         .joinToString("") { "%02x".format(it) }
 
+    @SuppressLint("ExplicitGarbageCollection")
     private fun measureHistory(directory: File, messageCount: Int): JSONObject {
         val fixtureRoot = File(directory, "$messageCount-files")
         fixtureRoot.mkdirs()
@@ -263,6 +265,9 @@ class LargeHistoryMeasurementTest {
                     index++
                 }
                 check(writer.upsertMessages(roomId, batch)) { "bounded write failed at $index" }
+                // Reclaim transient JSON/cipher buffers between batches so the sampled
+                // peak reflects live storage memory rather than uncollected garbage.
+                Runtime.getRuntime().gc()
             }
             writeVerified = true
         }
