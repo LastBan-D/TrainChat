@@ -44,11 +44,11 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import dev.trainchat.R
-import dev.trainchat.di.appGraph
-import dev.trainchat.media.MovieSelectionStore
 import dev.trainchat.chat.ChatRepository
 import dev.trainchat.connect.ConnectionStatus
+import dev.trainchat.di.appGraph
 import dev.trainchat.di.startPlaybackService
+import dev.trainchat.media.MovieSelectionStore
 import dev.trainchat.media.PlaybackController
 import dev.trainchat.ui.player.PlaybackSyncBridge
 import dev.trainchat.ui.player.PlaybackTicker

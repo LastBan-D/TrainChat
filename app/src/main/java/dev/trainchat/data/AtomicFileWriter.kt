@@ -136,7 +136,9 @@ internal class AtomicFileWriter(
                     Os.close(descriptor)
                 }
             } catch (error: ErrnoException) {
-                if (error.errno != OsConstants.EINVAL && error.errno != OsConstants.EOPNOTSUPP &&
+                if (
+                    error.errno != OsConstants.EINVAL &&
+                    error.errno != OsConstants.EOPNOTSUPP &&
                     error.errno != OsConstants.ENOSYS
                 ) {
                     // The rename is already visible. Keep memory aligned with disk and record uncertain durability.

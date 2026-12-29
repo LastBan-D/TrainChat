@@ -72,8 +72,10 @@ interface PendingDeleteStore {
     /** null means the intent directory could not be read. */
     fun pendingDeleteIntents(): List<PendingDeleteIntent>?
 
-    fun hasPendingDelete(roomId: String, messageId: String): Boolean? =
-        pendingDeleteIntents()?.any { it.roomId == roomId && it.messageId == messageId }
+    fun hasPendingDelete(
+        roomId: String,
+        messageId: String,
+    ): Boolean? = pendingDeleteIntents()?.any { it.roomId == roomId && it.messageId == messageId }
 
     fun completePendingDelete(intent: PendingDeleteIntent): Boolean
 }

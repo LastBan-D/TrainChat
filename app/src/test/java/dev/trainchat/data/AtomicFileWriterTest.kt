@@ -1,7 +1,7 @@
 package dev.trainchat.data
 
-import java.nio.file.Files
 import java.io.IOException
+import java.nio.file.Files
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
