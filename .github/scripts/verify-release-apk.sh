@@ -125,6 +125,9 @@ android.permission.READ_MEDIA_VISUAL_USER_SELECTED
 dev.trainchat.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION
 EOF
 )
+if [ "$actual_code" -ge 43 ]; then
+  expected_permissions=$(printf '%s\n%s' "$expected_permissions" 'android.permission.WAKE_LOCK' | LC_ALL=C sort)
+fi
 if [ "$permissions" != "$expected_permissions" ]; then
   echo "Разрешения APK отличаются от утверждённого списка" >&2
   diff -u <(printf '%s\n' "$expected_permissions") <(printf '%s\n' "$permissions") >&2
@@ -135,6 +138,8 @@ size=$(wc -c <"$apk" | tr -d ' ')
 printf 'APK: %s\n' "$apk"
 printf 'versionCode=%s versionName=%s minSdk=31\n' "$actual_code" "$actual_name"
 printf 'certificate CN=%s SHA-256=%s\n' "$expected_cn" "$actual_digest"
-printf 'permissions=16 Android + 1 app permission\n'
+android_permission_count=16
+if [ "$actual_code" -ge 43 ]; then android_permission_count=17; fi
+printf 'permissions=%s Android + 1 app permission\n' "$android_permission_count"
 printf 'size=%s bytes\n' "$size"
 printf 'APK SHA-256=%s\n' "$apk_sha256"

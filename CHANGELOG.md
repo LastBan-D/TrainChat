@@ -9,6 +9,7 @@ See the [2.4.5 release notes](docs/releases/2.4.5.md). The latest published stab
 - Confirmed and closed the reviewed reliability issues around video verification, media-library scan errors, local Wi-Fi updates, stale notification replies, photo input snapshots, and post-replacement directory sync reporting.
 - MediaStore discovery now combines both collections before applying its result limit. Update checks read `versionCode` from release notes for the published `-release.apk` naming format.
 - Removed the redundant `WAKE_LOCK` manifest-removal directive and fixed the remaining reported lint/Compose signature warnings.
+- Updated APK verification for Media3's merged `WAKE_LOCK` permission in build 43; older releases keep their 16-permission manifest check.
 
 ## 2.4.4 · build 42 · published stable release
 

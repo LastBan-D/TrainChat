@@ -81,7 +81,7 @@ To update from 2.4.1, install the signed APK from the [latest GitHub release](ht
 
 ## Permissions
 
-The merged manifest requests 16 Android permissions and one app-specific signature permission for AndroidX receiver registration. The Android permissions cover local networking, user-initiated version checks, notifications, foreground services, QR scanning, and access to local videos. The source manifest explicitly removes the `WAKE_LOCK` permission contributed by Media3. [Source manifest](app/src/main/AndroidManifest.xml) · [Release APK verification](.github/scripts/verify-release-apk.sh)
+The 2.4.5 candidate's merged manifest requests 17 Android permissions and one app-specific signature permission for AndroidX receiver registration. The Android permissions cover local networking, user-initiated version checks, notifications, foreground services, QR scanning, access to local videos, and `WAKE_LOCK` declared by Media3. [Source manifest](app/src/main/AndroidManifest.xml) · [Release APK verification](.github/scripts/verify-release-apk.sh)
 
 ## Tests and build
 
