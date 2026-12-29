@@ -21,6 +21,7 @@ import dev.trainchat.connect.ConnectionStatus
 import dev.trainchat.crypto.PairingPayload
 import dev.trainchat.crypto.RoomId
 import dev.trainchat.di.appGraph
+import dev.trainchat.diag.DiagnosticsLog
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -82,17 +83,25 @@ class NotificationStaleReplyTest {
             assertNotEquals(a.room, b.room)
             assertNotEquals(a.sessionId, b.sessionId)
             send(oldRoomAction, "stale room")
-            send(notificationAction(b.room, oldToken, b.sessionId), "stale process")
+            send(notificationAction(b.room, currentReplyToken(oldToken), b.sessionId), "stale process")
             val missing = Intent(context, ReplyReceiver::class.java).apply {
                 addReply("missing context")
             }
             context.sendBroadcast(missing)
-            send(notificationAction(b.room, appGraph.notificationProcessToken, b.sessionId), "fresh reply")
+            send(notificationAction(b.room, currentReplyToken(), b.sessionId), "fresh reply")
             // A valid dispatch in Connected + chat-ready state writes to the active chat.
             val fresh = withTimeoutOrNull(15_000) {
                 appGraph.chat.messages.first { messages -> messages.any { it.text == "fresh reply" } }
             }
-            check(fresh != null) { "A fresh notification action did not write to the active chat" }
+            check(fresh != null) {
+                "A fresh notification action did not write to the active chat; " +
+                    "status=${appGraph.connection.status.value}, " +
+                    "room=${appGraph.chat.currentRoomId}, " +
+                    "chatReady=${appGraph.chat.isChatReady()}, " +
+                    "session=${appGraph.connection.sessionInstanceId.value}, " +
+                    "notification=${ChatNotifier.currentInstance()}, " +
+                    "diagnostics=${DiagnosticsLog.asText()}"
+            }
             delay(300)
             assertTrue(appGraph.chat.messages.value.none { it.text.startsWith("stale") || it.text == "missing context" })
             val stored = dev.trainchat.data.EncryptedMessageStore(context)
@@ -125,6 +134,11 @@ class NotificationStaleReplyTest {
     }
 
     private data class TestRoom(val room: String, val sessionId: String)
+
+    private fun currentReplyToken(processToken: String = appGraph.notificationProcessToken): String {
+        val peer = checkNotNull(appGraph.connection.peer.value) { "Test room has no connected peer" }
+        return replyToken(processToken, peer.id, peer.signingKey)
+    }
 
     private suspend fun awaitForeground() {
         withTimeout(10_000) {
