@@ -376,6 +376,8 @@ class LargeHistoryMeasurementTest {
     @Suppress("TooGenericExceptionCaught")
     private fun measure(operation: () -> Unit): Measurement {
         val initialPss = Debug.getPss()
+        var peakPss = initialPss
+        var peakDetails = ""
         // Count the boundary PSS readings too: a very short phase may finish
         // before the 25 ms sampler thread runs even once, and a single sample
         // would make minimum_phase_samples=2 flaky on device.
@@ -383,7 +385,14 @@ class LargeHistoryMeasurementTest {
         val sampler = thread(name = "l01-pss") {
             try {
                 while (!Thread.currentThread().isInterrupted) {
-                    samples.add(Debug.getPss())
+                    val sample = Debug.getPss()
+                    samples.add(sample)
+                    if (sample > peakPss) {
+                        peakPss = sample
+                        val memory = Debug.MemoryInfo()
+                        Debug.getMemoryInfo(memory)
+                        peakDetails = "dalvik=${memory.dalvikPss} native=${memory.nativePss} other=${memory.otherPss}"
+                    }
                     Thread.sleep(25)
                 }
             } catch (_: InterruptedException) {
@@ -409,6 +418,10 @@ class LargeHistoryMeasurementTest {
         val elapsed = (finished - started) / 1_000_000.0
         val finalPss = Debug.getPss()
         samples.add(finalPss)
+        InstrumentationRegistry.getInstrumentation().sendStatus(
+            0,
+            Bundle().apply { putString("trainchat_l01_memory_detail", "initial=$initialPss peak=$peakPss $peakDetails") },
+        )
         return Measurement(
             outcome = outcome,
             elapsedMs = elapsed,
