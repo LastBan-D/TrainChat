@@ -62,13 +62,15 @@ object ImageCompressor {
 
     private fun decodeSampled(snapshot: File, maxSide: Int): Bitmap? {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeFile(snapshot.path, bounds)
+        runCatching { BitmapFactory.decodeFile(snapshot.path, bounds) }.getOrNull() ?: return null
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
         if (bounds.outWidth > MAX_SOURCE_SIDE || bounds.outHeight > MAX_SOURCE_SIDE) return null
         if (bounds.outWidth.toLong() * bounds.outHeight > MAX_SOURCE_PIXELS) return null
 
         val sample = sampleSize(bounds.outWidth, bounds.outHeight, maxSide)
-        return BitmapFactory.decodeFile(snapshot.path, BitmapFactory.Options().apply { inSampleSize = sample })
+        return runCatching {
+            BitmapFactory.decodeFile(snapshot.path, BitmapFactory.Options().apply { inSampleSize = sample })
+        }.getOrNull()
     }
 
     private fun compress(snapshot: File, decoded: Bitmap, maxSide: Int, maxBytes: Int): String? {
