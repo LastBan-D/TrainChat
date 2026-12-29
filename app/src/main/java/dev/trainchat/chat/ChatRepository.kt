@@ -924,7 +924,7 @@ class ChatRepository(
         if (deleteOperationKey(room, id) in activeDeleteIntents) return true
         val outbox = store as? PendingDeleteStore ?: return false
         return withContext(storageDispatcher) {
-            outbox.pendingDeleteIntents()?.any { it.roomId == room && it.messageId == id } ?: true
+            outbox.hasPendingDelete(room, id) ?: true
         }
     }
 

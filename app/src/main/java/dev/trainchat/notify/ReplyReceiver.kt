@@ -33,6 +33,7 @@ class ReplyReceiver : BroadcastReceiver() {
             processToken = target.processToken,
             sessionInstanceId = target.sessionInstanceId,
             text = text,
+            notificationInstance = ChatNotifier.Instance(target.sessionInstanceId, target.latestMessageId),
             send = { sourceRoom, token, sessionId, reply, result ->
                 NotificationActionGateway.sendReply(sourceRoom, token, sessionId, reply, result)
             },
@@ -52,13 +53,14 @@ internal data class NotificationReplyTarget(
     val roomId: String,
     val processToken: String,
     val sessionInstanceId: String,
+    val latestMessageId: String? = null,
 )
 
 internal fun notificationReplyTarget(intent: Intent): NotificationReplyTarget? {
     val roomId = intent.getStringExtra(ChatNotifier.EXTRA_ROOM_ID)?.takeIf(String::isNotBlank) ?: return null
     val processToken = intent.getStringExtra(ChatNotifier.EXTRA_PROCESS_TOKEN)?.takeIf(String::isNotBlank) ?: return null
     val sessionId = intent.getStringExtra(ChatNotifier.EXTRA_SESSION_ID)?.takeIf(String::isNotBlank) ?: return null
-    return NotificationReplyTarget(roomId, processToken, sessionId)
+    return NotificationReplyTarget(roomId, processToken, sessionId, intent.getStringExtra(ChatNotifier.EXTRA_MESSAGE_ID))
 }
 
 internal fun notificationReplyText(intent: Intent): String? {
@@ -74,11 +76,9 @@ internal fun dispatchNotificationReply(
     sessionInstanceId: String?,
     text: String,
     send: (String, String, String?, String, (Boolean) -> Unit) -> Unit,
+    notificationInstance: ChatNotifier.Instance? = ChatNotifier.currentInstance(),
     finish: () -> Unit,
 ) {
-    // Capture which notification is being answered: a newer message shown
-    // while this reply is in flight must not be cancelled by this reply.
-    val notificationInstance = ChatNotifier.currentInstance()
     try {
         send(roomId, processToken, sessionInstanceId, text) { delivered ->
             // При ошибке уведомление оставляем: пользователь должен видеть,

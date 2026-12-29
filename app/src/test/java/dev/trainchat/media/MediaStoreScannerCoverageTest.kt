@@ -68,7 +68,7 @@ class MediaStoreScannerCoverageTest {
             ),
         )
         assertEquals(200, MediaStoreScanner.scan(context).size)
-        assertTrue(MediaStoreScanner.refreshLibrary(context) { true })
+        assertEquals(MediaStoreScanner.RefreshResult.FOUND, MediaStoreScanner.refreshLibrary(context) { true })
         val refreshed = mediaLibraryStore.movies.value
         assertTrue(refreshed.any { it.uri == present })
         assertTrue(refreshed.none { it.uri == missing })
@@ -120,9 +120,28 @@ class MediaStoreScannerCoverageTest {
 
         val limited = MediaStoreScanner.scan(context, limit = 2)
         assertEquals(2, limited.size)
-        assertTrue(MediaStoreScanner.refreshLibrary(context, { true }))
+        assertEquals(MediaStoreScanner.RefreshResult.FOUND, MediaStoreScanner.refreshLibrary(context, { true }))
         assertEquals(3, mediaLibraryStore.movies.value.size)
         assertTrue(mediaLibraryStore.movies.value.none { it.name == "old.mp4" })
+    }
+
+    @Test
+    fun `scan applies limit after merging both media collections by date`() = runBlocking {
+        provider.externalRows = listOf(
+            row(1L, "external-old.mp4", 1L, 1L, added = 1L),
+            row(2L, "external-new.mp4", 1L, 1L, added = 4L),
+        )
+        provider.internalRows = listOf(
+            row(3L, "internal-old.mp4", 1L, 1L, added = 2L),
+            row(4L, "internal-new.mp4", 1L, 1L, added = 3L),
+        )
+
+        val scanned = MediaStoreScanner.scan(context, limit = 3)
+
+        assertEquals(3, scanned.size)
+        assertTrue(scanned.any { it.name == "external-new.mp4" })
+        assertTrue(scanned.any { it.name == "internal-new.mp4" })
+        assertFalse(scanned.any { it.name == "external-old.mp4" })
     }
 
     @Test
@@ -132,12 +151,12 @@ class MediaStoreScannerCoverageTest {
         mediaLibraryStore.add(LibraryMovie(safUri, "kept.mp4", addedAt = 2))
         provider.failExternal = true
 
-        assertFalse(MediaStoreScanner.refreshLibrary(context, { true }))
+        assertEquals(MediaStoreScanner.RefreshResult.FAILED, MediaStoreScanner.refreshLibrary(context, { true }))
         assertEquals(2, mediaLibraryStore.movies.value.size)
 
         provider.failExternal = false
         provider.externalRows = listOf(row(5L, "fresh.mp4", 1_000L, 20L))
-        assertTrue(MediaStoreScanner.refreshLibrary(context, { true }))
+        assertEquals(MediaStoreScanner.RefreshResult.FOUND, MediaStoreScanner.refreshLibrary(context, { true }))
         assertEquals(
             setOf("${Media.EXTERNAL_CONTENT_URI}/5", safUri),
             mediaLibraryStore.movies.value.map { it.uri }.toSet(),

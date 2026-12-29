@@ -144,6 +144,24 @@ class ReplyReceiverBranchCoverageTest {
     }
 
     @Test
+    fun `reply action from an older message preserves the current notification`() {
+        showNotification()
+        val current = checkNotNull(ChatNotifier.currentInstance())
+        dispatchNotificationReply(
+            context = context,
+            roomId = "room-1",
+            processToken = "token-1",
+            sessionInstanceId = current.sessionInstanceId,
+            text = "hello",
+            notificationInstance = current.copy(latestMessageId = "older-message"),
+            send = { _, _, _, _, result -> result(true) },
+            finish = {},
+        )
+        assertEquals(current, ChatNotifier.currentInstance())
+        assertEquals(1, shadowOf(manager).getAllNotifications().size)
+    }
+
+    @Test
     fun `reply started without a tracked notification preserves a newly shown message`() {
         assertNull(ChatNotifier.currentInstance())
         var finished = 0

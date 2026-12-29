@@ -28,6 +28,13 @@ object MovieSelectionStore {
         _accessLost.value = true
     }
 
+    private val _verificationFailed = MutableStateFlow(false)
+    val verificationFailed: StateFlow<Boolean> = _verificationFailed.asStateFlow()
+
+    fun setVerificationFailed(value: Boolean) {
+        _verificationFailed.value = value
+    }
+
     /** Идёт чтение имени/параметров выбранного файла (индикатор в библиотеке). */
     private val _probing = MutableStateFlow(false)
     val probing: StateFlow<Boolean> = _probing.asStateFlow()
@@ -99,6 +106,7 @@ object MovieSelectionStore {
 
     fun select(uri: Uri, name: String?, info: MediaInfo? = null, contentRevision: String? = null) {
         _accessLost.value = false
+        _verificationFailed.value = false
         // Повторный выбор того же URI (например, тап по только что
         // добавленному фильму, пока ещё считается SHA) не начинает новый
         // выбор и не должен отменять идущий хеш.
@@ -145,6 +153,7 @@ object MovieSelectionStore {
     /** Сбросить текущий выбор фильма. */
     fun clear() {
         _accessLost.value = false
+        _verificationFailed.value = false
         _generation.value += 1
         // Clear the selected URI before bumping the content generation so a
         // synchronous collector never sees a transient "same URI, new content"

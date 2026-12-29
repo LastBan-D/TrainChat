@@ -1,6 +1,7 @@
 package dev.trainchat.data
 
 import java.nio.file.Files
+import java.io.IOException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -21,6 +22,22 @@ class AtomicFileWriterTest {
 
             assertTrue(writer.clear(target))
             assertEquals(listOf(directory, directory), synced)
+            assertFalse(target.exists())
+        } finally {
+            directory.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `directory sync failure does not report completed rename or delete as failed`() {
+        val directory = Files.createTempDirectory("atomic-writer-sync-failure").toFile()
+        try {
+            val target = directory.resolve("history.enc")
+            val writer = AtomicFileWriter(syncDirectory = { throw IOException("injected directory sync failure") })
+
+            assertTrue(writer.writeAtomic(target, byteArrayOf(4, 5, 6)))
+            assertTrue(target.exists())
+            assertTrue(writer.clear(target))
             assertFalse(target.exists())
         } finally {
             directory.deleteRecursively()

@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 
 /** Read-only view of local network availability used by the home hint. */
 data class LocalNetworkSnapshot(
@@ -29,7 +30,7 @@ fun readLocalNetwork(context: Context): LocalNetworkSnapshot {
     return LocalNetworkSnapshot(local, wifi)
 }
 
-/** Registers a default-network observer and returns its unregister action. */
+/** Registers an observer for local Wi-Fi and Ethernet and returns its unregister action. */
 fun observeLocalNetwork(
     context: Context,
     onChange: () -> Unit,
@@ -44,7 +45,11 @@ fun observeLocalNetwork(
         ) = onChange()
     }
     try {
-        manager?.registerDefaultNetworkCallback(callback)
+        val request = NetworkRequest.Builder()
+            .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+            .addTransportType(NetworkCapabilities.TRANSPORT_ETHERNET)
+            .build()
+        manager?.registerNetworkCallback(request, callback)
     } catch (_: Exception) {
         // мониторинг сети недоступен — подсказка останется статичной
     }

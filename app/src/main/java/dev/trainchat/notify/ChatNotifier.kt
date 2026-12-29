@@ -31,6 +31,8 @@ object ChatNotifier {
     const val EXTRA_PROCESS_TOKEN = "dev.trainchat.PROCESS_TOKEN"
     const val EXTRA_SESSION_ID = "dev.trainchat.SESSION_ID"
 
+    const val EXTRA_MESSAGE_ID = "dev.trainchat.NOTIFICATION_MESSAGE_ID"
+
     /** Identity of the currently shown message notification (session + newest incoming). */
     data class Instance(val sessionInstanceId: String?, val latestMessageId: String?)
 
@@ -39,6 +41,7 @@ object ChatNotifier {
 
     fun currentInstance(): Instance? = shown
 
+    @Synchronized
     fun show(
         context: Context,
         messages: List<ChatMessage>,
@@ -93,11 +96,13 @@ object ChatNotifier {
                             .appendPath(sourceRoom)
                             .appendPath(processToken)
                             .appendPath(sourceSession)
+                            .appendPath(latestIncomingId.orEmpty())
                             .build(),
                     )
                     .putExtra(EXTRA_ROOM_ID, sourceRoom)
                     .putExtra(EXTRA_PROCESS_TOKEN, processToken)
-                    .putExtra(EXTRA_SESSION_ID, sourceSession),
+                    .putExtra(EXTRA_SESSION_ID, sourceSession)
+                    .putExtra(EXTRA_MESSAGE_ID, latestIncomingId),
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE,
             )
             val replyLabel = context.getString(R.string.common_reply)
@@ -151,6 +156,7 @@ object ChatNotifier {
         if (!enabled) cancel(context)
     }
 
+    @Synchronized
     fun cancel(context: Context) {
         shown = null
         context.getSystemService(NotificationManager::class.java)
@@ -158,6 +164,7 @@ object ChatNotifier {
     }
 
     /** Cancels only when [expected] is still the shown notification (not a newer message). */
+    @Synchronized
     fun cancelIfCurrent(context: Context, expected: Instance?) {
         if (expected != null && shown == expected) cancel(context)
     }

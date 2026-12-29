@@ -75,11 +75,14 @@ internal class MovieSelectionCoordinator(
             if (!shaProbes.tryStart(key)) return@launch
             hashJob = coroutineContext.job
             try {
-                val sha = readSha(uri) ?: return@launch
+                if (isCurrent(uri, generation)) MovieSelectionStore.setVerificationFailed(false)
+                val sha = readSha(uri)
                 if (!isCurrent(uri, generation) || !shaProbes.isValid(key) || pickerProbeTokens.isActive(key)) return@launch
                 val latest = libraryMovie(key) ?: return@launch
                 if (latest.addedAt != movie.addedAt || latest.contentRevision != revision) return@launch
                 if (latest.sha256 != null && !force) return@launch
+                MovieSelectionStore.setVerificationFailed(sha == null)
+                if (sha == null) return@launch
                 mediaLibraryStore.upsertInfo(uri, null, MediaInfo(sha256 = sha), contentRevision = revision)
                 if (MovieSelectionStore.uri.value == uri) {
                     val current = MovieSelectionStore.info.value ?: MediaInfo()

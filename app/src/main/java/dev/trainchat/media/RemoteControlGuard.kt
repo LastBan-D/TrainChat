@@ -80,8 +80,7 @@ object RemoteControlGuard {
         return suppress
     }
 
-    /** Сброс состояния между тестами: в приложении окно подавления живёт до таймаута. */
-    @VisibleForTesting
+    /** Clears pending remote control suppression after the playback session ends. */
     fun clear() {
         playSuppressUntilNanos = 0L
         seekSuppressUntilNanos = 0L

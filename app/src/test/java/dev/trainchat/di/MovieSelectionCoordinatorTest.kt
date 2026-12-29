@@ -341,6 +341,29 @@ class MovieSelectionCoordinatorTest {
     }
 
     @Test
+    fun `failed video read is distinct and can be retried`() = runTest {
+        val file = folder.newFile("retry.mp4").apply { writeBytes(ByteArray(16) { 3 }) }
+        val uri = file.toUri()
+        mediaLibraryStore.add(LibraryMovie(uri.toString(), "Retry", sizeBytes = file.length()))
+        var reads = 0
+        val coordinator = MovieSelectionCoordinator(context, this, MovieProbeTokens(), ShaProbeGuard()) {
+            if (++reads == 1) null else "verified-after-retry"
+        }
+
+        MovieSelectionStore.select(uri, "Retry")
+        SettingsStore.movieUri = uri.toString()
+        coordinator.ensureMovieSha(uri)
+        runCurrent()
+        assertTrue(MovieSelectionStore.verificationFailed.value)
+        assertEquals(uri, MovieSelectionStore.uri.value)
+
+        coordinator.ensureMovieSha(uri, force = true)
+        runCurrent()
+        assertFalse(MovieSelectionStore.verificationFailed.value)
+        assertEquals("verified-after-retry", MovieSelectionStore.info.value?.sha256)
+    }
+
+    @Test
     fun `scan revision change invalidates selected hash and stale probe cannot restore it`() = runTest {
         val file = folder.newFile("a.mp4").apply { writeText("old") }
         val uri = file.toUri()

@@ -61,7 +61,9 @@ TrainChat supports Russian and English, with Russian as the fallback. On Android
 
 ## Release and maintenance
 
-The latest stable release is TrainChat 2.4.3 (build 40). Install TrainChat-2.4.3-release.apk over 2.4.1 or 2.4.2 to keep local data. [Release notes in Russian](docs/releases/2.4.3.md)
+The latest published stable release is TrainChat 2.4.4 (build 42). Install [TrainChat-2.4.4-release.apk](https://github.com/LastBan-D/TrainChat/releases/download/v2.4.4/TrainChat-2.4.4-release.apk) over the existing app on both phones to keep local history and settings. [Release notes](docs/releases/2.4.4.md)
+
+TrainChat 2.4.5 (build 43) is being prepared. Version 2.4.4 remains stable until the next release is published.
 
 [2.4.4 (42)](docs/releases/2.4.4.md) is in preparation. A room stays paired with its first guest until the host closes it.
 

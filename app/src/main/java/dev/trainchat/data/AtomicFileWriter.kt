@@ -1,7 +1,9 @@
 package dev.trainchat.data
 
+import android.system.ErrnoException
 import android.system.Os
 import android.system.OsConstants
+import dev.trainchat.diag.DiagnosticsLog
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -82,25 +84,40 @@ internal class AtomicFileWriter(
 
     private fun sibling(target: File, suffix: String): File = File(target.parentFile, target.name + suffix)
 
-    private fun move(from: File, to: File): Boolean = try {
-        rename(from, to).also { moved ->
-            if (moved) syncDirectory(to.parentFile ?: return@also)
+    private fun move(from: File, to: File): Boolean {
+        val moved = try {
+            rename(from, to)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            false
         }
+        // A directory sync happens after the namespace change. Its failure cannot
+        // turn a completed rename into a failed write and cause a blind retry.
+        if (moved) syncDirectorySafely(to.parentFile)
+        return moved
+    }
+
+    private fun remove(file: File): Boolean = try {
+        val existed = Files.exists(file.toPath())
+        val removed = Files.notExists(file.toPath()) || delete(file) || Files.notExists(file.toPath())
+        if (removed && existed) syncDirectorySafely(file.parentFile)
+        removed
     } catch (cancelled: CancellationException) {
         throw cancelled
     } catch (_: Exception) {
         false
     }
 
-    private fun remove(file: File): Boolean = try {
-        val existed = Files.exists(file.toPath())
-        val removed = Files.notExists(file.toPath()) || delete(file) || Files.notExists(file.toPath())
-        if (removed && existed) syncDirectory(file.parentFile ?: return true)
-        removed
-    } catch (cancelled: CancellationException) {
-        throw cancelled
-    } catch (_: Exception) {
-        false
+    private fun syncDirectorySafely(directory: File?) {
+        if (directory == null) return
+        try {
+            syncDirectory(directory)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            DiagnosticsLog.add("directory sync failed after filesystem change (${error.javaClass.simpleName})")
+        }
     }
 
     companion object {
@@ -111,19 +128,22 @@ internal class AtomicFileWriter(
 
         /** File contents are synced before rename; sync the directory entry too. */
         private fun fsyncDirectory(directory: File) {
-            // Some filesystems (and the Windows JVM test runner) refuse to
-            // open directory descriptors. The file itself was already fsynced.
-            runCatching {
-                val descriptor = Os.open(
-                    directory.absolutePath,
-                    OsConstants.O_RDONLY,
-                    0,
-                )
+            try {
+                val descriptor = Os.open(directory.absolutePath, OsConstants.O_RDONLY, 0) ?: return
                 try {
                     Os.fsync(descriptor)
                 } finally {
                     Os.close(descriptor)
                 }
+            } catch (error: ErrnoException) {
+                if (error.errno != OsConstants.EINVAL && error.errno != OsConstants.EOPNOTSUPP &&
+                    error.errno != OsConstants.ENOSYS
+                ) {
+                    // The rename is already visible. Keep memory aligned with disk and record uncertain durability.
+                    DiagnosticsLog.add("directory sync failed after filesystem change (errno ${error.errno})")
+                }
+            } catch (error: Exception) {
+                DiagnosticsLog.add("directory sync failed after filesystem change (${error.javaClass.simpleName})")
             }
         }
     }

@@ -356,11 +356,11 @@ class MediaLibraryStoreTest {
         val stored = mediaLibraryStore.movies.value
         val foundUri = "${Media.EXTERNAL_CONTENT_URI}/101"
         // The external query succeeds before the internal provider returns no cursor.
-        assertFalse(MediaStoreScanner.refreshLibrary(context) { true })
+        assertEquals(MediaStoreScanner.RefreshResult.FAILED, MediaStoreScanner.refreshLibrary(context) { true })
         assertEquals(stored, mediaLibraryStore.movies.value)
 
         provider.internalAvailable = true
-        assertTrue(MediaStoreScanner.refreshLibrary(context) { true })
+        assertEquals(MediaStoreScanner.RefreshResult.FOUND, MediaStoreScanner.refreshLibrary(context) { true })
         assertEquals(foundUri, mediaLibraryStore.movies.value.single().uri)
     }
 
@@ -375,11 +375,11 @@ class MediaLibraryStoreTest {
         val stored = LibraryMovie(mediaUri, "stored.mp4", addedAt = 1, sizeBytes = 20L)
         mediaLibraryStore.add(stored)
 
-        assertFalse(MediaStoreScanner.refreshLibrary(context) { fullAccess })
+        assertEquals(MediaStoreScanner.RefreshResult.EMPTY, MediaStoreScanner.refreshLibrary(context) { fullAccess })
         assertTrue(fullAccess)
         assertEquals(listOf(stored), mediaLibraryStore.movies.value)
 
-        assertFalse(MediaStoreScanner.refreshLibrary(context) { fullAccess })
+        assertEquals(MediaStoreScanner.RefreshResult.EMPTY, MediaStoreScanner.refreshLibrary(context) { fullAccess })
         assertTrue(mediaLibraryStore.movies.value.isEmpty())
     }
 

@@ -1,10 +1,16 @@
-# Published TrainChat 2.4.3 (40)
-
-**2.4.4 release decision (2026-12-29)** The owner approved local release verification for build 42. Hosted CI, CodeQL and Dependency Review are optional for this version. Use the local JVM, Python, locale, coverage, lint, ktlint, detekt, debug and R8 checks, review dependency changes and run API 31/36 instrumentation. The signed build record, upgrade runs, acceptance matrix and pre-tag manifest remain required. This decision takes precedence over hosted requirements below for 2.4.4.
-
-Installation instructions for the current stable release are in [the release notes](docs/releases/2.4.3.md). VersionCode 40 is already published. The 2.4.4 candidate uses versionCode 42 and supersedes internal build 41. Verify an upgrade from 2.4.3 (40) in each role on a clean pair in addition to the pinned baselines. The historical 2.4.2/38 examples below must not be used as current version or artifact values. Keep the pinned 2.4.1 and 2.3.3 upgrade fixtures and verify the published 2.4.2 build 39 separately.
-
 # TrainChat release procedure
+
+## Current release checklist
+
+Current candidate: **TrainChat 2.4.5 (versionCode 43)**. The latest published stable version is [2.4.4 (42)](https://github.com/LastBan-D/TrainChat/releases/tag/v2.4.4). Release from a clean PR merge to protected `master`; do not push directly to `master` or disable branch protection.
+
+1. Keep signing properties and the production key outside the checkout at `%USERPROFILE%\.trainchat\secrets\`. Verify the configured certificate fingerprint against the prior stable release.
+2. Run the required JVM and Python suites, locale check, six-counter coverage gate, lint, ktlint, detekt, debug and instrumentation builds, and release build checks. The coverage and CI commands are listed below.
+3. Use disposable API 31 and API 36 AVDs. Run both upgrade orders from 2.4.4, the required pinned legacy baselines, all acceptance matrix rows, and the policy-required 30-minute signed soak on the same candidate commit and APK. Record any environment limitation rather than claiming an unrun check.
+4. Create and validate the isolated signed build record and pre-tag manifest from the clean final commit. Tag only the accepted `master` merge commit.
+5. Publish `TrainChat-2.4.5-release.apk` with concise notes. Re-download it and compare SHA-256, verify package/version/signature, and confirm the release tag points to the accepted commit. Preserve user data by installing over the existing app.
+
+The detailed commands and acceptance tooling remain below. Version-specific 2.4.2 exceptions and prior decisions are retained as history and do not override this checklist.
 
 The [implementation plan](PLAN.md) records the open work and its release criteria. Run the commands in PowerShell from the repository root. Run Gradle tasks one at a time and check each exit status.
 

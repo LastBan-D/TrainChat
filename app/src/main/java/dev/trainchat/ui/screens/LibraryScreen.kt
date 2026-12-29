@@ -156,9 +156,13 @@ fun LibraryScreen(
         scope.launch {
             error = null
             try {
-                val found = MediaStoreScanner.refreshLibrary(context) { fullMediaAccess(context) }
-                if (!found && !silent) {
-                    error = notFoundText
+                val result = MediaStoreScanner.refreshLibrary(context) { fullMediaAccess(context) }
+                if (!silent) {
+                    error = when (result) {
+                        MediaStoreScanner.RefreshResult.FOUND -> null
+                        MediaStoreScanner.RefreshResult.EMPTY -> notFoundText
+                        MediaStoreScanner.RefreshResult.FAILED -> context.getString(R.string.library_scan_failed)
+                    }
                 }
             } finally {
                 scanning = false

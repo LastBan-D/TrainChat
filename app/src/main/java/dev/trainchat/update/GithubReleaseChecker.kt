@@ -79,10 +79,16 @@ object GithubReleaseChecker {
         require(parseVersion(tag) != null)
         val version = tag.removePrefix("v")
         val pattern = Regex("""TrainChat-${Regex.escape(version)}-build(\d+)\.apk""")
-        val build = objectValue["assets"]?.jsonArray?.mapNotNull { asset ->
+        val assetBuild = objectValue["assets"]?.jsonArray?.mapNotNull { asset ->
             val name = asset.jsonObject["name"]?.jsonPrimitive?.content.orEmpty()
             pattern.matchEntire(name)?.groupValues?.get(1)?.toIntOrNull()
         }?.maxOrNull()
+        // Published assets use TrainChat-<version>-release.apk. Same-tag
+        // rebuilds are distinguished by the versionCode in release notes.
+        val releaseBuild = objectValue["body"]?.jsonPrimitive?.content
+            ?.let { Regex("""(?im)^versionCode\s*[:=]?\s*(\d+)\s*$""").find(it) }
+            ?.groupValues?.get(1)?.toIntOrNull()
+        val build = assetBuild ?: releaseBuild
         GithubRelease(version, url, build)
     }.getOrNull()
 

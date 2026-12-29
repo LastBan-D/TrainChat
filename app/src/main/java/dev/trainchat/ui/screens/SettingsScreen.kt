@@ -18,13 +18,13 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderState
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -173,7 +173,13 @@ private fun SettingRow(
 
 @Composable
 private fun playbackSettings(state: SettingsStateHolder): LazyListScope.() -> Unit {
-    var audioOffset by remember { mutableLongStateOf(state.audioOffsetMs) }
+    val audioOffset = remember {
+        SliderState(
+            state.audioOffsetMs.toFloat(),
+            0,
+            -500f..500f,
+        )
+    }
     var showText by remember { mutableStateOf(state.showTextInNotifications) }
     var keepAwake by remember { mutableStateOf(state.keepScreenOnInPlayer) }
     var powerSaving by remember { mutableStateOf(state.powerSaving) }
@@ -186,18 +192,17 @@ private fun playbackSettings(state: SettingsStateHolder): LazyListScope.() -> Un
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(stringResource(R.string.settings_audio_offset_title), modifier = Modifier.weight(1f))
                         Text(
-                            text = stringResource(R.string.format_milliseconds, audioOffset),
+                            text = stringResource(R.string.format_milliseconds, audioOffset.value.toLong()),
                             style = MaterialTheme.typography.labelLarge,
                             color = MaterialTheme.colorScheme.primary,
                         )
                     }
                     Slider(
-                        value = audioOffset.toFloat(),
-                        onValueChange = { audioOffset = it.toLong() },
+                        state = audioOffset,
+                        onValueChange = { audioOffset.value = it },
                         onValueChangeFinished = {
-                            state.setAudioOffset(audioOffset)
+                            state.setAudioOffset(audioOffset.value.toLong())
                         },
-                        valueRange = -500f..500f,
                     )
                     Text(
                         text = stringResource(R.string.settings_audio_offset_hint),

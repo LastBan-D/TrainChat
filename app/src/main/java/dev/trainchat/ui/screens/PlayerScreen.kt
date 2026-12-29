@@ -44,6 +44,8 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import dev.trainchat.R
+import dev.trainchat.di.appGraph
+import dev.trainchat.media.MovieSelectionStore
 import dev.trainchat.chat.ChatRepository
 import dev.trainchat.connect.ConnectionStatus
 import dev.trainchat.di.startPlaybackService
@@ -105,6 +107,7 @@ fun PlayerScreen(
     // Any missing side or incomplete metadata means synchronization is not
     // allowed; do not claim «In sync» just because one side is still null.
     val mediaInsufficient = mediaCompatibility == dev.trainchat.proto.MediaCompatibility.InsufficientMetadata
+    val verificationFailed by MovieSelectionStore.verificationFailed.collectAsState()
     val mismatchLabel = mismatchLabel(mediaMismatch, peer?.media?.name)
 
     var menuVisible by remember { mutableStateOf(false) }
@@ -167,7 +170,7 @@ fun PlayerScreen(
             isHost = state.connection.isHost,
             unread = unread,
             mismatchLabel = mismatchLabel,
-            playerError = playerError,
+            playerError = playerError ?: if (verificationFailed) stringResource(R.string.player_verification_failed) else null,
             ticker = playbackTicker,
             controlsVisible = controlsVisible,
             landscape = landscape || fullscreen,
@@ -187,9 +190,13 @@ fun PlayerScreen(
             onScrub = { controlInteraction++ },
             onOpenLibrary = onOpenLibrary,
             onRetryError = {
-                playerError = null
-                if (!PlaybackController.retry(player)) player.prepare()
-                player.play()
+                if (playerError == null && verificationFailed) {
+                    MovieSelectionStore.uri.value?.let(appGraph::ensureMovieSha)
+                } else {
+                    playerError = null
+                    if (!PlaybackController.retry(player)) player.prepare()
+                    player.play()
+                }
             },
             onBack = handleBack,
             onMenu = {
