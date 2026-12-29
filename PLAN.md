@@ -1,5 +1,7 @@
 # Release status and historical plan
 
+**2.4.4 release decision (2026-12-29)** The owner approved local release verification for build 42. Hosted CI, CodeQL and Dependency Review are optional for this version. Use the local JVM, Python, locale, coverage, lint, ktlint, detekt, debug and R8 checks, review dependency changes and run API 31/36 instrumentation. The signed build record, upgrade runs, acceptance matrix and pre-tag manifest remain required. This decision takes precedence over hosted requirements below for 2.4.4.
+
 **Current status (2026-12-29)** TrainChat 2.4.3 (40) remains the published stable release. TrainChat 2.4.4 (42) is in preparation on `fix/build-41`. Build 41 was internal. Publication requires the current checks in [RELEASE.md](RELEASE.md). The 2.4.2 exceptions below are historical.
 
 Published 2.4.3 maintenance scope and installation instructions are in [the release notes](docs/releases/2.4.3.md). The historical 2.4.2 plan and its versionCode 38 examples below are retained as evidence, not instructions for the current branch or a future release. Keep the pinned 2.4.1 and 2.3.3 upgrade fixtures; verify the published 2.4.2 build 39 separately when running historical 2.4.2 acceptance.
