@@ -94,4 +94,18 @@ class ChatSyncServiceStatusCoverageTest {
         assertTrue(startForegroundOrStop(start = { called = true }, stop = { error("must not stop") }))
         assertTrue(called)
     }
+
+    @Test
+    fun `start and stop helpers target the foreground service`() {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+
+        ChatSyncService.start(context, ConnectionStatus.Connected, "session-coverage")
+        val start = shadowOf(context as android.app.Application).nextStartedService
+        assertEquals(ChatSyncService::class.java.name, start?.component?.className)
+        assertEquals(ConnectionStatus.Connected.name, start?.getStringExtra(ChatSyncService.EXTRA_STATUS))
+        assertEquals("session-coverage", start?.getStringExtra(SessionActionReceiver.EXTRA_SESSION_ID))
+
+        ChatSyncService.stop(context)
+        assertEquals(ChatSyncService::class.java.name, shadowOf(context).nextStoppedService?.component?.className)
+    }
 }

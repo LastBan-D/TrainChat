@@ -200,7 +200,9 @@ class NotificationStaleReplyTest {
         }
         ChatNotifier.show(
             context,
-            listOf(ChatMessage("fixture", "fixture", 1L, false, MessageStatus.Delivered)),
+            appGraph.chat.messages.value.ifEmpty {
+                listOf(ChatMessage("fixture", "fixture", 1L, false, MessageStatus.Delivered))
+            },
             "Peer",
             roomId = room,
             processToken = token,
