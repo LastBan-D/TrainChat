@@ -1,6 +1,6 @@
 # Release status and historical plan
 
-**Current status (2026-12-28):** TrainChat 2.4.3 (versionCode 40) is the published stable release. The active repair branch `fix/build-41` uses versionCode 41 as an internal, unpublished work build; it is not an approved release candidate. No next release version or publication is authorized here. The sections below preserve the historical 2.4.2 acceptance plan and evidence; their versionCode 38 examples are not current release instructions.
+**Current status (2026-12-29)** TrainChat 2.4.3 (40) remains the published stable release. TrainChat 2.4.4 (42) is in preparation on `fix/build-41`. Build 41 was internal. Publication requires the current checks in [RELEASE.md](RELEASE.md). The 2.4.2 exceptions below are historical.
 
 Published 2.4.3 maintenance scope and installation instructions are in [the release notes](docs/releases/2.4.3.md). The historical 2.4.2 plan and its versionCode 38 examples below are retained as evidence, not instructions for the current branch or a future release. Keep the pinned 2.4.1 and 2.3.3 upgrade fixtures; verify the published 2.4.2 build 39 separately when running historical 2.4.2 acceptance.
 

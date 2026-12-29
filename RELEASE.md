@@ -1,6 +1,6 @@
 # Published TrainChat 2.4.3 (40)
 
-Installation instructions for the current stable release are in [the release notes](docs/releases/2.4.3.md). VersionCode 40 is already published. The current `fix/build-41` branch uses versionCode 41 only as an unpublished work build; this is not release approval. No next release version is approved. The historical 2.4.2/38 examples below must not be used as current version or artifact values. Keep the pinned 2.4.1 and 2.3.3 upgrade fixtures and verify the published 2.4.2 build 39 separately.
+Installation instructions for the current stable release are in [the release notes](docs/releases/2.4.3.md). VersionCode 40 is already published. The 2.4.4 candidate uses versionCode 42 and supersedes internal build 41. Verify an upgrade from 2.4.3 (40) in each role on a clean pair in addition to the pinned baselines. The historical 2.4.2/38 examples below must not be used as current version or artifact values. Keep the pinned 2.4.1 and 2.3.3 upgrade fixtures and verify the published 2.4.2 build 39 separately.
 
 # TrainChat release procedure
 

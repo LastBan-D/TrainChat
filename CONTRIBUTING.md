@@ -1,6 +1,6 @@
 # Contributing to TrainChat
 
-TrainChat 2.4.3 (versionCode 40) is the published stable release. The `fix/build-41` branch is an unpublished work build with versionCode 41; it does not authorize a release or establish the next release version. These instructions support reproducing builds and verification results.
+TrainChat 2.4.3 (versionCode 40) is the published stable release. The `fix/build-41` branch prepares 2.4.4 (42) following internal build 41. These instructions support reproducing builds and verification results.
 
 ## Environment
 

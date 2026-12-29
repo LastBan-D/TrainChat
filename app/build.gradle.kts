@@ -87,8 +87,8 @@ android {
         // API 37 requires a separate local-network permission migration for LAN pairing.
         //noinspection OldTargetApi
         targetSdk = 36
-        versionCode = 41
-        versionName = "2.4.3"
+        versionCode = 42
+        versionName = "2.4.4"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 

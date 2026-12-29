@@ -2,9 +2,13 @@
 
 Entries from 2.3.2 onward are added after checks on two emulators (physical devices are a separate decision). Release notes are in `docs/releases/`, review reports are in `docs/reviews/`, and the release procedure is in `RELEASE.md`.
 
-## Unreleased follow-up · working build 41
+## 2.4.4 · build 42 · pending acceptance
 
-This is an unpublished repair candidate on `fix/build-41`, not a release entry. Keep it separate from the published 2.4.3 notes until the final branch checks and owner release decision.
+The [2.4.4 candidate](docs/releases/2.4.4.md) supersedes internal build 41. The published stable version remains 2.4.3 until acceptance is complete.
+
+- Rooms accept one guest identity per host session. Outgoing text, photos, edits and quick replies stay bound to the intended peer.
+- Recovery advances through filtered pages and checkpoints read boundaries before merging new messages.
+- Library load failures can be retried. Playback restores the exact saved position after delayed content verification and preserves local audio pauses across reconnects.
 
 - Chat deletion retries retain an encrypted durable intent and target the exact saved peer identity. Diagnostics no longer copy raw exception messages or full Wi-Fi security stack traces.
 - Chat and player UI fixes cover failed dock retries, calendar-day labels, changed library URIs with matching metadata, playback keep-awake updates, resumed session state, update-check cleanup, and QR callback recovery.
