@@ -96,6 +96,47 @@ class ChatSyncServiceStatusCoverageTest {
     }
 
     @Test
+    @Config(sdk = [33])
+    fun `Android 13 starts the foreground service without a foreground type`() {
+        val controller = Robolectric.buildService(ChatSyncService::class.java).create()
+        val service = controller.get()
+        val intent = Intent(ApplicationProvider.getApplicationContext(), ChatSyncService::class.java)
+            .putExtra(ChatSyncService.EXTRA_STATUS, ConnectionStatus.Connected.name)
+
+        assertEquals(
+            android.app.Service.START_NOT_STICKY,
+            service.onStartCommand(intent, 0, 1),
+        )
+        assertNotNull(shadowOf(service).lastForegroundNotification)
+        controller.destroy()
+    }
+
+    @Test
+    fun `blank session ids use the unknown disconnect path`() {
+        for (sessionId in listOf("", "   ")) {
+            val controller = Robolectric.buildService(ChatSyncService::class.java).create()
+            val service = controller.get()
+            val intent = Intent(ApplicationProvider.getApplicationContext(), ChatSyncService::class.java)
+                .putExtra(ChatSyncService.EXTRA_STATUS, ConnectionStatus.Connected.name)
+                .putExtra(SessionActionReceiver.EXTRA_SESSION_ID, sessionId)
+
+            service.onStartCommand(intent, 0, 1)
+
+            val notification = checkNotNull(shadowOf(service).lastForegroundNotification)
+            val disconnect = notification.actions.single().actionIntent
+            assertEquals("unknown", shadowOf(disconnect).savedIntent.data?.lastPathSegment)
+            controller.destroy()
+        }
+    }
+
+    @Test
+    fun `binding is unsupported and returns null`() {
+        val controller = Robolectric.buildService(ChatSyncService::class.java).create()
+        assertEquals(null, controller.get().onBind(null))
+        controller.destroy()
+    }
+
+    @Test
     fun `start and stop helpers target the foreground service`() {
         val context = ApplicationProvider.getApplicationContext<android.content.Context>()
 
@@ -104,6 +145,12 @@ class ChatSyncServiceStatusCoverageTest {
         assertEquals(ChatSyncService::class.java.name, start?.component?.className)
         assertEquals(ConnectionStatus.Connected.name, start?.getStringExtra(ChatSyncService.EXTRA_STATUS))
         assertEquals("session-coverage", start?.getStringExtra(SessionActionReceiver.EXTRA_SESSION_ID))
+
+        ChatSyncService.start(context, ConnectionStatus.Connected)
+        assertEquals(
+            ChatSyncService::class.java.name,
+            shadowOf(context).nextStartedService?.component?.className,
+        )
 
         ChatSyncService.stop(context)
         assertEquals(ChatSyncService::class.java.name, shadowOf(context).nextStoppedService?.component?.className)
