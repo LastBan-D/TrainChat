@@ -114,6 +114,7 @@ fun LibraryScreen(
     // (LocalContextGetResourceValueCall).
     val notFoundText = stringResource(R.string.lib_error_not_found)
     val noMediaPermissionText = stringResource(R.string.lib_error_no_permission)
+    val scanFailedText = stringResource(R.string.library_scan_failed)
 
     val picker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument(),
@@ -161,7 +162,7 @@ fun LibraryScreen(
                     error = when (result) {
                         MediaStoreScanner.RefreshResult.FOUND -> null
                         MediaStoreScanner.RefreshResult.EMPTY -> notFoundText
-                        MediaStoreScanner.RefreshResult.FAILED -> context.getString(R.string.library_scan_failed)
+                        MediaStoreScanner.RefreshResult.FAILED -> scanFailedText
                     }
                 }
             } finally {
