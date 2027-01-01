@@ -17,8 +17,16 @@ concurrency:
 
 jobs:
   pair:
+    strategy:
+      fail-fast: false
+      matrix:
+        host: [36, 31]
+        guest: [36, 31]
+    env:
+      HOST_API: ${{ matrix.host }}
+      GUEST_API: ${{ matrix.guest }}
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -29,7 +37,17 @@ jobs:
 
       - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4
         with:
-          packages: "platform-tools platforms;android-37.1 build-tools;37.0.0 emulator system-images;android-36;google_apis;x86_64"
+          packages: "platform-tools platforms;android-37.1 build-tools;37.0.0 emulator"
+
+      - name: Install system images
+        run: |
+          sdkmanager "system-images;android-$HOST_API;google_apis;x86_64"
+          if [[ "$HOST_API" != "$GUEST_API" ]]; then
+            sdkmanager "system-images;android-$GUEST_API;google_apis;x86_64"
+          elif [[ "$HOST_API" == 36 ]] && ! command -v ffmpeg; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends ffmpeg
+          fi
 
       - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6
 
@@ -47,14 +65,14 @@ jobs:
       - name: Build once for both roles
         run: bash ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest --no-daemon --no-configuration-cache
 
-      - name: Two API 36 devices
-        timeout-minutes: 19
+      - name: Run paired devices
+        timeout-minutes: 24
         run: python3 tools/ble_integration.py
 
       - name: Upload diagnostics
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: ble-pair-36-${{ github.run_attempt }}
+          name: ble-pair-${{ matrix.host }}-${{ matrix.guest }}-${{ github.run_attempt }}
           path: ble-results/
           if-no-files-found: error

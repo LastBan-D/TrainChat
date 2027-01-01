@@ -28,3 +28,13 @@ class PairEvidenceTest(unittest.TestCase):
             self.assertEqual(revision(Path(root)), "37.3.10")
             props.write_text("Pkg.Revision=9\n")
             self.assertEqual(revision(Path(root)), "9")
+
+    def test_command_clock_and_missing_samples(self):
+        from ble_integration import metrics
+
+        result = metrics({"host": ["sent_eco_play_100", "applied_eco_guestpause_450"],
+                          "guest": ["applied_eco_play_110", "sent_eco_guestpause_400",
+                                    "drift_eco_10", "drift_eco_12", "sent_normal_guestpause_800"]})
+        self.assertEqual(result["eco_command_ms"], {"play": 10, "guestpause": 50})
+        self.assertEqual(result["eco_anchor_error_ms"]["median"], 11)
+        self.assertNotIn("normal_latency_ms", result)

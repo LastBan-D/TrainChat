@@ -70,7 +70,7 @@ class BlePairTest {
         stage("ready")
         when (val phase = checkNotNull(args.getString("blePhase"))) {
             "discovery" -> if (host) advertise(advertiser) else scan(scanner)
-            "room" -> BlePairRoom(context, ::stage).run(host, checkNotNull(args.getString("marker")))
+            "room" -> BlePairRoom(context, ::stage).run(host, checkNotNull(args.getString("marker")), args.getString("extended") == "yes")
             "raw" -> withPairing {
                 val socket = BlePairSocket(radio, ::stage)
                 val room = checkNotNull(args.getString("marker"))

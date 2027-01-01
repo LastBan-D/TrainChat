@@ -21,7 +21,7 @@ internal class BlePairRoom(private val context: Context, private val stage: (Str
     private val connection get() = appGraph.connection
     private val chat get() = appGraph.chat
 
-    suspend fun run(host: Boolean, marker: String) {
+    suspend fun run(host: Boolean, marker: String, extended: Boolean) {
         stage("startup")
         val code = File(context.filesDir, "pair-code")
         ActivityScenario.launch(MainActivity::class.java).use {
@@ -38,6 +38,17 @@ internal class BlePairRoom(private val context: Context, private val stage: (Str
                 }
                 withTimeout(55000L) { messages(host, marker) }
                 stage("chat_ok")
+                if (extended) {
+                    val media = BlePairMedia(host, marker, stage)
+                    withTimeout(90000L) {
+                        media.edits()
+                        media.photo(true, 64)
+                        media.photo(false, 256)
+                        media.photo(true, 320)
+                    }
+                    withTimeout(170000L) { media.movie(context) }
+                    withTimeout(75000L) { reconnect(host, marker) }
+                }
                 withTimeout(15000L) {
                     if (host) {
                         withContext(Dispatchers.Main) { connection.closeRoom() }
@@ -46,12 +57,42 @@ internal class BlePairRoom(private val context: Context, private val stage: (Str
                         connection.status.first { it == ConnectionStatus.RoomClosed }
                     }
                 }
+                delay(1800)
+                check(connection.status.value in setOf(ConnectionStatus.Idle, ConnectionStatus.RoomClosed))
+                check(connection.peerJobCountForTest() == 0 && connection.preAuthSlotCountForTest() == 0)
+                check(appGraph.transport.activePeerJobCountForTest() == 0)
                 stage("closed")
             } finally {
                 code.delete()
                 withContext(Dispatchers.Main) { connection.disconnect() }
             }
         }
+    }
+
+    private suspend fun reconnect(host: Boolean, marker: String) {
+        stage("drop")
+        if (host) {
+            incoming("drop $marker")
+            delay(500)
+            withContext(Dispatchers.Main) { appGraph.transport.closeAll() }
+            connection.status.first { it == ConnectionStatus.Hosting }
+        } else {
+            checkNotNull(chat.send("drop $marker"))
+            connection.status.first { it == ConnectionStatus.Reconnecting }
+        }
+        stage("lost")
+        connection.status.first { it == ConnectionStatus.Connected }
+        while (!appGraph.isChatSessionReady()) delay(100)
+        if (host) {
+            checkNotNull(chat.send("again $marker"))
+            incoming("restored $marker")
+        } else {
+            incoming("again $marker")
+            checkNotNull(chat.send("restored $marker"))
+        }
+        val ids = chat.messages.value.filter { it.text.contains(marker) }.map { it.id }
+        check(ids.isNotEmpty() && ids.distinct().size == ids.size)
+        stage("restored")
     }
 
     private suspend fun hostRoom(code: File) {

@@ -2,6 +2,8 @@
 import concurrent.futures
 import hashlib
 import json
+import math
+import statistics
 import os
 from pathlib import Path
 import re
@@ -12,7 +14,9 @@ import time
 
 PORTS = {"host": 5554, "guest": 5556}
 PACKAGE = "dev.trainchat.debug"
-IMAGE = "system-images;android-36;google_apis;x86_64"
+API = {role: int(os.getenv(role.upper() + "_API", "36")) for role in PORTS}
+IMAGES = {role: f"system-images;android-{api};google_apis;x86_64" for role, api in API.items()}
+EXTENDED = all(api == 36 for api in API.values())
 APK = Path("app/build/outputs/apk")
 DEBUG = APK / "debug/app-debug.apk"
 TEST = APK / "androidTest/debug/app-debug-androidTest.apk"
@@ -20,6 +24,10 @@ OUT = Path("ble-results")
 EVENT = re.compile(r"feature|BLUETOOTH_(?:SCAN|CONNECT|ADVERTISE)|manager|adapter|enabled|"
                    r"advertising_support|advertiser|scanner|ready|advertise|published|scan|matched|"
                    r"dynamic_psm|bond_request|bonded|connect|pair_dialog|pair_notification|startup|room_ready|"
+                   r"drop|lost|restored|mutations_ok|prepare|media_match|clock_samples_\d+|"
+                   r"(?:begin|video_ok)_(?:eco|normal)|photo_(?:start|ok)_\d+|photo_(?:rtt|bytes)_\d+_\d+|"
+                   r"(?:sent|applied)_(?:eco|normal)_(?:play|pause|forward|back|resume|guestpause)_\d+|"
+                   r"(?:seeks|speeds|drift)_(?:eco|normal)_\d+|"
                    r"approval|join|connected|batch_received|reply_received|chat_ok|closed|"
                    r"(?:advertise|scan)_error_\d+|listen|accept|paired_click|discover_connect|socket|verified|done")
 
@@ -44,7 +52,7 @@ def boot(role, processes, emulator):
     port = str(PORTS[role])
     if adb(role, "get-state", check=False) == "device":
         raise RuntimeError("occupied")
-    run("avdmanager", "create", "avd", "-n", name, "-k", IMAGE, data="no\n")
+    run("avdmanager", "create", "avd", "-n", name, "-k", IMAGES[role], data="no\n")
     proc = sp.Popen([emulator, "-avd", name, "-port", port, "-memory", "2048",
                      "-cores", "2", "-accel", "on", "-no-window", "-no-snapshot",
                      "-gpu", "swiftshader", "-no-boot-anim"], stdout=sp.DEVNULL, stderr=sp.DEVNULL)
@@ -56,7 +64,7 @@ def boot(role, processes, emulator):
         time.sleep(3)
     else:
         raise RuntimeError("boot")
-    if adb(role, "shell", "getprop", "ro.build.version.sdk") != "36":
+    if adb(role, "shell", "getprop", "ro.build.version.sdk") != str(API[role]):
         raise RuntimeError("image")
     for setting in ("window_animation_scale", "transition_animation_scale", "animator_duration_scale"):
         adb(role, "shell", "settings", "put", "global", setting, "0")
@@ -84,9 +92,9 @@ def passed(output, steps, required):
 
 def instrument(role, phase, marker):
     result = adb(role, "shell", "am", "instrument", "-w", "-e", "bleRole", role,
-                 "-e", "blePhase", phase, "-e", "marker", marker,
+                 "-e", "extended", "yes" if EXTENDED else "no", "-e", "blePhase", phase, "-e", "marker", marker,
                  "-e", "class", "dev.trainchat.net.BlePairTest",
-                 PACKAGE + ".test/androidx.test.runner.AndroidJUnitRunner", timeout=170 if phase == "room" else 105)
+                 PACKAGE + ".test/androidx.test.runner.AndroidJUnitRunner", timeout=530 if phase == "room" else 105)
     for reason in ("BLE discovery timeout", "BLE connection timeout", "BLE scan failed",
                    "socket closed", "Connection refused", "read failed", "Permission Denial"):
         if reason in result:
@@ -142,10 +150,50 @@ def pair(phase, record, marker):
     return True
 
 
+def movie():
+    path = OUT.parent / "pair.mp4"
+    run("ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=480x270:rate=24",
+        "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100", "-t", "90",
+        "-c:v", "libx264", "-preset", "ultrafast", "-crf", "31", "-pix_fmt", "yuv420p",
+        "-c:a", "aac", "-b:a", "64k", "-movflags", "+faststart", "-y", str(path), timeout=120)
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    for role in PORTS:
+        remote = "/data/local/tmp/pair.mp4"
+        adb(role, "push", str(path), remote)
+        adb(role, "shell", f"cat {remote} | run-as {PACKAGE} sh -c 'cat > files/pair.mp4'")
+        if adb(role, "shell", "run-as", PACKAGE, "sha256sum", "files/pair.mp4").split()[0] != digest:
+            raise RuntimeError("movie checksum")
+    return digest
+
+
+def distribution(values):
+    return {"n": len(values), "median": statistics.median(values),
+            "p95": sorted(values)[math.ceil(len(values) * .95) - 1], "max": max(values)}
+
+
+def metrics(record):
+    result = {}
+    for mode in ("eco", "normal"):
+        drift = [int(x.split("_")[-1]) for x in record["guest"] if x.startswith(f"drift_{mode}_")]
+        if drift:
+            result[mode + "_anchor_error_ms"] = distribution(drift)
+        stamps = {}
+        for role in PORTS:
+            for event in record[role]:
+                if event.startswith((f"sent_{mode}_", f"applied_{mode}_")):
+                    kind, _, command, stamp = event.split("_")
+                    stamps.setdefault(command, {})[kind] = int(stamp)
+        delays = {key: pair["applied"] - pair["sent"] for key, pair in stamps.items() if len(pair) == 2}
+        if delays:
+            result[mode + "_command_ms"] = delays
+            result[mode + "_latency_ms"] = distribution(list(delays.values()))
+    return result
+
+
 def report(info):
     OUT.mkdir(exist_ok=True)
     (OUT / "report.json").write_text(json.dumps(info, indent=2))
-    lines = ["## TrainChat BLE · API 36 ↔ 36", ""]
+    lines = ["## TrainChat BLE · API %s ↔ %s" % tuple(API.values()), ""]
     for key, value in info.items():
         lines.append(f"- {key} {json.dumps(value)}")
     summary = "\n".join(lines) + "\n"
@@ -159,7 +207,7 @@ def report(info):
 def main():
     processes = {}
     phases = {name: {"status": "NOT RUN"} for name in ("discovery", "raw", "first", "second", "room")}
-    info = {"sha": os.getenv("GITHUB_SHA"), "image": IMAGE, "phases": phases, "setup": "BLOCKED"}
+    info = {"sha": os.getenv("GITHUB_SHA"), "image": IMAGES, "phases": phases, "setup": "BLOCKED"}
     marker = secrets.token_hex(12)
     start = time.monotonic()
     try:
@@ -169,7 +217,7 @@ def main():
         info["freeMiB"] = shutil.disk_usage(".").free // 2**20
         info["ramKiB"] = int(Path("/proc/meminfo").read_text().split()[1])
         info["emulator"] = revision(emulator.parent)
-        info["revision"] = revision(sdk / IMAGE.replace(";", "/"))
+        info["revision"] = {r: revision(sdk / path.replace(";", "/")) for r, path in IMAGES.items()}
         version = run(sdk / "emulator/netsimd", "--version", check=False)
         found = re.search(r"Netsim version: ([0-9.+P]+)", version)
         info["netsim"] = found[1] if found else "unknown"
@@ -177,6 +225,8 @@ def main():
             info["setup"] = "boot " + role
             boot(role, processes, emulator)
         info["netsimProcesses"] = run("pgrep", "-xc", "netsimd", check=False)
+        if EXTENDED:
+            info["movie"] = movie()
         info["setup"] = "PASS"
         for phase, record in phases.items():
             before = time.monotonic()
@@ -186,6 +236,8 @@ def main():
             finally:
                 for role in PORTS:
                     record[role] = events(role)
+                if phase == "room" and EXTENDED:
+                    info["metrics"] = metrics(record)
                 record["seconds"] = round(time.monotonic() - before, 2)
             if not ok:
                 record["status"] = "FAIL" if all("ready" in record[r] for r in PORTS) else "BLOCKED"
@@ -198,7 +250,7 @@ def main():
             info["tool"] = Path(exc.cmd[0]).name
             info["exit"] = getattr(exc, "returncode", None)
             if info["tool"] == "adb":
-                info["operation"] = exc.cmd[3:5]
+                info["operation"] = exc.cmd[3:4]
         if isinstance(exc, RuntimeError):
             info["reason"] = str(exc)
         if info["setup"] != "PASS":

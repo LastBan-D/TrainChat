@@ -1,0 +1,223 @@
+package dev.trainchat.net
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.net.Uri
+import android.util.Base64
+import androidx.media3.common.PlaybackParameters
+import androidx.media3.common.Player
+import androidx.media3.exoplayer.ExoPlayer
+import dev.trainchat.data.SettingsStore
+import dev.trainchat.di.appGraph
+import dev.trainchat.media.MovieSelectionStore
+import dev.trainchat.media.PlaybackController
+import dev.trainchat.model.ChatMessage
+import dev.trainchat.model.MessageStatus
+import dev.trainchat.proto.MediaCompatibility
+import dev.trainchat.proto.MediaInfo
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.security.MessageDigest
+import kotlin.math.abs
+import kotlin.random.Random
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+
+internal class BlePairMedia(
+    private val host: Boolean,
+    private val marker: String,
+    private val stage: (String) -> Unit,
+) {
+    private val chat get() = appGraph.chat
+    private val sync get() = appGraph.sync
+
+    private fun hash(bytes: ByteArray) = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+
+    private fun image(side: Int): ByteArray {
+        val random = Random(side)
+        val pixels = IntArray(side * side) { random.nextInt() or 0xff000000.toInt() }
+        val bitmap = Bitmap.createBitmap(pixels, side, side, Bitmap.Config.ARGB_8888)
+        return try {
+            ByteArrayOutputStream().use {
+                check(bitmap.compress(Bitmap.CompressFormat.JPEG, 85, it))
+                it.toByteArray()
+            }
+        } finally {
+            bitmap.recycle()
+        }
+    }
+
+    private suspend fun receive(text: String): ChatMessage = chat.messages.first { list ->
+        list.any { !it.isMine && it.text == text }
+    }.single { !it.isMine && it.text == text }
+
+    private suspend fun send(text: String) = checkNotNull(chat.send(text))
+
+    suspend fun edits() {
+        val original = "original $marker"
+        val edited = "edited $marker"
+        if (host) {
+            val id = send(original).id
+            chat.messages.first { list -> list.any { it.id == id && it.reactions["👍"] == 1 } }
+            check(chat.edit(id, edited))
+            receive("edited-ok $marker")
+            check(chat.delete(id))
+            receive("deleted-ok $marker")
+        } else {
+            val id = receive(original).id
+            check(chat.react(id, "👍"))
+            check(receive(edited).id == id)
+            send("edited-ok $marker")
+            chat.messages.first { list -> list.none { it.id == id } }
+            send("deleted-ok $marker")
+        }
+        stage("mutations_ok")
+    }
+
+    suspend fun photo(fromHost: Boolean, side: Int) {
+        val label = "photo-$side-$marker "
+        if (host == fromHost) {
+            val bytes = image(side)
+            check(bytes.size <= 180000)
+            val payload = Base64.encodeToString(bytes, Base64.NO_WRAP)
+            check(if (side < 100) payload.length < 40000 else payload.length > 40000)
+            val start = System.nanoTime()
+            stage("photo_start_$side")
+            val sent = checkNotNull(chat.sendImage(payload, label + hash(bytes)))
+            chat.messages.first { list -> list.any { it.id == sent.id && it.status == MessageStatus.Read } }
+            stage("photo_rtt_${side}_${(System.nanoTime() - start) / 1000000}")
+        } else {
+            fun matches(item: ChatMessage) = !item.isMine && item.text.startsWith(label) && item.imageBase64 != null
+            val photo = chat.messages.first { list -> list.any(::matches) }.single(::matches)
+            val bytes = Base64.decode(checkNotNull(photo.imageBase64), Base64.NO_WRAP)
+            check(!photo.imagePending && photo.text == label + hash(bytes))
+            stage("photo_bytes_${side}_${bytes.size}")
+            chat.markRead()
+        }
+        stage("photo_ok_$side")
+    }
+
+    private suspend fun prepare(context: Context): ExoPlayer {
+        val file = File(context.filesDir, "pair.mp4")
+        val info = MediaInfo(file.name, file.length(), 90000L, hash(file.readBytes()))
+        val uri = Uri.fromFile(file)
+        val player = withContext(Dispatchers.Main) {
+            MovieSelectionStore.select(uri, file.name, info)
+            val player = PlaybackController.get(context)
+            PlaybackController.submit(player, uri.toString(), MovieSelectionStore.contentGeneration.value, sha256 = info.sha256)
+            player
+        }
+        PlaybackController.preparedContent.first { it?.uri == uri.toString() }
+        val connection = appGraph.connection
+        while (true) {
+            val remote = if (host) {
+                connection.participants.value.firstOrNull { !it.isHost }?.let { connection.mediaForPeer(it.id) }
+            } else {
+                connection.peer.value?.media
+            }
+            if (remote != null && info.compatibilityWith(remote) == MediaCompatibility.Match) break
+            delay(100)
+        }
+        stage("media_match")
+        return player
+    }
+
+    private fun now() = System.nanoTime() / 1000000 + if (host) 0L else checkNotNull(sync.offsetMs())
+
+    private suspend fun command(player: ExoPlayer, mode: String, action: String, target: Long = 0L) {
+        val sender = host != (action == "guestpause")
+        val label = "${mode}_$action"
+        withTimeout(20000L) {
+            if (sender) {
+                delay(300)
+                withContext(Dispatchers.Main) {
+                    stage("sent_${label}_${now()}")
+                    when (action) {
+                        "play", "resume" -> player.play()
+                        "pause", "guestpause" -> player.pause()
+                        else -> player.seekTo(target)
+                    }
+                }
+                receive("$label $marker")
+            } else {
+                withContext(Dispatchers.Main) {
+                    while (true) {
+                        val applied = when (action) {
+                            "play", "resume" -> player.isPlaying
+                            "pause", "guestpause" -> !player.playWhenReady
+                            else -> abs(player.currentPosition - target) < 500
+                        }
+                        if (applied) break
+                        delay(20)
+                    }
+                    stage("applied_${label}_${now()}")
+                }
+                send("$label $marker")
+            }
+        }
+    }
+
+    suspend fun movie(context: Context) {
+        stage("prepare")
+        val player = withTimeout(30000L) { prepare(context) }
+        val listener = Counts()
+        withContext(Dispatchers.Main) { player.addListener(listener) }
+        try {
+            if (!host) {
+                sync.noteLocalChange()
+                withTimeout(35000L) { while (sync.offsetMs() == null) delay(100) }
+                stage("clock_samples_${sync.sampleCount()}")
+                send("clock $marker")
+            } else {
+                receive("clock $marker")
+            }
+            for (mode in listOf("eco", "normal")) exercise(player, mode, listener)
+        } finally {
+            SettingsStore.powerSaving = true
+            withContext(Dispatchers.Main) { player.removeListener(listener) }
+        }
+    }
+
+    private suspend fun exercise(player: ExoPlayer, mode: String, listener: Counts) = coroutineScope {
+        SettingsStore.powerSaving = mode == "eco"
+        val seeks = listener.seeks
+        val speeds = listener.speeds
+        stage("begin_$mode")
+        val transfer = launch(Dispatchers.IO) { if (mode == "eco") photo(true, 464) }
+        command(player, mode, "play")
+        command(player, mode, "forward", 44000L)
+        command(player, mode, "pause")
+        transfer.join()
+        command(player, mode, "back", 12000L)
+        command(player, mode, "resume")
+        if (!host) {
+            repeat(50) {
+                delay(100)
+                withContext(Dispatchers.Main) {
+                    sync.errorMsFor(player.currentPosition)?.let { stage("drift_${mode}_${abs(it)}") }
+                }
+            }
+        }
+        command(player, mode, "guestpause")
+        stage("seeks_${mode}_${listener.seeks - seeks}")
+        stage("speeds_${mode}_${listener.speeds - speeds}")
+        stage("video_ok_$mode")
+    }
+
+    private class Counts : Player.Listener {
+        var seeks = 0
+        var speeds = 0
+        override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
+            if (reason == Player.DISCONTINUITY_REASON_SEEK) seeks++
+        }
+
+        override fun onPlaybackParametersChanged(playbackParameters: PlaybackParameters) {
+            if (playbackParameters.speed != 1f) speeds++
+        }
+    }
+}
