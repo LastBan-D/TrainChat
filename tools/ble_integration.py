@@ -31,6 +31,12 @@ def adb(role, *cmd, **kwargs):
     return run("adb", "-s", f"emulator-{PORTS[role]}", *cmd, **kwargs)
 
 
+def revision(folder):
+    props = (folder / "source.properties").read_text()
+    match = re.search(r"Pkg.Revision\s*=\s*([\d.]+)", props)
+    return match[1] if match else "unknown"
+
+
 def boot(role, processes, emulator):
     name = "ble_" + role
     port = str(PORTS[role])
@@ -79,6 +85,10 @@ def instrument(role, phase, marker):
                  "-e", "blePhase", phase, "-e", "marker", marker,
                  "-e", "class", "dev.trainchat.net.BlePairTest",
                  PACKAGE + ".test/androidx.test.runner.AndroidJUnitRunner", timeout=105)
+    for reason in ("BLE discovery timeout", "BLE connection timeout", "BLE scan failed",
+                   "socket closed", "Connection refused", "read failed", "Permission Denial"):
+        if reason in result:
+            return result, reason
     error = re.search(r"\b(\w{1,50}(?:Exception|Error))\b", result)
     return result, error.group(1) if error else None
 
@@ -93,7 +103,7 @@ def pair(phase, record, marker):
         deadline = time.monotonic() + 30
         while ready not in events("host"):
             if host.done() or time.monotonic() > deadline:
-                host.result()
+                _, record["error"] = host.result()
                 return False
             time.sleep(0.5)
         try:
@@ -137,10 +147,11 @@ def main():
         info["apk"] = hashlib.sha256(DEBUG.read_bytes()).hexdigest()
         info["freeMiB"] = shutil.disk_usage(".").free // 2**20
         info["ramKiB"] = int(Path("/proc/meminfo").read_text().split()[1])
-        info["emulator"] = run(emulator, "-version").splitlines()[0]
-        info["netsim"] = run(sdk / "emulator/netsimd", "--version").splitlines()[0]
-        props = (sdk / IMAGE.replace(";", "/") / "source.properties").read_text()
-        info["revision"] = re.search(r"Pkg.Revision\s*=\s*([\d.]+)", props)[1]
+        info["emulator"] = revision(emulator.parent)
+        info["revision"] = revision(sdk / IMAGE.replace(";", "/"))
+        version = run(sdk / "emulator/netsimd", "--version", check=False)
+        found = re.search(r"Netsim version: ([0-9.+P]+)", version)
+        info["netsim"] = found[1] if found else "unknown"
         for role in PORTS:
             info["setup"] = "boot " + role
             boot(role, processes, emulator)
@@ -162,6 +173,17 @@ def main():
         return 0
     except (OSError, sp.SubprocessError, RuntimeError, KeyError, TypeError, IndexError) as exc:
         info["failure"] = type(exc).__name__
+        if isinstance(exc, sp.SubprocessError) and hasattr(exc, "cmd"):
+            info["tool"] = Path(exc.cmd[0]).name
+            info["exit"] = getattr(exc, "returncode", None)
+            if info["tool"] == "adb":
+                info["operation"] = exc.cmd[3:5]
+        if isinstance(exc, RuntimeError):
+            info["reason"] = str(exc)
+        if info["setup"] != "PASS":
+            info["stage"] = info["setup"]
+            info["setup"] = "BLOCKED"
+        info["processExit"] = {role: proc.poll() for role, proc in processes.items()}
         return 1
     finally:
         for role, proc in processes.items():

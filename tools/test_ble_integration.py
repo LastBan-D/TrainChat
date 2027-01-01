@@ -16,3 +16,15 @@ class PairEvidenceTest(unittest.TestCase):
         self.assertTrue(EVENT.fullmatch("scan_error_3"))
         self.assertFalse(EVENT.fullmatch("scan_error_3 extra details"))
         self.assertFalse(EVENT.fullmatch("room=private"))
+
+    def test_revision_uses_sdk_metadata(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from ble_integration import revision
+
+        with TemporaryDirectory() as root:
+            props = Path(root) / "source.properties"
+            props.write_text("Pkg.Revision = 37.3.10\nPkg.Path=emulator")
+            self.assertEqual(revision(Path(root)), "37.3.10")
+            props.write_text("Pkg.Revision=9\n")
+            self.assertEqual(revision(Path(root)), "9")
