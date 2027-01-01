@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Build
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ProcessLifecycleOwner
+import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import dev.trainchat.chat.ChatMessageSigning
 import dev.trainchat.chat.ChatRepository
@@ -286,7 +287,18 @@ class AppGraph internal constructor() {
         scope.launch {
             PlaybackController.player.collectLatest { player ->
                 if (player == null) return@collectLatest
-                savePlaybackProgressWhileActive({ player.isPlaying }, PlaybackController::saveProgress)
+                val playing = MutableStateFlow(player.isPlaying)
+                val listener = object : Player.Listener {
+                    override fun onIsPlayingChanged(isPlaying: Boolean) {
+                        playing.value = isPlaying
+                    }
+                }
+                player.addListener(listener)
+                try {
+                    savePlaybackProgressWhileActive(playing, PlaybackController::saveProgress)
+                } finally {
+                    player.removeListener(listener)
+                }
             }
         }
 
@@ -628,10 +640,17 @@ internal fun isCurrentNotificationSession(
     inactive: Boolean,
 ): Boolean = !actionSessionId.isNullOrBlank() && actionSessionId == currentSessionId && !inactive
 
-internal suspend fun savePlaybackProgressWhileActive(isPlaying: () -> Boolean, save: () -> Unit) {
-    while (true) {
-        delay(10_000L)
-        if (isPlaying()) save()
+internal suspend fun savePlaybackProgressWhileActive(playing: StateFlow<Boolean>, save: () -> Unit) {
+    playing.collectLatest { active ->
+        if (!active) return@collectLatest
+        try {
+            while (true) {
+                delay(10_000L)
+                save()
+            }
+        } finally {
+            if (!playing.value) save()
+        }
     }
 }
 

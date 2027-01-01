@@ -102,8 +102,8 @@ class ConnectionManagerExtraCoverageTest {
 
             assertEquals(ConnectionStatus.Failed, manager.status.value)
             assertEquals(ConnectionFailureKind.PERMISSION, manager.failure.value?.kind)
-            assertEquals(context.getString(R.string.connection_wifi_permission), manager.error.value)
-            assertEquals(context.getString(R.string.connection_wifi_permission), manager.failure.value?.message)
+            assertEquals(context.getString(R.string.connection_ble_permission), manager.error.value)
+            assertEquals(context.getString(R.string.connection_ble_permission), manager.failure.value?.message)
             assertFalse(manager.isHost)
             assertNotNull(manager.sessionInstanceId.value)
         } finally {

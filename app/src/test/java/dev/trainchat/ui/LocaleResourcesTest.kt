@@ -56,7 +56,7 @@ class LocaleResourcesTest {
         assertFalse(enContext.getString(R.string.join_bad_code).any { it in 'А'..'я' })
 
         // Every Bluetooth failure kind maps to a non-empty localized resource.
-        listOf(R.string.connection_wifi_permission, R.string.connection_wifi_off).forEach { kind ->
+        listOf(R.string.connection_ble_permission, R.string.connection_ble_off).forEach { kind ->
             val englishMessage = enContext.getString(kind)
             assertTrue("English message for $kind is blank", englishMessage.isNotBlank())
             assertFalse("English message for $kind leaks Russian: $englishMessage", englishMessage.any { it in 'А'..'я' })

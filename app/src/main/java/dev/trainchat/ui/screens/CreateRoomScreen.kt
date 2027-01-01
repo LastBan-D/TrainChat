@@ -62,7 +62,7 @@ fun CreateRoomScreen(onBack: () -> Unit) {
     val roomIsActive = payload != null || isHosting(status)
     // Текст ошибки фиксируем в composable: `context.getString` из колбэка
     // не учитывает смену конфигурации (LocalContextGetResourceValueCall).
-    val noBlePermissionText = stringResource(R.string.create_no_wifi_permission)
+    val noBlePermissionText = stringResource(R.string.create_no_ble_permission)
 
     val blePermission = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),

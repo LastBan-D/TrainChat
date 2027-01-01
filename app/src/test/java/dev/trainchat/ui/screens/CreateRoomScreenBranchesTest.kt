@@ -83,8 +83,8 @@ class CreateRoomScreenBranchesTest {
     fun `idle screen offers BLE hosting`() {
         render(ConnectionStatus.Idle)
         compose.onNodeWithText(str(R.string.create_how_to_title)).assertIsDisplayed()
-        scrollToText(str(R.string.create_hotspot))
-        compose.onNodeWithText(str(R.string.create_hotspot)).assertIsDisplayed()
+        scrollToText(str(R.string.create_ble_room))
+        compose.onNodeWithText(str(R.string.create_ble_room)).assertIsDisplayed()
     }
 
     @Test
@@ -98,8 +98,8 @@ class CreateRoomScreenBranchesTest {
     @Test
     fun `starting hotspot shows status pill`() {
         render(ConnectionStatus.StartingBle)
-        scrollToText(str(R.string.status_starting_hotspot))
-        compose.onNodeWithText(str(R.string.status_starting_hotspot)).assertIsDisplayed()
+        scrollToText(str(R.string.status_starting_ble))
+        compose.onNodeWithText(str(R.string.status_starting_ble)).assertIsDisplayed()
     }
 
     @Test

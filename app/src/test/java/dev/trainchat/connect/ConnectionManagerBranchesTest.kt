@@ -93,7 +93,7 @@ class ConnectionManagerBranchesTest {
         manager.startHosting()
         runCurrent()
 
-        val expectedMessage = context.getString(R.string.connection_wifi_permission)
+        val expectedMessage = context.getString(R.string.connection_ble_permission)
         assertEquals(ConnectionStatus.Failed, manager.status.value)
         assertEquals(ConnectionFailure(ConnectionFailureKind.PERMISSION, expectedMessage), manager.failure.value)
         assertEquals(expectedMessage, manager.error.value)
@@ -198,7 +198,7 @@ class ConnectionManagerBranchesTest {
         manager.startHosting()
         runCurrent()
 
-        val expectedMessage = context.getString(R.string.connection_wifi_permission)
+        val expectedMessage = context.getString(R.string.connection_ble_permission)
         assertEquals(ConnectionStatus.Failed, manager.status.value)
         assertEquals(ConnectionFailure(ConnectionFailureKind.PERMISSION, expectedMessage), manager.failure.value)
         assertEquals(expectedMessage, manager.error.value)

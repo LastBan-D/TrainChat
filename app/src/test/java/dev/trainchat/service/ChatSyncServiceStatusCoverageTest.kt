@@ -21,7 +21,7 @@ import org.robolectric.annotation.Config
 class ChatSyncServiceStatusCoverageTest {
 
     private val expectedTexts = mapOf(
-        ConnectionStatus.StartingBle to dev.trainchat.R.string.service_status_starting_hotspot,
+        ConnectionStatus.StartingBle to dev.trainchat.R.string.service_status_starting_ble,
         ConnectionStatus.Hosting to dev.trainchat.R.string.service_status_hosting,
         ConnectionStatus.Searching to dev.trainchat.R.string.service_status_searching,
         ConnectionStatus.Connecting to dev.trainchat.R.string.service_status_connecting,

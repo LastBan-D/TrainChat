@@ -63,7 +63,10 @@ class DriftController(
         abs(errorMs) < deadZoneMs -> DriftDecision.Keep
         abs(errorMs) > seekThresholdMs -> DriftDecision.Seek
         else -> DriftDecision.AdjustSpeed(
-            speed = 1.0 + (errorMs.toDouble() / 4000.0).coerceIn(-maxSpeedDelta, maxSpeedDelta),
+            speed = 1.0 + (errorMs.toDouble() / SPEED_CORRECTION_MS).coerceIn(-maxSpeedDelta, maxSpeedDelta),
         )
     }
 }
+
+// The proportional speed delta compensates the full measured error over this interval.
+internal const val SPEED_CORRECTION_MS = 4_000L

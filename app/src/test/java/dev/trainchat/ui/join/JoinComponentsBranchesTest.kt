@@ -94,7 +94,7 @@ class JoinComponentsBranchesTest {
     @Test
     fun `JoinNetworkLabel shows BLE hint`() {
         compose.setContent { TrainChatTheme { JoinNetworkLabel() } }
-        compose.onNodeWithText(str(R.string.join_shared_wifi)).assertIsDisplayed()
+        compose.onNodeWithText(str(R.string.join_ble_transport)).assertIsDisplayed()
     }
 
     @Test

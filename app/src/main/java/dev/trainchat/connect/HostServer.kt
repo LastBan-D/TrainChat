@@ -115,7 +115,7 @@ internal class HostServer(
         } catch (error: Throwable) {
             if (lifecycle.isCurrent()) lifecycle.fail(error)
         } finally {
-            listener?.close()
+            withContext(NonCancellable + Dispatchers.IO) { listener?.close() }
         }
     }
 

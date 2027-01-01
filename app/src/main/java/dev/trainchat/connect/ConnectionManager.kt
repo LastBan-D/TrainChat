@@ -29,6 +29,7 @@ import dev.trainchat.util.bestEffort
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -303,6 +304,12 @@ class ConnectionManager(
         disconnect()
     }
 
+    private fun closeListener() {
+        val listener = bleServer ?: return
+        bleServer = null
+        scope.launch(NonCancellable + Dispatchers.IO) { listener.close() }
+    }
+
     /** Немедленное локальное отключение без сетевого уведомления. */
     fun disconnect() {
         job?.cancel()
@@ -314,8 +321,7 @@ class ConnectionManager(
         peerJobs.clear()
         preAuthLimiter.reset()
         approvedGuests = java.util.concurrent.ConcurrentHashMap()
-        bleServer?.close()
-        bleServer = null
+        closeListener()
         transport.closeAll()
         closeChannel()
 
@@ -633,8 +639,8 @@ class ConnectionManager(
         val message = when (error) {
             is ConnectionRejectedException -> appContext.getString(R.string.connection_handshake_failed)
             is ProtocolHandshakeTimeoutException -> appContext.getString(R.string.connection_handshake_timeout)
-            is SecurityException -> appContext.getString(R.string.connection_wifi_permission)
-            is BleUnavailable -> appContext.getString(R.string.connection_wifi_off)
+            is SecurityException -> appContext.getString(R.string.connection_ble_permission)
+            is BleUnavailable -> appContext.getString(R.string.connection_ble_off)
             else -> {
                 // Raw technical text stays in diagnostics only; user-facing
                 // cards always show a localized resource for the failure kind.
@@ -650,8 +656,7 @@ class ConnectionManager(
         peerJobs.clear()
         preAuthLimiter.reset()
         approvedGuests = java.util.concurrent.ConcurrentHashMap()
-        bleServer?.close()
-        bleServer = null
+        closeListener()
         transport.closeAll()
         closeChannel()
         peerApproval.cancel()

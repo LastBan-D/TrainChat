@@ -171,11 +171,11 @@ internal fun JoinPermissionDeniedCard(
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text(
-                text = stringResource(R.string.join_wifi_permission_title),
+                text = stringResource(R.string.join_ble_permission_title),
                 style = MaterialTheme.typography.titleMedium,
             )
             Text(
-                text = stringResource(R.string.join_wifi_permission_body),
+                text = stringResource(R.string.join_ble_permission_body),
                 style = MaterialTheme.typography.bodyMedium,
             )
             Button(

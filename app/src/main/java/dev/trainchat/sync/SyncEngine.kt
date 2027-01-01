@@ -370,7 +370,7 @@ class SyncEngine(
     companion object {
         const val PING_INTERVAL_MS = 2_000L
         const val POWER_SAVE_PING_MS = 30_000L
-        const val POWER_SAVE_DEAD_ZONE_MS = 120L
+        const val POWER_SAVE_DEAD_ZONE_MS = 90L
         const val PENDING_PING_TTL_NANOS = 60_000_000_000L
     }
 }

@@ -13,10 +13,12 @@ import dev.trainchat.proto.MediaInfo
 import dev.trainchat.proto.PlaybackAction
 import dev.trainchat.proto.mediaSyncAllowed
 import dev.trainchat.sync.MAX_POSITION_MS
+import dev.trainchat.sync.SPEED_CORRECTION_MS
 import dev.trainchat.sync.SyncEngine
 import dev.trainchat.util.bestEffort
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -54,7 +56,11 @@ internal class SyncCoordinator(
         )
     }
 
+    private var speedReset: Job? = null
+
     private fun restoreNormalSpeed(player: ExoPlayer?) {
+        speedReset?.cancel()
+        speedReset = null
         if (player == null || connection.isHost) return
         if (player.playbackParameters.speed != 1f) player.setPlaybackSpeed(1f)
     }
@@ -221,7 +227,15 @@ internal class SyncCoordinator(
                 restoreNormalSpeed(player)
             } ?: correction.speed?.let { speed ->
                 // Скорость не порождает событий play/pause/seek — эха не будет.
+                speedReset?.cancel()
                 player.setPlaybackSpeed(speed.toFloat())
+                // An anchor can be eight seconds away, or playback can stop publishing entirely.
+                speedReset = scope.launch {
+                    delay(SPEED_CORRECTION_MS)
+                    if (PlaybackController.peek() === player && player.playbackParameters.speed == speed.toFloat()) {
+                        player.setPlaybackSpeed(1f)
+                    }
+                }
             }
         }
     }

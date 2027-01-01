@@ -3,12 +3,14 @@ package dev.trainchat.net
 import dev.trainchat.transport.FrameReader
 import dev.trainchat.transport.FrameWriter
 import dev.trainchat.transport.Link
+import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
@@ -39,7 +41,7 @@ internal class BleLink(
         scope.launch {
             try {
                 while (true) frames.send(reader.readFrame() ?: break)
-            } catch (_: java.io.IOException) {
+            } catch (_: IOException) {
                 // Peer disconnected.
             } finally {
                 dispose()
@@ -61,10 +63,14 @@ internal class BleLink(
     override suspend fun send(payload: ByteArray) {
         withContext(Dispatchers.IO) {
             writes.withLock {
-                if (closed.get()) throw java.io.IOException("BLE link closed")
+                if (closed.get()) throw IOException("BLE link closed")
                 val timeout = watchdog(15_000L)
                 try {
                     writer.writeFrame(payload)
+                } catch (failure: IOException) {
+                    // A partial frame cannot be followed by another length prefix.
+                    dispose()
+                    throw failure
                 } finally {
                     timeout.cancel()
                 }
@@ -79,5 +85,5 @@ internal class BleLink(
         frames.close()
     }
 
-    override suspend fun close() = dispose()
+    override suspend fun close() = withContext(NonCancellable + Dispatchers.IO) { dispose() }
 }

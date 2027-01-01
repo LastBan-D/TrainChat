@@ -72,7 +72,7 @@ internal fun JoinConnectedCard(
 @Composable
 internal fun JoinNetworkLabel() {
     Text(
-        text = stringResource(R.string.join_shared_wifi),
+        text = stringResource(R.string.join_ble_transport),
         style = MaterialTheme.typography.labelMedium,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         textAlign = TextAlign.Center,
@@ -93,7 +93,7 @@ internal fun JoinConnecting(status: ConnectionStatus) {
         modifier = Modifier.fillMaxWidth(),
     )
     Text(
-        text = stringResource(R.string.join_wifi_prompt),
+        text = stringResource(R.string.join_ble_prompt),
         style = MaterialTheme.typography.bodyMedium,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         textAlign = TextAlign.Center,

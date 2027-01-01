@@ -91,7 +91,7 @@ class DiagnosticsScreenBranchesTest {
         compose.onNodeWithText(str(R.string.diag_role_guest)).assertIsDisplayed()
         compose.onAllNodesWithText("—").assertCountEquals(2)
         compose.onNodeWithText(str(R.string.diag_transport)).assertIsDisplayed()
-        compose.onNodeWithText(str(R.string.join_shared_wifi)).assertIsDisplayed()
+        compose.onNodeWithText(str(R.string.join_ble_transport)).assertIsDisplayed()
         compose.onNodeWithText(str(R.string.diag_no_samples)).assertIsDisplayed()
         compose.onNodeWithText(str(R.string.format_milliseconds, 0L)).assertIsDisplayed()
         compose.onNodeWithText(str(R.string.diag_no_connection_hint)).assertIsDisplayed()

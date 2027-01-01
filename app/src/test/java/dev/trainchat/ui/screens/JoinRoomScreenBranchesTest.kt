@@ -131,9 +131,9 @@ class JoinRoomScreenBranchesTest {
         render(connection)
 
         compose.onNodeWithText(str(R.string.join_history_warning)).assertIsDisplayed()
-        compose.onNodeWithText(str(R.string.join_hotspot_room)).assertIsDisplayed()
+        compose.onNodeWithText(str(R.string.join_ble_transport)).assertIsDisplayed()
         compose.onNodeWithText(str(R.string.join_searching)).assertIsDisplayed()
-        compose.onNodeWithText(str(R.string.join_wifi_prompt)).assertIsDisplayed()
+        compose.onNodeWithText(str(R.string.join_ble_prompt)).assertIsDisplayed()
         compose.onAllNodesWithText(str(R.string.join_show_advanced)).assertCountEquals(1)
     }
 
@@ -143,7 +143,7 @@ class JoinRoomScreenBranchesTest {
         val payload = payload(hasWifi = false)
         val connection = FakeConnectionStateView(status = ConnectionStatus.Searching, lastPayload = payload)
         render(connection)
-        compose.onNodeWithText(str(R.string.join_shared_wifi)).assertIsDisplayed()
+        compose.onNodeWithText(str(R.string.join_ble_transport)).assertIsDisplayed()
 
         compose.onNodeWithText(str(R.string.join_show_advanced)).performClick()
         compose.waitForIdle()
@@ -189,7 +189,7 @@ class JoinRoomScreenBranchesTest {
             error = "Нужен Wi-Fi",
         )
         render(connection)
-        compose.onNodeWithText(str(R.string.join_shared_wifi)).assertIsDisplayed()
+        compose.onNodeWithText(str(R.string.join_ble_transport)).assertIsDisplayed()
         compose.onNodeWithText("Нужен Wi-Fi").assertIsDisplayed()
         compose.onNodeWithText(str(R.string.common_settings)).assertIsDisplayed()
 
@@ -218,7 +218,7 @@ class JoinRoomScreenBranchesTest {
     fun `resumed denied wifi permission shows permission card and allow relaunches request`() {
         val connection = FakeConnectionStateView(status = ConnectionStatus.Idle)
         render(connection)
-        compose.onNodeWithText(str(R.string.join_wifi_permission_title)).assertIsDisplayed()
+        compose.onNodeWithText(str(R.string.join_ble_permission_title)).assertIsDisplayed()
         compose.onAllNodesWithText(str(R.string.join_checking_permissions)).assertCountEquals(0)
         compose.onNodeWithText(str(R.string.common_open_settings)).assertIsDisplayed()
 
@@ -228,7 +228,7 @@ class JoinRoomScreenBranchesTest {
             shadowOf(activity).receiveResult(started.intent, Activity.RESULT_CANCELED, null)
         }
         compose.waitForIdle()
-        compose.onNodeWithText(str(R.string.join_wifi_permission_title)).assertIsDisplayed()
+        compose.onNodeWithText(str(R.string.join_ble_permission_title)).assertIsDisplayed()
 
         compose.onNodeWithText(str(R.string.common_allow)).performClick()
         compose.waitForIdle()
@@ -239,7 +239,7 @@ class JoinRoomScreenBranchesTest {
             )
         }
         compose.onAllNodesWithText(str(R.string.join_checking_permissions)).assertCountEquals(1)
-        compose.onAllNodesWithText(str(R.string.join_wifi_permission_title)).assertCountEquals(0)
+        compose.onAllNodesWithText(str(R.string.join_ble_permission_title)).assertCountEquals(0)
     }
 
     @Test
@@ -280,7 +280,7 @@ class JoinRoomScreenBranchesTest {
 
         compose.onNodeWithText(str(R.string.join_scan_hint)).assertIsDisplayed()
         compose.onAllNodesWithText(str(R.string.join_checking_permissions)).assertCountEquals(0)
-        compose.onAllNodesWithText(str(R.string.join_wifi_permission_title)).assertCountEquals(0)
+        compose.onAllNodesWithText(str(R.string.join_ble_permission_title)).assertCountEquals(0)
         compose.onAllNodesWithText(str(R.string.join_camera_permission_title)).assertCountEquals(0)
         compose.onAllNodesWithText(str(R.string.join_history_warning)).assertCountEquals(0)
     }

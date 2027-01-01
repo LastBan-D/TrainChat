@@ -94,7 +94,7 @@ fun DiagnosticsScreen(onBack: () -> Unit) {
                     stringResource(R.string.diag_row_role) to stringResource(
                         if (appGraph.connection.isHost) R.string.diag_role_host else R.string.diag_role_guest,
                     ),
-                    stringResource(R.string.diag_transport) to stringResource(R.string.join_shared_wifi),
+                    stringResource(R.string.diag_transport) to stringResource(R.string.join_ble_transport),
                     stringResource(R.string.diag_row_error) to (error ?: "—"),
                 ),
             )

@@ -105,7 +105,7 @@ class ConnectionManagerTest {
         withTimeout(5_000) { manager.failure.first { it != null } }
 
         assertEquals(null, manager.pairing.value)
-        assertEquals(context.getString(dev.trainchat.R.string.connection_wifi_permission), manager.error.value)
+        assertEquals(context.getString(dev.trainchat.R.string.connection_ble_permission), manager.error.value)
     }
 
     @Test

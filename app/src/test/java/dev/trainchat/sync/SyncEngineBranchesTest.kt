@@ -178,9 +178,17 @@ class SyncEngineBranchesTest {
         runCurrent()
         assertEquals(anchor, guest.remoteAnchor.value)
         val target = guest.errorMsFor(0L)!!
-        // Small discrepancy stays inside the 120 ms power-save dead zone.
+        // Small discrepancy stays inside the 90 ms power-save dead zone.
         assertNull(guest.correctionFor(target - 50L))
         assertEquals(50L, guest.errorMsFor(target - 50L))
+        for (sign in listOf(-1L, 1L)) {
+            assertNull(guest.correctionFor(target - sign * 89L))
+            for (error in listOf(90L, 100L, 120L)) {
+                val speed = requireNotNull(guest.correctionFor(target - sign * error)?.speed)
+                assertEquals(sign * error.toDouble(), (speed - 1.0) * 4_000, 0.001)
+            }
+            assertEquals(target, guest.correctionFor(target - sign * 121L)?.seekToMs)
+        }
 
         guest.noteLocalChange()
         assertFalse(guest.anchorIsFresh())

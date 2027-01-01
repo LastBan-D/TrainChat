@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.pm.PackageManager
 import android.os.Build
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
@@ -212,8 +213,8 @@ class MainActivitySmokeTest {
         waitForText(appText(R.string.create_title))
         compose.onNodeWithText(appText(R.string.create_intro))
             .assertIsDisplayed()
-        compose.onNodeWithText(appText(R.string.create_hotspot)).assertIsDisplayed()
-        compose.onNodeWithText(appText(R.string.create_shared_network)).assertIsDisplayed()
+        compose.onNodeWithText(appText(R.string.create_ble_room)).assertIsDisplayed()
+        compose.onAllNodesWithText(appText(R.string.create_ble_room)).assertCountEquals(1)
 
         compose.onNodeWithText(appText(R.string.common_back)).performClick()
         waitForText(appText(R.string.app_name))

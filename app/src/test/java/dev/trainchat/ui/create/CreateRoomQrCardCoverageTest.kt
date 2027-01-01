@@ -88,7 +88,7 @@ class CreateRoomQrCardCoverageTest {
         render(payload, listOf("192.168.4.1"), showCode = false, onChange = { showCodeChange = it })
 
         compose.onNodeWithText(str(R.string.create_qr_caption)).assertIsDisplayed()
-        compose.onAllNodesWithText(str(R.string.create_wifi_label, "TrainChat-AB")).assertCountEquals(0)
+        compose.onAllNodesWithText(str(R.string.create_ble_label, "TrainChat-AB")).assertCountEquals(0)
         compose.onAllNodesWithText("192.168.4.1").assertCountEquals(0)
         compose.onNodeWithText(str(R.string.create_show_code)).performScrollTo().performClick()
         assertEquals("must request showing manual code", true, showCodeChange)

@@ -1,4 +1,4 @@
-> **Experimental BLE branch.** Install the same build from this branch on both phones. Enable Bluetooth, allow Nearby devices, create a room and scan its QR code. Confirm pairing if prompted. Released Wi-Fi builds described below cannot join BLE sessions.
+> **Experimental BLE branch.** Install the same build from this branch on both phones. Enable Bluetooth, allow Nearby devices, create a room and scan its QR code. Confirm pairing if prompted. Released Wi-Fi builds cannot join BLE sessions.
 
 # TrainChat
 
@@ -9,14 +9,14 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-yellow)](LICENSE)
 [![Android API 31+](https://img.shields.io/badge/API-31%2B-brightgreen)](#compatibility)
 
-TrainChat synchronizes local video playback on two phones and provides chat **without internet access** over local Wi-Fi. **Android 12 or later** and the same video file stored on **both** devices are required; video is not sent over the network.
+TrainChat synchronizes local video playback on two phones and provides chat **without internet access** over Bluetooth Low Energy (BLE). **Android 12 or later** and the same video file stored on **both** devices are required; video is not sent over the network.
 
-**[Download the APK](https://github.com/LastBan-D/TrainChat/releases/latest)** — open the latest release page on your phone.
+Get the debug APK from a successful [CI run on this branch](https://github.com/LastBan-D/TrainChat/actions/workflows/ci.yml?query=branch%3Afeature%2Fble-only). Published releases use a different transport.
 
 ## Quick start
 
-1. Install the APK on both phones and connect them to the same Wi-Fi network (a router or hotspot hosted by the host phone).
-2. Tap **Start** on both phones. On the first, choose **Create a room** and show the QR code. On the second, choose **Join** and scan the QR code or enter the room code manually. The host approves the request.
+1. Install the same BLE build on both phones. Turn on Bluetooth and grant Nearby devices access.
+2. Open **Rooms**. Choose **Create a room** and then **Create BLE room** on the host. On the other phone tap **Join** and scan the QR code or enter the room code. Confirm any Android pairing prompts and approve the guest on the host.
 3. Choose the same movie from the library on both phones. Playback synchronizes pause and seek, with chat alongside it.
 
 ## Screenshots
@@ -33,22 +33,22 @@ Home and Player show the English interface on an API 36 debug emulator. Library 
 
 ## Installation
 
-1. Download the APK from the [latest release](https://github.com/LastBan-D/TrainChat/releases/latest).
+1. Extract the CI archive and select `app-debug.apk` under `outputs/apk/debug`. The debug build has its own app ID and separate history.
 2. Allow installation from unknown sources for the app that opens the APK (your browser or file manager will prompt once).
-3. Install and open the app. To keep your app data when updating, install the new APK over the existing installation.
+3. Install and open the app. Updates require a matching signing key. Keep the existing installation if you need its history.
 
 See “Tests and build” for a debug build and Gradle installation instructions.
 
 ## Usage
 
-1. One phone creates a room: it starts a local hotspot (`LocalOnlyHotspot`) or uses an existing shared network.
-2. The room screen shows a QR code containing the address, port, key (PSK), and network parameters. The room code can also be entered manually.
-3. The guest connects. Android joins the hotspot and the host approves the guest.
+1. The host opens a Bluetooth LE L2CAP channel and advertises the room.
+2. Share the QR code or room code privately with the guest. It contains the room secret.
+3. The guest scans for the matching advertisement. Confirm system pairing if requested, then approve the guest in TrainChat.
 4. Each person selects the movie from the library. The file must be stored on both devices; it is not transferred over the network.
 5. Playback synchronizes the position and the chat supports text, replies, photos, and delivery and read statuses.
 6. Notifications work in the background: a persistent connection notification and message notifications with a quick reply from the notification shade.
 
-Android may request Wi-Fi permissions when you create or join a room. The QR scanner needs camera access. You can enter the room code manually if the camera is unavailable.
+Android may request Nearby devices access when you create or join a room. The QR scanner needs camera access. You can enter the room code manually if the camera is unavailable.
 
 ## Language support
 
@@ -58,8 +58,8 @@ TrainChat supports Russian and English, with Russian as the fallback. On Android
 
 - `minSdk 31` — Android 12 or later; `targetSdk 36`.
 - Earlier acceptance runs used Android API 31 and 36 AVDs. Repeat device checks on the release commit. APIs 32–35 and physical devices were not covered by this acceptance run.
-- Automatic discovery on a shared network is incompatible between versions 2.3.2 and 2.3.3. Update both devices; entering the host address manually works.
-- Protocol 2.4 is incompatible with the published 2.3.3 release. Both devices must be updated for a 2.4 room.
+- Both phones need BLE L2CAP support. Hosting also requires BLE advertising. If only one device supports advertising, use it as host.
+- Older Wi-Fi versions cannot join BLE rooms. Upgrade both phones before reconnecting. Legacy address fields are retained for history compatibility.
 
 ## Release and maintenance
 
@@ -73,17 +73,17 @@ To update from 2.4.1, install the signed APK from the [latest GitHub release](ht
 
 ## Limitations
 
-- Watching together and chat work without internet access: both phones must be on the same local network (the host's hotspot or a shared router). Manually checking for a new version in Settings contacts GitHub and requires internet access.
+- Chat and playback work offline. The manual update check in Settings contacts GitHub and requires internet access.
 - Video stays on each device. Use the same local video file on both phones for synchronized viewing. The player displays a warning when it detects different files.
 - Each room's history is stored separately and encrypted with a key in Keystore. Opening a room loads the latest page and older pages load on demand; loaded page text/photos remain in memory until the room is switched. If the history cannot be read, the original file is preserved and new messages are kept in a separate encrypted pending file for that room until a retry succeeds; **Retry** is available in the room. A pending read action applies only to messages present when the user marked the room read; messages received afterwards stay unread. Clearing history removes pending and staging data for the supported scope. [2.4.2 notes](docs/releases/2.4.2.md) · [History review](docs/reviews/2026-12-20-release-readiness.md#current-review-of-242)
 - In 2.4.2, a selected document keeps its persisted read grant even if its library row is removed or evicted. The app releases the grant once both the library and the selection let it go. If Android revokes access, the library row offers a new picker grant.
 - The sync listener follows the active player across screens, including when playback is controlled through SystemUI from Chat or Library. Media matching also checks the prepared content generation. Replacement while Player is off-screen remains an open acceptance case. [Follow-up review](docs/reviews/2026-12-22-follow-up-review.md)
 - A version 2.3.1 file without a room identifier is not migrated because its messages cannot safely be assigned to a specific room.
-- Android 12 or later. On Android 13 or later, Wi-Fi permissions are requested when creating or joining a room, not at startup.
+- Test background operation and reconnects on the actual phones before a trip. See the [two-phone checklist](docs/ble-checks.md).
 
 ## Permissions
 
-The 2.4.5 candidate's merged manifest requests 17 Android permissions and one app-specific signature permission for AndroidX receiver registration. The Android permissions cover local networking, user-initiated version checks, notifications, foreground services, QR scanning, access to local videos, and `WAKE_LOCK` declared by Media3. [Source manifest](app/src/main/AndroidManifest.xml) · [Release APK verification](.github/scripts/verify-release-apk.sh)
+The BLE build’s merged manifest requests 14 Android permissions and one app-specific signature permission for AndroidX receiver registration. The Android permissions cover Bluetooth scanning, advertising and connection, network state, user-initiated version checks, notifications, foreground services, QR scanning, access to local videos, and `WAKE_LOCK` declared by Media3. [Source manifest](app/src/main/AndroidManifest.xml) · [Release APK verification](.github/scripts/verify-release-apk.sh)
 
 ## Tests and build
 
@@ -110,17 +110,17 @@ CI triggers, Dependency Review, and CodeQL are listed in [CONTRIBUTING.md](CONTR
 
 ## How it works
 
-- **Shared Wi-Fi:** both phones use one network (hotspot or router). The host is discovered over UDP and communication uses TCP. Speed depends on Wi-Fi; peak throughput has not been measured.
-- **QR connection:** The app generates v5 pairing codes with the room address, port, shared key, host signing public key, and hotspot details when applicable. The guest uses `WifiNetworkSpecifier` to join a hotspot. An existing shared network is also supported.
+- **BLE discovery:** The host advertises a room selector in a service UUID. The low byte carries the dynamic PSM. The guest masks that byte when scanning and reads the current PSM again on reconnect.
+- **Pairing:** QR and manual codes bootstrap the same authenticated session. The public advertisement alone grants no access.
 - **Encryption:** PSK + ephemeral ECDH P-256 → HKDF-SHA256 → AES-256-GCM for each frame, using standard JCA.
 - **Device identities:** each installation has its own EC P-256 signing key in Keystore. `Hello` proves key ownership; messages, edits, deletions, reactions, and photo chunks are signed. On approval, the host binds the key to the installation; an ID without its key is rejected.
 - **Messenger:** text, replies, edits, deletion, copying, captioned photos, typing status, delivery status, and read status.
 - **History:** each room persists across restarts in encrypted bounded chunks, encrypted photo attachments and an encrypted index; migration from older snapshot formats is staged and verified, and the key is stored in Android Keystore.
 - **Video:** played from local storage, not sent over the network.
-- **Synchronization:** the host publishes a position anchor and the guest adjusts playback speed or position. The qualifying 2026-12-14 run on two API 36 emulators had p95 of 19–67 ms across four runs (calibrated and historical calculations matched); physical devices were not measured. Method, test limits, and traces are in the [report](docs/reviews/playback-2026-12-14-final/README.md).
+- **Synchronization:** In power saving mode the guest ignores errors below 90 ms, adjusts playback speed for up to four seconds at 90–120 ms and seeks above 120 ms. Paused playback uses position corrections only. [Earlier emulator measurements](docs/reviews/playback-2026-12-14-final/README.md) predate BLE.
 - **Chat controls:** a separate chat button, badges, and full-screen mode in the player.
 - **Background notifications:** foreground service + `MessagingStyle` + quick reply; the channel and notification are `PRIVATE` (message text is hidden on the lock screen).
-- **Connection monitoring:** the liveness loop runs every 5 seconds and uses an 18-second threshold for missing replies. UDP discovery finds the host when its address is unknown.
+- **Connection monitoring:** Every five seconds the liveness loop checks incoming traffic. Recent messages suppress redundant probes. The silence threshold is 18 seconds.
 
 See the [project plan](PLAN.md) for priorities, the [release checklist](RELEASE.md) for publication, and the [release readiness review](docs/reviews/2026-12-20-release-readiness.md) for candidate test results.
 

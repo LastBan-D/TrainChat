@@ -162,7 +162,7 @@ class Device:
         try:
             self.click("Room code", "Код комнаты", scroll=True, attempts=2)
         except RuntimeError:
-            self.click("Other connection methods", "Другие способы подключения", scroll=True)
+            self.click("Enter room code", "Ввести код комнаты", "Other connection methods", "Другие способы подключения", scroll=True)
             self.click("Room code", "Код комнаты", scroll=True)
         self.find(lambda node: node.get("class") == "android.widget.EditText" and node.get("focused") == "true",
                   "focused room code input", attempts=3)
@@ -197,7 +197,16 @@ class Device:
         if "Success" not in self.run("install", *flags, str(path.resolve())):
             raise RuntimeError(f"{self.serial}: install failed")
 
+    def uses_ble(self):
+        # The installed baseline may still use Wi-Fi, including builds with v5 room codes.
+        return "android.permission.BLUETOOTH_SCAN" in self.shell("dumpsys", "package", PACKAGE)
+
     def seed_permissions(self):
+        if self.uses_ble():
+            self.grant("BLUETOOTH_SCAN", "BLUETOOTH_CONNECT", "BLUETOOTH_ADVERTISE")
+            if self.api >= 33:
+                self.grant("POST_NOTIFICATIONS")
+            return
         permissions = (["ACCESS_COARSE_LOCATION", "ACCESS_FINE_LOCATION"] if self.api == 31
                        else ["NEARBY_WIFI_DEVICES", "POST_NOTIFICATIONS"])
         self.grant(*permissions)
@@ -342,7 +351,10 @@ def exchange(sender, recipient, message):
 def create_room(host, *, code_prefix="5"):
     host.click("Rooms", "Комнаты")
     host.click("Create a room", "Создать комнату")
-    host.click("Use a shared network", "Использовать общую сеть")
+    if host.uses_ble():
+        host.click("Create BLE room", "Создать комнату BLE")
+    else:
+        host.click("Use a shared network", "Использовать общую сеть")
     if code_prefix == "5":
         host.label("QR code for connection", scroll=True)
     host.click("Show code", "Показать код", scroll=True)
@@ -364,7 +376,7 @@ def open_join(guest):
             denied = True
             time.sleep(0.5)
             break
-        if guest.has_label("Room code", "Код комнаты", "Other connection methods",
+        if guest.has_label("Enter room code", "Ввести код комнаты", "Room code", "Код комнаты", "Other connection methods",
                            "Другие способы подключения", "Hide additional methods",
                            "Скрыть дополнительные способы"):
             break
@@ -776,6 +788,8 @@ def main(argv=None):
             for role, device in (("host", host), ("guest", guest)):
                 device.stop()
                 device.install(args.candidate, upgrade=True)
+                if device.uses_ble():
+                    device.seed_permissions()
                 installed(device, args.candidate_code, report["candidate"])
             restore(host, guest, restart_host=True)
             phase_data, phase_observations, phase_pids = observe_phase("reopen")
@@ -801,6 +815,8 @@ def main(argv=None):
         if args.first == "host":
             guest.stop()
             host.install(args.candidate, upgrade=True)
+            if host.uses_ble():
+                host.seed_permissions()
             host.version_code(args.candidate_code)
             host.installed_sha256(report["candidate"]["sha256"])
             restore(host, guest, restart_host=True)
@@ -808,6 +824,8 @@ def main(argv=None):
             other_role = "guest"
         else:
             guest.install(args.candidate, upgrade=True)
+            if guest.uses_ble():
+                guest.seed_permissions()
             guest.version_code(args.candidate_code)
             guest.installed_sha256(report["candidate"]["sha256"])
             restore(host, guest, restart_host=False)
@@ -830,6 +848,8 @@ def main(argv=None):
         guest.stop()
         # A mixed-phase check alone leaves the second upgraded device unverified.
         other.install(args.candidate, upgrade=True)
+        if other.uses_ble():
+            other.seed_permissions()
         installed(other, args.candidate_code, report["candidate"])
         restore(host, guest, restart_host=True)
         for role, device in (("host", host), ("guest", guest)):

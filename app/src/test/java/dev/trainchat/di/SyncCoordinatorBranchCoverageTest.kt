@@ -316,6 +316,27 @@ class SyncCoordinatorBranchCoverageTest {
         assertEquals(1f, player.playbackParameters.speed, 0.001f)
     }
 
+    @Test
+    fun `speed correction expires halfway through an eight second anchor gap`() {
+        SettingsStore.powerSaving = true
+        val f = createFixture(host = false, observe = false)
+        val player = PlaybackController.get(context)
+        f.sync.setPlaybackActive(true)
+        runCurrent()
+        val ping = f.sent.tryReceive().getOrThrow() as Ping
+        assertTrue(f.incoming.tryEmit(Pong(nonce = ping.nonce, receivedAtNanos = 0L, sentAtNanos = 0L)))
+        assertTrue(f.incoming.tryEmit(PlaybackAnchorMessage(100L, 0L, playing = true)))
+        runCurrent()
+        f.coordinator.applyPositionCorrection(player)
+        scheduler.advanceTimeBy(3_999L)
+        assertEquals(1.025f, player.playbackParameters.speed, 0.001f)
+        scheduler.advanceTimeBy(1L)
+        runCurrent()
+        assertEquals(1f, player.playbackParameters.speed, 0.001f)
+        scheduler.advanceTimeBy(4_000L)
+        assertEquals(1f, player.playbackParameters.speed, 0.001f)
+    }
+
     private fun Fixture.receivedAnchorOrNull(): PlaybackAnchorMessage? {
         val anchor = generateSequence { sent.tryReceive().getOrNull() }
             .filterIsInstance<PlaybackAnchorMessage>()

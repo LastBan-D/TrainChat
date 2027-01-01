@@ -24,6 +24,7 @@ import java.util.UUID
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 object BlePermissions {
@@ -70,8 +71,8 @@ internal interface RoomListener : AutoCloseable {
 }
 
 internal class BleServer(context: Context) : RoomListener {
-    private val radio = adapter(context)
-    private val advertiser = radio.bluetoothLeAdvertiser ?: throw BleUnavailable()
+    private val radio by lazy { adapter(context) }
+    private var advertiser: android.bluetooth.le.BluetoothLeAdvertiser? = null
     private val ready = CompletableDeferred<Unit>()
     private val callback = object : AdvertiseCallback() {
         override fun onStartSuccess(settingsInEffect: AdvertiseSettings) {
@@ -88,6 +89,7 @@ internal class BleServer(context: Context) : RoomListener {
     @Synchronized
     private fun listen(room: String) {
         check(!closed)
+        val publisher = radio.bluetoothLeAdvertiser ?: throw BleUnavailable()
         val socket = radio.listenUsingL2capChannel()
         listener = socket
         val data = AdvertiseData.Builder().addServiceUuid(ParcelUuid(BleService.id(room, socket.psm))).build()
@@ -95,7 +97,8 @@ internal class BleServer(context: Context) : RoomListener {
             .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_LOW_POWER)
             .setConnectable(true)
             .build()
-        advertiser.startAdvertising(settings, data, callback)
+        advertiser = publisher
+        publisher.startAdvertising(settings, data, callback)
     }
 
     override suspend fun start(room: String) {
@@ -116,7 +119,7 @@ internal class BleServer(context: Context) : RoomListener {
         closed = true
         ready.cancel()
         runCatching { listener?.close() }
-        runCatching { advertiser.stopAdvertising(callback) }
+        runCatching { advertiser?.stopAdvertising(callback) }
     }
 }
 
@@ -145,7 +148,7 @@ private suspend fun discover(context: Context, room: String): Pair<BluetoothDevi
 }
 
 internal suspend fun connectBle(context: Context, room: String): Link {
-    val (device, psm) = discover(context, room)
+    val (device, psm) = withContext(Dispatchers.IO) { discover(context, room) }
     return withTimeoutOrNull(45_000L) {
         openSocket { register ->
             val socket = device.createL2capChannel(psm)
@@ -159,6 +162,7 @@ internal suspend fun connectBle(context: Context, room: String): Link {
 @Suppress("TooGenericExceptionCaught") // Forward every socket setup failure from the IO worker to its caller.
 private suspend fun openSocket(open: ((BluetoothSocket) -> Unit) -> Unit): BleLink = suspendCancellableCoroutine { continuation ->
     Dispatchers.IO.dispatch(continuation.context) {
+        if (!continuation.isActive) return@dispatch
         var owned: BluetoothSocket? = null
         try {
             open { socket ->

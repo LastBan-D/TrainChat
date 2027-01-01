@@ -4,6 +4,7 @@ import dev.trainchat.transport.FrameCodec
 import dev.trainchat.transport.FrameReader
 import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.io.OutputStream
 import java.io.PipedInputStream
 import java.io.PipedOutputStream
 import java.util.concurrent.atomic.AtomicInteger
@@ -63,6 +64,29 @@ class BleLinkTest {
         fixture.link.close()
         assertEquals(1, fixture.closes.get())
         assertTrue(runCatching { fixture.link.send(frame) }.exceptionOrNull() is IOException)
+    }
+
+    @Test
+    fun failedFrameWriteClosesChannelBeforeAnotherSend() = runBlocking {
+        val input = PipedInputStream()
+        val remote = PipedOutputStream(input)
+        val output = object : OutputStream() {
+            var bytes = 0
+
+            override fun write(value: Int) {
+                if (++bytes == 3) throw IOException("peer lost after header")
+            }
+        }
+        val link = BleLink("peer", input, output, remote::close)
+        try {
+            repeat(2) {
+                assertTrue(runCatching { link.send(byteArrayOf(1)) }.exceptionOrNull() is IOException)
+            }
+            assertEquals(3, output.bytes)
+            assertNull(withTimeout(3_000L) { link.incoming.firstOrNull() })
+        } finally {
+            link.close()
+        }
     }
 
     @Test

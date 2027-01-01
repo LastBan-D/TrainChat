@@ -51,7 +51,7 @@ class TcComponentsBranchesTest {
         assertEquals(ConnectionStatus.entries.size, withPeer.size)
         assertEquals(ConnectionStatus.entries.size, withoutPeer.size)
         assertEquals(str(R.string.status_idle), withPeer[ConnectionStatus.Idle]?.title)
-        assertEquals(str(R.string.status_starting_hotspot), withPeer[ConnectionStatus.StartingBle]?.title)
+        assertEquals(str(R.string.status_starting_ble), withPeer[ConnectionStatus.StartingBle]?.title)
         assertEquals(str(R.string.status_searching), withPeer[ConnectionStatus.Searching]?.title)
         assertEquals(str(R.string.status_connecting), withPeer[ConnectionStatus.Connecting]?.title)
         assertEquals(str(R.string.status_handshaking), withPeer[ConnectionStatus.Handshaking]?.title)
