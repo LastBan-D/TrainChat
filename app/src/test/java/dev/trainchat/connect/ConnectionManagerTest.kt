@@ -11,7 +11,6 @@ import dev.trainchat.data.SettingsStore
 import dev.trainchat.di.ConnectionObserver
 import dev.trainchat.di.isCurrentNotificationSession
 import dev.trainchat.diag.DiagnosticsLog
-import dev.trainchat.net.LocalAddresses
 import dev.trainchat.net.TcpClient
 import dev.trainchat.proto.DeviceInfo
 import dev.trainchat.proto.MediaInfo
@@ -928,7 +927,7 @@ class ConnectionManagerTest {
 
     @Test
     fun `an approved guest that changes device id needs approval again`() = runBlocking {
-        val hostManager = ConnectionManager(context, scope, "Host", SwitchableTransport(scope), requireApproval = true, openLink = ::loopbackLink)
+        val hostManager = ConnectionManager(context, scope, "Host", SwitchableTransport(scope), requireApproval = true)
         val token = "c".repeat(32)
         val original = ConnectionManager(
             context,

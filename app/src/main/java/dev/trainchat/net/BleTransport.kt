@@ -120,7 +120,7 @@ internal class BleServer(context: Context) : RoomListener {
     }
 }
 
-internal suspend fun connectBle(context: Context, room: String): Link {
+private suspend fun discover(context: Context, room: String): Pair<BluetoothDevice, Int> {
     val scanner = adapter(context).bluetoothLeScanner ?: throw BleUnavailable()
     val found = CompletableDeferred<Pair<BluetoothDevice, Int>>()
     val callback = object : ScanCallback() {
@@ -136,12 +136,16 @@ internal suspend fun connectBle(context: Context, room: String): Link {
     val filter = ScanFilter.Builder()
         .setServiceUuid(ParcelUuid(BleService.id(room, 128)), ParcelUuid(BleService.mask))
         .build()
-    val (device, psm) = try {
+    return try {
         scanner.startScan(listOf(filter), ScanSettings.Builder().build(), callback)
         withTimeoutOrNull(12_000L) { found.await() } ?: throw IOException("BLE discovery timeout")
     } finally {
         runCatching { scanner.stopScan(callback) }
     }
+}
+
+internal suspend fun connectBle(context: Context, room: String): Link {
+    val (device, psm) = discover(context, room)
     return withTimeoutOrNull(45_000L) {
         openSocket { register ->
             val socket = device.createL2capChannel(psm)
@@ -152,6 +156,7 @@ internal suspend fun connectBle(context: Context, room: String): Link {
 }
 
 // Closing the socket interrupts blocking connect. The host closes its listener to abort accept.
+@Suppress("TooGenericExceptionCaught") // Forward every socket setup failure from the IO worker to its caller.
 private suspend fun openSocket(open: ((BluetoothSocket) -> Unit) -> Unit): BleLink = suspendCancellableCoroutine { continuation ->
     Dispatchers.IO.dispatch(continuation.context) {
         var owned: BluetoothSocket? = null

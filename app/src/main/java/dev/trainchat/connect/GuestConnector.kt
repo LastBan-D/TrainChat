@@ -82,7 +82,10 @@ internal class GuestConnector(
                     lifecycle.fail(error)
                     return
                 } catch (error: Throwable) {
-                    if (error is SecurityException || error is BleUnavailable) throw error
+                    if (error is SecurityException || error is BleUnavailable) {
+                        if (lifecycle.isCurrent()) lifecycle.fail(error)
+                        return
+                    }
                     failures++
                     DiagnosticsLog.addFailure("гость: попытка не удалась", error)
                     // Ошибка могла всплыть уже после нового join(): тогда
