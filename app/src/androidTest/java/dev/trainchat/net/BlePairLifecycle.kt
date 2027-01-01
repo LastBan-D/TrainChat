@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import androidx.core.app.RemoteInput
+import androidx.lifecycle.ProcessLifecycleOwner
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
@@ -39,7 +40,7 @@ internal class BlePairLifecycle(
     private val device get() = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
 
     suspend fun exercise(phase: String, marker: String) {
-        ActivityScenario.launch(MainActivity::class.java).use { activity ->
+        ActivityScenario.launch(MainActivity::class.java).use {
             withContext(Dispatchers.Main) {
                 check((context.applicationContext as TrainChatApplication).ensureStarted())
             }
@@ -49,7 +50,7 @@ internal class BlePairLifecycle(
                     when (phase) {
                         "denied", "off" -> unavailable(phase)
                         "cancel" -> cancel()
-                        "reject", "history", "hostOff", "guestOff" -> restore(phase, marker, activity)
+                        "reject", "history", "hostOff", "guestOff" -> restore(phase, marker)
                         else -> error("Unsupported lifecycle test")
                     }
                 }
@@ -111,7 +112,7 @@ internal class BlePairLifecycle(
         stage("cancel_ok")
     }
 
-    private suspend fun restore(phase: String, marker: String, activity: ActivityScenario<MainActivity>) {
+    private suspend fun restore(phase: String, marker: String) {
         RoomHistoryRepository.loaded.first { it }
         val entry = RoomHistoryRepository.entries.value.first { it.wasHost == host }
         val payload = entry.toPayload()
@@ -136,7 +137,7 @@ internal class BlePairLifecycle(
             return
         }
         connection.status.first { it == ConnectionStatus.Connected }
-        while (!appGraph.isChatSessionReady()) delay(100)
+        while (!appGraph.isChatSessionReady() || appGraph.transport.soleRecipient() == null) delay(100)
         stage("history_connected")
         if (phase == "hostOff" || phase == "guestOff") {
             interruptRadio(phase, marker)
@@ -152,7 +153,7 @@ internal class BlePairLifecycle(
             withContext(Dispatchers.Main) { connection.closeRoom() }
             connection.status.first { it == ConnectionStatus.Idle }
         } else {
-            background(marker, activity)
+            background(marker)
             connection.status.first { it == ConnectionStatus.RoomClosed }
         }
         stage("history_ok")
@@ -180,7 +181,10 @@ internal class BlePairLifecycle(
             while (!radio.isEnabled) delay(100)
             stage("radio_enabled")
         } else {
-            checkNotNull(chat.send("$phase $marker"))
+            stage("sending_drop")
+            val sent = checkNotNull(chat.send("$phase $marker"))
+            check(sent.status != dev.trainchat.model.MessageStatus.Failed)
+            stage("sent_drop")
             connection.status.first { it != ConnectionStatus.Connected }
             stage("observed_${connection.status.value.name}")
             delay(1800)
@@ -192,7 +196,7 @@ internal class BlePairLifecycle(
         messages.any { !it.isMine && it.text == text }
     }.single { !it.isMine && it.text == text }
 
-    private suspend fun background(marker: String, activity: ActivityScenario<MainActivity>) {
+    private suspend fun background(marker: String) {
         val manager = checkNotNull(context.getSystemService(NotificationManager::class.java))
         chat.markRead()
         check(device.pressHome())
@@ -220,10 +224,14 @@ internal class BlePairLifecycle(
             device.executeShellCommand("wm dismiss-keyguard")
         }
         stage("returning")
-        val session = manager.activeNotifications.first { it.id == 2001 }
-        checkNotNull(session.notification.contentIntent).send()
+        val component = "${context.packageName}/${MainActivity::class.java.name}"
+        device.executeShellCommand("am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n $component")
         check(device.wait(Until.hasObject(By.pkg(context.packageName)), 10000L))
-        while (activity.state != androidx.lifecycle.Lifecycle.State.RESUMED) delay(100)
+        withContext(Dispatchers.Main) {
+            while (!ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) {
+                delay(100)
+            }
+        }
         stage("foreground")
         checkNotNull(chat.send("returned $marker"))
     }

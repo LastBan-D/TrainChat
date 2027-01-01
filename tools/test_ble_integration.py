@@ -54,3 +54,12 @@ class PairEvidenceTest(unittest.TestCase):
             self.assertEqual(adb.call_args_list[1].kwargs["data"], "synthetic-private-code")
             for call in adb.call_args_list:
                 self.assertNotIn("synthetic-private-code", str(call.args))
+
+    def test_junit_distinguishes_blocked_and_unexecuted(self):
+        from ble_integration import junit
+
+        phases = {name: {"status": name} for name in ("PASS", "FAIL", "BLOCKED", "NOT RUN")}
+        suite = junit(phases).getroot()
+        self.assertEqual(suite.get("tests"), "4")
+        for key in ("failures", "errors", "skipped"):
+            self.assertEqual(suite.get(key), "1")

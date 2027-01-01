@@ -127,12 +127,17 @@ class ChatSyncService : Service() {
         const val EXTRA_STATUS = "connection_status"
 
         fun start(context: Context, status: ConnectionStatus, sessionId: String? = null) {
-            ContextCompat.startForegroundService(
-                context,
-                Intent(context, ChatSyncService::class.java)
-                    .putExtra(EXTRA_STATUS, status.name)
-                    .putExtra(SessionActionReceiver.EXTRA_SESSION_ID, sessionId),
-            )
+            val intent = Intent(context, ChatSyncService::class.java)
+                .putExtra(EXTRA_STATUS, status.name)
+                .putExtra(SessionActionReceiver.EXTRA_SESSION_ID, sessionId)
+            // A failed radio probe can stop the service before onStartCommand runs.
+            // Start from the visible app without a promotion deadline during that probe.
+            // onStartCommand still promotes immediately. Active sessions retain the FGS launch.
+            if (status == ConnectionStatus.StartingBle || status == ConnectionStatus.Searching) {
+                context.startService(intent)
+            } else {
+                ContextCompat.startForegroundService(context, intent)
+            }
         }
 
         fun stop(context: Context) {

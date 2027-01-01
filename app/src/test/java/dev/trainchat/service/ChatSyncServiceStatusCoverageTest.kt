@@ -137,6 +137,27 @@ class ChatSyncServiceStatusCoverageTest {
     }
 
     @Test
+    fun `radio probes can stop before promotion while established rooms request foreground startup`() {
+        val calls = mutableListOf<String>()
+        val context = object : android.content.ContextWrapper(ApplicationProvider.getApplicationContext()) {
+            override fun startService(service: Intent): android.content.ComponentName? {
+                calls += "probe"
+                return service.component
+            }
+
+            override fun startForegroundService(service: Intent): android.content.ComponentName? {
+                calls += "foreground"
+                return service.component
+            }
+        }
+        ChatSyncService.start(context, ConnectionStatus.StartingBle)
+        ChatSyncService.start(context, ConnectionStatus.Searching)
+        ChatSyncService.start(context, ConnectionStatus.Hosting)
+        ChatSyncService.start(context, ConnectionStatus.Connected)
+        assertEquals(listOf("probe", "probe", "foreground", "foreground"), calls)
+    }
+
+    @Test
     fun `start and stop helpers target the foreground service`() {
         val context = ApplicationProvider.getApplicationContext<android.content.Context>()
 

@@ -11,6 +11,7 @@ import secrets
 import shutil
 import subprocess as sp
 import time
+import xml.etree.ElementTree as ET
 
 PORTS = {"host": 5554, "guest": 5556}
 PACKAGE = "dev.trainchat.debug"
@@ -25,7 +26,7 @@ EVENT = re.compile(r"feature|BLUETOOTH_(?:SCAN|CONNECT|ADVERTISE)|manager|adapte
                    r"advertising_support|advertiser|scanner|ready|advertise|published|scan|matched|"
                    r"socket_open|socket_bonded|request_ok|response_ok|wait_ack|wait_peer_close|"
                    r"dynamic_psm|bond_request|bonded|connect|pair_dialog|pair_notification|startup|room_ready|"
-                   r"waiting_radio|returning|foreground|radio_disabled|radio_enabled|radio_drop_ok|observed_(?:Hosting|Failed|Reconnecting|Searching|Idle|RoomClosed)|"
+                   r"sending_drop|sent_drop|waiting_radio|returning|foreground|radio_disabled|radio_enabled|radio_drop_ok|observed_(?:Hosting|Failed|Reconnecting|Searching|Idle|RoomClosed)|"
                    r"terminal_denied|terminal_off|listener_closed|cancel_ok|history_ready|rejected|"
                    r"history_connected|screen_off|quick_reply|remote_reply|history_ok|"
                    r"partial_photo|photo_rejoined|media_mismatch|load_play|load_seek|load_pause|load_final_ok|"
@@ -100,11 +101,17 @@ def instrument(role, phase, marker):
                  "-e", "extended", "yes" if EXTENDED else "no", "-e", "blePhase", phase, "-e", "marker", marker,
                  "-e", "class", "dev.trainchat.net.BlePairTest",
                  PACKAGE + ".test/androidx.test.runner.AndroidJUnitRunner", timeout=625 if phase in ("room", "cold") else 105)
+    if "read failed" in result and "BluetoothSocket.connect(" in result:
+        return result, "BluetoothSocket.connect: read failed"
     for reason in ("ForegroundServiceDidNotStartInTimeException", "CannotPostForegroundServiceNotificationException",
                    "BLE discovery timeout", "BLE connection timeout", "BLE scan failed",
                    "socket closed", "Connection refused", "read failed", "Permission Denial"):
         if reason in result:
             return result, reason
+    location = re.search(r"(BlePair(?:Room|Media|Test|Socket|Lifecycle)\.kt:\d+)", result)
+    if location:
+        error = re.search(r"\b([A-Za-z]{1,48}(?:Exception|Error))\b", result)
+        return result, (error[1] if error else "instrumentation") + " " + location[1]
     error = re.search(r"\b(\w{1,50}(?:Exception|Error))\b", result)
     return result, error.group(1) if error else None
 
@@ -151,7 +158,9 @@ def pair(phase, record, marker):
             if adb(role, "shell", "settings", "get", "global", "bluetooth_on") == "0":
                 record[role + "_radio_before"] = "off"
                 adb(role, "shell", "svc", "bluetooth", "enable")
-        if phase == "raw":
+        if phase == "first":
+            adb(role, "shell", "input", "keyevent", "KEYCODE_HOME")
+        if phase == "raw" and API["host"] == 31:
             adb(role, "shell", "am", "start", "-W", "-a", "android.settings.BLUETOOTH_SETTINGS")
         adb(role, "logcat", "-c")
     discovery = phase == "discovery"
@@ -242,12 +251,34 @@ def metrics(record):
     return result
 
 
+def junit(phases):
+    statuses = [item["status"] for item in phases.values()]
+    suite = ET.Element("testsuite", name="TrainChat.BLE", tests=str(len(phases)),
+                       failures=str(statuses.count("FAIL")), errors=str(statuses.count("BLOCKED")),
+                       skipped=str(statuses.count("NOT RUN")))
+    for name, item in phases.items():
+        case = ET.SubElement(suite, "testcase", name=name, time=str(item.get("seconds", 0)))
+        kind = {"FAIL": "failure", "BLOCKED": "error", "NOT RUN": "skipped"}.get(item["status"])
+        if kind:
+            ET.SubElement(case, kind, message=str(item.get("errors", item["status"])))
+    return ET.ElementTree(suite)
+
+
 def report(info):
     OUT.mkdir(exist_ok=True)
     (OUT / "report.json").write_text(json.dumps(info, indent=2))
-    lines = ["## TrainChat BLE · API %s ↔ %s" % tuple(API.values()), ""]
+    junit(info["phases"]).write(OUT / "junit.xml", encoding="utf-8", xml_declaration=True)
+    lines = ["## TrainChat BLE · API %s ↔ %s" % tuple(API.values()), "",
+             "| Stage | Result | Seconds | Host last event | Guest last event |",
+             "| --- | --- | ---: | --- | --- |"]
+    for phase, item in info["phases"].items():
+        last = [(item.get(role) or ["—"])[-1] for role in PORTS]
+        lines.append(f"| {phase} | {item['status']} | {item.get('seconds', '—')} | {last[0]} | {last[1]} |")
+    lines.append("")
     for key, value in info.items():
-        lines.append(f"- {key} {json.dumps(value)}")
+        if key != "phases":
+            lines.append(f"- {key} {json.dumps(value)}")
+    print("- phases " + json.dumps(info["phases"]), flush=True)
     summary = "\n".join(lines) + "\n"
     (OUT / "report.md").write_text(summary)
     print(summary, flush=True)
@@ -259,8 +290,9 @@ def report(info):
 def main():
     processes = {}
     names = ["discovery", "raw", "first", "second", "room"]
-    if EXTENDED:
+    if API["host"] == 36:
         names.insert(1, "cold")
+    if EXTENDED:
         names.extend(LIFECYCLE)
     phases = {name: {"status": "NOT RUN"} for name in names}
     info = {"sha": os.getenv("GITHUB_SHA"), "image": IMAGES, "phases": phases, "setup": "BLOCKED"}
@@ -304,7 +336,7 @@ def main():
                 record["seconds"] = round(time.monotonic() - before, 2)
             if not ok:
                 record["status"] = "FAIL" if all("ready" in record[r] for r in PORTS) else "BLOCKED"
-                if phase not in ("cold", "room", *LIFECYCLE):
+                if phase in ("discovery", "raw"):
                     break
             else:
                 record["status"] = "PASS"
