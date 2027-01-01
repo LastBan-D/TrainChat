@@ -196,8 +196,9 @@ class ConnectionManager(
                     }
 
                     override fun room(payload: PairingPayload) {
-                        _pairing.value = payload
+                        // A pairing collector may resume inline and immediately read the room binding.
                         _lastPayload.value = payload
+                        _pairing.value = payload
                         saveSession(Role.HOST, stage = "hosting")
                     }
 

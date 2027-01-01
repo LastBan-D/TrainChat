@@ -21,6 +21,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -109,6 +110,26 @@ class ConnectionManagerBranchesTest {
         assertNull(manager.pairing.value)
         assertNull(manager.sessionInstanceId.value)
         assertFalse(manager.isHost)
+    }
+
+    @Test
+    fun `published pairing already has the matching room binding`() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val manager = scope.manager()
+        try {
+            // Observe synchronously on the publishing thread, before its next statement.
+            val snapshot = async(Dispatchers.Unconfined) {
+                val published = manager.pairing.first { it != null }
+                published to manager.lastPayload.value
+            }
+            manager.startLoopback()
+            val (published, bound) = withTimeout(5_000) { snapshot.await() }
+            assertNotNull(published)
+            assertEquals(published, bound)
+        } finally {
+            manager.disconnect()
+            scope.cancel()
+        }
     }
 
     @Test

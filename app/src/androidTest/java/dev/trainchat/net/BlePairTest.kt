@@ -26,6 +26,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -49,6 +50,12 @@ class BlePairTest {
         assumeTrue(role != null)
         require(role == "host" || role == "guest")
         val host = role == "host"
+        val action = checkNotNull(args.getString("blePhase"))
+        val marker = checkNotNull(args.getString("marker"))
+        if (action in setOf("denied", "off", "cancel", "reject", "history", "guestOff", "hostOff")) {
+            BlePairLifecycle(context, host, ::stage).exercise(action, marker)
+            return@runBlocking
+        }
         stage("feature")
         check(context.packageManager.hasSystemFeature(PackageManager.FEATURE_BLUETOOTH_LE))
         BlePermissions.required().forEach {
@@ -68,15 +75,15 @@ class BlePairTest {
         stage("scanner")
         val scanner = checkNotNull(radio.bluetoothLeScanner)
         stage("ready")
-        when (val phase = checkNotNull(args.getString("blePhase"))) {
+        when (action) {
             "discovery" -> if (host) advertise(advertiser) else scan(scanner)
-            "room" -> BlePairRoom(context, ::stage).run(host, checkNotNull(args.getString("marker")), args.getString("extended") == "yes")
+            "cold" -> withPairing { BlePairRoom(context, ::stage).run(host, marker, false) }
+            "room" -> BlePairRoom(context, ::stage).run(host, marker, args.getString("extended") == "yes")
             "raw" -> withPairing {
                 val socket = BlePairSocket(radio, ::stage)
-                val room = checkNotNull(args.getString("marker"))
-                if (host) socket.listen(room) else socket.dial(room)
+                if (host) socket.listen(marker) else socket.dial(marker)
             }
-            "first", "second" -> withTimeout(85000L) { exchange(host, checkNotNull(args.getString("marker")), phase) }
+            "first", "second" -> withTimeout(85000L) { exchange(host, marker, action) }
             else -> error("Unknown phase")
         }
         stage("done")
@@ -139,7 +146,8 @@ class BlePairTest {
             val pair = Pattern.compile("(?i)pair|сопряжение|создать пару")
             val notification = Pattern.compile("(?i).*pairing request.*|.*запрос на сопряжение.*")
             var ticks = 0
-            while (isActive) {
+            val adapter = checkNotNull(context.getSystemService(BluetoothManager::class.java)?.adapter)
+            while (isActive && adapter.bondedDevices.isEmpty()) {
                 val button = device.findObject(By.pkg("com.android.settings").text(pair))
                 if (button != null) {
                     stage("pair_dialog")
@@ -198,6 +206,8 @@ class BlePairTest {
             link.send(request)
             check(link.incoming.first().contentEquals(response))
             link.send(ack)
+            // Confirm peer teardown before starting the next connection.
+            check(withTimeout(8000L) { link.incoming.firstOrNull() } == null)
         } else {
             check(link.incoming.first().contentEquals(request))
             link.send(response)

@@ -14,6 +14,7 @@ import android.bluetooth.le.ScanResult
 import android.bluetooth.le.ScanSettings
 import android.os.ParcelUuid
 import java.io.DataInputStream
+import java.io.IOException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
@@ -99,21 +100,39 @@ internal class BlePairSocket(private val radio: BluetoothAdapter, private val st
             }
             stage("socket")
             check(socket.isConnected)
-            check(socket.remoteDevice.bondState == BluetoothDevice.BOND_BONDED)
+            stage("socket_open")
+            withTimeout(5000L) {
+                while (socket.remoteDevice.bondState != BluetoothDevice.BOND_BONDED) delay(100)
+            }
+            stage("socket_bonded")
             val input = DataInputStream(socket.inputStream)
             val request = room.encodeToByteArray()
             val response = request.reversedArray()
+            val ack = ByteArray(request.size) { 1 }
             val bytes = ByteArray(request.size)
             if (host) {
                 input.readFully(bytes)
                 check(bytes.contentEquals(request))
+                stage("request_ok")
                 socket.outputStream.write(response)
-                check(input.read() == 1)
+                stage("wait_ack")
+                input.readFully(bytes)
+                check(bytes.contentEquals(ack))
             } else {
                 socket.outputStream.write(request)
                 input.readFully(bytes)
                 check(bytes.contentEquals(response))
-                socket.outputStream.write(1)
+                stage("response_ok")
+                socket.outputStream.write(ack)
+                // A close immediately after write can discard the last SDU on older Android stacks.
+                stage("wait_peer_close")
+                val end = try {
+                    input.read()
+                } catch (_: IOException) {
+                    // BluetoothSocket reports peer closure as an IOException on some builds.
+                    -1
+                }
+                check(end == -1 && deadline.isActive)
             }
             stage("verified")
         } finally {

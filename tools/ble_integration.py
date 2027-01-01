@@ -23,7 +23,11 @@ TEST = APK / "androidTest/debug/app-debug-androidTest.apk"
 OUT = Path("ble-results")
 EVENT = re.compile(r"feature|BLUETOOTH_(?:SCAN|CONNECT|ADVERTISE)|manager|adapter|enabled|"
                    r"advertising_support|advertiser|scanner|ready|advertise|published|scan|matched|"
+                   r"socket_open|socket_bonded|request_ok|response_ok|wait_ack|wait_peer_close|"
                    r"dynamic_psm|bond_request|bonded|connect|pair_dialog|pair_notification|startup|room_ready|"
+                   r"radio_disabled|radio_enabled|radio_drop_ok|observed_(?:Hosting|Failed|Reconnecting|Searching|Idle|RoomClosed)|"
+                   r"terminal_denied|terminal_off|listener_closed|cancel_ok|history_ready|rejected|"
+                   r"history_connected|screen_off|quick_reply|remote_reply|history_ok|"
                    r"drop|lost|restored|mutations_ok|prepare|media_match|clock_samples_\d+|"
                    r"(?:begin|video_ok)_(?:eco|normal)|photo_(?:start|ok)_\d+|photo_(?:rtt|bytes)_\d+_\d+|"
                    r"(?:sent|applied)_(?:eco|normal)_(?:play|pause|forward|back|resume|guestpause)_\d+|"
@@ -94,7 +98,7 @@ def instrument(role, phase, marker):
     result = adb(role, "shell", "am", "instrument", "-w", "-e", "bleRole", role,
                  "-e", "extended", "yes" if EXTENDED else "no", "-e", "blePhase", phase, "-e", "marker", marker,
                  "-e", "class", "dev.trainchat.net.BlePairTest",
-                 PACKAGE + ".test/androidx.test.runner.AndroidJUnitRunner", timeout=530 if phase == "room" else 105)
+                 PACKAGE + ".test/androidx.test.runner.AndroidJUnitRunner", timeout=530 if phase in ("room", "cold") else 105)
     for reason in ("BLE discovery timeout", "BLE connection timeout", "BLE scan failed",
                    "socket closed", "Connection refused", "read failed", "Permission Denial"):
         if reason in result:
@@ -113,13 +117,42 @@ def transfer_code():
     adb("host", "shell", "run-as", PACKAGE, "rm", "files/pair-code")
 
 
+LIFECYCLE = {"denied": "terminal_denied", "off": "terminal_off", "cancel": "cancel_ok",
+             "reject": "rejected", "guestOff": "radio_drop_ok", "hostOff": "radio_drop_ok", "history": "history_ok"}
+
+
+def configure(role, phase):
+    if phase in LIFECYCLE:
+        adb(role, "shell", "am", "force-stop", PACKAGE)
+    if phase == "denied":
+        adb(role, "shell", "pm", "revoke", PACKAGE, "android.permission.BLUETOOTH_SCAN")
+    if phase == "off":
+        for permission in ("SCAN", "CONNECT", "ADVERTISE"):
+            adb(role, "shell", "pm", "grant", PACKAGE, "android.permission.BLUETOOTH_" + permission)
+        adb(role, "shell", "svc", "bluetooth", "disable")
+        time.sleep(3)
+    if phase == "cancel":
+        adb(role, "shell", "svc", "bluetooth", "enable")
+        time.sleep(5)
+    if phase in ("guestOff", "hostOff", "history"):
+        adb(role, "shell", "svc", "bluetooth", "enable")
+        time.sleep(2)
+    if phase == "history":
+        adb(role, "shell", "pm", "grant", PACKAGE, "android.permission.POST_NOTIFICATIONS")
+
+
 def pair(phase, record, marker):
     for role in PORTS:
+        configure(role, phase)
         if phase == "raw":
             adb(role, "shell", "am", "start", "-W", "-a", "android.settings.BLUETOOTH_SETTINGS")
         adb(role, "logcat", "-c")
     discovery = phase == "discovery"
-    ready = {"discovery": "published", "room": "room_ready"}.get(phase, "accept")
+    ready = {"discovery": "published", "room": "room_ready", "cold": "room_ready",
+             "reject": "history_ready", "history": "history_ready",
+             "guestOff": "history_ready", "hostOff": "history_ready"}.get(phase, "accept")
+    if phase in ("denied", "off", "cancel"):
+        ready = "ready"
     with concurrent.futures.ThreadPoolExecutor(2) as pool:
         host = pool.submit(instrument, "host", phase, marker)
         deadline = time.monotonic() + 30
@@ -129,7 +162,7 @@ def pair(phase, record, marker):
                 return False
             time.sleep(0.5)
         try:
-            if phase == "room":
+            if phase in ("room", "cold"):
                 transfer_code()
             guest = pool.submit(instrument, "guest", phase, marker)
             guest.result()
@@ -140,8 +173,9 @@ def pair(phase, record, marker):
         for role, task in (("host", host), ("guest", guest)):
             output, error = task.result()
             required = ("published" if role == "host" else "matched") if discovery else "verified"
-            if phase == "room":
+            if phase in ("room", "cold"):
                 required = "closed"
+            required = LIFECYCLE.get(phase, required)
             if not passed(output, events(role), required):
                 errors[role] = error or "missing evidence"
         if errors:
@@ -150,7 +184,8 @@ def pair(phase, record, marker):
     return True
 
 
-def movie():
+def movie(record):
+    record["fixture"] = "ffmpeg"
     path = OUT.parent / "pair.mp4"
     run("ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=480x270:rate=24",
         "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100", "-t", "90",
@@ -159,10 +194,16 @@ def movie():
     digest = hashlib.sha256(path.read_bytes()).hexdigest()
     for role in PORTS:
         remote = "/data/local/tmp/pair.mp4"
+        record["fixture"] = role + " push"
         adb(role, "push", str(path), remote)
+        record["fixture"] = role + " private directory"
+        adb(role, "shell", "run-as", PACKAGE, "mkdir", "-p", "files")
+        record["fixture"] = role + " private copy"
         adb(role, "shell", f"cat {remote} | run-as {PACKAGE} sh -c 'cat > files/pair.mp4'")
+        record["fixture"] = role + " checksum"
         if adb(role, "shell", "run-as", PACKAGE, "sha256sum", "files/pair.mp4").split()[0] != digest:
             raise RuntimeError("movie checksum")
+    record["fixture"] = "PASS"
     return digest
 
 
@@ -206,7 +247,11 @@ def report(info):
 
 def main():
     processes = {}
-    phases = {name: {"status": "NOT RUN"} for name in ("discovery", "raw", "first", "second", "room")}
+    names = ["discovery", "raw", "first", "second", "room"]
+    if EXTENDED:
+        names.insert(1, "cold")
+        names.extend(LIFECYCLE)
+    phases = {name: {"status": "NOT RUN"} for name in names}
     info = {"sha": os.getenv("GITHUB_SHA"), "image": IMAGES, "phases": phases, "setup": "BLOCKED"}
     marker = secrets.token_hex(12)
     start = time.monotonic()
@@ -225,14 +270,21 @@ def main():
             info["setup"] = "boot " + role
             boot(role, processes, emulator)
         info["netsimProcesses"] = run("pgrep", "-xc", "netsimd", check=False)
-        if EXTENDED:
-            info["movie"] = movie()
         info["setup"] = "PASS"
         for phase, record in phases.items():
+            if phase in ("first", "second", "room"):
+                # Give the Bluetooth service time to finish the previous process teardown.
+                time.sleep(3)
             before = time.monotonic()
             record["status"] = "BLOCKED"
+            if phase == "room" and EXTENDED:
+                try:
+                    info["movie"] = movie(record)
+                except (sp.SubprocessError, RuntimeError, IndexError) as failure:
+                    record["failure"] = type(failure).__name__
+                    continue
             try:
-                ok = pair(phase, record, marker)
+                ok = pair(phase, record, secrets.token_hex(12) if phase == "cold" else marker)
             finally:
                 for role in PORTS:
                     record[role] = events(role)
@@ -241,9 +293,11 @@ def main():
                 record["seconds"] = round(time.monotonic() - before, 2)
             if not ok:
                 record["status"] = "FAIL" if all("ready" in record[r] for r in PORTS) else "BLOCKED"
-                return 1
-            record["status"] = "PASS"
-        return 0
+                if phase not in ("cold", "room", *LIFECYCLE):
+                    break
+            else:
+                record["status"] = "PASS"
+        return int(any(r["status"] != "PASS" for r in phases.values()))
     except (OSError, sp.SubprocessError, RuntimeError, KeyError, TypeError, IndexError) as exc:
         info["failure"] = type(exc).__name__
         if isinstance(exc, sp.SubprocessError) and hasattr(exc, "cmd"):

@@ -38,3 +38,19 @@ class PairEvidenceTest(unittest.TestCase):
         self.assertEqual(result["eco_command_ms"], {"play": 10, "guestpause": 50})
         self.assertEqual(result["eco_anchor_error_ms"]["median"], 11)
         self.assertNotIn("normal_latency_ms", result)
+
+    def test_isolated_failures_are_not_success(self):
+        from ble_integration import LIFECYCLE
+
+        self.assertFalse(passed("OK (1 test)", ["ready", "history_connected", "done"], LIFECYCLE["history"]))
+        self.assertTrue(passed("OK (1 test)", ["ready", "history_ok", "done"], LIFECYCLE["history"]))
+
+    def test_pairing_code_never_appears_in_commands(self):
+        from unittest.mock import patch
+        from ble_integration import transfer_code
+
+        with patch("ble_integration.adb", return_value="synthetic-private-code") as adb:
+            transfer_code()
+            self.assertEqual(adb.call_args_list[1].kwargs["data"], "synthetic-private-code")
+            for call in adb.call_args_list:
+                self.assertNotIn("synthetic-private-code", str(call.args))
