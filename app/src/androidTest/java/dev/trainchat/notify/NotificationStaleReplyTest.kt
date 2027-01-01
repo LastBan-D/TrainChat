@@ -214,17 +214,21 @@ class NotificationStaleReplyTest {
             check(System.nanoTime() < deadline) { "Previous notification was not cleared" }
             Thread.sleep(25)
         }
-        ChatNotifier.show(
-            context,
-            appGraph.chat.messages.value.ifEmpty {
-                listOf(ChatMessage("fixture", "fixture", 1L, false, MessageStatus.Delivered))
-            },
-            "Peer",
-            roomId = room,
-            processToken = token,
-            sessionInstanceId = sessionId,
-        )
-        repeat(40) {
+        // The setup send is outgoing. A reply notification needs its own incoming ID
+        // so completion of the setup send cannot cancel it as an empty conversation.
+        instrumentation.waitForIdleSync()
+        val incoming = ChatMessage("incoming-$room", "fixture", System.currentTimeMillis(), false, MessageStatus.Delivered)
+        check(
+            ChatNotifier.show(
+                context,
+                listOf(incoming),
+                "Peer",
+                roomId = room,
+                processToken = token,
+                sessionInstanceId = sessionId,
+            ),
+        ) { "Notification permission or message channel unavailable" }
+        repeat(100) {
             val actions = manager.activeNotifications.firstOrNull { it.id == 1001 }?.notification?.actions
             if (actions != null && actions.size == 1) {
                 return actions[0].actionIntent
