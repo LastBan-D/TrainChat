@@ -1,4 +1,15 @@
+# BLE branch plan
+
+[PR #24](https://github.com/LastBan-D/TrainChat/pull/24) tracks the experimental BLE transport. [Baseline checks](docs/ble-architecture.md#evidence) cover unit tests and separate instrumentation jobs.
+
+1. Establish [two-AVD discovery and secure L2CAP](docs/ble-emulators.md) on API 36. Record evidence at each stage.
+2. Verify chat, media controls during photo transfer, lifecycle and recovery. Repeat with API 31 and API 36 in both roles.
+3. Preserve encrypted history across the transport boundary. Seed on the matching old build, update both peers and reconnect using BLE. Record any mixed-transport stage that cannot run.
+4. Track [hardware and energy measurements](docs/ble-checks.md) separately when phones become available.
+
 # Release status and historical plan
+
+The release milestones and Wi-Fi matrices below describe earlier builds. They do not establish BLE readiness.
 
 **Current status (2026-12-29)** TrainChat 2.4.4 (42) is the latest published stable release. TrainChat 2.4.5 (43) is being prepared from the current `master` base. The signed build record, upgrade evidence, API 31/36 acceptance matrix, hosted required checks, and pre-tag manifest apply to this release. Branch protection requires a pull request to `master`; do not push the release commit directly to the protected branch.
 

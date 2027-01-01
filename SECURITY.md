@@ -2,14 +2,14 @@
 
 ## Reporting vulnerabilities
 
-TrainChat 2.4.2 is the final planned update. Active development ends with this release, and there is no scheduled response or patch timeline. Contact the [repository owner](https://github.com/LastBan-D) privately if they list a contact method. Keep sensitive details out of public issues.
+The BLE branch is experimental. There is no scheduled response or patch timeline. Contact the [repository owner](https://github.com/LastBan-D) privately if they list a contact method. Keep sensitive details out of public issues.
 
 Include in the report:
 
 - app version (`versionName` in Settings);
 - device and Android version;
 - reproduction steps and expected/actual behavior;
-- if possible, logs (`adb logcat`) and scenario (one phone, hotspot, or shared network).
+- the failing BLE stage, host and guest roles, emulator or hardware, and a short redacted log excerpt. Omit room codes, QR images, keys, Bluetooth addresses, raw UI dumps and personal media.
 
 ## What counts as a vulnerability
 
@@ -21,10 +21,16 @@ Include in the report:
 - disclosing the history key from Keystore or the PSK without the user's knowledge;
 - bypassing `FLAG_SECURE` or the sensitive clipboard on the QR screen.
 
+## Bluetooth discovery
+
+The advertised UUID contains a stable room-derived selector and a dynamically assigned channel number. A nearby observer can correlate repeated announcements for the same room. Treat the selector as public and the QR or manual room code as secret. System pairing and application authentication serve different purposes. Confirm the intended peer before approving a guest.
+
 ## Trust model
 
+The protocol compatibility notes below describe message formats. A shared protocol version alone does not provide transport compatibility with a Wi-Fi installation.
+
 - In protocol v4, authorship of messages, edits, deletions, reactions, and photo chunks is confirmed with the installation key (EC P-256). On approval, the host binds the installation token, `deviceId`, and key. The host keeps approval and binding in memory until the room ends or is recreated. A guest's binding to the first valid sender key is kept in the current transport session and reset when that session ends.
-- Before authentication, the host limits occupied slots to at most 4 connections total and 2 from one IP. The first frame has a 2 s timeout; the normal timeout applies after the handshake. This limits rapid reconnects and slow pre-auth slot holding.
+- Before authentication, the host limits occupied slots to at most 4 connections total and 2 per observed peer address. The BLE link starts with a 10 s read watchdog. Bluetooth addresses may change and are unsuitable as persistent identities. This limits rapid reconnects and slow pre-auth slot holding.
 - The host is the room's trust point: it approves installations and relays messages. A compromised host is outside this model.
 - Protocol v4 is required. A 2.3.3 peer (v3) cannot connect, so downgrade does not disable signature checks.
 - Protocol v4 compatibility with 2.4.0/2.4.1: 2.4.2 sends two proofs in `Hello` — the legacy `keyProof` signed in the 32-bit `RoomId.ofPsk` domain (verified by 2.4.1) and `keyProofV2` signed in the 256-bit domain over `helloPayloadV2` including media metadata. When `keyProofV2` is present it is mandatory: an invalid `keyProofV2` is rejected and never falls back to the legacy proof. The signing domain is fixed for the session: 2.4.2↔2.4.2 uses the 256-bit domain, while peers at 2.4.0/2.4.1 use the legacy 32-bit domain and the transport re-signs outgoing local frames in the peer's domain.
@@ -35,7 +41,7 @@ Include in the report:
 
 ## What is not a vulnerability
 
-- **Denial of service and other availability problems on the local network when the room PSK is shared.** Every room participant knows its key. This is a known model limitation (a participant with the PSK already has access to the channel). The pre-auth limiter only slows slot exhaustion; it does not protect public Wi-Fi from DoS.
+- **Denial of service and other availability problems over the local radio link when the room PSK is shared.** Every room participant knows its key. This is a known model limitation (a participant with the PSK already has access to the channel). The pre-auth limiter only slows slot exhaustion; it does not protect public Wi-Fi from DoS.
 - Device loss or compromise of the user's screen/system: the app cannot protect against the phone's owner.
 - Denial of service caused by battery depletion or overheating; this does not apply to the network layer.
 - Social engineering and physical access to a device.

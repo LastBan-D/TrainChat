@@ -54,10 +54,18 @@ adb devices -l
 adb logcat --pid=$(adb shell pidof -s dev.trainchat.debug)
 ```
 
+## BLE test environment
+
+Start with the [two-emulator procedure](docs/ble-emulators.md). On one machine create two distinct Google APIs API 36 AVDs with hardware acceleration, then test API 31 with API 36. Use one debug APK and target every adb operation with `-s`. Verify discovery, secure CoC and application approval separately. The standard instrumentation task installs and removes its own packages, so reinstall the debug APK before a standalone paired run.
+
+For hardware and battery tests see [the device checklist](docs/ble-checks.md). Use a synthetic video and photo as described below.
+
 ## Release acceptance environment
 
+The following shared-network instructions apply to preparing historical Wi-Fi baselines. Once both peers use the BLE build, disable Wi-Fi for the offline test. An old Wi-Fi peer cannot reconnect to a BLE peer during a mixed-version upgrade. Record the incompatibility and preserve the original history before upgrading both peers.
+
 - Follow the [AVD and fixture procedure in the current plan](PLAN.md#3-provision-and-run-disposable-avds) for package versions, synthetic media generation, shared-network checks and resumable evidence.
-- Start disposable AVDs with API 31 and API 36 Google APIs system images. Use English (United States) and a shared emulated Wi-Fi network. Confirm both show a `device` status in `adb devices -l` and record their serials and host/guest roles.
+- Start disposable AVDs with API 31 and API 36 Google APIs system images. Use English (United States). Enable shared emulated Wi-Fi only for older builds that require it. Confirm both show a `device` status in `adb devices -l` and record their serials and host/guest roles.
 - Before each upgrade order, legacy migration or signed matrix run, start from a clean pair or restore a clean snapshot made before installing TrainChat. The runners check that the production package `dev.trainchat` is absent before starting. Use the same signed APK for all runs against the candidate.
 - Prepare a small synthetic PNG or JPEG and two playable local videos with different filenames and contents. Use a shared video long enough for playback and repeated seeks (for example, 60 seconds). Set the fixture paths in PowerShell, adapting these example names to your files.
 

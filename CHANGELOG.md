@@ -2,6 +2,13 @@
 
 Entries from 2.3.2 onward are added after checks on two emulators (physical devices are a separate decision). Release notes are in `docs/releases/`, review reports are in `docs/reviews/`, and the release procedure is in `RELEASE.md`.
 
+## Unreleased · BLE branch
+
+- Rooms use Bluetooth LE advertising, scanning and L2CAP CoC. Install the same branch build on both devices. Old Wi-Fi fields remain readable for local history.
+- Nearby devices access replaces Wi-Fi setup. QR and manual room codes remain available. Failed frame writes close the stream.
+- Power saving uses a 90–120 ms smooth correction range during playback and resets the correction after four seconds. Periodic progress saves stop on pause.
+- See [test coverage and remaining checks](docs/ble-architecture.md#evidence). The versioned entries below describe their original release lines.
+
 ## 2.4.5 · build 43 · in preparation
 
 See the [2.4.5 release notes](docs/releases/2.4.5.md). The latest published stable version remains 2.4.4 (42) until the candidate passes the required release checks.

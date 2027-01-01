@@ -4,7 +4,7 @@
 
 [Русский](README.md)
 
-[![CI](https://github.com/LastBan-D/TrainChat/actions/workflows/ci.yml/badge.svg)](https://github.com/LastBan-D/TrainChat/actions/workflows/ci.yml)
+[![CI](https://github.com/LastBan-D/TrainChat/actions/workflows/ci.yml/badge.svg?branch=feature%2Fble-only)](https://github.com/LastBan-D/TrainChat/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/LastBan-D/TrainChat?label=release)](https://github.com/LastBan-D/TrainChat/releases/latest)
 [![License: MIT](https://img.shields.io/badge/license-MIT-yellow)](LICENSE)
 [![Android API 31+](https://img.shields.io/badge/API-31%2B-brightgreen)](#compatibility)
@@ -61,15 +61,13 @@ TrainChat supports Russian and English, with Russian as the fallback. On Android
 - Both phones need BLE L2CAP support. Hosting also requires BLE advertising. If only one device supports advertising, use it as host.
 - Older Wi-Fi versions cannot join BLE rooms. Upgrade both phones before reconnecting. Legacy address fields are retained for history compatibility.
 
-## Release and maintenance
+## Build identity and troubleshooting
 
-The latest published stable release is TrainChat 2.4.4 (build 42). Install [TrainChat-2.4.4-release.apk](https://github.com/LastBan-D/TrainChat/releases/download/v2.4.4/TrainChat-2.4.4-release.apk) over the existing app on both phones to keep local history and settings. [Release notes](docs/releases/2.4.4.md)
+This branch is experimental. Identify a build by its commit and APK digest. A version number alone cannot distinguish the transport. Keep the installed production app if its history matters. The debug package is `dev.trainchat.debug`. Different CI runs may use different signing keys.
 
-TrainChat 2.4.5 (build 43) is being prepared. Version 2.4.4 remains stable until the next release is published.
+If the room is missing, verify Nearby devices access and Bluetooth on both devices, confirm the host can advertise and retry with the current room code. If necessary, switch roles. Camera access is optional. A Bluetooth pairing dialog and the host’s room approval are separate steps.
 
-[2.4.4 (42)](docs/releases/2.4.4.md) is in preparation. A room stays paired with its first guest until the host closes it.
-
-To update from 2.4.1, install the signed APK from the [latest GitHub release](https://github.com/LastBan-D/TrainChat/releases/latest) over the existing installation. Android verifies the shared signing certificate. Use compatible 2.4.x versions and the same local video on both devices.
+[Transport and timing](docs/ble-architecture.md) · [Two-emulator test plan](docs/ble-emulators.md) · [Hardware checklist](docs/ble-checks.md)
 
 ## Limitations
 
@@ -86,6 +84,8 @@ To update from 2.4.1, install the signed APK from the [latest GitHub release](ht
 The BLE build’s merged manifest requests 14 Android permissions and one app-specific signature permission for AndroidX receiver registration. The Android permissions cover Bluetooth scanning, advertising and connection, network state, user-initiated version checks, notifications, foreground services, QR scanning, access to local videos, and `WAKE_LOCK` declared by Media3. [Source manifest](app/src/main/AndroidManifest.xml) · [Release APK verification](.github/scripts/verify-release-apk.sh)
 
 ## Tests and build
+
+[CI on d9cd33e](https://github.com/LastBan-D/TrainChat/actions/runs/53189175793) ran API 31 and API 36 instrumentation independently. A paired AVD session and hardware measurements remain unverified.
 
 Run these commands from the repository root.
 
