@@ -1000,7 +1000,7 @@ class ApkVerifierTest(unittest.TestCase):
             aapt = tools / "aapt2"
             aapt.write_text(
                 '#!/usr/bin/env bash\ncase "$2" in\n'
-                "badging) printf '%s\\n' \"package: name='${APP_ID:-dev.trainchat}' versionCode='38' versionName='2.4.2'\" "
+                "badging) printf '%s\\n' \"package: name='${APP_ID:-dev.trainchat}' versionCode='${CODE:-38}' versionName='2.4.2'\" "
                 "\"minSdkVersion:'31'\" \"targetSdkVersion:'${SDK:-36}'\" ;;\n"
                 "xmltree) echo 'android:allowBackup(0x01010280)=false' ;;\n"
                 "permissions) sed \"s/INTERNET/${PERMISSION:-INTERNET}/\" permissions.txt ;;\nesac\n",
@@ -1019,7 +1019,7 @@ class ApkVerifierTest(unittest.TestCase):
                 "".join(f"uses-permission: name='{name}'\n" for name in permissions).encode("ascii"))
 
             def run(cert=certificate, **overrides):
-                command = [bash, verify.as_posix(), "app.apk", "--version-code", "38",
+                command = [bash, verify.as_posix(), "app.apk", "--version-code", overrides.get("CODE", "38"),
                            "--version-name", "2.4.2"]
                 if cert is not None:
                     command += ["--cert-sha256", cert]
@@ -1029,6 +1029,19 @@ class ApkVerifierTest(unittest.TestCase):
 
             result = run()
             self.assertEqual(result.returncode, 0, result.stderr)
+            legacy_permissions = (repo / "permissions.txt").read_bytes()
+            ble = ("BLUETOOTH_ADVERTISE BLUETOOTH_CONNECT BLUETOOTH_SCAN CAMERA FOREGROUND_SERVICE "
+                   "FOREGROUND_SERVICE_MEDIA_PLAYBACK FOREGROUND_SERVICE_SPECIAL_USE INTERNET "
+                   "POST_NOTIFICATIONS READ_EXTERNAL_STORAGE READ_MEDIA_VIDEO READ_MEDIA_VISUAL_USER_SELECTED WAKE_LOCK")
+            expected = [f"android.permission.{name}" for name in ble.split()]
+            expected.append("dev.trainchat.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION")
+            (repo / "permissions.txt").write_text(
+                "".join(f"uses-permission: name='{name}'\n" for name in expected), encoding="ascii")
+            result = run(CODE="43")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("permissions=13 Android", result.stdout)
+            self.assertNotEqual(run(CODE="43", PERMISSION="CHANGE_WIFI_STATE").returncode, 0)
+            (repo / "permissions.txt").write_bytes(legacy_permissions)
             missing_cert = run(cert=None)
             self.assertNotEqual(missing_cert.returncode, 0)
             self.assertIn("cert-sha256", missing_cert.stderr)

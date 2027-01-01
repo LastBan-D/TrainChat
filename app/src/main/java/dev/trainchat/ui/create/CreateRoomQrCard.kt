@@ -26,7 +26,7 @@ import dev.trainchat.ui.qr.QrCode
 import dev.trainchat.ui.util.copySensitiveClipboard
 
 /**
- * Карточка комнаты: QR, отпечаток ключа, SSID и адреса.
+ * Карточка комнаты: QR и отпечаток ключа.
  * Код содержит PSK, поэтому копирование идёт в чувствительный клипборд.
  */
 @Composable

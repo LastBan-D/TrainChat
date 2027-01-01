@@ -1,9 +1,11 @@
 package dev.trainchat.net
 
-import android.bluetooth.BluetoothSocket
 import dev.trainchat.transport.FrameReader
 import dev.trainchat.transport.FrameWriter
 import dev.trainchat.transport.Link
+import java.io.InputStream
+import java.io.OutputStream
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -17,10 +19,15 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
-internal class BleLink(private val socket: BluetoothSocket) : Link {
-    val peerAddress: String = socket.remoteDevice.address
-    private val reader = FrameReader(socket.inputStream.buffered())
-    private val writer = FrameWriter(socket.outputStream)
+internal class BleLink(
+    val peerAddress: String,
+    input: InputStream,
+    output: OutputStream,
+    private val closeSocket: () -> Unit,
+) : Link {
+    private val closed = AtomicBoolean()
+    private val reader = FrameReader(input.buffered())
+    private val writer = FrameWriter(output)
     private val writes = Mutex()
     private val frames = Channel<ByteArray>(4)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -54,6 +61,7 @@ internal class BleLink(private val socket: BluetoothSocket) : Link {
     override suspend fun send(payload: ByteArray) {
         withContext(Dispatchers.IO) {
             writes.withLock {
+                if (closed.get()) throw java.io.IOException("BLE link closed")
                 val timeout = watchdog(15_000L)
                 try {
                     writer.writeFrame(payload)
@@ -65,9 +73,10 @@ internal class BleLink(private val socket: BluetoothSocket) : Link {
     }
 
     fun dispose() {
-        runCatching { socket.close() }
-        frames.close()
+        if (!closed.compareAndSet(false, true)) return
         scope.cancel()
+        runCatching { closeSocket() }
+        frames.close()
     }
 
     override suspend fun close() = dispose()

@@ -160,7 +160,8 @@ private suspend fun openSocket(open: ((BluetoothSocket) -> Unit) -> Unit): BleLi
                 owned = socket
                 continuation.invokeOnCancellation { runCatching { socket.close() } }
             }
-            val link = BleLink(checkNotNull(owned))
+            val socket = checkNotNull(owned)
+            val link = BleLink(socket.remoteDevice.address, socket.inputStream, socket.outputStream, socket::close)
             continuation.resume(link) { _, value, _ -> value.dispose() }
         } catch (error: Exception) {
             runCatching { owned?.close() }

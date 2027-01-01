@@ -321,7 +321,7 @@
     <string name="settings_crypto_title">Переписка защищена</string>
     <string name="settings_crypto_body">AES-256-GCM. Ключ выводится из QR-кода или кода комнаты и эфемерных ключей ECDH и не передаётся по сети.</string>
     <string name="settings_section_data">Данные</string>
-    <string name="settings_diagnostics_hint">Журнал подключения, адреса и смещение часов.</string>
+    <string name="settings_diagnostics_hint">Журнал подключения, тип связи и смещение часов.</string>
     <string name="settings_footer">TrainChat %1$s · Bluetooth LE без интернета</string>
     <string name="dialog_clear_history_title">Очистить историю?</string>
     <string name="dialog_clear_history_message">Все сохранённые истории чатов будут удалены с этого телефона безвозвратно.</string>
