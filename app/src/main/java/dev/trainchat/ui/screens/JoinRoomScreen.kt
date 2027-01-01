@@ -34,8 +34,8 @@ import androidx.compose.ui.unit.dp
 import dev.trainchat.R
 import dev.trainchat.connect.ConnectionFailureKind
 import dev.trainchat.connect.ConnectionStatus
+import dev.trainchat.di.UiBlePermissions
 import dev.trainchat.di.UiPairingPayload
-import dev.trainchat.di.UiWifiPermissions
 import dev.trainchat.di.decodePairingCode
 import dev.trainchat.ui.components.TcScreenTopBar
 import dev.trainchat.ui.components.TcStatusPill
@@ -116,14 +116,14 @@ fun JoinRoomScreen(
             scanError = cameraDeniedText
             showAdvanced = true
         },
-        onWifiGranted = { scanError = null },
+        onBleGranted = { scanError = null },
     )
     LaunchedEffect(permissions.cameraDenied) {
         if (permissions.cameraDenied) showAdvanced = true
     }
 
     val connecting = status in setOf(
-        ConnectionStatus.StartingHotspot,
+        ConnectionStatus.StartingBle,
         ConnectionStatus.Searching,
         ConnectionStatus.Connecting,
         ConnectionStatus.Handshaking,
@@ -132,7 +132,7 @@ fun JoinRoomScreen(
     // RoomClosed здесь не обрабатываем: AppNavHost показывает toast и сразу
     // уводит на Home, поэтому карточка ошибки — только для Failed.
     val hasError = status == ConnectionStatus.Failed
-    val permissionDenied = permissions.permissionResolved && !permissions.wifiGranted && !hasError
+    val permissionDenied = permissions.permissionResolved && !permissions.bleGranted && !hasError
 
     Column(
         modifier = Modifier
@@ -166,8 +166,8 @@ fun JoinRoomScreen(
                     TcStatusPill(status = status, peerName = peer?.name)
                 }
 
-                currentPayload?.let { payload ->
-                    JoinNetworkLabel(hasWifi = false)
+                if (currentPayload != null) {
+                    JoinNetworkLabel()
                 }
 
                 if (connecting) {
@@ -176,12 +176,12 @@ fun JoinRoomScreen(
 
                 if (permissionDenied) {
                     JoinPermissionDeniedCard(
-                        onAllow = { permissions.requestWifi() },
+                        onAllow = { permissions.requestBle() },
                         onOpenSettings = permissions.openAppSettings,
                     )
                 }
 
-                if (permissions.cameraDenied && permissions.wifiGranted) {
+                if (permissions.cameraDenied && permissions.bleGranted) {
                     JoinCameraDeniedCard(
                         onAllow = permissions.requestCamera,
                         onOpenSettings = permissions.openAppSettings,
@@ -196,7 +196,7 @@ fun JoinRoomScreen(
                     !hasError &&
                     !permissionDenied &&
                     permissions.permissionResolved &&
-                    permissions.wifiGranted &&
+                    permissions.bleGranted &&
                     permissions.cameraGranted
                 ) {
                     JoinQrSection(
@@ -223,7 +223,7 @@ fun JoinRoomScreen(
                     val needsPermission = failure?.kind in setOf(
                         ConnectionFailureKind.PERMISSION,
                         ConnectionFailureKind.LOCATION_OFF,
-                        ConnectionFailureKind.WIFI_OFF,
+                        ConnectionFailureKind.BLE_UNAVAILABLE,
                     )
                     JoinErrorCard(
                         message = message,
@@ -233,9 +233,9 @@ fun JoinRoomScreen(
                         onRetry = {
                             scanError = null
                             // Проверяем разрешение вживую: пользователь мог выдать
-                            // Wi-Fi в настройках, пока экран не пересоздавался.
-                            if (!UiWifiPermissions.allGranted(context)) {
-                                permissions.requestWifi()
+                            // Bluetooth LE в настройках, пока экран не пересоздавался.
+                            if (!UiBlePermissions.allGranted(context)) {
+                                permissions.requestBle()
                             } else {
                                 currentPayload?.let { connection.join(it) }
                             }

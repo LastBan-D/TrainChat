@@ -93,14 +93,8 @@ class JoinComponentsBranchesTest {
     }
 
     @Test
-    fun `JoinNetworkLabel distinguishes hotspot and shared wifi`() {
-        compose.setContent { TrainChatTheme { JoinNetworkLabel(hasWifi = true) } }
-        compose.onNodeWithText(str(R.string.join_hotspot_room)).assertIsDisplayed()
-    }
-
-    @Test
-    fun `JoinNetworkLabel shows shared wifi hint`() {
-        compose.setContent { TrainChatTheme { JoinNetworkLabel(hasWifi = false) } }
+    fun `JoinNetworkLabel shows BLE hint`() {
+        compose.setContent { TrainChatTheme { JoinNetworkLabel() } }
         compose.onNodeWithText(str(R.string.join_shared_wifi)).assertIsDisplayed()
     }
 

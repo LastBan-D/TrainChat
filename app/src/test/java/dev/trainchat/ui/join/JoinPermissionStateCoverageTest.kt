@@ -89,7 +89,7 @@ class JoinPermissionStateCoverageTest {
     private fun launchState(
         context: Context = application,
         onCameraDenied: () -> Unit = {},
-        onWifiGranted: () -> Unit = {},
+        onBleGranted: () -> Unit = {},
     ): RecordingRegistry {
         val resultRegistry = RecordingRegistry()
         lifecycleOwner = TestLifecycleOwner().apply {
@@ -104,7 +104,7 @@ class JoinPermissionStateCoverageTest {
                 TrainChatTheme {
                     val state = rememberJoinPermissionState(
                         onCameraDenied = onCameraDenied,
-                        onWifiGranted = onWifiGranted,
+                        onBleGranted = onBleGranted,
                     )
                     SideEffect { latestState = state }
                 }
@@ -133,13 +133,13 @@ class JoinPermissionStateCoverageTest {
     @Test
     fun `granted wifi and camera resolve immediately without launching requests`() {
         shadowOf(application).grantPermissions(
-            Manifest.permission.BLUETOOTH_CONNECT,
+            *dev.trainchat.net.BlePermissions.required(),
             Manifest.permission.CAMERA,
         )
         val registry = launchState()
         val initial = state()
 
-        assertTrue(initial.wifiGranted)
+        assertTrue(initial.bleGranted)
         assertTrue(initial.permissionResolved)
         assertTrue(initial.cameraGranted)
         assertFalse(initial.cameraDenied)
@@ -149,13 +149,13 @@ class JoinPermissionStateCoverageTest {
     @Test
     fun `missing wifi requests wifi then camera and reports both results`() {
         var deniedCount = 0
-        var wifiGrantedCount = 0
+        var bleGrantedCount = 0
         val registry = launchState(
             onCameraDenied = { deniedCount += 1 },
-            onWifiGranted = { wifiGrantedCount += 1 },
+            onBleGranted = { bleGrantedCount += 1 },
         )
         val initial = state()
-        assertFalse(initial.wifiGranted)
+        assertFalse(initial.bleGranted)
         assertFalse(initial.permissionResolved)
         assertFalse(initial.cameraGranted)
         assertFalse(initial.cameraDenied)
@@ -173,9 +173,9 @@ class JoinPermissionStateCoverageTest {
         )
         compose.waitForIdle()
         val wifiResolved = state()
-        assertTrue(wifiResolved.wifiGranted)
+        assertTrue(wifiResolved.bleGranted)
         assertTrue(wifiResolved.permissionResolved)
-        assertEquals(1, wifiGrantedCount)
+        assertEquals(1, bleGrantedCount)
         assertEquals(2, registry.launches.size)
         val cameraLaunch = registry.launches[1]
         assertTrue(cameraLaunch.contract is ActivityResultContracts.RequestPermission)
@@ -203,8 +203,8 @@ class JoinPermissionStateCoverageTest {
 
     @Test
     fun `rejected empty or unconfirmed wifi results do not request camera`() {
-        var wifiGrantedCount = 0
-        val registry = launchState(onWifiGranted = { wifiGrantedCount += 1 })
+        var bleGrantedCount = 0
+        val registry = launchState(onBleGranted = { bleGrantedCount += 1 })
         val firstLaunch = registry.launches.single()
 
         registry.dispatchResult<Map<String, Boolean>>(
@@ -213,24 +213,24 @@ class JoinPermissionStateCoverageTest {
         )
         compose.waitForIdle()
         var current = state()
-        assertFalse(current.wifiGranted)
+        assertFalse(current.bleGranted)
         assertTrue(current.permissionResolved)
-        assertEquals(0, wifiGrantedCount)
+        assertEquals(0, bleGrantedCount)
         assertEquals("rejected wifi must not request camera", 1, registry.launches.size)
 
-        current.requestWifi()
+        current.requestBle()
         compose.waitForIdle()
         assertFalse("retry must reset resolved state", state().permissionResolved)
         assertEquals(2, registry.launches.size)
         registry.dispatchResult<Map<String, Boolean>>(registry.launches[1].requestCode, emptyMap())
         compose.waitForIdle()
         current = state()
-        assertFalse(current.wifiGranted)
+        assertFalse(current.bleGranted)
         assertTrue(current.permissionResolved)
-        assertEquals(0, wifiGrantedCount)
+        assertEquals(0, bleGrantedCount)
         assertEquals(2, registry.launches.size)
 
-        current.requestWifi()
+        current.requestBle()
         compose.waitForIdle()
         assertEquals(3, registry.launches.size)
         registry.dispatchResult<Map<String, Boolean>>(
@@ -239,9 +239,9 @@ class JoinPermissionStateCoverageTest {
         )
         compose.waitForIdle()
         current = state()
-        assertFalse("system permission must confirm OS grant", current.wifiGranted)
+        assertFalse("system permission must confirm OS grant", current.bleGranted)
         assertTrue(current.permissionResolved)
-        assertEquals(0, wifiGrantedCount)
+        assertEquals(0, bleGrantedCount)
         assertEquals("unconfirmed OS grant must not request camera", 3, registry.launches.size)
     }
 
@@ -251,7 +251,7 @@ class JoinPermissionStateCoverageTest {
         val registry = launchState()
         val initial = state()
 
-        assertTrue(initial.wifiGranted)
+        assertTrue(initial.bleGranted)
         assertTrue(initial.permissionResolved)
         assertFalse(initial.cameraGranted)
         val launch = registry.launches.single()
@@ -267,35 +267,35 @@ class JoinPermissionStateCoverageTest {
 
     @Test
     fun `resume rechecks both permissions and notifies wifi only when granted`() {
-        var wifiGrantedCount = 0
-        launchState(onWifiGranted = { wifiGrantedCount += 1 })
+        var bleGrantedCount = 0
+        launchState(onBleGranted = { bleGrantedCount += 1 })
 
         resume()
         var current = state()
-        assertFalse(current.wifiGranted)
+        assertFalse(current.bleGranted)
         assertFalse(current.cameraGranted)
         assertTrue(current.cameraDenied)
         assertTrue(current.permissionResolved)
-        assertEquals("denied wifi must not notify", 0, wifiGrantedCount)
+        assertEquals("denied wifi must not notify", 0, bleGrantedCount)
 
         shadowOf(application).grantPermissions(
-            Manifest.permission.BLUETOOTH_CONNECT,
+            *dev.trainchat.net.BlePermissions.required(),
             Manifest.permission.CAMERA,
         )
         pauseAndResume()
         current = state()
-        assertTrue(current.wifiGranted)
+        assertTrue(current.bleGranted)
         assertTrue(current.cameraGranted)
         assertFalse(current.cameraDenied)
-        assertEquals(1, wifiGrantedCount)
+        assertEquals(1, bleGrantedCount)
 
         shadowOf(application).denyPermissions(Manifest.permission.CAMERA)
         pauseAndResume()
         current = state()
-        assertTrue(current.wifiGranted)
+        assertTrue(current.bleGranted)
         assertFalse(current.cameraGranted)
         assertTrue(current.cameraDenied)
-        assertEquals(2, wifiGrantedCount)
+        assertEquals(2, bleGrantedCount)
     }
 
     @Test
@@ -360,7 +360,7 @@ class JoinPermissionStateCoverageTest {
     fun `state callbacks request wifi and camera through launchers`() {
         val registry = launchState()
         val current = state()
-        current.requestWifi()
+        current.requestBle()
         compose.waitForIdle()
         assertEquals(2, registry.launches.size)
         assertTrue(registry.launches.last().contract is ActivityResultContracts.RequestMultiplePermissions)

@@ -15,7 +15,7 @@ internal fun ConnectionManager.startLoopback(
     bindHost: String = "127.0.0.1",
 ) {
     val server = TcpServer(port, bindHost)
-    newListener = {
+    startRoom(restore) {
         object : RoomListener {
             override val port: Int get() = server.localPort
             override suspend fun start(room: String) = server.start()
@@ -24,5 +24,4 @@ internal fun ConnectionManager.startLoopback(
             override fun close() = server.close()
         }
     }
-    startHosting(restore)
 }

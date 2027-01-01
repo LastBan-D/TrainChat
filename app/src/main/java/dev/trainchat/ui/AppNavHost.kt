@@ -156,7 +156,7 @@ fun AppNavHost() {
     }
 
     // Запрашиваем уведомления только после подключения: три permission-диалога
-    // при первом запуске мешали диалогу Nearby Wi-Fi.
+    // при первом запуске мешали диалогу Nearby Bluetooth LE.
     LaunchedEffect(connectionStatus) {
         if (shouldShowNotificationRationale(context, connectionStatus)) {
             showNotificationRationale = true

@@ -91,15 +91,6 @@ class ConnectionManager(
      * занимал бы все слоты и комната была бы недоступна легальным гостям.
      */
     private val preAuthLimiter = PreAuthLimiter()
-    internal var newListener: () -> RoomListener = { BleServer(appContext) }
-    private val hostServer = HostServer(
-        scope,
-        deviceName,
-        { newListener() },
-        peerJobs,
-        preAuthLimiter,
-        identity::publicKeyBase64,
-    )
 
     // Одобрение действует в пределах текущего хостинга.
     @Volatile
@@ -181,9 +172,10 @@ class ConnectionManager(
     override val localParticipantId: String
         get() = localDeviceId
 
-    fun startHosting(
-        restore: PairingPayload? = null,
-    ) {
+    fun startHosting(restore: PairingPayload? = null) = startRoom(restore) { BleServer(appContext) }
+
+    internal fun startRoom(restore: PairingPayload?, newListener: () -> RoomListener) {
+        val hostServer = HostServer(scope, deviceName, newListener, peerJobs, preAuthLimiter, identity::publicKeyBase64)
         reset()
         _sessionInstanceId.value = java.util.UUID.randomUUID().toString()
         roleOfSession = Role.HOST

@@ -115,7 +115,7 @@ fun connectionPresentation(
             stringResource(R.string.status_idle_detail),
             colors.idle,
         )
-        ConnectionStatus.StartingHotspot -> StatusPresentation(
+        ConnectionStatus.StartingBle -> StatusPresentation(
             stringResource(R.string.status_starting_hotspot),
             stringResource(R.string.status_starting_hotspot_detail),
             colors.waiting,

@@ -103,7 +103,7 @@ class ChatSyncService : Service() {
             .setContentTitle(getString(R.string.app_name))
             .setContentText(
                 when (status) {
-                    ConnectionStatus.StartingHotspot -> getString(R.string.service_status_starting_hotspot)
+                    ConnectionStatus.StartingBle -> getString(R.string.service_status_starting_hotspot)
                     ConnectionStatus.Hosting -> getString(R.string.service_status_hosting)
                     ConnectionStatus.Searching -> getString(R.string.service_status_searching)
                     ConnectionStatus.Connecting -> getString(R.string.service_status_connecting)

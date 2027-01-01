@@ -379,4 +379,5 @@
     <string name="connection_failed_generic">Could not connect. Please try again</string>
     <string name="library_scan_failed">Could not read the media library. Search again or pick a file manually.</string>
     <string name="player_verification_failed">Could not read the video for verification.</string>
+    <string name="diag_transport">Transport</string>
 </resources>

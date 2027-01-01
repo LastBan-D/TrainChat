@@ -44,7 +44,7 @@ internal class HostServer(
         restore: PairingPayload?,
         lifecycle: Lifecycle,
     ) = coroutineScope {
-        lifecycle.status(ConnectionStatus.StartingHotspot)
+        lifecycle.status(ConnectionStatus.StartingBle)
         var listener: RoomListener? = null
         try {
             val psk = restore?.psk() ?: ByteArray(32).also(secureRandom::nextBytes)

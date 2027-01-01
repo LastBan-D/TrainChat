@@ -97,7 +97,7 @@ class CreateRoomScreenBranchesTest {
 
     @Test
     fun `starting hotspot shows status pill`() {
-        render(ConnectionStatus.StartingHotspot)
+        render(ConnectionStatus.StartingBle)
         scrollToText(str(R.string.status_starting_hotspot))
         compose.onNodeWithText(str(R.string.status_starting_hotspot)).assertIsDisplayed()
     }

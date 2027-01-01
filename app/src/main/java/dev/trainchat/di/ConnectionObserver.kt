@@ -72,7 +72,7 @@ internal class ConnectionObserver(
                         }
                     }
 
-                    ConnectionStatus.StartingHotspot,
+                    ConnectionStatus.StartingBle,
                     ConnectionStatus.Hosting,
                     ConnectionStatus.Searching,
                     ConnectionStatus.Connecting,

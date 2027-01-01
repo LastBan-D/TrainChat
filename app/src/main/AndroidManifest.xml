@@ -64,7 +64,7 @@
             android:foregroundServiceType="specialUse">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="local_wifi_chat_sync" />
+                android:value="local_ble_chat_sync" />
         </service>
         <service
             android:name=".service.PlaybackService"
