@@ -20,6 +20,7 @@ import androidx.test.uiautomator.By
 import androidx.test.uiautomator.UiDevice
 import dev.trainchat.transport.Link
 import java.io.File
+import java.util.regex.Pattern
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
@@ -69,6 +70,12 @@ class BlePairTest {
         stage("ready")
         when (val phase = checkNotNull(args.getString("blePhase"))) {
             "discovery" -> if (host) advertise(advertiser) else scan(scanner)
+            "room" -> BlePairRoom(context, ::stage).run(host, checkNotNull(args.getString("marker")))
+            "raw" -> withPairing {
+                val socket = BlePairSocket(radio, ::stage)
+                val room = checkNotNull(args.getString("marker"))
+                if (host) socket.listen(room) else socket.dial(room)
+            }
             "first", "second" -> withTimeout(85000L) { exchange(host, checkNotNull(args.getString("marker")), phase) }
             else -> error("Unknown phase")
         }
@@ -126,18 +133,39 @@ class BlePairTest {
         }
     }
 
-    private suspend fun exchange(host: Boolean, marker: String, phase: String) = coroutineScope {
+    private suspend fun withPairing(block: suspend () -> Unit) = coroutineScope {
         val pairing = launch(Dispatchers.IO) {
             val device = UiDevice.getInstance(instrumentation)
+            val pair = Pattern.compile("(?i)pair|сопряжение|создать пару")
+            val notification = Pattern.compile("(?i).*pairing request.*|.*запрос на сопряжение.*")
+            var ticks = 0
             while (isActive) {
-                val button = device.findObject(By.res("android", "button1").text("Pair"))
-                if (button != null && button.applicationPackage == "com.android.settings") {
+                val button = device.findObject(By.pkg("com.android.settings").text(pair))
+                if (button != null) {
+                    stage("pair_dialog")
                     button.click()
                     stage("paired_click")
+                } else if (++ticks % 10 == 0) {
+                    device.openNotification()
+                    val alert = device.wait(androidx.test.uiautomator.Until.findObject(By.text(notification)), 800)
+                    if (alert != null) {
+                        alert.click()
+                        stage("pair_notification")
+                    } else {
+                        device.pressBack()
+                    }
                 }
-                delay(400)
+                delay(350)
             }
         }
+        try {
+            block()
+        } finally {
+            pairing.cancel()
+        }
+    }
+
+    private suspend fun exchange(host: Boolean, marker: String, phase: String) {
         val server = if (host) BleServer(context) else null
         val room = (if (phase == "first") "01" else "02") + marker
         try {
@@ -159,7 +187,6 @@ class BlePairTest {
             }
         } finally {
             server?.close()
-            pairing.cancel()
         }
     }
 

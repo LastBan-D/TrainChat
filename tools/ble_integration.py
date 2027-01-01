@@ -19,6 +19,8 @@ TEST = APK / "androidTest/debug/app-debug-androidTest.apk"
 OUT = Path("ble-results")
 EVENT = re.compile(r"feature|BLUETOOTH_(?:SCAN|CONNECT|ADVERTISE)|manager|adapter|enabled|"
                    r"advertising_support|advertiser|scanner|ready|advertise|published|scan|matched|"
+                   r"dynamic_psm|bond_request|bonded|connect|pair_dialog|pair_notification|startup|room_ready|"
+                   r"approval|join|connected|batch_received|reply_received|chat_ok|closed|"
                    r"(?:advertise|scan)_error_\d+|listen|accept|paired_click|discover_connect|socket|verified|done")
 
 
@@ -84,7 +86,7 @@ def instrument(role, phase, marker):
     result = adb(role, "shell", "am", "instrument", "-w", "-e", "bleRole", role,
                  "-e", "blePhase", phase, "-e", "marker", marker,
                  "-e", "class", "dev.trainchat.net.BlePairTest",
-                 PACKAGE + ".test/androidx.test.runner.AndroidJUnitRunner", timeout=105)
+                 PACKAGE + ".test/androidx.test.runner.AndroidJUnitRunner", timeout=170 if phase == "room" else 105)
     for reason in ("BLE discovery timeout", "BLE connection timeout", "BLE scan failed",
                    "socket closed", "Connection refused", "read failed", "Permission Denial"):
         if reason in result:
@@ -93,11 +95,23 @@ def instrument(role, phase, marker):
     return result, error.group(1) if error else None
 
 
+def transfer_code():
+    # Keep the encoded manual entry in memory and private debug app storage only.
+    code = adb("host", "exec-out", "run-as", PACKAGE, "cat", "files/pair-code")
+    if not code or len(code) > 4096 or "\n" in code:
+        raise RuntimeError("invalid code file")
+    adb("guest", "shell", "-T", "run-as", PACKAGE, "sh", "-c",
+        "'cat > files/pair-code'", data=code)
+    adb("host", "shell", "run-as", PACKAGE, "rm", "files/pair-code")
+
+
 def pair(phase, record, marker):
     for role in PORTS:
+        if phase == "raw":
+            adb(role, "shell", "am", "start", "-W", "-a", "android.settings.BLUETOOTH_SETTINGS")
         adb(role, "logcat", "-c")
     discovery = phase == "discovery"
-    ready = "published" if discovery else "accept"
+    ready = {"discovery": "published", "room": "room_ready"}.get(phase, "accept")
     with concurrent.futures.ThreadPoolExecutor(2) as pool:
         host = pool.submit(instrument, "host", phase, marker)
         deadline = time.monotonic() + 30
@@ -107,17 +121,24 @@ def pair(phase, record, marker):
                 return False
             time.sleep(0.5)
         try:
+            if phase == "room":
+                transfer_code()
             guest = pool.submit(instrument, "guest", phase, marker)
             guest.result()
         finally:
             if discovery:
                 adb("host", "shell", "run-as", PACKAGE, "touch", "files/probe-release")
+        errors = {}
         for role, task in (("host", host), ("guest", guest)):
             output, error = task.result()
             required = ("published" if role == "host" else "matched") if discovery else "verified"
+            if phase == "room":
+                required = "closed"
             if not passed(output, events(role), required):
-                record["error"] = error or "missing evidence"
-                return False
+                errors[role] = error or "missing evidence"
+        if errors:
+            record["errors"] = errors
+            return False
     return True
 
 
@@ -137,7 +158,7 @@ def report(info):
 
 def main():
     processes = {}
-    phases = {name: {"status": "NOT RUN"} for name in ("discovery", "first", "second")}
+    phases = {name: {"status": "NOT RUN"} for name in ("discovery", "raw", "first", "second", "room")}
     info = {"sha": os.getenv("GITHUB_SHA"), "image": IMAGE, "phases": phases, "setup": "BLOCKED"}
     marker = secrets.token_hex(12)
     start = time.monotonic()
