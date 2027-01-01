@@ -107,6 +107,7 @@ printf '%s\n' "$manifest" | grep -q 'android:allowBackup(0x01010280)=false' \
 permissions=$("$aapt2" dump permissions "$apk" | sed -n "s/^uses-permission: name='\([^']*\)'.*/\1/p" | LC_ALL=C sort)
 if [ "$actual_code" -ge 43 ]; then
   expected_permissions=$(cat <<'EOF'
+android.permission.ACCESS_NETWORK_STATE
 android.permission.BLUETOOTH_ADVERTISE
 android.permission.BLUETOOTH_CONNECT
 android.permission.BLUETOOTH_SCAN
@@ -156,7 +157,7 @@ printf 'APK: %s\n' "$apk"
 printf 'versionCode=%s versionName=%s minSdk=31\n' "$actual_code" "$actual_name"
 printf 'certificate CN=%s SHA-256=%s\n' "$expected_cn" "$actual_digest"
 android_permission_count=16
-if [ "$actual_code" -ge 43 ]; then android_permission_count=13; fi
+if [ "$actual_code" -ge 43 ]; then android_permission_count=14; fi
 printf 'permissions=%s Android + 1 app permission\n' "$android_permission_count"
 printf 'size=%s bytes\n' "$size"
 printf 'APK SHA-256=%s\n' "$apk_sha256"

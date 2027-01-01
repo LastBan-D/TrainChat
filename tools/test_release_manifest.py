@@ -1030,7 +1030,7 @@ class ApkVerifierTest(unittest.TestCase):
             result = run()
             self.assertEqual(result.returncode, 0, result.stderr)
             legacy_permissions = (repo / "permissions.txt").read_bytes()
-            ble = ("BLUETOOTH_ADVERTISE BLUETOOTH_CONNECT BLUETOOTH_SCAN CAMERA FOREGROUND_SERVICE "
+            ble = ("ACCESS_NETWORK_STATE BLUETOOTH_ADVERTISE BLUETOOTH_CONNECT BLUETOOTH_SCAN CAMERA FOREGROUND_SERVICE "
                    "FOREGROUND_SERVICE_MEDIA_PLAYBACK FOREGROUND_SERVICE_SPECIAL_USE INTERNET "
                    "POST_NOTIFICATIONS READ_EXTERNAL_STORAGE READ_MEDIA_VIDEO READ_MEDIA_VISUAL_USER_SELECTED WAKE_LOCK")
             expected = [f"android.permission.{name}" for name in ble.split()]
@@ -1039,7 +1039,7 @@ class ApkVerifierTest(unittest.TestCase):
                 "".join(f"uses-permission: name='{name}'\n" for name in expected), encoding="ascii")
             result = run(CODE="43")
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertIn("permissions=13 Android", result.stdout)
+            self.assertIn("permissions=14 Android", result.stdout)
             self.assertNotEqual(run(CODE="43", PERMISSION="CHANGE_WIFI_STATE").returncode, 0)
             (repo / "permissions.txt").write_bytes(legacy_permissions)
             missing_cert = run(cert=None)
