@@ -88,8 +88,7 @@ class JoinRoomStalePayloadTest {
             }
         }
 
-        composeTestRule.onAllNodesWithText("Комната с локальной точкой доступа Wi-Fi").assertCountEquals(0)
-        composeTestRule.onAllNodesWithText("Общая Wi-Fi-сеть").assertCountEquals(0)
+        composeTestRule.onAllNodesWithText("Bluetooth LE · без интернета").assertCountEquals(0)
     }
 
     @Test
@@ -106,6 +105,6 @@ class JoinRoomStalePayloadTest {
             }
         }
 
-        composeTestRule.onNodeWithText("Комната с локальной точкой доступа Wi-Fi").assertExists()
+        composeTestRule.onNodeWithText("Bluetooth LE · без интернета").assertExists()
     }
 }

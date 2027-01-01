@@ -882,7 +882,6 @@ class ChatRepository(
     }
 
     /** @return отправленное сообщение с итоговым статусом либо null для пустой/слишком длинной строки. */
-
     /**
      * Быстрый ответ принадлежит только той комнате, которая активна в этой
      * сессии. Проверка живёт в доменном слое: chat не зависит от notify.
@@ -2032,7 +2031,7 @@ class ChatRepository(
         private const val MAX_TRACKED_IDS = 4_096
 
         const val PERSIST_DEBOUNCE_MS = 3_000L
-        const val IMAGE_CHUNK_BYTES = 8_000
+        const val IMAGE_CHUNK_BYTES = 40_000
         private const val RECOVERY_SCAN_PAGE_SIZE = 50
         const val MAX_PENDING_IMAGES = 8
         const val MAX_REACTION_KEYS = 64

@@ -200,8 +200,7 @@ class ConnectionManagerTest {
     }
 
     @Test
-    fun `room remains connected when local address inventory refreshes`() = runBlocking {
-        val roomAddress = AtomicReference("127.0.0.1")
+    fun `room connects without publishing an IP address`() = runBlocking {
         val hostManager = ConnectionManager(
             context,
             scope,
@@ -216,13 +215,12 @@ class ConnectionManagerTest {
         hostManager.startLoopback(port = 0)
         val payload = withTimeout(5_000) { hostManager.pairing.first { it != null } }!!
         val port = payload.port
-        assertEquals("127.0.0.1", payload.hostAddress)
+        assertEquals(null, payload.hostAddress)
 
         guestManager.joinAt(payload, "127.0.0.1")
         withTimeout(10_000) { guestManager.status.first { it == ConnectionStatus.Connected } }
         withTimeout(10_000) { hostManager.status.first { it == ConnectionStatus.Connected } }
 
-        roomAddress.set("127.0.0.2")
         assertEquals(ConnectionStatus.Connected, guestManager.status.value)
         assertEquals(ConnectionStatus.Connected, hostManager.status.value)
         assertEquals(port, hostManager.pairing.value?.port)

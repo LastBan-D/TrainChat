@@ -124,7 +124,7 @@ class ConnectionManagerExtraCoverageTest {
             assertNotNull(fake.manager.sessionInstanceId.value)
             assertNull(fake.manager.failure.value)
             assertEquals(
-                listOf(Triple("guest", fake.payload, "connected")),
+                listOf(Triple("guest", fake.payload.copy(hostAddress = null), "connected")),
                 fake.history.saved.value,
             )
 
