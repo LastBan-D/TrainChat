@@ -1,0 +1,180 @@
+@file:Suppress("MissingPermission")
+
+package dev.trainchat.net
+
+import android.bluetooth.BluetoothManager
+import android.bluetooth.le.AdvertiseCallback
+import android.bluetooth.le.AdvertiseData
+import android.bluetooth.le.AdvertiseSettings
+import android.bluetooth.le.BluetoothLeAdvertiser
+import android.bluetooth.le.BluetoothLeScanner
+import android.bluetooth.le.ScanCallback
+import android.bluetooth.le.ScanFilter
+import android.bluetooth.le.ScanResult
+import android.bluetooth.le.ScanSettings
+import android.content.pm.PackageManager
+import android.os.ParcelUuid
+import android.util.Log
+import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.uiautomator.By
+import androidx.test.uiautomator.UiDevice
+import dev.trainchat.transport.Link
+import java.io.File
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.junit.Assume.assumeTrue
+import org.junit.Test
+
+class BlePairTest {
+    private val instrumentation = InstrumentationRegistry.getInstrumentation()
+    private val context = instrumentation.targetContext
+    private val probe = ParcelUuid.fromString("98af417a-7199-4202-b542-7003c00d00fe")
+
+    private fun stage(name: String) {
+        Log.i("TrainChatPair", name)
+    }
+
+    @Test
+    fun pair() = runBlocking(Dispatchers.IO) {
+        val args = InstrumentationRegistry.getArguments()
+        val role = args.getString("bleRole")
+        assumeTrue(role != null)
+        require(role == "host" || role == "guest")
+        val host = role == "host"
+        stage("feature")
+        check(context.packageManager.hasSystemFeature(PackageManager.FEATURE_BLUETOOTH_LE))
+        BlePermissions.required().forEach {
+            stage(it.substringAfterLast('.'))
+            check(context.checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED)
+        }
+        stage("manager")
+        val manager = checkNotNull(context.getSystemService(BluetoothManager::class.java))
+        stage("adapter")
+        val radio = checkNotNull(manager.adapter)
+        stage("enabled")
+        check(radio.isEnabled)
+        stage("advertising_support")
+        check(radio.isMultipleAdvertisementSupported)
+        stage("advertiser")
+        val advertiser = checkNotNull(radio.bluetoothLeAdvertiser)
+        stage("scanner")
+        val scanner = checkNotNull(radio.bluetoothLeScanner)
+        stage("ready")
+        when (val phase = checkNotNull(args.getString("blePhase"))) {
+            "discovery" -> if (host) advertise(advertiser) else scan(scanner)
+            "first", "second" -> withTimeout(85000L) { exchange(host, checkNotNull(args.getString("marker")), phase) }
+            else -> error("Unknown phase")
+        }
+        stage("done")
+    }
+
+    private suspend fun advertise(advertiser: BluetoothLeAdvertiser) {
+        val started = CompletableDeferred<Unit>()
+        val callback = object : AdvertiseCallback() {
+            override fun onStartSuccess(settingsInEffect: AdvertiseSettings) {
+                started.complete(Unit)
+            }
+
+            override fun onStartFailure(errorCode: Int) {
+                stage("advertise_error_$errorCode")
+                started.completeExceptionally(IllegalStateException())
+            }
+        }
+        val release = File(context.filesDir, "probe-release")
+        release.delete()
+        stage("advertise")
+        try {
+            val settings = AdvertiseSettings.Builder().setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_LOW_POWER).build()
+            advertiser.startAdvertising(settings, AdvertiseData.Builder().addServiceUuid(probe).build(), callback)
+            withTimeout(8000L) { started.await() }
+            stage("published")
+            withTimeout(45000L) { while (!release.exists()) delay(200) }
+        } finally {
+            advertiser.stopAdvertising(callback)
+            release.delete()
+        }
+    }
+
+    private suspend fun scan(scanner: BluetoothLeScanner) {
+        val seen = CompletableDeferred<Unit>()
+        val callback = object : ScanCallback() {
+            override fun onScanResult(callbackType: Int, result: ScanResult) {
+                if (result.scanRecord?.serviceUuids?.contains(probe) == true) seen.complete(Unit)
+            }
+
+            override fun onScanFailed(errorCode: Int) {
+                stage("scan_error_$errorCode")
+                seen.completeExceptionally(IllegalStateException())
+            }
+        }
+        val base = ParcelUuid.fromString("98af417a-7199-4202-b542-7003c00d0000")
+        val filter = ScanFilter.Builder().setServiceUuid(base, ParcelUuid(BleService.mask)).build()
+        stage("scan")
+        try {
+            scanner.startScan(listOf(filter), ScanSettings.Builder().build(), callback)
+            withTimeout(20000L) { seen.await() }
+            stage("matched")
+        } finally {
+            scanner.stopScan(callback)
+        }
+    }
+
+    private suspend fun exchange(host: Boolean, marker: String, phase: String) = coroutineScope {
+        val pairing = launch(Dispatchers.IO) {
+            val device = UiDevice.getInstance(instrumentation)
+            while (isActive) {
+                val button = device.findObject(By.res("android", "button1").text("Pair"))
+                if (button != null && button.applicationPackage == "com.android.settings") {
+                    button.click()
+                    stage("paired_click")
+                }
+                delay(400)
+            }
+        }
+        val server = if (host) BleServer(context) else null
+        val room = (if (phase == "first") "01" else "02") + marker
+        try {
+            val link = if (server != null) {
+                stage("listen")
+                server.start(room)
+                stage("accept")
+                server.accept()
+            } else {
+                stage("discover_connect")
+                connectBle(context, room)
+            }
+            try {
+                stage("socket")
+                transfer(link, host, "$marker-$phase")
+                stage("verified")
+            } finally {
+                link.close()
+            }
+        } finally {
+            server?.close()
+            pairing.cancel()
+        }
+    }
+
+    private suspend fun transfer(link: Link, host: Boolean, token: String) {
+        val request = "host-$token".encodeToByteArray()
+        val response = "guest-$token".encodeToByteArray()
+        val ack = "ack-$token".encodeToByteArray()
+        if (host) {
+            link.send(request)
+            check(link.incoming.first().contentEquals(response))
+            link.send(ack)
+        } else {
+            check(link.incoming.first().contentEquals(request))
+            link.send(response)
+            check(link.incoming.first().contentEquals(ack))
+        }
+    }
+}
