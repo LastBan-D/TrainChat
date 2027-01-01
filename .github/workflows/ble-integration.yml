@@ -7,6 +7,11 @@ on:
       - tools/ble_integration.py
       - app/src/androidTest/java/dev/trainchat/net/BlePair*.kt
   workflow_dispatch:
+    inputs:
+      all_pairs:
+        description: Include API 31 hosts
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -20,7 +25,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        host: [36, 31]
+        host: ${{ fromJSON(inputs.all_pairs && '[36,31]' || '[36]') }}
         guest: [36, 31]
     env:
       HOST_API: ${{ matrix.host }}

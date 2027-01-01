@@ -12,6 +12,7 @@ import dev.trainchat.di.appGraph
 import dev.trainchat.media.MovieSelectionStore
 import dev.trainchat.media.PlaybackController
 import dev.trainchat.model.ChatMessage
+import dev.trainchat.model.ConnectionStatus
 import dev.trainchat.model.MessageStatus
 import dev.trainchat.proto.MediaCompatibility
 import dev.trainchat.proto.MediaInfo
@@ -79,7 +80,7 @@ internal class BlePairMedia(
         stage("mutations_ok")
     }
 
-    suspend fun photo(fromHost: Boolean, side: Int) {
+    suspend fun photo(fromHost: Boolean, side: Int, interrupt: Boolean = false) {
         val label = "photo-$side-$marker "
         if (host == fromHost) {
             val bytes = image(side)
@@ -92,8 +93,18 @@ internal class BlePairMedia(
             chat.messages.first { list -> list.any { it.id == sent.id && it.status == MessageStatus.Read } }
             stage("photo_rtt_${side}_${(System.nanoTime() - start) / 1000000}")
         } else {
+            if (interrupt) {
+                val pending = chat.messages.first { list -> list.any { it.text.startsWith(label) && it.imagePending } }
+                check(pending.single { it.text.startsWith(label) }.imageBase64 == null)
+                stage("partial_photo")
+                withContext(Dispatchers.Main) { appGraph.transport.closeAll() }
+                appGraph.connection.status.first { it == ConnectionStatus.Reconnecting }
+                appGraph.connection.status.first { it == ConnectionStatus.Connected }
+                stage("photo_rejoined")
+            }
             fun matches(item: ChatMessage) = !item.isMine && item.text.startsWith(label) && item.imageBase64 != null
             val photo = chat.messages.first { list -> list.any(::matches) }.single(::matches)
+            check(chat.messages.value.count { it.text.startsWith(label) } == 1)
             val bytes = Base64.decode(checkNotNull(photo.imageBase64), Base64.NO_WRAP)
             check(!photo.imagePending && photo.text == label + hash(bytes))
             stage("photo_bytes_${side}_${bytes.size}")
@@ -102,8 +113,7 @@ internal class BlePairMedia(
         stage("photo_ok_$side")
     }
 
-    private suspend fun prepare(context: Context): ExoPlayer {
-        val file = File(context.filesDir, "pair.mp4")
+    private suspend fun prepare(file: File, context: Context, expected: MediaCompatibility): ExoPlayer {
         val info = MediaInfo(file.name, file.length(), 90000L, hash(file.readBytes()))
         val uri = Uri.fromFile(file)
         val player = withContext(Dispatchers.Main) {
@@ -120,10 +130,9 @@ internal class BlePairMedia(
             } else {
                 connection.peer.value?.media
             }
-            if (remote != null && info.compatibilityWith(remote) == MediaCompatibility.Match) break
+            if (remote != null && info.compatibilityWith(remote) == expected) break
             delay(100)
         }
-        stage("media_match")
         return player
     }
 
@@ -164,7 +173,23 @@ internal class BlePairMedia(
 
     suspend fun movie(context: Context) {
         stage("prepare")
-        val player = withTimeout(30000L) { prepare(context) }
+        val file = File(context.filesDir, "pair.mp4")
+        val player = withTimeout(45000L) {
+            // A valid extra MP4 free box changes the guest digest without damaging playback.
+            val initial = if (host) {
+                file
+            } else {
+                File(context.filesDir, "other.mp4").also {
+                    file.copyTo(it, overwrite = true)
+                    it.appendBytes(byteArrayOf(0, 0, 0, 8, 102, 114, 101, 101))
+                }
+            }
+            prepare(initial, context, MediaCompatibility.Mismatch)
+            stage("media_mismatch")
+            if (host) send("mismatch $marker") else receive("mismatch $marker")
+            prepare(file, context, MediaCompatibility.Match)
+        }
+        stage("media_match")
         val listener = Counts()
         withContext(Dispatchers.Main) { player.addListener(listener) }
         try {
@@ -177,6 +202,7 @@ internal class BlePairMedia(
                 receive("clock $marker")
             }
             for (mode in listOf("eco", "normal")) exercise(player, mode, listener)
+            withTimeout(45000L) { loadedPlayback(player) }
         } finally {
             SettingsStore.powerSaving = true
             withContext(Dispatchers.Main) { player.removeListener(listener) }
@@ -207,6 +233,35 @@ internal class BlePairMedia(
         stage("seeks_${mode}_${listener.seeks - seeks}")
         stage("speeds_${mode}_${listener.speeds - speeds}")
         stage("video_ok_$mode")
+    }
+
+    private suspend fun loadedPlayback(player: ExoPlayer) = coroutineScope {
+        val transfer = launch(Dispatchers.IO) { photo(true, 480) }
+        if (host) {
+            delay(300)
+            check(transfer.isActive)
+            withContext(Dispatchers.Main) { player.play() }
+            stage("load_play")
+            delay(450)
+            withContext(Dispatchers.Main) { player.seekTo(62000L) }
+            stage("load_seek")
+            delay(450)
+            withContext(Dispatchers.Main) { player.pause() }
+            stage("load_pause")
+            check(transfer.isActive)
+            stage("text_sent_${now()}")
+            send("under load $marker")
+            receive("load done $marker")
+        } else {
+            receive("under load $marker")
+            stage("text_received_${now()}")
+            withContext(Dispatchers.Main) {
+                while (player.playWhenReady || player.currentPosition !in 61500L..65000L) delay(50)
+            }
+            send("load done $marker")
+        }
+        transfer.join()
+        stage("load_final_ok")
     }
 
     private class Counts : Player.Listener {

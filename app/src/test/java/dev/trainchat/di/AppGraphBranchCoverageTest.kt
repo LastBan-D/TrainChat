@@ -194,6 +194,25 @@ class AppGraphBranchCoverageTest {
     }
 
     @Test
+    fun `opening a room only starts the foreground service after nearby permission is granted`() {
+        appGraph.init(context)
+        drain()
+        val app = Shadows.shadowOf(context.applicationContext as android.app.Application)
+        val permissions = UiBlePermissions.required()
+        for (status in listOf(dev.trainchat.connect.ConnectionStatus.StartingBle, dev.trainchat.connect.ConnectionStatus.Searching)) {
+            app.denyPermissions(*permissions)
+            app.clearStartedServices()
+            appGraph.connection.setStatusForTest(status)
+            drain()
+            appGraph.refreshSessionNotification()
+            assertFalse(app.allStartedServices.any { it.component?.className == "dev.trainchat.service.ChatSyncService" })
+            app.grantPermissions(*permissions)
+            appGraph.refreshSessionNotification()
+            assertTrue(app.allStartedServices.any { it.component?.className == "dev.trainchat.service.ChatSyncService" })
+        }
+    }
+
+    @Test
     fun `refreshSessionNotification runs for active statuses and skips inactive ones`() {
         appGraph.init(context)
         drain()

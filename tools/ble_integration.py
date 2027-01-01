@@ -25,10 +25,11 @@ EVENT = re.compile(r"feature|BLUETOOTH_(?:SCAN|CONNECT|ADVERTISE)|manager|adapte
                    r"advertising_support|advertiser|scanner|ready|advertise|published|scan|matched|"
                    r"socket_open|socket_bonded|request_ok|response_ok|wait_ack|wait_peer_close|"
                    r"dynamic_psm|bond_request|bonded|connect|pair_dialog|pair_notification|startup|room_ready|"
-                   r"radio_disabled|radio_enabled|radio_drop_ok|observed_(?:Hosting|Failed|Reconnecting|Searching|Idle|RoomClosed)|"
+                   r"waiting_radio|returning|foreground|radio_disabled|radio_enabled|radio_drop_ok|observed_(?:Hosting|Failed|Reconnecting|Searching|Idle|RoomClosed)|"
                    r"terminal_denied|terminal_off|listener_closed|cancel_ok|history_ready|rejected|"
                    r"history_connected|screen_off|quick_reply|remote_reply|history_ok|"
-                   r"drop|lost|restored|mutations_ok|prepare|media_match|clock_samples_\d+|"
+                   r"partial_photo|photo_rejoined|media_mismatch|load_play|load_seek|load_pause|load_final_ok|"
+                   r"text_(?:sent|received)_\d+|drop|lost|restored|mutations_ok|prepare|media_match|clock_samples_\d+|"
                    r"(?:begin|video_ok)_(?:eco|normal)|photo_(?:start|ok)_\d+|photo_(?:rtt|bytes)_\d+_\d+|"
                    r"(?:sent|applied)_(?:eco|normal)_(?:play|pause|forward|back|resume|guestpause)_\d+|"
                    r"(?:seeks|speeds|drift)_(?:eco|normal)_\d+|"
@@ -98,8 +99,9 @@ def instrument(role, phase, marker):
     result = adb(role, "shell", "am", "instrument", "-w", "-e", "bleRole", role,
                  "-e", "extended", "yes" if EXTENDED else "no", "-e", "blePhase", phase, "-e", "marker", marker,
                  "-e", "class", "dev.trainchat.net.BlePairTest",
-                 PACKAGE + ".test/androidx.test.runner.AndroidJUnitRunner", timeout=530 if phase in ("room", "cold") else 105)
-    for reason in ("BLE discovery timeout", "BLE connection timeout", "BLE scan failed",
+                 PACKAGE + ".test/androidx.test.runner.AndroidJUnitRunner", timeout=625 if phase in ("room", "cold") else 105)
+    for reason in ("ForegroundServiceDidNotStartInTimeException", "CannotPostForegroundServiceNotificationException",
+                   "BLE discovery timeout", "BLE connection timeout", "BLE scan failed",
                    "socket closed", "Connection refused", "read failed", "Permission Denial"):
         if reason in result:
             return result, reason
@@ -144,6 +146,11 @@ def configure(role, phase):
 def pair(phase, record, marker):
     for role in PORTS:
         configure(role, phase)
+        if phase in ("first", "second", "room"):
+            # API 31 can restart its adapter after pairing. Record a disabled snapshot.
+            if adb(role, "shell", "settings", "get", "global", "bluetooth_on") == "0":
+                record[role + "_radio_before"] = "off"
+                adb(role, "shell", "svc", "bluetooth", "enable")
         if phase == "raw":
             adb(role, "shell", "am", "start", "-W", "-a", "android.settings.BLUETOOTH_SETTINGS")
         adb(role, "logcat", "-c")
@@ -214,6 +221,10 @@ def distribution(values):
 
 def metrics(record):
     result = {}
+    sent = [int(x.split("_")[-1]) for x in record["host"] if x.startswith("text_sent_")]
+    received = [int(x.split("_")[-1]) for x in record["guest"] if x.startswith("text_received_")]
+    if len(sent) == len(received) == 1:
+        result["text_under_load_ms"] = received[0] - sent[0]
     for mode in ("eco", "normal"):
         drift = [int(x.split("_")[-1]) for x in record["guest"] if x.startswith(f"drift_{mode}_")]
         if drift:

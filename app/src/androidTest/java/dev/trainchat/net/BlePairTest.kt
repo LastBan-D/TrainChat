@@ -67,6 +67,8 @@ class BlePairTest {
         stage("adapter")
         val radio = checkNotNull(manager.adapter)
         stage("enabled")
+        if (!radio.isEnabled) stage("waiting_radio")
+        withTimeout(15000L) { while (!radio.isEnabled) delay(200) }
         check(radio.isEnabled)
         stage("advertising_support")
         check(radio.isMultipleAdvertisementSupported)

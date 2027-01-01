@@ -389,6 +389,9 @@ class AppGraph internal constructor() {
     }
 
     private fun startService(status: ConnectionStatus) {
+        // Avoid racing startForegroundService against immediate stopService on permission denial.
+        val opening = status == ConnectionStatus.StartingBle || status == ConnectionStatus.Searching
+        if (opening && !UiBlePermissions.allGranted(appContext)) return
         // На Android 12+ запуск FGS из фона может быть запрещён системой.
         // Это не должно убивать подписку на статусы и синхронизацию.
         runCatching {

@@ -8,7 +8,9 @@ import android.os.Bundle
 import androidx.core.app.RemoteInput
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.uiautomator.By
 import androidx.test.uiautomator.UiDevice
+import androidx.test.uiautomator.Until
 import dev.trainchat.MainActivity
 import dev.trainchat.TrainChatApplication
 import dev.trainchat.connect.ConnectionFailureKind
@@ -217,7 +219,12 @@ internal class BlePairLifecycle(
             device.wakeUp()
             device.executeShellCommand("wm dismiss-keyguard")
         }
-        activity.moveToState(androidx.lifecycle.Lifecycle.State.RESUMED)
+        stage("returning")
+        val session = manager.activeNotifications.first { it.id == 2001 }
+        checkNotNull(session.notification.contentIntent).send()
+        check(device.wait(Until.hasObject(By.pkg(context.packageName)), 10000L))
+        while (activity.state != androidx.lifecycle.Lifecycle.State.RESUMED) delay(100)
+        stage("foreground")
         checkNotNull(chat.send("returned $marker"))
     }
 }
