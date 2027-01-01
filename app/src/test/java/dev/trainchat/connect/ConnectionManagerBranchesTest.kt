@@ -53,7 +53,7 @@ class ConnectionManagerBranchesTest {
 
     @Before
     fun setUp() {
-        shadowOf(context).grantPermissions(Manifest.permission.NEARBY_WIFI_DEVICES)
+        shadowOf(context).grantPermissions(Manifest.permission.BLUETOOTH_CONNECT)
     }
 
     private fun CoroutineScope.manager(
@@ -63,8 +63,7 @@ class ConnectionManagerBranchesTest {
         scope = this,
         deviceName = "Host",
         transport = SwitchableTransport(this),
-        openLink = openLink,
-        localAddressEntries = { listOf(dev.trainchat.net.LocalAddresses.Entry("wlan0", "192.168.1.10", 24)) },
+        openLink = { openLink("127.0.0.1", it.port, null) },
     )
 
     private fun closedLink(): Link = object : Link {
@@ -88,10 +87,10 @@ class ConnectionManagerBranchesTest {
 
     @Test
     fun `disconnect resets status and clears failure state`() = runTest {
-        shadowOf(context).denyPermissions(Manifest.permission.NEARBY_WIFI_DEVICES)
+        shadowOf(context).denyPermissions(Manifest.permission.BLUETOOTH_CONNECT)
         val manager = backgroundScope.manager()
 
-        manager.startHosting(createHotspot = true, bindHost = "127.0.0.1")
+        manager.startHosting()
         runCurrent()
 
         val expectedMessage = context.getString(R.string.connection_wifi_permission)
@@ -118,7 +117,7 @@ class ConnectionManagerBranchesTest {
         try {
             val created = scope.manager()
             manager = created
-            created.startHosting(port = 0, bindHost = "127.0.0.1")
+            created.startLoopback(port = 0, bindHost = "127.0.0.1")
             val payload = created.awaitPairing()
             assertTrue(payload.port > 0)
             assertNotNull(created.lastPayload.value)
@@ -142,11 +141,11 @@ class ConnectionManagerBranchesTest {
         try {
             val created = scope.manager()
             manager = created
-            created.startHosting(port = 0, bindHost = "127.0.0.1")
+            created.startLoopback(port = 0, bindHost = "127.0.0.1")
             created.awaitPairing()
 
             created.closeRoom()
-            created.startHosting(port = 0, bindHost = "127.0.0.1")
+            created.startLoopback(port = 0, bindHost = "127.0.0.1")
             created.awaitPairing()
             // The delayed disconnect from closeRoom fires within 150 ms.
             delay(400)
@@ -194,9 +193,9 @@ class ConnectionManagerBranchesTest {
 
     @Test
     fun `hotspot permission denial fails hosting with a localized wifi error`() = runTest {
-        shadowOf(context).denyPermissions(Manifest.permission.NEARBY_WIFI_DEVICES)
+        shadowOf(context).denyPermissions(Manifest.permission.BLUETOOTH_CONNECT)
         val manager = backgroundScope.manager()
-        manager.startHosting(createHotspot = true, bindHost = "127.0.0.1")
+        manager.startHosting()
         runCurrent()
 
         val expectedMessage = context.getString(R.string.connection_wifi_permission)

@@ -124,7 +124,7 @@ class CreateRoomScreenExtraBranchesTest {
     @Test
     fun `hotspot start failure without wifi permission shows permission failure card`() {
         render(ConnectionStatus.Idle)
-        compose.runOnIdle { appGraph.connection.startHosting(createHotspot = true) }
+        compose.runOnIdle { appGraph.connection.startHosting() }
         waitForText(str(R.string.connection_wifi_permission))
         compose.onNodeWithText(str(R.string.connection_wifi_permission)).assertIsDisplayed()
         compose.onNodeWithText(str(R.string.create_failed_title)).assertIsDisplayed()
@@ -139,10 +139,12 @@ class CreateRoomScreenExtraBranchesTest {
     }
 
     @Test
-    fun `shared network button starts hosting and leaves idle status`() {
+    fun `BLE button starts hosting when permitted`() {
+        shadowOf(app).grantPermissions(*dev.trainchat.net.BlePermissions.required())
+        shadowOf(compose.activity).grantPermissions(*dev.trainchat.net.BlePermissions.required())
         render(ConnectionStatus.Idle)
-        scrollTo(str(R.string.create_shared_network))
-        compose.onNodeWithText(str(R.string.create_shared_network)).performClick()
+        scrollTo(str(R.string.create_hotspot))
+        compose.onNodeWithText(str(R.string.create_hotspot)).performClick()
         compose.waitForIdle()
         compose.waitUntil(timeoutMillis = 5_000) { appGraph.connection.status.value != ConnectionStatus.Idle }
         assertTrue(
@@ -190,8 +192,8 @@ class CreateRoomScreenExtraBranchesTest {
 
     @Test
     fun `wifi permission is not requested when already granted on hotspot click`() {
-        shadowOf(app).grantPermissions(Manifest.permission.NEARBY_WIFI_DEVICES)
-        shadowOf(compose.activity).grantPermissions(Manifest.permission.NEARBY_WIFI_DEVICES)
+        shadowOf(app).grantPermissions(*dev.trainchat.net.BlePermissions.required())
+        shadowOf(compose.activity).grantPermissions(*dev.trainchat.net.BlePermissions.required())
         render(ConnectionStatus.Idle)
         scrollTo(str(R.string.create_hotspot))
         compose.onNodeWithText(str(R.string.create_hotspot)).performClick()

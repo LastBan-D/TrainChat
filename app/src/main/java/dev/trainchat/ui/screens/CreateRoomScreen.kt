@@ -53,7 +53,6 @@ fun CreateRoomScreen(onBack: () -> Unit) {
     val payload by connection.pairing.collectAsState()
     val error by connection.error.collectAsState()
     val failure by connection.failure.collectAsState()
-    val addresses by connection.localAddresses.collectAsState()
     var notice by remember { mutableStateOf<String?>(null) }
     var confirmClose by remember { mutableStateOf(false) }
     var confirmCloseRoom by remember { mutableStateOf(false) }
@@ -70,7 +69,7 @@ fun CreateRoomScreen(onBack: () -> Unit) {
     ) { grants ->
         if (grants.isNotEmpty() && grants.values.all { it } && pendingHotspot) {
             notice = null
-            connection.startHosting(createHotspot = true)
+            connection.startHosting()
         } else {
             notice = noWifiPermissionText
         }
@@ -79,7 +78,7 @@ fun CreateRoomScreen(onBack: () -> Unit) {
 
     fun startHotspot() {
         if (UiWifiPermissions.allGranted(context)) {
-            connection.startHosting(createHotspot = true)
+            connection.startHosting()
         } else {
             pendingHotspot = true
             wifiPermission.launch(UiWifiPermissions.required())
@@ -124,7 +123,6 @@ fun CreateRoomScreen(onBack: () -> Unit) {
                 createRoomStart(
                     notice = notice,
                     onHotspot = { startHotspot() },
-                    onSharedNetwork = { connection.startHosting(createHotspot = false) },
                     onOpenSettings = { openAppSettings() },
                 )
             }
@@ -164,7 +162,6 @@ fun CreateRoomScreen(onBack: () -> Unit) {
                 item {
                     CreateRoomQrCard(
                         payload = data,
-                        addresses = addresses,
                         showCode = showCode,
                         onShowCodeChange = { showCode = it },
                     )

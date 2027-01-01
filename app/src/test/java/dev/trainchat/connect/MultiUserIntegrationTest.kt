@@ -68,6 +68,7 @@ class MultiUserIntegrationTest {
             deviceName = name,
             transport = transport,
             localDeviceId = id,
+            openLink = ::loopbackLink,
         ).also { managers += it }
     }
 
@@ -101,7 +102,7 @@ class MultiUserIntegrationTest {
             val guest1Chat = chat(guest1Transport, "guest-1", "Guest 1")
             val guest2Chat = chat(guest2Transport, "guest-2", "Guest 2")
 
-            host.startHosting(
+            host.startLoopback(
                 bindHost = "127.0.0.1",
                 restore = PairingPayload(
                     port = 0,
@@ -203,7 +204,7 @@ class MultiUserIntegrationTest {
             val guest1 = manager("Guest 1", "guest-1", guest1Transport)
             val guest2 = manager("Guest 2", "guest-2", guest2Transport)
 
-            host.startHosting(
+            host.startLoopback(
                 bindHost = "127.0.0.1",
                 restore = PairingPayload(
                     port = 0,

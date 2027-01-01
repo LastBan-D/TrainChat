@@ -613,7 +613,7 @@ class AppGraph internal constructor() {
             ?: return false
         val isHost = saved.role == "host"
         if (isHost) {
-            connection.startHosting(createHotspot = payload.hasWifi, restore = payload)
+            connection.startHosting(restore = payload)
         } else {
             connection.join(payload)
         }

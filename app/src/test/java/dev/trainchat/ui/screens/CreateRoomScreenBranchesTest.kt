@@ -80,13 +80,11 @@ class CreateRoomScreenBranchesTest {
     }
 
     @Test
-    fun `idle screen offers hotspot and shared network`() {
+    fun `idle screen offers BLE hosting`() {
         render(ConnectionStatus.Idle)
         compose.onNodeWithText(str(R.string.create_how_to_title)).assertIsDisplayed()
         scrollToText(str(R.string.create_hotspot))
         compose.onNodeWithText(str(R.string.create_hotspot)).assertIsDisplayed()
-        scrollToText(str(R.string.create_shared_network))
-        compose.onNodeWithText(str(R.string.create_shared_network)).assertIsDisplayed()
     }
 
     @Test

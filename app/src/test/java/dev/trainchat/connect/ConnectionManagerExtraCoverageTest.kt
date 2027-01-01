@@ -54,7 +54,7 @@ import org.robolectric.annotation.Config
 /** Connection manager branches driven by fake links and scripted Wi-Fi outcomes. */
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34], shadows = [GuestConnectorBranchesTest.ScriptedConnectivityManager::class])
+@Config(sdk = [34])
 class ConnectionManagerExtraCoverageTest {
     private val context: ContextWrapper get() = ApplicationProvider.getApplicationContext()
 
@@ -66,15 +66,13 @@ class ConnectionManagerExtraCoverageTest {
         context.getSharedPreferences("trainchat", Context.MODE_PRIVATE).edit().clear().commit()
         SettingsStore.init(context)
         DiagnosticsLog.clear()
-        GuestConnectorBranchesTest.ScriptedConnectivityManager.reset()
-        shadowOf(context).grantPermissions(Manifest.permission.NEARBY_WIFI_DEVICES)
+        shadowOf(context).grantPermissions(*dev.trainchat.net.BlePermissions.required())
         @Suppress("DEPRECATION")
         context.getSystemService(WifiManager::class.java).isWifiEnabled = true
     }
 
     @After
     fun tearDown() {
-        GuestConnectorBranchesTest.ScriptedConnectivityManager.reset()
         DiagnosticsLog.clear()
     }
 
@@ -89,7 +87,7 @@ class ConnectionManagerExtraCoverageTest {
 
     @Test
     fun `guest join with wifi permission denied fails with localized permission error`() = runTest {
-        shadowOf(context).denyPermissions(Manifest.permission.NEARBY_WIFI_DEVICES)
+        shadowOf(context).denyPermissions(Manifest.permission.BLUETOOTH_CONNECT)
         val scope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
         try {
             val manager = ConnectionManager(
@@ -97,8 +95,7 @@ class ConnectionManagerExtraCoverageTest {
                 scope = scope,
                 deviceName = "Guest",
                 transport = SwitchableTransport(scope),
-                openLink = { _, _, _ -> error("permission failure must happen before opening a link") },
-                localAddressEntries = { emptyList() },
+                openLink = { throw SecurityException() },
             )
             manager.join(wifiPayload())
             runCurrent()
@@ -109,37 +106,6 @@ class ConnectionManagerExtraCoverageTest {
             assertEquals(context.getString(R.string.connection_wifi_permission), manager.failure.value?.message)
             assertFalse(manager.isHost)
             assertNotNull(manager.sessionInstanceId.value)
-        } finally {
-            scope.cancel()
-        }
-    }
-
-    @Test
-    fun `transient wifi unavailable retries once then gives up`() = runTest {
-        GuestConnectorBranchesTest.ScriptedConnectivityManager.autoUnavailable = true
-        val scope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
-        try {
-            val manager = ConnectionManager(
-                context = context,
-                scope = scope,
-                deviceName = "Guest",
-                transport = SwitchableTransport(scope),
-                openLink = { _, _, _ -> error("wifi connect must fail before opening a link") },
-                localAddressEntries = { emptyList() },
-            )
-            manager.join(wifiPayload())
-            runCurrent()
-
-            assertEquals(ConnectionStatus.Reconnecting, manager.status.value)
-            assertNull("first transient outage must not fail the room", manager.failure.value)
-
-            advanceTimeBy(1_001)
-            runCurrent()
-
-            assertEquals(ConnectionStatus.Failed, manager.status.value)
-            assertEquals(ConnectionFailureKind.NETWORK_UNAVAILABLE, manager.failure.value?.kind)
-            assertEquals(context.getString(R.string.connection_wifi_give_up), manager.error.value)
-            assertTrue(GuestConnectorBranchesTest.ScriptedConnectivityManager.connectAttempts >= 2)
         } finally {
             scope.cancel()
         }
@@ -292,7 +258,6 @@ class ConnectionManagerExtraCoverageTest {
                 deviceName = "Guest",
                 transport = SwitchableTransport(scope),
                 sessionHistory = history,
-                localAddressEntries = { emptyList() },
             )
             manager.closeRoom()
             advanceTimeBy(151)
@@ -380,10 +345,9 @@ class ConnectionManagerExtraCoverageTest {
             localDeviceId = "guest-id",
             identity = SoftwareDeviceIdentity,
             localMedia = { MediaInfo(name = "guest.mp4") },
-            openLink = { _, _, _ ->
+            openLink = { _ ->
                 if (opened.getAndIncrement() == 0) pair.b else awaitCancellation()
             },
-            localAddressEntries = { emptyList() },
             sessionHistory = history,
         )
         val hostJob = hostScope.async {

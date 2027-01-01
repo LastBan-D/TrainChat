@@ -12,6 +12,7 @@ import androidx.compose.ui.test.performClick
 import androidx.test.core.app.ApplicationProvider
 import dev.trainchat.R
 import dev.trainchat.connect.ConnectionStatus
+import dev.trainchat.connect.startLoopback
 import dev.trainchat.data.InstallTokenCipher
 import dev.trainchat.data.SettingsStore
 import dev.trainchat.di.appGraph
@@ -114,7 +115,7 @@ class DiagnosticsScreenBranchesTest {
 
     @Test
     fun `hosting diagnostics reports host role`() {
-        appGraph.connection.startHosting(createHotspot = false, port = 0, bindHost = "127.0.0.1")
+        appGraph.connection.startLoopback(port = 0, bindHost = "127.0.0.1")
         render()
         compose.onNodeWithText(str(R.string.diag_role_host)).assertIsDisplayed()
         compose.onAllNodesWithText(str(R.string.diag_role_guest)).assertCountEquals(0)

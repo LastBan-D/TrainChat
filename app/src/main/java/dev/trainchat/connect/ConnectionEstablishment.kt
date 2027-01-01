@@ -4,7 +4,7 @@ import dev.trainchat.chat.ConnectionTransport
 import dev.trainchat.crypto.DeviceIdentity
 import dev.trainchat.crypto.SecureChannel
 import dev.trainchat.diag.DiagnosticsLog
-import dev.trainchat.net.TcpLink
+import dev.trainchat.net.BleLink
 import dev.trainchat.proto.Bye
 import dev.trainchat.proto.CloseReason
 import dev.trainchat.proto.DeviceInfo
@@ -76,11 +76,8 @@ internal class ConnectionEstablishment(
             setStatus(ConnectionStatus.Handshaking)
         }
         DiagnosticsLog.add("шифрование: начало (${role.name})")
-        // D: гость, который подключился и молчит, не держит слот вечно.
-        // Хост уже получил короткий таймаут на первый кадр из TcpServer;
-        // перетирать его основным нельзя — иначе лимит не сработает.
         if (role == Role.GUEST) {
-            (link as? TcpLink)?.setReadTimeout(HANDSHAKE_READ_TIMEOUT_MS)
+            (link as? BleLink)?.setReadTimeout(HANDSHAKE_READ_TIMEOUT_MS)
         }
 
         val channel = SecureChannel(

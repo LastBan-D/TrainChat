@@ -49,7 +49,6 @@ import dev.trainchat.ui.join.JoinNetworkLabel
 import dev.trainchat.ui.join.JoinPermissionDeniedCard
 import dev.trainchat.ui.join.JoinQrSection
 import dev.trainchat.ui.join.JoinScanError
-import dev.trainchat.ui.join.ManualAddressForm
 import dev.trainchat.ui.join.RoomCodeForm
 import dev.trainchat.ui.join.rememberJoinPermissionState
 import dev.trainchat.ui.state.JoinStateHolder
@@ -74,7 +73,6 @@ fun JoinRoomScreen(
     val peer by connection.peer.collectAsState()
 
     var scanError by rememberSaveable { mutableStateOf<String?>(null) }
-    var manualIp by rememberSaveable { mutableStateOf("") }
     // Код комнаты и payload содержат PSK: только remember, не rememberSaveable —
     // saved-state Bundle система может записать на диск, и секрет переживёт процесс.
     var roomCode by remember { mutableStateOf("") }
@@ -91,7 +89,6 @@ fun JoinRoomScreen(
         if (status == ConnectionStatus.RoomClosed) lastPayload = null
     }
     val scrollScope = rememberCoroutineScope()
-    val ipRequester = remember { BringIntoViewRequester() }
     val codeRequester = remember { BringIntoViewRequester() }
 
     // После появления клавиатуры поле нужно прокрутить в видимую область:
@@ -136,7 +133,6 @@ fun JoinRoomScreen(
     // уводит на Home, поэтому карточка ошибки — только для Failed.
     val hasError = status == ConnectionStatus.Failed
     val permissionDenied = permissions.permissionResolved && !permissions.wifiGranted && !hasError
-    val manualAddressAllowed = currentPayload?.hasWifi != true
 
     Column(
         modifier = Modifier
@@ -171,7 +167,7 @@ fun JoinRoomScreen(
                 }
 
                 currentPayload?.let { payload ->
-                    JoinNetworkLabel(hasWifi = payload.hasWifi)
+                    JoinNetworkLabel(hasWifi = false)
                 }
 
                 if (connecting) {
@@ -261,14 +257,6 @@ fun JoinRoomScreen(
                 }
 
                 if (showAdvanced) {
-                    ManualAddressForm(
-                        manualIp = manualIp,
-                        manualAddressAllowed = manualAddressAllowed,
-                        hasPayload = currentPayload != null,
-                        modifier = Modifier.scrollIntoViewOnFocus(ipRequester),
-                        onChange = { manualIp = it },
-                        onJoin = { currentPayload?.let { connection.joinAt(it, manualIp) } },
-                    )
                     RoomCodeForm(
                         roomCode = roomCode,
                         modifier = Modifier.scrollIntoViewOnFocus(codeRequester),

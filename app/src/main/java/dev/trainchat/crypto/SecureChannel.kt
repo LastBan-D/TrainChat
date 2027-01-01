@@ -147,7 +147,7 @@ class SecureChannel(
             // в seal(); если отмена придёт между шифрованием и записью,
             // счётчик уйдёт вперёд, но канал уже разрывается. Держать запись
             // NonCancellable нельзя — зависший получатель навсегда занимает
-            // поток и слот сессии; зависшую запись разрывает таймер TcpLink.
+            // поток и слот сессии; зависшую запись разрывает таймер BleLink.
             check(_state.value == SecureChannelState.Ready) { "канал не готов" }
             check(sendKey.size == 32 && sendKey.any { it != 0.toByte() }) { "канал закрыт" }
             raw.send(seal(payload))

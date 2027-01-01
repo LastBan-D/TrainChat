@@ -72,7 +72,6 @@ class CreateRoomQrCardCoverageTest {
                 Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                     CreateRoomQrCard(
                         payload = payload,
-                        addresses = addresses,
                         showCode = showCode,
                         onShowCodeChange = onChange,
                     )
@@ -83,13 +82,13 @@ class CreateRoomQrCardCoverageTest {
     }
 
     @Test
-    fun `hotspot card shows wifi label and offers showing the manual code`() {
+    fun `legacy card hides wifi label and offers showing the manual code`() {
         var showCodeChange: Boolean? = null
         val payload = payload(wifiSsid = "TrainChat-AB")
         render(payload, listOf("192.168.4.1"), showCode = false, onChange = { showCodeChange = it })
 
         compose.onNodeWithText(str(R.string.create_qr_caption)).assertIsDisplayed()
-        compose.onNodeWithText(str(R.string.create_wifi_label, "TrainChat-AB")).performScrollTo().assertIsDisplayed()
+        compose.onAllNodesWithText(str(R.string.create_wifi_label, "TrainChat-AB")).assertCountEquals(0)
         compose.onAllNodesWithText("192.168.4.1").assertCountEquals(0)
         compose.onNodeWithText(str(R.string.create_show_code)).performScrollTo().performClick()
         assertEquals("must request showing manual code", true, showCodeChange)
@@ -97,12 +96,12 @@ class CreateRoomQrCardCoverageTest {
     }
 
     @Test
-    fun `shared network card shows address manual code and copy action`() {
+    fun `legacy card hides address and shows manual code and copy action`() {
         var showCodeChange: Boolean? = null
         val payload = payload(hostAddress = "192.168.1.10")
         render(payload, listOf("192.168.1.10"), showCode = true, onChange = { showCodeChange = it })
 
-        compose.onNodeWithText("192.168.1.10").performScrollTo().assertIsDisplayed()
+        compose.onAllNodesWithText("192.168.1.10").assertCountEquals(0)
         compose.onNodeWithText(str(R.string.create_manual_code_hint)).performScrollTo().assertIsDisplayed()
         compose.onNodeWithText(payload.encode()).performScrollTo().assertIsDisplayed()
         compose.onNodeWithText(str(R.string.create_copy_code)).performScrollTo().performClick()

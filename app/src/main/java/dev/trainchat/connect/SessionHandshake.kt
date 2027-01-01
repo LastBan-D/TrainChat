@@ -5,7 +5,7 @@ import dev.trainchat.crypto.RoomId
 import dev.trainchat.crypto.SecureChannel
 import dev.trainchat.crypto.SecureChannelException
 import dev.trainchat.crypto.SecureChannelState
-import dev.trainchat.net.TcpLink
+import dev.trainchat.net.BleLink
 import dev.trainchat.proto.DeviceInfo
 import dev.trainchat.proto.MessageSession
 import dev.trainchat.proto.MessageSessionState
@@ -42,7 +42,7 @@ internal class SessionHandshake(private val scope: CoroutineScope, private val i
     ): MessageSession {
         openChannel(channel)
         // После защищённого рукопожатия живость проверяет протокол.
-        (link as? TcpLink)?.setReadTimeout(0)
+        (link as? BleLink)?.setReadTimeout(0)
         val session = MessageSession(
             channel = channel,
             local = withContext(workDispatcher) { localDevice() },

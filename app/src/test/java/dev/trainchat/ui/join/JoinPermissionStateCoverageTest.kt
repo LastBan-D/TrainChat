@@ -51,7 +51,7 @@ class JoinPermissionStateCoverageTest {
     @Before
     fun setUp() {
         shadowOf(application).denyPermissions(
-            Manifest.permission.NEARBY_WIFI_DEVICES,
+            Manifest.permission.BLUETOOTH_CONNECT,
             Manifest.permission.CAMERA,
         )
     }
@@ -133,7 +133,7 @@ class JoinPermissionStateCoverageTest {
     @Test
     fun `granted wifi and camera resolve immediately without launching requests`() {
         shadowOf(application).grantPermissions(
-            Manifest.permission.NEARBY_WIFI_DEVICES,
+            Manifest.permission.BLUETOOTH_CONNECT,
             Manifest.permission.CAMERA,
         )
         val registry = launchState()
@@ -163,13 +163,13 @@ class JoinPermissionStateCoverageTest {
         val wifiLaunch = registry.launches.single()
         assertTrue(wifiLaunch.contract is ActivityResultContracts.RequestMultiplePermissions)
         assertTrue(
-            (wifiLaunch.input as Array<*>).contains(Manifest.permission.NEARBY_WIFI_DEVICES),
+            (wifiLaunch.input as Array<*>).contains(Manifest.permission.BLUETOOTH_CONNECT),
         )
 
-        shadowOf(application).grantPermissions(Manifest.permission.NEARBY_WIFI_DEVICES)
+        shadowOf(application).grantPermissions(*dev.trainchat.net.BlePermissions.required())
         registry.dispatchResult<Map<String, Boolean>>(
             wifiLaunch.requestCode,
-            mapOf(Manifest.permission.NEARBY_WIFI_DEVICES to true),
+            mapOf(Manifest.permission.BLUETOOTH_CONNECT to true),
         )
         compose.waitForIdle()
         val wifiResolved = state()
@@ -209,7 +209,7 @@ class JoinPermissionStateCoverageTest {
 
         registry.dispatchResult<Map<String, Boolean>>(
             firstLaunch.requestCode,
-            mapOf(Manifest.permission.NEARBY_WIFI_DEVICES to false),
+            mapOf(Manifest.permission.BLUETOOTH_CONNECT to false),
         )
         compose.waitForIdle()
         var current = state()
@@ -235,7 +235,7 @@ class JoinPermissionStateCoverageTest {
         assertEquals(3, registry.launches.size)
         registry.dispatchResult<Map<String, Boolean>>(
             registry.launches[2].requestCode,
-            mapOf(Manifest.permission.NEARBY_WIFI_DEVICES to true),
+            mapOf(Manifest.permission.BLUETOOTH_CONNECT to true),
         )
         compose.waitForIdle()
         current = state()
@@ -247,7 +247,7 @@ class JoinPermissionStateCoverageTest {
 
     @Test
     fun `wifi already granted but camera missing requests camera immediately`() {
-        shadowOf(application).grantPermissions(Manifest.permission.NEARBY_WIFI_DEVICES)
+        shadowOf(application).grantPermissions(*dev.trainchat.net.BlePermissions.required())
         val registry = launchState()
         val initial = state()
 
@@ -279,7 +279,7 @@ class JoinPermissionStateCoverageTest {
         assertEquals("denied wifi must not notify", 0, wifiGrantedCount)
 
         shadowOf(application).grantPermissions(
-            Manifest.permission.NEARBY_WIFI_DEVICES,
+            Manifest.permission.BLUETOOTH_CONNECT,
             Manifest.permission.CAMERA,
         )
         pauseAndResume()

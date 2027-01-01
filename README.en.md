@@ -1,3 +1,5 @@
+> **Experimental BLE branch.** Install the same build from this branch on both phones. Enable Bluetooth, allow Nearby devices, create a room and scan its QR code. Confirm pairing if prompted. Released Wi-Fi builds described below cannot join BLE sessions.
+
 # TrainChat
 
 [Русский](README.md)

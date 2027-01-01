@@ -79,7 +79,7 @@ class NotificationStaleDisconnectTest {
     }
 
     private suspend fun openRoom(): String {
-        withContext(Dispatchers.Main) { appGraph.connection.startHosting(port = 0, bindHost = "127.0.0.1") }
+        withContext(Dispatchers.Main) { appGraph.connection.startHosting() }
         val payload = withTimeoutOrNull(15_000) { appGraph.connection.pairing.first { it != null } }
         check(payload != null) { "Test room was not created" }
         val room = RoomId.of(payload)

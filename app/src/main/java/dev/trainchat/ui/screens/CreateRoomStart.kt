@@ -22,7 +22,6 @@ import dev.trainchat.R
 internal fun LazyListScope.createRoomStart(
     notice: String?,
     onHotspot: () -> Unit,
-    onSharedNetwork: () -> Unit,
     onOpenSettings: () -> Unit,
 ) {
     item {
@@ -54,14 +53,6 @@ internal fun LazyListScope.createRoomStart(
             modifier = Modifier.fillMaxWidth().height(48.dp),
         ) {
             Text(stringResource(R.string.create_hotspot))
-        }
-    }
-    item {
-        OutlinedButton(
-            onClick = onSharedNetwork,
-            modifier = Modifier.fillMaxWidth().height(48.dp),
-        ) {
-            Text(stringResource(R.string.create_shared_network))
         }
     }
     notice?.let { message ->

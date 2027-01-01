@@ -9,6 +9,7 @@ import dev.trainchat.chat.SwitchableTransport
 import dev.trainchat.connect.ConnectionManager
 import dev.trainchat.connect.ConnectionStatus
 import dev.trainchat.connect.SessionHistory
+import dev.trainchat.connect.startLoopback
 import dev.trainchat.crypto.PairingPayload
 import dev.trainchat.crypto.SoftwareDeviceIdentity
 import dev.trainchat.data.InstallTokenCipher
@@ -116,8 +117,7 @@ class SyncCoordinatorBranchCoverageTest {
             identity = SoftwareDeviceIdentity,
             localMedia = { MovieSelectionStore.info.value },
             requireApproval = false,
-            openLink = { _, _, _ -> kotlinx.coroutines.awaitCancellation() },
-            localAddressEntries = { emptyList() },
+            openLink = { _ -> kotlinx.coroutines.awaitCancellation() },
             sessionHistory = SessionHistory.None,
         )
         val incoming = MutableSharedFlow<Message>(extraBufferCapacity = 32)
@@ -141,7 +141,7 @@ class SyncCoordinatorBranchCoverageTest {
         )
         val coordinator = SyncCoordinator(coordinatorScope, connection, sync)
         if (host) {
-            connection.startHosting(createHotspot = false, port = 0, bindHost = "127.0.0.1")
+            connection.startLoopback(port = 0, bindHost = "127.0.0.1")
         } else {
             connection.join(
                 PairingPayload(

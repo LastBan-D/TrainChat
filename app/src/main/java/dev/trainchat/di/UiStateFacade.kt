@@ -5,10 +5,7 @@ import dev.trainchat.data.RoomHistoryEntry
 import dev.trainchat.data.RoomHistoryIssue
 import dev.trainchat.data.RoomHistoryRepository
 import dev.trainchat.data.SettingsStore
-import dev.trainchat.net.LocalAddresses
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.withContext
 
 /** UI-facing aliases keep screen types decoupled from the persistence layer. */
 typealias UiLastSession = LastSession
@@ -65,8 +62,3 @@ fun uiSaveResumePosition(
     rev: String? = null,
     sha256: String? = null,
 ) = SettingsStore.setResumePosition(uri, ms, rev, sha256)
-
-/** Diagnostics reads for UI screens, keeping settings and address enumeration behind di. */
-suspend fun localInterfaceCount(): Int = withContext(Dispatchers.IO) {
-    LocalAddresses.entries().size
-}

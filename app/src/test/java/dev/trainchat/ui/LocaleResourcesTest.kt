@@ -3,9 +3,7 @@ package dev.trainchat.ui
 import android.content.res.Configuration
 import androidx.test.core.app.ApplicationProvider
 import dev.trainchat.R
-import dev.trainchat.connect.ConnectionFailurePolicy
 import dev.trainchat.crypto.PairingPayload
-import dev.trainchat.net.WifiErrorKind
 import dev.trainchat.ui.join.decodePairingQr
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -57,12 +55,12 @@ class LocaleResourcesTest {
         assertNull("technical exception details must not reach the UI", errorText)
         assertFalse(enContext.getString(R.string.join_bad_code).any { it in 'А'..'я' })
 
-        // Every hotspot/Wi-Fi failure kind maps to a non-empty localized resource.
-        WifiErrorKind.entries.forEach { kind ->
-            val englishMessage = enContext.getString(ConnectionFailurePolicy.wifiFailureMessageRes(kind))
+        // Every Bluetooth failure kind maps to a non-empty localized resource.
+        listOf(R.string.connection_wifi_permission, R.string.connection_wifi_off).forEach { kind ->
+            val englishMessage = enContext.getString(kind)
             assertTrue("English message for $kind is blank", englishMessage.isNotBlank())
             assertFalse("English message for $kind leaks Russian: $englishMessage", englishMessage.any { it in 'А'..'я' })
-            val russianMessage = ruContext.getString(ConnectionFailurePolicy.wifiFailureMessageRes(kind))
+            val russianMessage = ruContext.getString(kind)
             assertTrue("Russian message for $kind is blank", russianMessage.isNotBlank())
         }
     }

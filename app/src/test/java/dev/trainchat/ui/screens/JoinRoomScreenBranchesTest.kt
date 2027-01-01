@@ -66,13 +66,13 @@ class JoinRoomScreenBranchesTest {
     }
 
     private fun grantWifi() {
-        shadowOf(app).grantPermissions(Manifest.permission.NEARBY_WIFI_DEVICES)
-        shadowOf(compose.activity).grantPermissions(Manifest.permission.NEARBY_WIFI_DEVICES)
+        shadowOf(app).grantPermissions(*dev.trainchat.net.BlePermissions.required())
+        shadowOf(compose.activity).grantPermissions(*dev.trainchat.net.BlePermissions.required())
     }
 
     private fun grantWifiAndCamera() {
         val permissions = arrayOf(
-            Manifest.permission.NEARBY_WIFI_DEVICES,
+            *dev.trainchat.net.BlePermissions.required(),
             Manifest.permission.CAMERA,
         )
         shadowOf(app).grantPermissions(*permissions)
@@ -138,7 +138,7 @@ class JoinRoomScreenBranchesTest {
     }
 
     @Test
-    fun `advanced form validates manual address and joins at entered host`() {
+    fun `advanced form offers only room code`() {
         grantWifiAndCamera()
         val payload = payload(hasWifi = false)
         val connection = FakeConnectionStateView(status = ConnectionStatus.Searching, lastPayload = payload)
@@ -150,19 +150,7 @@ class JoinRoomScreenBranchesTest {
         compose.onNodeWithText(str(R.string.join_hide_advanced)).assertIsDisplayed()
         compose.onNodeWithText(str(R.string.join_no_camera_hint)).assertIsDisplayed()
 
-        val manualField = compose.onAllNodes(hasSetTextAction())[0]
-        manualField.performTextInput("bad host!")
-        compose.waitForIdle()
-        compose.onNodeWithText(str(R.string.join_invalid_address)).assertIsDisplayed()
-        compose.onNodeWithText(str(R.string.join_by_address)).assertIsNotEnabled()
-
-        manualField.performTextReplacement("192.168.1.20")
-        compose.waitForIdle()
-        compose.onNodeWithText(str(R.string.join_by_address)).performClick()
-        val joined = connection.joinedAddress
-        assertNotNull("manual join must call joinAt", joined)
-        assertEquals(payload, joined?.first)
-        assertEquals("192.168.1.20", joined?.second)
+        compose.onAllNodesWithText(str(R.string.join_by_address)).assertCountEquals(0)
 
         compose.onNodeWithText(str(R.string.join_hide_advanced)).performClick()
         compose.waitForIdle()
@@ -175,7 +163,7 @@ class JoinRoomScreenBranchesTest {
         render(connection)
         compose.onNodeWithText(str(R.string.join_hide_advanced)).assertIsDisplayed()
 
-        val codeField = compose.onAllNodes(hasSetTextAction())[1]
+        val codeField = compose.onAllNodes(hasSetTextAction())[0]
         codeField.performTextInput("5|5555|bad-secret-value")
         compose.onNodeWithText(str(R.string.join_by_code)).performClick()
         compose.waitForIdle()
