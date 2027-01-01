@@ -86,7 +86,7 @@ class ConnectionManagerExtraCoverageTest {
     )
 
     @Test
-    fun `guest join with wifi permission denied fails with localized permission error`() = runTest {
+    fun `guest joining a legacy room without Bluetooth permission gets a localized error`() = runTest {
         shadowOf(context).denyPermissions(Manifest.permission.BLUETOOTH_CONNECT)
         val scope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
         try {

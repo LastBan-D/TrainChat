@@ -30,6 +30,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -91,7 +92,7 @@ class ConnectionManagerBranchesTest {
         val manager = backgroundScope.manager()
 
         manager.startHosting()
-        runCurrent()
+        withContext(Dispatchers.Default) { manager.awaitStatus(ConnectionStatus.Failed) }
 
         val expectedMessage = context.getString(R.string.connection_ble_permission)
         assertEquals(ConnectionStatus.Failed, manager.status.value)
@@ -192,11 +193,12 @@ class ConnectionManagerBranchesTest {
     }
 
     @Test
-    fun `hotspot permission denial fails hosting with a localized wifi error`() = runTest {
-        shadowOf(context).denyPermissions(Manifest.permission.BLUETOOTH_CONNECT)
+    fun `missing advertise permission fails hosting with a localized BLE error`() = runTest {
+        shadowOf(context).grantPermissions(Manifest.permission.BLUETOOTH_SCAN)
+        shadowOf(context).denyPermissions(Manifest.permission.BLUETOOTH_ADVERTISE)
         val manager = backgroundScope.manager()
         manager.startHosting()
-        runCurrent()
+        withContext(Dispatchers.Default) { manager.awaitStatus(ConnectionStatus.Failed) }
 
         val expectedMessage = context.getString(R.string.connection_ble_permission)
         assertEquals(ConnectionStatus.Failed, manager.status.value)
