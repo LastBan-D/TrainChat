@@ -1,0 +1,74 @@
+package dev.trainchat.net
+
+import android.content.Context
+import android.view.KeyEvent
+import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.uiautomator.By
+import androidx.test.uiautomator.UiDevice
+import androidx.test.uiautomator.Until
+import dev.trainchat.R
+import dev.trainchat.di.appGraph
+import dev.trainchat.proto.MediaCompatibility
+import java.io.File
+import java.util.regex.Pattern
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withContext
+
+internal class BlePairPlayback(
+    private val context: Context,
+    private val host: Boolean,
+    private val marker: String,
+    private val stage: (String) -> Unit,
+) {
+    private val device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
+
+    private suspend fun barrier(label: String) {
+        val mine = "$marker $label $host"
+        val other = "$marker $label ${!host}"
+        checkNotNull(appGraph.chat.send(mine))
+        appGraph.chat.messages.first { list -> list.any { !it.isMine && it.text == other } }
+    }
+
+    suspend fun run() {
+        val media = BlePairMedia(host, marker, stage)
+        val file = File(context.filesDir, "pair.mp4")
+        val initial = if (host) file else File(context.filesDir, "other.mp4")
+        media.prepare(initial, context, MediaCompatibility.Mismatch)
+        stage("open_player")
+        val open = By.text(context.getString(R.string.action_open_player))
+        checkNotNull(device.wait(Until.findObject(open), 10000L)).click()
+        val peerName = if (host) "other.mp4" else "pair.mp4"
+        val warning = context.getString(R.string.player_mismatch_peer, peerName)
+        check(device.wait(Until.hasObject(By.text(warning)), 10000L))
+        stage("warning_visible")
+        barrier("different")
+        val player = media.prepare(file, context, MediaCompatibility.Match)
+        check(device.wait(Until.gone(By.text(warning)), 10000L))
+        barrier("equal")
+        withContext(Dispatchers.Main) {
+            if (host) player.play()
+            while (!player.isPlaying) delay(50)
+            appGraph.requestOpenChat()
+        }
+        check(device.wait(Until.hasObject(By.text(context.getString(R.string.chat_limits_hint))), 10000L))
+        val before = withContext(Dispatchers.Main) { player.currentPosition }
+        delay(1200)
+        withContext(Dispatchers.Main) { check(player.isPlaying && player.currentPosition > before) }
+        stage("chat_playing")
+        check(device.pressBack())
+        val frame = By.res(Pattern.compile(".*trainchat_video_frame_[0-9]+_[0-9]+"))
+        check(device.wait(Until.hasObject(frame), 10000L))
+        stage("player_return")
+        barrier("playing")
+        if (host) {
+            val session = "Media button session is ${context.packageName}/"
+            while (!device.executeShellCommand("dumpsys media_session").contains(session)) delay(200)
+            check(device.pressKeyCode(KeyEvent.KEYCODE_MEDIA_PAUSE))
+        }
+        withContext(Dispatchers.Main) { while (player.playWhenReady) delay(50) }
+        barrier("paused")
+        stage("media_pause")
+    }
+}

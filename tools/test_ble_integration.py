@@ -63,3 +63,19 @@ class PairEvidenceTest(unittest.TestCase):
         self.assertEqual(suite.get("tests"), "4")
         for key in ("failures", "errors", "skipped"):
             self.assertEqual(suite.get(key), "1")
+
+    def test_revocation_requires_process_exit_and_fresh_instrumentation(self):
+        from unittest.mock import Mock, patch
+        from ble_integration import revoke_active
+
+        guest = Mock()
+        with patch("ble_integration.adb") as adb, patch("ble_integration.events") as events, \
+                patch("ble_integration.instrument") as instrument:
+            events.return_value = ["ready", "revoke_ready", "terminal_denied", "done"]
+            adb.return_value = "1234"
+            self.assertFalse(revoke_active(guest, "marker", {}))
+            instrument.assert_not_called()
+            for summary, expected in (("", False), ("OK (1 test)", True)):
+                adb.side_effect = ["1234", "", "", "", "", ""]
+                instrument.return_value = (summary, None)
+                self.assertEqual(revoke_active(guest, "marker", {}), expected)

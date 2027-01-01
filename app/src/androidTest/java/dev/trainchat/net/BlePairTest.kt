@@ -52,7 +52,7 @@ class BlePairTest {
         val host = role == "host"
         val action = checkNotNull(args.getString("blePhase"))
         val marker = checkNotNull(args.getString("marker"))
-        if (action in setOf("denied", "off", "cancel", "reject", "history", "guestOff", "hostOff")) {
+        if (action in BlePairLifecycle.phases) {
             BlePairLifecycle(context, host, ::stage).exercise(action, marker)
             return@runBlocking
         }

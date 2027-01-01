@@ -35,6 +35,10 @@ internal class BlePairLifecycle(
     private val host: Boolean,
     private val stage: (String) -> Unit,
 ) {
+    companion object {
+        val phases = setOf("denied", "off", "cancel", "reject", "history", "guestOff", "hostOff", "pending", "screens", "revoke")
+    }
+
     private val connection get() = appGraph.connection
     private val chat get() = appGraph.chat
     private val device get() = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
@@ -50,8 +54,7 @@ internal class BlePairLifecycle(
                     when (phase) {
                         "denied", "off" -> unavailable(phase)
                         "cancel" -> cancel()
-                        "reject", "history", "hostOff", "guestOff" -> restore(phase, marker)
-                        else -> error("Unsupported lifecycle test")
+                        else -> restore(phase, marker)
                     }
                 }
             } finally {
@@ -121,9 +124,25 @@ internal class BlePairLifecycle(
             connection.status.first { it == ConnectionStatus.Hosting }
             stage("history_ready")
             val request = connection.joinRequest.filterNotNull().first()
+            if (phase == "pending") {
+                withContext(Dispatchers.Main) { connection.closeRoom() }
+                connection.status.first { it == ConnectionStatus.Idle }
+                check(connection.joinRequest.value == null && connection.peerJobCountForTest() == 0)
+                stage("aborted")
+                return
+            }
             withContext(Dispatchers.Main) { connection.approveJoin(request, phase != "reject") }
         } else {
             withContext(Dispatchers.Main) { connection.join(payload) }
+        }
+        if (phase == "pending") {
+            connection.status.first {
+                it in setOf(ConnectionStatus.RoomClosed, ConnectionStatus.Reconnecting, ConnectionStatus.Failed)
+            }
+            withContext(Dispatchers.Main) { connection.disconnect() }
+            check(connection.status.value == ConnectionStatus.Idle)
+            stage("aborted")
+            return
         }
         if (phase == "reject") {
             if (host) {
@@ -139,6 +158,24 @@ internal class BlePairLifecycle(
         connection.status.first { it == ConnectionStatus.Connected }
         while (!appGraph.isChatSessionReady() || appGraph.transport.soleRecipient() == null) delay(100)
         stage("history_connected")
+        if (phase == "screens") {
+            BlePairPlayback(context, host, marker, stage).run()
+            return
+        }
+        if (phase == "revoke") {
+            if (host) {
+                receive("revoke $marker")
+                stage("revoke_ready")
+                connection.status.first { it == ConnectionStatus.Hosting }
+                stage("peer_lost")
+            } else {
+                checkNotNull(chat.send("revoke $marker"))
+                stage("revoke_ready")
+                // Android terminates this process on permission revocation.
+                kotlinx.coroutines.awaitCancellation()
+            }
+            return
+        }
         if (phase == "hostOff" || phase == "guestOff") {
             interruptRadio(phase, marker)
             return

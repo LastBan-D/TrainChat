@@ -26,6 +26,7 @@ EVENT = re.compile(r"feature|BLUETOOTH_(?:SCAN|CONNECT|ADVERTISE)|manager|adapte
                    r"advertising_support|advertiser|scanner|ready|advertise|published|scan|matched|"
                    r"socket_open|socket_bonded|request_ok|response_ok|wait_ack|wait_peer_close|"
                    r"dynamic_psm|bond_request|bonded|connect|pair_dialog|pair_notification|startup|room_ready|"
+                   r"open_player|warning_visible|chat_playing|player_return|media_pause|aborted|revoke_ready|peer_lost|"
                    r"sending_drop|sent_drop|waiting_radio|returning|foreground|radio_disabled|radio_enabled|radio_drop_ok|observed_(?:Hosting|Failed|Reconnecting|Searching|Idle|RoomClosed)|"
                    r"terminal_denied|terminal_off|listener_closed|cancel_ok|history_ready|rejected|"
                    r"history_connected|screen_off|quick_reply|remote_reply|history_ok|"
@@ -33,7 +34,7 @@ EVENT = re.compile(r"feature|BLUETOOTH_(?:SCAN|CONNECT|ADVERTISE)|manager|adapte
                    r"text_(?:sent|received)_\d+|drop|lost|restored|mutations_ok|prepare|media_match|clock_samples_\d+|"
                    r"(?:begin|video_ok)_(?:eco|normal)|photo_(?:start|ok)_\d+|photo_(?:rtt|bytes)_\d+_\d+|"
                    r"(?:sent|applied)_(?:eco|normal)_(?:play|pause|forward|back|resume|guestpause)_\d+|"
-                   r"(?:seeks|speeds|drift)_(?:eco|normal)_\d+|"
+                   r"unstable_(?:eco|normal)|(?:stable|seeks|speeds|drift)_(?:eco|normal)_\d+|"
                    r"approval|join|connected|batch_received|reply_received|chat_ok|closed|"
                    r"(?:advertise|scan)_error_\d+|listen|accept|paired_click|discover_connect|socket|verified|done")
 
@@ -108,7 +109,7 @@ def instrument(role, phase, marker):
                    "socket closed", "Connection refused", "read failed", "Permission Denial"):
         if reason in result:
             return result, reason
-    location = re.search(r"(BlePair(?:Room|Media|Test|Socket|Lifecycle)\.kt:\d+)", result)
+    location = re.search(r"(BlePair(?:Room|Media|Test|Socket|Lifecycle|Playback)\.kt:\d+)", result)
     if location:
         error = re.search(r"\b([A-Za-z]{1,48}(?:Exception|Error))\b", result)
         return result, (error[1] if error else "instrumentation") + " " + location[1]
@@ -127,7 +128,8 @@ def transfer_code():
 
 
 LIFECYCLE = {"denied": "terminal_denied", "off": "terminal_off", "cancel": "cancel_ok",
-             "reject": "rejected", "guestOff": "radio_drop_ok", "hostOff": "radio_drop_ok", "history": "history_ok"}
+             "pending": "aborted", "reject": "rejected", "guestOff": "radio_drop_ok", "hostOff": "radio_drop_ok",
+             "screens": "media_pause", "revoke": "peer_lost", "history": "history_ok"}
 
 
 def configure(role, phase):
@@ -146,8 +148,45 @@ def configure(role, phase):
     if phase in ("guestOff", "hostOff", "history"):
         adb(role, "shell", "svc", "bluetooth", "enable")
         time.sleep(2)
-    if phase == "history":
+    if phase in ("screens", "history"):
         adb(role, "shell", "pm", "grant", PACKAGE, "android.permission.POST_NOTIFICATIONS")
+
+
+def revoke_active(guest, marker, record):
+    deadline = time.monotonic() + 50
+    while not all("revoke_ready" in events(role) for role in PORTS):
+        if guest.done() or time.monotonic() > deadline:
+            return False
+        time.sleep(0.5)
+    pid = adb("guest", "shell", "pidof", PACKAGE)
+    if not pid:
+        return False
+    adb("guest", "shell", "pm", "revoke", PACKAGE, "android.permission.BLUETOOTH_SCAN")
+    try:
+        try:
+            guest.result(timeout=20)
+        except sp.CalledProcessError:
+            # Android can kill the runner as part of revocation, so require independent evidence.
+            pass
+        if pid in adb("guest", "shell", "pidof", PACKAGE, check=False).split():
+            return False
+        record["process_ended"] = True
+        output, _ = instrument("guest", "denied", marker)
+        return passed(output, events("guest"), "terminal_denied")
+    finally:
+        for permission in ("SCAN", "CONNECT", "ADVERTISE"):
+            adb("guest", "shell", "pm", "grant", PACKAGE, "android.permission.BLUETOOTH_" + permission)
+
+
+def stack_snapshot(role):
+    # Keep counters only. The source buffers may include radio addresses.
+    state = adb(role, "shell", "dumpsys", "bluetooth_manager", check=False)
+    logs = adb(role, "logcat", "-d", "-v", "raw", "-s", "BluetoothLeScanner", "BluetoothManagerService",
+               "BluetoothAdapter", check=False)
+    return {"enabled": bool(re.search(r"enabled:\s*true", state, re.I)),
+            "scanner_registration_failures": len(re.findall(r"onScannerRegistered.*status=[1-9]", logs)),
+            "service_disconnects": len(re.findall(r"service disconnected|service died", logs, re.I)),
+            "stack_crashes": len(re.findall(r"Bluetooth crashed|crash detected", logs, re.I))}
 
 
 def pair(phase, record, marker):
@@ -164,11 +203,9 @@ def pair(phase, record, marker):
             adb(role, "shell", "am", "start", "-W", "-a", "android.settings.BLUETOOTH_SETTINGS")
         adb(role, "logcat", "-c")
     discovery = phase == "discovery"
-    ready = {"discovery": "published", "room": "room_ready", "cold": "room_ready",
-             "reject": "history_ready", "history": "history_ready",
-             "guestOff": "history_ready", "hostOff": "history_ready"}.get(phase, "accept")
-    if phase in ("denied", "off", "cancel"):
-        ready = "ready"
+    ready = {"discovery": "published", "room": "room_ready", "cold": "room_ready"}.get(phase, "accept")
+    if phase in LIFECYCLE:
+        ready = "ready" if phase in ("denied", "off", "cancel") else "history_ready"
     with concurrent.futures.ThreadPoolExecutor(2) as pool:
         host = pool.submit(instrument, "host", phase, marker)
         deadline = time.monotonic() + 30
@@ -181,6 +218,10 @@ def pair(phase, record, marker):
             if phase in ("room", "cold"):
                 transfer_code()
             guest = pool.submit(instrument, "guest", phase, marker)
+            if phase == "revoke":
+                verified = revoke_active(guest, marker, record)
+                output, _ = host.result()
+                return verified and passed(output, events("host"), "peer_lost")
             guest.result()
         finally:
             if discovery:
@@ -238,6 +279,8 @@ def metrics(record):
         drift = [int(x.split("_")[-1]) for x in record["guest"] if x.startswith(f"drift_{mode}_")]
         if drift:
             result[mode + "_anchor_error_ms"] = distribution(drift)
+            stable = [int(x.split("_")[-1]) for x in record["guest"] if x.startswith(f"stable_{mode}_")]
+            result[mode + "_three_below_90_ms"] = stable[0] if stable else None
         stamps = {}
         for role in PORTS:
             for event in record[role]:
@@ -315,9 +358,11 @@ def main():
         info["netsimProcesses"] = run("pgrep", "-xc", "netsimd", check=False)
         info["setup"] = "PASS"
         for phase, record in phases.items():
-            if phase in ("first", "second", "room"):
+            if phase == "screens" and phases["room"]["status"] != "PASS":
+                continue
+            if phase in ("raw", "first", "second", "room"):
                 # Give the Bluetooth service time to finish the previous process teardown.
-                time.sleep(3)
+                time.sleep(10 if API["guest"] == 31 else 3)
             before = time.monotonic()
             record["status"] = "BLOCKED"
             if phase == "room" and EXTENDED:
@@ -336,8 +381,17 @@ def main():
                 record["seconds"] = round(time.monotonic() - before, 2)
             if not ok:
                 record["status"] = "FAIL" if all("ready" in record[r] for r in PORTS) else "BLOCKED"
-                if phase in ("discovery", "raw"):
+                record["stack"] = {role: stack_snapshot(role) for role in PORTS}
+                if phase == "discovery":
                     break
+                if phase == "raw":
+                    if "scan_error_2" not in record["guest"] or phases.get("cold", {}).get("status") != "PASS":
+                        break
+                    # Independent diagnostic only. The raw failure still fails this job.
+                    record["guest_reset_before_first"] = True
+                    adb("guest", "shell", "svc", "bluetooth", "disable")
+                    time.sleep(4)
+                    adb("guest", "shell", "svc", "bluetooth", "enable")
             else:
                 record["status"] = "PASS"
         return int(any(r["status"] != "PASS" for r in phases.values()))

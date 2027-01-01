@@ -113,7 +113,7 @@ internal class BlePairMedia(
         stage("photo_ok_$side")
     }
 
-    private suspend fun prepare(file: File, context: Context, expected: MediaCompatibility): ExoPlayer {
+    suspend fun prepare(file: File, context: Context, expected: MediaCompatibility): ExoPlayer {
         val info = MediaInfo(file.name, file.length(), 90000L, hash(file.readBytes()))
         val uri = Uri.fromFile(file)
         val player = withContext(Dispatchers.Main) {
@@ -222,12 +222,20 @@ internal class BlePairMedia(
         command(player, mode, "back", 12000L)
         command(player, mode, "resume")
         if (!host) {
+            val start = System.nanoTime()
+            var consecutive = 0
+            var stable = false
             repeat(50) {
                 delay(100)
-                withContext(Dispatchers.Main) {
-                    sync.errorMsFor(player.currentPosition)?.let { stage("drift_${mode}_${abs(it)}") }
+                val error = withContext(Dispatchers.Main) { sync.errorMsFor(player.currentPosition)?.let { abs(it) } }
+                if (error != null) stage("drift_${mode}_$error")
+                consecutive = if (error != null && error < 90) consecutive + 1 else 0
+                if (!stable && consecutive == 3) {
+                    stage("stable_${mode}_${(System.nanoTime() - start) / 1000000}")
+                    stable = true
                 }
             }
+            if (!stable) stage("unstable_$mode")
         }
         command(player, mode, "guestpause")
         stage("seeks_${mode}_${listener.seeks - seeks}")
