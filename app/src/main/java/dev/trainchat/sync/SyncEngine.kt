@@ -242,6 +242,14 @@ class SyncEngine(
         localChangeAtNanos.value = clockNanos()
     }
 
+    /**
+     * A corrective seek consumes this received anchor, but is not a user action.
+     * A newer host anchor already in transit must remain eligible.
+     */
+    internal fun consumeRemoteAnchor() {
+        anchorReceivedAtNanos = Long.MIN_VALUE
+    }
+
     /** Есть якорь, полученный после последнего локального действия. */
     fun anchorIsFresh(): Boolean = !audioPaused &&
         !localPauseHold &&

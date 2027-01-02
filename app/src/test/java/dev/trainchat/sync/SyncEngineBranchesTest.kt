@@ -197,6 +197,31 @@ class SyncEngineBranchesTest {
     }
 
     @Test
+    fun `remote seek consumes only its anchor not a newer host anchor already in transit`() = runTest {
+        var now = 1_000_000_000L
+        val transport = FakeTransport()
+        val engine = engine(transport, now = { now })
+        engine.start()
+        runCurrent()
+        transport.deliver(PlaybackAnchorMessage(1_000L, now, false))
+        runCurrent()
+        assertTrue(engine.anchorIsFresh())
+        now += 1_000_000_000L
+        engine.consumeRemoteAnchor()
+        assertFalse(engine.anchorIsFresh())
+        assertNull(engine.correctionFor(0L))
+
+        // This was published after the first anchor but before the guest applied it.
+        val next = PlaybackAnchorMessage(2_000L, now - 500_000_000L, false)
+        now += 100_000_000L
+        transport.deliver(next)
+        runCurrent()
+        assertEquals(next, engine.remoteAnchor.value)
+        assertTrue(engine.anchorIsFresh())
+        assertEquals(2_000L, engine.correctionFor(0L)?.seekToMs)
+    }
+
+    @Test
     fun `paused anchor computes target without clock offset and clamps audio offset`() = runTest {
         var now = 1_000_000_000L
         val transport = FakeTransport()

@@ -117,3 +117,48 @@ Add multi-photo and bidirectional trials, repeated rapid pause/play cycles,
 actual simultaneous player positions. Compare
 against an instrumented baseline under identical conditions. Physical
 devices are necessary for energy and real-world radio conclusions.
+
+## Drain-controlled candidate: c3cdfc49 (2027-01-02)
+
+[Run](https://github.com/LastBan-D/TrainChat/actions/runs/53287606587),
+[36/36 report](https://github.com/LastBan-D/TrainChat/actions/runs/53287606587/artifacts/18461744193),
+[36/31 report](https://github.com/LastBan-D/TrainChat/actions/runs/53287606587/artifacts/18462630017).
+36/31 PASS 6/6. 36/36 had 10 PASS, 1 FAIL (full room), 5 NOT RUN
+(missing prerequisite). The eco photo-active Play and text were both applied,
+but the next Seek timed out; normal-mode and reconnect/image retry were not
+reached. Do not treat this partial run as a performance acceptance.
+
+| Observation | Result |
+| --- | ---: |
+| Eco no-photo commands n / median / max (excluding text) | 6 / 33.5 / 40 ms |
+| Eco no-photo text | 93 ms |
+| Eco photo-active Play estimate / ack RTT | 669 / 729 ms |
+| Eco photo-active text estimate / ack RTT | 255 / 479 ms |
+| Eco photo-active forward Seek | timeout (20 s) |
+| JPEG 3724 / 47484 / 73771 / 164925 B to Read | 362 / 2018 / 2790 / 9429 ms |
+| Eco anchor error n / median / p95 / max | 50 / 95.5 / 101 / 102 ms |
+
+Compared with d1fd82d, the observed photo-active Play estimate fell from
+5759 to 669 ms. Sample size one; not a p95 claim. The text was concurrently
+active in this candidate and cannot be compared directly to the sequential
+post-photo text in d1fd82d. Selected production clock sample count 1,
+bound 17 ms. No three consecutive anchor errors under 90 ms within 5 s.
+
+Host timing for 43 large frames: socket write median 71 µs, p95 846 µs,
+max 2770 µs; encode median 423 µs, seal 159 µs. Bulk receipt median
+203580 µs, p95 242160 µs, max 430661 µs. Host peer queue median
+21 µs, p95 14290 µs, max 123729 µs (112 samples, includes all categories).
+Fast socket writes and much slower receive receipts demonstrate that returning
+from write is not evidence that the peer has drained the frame. The trace
+cannot separate lower-layer buffering, radio scheduling and receiver handling.
+Receipt pacing reduced the observed backlog at the cost of increased photo time.
+
+Seek measurement investigation: a playing anchor is projected forward to
+the current clock time, so polling for position within 500 ms of its
+unadvanced target can miss a successfully applied delayed seek. New test
+requires an actual ExoPlayer seek discontinuity and verifies position against
+the projected matching host anchor with the same 500 ms tolerance. It
+records anonymous position evidence; the previous timeout's cause is not
+proven. Separately, a guest's corrective seek previously advanced the
+local-user-action timestamp and could reject a newer host anchor already
+in transit. Consume the applied anchor without advancing that timestamp.

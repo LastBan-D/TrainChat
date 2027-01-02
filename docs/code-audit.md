@@ -50,6 +50,14 @@ Additional review candidates after a3ac0f1:
   to distinguish local readiness, peer media match and barrier. No timeout or
   assertion relaxed.
 
+- SYNC-03 (P2), SyncCoordinator.applyPositionCorrection: every repeated
+  rate correction cancelled and restarted the four-second reset job.
+  While anchors continue arriving, even one correction window can extend
+  indefinitely. Keep the timer for the current player/window while the
+  rate is refined. Regression repeats the correction after three seconds
+  and checks that speed returns to 1.0 at the original deadline.
+  Requires CI verification.
+
 All corrections are candidate FIXED pending the checks for their exact SHA.
 No P0 issue was established in this partial review. Do not infer absence of
 defects in unreviewed components.
@@ -65,6 +73,11 @@ defects in unreviewed components.
   probe, player guard and session wrapper, app initialization/lifecycle,
   service and notification entry points, Android manifest, atomic writer,
   history state lock, selected media readiness/probe helpers and pairing parser.
+- Additional focused source review: notification action gateway and receivers,
+  notification coordinator and visibility, session restore policy,
+  encrypted file format, install token cipher, thumbnail cache,
+  baseline profile and ProGuard configuration. A stale content-intent
+  navigation target is still a hypothesis, not a confirmed failure.
 - CI/tools: BLE workflow and existing paired instrumentation/controller,
   CI workflow, acceptance script, Python metrics and tests, project versions.
 - Not exhaustive: bounded history store internals, all migration/cipher
@@ -99,3 +112,23 @@ Remaining work: confirm all candidate checks, measure comparable load
 before/after, repeated guest pause/host play, multi-photo and bidirectional
 stress, remaining review map and four-API matrix. Physical phones are required
 for radio behavior and real battery consumption.
+
+## Follow-up evidence on c3cdfc49
+
+[CI push](https://github.com/LastBan-D/TrainChat/actions/runs/53287606572),
+[CI PR](https://github.com/LastBan-D/TrainChat/actions/runs/53287612758):
+1965 JVM tests executed, one failed because the existing history test expected
+legacy address/port to distinguish rooms with identical PSK and role.
+Update the regression to require stable ID, updated fields, and distinct
+PSKs/roles, rather than the obsolete identity contract. Both API 31 and
+API 36 instrumentation jobs passed on push and PR; CodeQL and Dependency
+Review passed. Coverage, lint and APK steps were not reached in these runs.
+
+SYNC-04 (P1), SyncCoordinator/SyncEngine: remotely applied corrective Seek
+called noteLocalChange(), making the application time look like a local
+user action. A newer host anchor with an earlier publish timestamp could
+be discarded even on an ordered session. Consume only the applied anchor,
+preserving the true local action timestamp. Regression covers a newer
+anchor published before the guest's correction. The actual BLE seek timeout
+on c3cdfc49 is not conclusively attributed to this path. See
+[performance results](ble-performance.md).

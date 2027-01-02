@@ -149,6 +149,7 @@ internal class BlePairMedia(
         player: ExoPlayer,
         mode: String,
         action: String,
+        listener: Counts,
         target: Long = 0L,
         loadActive: (() -> Boolean)? = null,
     ) {
@@ -176,7 +177,7 @@ internal class BlePairMedia(
                         val applied = when (action) {
                             "play", "resume" -> player.isPlaying
                             "pause", "guestpause" -> !player.playWhenReady
-                            else -> abs(player.currentPosition - target) < 500
+                            else -> listener.consumeSeek(target)
                         }
                         if (applied) break
                         delay(20)
@@ -221,7 +222,7 @@ internal class BlePairMedia(
             }
             for (mode in listOf("eco", "normal")) {
                 exercise(player, mode, listener)
-                withTimeout(60000L) { loadedPlayback(player, mode) }
+                withTimeout(60000L) { loadedPlayback(player, mode, listener) }
             }
             stage("load_final_ok")
         } finally {
@@ -235,11 +236,11 @@ internal class BlePairMedia(
         val seeks = listener.seeks
         val speeds = listener.speeds
         stage("begin_$mode")
-        command(player, mode, "play")
-        command(player, mode, "forward", 44000L)
-        command(player, mode, "pause")
-        command(player, mode, "back", 12000L)
-        command(player, mode, "resume")
+        command(player, mode, "play", listener)
+        command(player, mode, "forward", listener, 44000L)
+        command(player, mode, "pause", listener)
+        command(player, mode, "back", listener, 12000L)
+        command(player, mode, "resume", listener)
         if (!host) {
             val start = System.nanoTime()
             var consecutive = 0
@@ -256,14 +257,14 @@ internal class BlePairMedia(
             }
             if (!stable) stage("unstable_$mode")
         }
-        command(player, mode, "guestpause")
+        command(player, mode, "guestpause", listener)
         textLatency(mode)
         stage("seeks_${mode}_${listener.seeks - seeks}")
         stage("speeds_${mode}_${listener.speeds - speeds}")
         stage("video_ok_$mode")
     }
 
-    private suspend fun loadedPlayback(player: ExoPlayer, mode: String) = coroutineScope {
+    private suspend fun loadedPlayback(player: ExoPlayer, mode: String, listener: Counts) = coroutineScope {
         val label = "${mode}load"
         val transfer = launch(Dispatchers.IO) { photo(true, 480, variant = label) }
         val active = { transfer.isActive }
@@ -271,9 +272,9 @@ internal class BlePairMedia(
             delay(300)
             textLatency(label, active)
         }
-        command(player, label, "play", loadActive = active)
-        command(player, label, "forward", 62000L, loadActive = active)
-        command(player, label, "pause", loadActive = active)
+        command(player, label, "play", listener, loadActive = active)
+        command(player, label, "forward", listener, 62000L, loadActive = active)
+        command(player, label, "pause", listener, loadActive = active)
         text.join()
         transfer.join()
     }
@@ -294,11 +295,39 @@ internal class BlePairMedia(
         }
     }
 
-    private class Counts : Player.Listener {
+    private data class SeekObservation(val anchorPosition: Long, val position: Long, val projectedPosition: Long)
+
+    private inner class Counts : Player.Listener {
         var seeks = 0
         var speeds = 0
+        private var lastSeek: SeekObservation? = null
+
+        fun consumeSeek(target: Long): Boolean {
+            val observed = lastSeek ?: return false
+            // A playing anchor advances in transit. Require the actual seek
+            // event and the same tolerance against the projected host position,
+            // not a later poll within 500 ms of the unadvanced command target.
+            if (abs(observed.anchorPosition - target) >= 500 ||
+                abs(observed.position - observed.projectedPosition) >= 500
+            ) return false
+            lastSeek = null
+            return true
+        }
+
         override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
-            if (reason == Player.DISCONTINUITY_REASON_SEEK) seeks++
+            if (reason != Player.DISCONTINUITY_REASON_SEEK) return
+            seeks++
+            if (host) return
+            val anchor = sync.remoteAnchor.value ?: return
+            val offset = sync.offsetMs() ?: return
+            val elapsed = if (anchor.playing) {
+                (System.nanoTime() / 1_000_000L + offset - anchor.hostTimeNanos / 1_000_000L).coerceAtLeast(0L)
+            } else {
+                0L
+            }
+            val projected = anchor.positionMs + elapsed
+            lastSeek = SeekObservation(anchor.positionMs, newPosition.positionMs, projected)
+            stage("seek_observed_${anchor.positionMs}_${newPosition.positionMs}_$projected")
         }
 
         override fun onPlaybackParametersChanged(playbackParameters: PlaybackParameters) {
