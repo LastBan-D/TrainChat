@@ -70,14 +70,15 @@ internal class BlePairPlayback(
         barrier("different")
         val player = media.prepare(file, context, MediaCompatibility.Match)
         check(device.wait(Until.gone(By.text(warning)), 10000L))
-        if (!host) {
-            withTimeout(35000L) { while (appGraph.sync.offsetMs() == null) delay(100) }
-            stage("clock_samples_${appGraph.sync.sampleCount()}")
-        }
         barrier("equal")
         withContext(Dispatchers.Main) {
             if (host) player.play()
             while (!player.isPlaying) delay(50)
+        }
+        // An idle guest starts clock calibration only once playback becomes active.
+        if (!host) {
+            withTimeout(35000L) { while (appGraph.sync.offsetMs() == null) delay(100) }
+            stage("clock_samples_${appGraph.sync.sampleCount()}")
         }
         barrier("both playing")
         withContext(Dispatchers.Main) {
