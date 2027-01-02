@@ -26,7 +26,7 @@ EVENT = re.compile(r"feature|BLUETOOTH_(?:SCAN|CONNECT|ADVERTISE)|manager|adapte
                    r"advertising_support|advertiser|scanner|ready|advertise|published|scan|matched|"
                    r"socket_open|socket_bonded|request_ok|response_ok|wait_ack|wait_peer_close|"
                    r"dynamic_psm|bond_request|bonded|connect|pair_dialog|pair_notification|startup|room_ready|"
-                   r"open_player|warning_visible|chat_playing|player_return|media_pause|aborted|revoke_ready|peer_lost|"
+                   r"open_player|warning_visible|chat_paused|chat_interrupted|chat_playing|player_return|media_pause|aborted|revoke_ready|peer_lost|"
                    r"sending_drop|sent_drop|waiting_radio|returning|foreground|radio_disabled|radio_enabled|radio_drop_ok|observed_(?:Hosting|Failed|Reconnecting|Searching|Idle|RoomClosed)|"
                    r"terminal_denied|terminal_off|listener_closed|cancel_ok|history_ready|rejected|"
                    r"history_loaded|history_connected|screen_off|quick_reply|remote_reply|history_ok|"

@@ -2,6 +2,7 @@ package dev.trainchat.net
 
 import android.content.Context
 import android.view.KeyEvent
+import androidx.media3.exoplayer.ExoPlayer
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
 import androidx.test.uiautomator.UiDevice
@@ -15,6 +16,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 
 internal class BlePairPlayback(
     private val context: Context,
@@ -29,6 +31,28 @@ internal class BlePairPlayback(
         val other = "$marker $label ${!host}"
         checkNotNull(appGraph.chat.send(mine))
         appGraph.chat.messages.first { list -> list.any { !it.isMine && it.text == other } }
+    }
+
+    private suspend fun verifyChatPlayback(player: ExoPlayer) = withContext(Dispatchers.Main) {
+        withTimeout(10000L) {
+            var start = player.currentPosition
+            var samples = 0
+            while (samples < 12) {
+                delay(100)
+                if (!player.playWhenReady) {
+                    stage("chat_paused")
+                    error("Playback paused in chat")
+                }
+                if (!player.isPlaying) {
+                    if (samples > 0) stage("chat_interrupted")
+                    samples = 0
+                    start = player.currentPosition
+                } else {
+                    samples++
+                }
+            }
+            check(player.currentPosition > start)
+        }
     }
 
     suspend fun run() {
@@ -46,16 +70,22 @@ internal class BlePairPlayback(
         barrier("different")
         val player = media.prepare(file, context, MediaCompatibility.Match)
         check(device.wait(Until.gone(By.text(warning)), 10000L))
+        if (!host) {
+            withTimeout(35000L) { while (appGraph.sync.offsetMs() == null) delay(100) }
+            stage("clock_samples_${appGraph.sync.sampleCount()}")
+        }
         barrier("equal")
         withContext(Dispatchers.Main) {
             if (host) player.play()
             while (!player.isPlaying) delay(50)
+        }
+        barrier("both playing")
+        withContext(Dispatchers.Main) {
+            check(player.isPlaying)
             appGraph.requestOpenChat()
         }
         check(device.wait(Until.hasObject(By.text(context.getString(R.string.chat_limits_hint))), 10000L))
-        val before = withContext(Dispatchers.Main) { player.currentPosition }
-        delay(1200)
-        withContext(Dispatchers.Main) { check(player.isPlaying && player.currentPosition > before) }
+        verifyChatPlayback(player)
         stage("chat_playing")
         check(device.pressBack())
         val frame = By.res(Pattern.compile(".*trainchat_video_frame_[0-9]+_[0-9]+"))
