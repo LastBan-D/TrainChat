@@ -76,6 +76,6 @@ class PairEvidenceTest(unittest.TestCase):
             self.assertFalse(revoke_active(guest, "marker", {}))
             instrument.assert_not_called()
             for summary, expected in (("", False), ("OK (1 test)", True)):
-                adb.side_effect = ["1234", "", "", "", "", ""]
+                adb.side_effect = ["1234", "", "", "", "", "", ""]
                 instrument.return_value = (summary, None)
                 self.assertEqual(revoke_active(guest, "marker", {}), expected)

@@ -158,6 +158,12 @@ internal class BlePairLifecycle(
         connection.status.first { it == ConnectionStatus.Connected }
         while (!appGraph.isChatSessionReady() || appGraph.transport.soleRecipient() == null) delay(100)
         stage("history_connected")
+        // Connected and the peer roster can precede publication of the encrypted history.
+        // Wait for the previous process's last round trip before the first new mutation.
+        val restored = chat.messages.first { rows -> rows.any { it.text == "restored $marker" } }
+        check(restored.single { it.text == "restored $marker" }.isMine == !host)
+        check(connection.status.value == ConnectionStatus.Connected)
+        stage("history_loaded")
         if (phase == "screens") {
             BlePairPlayback(context, host, marker, stage).run()
             return

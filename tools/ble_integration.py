@@ -29,7 +29,7 @@ EVENT = re.compile(r"feature|BLUETOOTH_(?:SCAN|CONNECT|ADVERTISE)|manager|adapte
                    r"open_player|warning_visible|chat_playing|player_return|media_pause|aborted|revoke_ready|peer_lost|"
                    r"sending_drop|sent_drop|waiting_radio|returning|foreground|radio_disabled|radio_enabled|radio_drop_ok|observed_(?:Hosting|Failed|Reconnecting|Searching|Idle|RoomClosed)|"
                    r"terminal_denied|terminal_off|listener_closed|cancel_ok|history_ready|rejected|"
-                   r"history_connected|screen_off|quick_reply|remote_reply|history_ok|"
+                   r"history_loaded|history_connected|screen_off|quick_reply|remote_reply|history_ok|"
                    r"partial_photo|photo_rejoined|media_mismatch|load_play|load_seek|load_pause|load_final_ok|"
                    r"text_(?:sent|received)_\d+|drop|lost|restored|mutations_ok|prepare|media_match|clock_samples_\d+|"
                    r"(?:begin|video_ok)_(?:eco|normal)|photo_(?:start|ok)_\d+|photo_(?:rtt|bytes)_\d+_\d+|"
@@ -155,12 +155,18 @@ def configure(role, phase):
 def revoke_active(guest, marker, record):
     deadline = time.monotonic() + 50
     while not all("revoke_ready" in events(role) for role in PORTS):
-        if guest.done() or time.monotonic() > deadline:
+        if guest.done():
+            _, error = guest.result()
+            record["errors"] = {"guest": error or "ended before revoke"}
+            return False
+        if time.monotonic() > deadline:
+            record["errors"] = {"guest": "revoke readiness timeout"}
             return False
         time.sleep(0.5)
     pid = adb("guest", "shell", "pidof", PACKAGE)
     if not pid:
         return False
+    record["before_revoke"] = events("guest")
     adb("guest", "shell", "pm", "revoke", PACKAGE, "android.permission.BLUETOOTH_SCAN")
     try:
         try:
@@ -171,8 +177,12 @@ def revoke_active(guest, marker, record):
         if pid in adb("guest", "shell", "pidof", PACKAGE, check=False).split():
             return False
         record["process_ended"] = True
-        output, _ = instrument("guest", "denied", marker)
-        return passed(output, events("guest"), "terminal_denied")
+        adb("guest", "logcat", "-c")
+        output, error = instrument("guest", "denied", marker)
+        if not passed(output, events("guest"), "terminal_denied"):
+            record["errors"] = {"guest": error or "denial not observed"}
+            return False
+        return True
     finally:
         for permission in ("SCAN", "CONNECT", "ADVERTISE"):
             adb("guest", "shell", "pm", "grant", PACKAGE, "android.permission.BLUETOOTH_" + permission)
@@ -220,8 +230,11 @@ def pair(phase, record, marker):
             guest = pool.submit(instrument, "guest", phase, marker)
             if phase == "revoke":
                 verified = revoke_active(guest, marker, record)
-                output, _ = host.result()
-                return verified and passed(output, events("host"), "peer_lost")
+                output, error = host.result()
+                if not passed(output, events("host"), "peer_lost"):
+                    record.setdefault("errors", {})["host"] = error or "guest loss not observed"
+                    return False
+                return verified
             guest.result()
         finally:
             if discovery:
@@ -358,7 +371,8 @@ def main():
         info["netsimProcesses"] = run("pgrep", "-xc", "netsimd", check=False)
         info["setup"] = "PASS"
         for phase, record in phases.items():
-            if phase == "screens" and phases["room"]["status"] != "PASS":
+            if phase in ("screens", "guestOff", "hostOff", "revoke", "history") and phases["room"]["status"] != "PASS":
+                record["prerequisite"] = "missing persisted round trip"
                 continue
             if phase in ("raw", "first", "second", "room"):
                 # Give the Bluetooth service time to finish the previous process teardown.
