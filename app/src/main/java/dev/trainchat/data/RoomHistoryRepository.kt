@@ -253,13 +253,11 @@ object RoomHistoryRepository : SessionHistory {
         if (payload.pskBase64.isBlank()) return
         synchronized(lock) {
             if (!initialized || readFailed) return
-            // PSK входит в идентичность комнаты: у двух комнат на одном
-            // адресе и порту ключи разные, и затирать их нельзя.
+            // BLE identifies the room by its PSK. Legacy address/port fields
+            // are not part of that identity; restoring an old room must update
+            // its existing entry even when those fields have been normalized.
             val existing = _entries.value.firstOrNull {
-                it.port == payload.port &&
-                    it.hostAddress == payload.hostAddress &&
-                    it.wasHost == wasHost &&
-                    it.pskBase64 == payload.pskBase64
+                it.wasHost == wasHost && it.pskBase64 == payload.pskBase64
             }
             val entry = RoomHistoryEntry(
                 id = existing?.id ?: UUID.randomUUID().toString(),

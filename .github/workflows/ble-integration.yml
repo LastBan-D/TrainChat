@@ -1,0 +1,92 @@
+name: BLE integration
+on:
+  push:
+    branches: [feature/ble-only]
+    paths:
+      - .github/workflows/ble-integration.yml
+      - tools/ble_integration.py
+      - app/src/androidTest/java/dev/trainchat/net/BlePair*.kt
+      - app/src/main/java/dev/trainchat/net/**
+      - app/src/main/java/dev/trainchat/transport/**
+      - app/src/main/java/dev/trainchat/connect/**
+      - app/src/main/java/dev/trainchat/crypto/**
+      - app/src/main/java/dev/trainchat/proto/**
+      - app/src/main/java/dev/trainchat/chat/**
+      - app/src/main/java/dev/trainchat/sync/**
+      - app/src/main/java/dev/trainchat/di/SyncCoordinator.kt
+      - app/src/main/java/dev/trainchat/di/PlaybackSyncEventBinder.kt
+  workflow_dispatch:
+    inputs:
+      all_pairs:
+        description: Include API 31 hosts
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ble-pair-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pair:
+    strategy:
+      fail-fast: false
+      matrix:
+        host: ${{ fromJSON((inputs.all_pairs || contains(github.event.head_commit.message, '[ble-all]')) && '[36,31]' || '[36]') }}
+        guest: [36, 31]
+    env:
+      HOST_API: ${{ matrix.host }}
+      GUEST_API: ${{ matrix.guest }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4
+        with:
+          packages: "platform-tools platforms;android-37.1 build-tools;37.0.0 emulator"
+
+      - name: Install system images
+        run: |
+          sdkmanager "system-images;android-$HOST_API;google_apis;x86_64"
+          if [[ "$HOST_API" != "$GUEST_API" ]]; then
+            sdkmanager "system-images;android-$GUEST_API;google_apis;x86_64"
+          elif [[ "$HOST_API" == 36 ]] && ! command -v ffmpeg; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends ffmpeg
+          fi
+
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6
+
+      - name: Resolve Gradle plugins
+        run: bash .github/scripts/check-gradle-resolution.sh
+
+      # GitHub-hosted раннер не состоит в группе kvm: без udev-правила
+      # эмулятор стартует без аппаратной акселерации и виснет.
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Build once for both roles
+        run: bash ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest --no-daemon --no-configuration-cache
+
+      - name: Run paired devices
+        timeout-minutes: 24
+        run: python3 tools/ble_integration.py
+
+      - name: Upload diagnostics
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: ble-pair-${{ matrix.host }}-${{ matrix.guest }}-${{ github.run_attempt }}
+          path: ble-results/
+          if-no-files-found: error

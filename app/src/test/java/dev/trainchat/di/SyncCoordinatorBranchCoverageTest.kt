@@ -9,6 +9,7 @@ import dev.trainchat.chat.SwitchableTransport
 import dev.trainchat.connect.ConnectionManager
 import dev.trainchat.connect.ConnectionStatus
 import dev.trainchat.connect.SessionHistory
+import dev.trainchat.connect.startLoopback
 import dev.trainchat.crypto.PairingPayload
 import dev.trainchat.crypto.SoftwareDeviceIdentity
 import dev.trainchat.data.InstallTokenCipher
@@ -116,8 +117,7 @@ class SyncCoordinatorBranchCoverageTest {
             identity = SoftwareDeviceIdentity,
             localMedia = { MovieSelectionStore.info.value },
             requireApproval = false,
-            openLink = { _, _, _ -> kotlinx.coroutines.awaitCancellation() },
-            localAddressEntries = { emptyList() },
+            openLink = { _ -> kotlinx.coroutines.awaitCancellation() },
             sessionHistory = SessionHistory.None,
         )
         val incoming = MutableSharedFlow<Message>(extraBufferCapacity = 32)
@@ -141,7 +141,7 @@ class SyncCoordinatorBranchCoverageTest {
         )
         val coordinator = SyncCoordinator(coordinatorScope, connection, sync)
         if (host) {
-            connection.startHosting(createHotspot = false, port = 0, bindHost = "127.0.0.1")
+            connection.startLoopback(port = 0, bindHost = "127.0.0.1")
         } else {
             connection.join(
                 PairingPayload(
@@ -313,6 +313,48 @@ class SyncCoordinatorBranchCoverageTest {
         runCurrent()
         assertEquals(80L, f.sync.errorMsFor(player.currentPosition))
         f.coordinator.applyPositionCorrection(player)
+        assertEquals(1f, player.playbackParameters.speed, 0.001f)
+    }
+
+    @Test
+    fun `speed correction expires halfway through an eight second anchor gap`() {
+        SettingsStore.powerSaving = true
+        val f = createFixture(host = false, observe = false)
+        val player = PlaybackController.get(context)
+        f.sync.setPlaybackActive(true)
+        runCurrent()
+        val ping = f.sent.tryReceive().getOrThrow() as Ping
+        assertTrue(f.incoming.tryEmit(Pong(nonce = ping.nonce, receivedAtNanos = 0L, sentAtNanos = 0L)))
+        assertTrue(f.incoming.tryEmit(PlaybackAnchorMessage(100L, 0L, playing = true)))
+        runCurrent()
+        f.coordinator.applyPositionCorrection(player)
+        scheduler.advanceTimeBy(3_999L)
+        assertEquals(1.025f, player.playbackParameters.speed, 0.001f)
+        scheduler.advanceTimeBy(1L)
+        runCurrent()
+        assertEquals(1f, player.playbackParameters.speed, 0.001f)
+        scheduler.advanceTimeBy(4_000L)
+        assertEquals(1f, player.playbackParameters.speed, 0.001f)
+    }
+
+    @Test
+    fun `repeated correction cannot extend the current four second speed window`() {
+        val f = createFixture(host = false, observe = false)
+        val player = PlaybackController.get(context)
+        f.sync.setPlaybackActive(true)
+        runCurrent()
+        val ping = f.sent.tryReceive().getOrThrow() as Ping
+        assertTrue(f.incoming.tryEmit(Pong(nonce = ping.nonce, receivedAtNanos = 0L, sentAtNanos = 0L)))
+        assertTrue(f.incoming.tryEmit(PlaybackAnchorMessage(100L, 0L, playing = true)))
+        runCurrent()
+        f.coordinator.applyPositionCorrection(player)
+        runCurrent()
+        scheduler.advanceTimeBy(3_000L)
+        f.coordinator.applyPositionCorrection(player)
+        runCurrent()
+        assertEquals(1.025f, player.playbackParameters.speed, 0.001f)
+        scheduler.advanceTimeBy(1_000L)
+        runCurrent()
         assertEquals(1f, player.playbackParameters.speed, 0.001f)
     }
 

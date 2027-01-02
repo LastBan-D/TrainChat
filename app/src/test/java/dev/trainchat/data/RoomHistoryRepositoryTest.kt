@@ -317,6 +317,31 @@ class RoomHistoryRepositoryTest {
     }
 
     @Test
+    fun `restoring legacy address as BLE updates the same room and preserves its key`() {
+        RoomHistoryRepository.init(context)
+        val key = dev.trainchat.crypto.SoftwareDeviceIdentity.publicKeyBase64()
+        val legacy = payload(wifi = true).copy(port = 9123, hostAddress = "192.168.43.1", hostSigningKey = key)
+        RoomHistoryRepository.rememberAsync(legacy, "Host", wasHost = false)
+        RoomHistoryRepository.awaitWritesForTests()
+        val id = RoomHistoryRepository.entries.value.single().id
+
+        RoomHistoryRepository.rememberAsync(payload(), "Host renamed", wasHost = false)
+        RoomHistoryRepository.awaitWritesForTests()
+        RoomHistoryRepository.resetForTests(cipher)
+        RoomHistoryRepository.init(context)
+        val restored = RoomHistoryRepository.entries.value.single()
+        assertEquals(id, restored.id)
+        assertEquals(key, restored.hostSigningKey)
+        assertEquals("Host renamed", restored.peerName)
+        assertNull(restored.hostAddress)
+        assertNull(restored.wifiSsid)
+
+        RoomHistoryRepository.rememberAsync(payload(), null, wasHost = true)
+        RoomHistoryRepository.awaitWritesForTests()
+        assertEquals(2, RoomHistoryRepository.entries.value.size)
+    }
+
+    @Test
     fun `room directory keeps every room until explicit clear`() {
         RoomHistoryRepository.init(context)
 

@@ -8,7 +8,7 @@ enum class ConnectionFailureKind {
     NONE,
     PERMISSION,
     LOCATION_OFF,
-    WIFI_OFF,
+    BLE_UNAVAILABLE,
     NETWORK_UNAVAILABLE,
     HOST_NOT_FOUND,
     HANDSHAKE,

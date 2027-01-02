@@ -7,7 +7,7 @@ import dev.trainchat.model.ConnectionStatus
  * не досылаются новому собеседнику.
  *
  * Границей считается конец предыдущей сессии (Idle/RoomClosed/Failed)
- * и состояние «комната без собеседника» (StartingHotspot/Hosting): у хоста
+ * и состояние «комната без собеседника» (StartingBle/Hosting): у хоста
  * после ухода гостя статус становится `Hosting`, и следующее подключение
  * уже относится к новой сессии.
  *
@@ -17,7 +17,7 @@ import dev.trainchat.model.ConnectionStatus
  *
  * Осознанный размен (privacy first): граница двигается и на `Failed`,
  * поэтому сообщение, упавшее до терминального `Failed` (например,
- * в `Reconnecting`, после чего Wi-Fi сдался), автоматически не досылается
+ * в `Reconnecting`, после чего Bluetooth LE сдался), автоматически не досылается
  * при повторном входе в ту же комнату — только тапом по баблу. Иначе
  * невозможно гарантировать, что оно не уйдёт в другую комнату.
  */
@@ -27,7 +27,7 @@ object ChatSessionBoundary {
         ConnectionStatus.Idle,
         ConnectionStatus.RoomClosed,
         ConnectionStatus.Failed,
-        ConnectionStatus.StartingHotspot,
+        ConnectionStatus.StartingBle,
         ConnectionStatus.Hosting,
         -> now
 

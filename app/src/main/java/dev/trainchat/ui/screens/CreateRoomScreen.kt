@@ -33,7 +33,7 @@ import androidx.core.net.toUri
 import dev.trainchat.R
 import dev.trainchat.connect.ConnectionFailureKind
 import dev.trainchat.connect.ConnectionStatus
-import dev.trainchat.di.UiWifiPermissions
+import dev.trainchat.di.UiBlePermissions
 import dev.trainchat.di.appGraph
 import dev.trainchat.ui.components.TcScreenTopBar
 import dev.trainchat.ui.components.TcStatusPill
@@ -53,36 +53,35 @@ fun CreateRoomScreen(onBack: () -> Unit) {
     val payload by connection.pairing.collectAsState()
     val error by connection.error.collectAsState()
     val failure by connection.failure.collectAsState()
-    val addresses by connection.localAddresses.collectAsState()
     var notice by remember { mutableStateOf<String?>(null) }
     var confirmClose by remember { mutableStateOf(false) }
     var confirmCloseRoom by remember { mutableStateOf(false) }
-    // Survives rotation while the system Wi-Fi permission dialog is open.
-    var pendingHotspot by rememberSaveable { mutableStateOf(false) }
+    // Survives rotation while the system Bluetooth LE permission dialog is open.
+    var pendingHosting by rememberSaveable { mutableStateOf(false) }
     var showCode by remember { mutableStateOf(false) }
     val roomIsActive = payload != null || isHosting(status)
     // Текст ошибки фиксируем в composable: `context.getString` из колбэка
     // не учитывает смену конфигурации (LocalContextGetResourceValueCall).
-    val noWifiPermissionText = stringResource(R.string.create_no_wifi_permission)
+    val noBlePermissionText = stringResource(R.string.create_no_ble_permission)
 
-    val wifiPermission = rememberLauncherForActivityResult(
+    val blePermission = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
     ) { grants ->
-        if (grants.isNotEmpty() && grants.values.all { it } && pendingHotspot) {
+        if (grants.isNotEmpty() && grants.values.all { it } && pendingHosting) {
             notice = null
-            connection.startHosting(createHotspot = true)
+            connection.startHosting()
         } else {
-            notice = noWifiPermissionText
+            notice = noBlePermissionText
         }
-        pendingHotspot = false
+        pendingHosting = false
     }
 
-    fun startHotspot() {
-        if (UiWifiPermissions.allGranted(context)) {
-            connection.startHosting(createHotspot = true)
+    fun startBleRoom() {
+        if (UiBlePermissions.allGranted(context)) {
+            connection.startHosting()
         } else {
-            pendingHotspot = true
-            wifiPermission.launch(UiWifiPermissions.required())
+            pendingHosting = true
+            blePermission.launch(UiBlePermissions.required())
         }
     }
 
@@ -123,13 +122,12 @@ fun CreateRoomScreen(onBack: () -> Unit) {
             if (status == ConnectionStatus.Failed || (status == ConnectionStatus.Idle && payload == null)) {
                 createRoomStart(
                     notice = notice,
-                    onHotspot = { startHotspot() },
-                    onSharedNetwork = { connection.startHosting(createHotspot = false) },
+                    onStartBle = { startBleRoom() },
                     onOpenSettings = { openAppSettings() },
                 )
             }
 
-            if (status == ConnectionStatus.StartingHotspot || status == ConnectionStatus.Hosting) {
+            if (status == ConnectionStatus.StartingBle || status == ConnectionStatus.Hosting) {
                 item {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -153,7 +151,7 @@ fun CreateRoomScreen(onBack: () -> Unit) {
                         needsPermission = failure?.kind in setOf(
                             ConnectionFailureKind.PERMISSION,
                             ConnectionFailureKind.LOCATION_OFF,
-                            ConnectionFailureKind.WIFI_OFF,
+                            ConnectionFailureKind.BLE_UNAVAILABLE,
                         ),
                         onOpenSettings = { openAppSettings() },
                     )
@@ -164,7 +162,6 @@ fun CreateRoomScreen(onBack: () -> Unit) {
                 item {
                     CreateRoomQrCard(
                         payload = data,
-                        addresses = addresses,
                         showCode = showCode,
                         onShowCodeChange = { showCode = it },
                     )
@@ -246,7 +243,7 @@ private fun CreateRoomDialogs(
     }
 }
 
-private fun isHosting(status: ConnectionStatus): Boolean = status == ConnectionStatus.StartingHotspot ||
+private fun isHosting(status: ConnectionStatus): Boolean = status == ConnectionStatus.StartingBle ||
     status == ConnectionStatus.Hosting ||
     status == ConnectionStatus.WaitingApproval ||
     status == ConnectionStatus.Connected

@@ -277,8 +277,9 @@ class ChatInterruptedSendTest {
         runCurrent()
 
         val base64 = "A".repeat(90_000)
-        // Header + three chunks: fail on the last forwarded chunk after receiver storage.
-        senderTransport.failOnCall = 4
+        // Fail on the last forwarded chunk, after receiver storage, regardless of frame size.
+        senderTransport.failOnCall = 1 + (base64.length + ChatRepository.IMAGE_SEND_CHUNK_BYTES - 1) /
+            ChatRepository.IMAGE_SEND_CHUNK_BYTES
         val first = sender.sendImage(base64, caption = "caption")
         assertEquals(MessageStatus.Failed, first?.status)
         runCurrent()

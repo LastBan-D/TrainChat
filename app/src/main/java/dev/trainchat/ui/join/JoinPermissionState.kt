@@ -38,34 +38,34 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import dev.trainchat.R
-import dev.trainchat.di.UiWifiPermissions
+import dev.trainchat.di.UiBlePermissions
 
-/** Состояние запросов Wi-Fi и камеры на экране входа. */
+/** Состояние запросов Bluetooth LE и камеры на экране входа. */
 @Immutable
 internal data class JoinPermissionState(
-    val wifiGranted: Boolean,
+    val bleGranted: Boolean,
     val permissionResolved: Boolean,
     val cameraGranted: Boolean,
     val cameraDenied: Boolean,
-    val requestWifi: () -> Unit,
+    val requestBle: () -> Unit,
     val requestCamera: () -> Unit,
     val openAppSettings: () -> Unit,
 )
 
 /**
- * Запрашивает Wi-Fi при входе на экран, камеру — после Wi-Fi. Повторный
+ * Запрашивает Bluetooth LE при входе на экран, камеру — после Bluetooth LE. Повторный
  * запрос сбрасывает «проверку разрешений», чтобы карточка отказа исчезла.
  */
 @Composable
 internal fun rememberJoinPermissionState(
     onCameraDenied: () -> Unit,
-    onWifiGranted: () -> Unit,
+    onBleGranted: () -> Unit,
 ): JoinPermissionState {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    val wifiGrantedInitially = UiWifiPermissions.allGranted(context)
-    var wifiGranted by remember { mutableStateOf(wifiGrantedInitially) }
-    var permissionResolved by remember { mutableStateOf(wifiGrantedInitially) }
+    val bleGrantedInitially = UiBlePermissions.allGranted(context)
+    var bleGranted by remember { mutableStateOf(bleGrantedInitially) }
+    var permissionResolved by remember { mutableStateOf(bleGrantedInitially) }
     var cameraGranted by remember {
         mutableStateOf(
             ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
@@ -74,18 +74,18 @@ internal fun rememberJoinPermissionState(
     }
     var cameraDenied by remember { mutableStateOf(false) }
     val currentCameraDenied by rememberUpdatedState(onCameraDenied)
-    val currentWifiGranted by rememberUpdatedState(onWifiGranted)
+    val currentBleGranted by rememberUpdatedState(onBleGranted)
 
     androidx.compose.runtime.DisposableEffect(lifecycle, context) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
-                val wifi = UiWifiPermissions.allGranted(context)
-                wifiGranted = wifi
+                val nearby = UiBlePermissions.allGranted(context)
+                bleGranted = nearby
                 permissionResolved = true
                 cameraGranted = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
                     PackageManager.PERMISSION_GRANTED
                 cameraDenied = !cameraGranted
-                if (wifi) currentWifiGranted()
+                if (nearby) currentBleGranted()
             }
         }
         lifecycle.addObserver(observer)
@@ -104,36 +104,36 @@ internal fun rememberJoinPermissionState(
         if (!cameraGranted) cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
     }
 
-    val wifiPermissionLauncher = rememberLauncherForActivityResult(
+    val blePermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
     ) { grants ->
         val granted = grants.isNotEmpty() &&
             grants.values.all { it } &&
-            UiWifiPermissions.allGranted(context)
-        wifiGranted = granted
+            UiBlePermissions.allGranted(context)
+        bleGranted = granted
         permissionResolved = true
         if (granted) {
-            currentWifiGranted()
+            currentBleGranted()
             requestCameraIfNeeded()
         }
     }
 
     LaunchedEffect(Unit) {
-        if (!wifiGranted) {
-            wifiPermissionLauncher.launch(UiWifiPermissions.required())
+        if (!bleGranted) {
+            blePermissionLauncher.launch(UiBlePermissions.required())
         } else {
             requestCameraIfNeeded()
         }
     }
 
     return JoinPermissionState(
-        wifiGranted = wifiGranted,
+        bleGranted = bleGranted,
         permissionResolved = permissionResolved,
         cameraGranted = cameraGranted,
         cameraDenied = cameraDenied,
-        requestWifi = {
+        requestBle = {
             permissionResolved = false
-            wifiPermissionLauncher.launch(UiWifiPermissions.required())
+            blePermissionLauncher.launch(UiBlePermissions.required())
         },
         requestCamera = ::requestCameraIfNeeded,
         openAppSettings = { openAppSettings(context) },
@@ -153,7 +153,7 @@ private fun openAppSettings(context: Context) {
     }
 }
 
-/** Карточка отказа в разрешениях Wi-Fi с повторным запросом и настройками. */
+/** Карточка отказа в разрешениях Bluetooth LE с повторным запросом и настройками. */
 @Composable
 internal fun JoinPermissionDeniedCard(
     onAllow: () -> Unit,
@@ -171,11 +171,11 @@ internal fun JoinPermissionDeniedCard(
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text(
-                text = stringResource(R.string.join_wifi_permission_title),
+                text = stringResource(R.string.join_ble_permission_title),
                 style = MaterialTheme.typography.titleMedium,
             )
             Text(
-                text = stringResource(R.string.join_wifi_permission_body),
+                text = stringResource(R.string.join_ble_permission_body),
                 style = MaterialTheme.typography.bodyMedium,
             )
             Button(

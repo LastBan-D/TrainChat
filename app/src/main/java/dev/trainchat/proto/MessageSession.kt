@@ -3,8 +3,12 @@ package dev.trainchat.proto
 import dev.trainchat.crypto.DeviceIdentity
 import dev.trainchat.crypto.MessageSigner
 import dev.trainchat.crypto.SoftwareDeviceIdentity
+import dev.trainchat.diag.TransferProbe
 import dev.trainchat.transport.FrameChannel
 import dev.trainchat.util.bestEffort
+import java.io.IOException
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.ContinuationInterceptor
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
@@ -179,8 +183,61 @@ class MessageSession(
 
     suspend fun send(message: Message) {
         withContext(workDispatcher) {
-            channel.send(MessageCodec.encode(message))
+            val started = TransferProbe.begin()
+            val payload = MessageCodec.encode(message)
+            TransferProbe.end(TransferProbe.Phase.ENCODE, payload.size, started)
+            channel.send(payload)
         }
+    }
+
+    internal class BulkReceipt(val nonce: Long) {
+        val arrived = CompletableDeferred<Unit>()
+    }
+
+    private val nextBulkNonce = AtomicLong(-1)
+    private val bulkReceipt = AtomicReference<BulkReceipt?>()
+
+    /**
+     * An authenticated Pong proves that the peer's ordered receiver has drained
+     * the preceding chunk from the socket. It is not a durable chat receipt.
+     * Reserve negative nonces independently from the sync clock's positive ones.
+     */
+    @Suppress("TooGenericExceptionCaught") // Release the receipt on every failed frame write.
+    internal suspend fun sendBulkChunk(message: Message): BulkReceipt {
+        val receipt = BulkReceipt(nextBulkNonce.getAndDecrement())
+        check(bulkReceipt.compareAndSet(null, receipt))
+        try {
+            send(message)
+            send(Ping(nonce = receipt.nonce, sentAtNanos = clock()))
+            return receipt
+        } catch (error: Exception) {
+            bulkReceipt.compareAndSet(receipt, null)
+            throw error
+        }
+    }
+
+    internal suspend fun awaitBulkReceipt(receipt: BulkReceipt) {
+        val started = TransferProbe.begin()
+        try {
+            val received = withTimeoutOrNull(15_000L) {
+                receipt.arrived.await()
+                true
+            }
+            if (received != true) {
+                // A successfully returned socket write is not delivery. A
+                // ready session that never drains the authenticated barrier
+                // must enter the normal reconnect path, not remain Connected.
+                _state.compareAndSet(MessageSessionState.Ready, MessageSessionState.Failed)
+                throw IOException("Photo transport receipt timeout")
+            }
+            TransferProbe.end(TransferProbe.Phase.BULK_RECEIPT, 0, started)
+        } finally {
+            bulkReceipt.compareAndSet(receipt, null)
+        }
+    }
+
+    private fun finishBulkReceipt() {
+        bulkReceipt.getAndSet(null)?.arrived?.completeExceptionally(IOException("Session closed"))
     }
 
     suspend fun close() {
@@ -188,6 +245,7 @@ class MessageSession(
         // finally: otherwise cancelAndJoin throws and leaves the channel open.
         withContext(NonCancellable) {
             job?.cancelAndJoin()
+            finishBulkReceipt()
             _state.value = MessageSessionState.Closed
         }
     }
@@ -260,6 +318,7 @@ class MessageSession(
                 inbound.join()
             }
         } finally {
+            finishBulkReceipt()
             when {
                 failure != null -> _state.value = MessageSessionState.Failed
                 _state.value == MessageSessionState.Ready -> _state.value = MessageSessionState.Closed
@@ -318,6 +377,7 @@ class MessageSession(
 
     @Suppress("CyclomaticComplexMethod", "LongMethod")
     private suspend fun handleFrame(frame: ByteArray) {
+        val started = TransferProbe.begin()
         val message = try {
             MessageCodec.decode(frame)
         } catch (_: SerializationException) {
@@ -329,6 +389,7 @@ class MessageSession(
             return
         }
 
+        TransferProbe.end(TransferProbe.Phase.DECODE, frame.size, started)
         when (message) {
             is Hello -> {
                 // Replay Hello после завершения handshake отклоняем: смена
@@ -450,6 +511,16 @@ class MessageSession(
                         ),
                     )
                 }
+            }
+
+            is Pong -> {
+                val receipt = bulkReceipt.get()
+                if (receipt != null && message.nonce == receipt.nonce) {
+                    receipt.arrived.complete(Unit)
+                }
+                // Liveness observes all traffic, including negative heartbeat
+                // nonces and bulk receipts. Clock sync matches its own nonce.
+                _messages.emit(message)
             }
 
             is Welcome -> {

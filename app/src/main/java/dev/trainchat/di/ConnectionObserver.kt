@@ -48,7 +48,7 @@ internal class ConnectionObserver(
                         startService(status)
                         dev.trainchat.media.PlaybackController.awaitingResumeHash = false
                         sync.start()
-                        connection.lastPayload.value?.takeIf { !it.hasWifi }?.let { payload ->
+                        connection.lastPayload.value?.let { payload ->
                             RoomHistoryRepository.rememberAsync(
                                 payload = payload,
                                 peerName = connection.peer.value?.name,
@@ -72,7 +72,7 @@ internal class ConnectionObserver(
                         }
                     }
 
-                    ConnectionStatus.StartingHotspot,
+                    ConnectionStatus.StartingBle,
                     ConnectionStatus.Hosting,
                     ConnectionStatus.Searching,
                     ConnectionStatus.Connecting,

@@ -26,13 +26,12 @@ import dev.trainchat.ui.qr.QrCode
 import dev.trainchat.ui.util.copySensitiveClipboard
 
 /**
- * Карточка комнаты: QR, отпечаток ключа, SSID и адреса.
+ * Карточка комнаты: QR и отпечаток ключа.
  * Код содержит PSK, поэтому копирование идёт в чувствительный клипборд.
  */
 @Composable
 internal fun CreateRoomQrCard(
     payload: UiPairingPayload,
-    addresses: List<String>,
     showCode: Boolean,
     onShowCodeChange: (Boolean) -> Unit,
 ) {
@@ -59,23 +58,6 @@ internal fun CreateRoomQrCard(
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            payload.wifiSsid?.let {
-                Text(
-                    text = stringResource(R.string.create_wifi_label, it),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            // Адрес имеет смысл только в общей сети. В режиме точки доступа
-            // гость идёт через её шлюз, а wlan0 — это интерфейс роутера.
-            if (addresses.isNotEmpty() && payload.hostAddress != null) {
-                Text(
-                    text = addresses.joinToString(", "),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center,
-                )
-            }
             TextButton(
                 onClick = {
                     // Код содержит PSK: sensitive-клип + автоочистка.

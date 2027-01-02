@@ -3,9 +3,11 @@ package dev.trainchat.data
 import android.content.ContextWrapper
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -109,17 +111,13 @@ class ChatEditorRegressionTest {
             compose.waitUntil(timeoutMillis = 15000) { repository.messages.value.lastOrNull()?.id == "diag-200" }
             compose.waitForIdle()
             compose.onNode(hasSetTextAction()).performTextReplacement("Draft before edit")
-            compose.waitForIdle()
-            compose.onNode(hasScrollToIndexAction()).performScrollToKey("diag-198")
-            compose.onNodeWithText("Synthetic diagnostic message 198", substring = true).performClick()
+            openMessage198()
             compose.onNodeWithText(ctx.getString(R.string.common_edit)).performClick()
             compose.onNodeWithContentDescription(ctx.getString(R.string.common_apply_edit)).assertExists()
             compose.onNode(hasSetTextAction()).assertTextContains(messageFor(198).text)
             compose.onNodeWithContentDescription(ctx.getString(R.string.common_close_banner)).performClick()
             compose.onNode(hasSetTextAction()).assertTextContains("Draft before edit")
-            compose.waitForIdle()
-            compose.onNode(hasScrollToIndexAction()).performScrollToKey("diag-198")
-            compose.onNodeWithText("Synthetic diagnostic message 198", substring = true).performClick()
+            openMessage198()
             compose.onNodeWithText(ctx.getString(R.string.common_edit)).performClick()
             compose.onNode(hasSetTextAction()).performTextReplacement("Edited text only")
             compose.waitForIdle()
@@ -147,6 +145,22 @@ class ChatEditorRegressionTest {
             scope.cancel()
             directory.deleteRecursively()
         }
+    }
+
+    private fun openMessage198() {
+        val list = compose.onNode(hasScrollToIndexAction())
+        val row = compose.onNodeWithText("Synthetic diagnostic message 198", substring = true)
+        // ChatScroll can move to the bottom on a later layout frame. Only click once,
+        // after the target survives another frame and the IME has settled.
+        compose.waitForIdle()
+        compose.waitUntil(timeoutMillis = 15_000) {
+            if (!row.isDisplayed()) list.performScrollToKey("diag-198")
+            compose.waitForIdle()
+            compose.mainClock.advanceTimeByFrame()
+            compose.waitForIdle()
+            row.isDisplayed()
+        }
+        row.assertIsDisplayed().performClick()
     }
 
     private fun wrapper(fixtureRoot: File): ContextWrapper = object : ContextWrapper(instrumentation.targetContext) {

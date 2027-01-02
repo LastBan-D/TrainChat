@@ -1,6 +1,10 @@
 # TrainChat
 
-TrainChat is an offline Android app for synchronized playback of the same local video on two phones, with chat over local Wi-Fi. The main module is `app` (Kotlin, Compose, Media3). `baselineprofile` contains startup benchmarks. Run commands from the repository root.
+TrainChat is an offline Android app for synchronized playback of the same local video on two phones, with chat over Bluetooth LE. The main module is `app` (Kotlin, Compose, Media3). `baselineprofile` contains startup benchmarks. Run commands from the repository root.
+
+## BLE branch
+
+Use the [transport guide](docs/ble-architecture.md) and [two-AVD experiment](docs/ble-emulators.md). Preserve legacy pairing data for history import. Keep room traffic on BLE. Report isolated instrumentation, virtual Bluetooth, in-memory tests and physical runs separately. Keep room codes and addresses out of artifacts.
 
 ## Where to work
 

@@ -4,6 +4,7 @@ import androidx.annotation.VisibleForTesting
 import dev.trainchat.crypto.DeviceIdentity
 import dev.trainchat.crypto.SoftwareDeviceIdentity
 import dev.trainchat.diag.DiagnosticsLog
+import dev.trainchat.diag.TransferProbe
 import dev.trainchat.model.hasIncompleteImage
 import dev.trainchat.model.isUnreadIncoming
 import dev.trainchat.proto.ChatAck
@@ -26,13 +27,17 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainCoroutineDispatcher
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.yield
@@ -135,7 +140,13 @@ class ChatRepository(
     private var oldestCursor: Long? = null
 
     private var job: Job? = null
+
+    @Volatile
     private var closed = false
+
+    // Created only when the editor accepts a photo; no persistent worker.
+    private val editorImageJob by lazy { SupervisorJob(scope.coroutineContext[Job]) }
+    private val editorImageSlots = Semaphore(2)
     private var recoveredImagesJob: Job? = null
     private var typingStopJob: Job? = null
 
@@ -146,9 +157,10 @@ class ChatRepository(
     /** Serializes message read/transform/commit/publish transactions. */
     private val stateMutex = HistoryStateLock()
 
+    /** Serialize dependent operations without blocking unrelated IDs or room generations. */
+    private val outgoingLocks = ActiveMessageLocks<ActiveSendKey>()
+
     /** Keeps each reconnect recovery walk single-owner while it yields between bounded pages. */
-    private val outgoingLocks = Array(64) { Mutex() }
-    private fun outgoingLock(id: String) = outgoingLocks[id.hashCode().ushr(1) % outgoingLocks.size]
     private val retryScans = ConcurrentHashMap.newKeySet<Pair<ChatSessionSnapshot, String?>>()
     private val readReceiptScans = ConcurrentHashMap.newKeySet<Pair<ChatSessionSnapshot, String?>>()
     private val pagedReadMutex = Mutex()
@@ -539,9 +551,11 @@ class ChatRepository(
         markReadIds: Set<String>? = null,
     ): Boolean {
         val revision = historyRevision
+        val started = TransferProbe.begin()
         val saved = stateMutex.duringStorage {
             persistChange(session, nextWindow, upserts, deletes, localRepair, markAllRead, markReadIds)
         }
+        TransferProbe.end(TransferProbe.Phase.HISTORY_COMMIT, 0, started)
         if (!saved || revision != historyRevision) return false
         val current = ownsHistory(session)
         if (current) {
@@ -953,7 +967,7 @@ class ChatRepository(
         val sendKey = activeSendKey(session, message.id)
         if (!activeOutgoingSends.add(sendKey)) return null
         return try {
-            outgoingLock(message.id).withLock {
+            outgoingLocks.withLock(sendKey) send@{
                 val committed = stateMutex.withLock state@{
                     if (!isCurrentSession(session)) return@state false
                     val accepted = _messages.value + message
@@ -961,7 +975,7 @@ class ChatRepository(
                     append(message)
                     true
                 }
-                if (!committed) return null
+                if (!committed) return@send null
 
                 try {
                     ensureCurrentSession(session)
@@ -998,6 +1012,25 @@ class ChatRepository(
         }
     }
 
+    /**
+     * Once the editor has prepared a photo, transfer belongs to the repository
+     * session rather than the visible Compose screen. Starting undispatched
+     * captures the outgoing room/generation before the caller can navigate.
+     * The existing send path still checks that generation before every frame.
+     */
+    internal suspend fun sendImageFromEditor(base64: String, caption: String, replyTo: String?): ChatMessage? {
+        if (closed) return null
+        return scope.async(editorImageJob, start = CoroutineStart.UNDISPATCHED) {
+            ensureActive()
+            if (closed || !editorImageSlots.tryAcquire()) return@async null
+            try {
+                sendImage(base64, caption, replyTo)
+            } finally {
+                editorImageSlots.release()
+            }
+        }.await()
+    }
+
     /** Отправка фотографии: большая картинка режется на части по лимиту кадра. */
     @Suppress("ReturnCount")
     suspend fun sendImage(
@@ -1025,7 +1058,7 @@ class ChatRepository(
         val sendKey = activeSendKey(session, message.id)
         if (!activeOutgoingSends.add(sendKey)) return null
         return try {
-            outgoingLock(message.id).withLock {
+            outgoingLocks.withLock(sendKey) send@{
                 val committed = stateMutex.withLock state@{
                     if (!isCurrentSession(session)) return@state false
                     val accepted = _messages.value + message
@@ -1033,18 +1066,18 @@ class ChatRepository(
                     append(message)
                     true
                 }
-                if (!committed) return null
+                if (!committed) return@send null
 
                 runCatching {
                     if (!withContext(imageDispatcher) { imageValidator(base64) }) {
                         failSendIfInFlight(session, message.id)
-                        return message.copy(status = MessageStatus.Failed)
+                        return@send message.copy(status = MessageStatus.Failed)
                     }
                     // Тяжёлая нарезка и подпись чанков (Keystore — IPC) уходят с
                     // главного потока: 2 МБ текста на Main — jank. Внутри try:
                     // отмена на этой точке не должна оставлять сообщение в `Sending`.
                     val chunks = withContext(imageDispatcher) {
-                        val parts = splitByUtf8Bytes(base64, IMAGE_CHUNK_BYTES)
+                        val parts = splitByUtf8Bytes(base64, IMAGE_SEND_CHUNK_BYTES)
                         parts.mapIndexed { index, part ->
                             signing.sign(
                                 ChatImageChunk(
@@ -1061,7 +1094,7 @@ class ChatRepository(
 
                     if (!isCurrentSession(session)) {
                         failSendIfInFlight(session, message.id)
-                        return message.copy(status = MessageStatus.Failed)
+                        return@send message.copy(status = MessageStatus.Failed)
                     }
                     sendOwned(
                         session,
@@ -1082,7 +1115,7 @@ class ChatRepository(
                     chunks.forEach { chunk ->
                         if (!isCurrentSession(session)) {
                             failSendIfInFlight(session, message.id)
-                            return message.copy(status = MessageStatus.Failed)
+                            return@send message.copy(status = MessageStatus.Failed)
                         }
                         sendOwned(session, message, chunk)
                     }
@@ -1323,6 +1356,7 @@ class ChatRepository(
     fun close() {
         if (closed) return
         closed = true
+        editorImageJob.cancel()
         // B: сначала фиксируем последние сообщения, потом отменяем задачи.
         recoveredImagesJob?.cancel()
         history.close()
@@ -1392,7 +1426,7 @@ class ChatRepository(
         val session = captureSession() ?: return false
         if (deleteOperationKey(session.roomId.orEmpty(), id) in activeDeleteIntents) return false
         if (!transport.requiresRecipient && currentPeerKey() == null) return editLocked(session, id, newText)
-        return outgoingLock(id).withLock {
+        return outgoingLocks.withLock(activeSendKey(session, id)) {
             editLocked(session, id, newText)
         }
     }
@@ -1513,7 +1547,7 @@ class ChatRepository(
         if (!activeOutgoingSends.add(sendKey)) return false
         return try {
             if (deleteOperationKey(session.roomId.orEmpty(), id) in activeDeleteIntents) return false
-            outgoingLock(id).withLock { retryInSessionActive(id, session, manual, sinceMillis) }
+            outgoingLocks.withLock(activeSendKey(session, id)) { retryInSessionActive(id, session, manual, sinceMillis) }
         } finally {
             activeOutgoingSends.remove(sendKey)
         }
@@ -1562,7 +1596,7 @@ class ChatRepository(
         try {
             if (message.imageBase64 != null) {
                 val chunks = withContext(imageDispatcher) {
-                    val parts = splitByUtf8Bytes(message.imageBase64, IMAGE_CHUNK_BYTES)
+                    val parts = splitByUtf8Bytes(message.imageBase64, IMAGE_SEND_CHUNK_BYTES)
                     parts.mapIndexed { index, part ->
                         signing.sign(
                             ChatImageChunk(
@@ -1633,7 +1667,7 @@ class ChatRepository(
     suspend fun delete(id: String): Boolean {
         val session = captureSession() ?: return false
         if (deleteOperationKey(session.roomId.orEmpty(), id) in activeDeleteIntents) return false
-        return outgoingLock(id).withLock {
+        return outgoingLocks.withLock(activeSendKey(session, id)) {
             deleteLocked(session, id)
         }
     }
@@ -1691,7 +1725,7 @@ class ChatRepository(
             val operationKey = deleteOperationKey(intent.roomId, intent.messageId)
             if (!matchesDeleteSession(intent, session) || !activeDeleteIntents.add(operationKey)) continue
             try {
-                outgoingLock(intent.messageId).withLock {
+                outgoingLocks.withLock(activeSendKey(session, intent.messageId)) {
                     if (!matchesDeleteSession(intent, session)) return@withLock
                     targetedTransport.sendToPeer(
                         signing.sign(
@@ -2031,7 +2065,10 @@ class ChatRepository(
         private const val MAX_TRACKED_IDS = 4_096
 
         const val PERSIST_DEBOUNCE_MS = 3_000L
+
+        // Keep accepting legacy 40 KB chunks; new sends and retries use smaller frames.
         const val IMAGE_CHUNK_BYTES = 40_000
+        const val IMAGE_SEND_CHUNK_BYTES = 8_000
         private const val RECOVERY_SCAN_PAGE_SIZE = 50
         const val MAX_PENDING_IMAGES = 8
         const val MAX_REACTION_KEYS = 64

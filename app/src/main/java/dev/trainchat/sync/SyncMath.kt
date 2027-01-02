@@ -15,22 +15,33 @@ import kotlin.math.abs
  */
 class ClockOffsetEstimator(private val windowSize: Int = 8) {
 
-    private val samples = ArrayDeque<Long>()
+    private data class Sample(val offset: Long, val uncertainty: Long?)
 
-    fun add(offsetNanos: Long) {
-        samples.addLast(offsetNanos)
+    private val samples = ArrayDeque<Sample>()
+
+    @Synchronized
+    fun add(offsetNanos: Long, uncertaintyNanos: Long? = null) {
+        samples.addLast(Sample(offsetNanos, uncertaintyNanos))
         while (samples.size > windowSize) samples.removeFirst()
     }
 
     /** @return смещение в наносекундах либо null, если замеров ещё нет. */
-    fun offsetNanos(): Long? {
+    fun offsetNanos(): Long? = medianSample()?.offset
+
+    /** Bound from the same observation as the median, not a separate RTT average. */
+    fun uncertaintyNanos(): Long? = medianSample()?.uncertainty
+
+    @Synchronized
+    private fun medianSample(): Sample? {
         if (samples.isEmpty()) return null
-        val sorted = samples.sorted()
+        val sorted = samples.sortedBy { it.offset }
         return sorted[sorted.size / 2]
     }
 
+    @Synchronized
     fun sampleCount(): Int = samples.size
 
+    @Synchronized
     fun reset() = samples.clear()
 }
 
@@ -60,10 +71,14 @@ class DriftController(
 ) {
 
     fun decide(errorMs: Long): DriftDecision = when {
+        errorMs == Long.MIN_VALUE -> DriftDecision.Seek
         abs(errorMs) < deadZoneMs -> DriftDecision.Keep
         abs(errorMs) > seekThresholdMs -> DriftDecision.Seek
         else -> DriftDecision.AdjustSpeed(
-            speed = 1.0 + (errorMs.toDouble() / 4000.0).coerceIn(-maxSpeedDelta, maxSpeedDelta),
+            speed = 1.0 + (errorMs.toDouble() / SPEED_CORRECTION_MS).coerceIn(-maxSpeedDelta, maxSpeedDelta),
         )
     }
 }
+
+// The proportional speed delta compensates the full measured error over this interval.
+internal const val SPEED_CORRECTION_MS = 4_000L

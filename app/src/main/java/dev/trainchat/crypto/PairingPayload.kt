@@ -4,11 +4,11 @@ import java.nio.charset.StandardCharsets
 import java.util.Base64
 
 /**
- * Содержимое QR-кода для подключения по локальной сети.
+ * Содержимое QR-кода для подключения по Bluetooth LE.
  *
  * v5: `5|Порт|PSK(base64)|Имя(base64url)|SSID(base64url)|Пароль(base64url)|Адрес(base64url)|КлючХоста(base64url)`
  *
- * SSID/пароль нужны для автоматического подключения к LocalOnlyHotspot.
+ * Порт, SSID, пароль и адрес сохранены для чтения старой истории. BLE их не использует.
  * Поля кодируются base64url, чтобы `|` в имени/SSID не ломал формат.
  * Ключ хоста в v5 пиннит подпись Hello и не даёт подменить хоста при
  * известном PSK. v4 (без ключа) и v3 читаются для совместимости.
@@ -46,6 +46,7 @@ data class PairingPayload(
 
     companion object {
         const val VERSION: Int = 5
+        const val MAX_ENCODED_CHARS = 4_096
         private const val LEGACY_VERSION: Int = 3
         private const val VERSION_V4: Int = 4
         private const val SEPARATOR = "|"
@@ -90,6 +91,7 @@ data class PairingPayload(
         )
 
         fun decode(text: String): PairingPayload {
+            require(text.length <= MAX_ENCODED_CHARS) { "слишком длинный код комнаты" }
             val parts = text.trim().split(SEPARATOR)
             val version = parts.firstOrNull()?.toIntOrNull()
                 ?: throw IllegalArgumentException("некорректная версия")

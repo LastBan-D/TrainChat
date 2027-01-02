@@ -105,7 +105,27 @@ printf '%s\n' "$manifest" | grep -q 'android:allowBackup(0x01010280)=false' \
   || { echo "allowBackup должен быть false" >&2; exit 1; }
 
 permissions=$("$aapt2" dump permissions "$apk" | sed -n "s/^uses-permission: name='\([^']*\)'.*/\1/p" | LC_ALL=C sort)
-expected_permissions=$(cat <<'EOF'
+if [ "$actual_code" -ge 43 ]; then
+  expected_permissions=$(cat <<'EOF'
+android.permission.ACCESS_NETWORK_STATE
+android.permission.BLUETOOTH_ADVERTISE
+android.permission.BLUETOOTH_CONNECT
+android.permission.BLUETOOTH_SCAN
+android.permission.CAMERA
+android.permission.FOREGROUND_SERVICE
+android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK
+android.permission.FOREGROUND_SERVICE_SPECIAL_USE
+android.permission.INTERNET
+android.permission.POST_NOTIFICATIONS
+android.permission.READ_EXTERNAL_STORAGE
+android.permission.READ_MEDIA_VIDEO
+android.permission.READ_MEDIA_VISUAL_USER_SELECTED
+android.permission.WAKE_LOCK
+dev.trainchat.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION
+EOF
+)
+else
+  expected_permissions=$(cat <<'EOF'
 android.permission.ACCESS_COARSE_LOCATION
 android.permission.ACCESS_FINE_LOCATION
 android.permission.ACCESS_NETWORK_STATE
@@ -125,8 +145,6 @@ android.permission.READ_MEDIA_VISUAL_USER_SELECTED
 dev.trainchat.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION
 EOF
 )
-if [ "$actual_code" -ge 43 ]; then
-  expected_permissions=$(printf '%s\n%s' "$expected_permissions" 'android.permission.WAKE_LOCK' | LC_ALL=C sort)
 fi
 if [ "$permissions" != "$expected_permissions" ]; then
   echo "Разрешения APK отличаются от утверждённого списка" >&2
@@ -139,7 +157,7 @@ printf 'APK: %s\n' "$apk"
 printf 'versionCode=%s versionName=%s minSdk=31\n' "$actual_code" "$actual_name"
 printf 'certificate CN=%s SHA-256=%s\n' "$expected_cn" "$actual_digest"
 android_permission_count=16
-if [ "$actual_code" -ge 43 ]; then android_permission_count=17; fi
+if [ "$actual_code" -ge 43 ]; then android_permission_count=14; fi
 printf 'permissions=%s Android + 1 app permission\n' "$android_permission_count"
 printf 'size=%s bytes\n' "$size"
 printf 'APK SHA-256=%s\n' "$apk_sha256"

@@ -1,6 +1,6 @@
 # Contributing to TrainChat
 
-TrainChat 2.4.3 (versionCode 40) is the published stable release. The `fix/build-41` branch prepares 2.4.4 (42) following internal build 41. These instructions support reproducing builds and verification results.
+Development on `feature/ble-only` continues in [draft PR #24](https://github.com/LastBan-D/TrainChat/pull/24). Read the [BLE transport guide](docs/ble-architecture.md) before changing discovery, reconnects or playback timing.
 
 ## Environment
 
@@ -28,6 +28,12 @@ python tools/check_coverage.py app/build/reports/coverage/test/debug/report.xml 
 - Lint must report 0 errors; do not add new warnings.
 - ktlint and detekt must have no new findings.
 - In CI, `assembleRelease` checks R8 and signs with a temporary key. Locally it requires `keystore.properties` (see `RELEASE.md`).
+
+## Bluetooth changes
+
+Run the relevant JVM connection, transport and sync tests first. Cover cancellation, timeout, permission denial and stale attempts. Keep the original encrypted history fixtures and the pre-upgrade path for older transports. Document manual retry separately from automatic recovery.
+
+For paired testing, follow the [two-AVD plan](docs/ble-emulators.md). Record the APK digest and versions of both images and Emulator. Distinguish an unavailable environment from a failed assertion. Use synthetic media and remove sensitive values from uploaded diagnostics.
 
 ## CI checks
 

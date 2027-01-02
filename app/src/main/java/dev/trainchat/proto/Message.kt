@@ -95,7 +95,7 @@ fun mediaSyncAllowed(local: MediaInfo?, remote: MediaInfo?): Boolean = mediaComp
 
 /**
  * Сообщения протокола. Кодируются в CBOR (компактный бинарный формат),
- * упаковываются в кадр [dev.trainchat.transport.FrameCodec] и уходят по Wi-Fi.
+ * упаковываются в кадр [dev.trainchat.transport.FrameCodec] и уходят по Bluetooth LE.
  *
  * Полиморфизм: kotlinx.serialization пишет тип в поле `t`, поэтому добавление
  * новых сообщений не ломает старые версии приложения.
@@ -335,6 +335,8 @@ data class PlaybackAnchorMessage(
     val positionMs: Long,
     val hostTimeNanos: Long,
     val playing: Boolean,
+    /** Signature of the last guest PAUSE applied by this host in the current session. */
+    val appliedPauseSignature: String? = null,
 ) : Message()
 
 @Serializable

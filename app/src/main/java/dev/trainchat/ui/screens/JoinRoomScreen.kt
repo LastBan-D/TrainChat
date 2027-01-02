@@ -34,8 +34,8 @@ import androidx.compose.ui.unit.dp
 import dev.trainchat.R
 import dev.trainchat.connect.ConnectionFailureKind
 import dev.trainchat.connect.ConnectionStatus
+import dev.trainchat.di.UiBlePermissions
 import dev.trainchat.di.UiPairingPayload
-import dev.trainchat.di.UiWifiPermissions
 import dev.trainchat.di.decodePairingCode
 import dev.trainchat.ui.components.TcScreenTopBar
 import dev.trainchat.ui.components.TcStatusPill
@@ -49,7 +49,6 @@ import dev.trainchat.ui.join.JoinNetworkLabel
 import dev.trainchat.ui.join.JoinPermissionDeniedCard
 import dev.trainchat.ui.join.JoinQrSection
 import dev.trainchat.ui.join.JoinScanError
-import dev.trainchat.ui.join.ManualAddressForm
 import dev.trainchat.ui.join.RoomCodeForm
 import dev.trainchat.ui.join.rememberJoinPermissionState
 import dev.trainchat.ui.state.JoinStateHolder
@@ -74,7 +73,6 @@ fun JoinRoomScreen(
     val peer by connection.peer.collectAsState()
 
     var scanError by rememberSaveable { mutableStateOf<String?>(null) }
-    var manualIp by rememberSaveable { mutableStateOf("") }
     // Код комнаты и payload содержат PSK: только remember, не rememberSaveable —
     // saved-state Bundle система может записать на диск, и секрет переживёт процесс.
     var roomCode by remember { mutableStateOf("") }
@@ -91,7 +89,6 @@ fun JoinRoomScreen(
         if (status == ConnectionStatus.RoomClosed) lastPayload = null
     }
     val scrollScope = rememberCoroutineScope()
-    val ipRequester = remember { BringIntoViewRequester() }
     val codeRequester = remember { BringIntoViewRequester() }
 
     // После появления клавиатуры поле нужно прокрутить в видимую область:
@@ -119,14 +116,14 @@ fun JoinRoomScreen(
             scanError = cameraDeniedText
             showAdvanced = true
         },
-        onWifiGranted = { scanError = null },
+        onBleGranted = { scanError = null },
     )
     LaunchedEffect(permissions.cameraDenied) {
         if (permissions.cameraDenied) showAdvanced = true
     }
 
     val connecting = status in setOf(
-        ConnectionStatus.StartingHotspot,
+        ConnectionStatus.StartingBle,
         ConnectionStatus.Searching,
         ConnectionStatus.Connecting,
         ConnectionStatus.Handshaking,
@@ -135,8 +132,7 @@ fun JoinRoomScreen(
     // RoomClosed здесь не обрабатываем: AppNavHost показывает toast и сразу
     // уводит на Home, поэтому карточка ошибки — только для Failed.
     val hasError = status == ConnectionStatus.Failed
-    val permissionDenied = permissions.permissionResolved && !permissions.wifiGranted && !hasError
-    val manualAddressAllowed = currentPayload?.hasWifi != true
+    val permissionDenied = permissions.permissionResolved && !permissions.bleGranted && !hasError
 
     Column(
         modifier = Modifier
@@ -170,8 +166,8 @@ fun JoinRoomScreen(
                     TcStatusPill(status = status, peerName = peer?.name)
                 }
 
-                currentPayload?.let { payload ->
-                    JoinNetworkLabel(hasWifi = payload.hasWifi)
+                if (currentPayload != null) {
+                    JoinNetworkLabel()
                 }
 
                 if (connecting) {
@@ -180,12 +176,12 @@ fun JoinRoomScreen(
 
                 if (permissionDenied) {
                     JoinPermissionDeniedCard(
-                        onAllow = { permissions.requestWifi() },
+                        onAllow = { permissions.requestBle() },
                         onOpenSettings = permissions.openAppSettings,
                     )
                 }
 
-                if (permissions.cameraDenied && permissions.wifiGranted) {
+                if (permissions.cameraDenied && permissions.bleGranted) {
                     JoinCameraDeniedCard(
                         onAllow = permissions.requestCamera,
                         onOpenSettings = permissions.openAppSettings,
@@ -200,7 +196,7 @@ fun JoinRoomScreen(
                     !hasError &&
                     !permissionDenied &&
                     permissions.permissionResolved &&
-                    permissions.wifiGranted &&
+                    permissions.bleGranted &&
                     permissions.cameraGranted
                 ) {
                     JoinQrSection(
@@ -227,7 +223,7 @@ fun JoinRoomScreen(
                     val needsPermission = failure?.kind in setOf(
                         ConnectionFailureKind.PERMISSION,
                         ConnectionFailureKind.LOCATION_OFF,
-                        ConnectionFailureKind.WIFI_OFF,
+                        ConnectionFailureKind.BLE_UNAVAILABLE,
                     )
                     JoinErrorCard(
                         message = message,
@@ -237,9 +233,9 @@ fun JoinRoomScreen(
                         onRetry = {
                             scanError = null
                             // Проверяем разрешение вживую: пользователь мог выдать
-                            // Wi-Fi в настройках, пока экран не пересоздавался.
-                            if (!UiWifiPermissions.allGranted(context)) {
-                                permissions.requestWifi()
+                            // Bluetooth LE в настройках, пока экран не пересоздавался.
+                            if (!UiBlePermissions.allGranted(context)) {
+                                permissions.requestBle()
                             } else {
                                 currentPayload?.let { connection.join(it) }
                             }
@@ -261,20 +257,18 @@ fun JoinRoomScreen(
                 }
 
                 if (showAdvanced) {
-                    ManualAddressForm(
-                        manualIp = manualIp,
-                        manualAddressAllowed = manualAddressAllowed,
-                        hasPayload = currentPayload != null,
-                        modifier = Modifier.scrollIntoViewOnFocus(ipRequester),
-                        onChange = { manualIp = it },
-                        onJoin = { currentPayload?.let { connection.joinAt(it, manualIp) } },
-                    )
                     RoomCodeForm(
                         roomCode = roomCode,
                         modifier = Modifier.scrollIntoViewOnFocus(codeRequester),
-                        onChange = { roomCode = it },
+                        onChange = {
+                            if (it.length <= UiPairingPayload.MAX_ENCODED_CHARS) {
+                                roomCode = it
+                            } else {
+                                scanError = badCodeText
+                            }
+                        },
                         onJoin = {
-                            runCatching { decodePairingCode(roomCode.trim()) }
+                            runCatching { decodePairingCode(roomCode) }
                                 .onSuccess {
                                     lastPayload = it
                                     scanError = null

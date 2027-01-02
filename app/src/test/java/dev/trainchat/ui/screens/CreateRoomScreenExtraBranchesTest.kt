@@ -1,6 +1,5 @@
 package dev.trainchat.ui.screens
 
-import android.Manifest
 import android.app.Activity
 import android.app.Application
 import android.content.Context
@@ -96,8 +95,8 @@ class CreateRoomScreenExtraBranchesTest {
     @Test
     fun `hotspot permission denial shows notice and opens app settings`() {
         render(ConnectionStatus.Idle)
-        scrollTo(str(R.string.create_hotspot))
-        compose.onNodeWithText(str(R.string.create_hotspot)).performClick()
+        scrollTo(str(R.string.create_ble_room))
+        compose.onNodeWithText(str(R.string.create_ble_room)).performClick()
         compose.waitForIdle()
 
         compose.activityRule.scenario.onActivity { activity ->
@@ -110,7 +109,7 @@ class CreateRoomScreenExtraBranchesTest {
             shadowOf(activity).receiveResult(started.intent, Activity.RESULT_CANCELED, null)
         }
         compose.waitForIdle()
-        compose.onNodeWithText(str(R.string.create_no_wifi_permission)).assertIsDisplayed()
+        compose.onNodeWithText(str(R.string.create_no_ble_permission)).assertIsDisplayed()
         scrollTo(str(R.string.common_open_settings))
         compose.onNodeWithText(str(R.string.common_open_settings)).performClick()
         compose.activityRule.scenario.onActivity { activity ->
@@ -124,9 +123,9 @@ class CreateRoomScreenExtraBranchesTest {
     @Test
     fun `hotspot start failure without wifi permission shows permission failure card`() {
         render(ConnectionStatus.Idle)
-        compose.runOnIdle { appGraph.connection.startHosting(createHotspot = true) }
-        waitForText(str(R.string.connection_wifi_permission))
-        compose.onNodeWithText(str(R.string.connection_wifi_permission)).assertIsDisplayed()
+        compose.runOnIdle { appGraph.connection.startHosting() }
+        waitForText(str(R.string.connection_ble_permission))
+        compose.onNodeWithText(str(R.string.connection_ble_permission)).assertIsDisplayed()
         compose.onNodeWithText(str(R.string.create_failed_title)).assertIsDisplayed()
         scrollTo(str(R.string.common_open_settings))
         compose.onNodeWithText(str(R.string.common_open_settings)).assertIsDisplayed()
@@ -139,10 +138,12 @@ class CreateRoomScreenExtraBranchesTest {
     }
 
     @Test
-    fun `shared network button starts hosting and leaves idle status`() {
+    fun `BLE button starts hosting when permitted`() {
+        shadowOf(app).grantPermissions(*dev.trainchat.net.BlePermissions.required())
+        shadowOf(compose.activity).grantPermissions(*dev.trainchat.net.BlePermissions.required())
         render(ConnectionStatus.Idle)
-        scrollTo(str(R.string.create_shared_network))
-        compose.onNodeWithText(str(R.string.create_shared_network)).performClick()
+        scrollTo(str(R.string.create_ble_room))
+        compose.onNodeWithText(str(R.string.create_ble_room)).performClick()
         compose.waitForIdle()
         compose.waitUntil(timeoutMillis = 5_000) { appGraph.connection.status.value != ConnectionStatus.Idle }
         assertTrue(
@@ -190,15 +191,15 @@ class CreateRoomScreenExtraBranchesTest {
 
     @Test
     fun `wifi permission is not requested when already granted on hotspot click`() {
-        shadowOf(app).grantPermissions(Manifest.permission.NEARBY_WIFI_DEVICES)
-        shadowOf(compose.activity).grantPermissions(Manifest.permission.NEARBY_WIFI_DEVICES)
+        shadowOf(app).grantPermissions(*dev.trainchat.net.BlePermissions.required())
+        shadowOf(compose.activity).grantPermissions(*dev.trainchat.net.BlePermissions.required())
         render(ConnectionStatus.Idle)
-        scrollTo(str(R.string.create_hotspot))
-        compose.onNodeWithText(str(R.string.create_hotspot)).performClick()
+        scrollTo(str(R.string.create_ble_room))
+        compose.onNodeWithText(str(R.string.create_ble_room)).performClick()
         compose.waitForIdle()
         // With permission granted the screen must go straight to hosting, never
         // showing the permission-denied notice.
-        compose.onAllNodesWithText(str(R.string.create_no_wifi_permission)).assertCountEquals(0)
+        compose.onAllNodesWithText(str(R.string.create_no_ble_permission)).assertCountEquals(0)
         compose.waitUntil(timeoutMillis = 5_000) { appGraph.connection.status.value != ConnectionStatus.Idle }
     }
 }

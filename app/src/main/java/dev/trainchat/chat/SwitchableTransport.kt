@@ -583,20 +583,30 @@ class SwitchableTransport(
         if (snapshot.isEmpty()) return
         val epoch = deliveryEpoch
         val domain = signingRoomId.ifBlank { roomId }
-        // Copies of one peer share the same FIFO mutex, including after a media update.
+        // Copies of one peer share the same writer, including after a media update.
         val outcomes = coroutineScope {
             snapshot.map { peer ->
                 async(start = CoroutineStart.UNDISPATCHED) {
-                    peer.sendLock.withLock {
-                        try {
-                            val peerDomain = sessionSigningRoom(peer.session, domain)
-                            peer.session.send(resigner?.invoke(message, peerDomain) ?: message)
-                            null
-                        } catch (cancelled: CancellationException) {
-                            throw cancelled
-                        } catch (error: Exception) {
-                            error
+                    try {
+                        if (message is ChatImageChunk) {
+                            peer.writer.writePacedBulk(
+                                block = {
+                                    val peerDomain = sessionSigningRoom(peer.session, domain)
+                                    peer.session.sendBulkChunk(resigner?.invoke(message, peerDomain) ?: message)
+                                },
+                                awaitReceipt = peer.session::awaitBulkReceipt,
+                            )
+                        } else {
+                            peer.writer.write(bulk = false) {
+                                val peerDomain = sessionSigningRoom(peer.session, domain)
+                                peer.session.send(resigner?.invoke(message, peerDomain) ?: message)
+                            }
                         }
+                        null
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        error
                     }
                 }
             }.awaitAll()

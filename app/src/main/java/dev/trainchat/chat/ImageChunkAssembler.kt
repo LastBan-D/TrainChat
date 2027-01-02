@@ -46,13 +46,18 @@ internal class ImageChunkAssembler(
         count: Int,
         senderId: String?,
         senderKey: String?,
+        allowRechunk: Boolean = false,
         onTimeout: suspend () -> Unit = {},
     ): Boolean {
         val existing = pending[id]
-        if (existing != null && !existing.matches(count, senderId, senderKey)) {
-            return false
+        if (existing != null) {
+            if (existing.matches(count, senderId, senderKey)) return true
+            // Only a retry of the matching durable incomplete record can change
+            // the chunk layout (e.g. after installing a newer sender). Never
+            // reuse slots from the old layout or allow a different author.
+            if (!allowRechunk || existing.senderId != senderId || existing.senderKey != senderKey) return false
+            remove(id)
         }
-        if (existing != null) return true
         if (pending.size >= ChatRepository.MAX_PENDING_IMAGES) return false
         val image = PendingImage(arrayOfNulls(count), senderId, senderKey)
         pending[id] = image

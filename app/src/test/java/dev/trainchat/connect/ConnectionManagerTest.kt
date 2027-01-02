@@ -11,7 +11,6 @@ import dev.trainchat.data.SettingsStore
 import dev.trainchat.di.ConnectionObserver
 import dev.trainchat.di.isCurrentNotificationSession
 import dev.trainchat.diag.DiagnosticsLog
-import dev.trainchat.net.LocalAddresses
 import dev.trainchat.net.TcpClient
 import dev.trainchat.proto.DeviceInfo
 import dev.trainchat.proto.MediaInfo
@@ -92,21 +91,21 @@ class ConnectionManagerTest {
     }
 
     @Test
-    fun `no room address prevents wildcard hosting`() = runBlocking {
+    fun `missing nearby permission prevents hosting`() = runBlocking {
         val manager = ConnectionManager(
             context,
             scope,
             "Host",
             SwitchableTransport(scope),
-            localAddressEntries = { listOf(LocalAddresses.Entry("tun0", "10.8.0.2", 24)) },
+            openLink = ::loopbackLink,
         )
         host = manager
 
-        manager.startHosting(port = 0)
+        manager.startHosting()
         withTimeout(5_000) { manager.failure.first { it != null } }
 
         assertEquals(null, manager.pairing.value)
-        assertEquals(context.getString(dev.trainchat.R.string.connection_wifi_failed), manager.error.value)
+        assertEquals(context.getString(dev.trainchat.R.string.connection_ble_permission), manager.error.value)
     }
 
     @Test
@@ -125,6 +124,7 @@ class ConnectionManagerTest {
             SwitchableTransport(scope),
             localDeviceId = "host-id",
             identity = failingIdentity,
+            openLink = ::loopbackLink,
         )
         host = manager
         val restore = PairingPayload(
@@ -132,7 +132,7 @@ class ConnectionManagerTest {
             pskBase64 = Base64.getEncoder().encodeToString(ByteArray(32) { 7 }),
             displayName = "Host",
         )
-        manager.startHosting(restore = restore, port = port, bindHost = "127.0.0.1")
+        manager.startLoopback(restore = restore, port = port, bindHost = "127.0.0.1")
         withTimeout(5_000) { manager.status.first { it == ConnectionStatus.Failed } }
 
         withTimeout(2_000) {
@@ -157,9 +157,10 @@ class ConnectionManagerTest {
             "Host",
             SwitchableTransport(scope),
             localDeviceId = "host-id",
+            openLink = ::loopbackLink,
         )
         host = manager
-        manager.startHosting(port = 0, bindHost = "127.0.0.1")
+        manager.startLoopback(port = 0, bindHost = "127.0.0.1")
         val payload = withTimeout(5_000) { manager.pairing.first { it != null } }!!
         val attemptGeneration = manager.generationForTest()
 
@@ -198,29 +199,27 @@ class ConnectionManagerTest {
     }
 
     @Test
-    fun `room remains connected when local address inventory refreshes`() = runBlocking {
-        val roomAddress = AtomicReference("127.0.0.1")
+    fun `room connects without publishing an IP address`() = runBlocking {
         val hostManager = ConnectionManager(
             context,
             scope,
             "Host",
             SwitchableTransport(scope),
-            localAddressEntries = { listOf(LocalAddresses.Entry("wlan0", roomAddress.get(), 32)) },
+            openLink = ::loopbackLink,
         )
-        val guestManager = ConnectionManager(context, scope, "Guest", SwitchableTransport(scope))
+        val guestManager = ConnectionManager(context, scope, "Guest", SwitchableTransport(scope), openLink = ::loopbackLink)
         host = hostManager
         guest = guestManager
 
-        hostManager.startHosting(port = 0)
+        hostManager.startLoopback(port = 0)
         val payload = withTimeout(5_000) { hostManager.pairing.first { it != null } }!!
         val port = payload.port
-        assertEquals("127.0.0.1", payload.hostAddress)
+        assertEquals(null, payload.hostAddress)
 
         guestManager.joinAt(payload, "127.0.0.1")
         withTimeout(10_000) { guestManager.status.first { it == ConnectionStatus.Connected } }
         withTimeout(10_000) { hostManager.status.first { it == ConnectionStatus.Connected } }
 
-        roomAddress.set("127.0.0.2")
         assertEquals(ConnectionStatus.Connected, guestManager.status.value)
         assertEquals(ConnectionStatus.Connected, hostManager.status.value)
         assertEquals(port, hostManager.pairing.value?.port)
@@ -229,12 +228,12 @@ class ConnectionManagerTest {
     @Test
     fun `host closeRoom delivers bye and stops guest reconnect`() {
         runBlocking {
-            val hostManager = ConnectionManager(context, scope, "host-pc", SwitchableTransport(scope))
-            val guestManager = ConnectionManager(context, scope, "guest-pc", SwitchableTransport(scope))
+            val hostManager = ConnectionManager(context, scope, "host-pc", SwitchableTransport(scope), openLink = ::loopbackLink)
+            val guestManager = ConnectionManager(context, scope, "guest-pc", SwitchableTransport(scope), openLink = ::loopbackLink)
             host = hostManager
             guest = guestManager
 
-            hostManager.startHosting(port = 0, bindHost = "127.0.0.1")
+            hostManager.startLoopback(port = 0, bindHost = "127.0.0.1")
             withTimeout(5_000) { hostManager.status.first { it == ConnectionStatus.Hosting } }
             val payload = withTimeout(5_000) {
                 while (hostManager.pairing.value == null) {
@@ -266,12 +265,12 @@ class ConnectionManagerTest {
     @Test
     fun `guest closeRoom closes host room too`() {
         runBlocking {
-            val hostManager = ConnectionManager(context, scope, "host-pc", SwitchableTransport(scope))
-            val guestManager = ConnectionManager(context, scope, "guest-pc", SwitchableTransport(scope))
+            val hostManager = ConnectionManager(context, scope, "host-pc", SwitchableTransport(scope), openLink = ::loopbackLink)
+            val guestManager = ConnectionManager(context, scope, "guest-pc", SwitchableTransport(scope), openLink = ::loopbackLink)
             host = hostManager
             guest = guestManager
 
-            hostManager.startHosting(port = 0, bindHost = "127.0.0.1")
+            hostManager.startLoopback(port = 0, bindHost = "127.0.0.1")
             withTimeout(5_000) { hostManager.status.first { it == ConnectionStatus.Hosting } }
             val payload = withTimeout(5_000) {
                 while (hostManager.pairing.value == null) {
@@ -297,12 +296,12 @@ class ConnectionManagerTest {
     fun `guest pins host key from v5 qr and reconnects with legacy history payload`() {
         runBlocking {
             SettingsStore.init(context)
-            val hostManager = ConnectionManager(context, scope, "host-pc", SwitchableTransport(scope))
-            val guestManager = ConnectionManager(context, scope, "guest-pc", SwitchableTransport(scope))
+            val hostManager = ConnectionManager(context, scope, "host-pc", SwitchableTransport(scope), openLink = ::loopbackLink)
+            val guestManager = ConnectionManager(context, scope, "guest-pc", SwitchableTransport(scope), openLink = ::loopbackLink)
             host = hostManager
             guest = guestManager
 
-            hostManager.startHosting(port = 0, bindHost = "127.0.0.1")
+            hostManager.startLoopback(port = 0, bindHost = "127.0.0.1")
             withTimeout(5_000) { hostManager.status.first { it == ConnectionStatus.Hosting } }
             val payload = withTimeout(5_000) { hostManager.pairing.first { it != null }!! }
             val hostKey = payload.hostSigningKey
@@ -332,12 +331,13 @@ class ConnectionManagerTest {
                 "host-pc",
                 SwitchableTransport(scope),
                 requireApproval = true,
+                openLink = ::loopbackLink,
             )
-            val guestManager = ConnectionManager(context, scope, "guest-pc", SwitchableTransport(scope))
+            val guestManager = ConnectionManager(context, scope, "guest-pc", SwitchableTransport(scope), openLink = ::loopbackLink)
             host = hostManager
             guest = guestManager
 
-            hostManager.startHosting(port = 0, bindHost = "127.0.0.1")
+            hostManager.startLoopback(port = 0, bindHost = "127.0.0.1")
             withTimeout(5_000) { hostManager.status.first { it == ConnectionStatus.Hosting } }
             val payload = withTimeout(5_000) {
                 while (hostManager.pairing.value == null) kotlinx.coroutines.delay(20)
@@ -369,12 +369,13 @@ class ConnectionManagerTest {
                 "host-pc",
                 SwitchableTransport(scope),
                 requireApproval = true,
+                openLink = ::loopbackLink,
             )
-            val guestManager = ConnectionManager(context, scope, "guest-pc", SwitchableTransport(scope))
+            val guestManager = ConnectionManager(context, scope, "guest-pc", SwitchableTransport(scope), openLink = ::loopbackLink)
             host = hostManager
             guest = guestManager
 
-            hostManager.startHosting(port = 0, bindHost = "127.0.0.1")
+            hostManager.startLoopback(port = 0, bindHost = "127.0.0.1")
             withTimeout(5_000) { hostManager.status.first { it == ConnectionStatus.Hosting } }
             val payload = withTimeout(5_000) {
                 while (hostManager.pairing.value == null) kotlinx.coroutines.delay(20)
@@ -400,12 +401,12 @@ class ConnectionManagerTest {
     @Test
     fun `wrong psk fails guest and host stays open`() {
         runBlocking {
-            val hostManager = ConnectionManager(context, scope, "host-pc", SwitchableTransport(scope))
-            val guestManager = ConnectionManager(context, scope, "guest-pc", SwitchableTransport(scope))
+            val hostManager = ConnectionManager(context, scope, "host-pc", SwitchableTransport(scope), openLink = ::loopbackLink)
+            val guestManager = ConnectionManager(context, scope, "guest-pc", SwitchableTransport(scope), openLink = ::loopbackLink)
             host = hostManager
             guest = guestManager
 
-            hostManager.startHosting(port = 0, bindHost = "127.0.0.1")
+            hostManager.startLoopback(port = 0, bindHost = "127.0.0.1")
             withTimeout(5_000) { hostManager.status.first { it == ConnectionStatus.Hosting } }
             val payload = withTimeout(5_000) {
                 while (hostManager.pairing.value == null) kotlinx.coroutines.delay(20)
@@ -439,6 +440,7 @@ class ConnectionManagerTest {
                 "host-pc",
                 SwitchableTransport(scope),
                 localDeviceId = "host-id",
+                openLink = ::loopbackLink,
             )
             val guestManager = ConnectionManager(
                 context,
@@ -447,11 +449,12 @@ class ConnectionManagerTest {
                 SwitchableTransport(scope),
                 localDeviceId = "guest-one-id",
                 localMedia = { media },
+                openLink = ::loopbackLink,
             )
             host = hostManager
             guest = guestManager
 
-            hostManager.startHosting(port = 0, bindHost = "127.0.0.1")
+            hostManager.startLoopback(port = 0, bindHost = "127.0.0.1")
             val payload = withTimeout(5_000) { hostManager.pairing.first { it != null } }!!
             guestManager.joinAt(payload, "127.0.0.1")
             withTimeout(10_000) { guestManager.status.first { it == ConnectionStatus.Connected } }
@@ -466,6 +469,7 @@ class ConnectionManagerTest {
                 "bad",
                 SwitchableTransport(scope),
                 localDeviceId = "bad-id",
+                openLink = ::loopbackLink,
             )
             extraManagers += badManager
             val badPsk = Base64.getEncoder().encodeToString(ByteArray(32) { 0x7F })
@@ -494,6 +498,7 @@ class ConnectionManagerTest {
                 SwitchableTransport(scope),
                 localDeviceId = "host-id",
                 requireApproval = true,
+                openLink = ::loopbackLink,
             )
             val guestManager = ConnectionManager(
                 context,
@@ -501,11 +506,12 @@ class ConnectionManagerTest {
                 "guest-pc",
                 SwitchableTransport(scope),
                 localDeviceId = "guest-id",
+                openLink = ::loopbackLink,
             )
             host = hostManager
             guest = guestManager
 
-            hostManager.startHosting(port = 0, bindHost = "127.0.0.1")
+            hostManager.startLoopback(port = 0, bindHost = "127.0.0.1")
             withTimeout(5_000) { hostManager.status.first { it == ConnectionStatus.Hosting } }
             val payload = withTimeout(5_000) {
                 while (hostManager.pairing.value == null) kotlinx.coroutines.delay(20)
@@ -545,6 +551,7 @@ class ConnectionManagerTest {
                 SwitchableTransport(scope),
                 localDeviceId = "host-id",
                 requireApproval = true,
+                openLink = ::loopbackLink,
             )
             val firstGuest = ConnectionManager(
                 context,
@@ -552,11 +559,12 @@ class ConnectionManagerTest {
                 "guest-one",
                 SwitchableTransport(scope),
                 localDeviceId = "guest-one-id",
+                openLink = ::loopbackLink,
             )
             host = hostManager
             guest = firstGuest
 
-            hostManager.startHosting(port = 0, bindHost = "127.0.0.1")
+            hostManager.startLoopback(port = 0, bindHost = "127.0.0.1")
             withTimeout(5_000) { hostManager.status.first { it == ConnectionStatus.Hosting } }
             val payload = withTimeout(5_000) {
                 while (hostManager.pairing.value == null) kotlinx.coroutines.delay(20)
@@ -578,6 +586,7 @@ class ConnectionManagerTest {
                 "guest-two",
                 SwitchableTransport(scope),
                 localDeviceId = "guest-two-id",
+                openLink = ::loopbackLink,
             )
             guest = secondGuest
             secondGuest.joinAt(payload, "127.0.0.1")
@@ -603,6 +612,7 @@ class ConnectionManagerTest {
                 SwitchableTransport(scope),
                 localDeviceId = "host-id",
                 requireApproval = true,
+                openLink = ::loopbackLink,
             )
             // Токен короче 32 символов не считается секретом установки:
             // хост не должен запоминать его в approvedGuestTokens.
@@ -613,11 +623,12 @@ class ConnectionManagerTest {
                 SwitchableTransport(scope),
                 localDeviceId = "guest-id",
                 authToken = "a".repeat(31),
+                openLink = ::loopbackLink,
             )
             host = hostManager
             guest = guestManager
 
-            hostManager.startHosting(port = 0, bindHost = "127.0.0.1")
+            hostManager.startLoopback(port = 0, bindHost = "127.0.0.1")
             withTimeout(5_000) { hostManager.status.first { it == ConnectionStatus.Hosting } }
             val payload = withTimeout(5_000) {
                 while (hostManager.pairing.value == null) kotlinx.coroutines.delay(20)
@@ -658,6 +669,7 @@ class ConnectionManagerTest {
                 SwitchableTransport(scope),
                 localDeviceId = "host-id",
                 requireApproval = true,
+                openLink = ::loopbackLink,
             )
             // Граница условия `length >= 32`: ровно 32 символа — уже секрет
             // установки, хост запоминает его после первого подтверждения.
@@ -668,11 +680,12 @@ class ConnectionManagerTest {
                 SwitchableTransport(scope),
                 localDeviceId = "guest-id",
                 authToken = "b".repeat(32),
+                openLink = ::loopbackLink,
             )
             host = hostManager
             guest = guestManager
 
-            hostManager.startHosting(port = 0, bindHost = "127.0.0.1")
+            hostManager.startLoopback(port = 0, bindHost = "127.0.0.1")
             withTimeout(5_000) { hostManager.status.first { it == ConnectionStatus.Hosting } }
             val payload = withTimeout(5_000) {
                 while (hostManager.pairing.value == null) kotlinx.coroutines.delay(20)
@@ -705,12 +718,12 @@ class ConnectionManagerTest {
     @Test
     fun `host does not disclose its install token to guest`() {
         runBlocking {
-            val hostManager = ConnectionManager(context, scope, "host-pc", SwitchableTransport(scope))
-            val guestManager = ConnectionManager(context, scope, "guest-pc", SwitchableTransport(scope))
+            val hostManager = ConnectionManager(context, scope, "host-pc", SwitchableTransport(scope), openLink = ::loopbackLink)
+            val guestManager = ConnectionManager(context, scope, "guest-pc", SwitchableTransport(scope), openLink = ::loopbackLink)
             host = hostManager
             guest = guestManager
 
-            hostManager.startHosting(port = 0, bindHost = "127.0.0.1")
+            hostManager.startLoopback(port = 0, bindHost = "127.0.0.1")
             withTimeout(5_000) { hostManager.status.first { it == ConnectionStatus.Hosting } }
             val payload = withTimeout(5_000) {
                 while (hostManager.pairing.value == null) kotlinx.coroutines.delay(20)
@@ -739,6 +752,7 @@ class ConnectionManagerTest {
                 SwitchableTransport(scope),
                 localDeviceId = "host-id",
                 requireApproval = true,
+                openLink = ::loopbackLink,
             )
             val guestManager = ConnectionManager(
                 context,
@@ -746,11 +760,12 @@ class ConnectionManagerTest {
                 "guest-pc",
                 SwitchableTransport(scope),
                 localDeviceId = "guest-id",
+                openLink = ::loopbackLink,
             )
             host = hostManager
             guest = guestManager
 
-            hostManager.startHosting(port = 0, bindHost = "127.0.0.1")
+            hostManager.startLoopback(port = 0, bindHost = "127.0.0.1")
             withTimeout(5_000) { hostManager.status.first { it == ConnectionStatus.Hosting } }
             val firstPayload = withTimeout(5_000) {
                 while (hostManager.pairing.value == null) kotlinx.coroutines.delay(20)
@@ -769,7 +784,7 @@ class ConnectionManagerTest {
             // от нового PSK — старое одобрение не действует.
             hostManager.closeRoom()
             withTimeout(5_000) { hostManager.status.first { it == ConnectionStatus.Idle } }
-            hostManager.startHosting(port = 0, bindHost = "127.0.0.1")
+            hostManager.startLoopback(port = 0, bindHost = "127.0.0.1")
             withTimeout(5_000) { hostManager.status.first { it == ConnectionStatus.Hosting } }
             val secondPayload = withTimeout(5_000) {
                 while (hostManager.pairing.value == null) kotlinx.coroutines.delay(20)
@@ -798,6 +813,7 @@ class ConnectionManagerTest {
                 SwitchableTransport(scope),
                 localDeviceId = "host-id",
                 requireApproval = true,
+                openLink = ::loopbackLink,
             )
             val guestManager = ConnectionManager(
                 context,
@@ -805,11 +821,12 @@ class ConnectionManagerTest {
                 "guest-pc",
                 SwitchableTransport(scope),
                 localDeviceId = "guest-id",
+                openLink = ::loopbackLink,
             )
             host = hostManager
             guest = guestManager
 
-            hostManager.startHosting(port = 0, bindHost = "127.0.0.1")
+            hostManager.startLoopback(port = 0, bindHost = "127.0.0.1")
             withTimeout(5_000) { hostManager.status.first { it == ConnectionStatus.Hosting } }
             val firstPayload = withTimeout(5_000) {
                 while (hostManager.pairing.value == null) delay(20)
@@ -827,7 +844,7 @@ class ConnectionManagerTest {
 
             // Возвращаем ту же комнату (тот же PSK и токен гостя): карта
             // одобрений должна быть очищена вместе с прошлым хостингом.
-            hostManager.startHosting(restore = firstPayload, port = 0, bindHost = "127.0.0.1")
+            hostManager.startLoopback(restore = firstPayload, port = 0, bindHost = "127.0.0.1")
             withTimeout(5_000) { hostManager.status.first { it == ConnectionStatus.Hosting } }
             val secondPayload = withTimeout(5_000) {
                 while (hostManager.pairing.value == null) delay(20)
@@ -857,6 +874,7 @@ class ConnectionManagerTest {
                 SwitchableTransport(scope),
                 localDeviceId = "host-id",
                 requireApproval = true,
+                openLink = ::loopbackLink,
             )
             // Две «установки» с одинаковым id устройства: approve привязан
             // к токену, а не к id — чужой токен не должен проскочить.
@@ -867,6 +885,7 @@ class ConnectionManagerTest {
                 SwitchableTransport(scope),
                 localDeviceId = "guest-id",
                 authToken = "a".repeat(32),
+                openLink = ::loopbackLink,
             )
             val secondGuest = ConnectionManager(
                 context,
@@ -875,11 +894,12 @@ class ConnectionManagerTest {
                 SwitchableTransport(scope),
                 localDeviceId = "guest-id",
                 authToken = "b".repeat(32),
+                openLink = ::loopbackLink,
             )
             host = hostManager
             guest = firstGuest
 
-            hostManager.startHosting(port = 0, bindHost = "127.0.0.1")
+            hostManager.startLoopback(port = 0, bindHost = "127.0.0.1")
             withTimeout(5_000) { hostManager.status.first { it == ConnectionStatus.Hosting } }
             val payload = withTimeout(5_000) {
                 while (hostManager.pairing.value == null) kotlinx.coroutines.delay(20)
@@ -916,6 +936,7 @@ class ConnectionManagerTest {
             SwitchableTransport(scope),
             localDeviceId = "first-id",
             authToken = token,
+            openLink = ::loopbackLink,
         )
         val changed = ConnectionManager(
             context,
@@ -924,12 +945,13 @@ class ConnectionManagerTest {
             SwitchableTransport(scope),
             localDeviceId = "second-id",
             authToken = token,
+            openLink = ::loopbackLink,
         )
         host = hostManager
         guest = original
         extraManagers.add(changed)
 
-        hostManager.startHosting(port = 0, bindHost = "127.0.0.1")
+        hostManager.startLoopback(port = 0, bindHost = "127.0.0.1")
         val payload = withTimeout(5_000) { hostManager.pairing.first { it != null } }!!
         original.joinAt(payload, "127.0.0.1")
         withTimeout(5_000) { hostManager.joinRequest.first { it?.peer?.id == "first-id" } }
@@ -981,7 +1003,7 @@ class ConnectionManagerTest {
             scope,
             "Host",
             SwitchableTransport(scope),
-            localAddressEntries = { listOf(LocalAddresses.Entry("wlan0", "127.0.0.1", 32)) },
+            openLink = ::loopbackLink,
         )
         extraManagers += manager
         val payload = restorePayload("Host")
@@ -1051,6 +1073,7 @@ class ConnectionManagerTest {
             "host-pc",
             hostTransport,
             localDeviceId = "host-id",
+            openLink = ::loopbackLink,
         )
         val gate = CountDownLatch(1)
         val attempts = AtomicInteger(0)
@@ -1061,8 +1084,8 @@ class ConnectionManagerTest {
             "guest-pc",
             guestTransport,
             localDeviceId = "guest-id",
-            openLink = { host, port, network ->
-                val link = TcpClient.connect(host, port, network = network)
+            openLink = { payload ->
+                val link = TcpClient.connect("127.0.0.1", payload.port)
                 if (attempts.getAndIncrement() == 0) {
                     GatedLink(link, gate).also { gatedRef.set(it) }
                 } else {
@@ -1104,7 +1127,7 @@ class ConnectionManagerTest {
             stopService = { servicePeer.value = null },
         ).start()
 
-        hostManager.startHosting(port = 0, bindHost = "127.0.0.1")
+        hostManager.startLoopback(port = 0, bindHost = "127.0.0.1")
         withTimeout(5_000) { hostManager.status.first { it == ConnectionStatus.Hosting } }
         val payload = withTimeout(5_000) {
             while (hostManager.pairing.value == null) delay(20)
@@ -1197,6 +1220,7 @@ class ConnectionManagerTest {
             "host-pc",
             hostTransport,
             localDeviceId = "host-id",
+            openLink = ::loopbackLink,
         )
         val guestManager = ConnectionManager(
             context,
@@ -1204,6 +1228,7 @@ class ConnectionManagerTest {
             "guest-pc",
             guestTransport,
             localDeviceId = "guest-id",
+            openLink = ::loopbackLink,
         )
         host = hostManager
         guest = guestManager
@@ -1228,7 +1253,7 @@ class ConnectionManagerTest {
         var staleChannel: SecureChannel? = null
         var staleSession: MessageSession? = null
         try {
-            hostManager.startHosting(port = 0, bindHost = "127.0.0.1")
+            hostManager.startLoopback(port = 0, bindHost = "127.0.0.1")
             // pairing публикуется после bind сокета (см. startHosting),
             // поэтому это настоящий барьер готовности, а не гонка с ним.
             val payload = await { hostManager.pairing.first { it != null } }!!
@@ -1315,6 +1340,7 @@ class ConnectionManagerTest {
                 SwitchableTransport(scope),
                 localDeviceId = "host-id",
                 requireApproval = true,
+                openLink = ::loopbackLink,
             )
             val guest1 = ConnectionManager(
                 context,
@@ -1322,6 +1348,7 @@ class ConnectionManagerTest {
                 "guest-one",
                 SwitchableTransport(scope),
                 localDeviceId = "guest-one-id",
+                openLink = ::loopbackLink,
             )
             val guest2 = ConnectionManager(
                 context,
@@ -1329,13 +1356,14 @@ class ConnectionManagerTest {
                 "guest-two",
                 SwitchableTransport(scope),
                 localDeviceId = "guest-two-id",
+                openLink = ::loopbackLink,
             )
             host = hostManager
             guest = guest1
             extraManagers += guest1
             extraManagers += guest2
 
-            hostManager.startHosting(restore = restorePayload("Host"), bindHost = "127.0.0.1")
+            hostManager.startLoopback(restore = restorePayload("Host"), bindHost = "127.0.0.1")
             withTimeout(10_000) { hostManager.status.first { it == ConnectionStatus.Hosting } }
             val payload = withTimeout(10_000) {
                 while (hostManager.pairing.value == null) delay(20)
@@ -1388,6 +1416,7 @@ class ConnectionManagerTest {
                 SwitchableTransport(scope),
                 localDeviceId = "host-id",
                 requireApproval = true,
+                openLink = ::loopbackLink,
             )
             val guest1 = ConnectionManager(
                 context,
@@ -1395,6 +1424,7 @@ class ConnectionManagerTest {
                 "guest-one",
                 SwitchableTransport(scope),
                 localDeviceId = "guest-one-id",
+                openLink = ::loopbackLink,
             )
             val guest2 = ConnectionManager(
                 context,
@@ -1402,13 +1432,14 @@ class ConnectionManagerTest {
                 "guest-two",
                 SwitchableTransport(scope),
                 localDeviceId = "guest-two-id",
+                openLink = ::loopbackLink,
             )
             host = hostManager
             guest = guest1
             extraManagers += guest1
             extraManagers += guest2
 
-            hostManager.startHosting(restore = restorePayload("Host"), bindHost = "127.0.0.1")
+            hostManager.startLoopback(restore = restorePayload("Host"), bindHost = "127.0.0.1")
             withTimeout(10_000) { hostManager.status.first { it == ConnectionStatus.Hosting } }
             val payload = withTimeout(10_000) {
                 while (hostManager.pairing.value == null) delay(20)
@@ -1448,10 +1479,10 @@ class ConnectionManagerTest {
 
     @Test
     fun `starting a new room right after closeRoom is not cancelled`() = runBlocking {
-        val hostManager = ConnectionManager(context, scope, "host-pc", SwitchableTransport(scope))
+        val hostManager = ConnectionManager(context, scope, "host-pc", SwitchableTransport(scope), openLink = ::loopbackLink)
         host = hostManager
 
-        hostManager.startHosting(port = 0, bindHost = "127.0.0.1")
+        hostManager.startLoopback(port = 0, bindHost = "127.0.0.1")
         withTimeout(5_000) { hostManager.status.first { it == ConnectionStatus.Hosting } }
         val first = withTimeout(5_000) {
             while (hostManager.pairing.value == null) delay(20)
@@ -1462,7 +1493,7 @@ class ConnectionManagerTest {
         // Отложенный disconnect() из closeRoom не должен погасить комнату,
         // созданную сразу после закрытия.
         hostManager.closeRoom()
-        hostManager.startHosting(port = 0, bindHost = "127.0.0.1")
+        hostManager.startLoopback(port = 0, bindHost = "127.0.0.1")
 
         // Старое Hosting не считается: дожидаемся нового pairing и проверяем,
         // что комната жива и не ушла в Idle после отложенного disconnect.
@@ -1487,6 +1518,7 @@ class ConnectionManagerTest {
             "host-pc",
             hostTransport,
             localDeviceId = "host-id",
+            openLink = ::loopbackLink,
         )
         val guestManager = ConnectionManager(
             context,
@@ -1494,6 +1526,7 @@ class ConnectionManagerTest {
             "guest-pc",
             guestTransport,
             localDeviceId = "guest-id",
+            openLink = ::loopbackLink,
         )
         host = hostManager
         guest = guestManager
@@ -1517,7 +1550,7 @@ class ConnectionManagerTest {
         hostChat.switchRoom("room-1")
         guestChat.switchRoom("room-1")
 
-        hostManager.startHosting(port = 0, bindHost = "127.0.0.1")
+        hostManager.startLoopback(port = 0, bindHost = "127.0.0.1")
         withTimeout(5_000) { hostManager.status.first { it == ConnectionStatus.Hosting } }
         val payload = withTimeout(5_000) {
             while (hostManager.pairing.value == null) delay(20)
@@ -1545,6 +1578,7 @@ class ConnectionManagerTest {
             "host-pc",
             hostTransport,
             localDeviceId = "host-id",
+            openLink = ::loopbackLink,
         )
         val guestManager = ConnectionManager(
             context,
@@ -1552,6 +1586,7 @@ class ConnectionManagerTest {
             "guest-pc",
             guestTransport,
             localDeviceId = "guest-id",
+            openLink = ::loopbackLink,
         )
         host = hostManager
         guest = guestManager
@@ -1563,7 +1598,7 @@ class ConnectionManagerTest {
         )
         hostChat.start()
 
-        hostManager.startHosting(port = 0, bindHost = "127.0.0.1")
+        hostManager.startLoopback(port = 0, bindHost = "127.0.0.1")
         withTimeout(5_000) { hostManager.status.first { it == ConnectionStatus.Hosting } }
         val payload = withTimeout(5_000) {
             while (hostManager.pairing.value == null) delay(20)

@@ -178,14 +178,47 @@ class SyncEngineBranchesTest {
         runCurrent()
         assertEquals(anchor, guest.remoteAnchor.value)
         val target = guest.errorMsFor(0L)!!
-        // Small discrepancy stays inside the 120 ms power-save dead zone.
+        // Small discrepancy stays inside the 90 ms power-save dead zone.
         assertNull(guest.correctionFor(target - 50L))
         assertEquals(50L, guest.errorMsFor(target - 50L))
+        for (sign in listOf(-1L, 1L)) {
+            assertNull(guest.correctionFor(target - sign * 89L))
+            for (error in listOf(90L, 100L, 120L)) {
+                val speed = requireNotNull(guest.correctionFor(target - sign * error)?.speed)
+                assertEquals(sign * error.toDouble(), (speed - 1.0) * 4_000, 0.001)
+            }
+            assertEquals(target, guest.correctionFor(target - sign * 121L)?.seekToMs)
+        }
 
         guest.noteLocalChange()
         assertFalse(guest.anchorIsFresh())
         assertNull(guest.correctionFor(target - 50L))
         assertNull(guest.errorMsFor(target - 50L))
+    }
+
+    @Test
+    fun `remote seek consumes only its anchor not a newer host anchor already in transit`() = runTest {
+        var now = 1_000_000_000L
+        val transport = FakeTransport()
+        val engine = engine(transport, now = { now })
+        engine.start()
+        runCurrent()
+        transport.deliver(PlaybackAnchorMessage(1_000L, now, false))
+        runCurrent()
+        assertTrue(engine.anchorIsFresh())
+        now += 1_000_000_000L
+        engine.consumeRemoteAnchor()
+        assertFalse(engine.anchorIsFresh())
+        assertNull(engine.correctionFor(0L))
+
+        // This was published after the first anchor but before the guest applied it.
+        val next = PlaybackAnchorMessage(2_000L, now - 500_000_000L, false)
+        now += 100_000_000L
+        transport.deliver(next)
+        runCurrent()
+        assertEquals(next, engine.remoteAnchor.value)
+        assertTrue(engine.anchorIsFresh())
+        assertEquals(2_000L, engine.correctionFor(0L)?.seekToMs)
     }
 
     @Test
@@ -201,6 +234,10 @@ class SyncEngineBranchesTest {
 
         assertEquals(10_500L, engine.errorMsFor(0L))
         assertEquals(10_500L, engine.correctionFor(0L)?.seekToMs)
+        for (invalid in listOf(-1L, Long.MIN_VALUE, Long.MAX_VALUE, MAX_POSITION_MS + 1)) {
+            assertNull(engine.correctionFor(invalid))
+            assertNull(engine.errorMsFor(invalid))
+        }
 
         engine.invalidateRemoteAnchor()
         assertNull(engine.remoteAnchor.value)

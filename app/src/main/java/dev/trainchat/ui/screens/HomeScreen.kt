@@ -60,7 +60,6 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import dev.trainchat.R
 import dev.trainchat.connect.ConnectionStatus
 import dev.trainchat.media.MovieSelectionStore
-import dev.trainchat.ui.components.LocalNetworkHint
 import dev.trainchat.ui.components.TcSectionHeader
 import dev.trainchat.ui.components.connectionPresentation
 import dev.trainchat.ui.state.HomeStateHolder
@@ -115,7 +114,6 @@ fun HomeScreen(
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    LocalNetworkHint()
                 }
             }
         }

@@ -18,7 +18,7 @@ class ChatSessionBoundaryTest {
         // Хост: Connected (гость A) → гость ушёл → Hosting → Connected (гость B).
         // Сообщения, не ушедшие гостю A, не должны достаться гостю B.
         assertEquals(700L, ChatSessionBoundary.next(100L, ConnectionStatus.Hosting, 700L))
-        assertEquals(700L, ChatSessionBoundary.next(100L, ConnectionStatus.StartingHotspot, 700L))
+        assertEquals(700L, ChatSessionBoundary.next(100L, ConnectionStatus.StartingBle, 700L))
     }
 
     @Test

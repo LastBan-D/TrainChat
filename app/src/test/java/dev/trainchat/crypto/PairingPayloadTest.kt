@@ -30,6 +30,15 @@ class PairingPayloadTest {
     }
 
     @Test
+    fun `room code parsing rejects oversized input before splitting fields`() {
+        val raw = payload().encode()
+        val limit = PairingPayload.MAX_ENCODED_CHARS
+        assertEquals(payload(), PairingPayload.decode(raw.padEnd(limit)))
+        assertThrows(IllegalArgumentException::class.java) { PairingPayload.decode(raw.padEnd(limit + 1)) }
+        assertThrows(IllegalArgumentException::class.java) { PairingPayload.decode("|".repeat(limit + 1)) }
+    }
+
+    @Test
     fun `v5 round trip carries host signing key`() {
         val hostKey = SoftwareDeviceIdentity.publicKeyBase64()
         val original = payload().copy(hostSigningKey = hostKey)

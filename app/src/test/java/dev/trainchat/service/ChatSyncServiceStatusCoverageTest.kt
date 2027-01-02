@@ -21,7 +21,7 @@ import org.robolectric.annotation.Config
 class ChatSyncServiceStatusCoverageTest {
 
     private val expectedTexts = mapOf(
-        ConnectionStatus.StartingHotspot to dev.trainchat.R.string.service_status_starting_hotspot,
+        ConnectionStatus.StartingBle to dev.trainchat.R.string.service_status_starting_ble,
         ConnectionStatus.Hosting to dev.trainchat.R.string.service_status_hosting,
         ConnectionStatus.Searching to dev.trainchat.R.string.service_status_searching,
         ConnectionStatus.Connecting to dev.trainchat.R.string.service_status_connecting,
@@ -134,6 +134,27 @@ class ChatSyncServiceStatusCoverageTest {
         val controller = Robolectric.buildService(ChatSyncService::class.java).create()
         assertEquals(null, controller.get().onBind(null))
         controller.destroy()
+    }
+
+    @Test
+    fun `radio probes can stop before promotion while established rooms request foreground startup`() {
+        val calls = mutableListOf<String>()
+        val context = object : android.content.ContextWrapper(ApplicationProvider.getApplicationContext()) {
+            override fun startService(service: Intent): android.content.ComponentName? {
+                calls += "probe"
+                return service.component
+            }
+
+            override fun startForegroundService(service: Intent): android.content.ComponentName? {
+                calls += "foreground"
+                return service.component
+            }
+        }
+        ChatSyncService.start(context, ConnectionStatus.StartingBle)
+        ChatSyncService.start(context, ConnectionStatus.Searching)
+        ChatSyncService.start(context, ConnectionStatus.Hosting)
+        ChatSyncService.start(context, ConnectionStatus.Connected)
+        assertEquals(listOf("probe", "probe", "foreground", "foreground"), calls)
     }
 
     @Test

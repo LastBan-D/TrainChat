@@ -4,7 +4,6 @@ import android.content.Context
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -35,63 +34,6 @@ class JoinComponentsBranchesTest {
 
     private fun str(id: Int) = ApplicationProvider.getApplicationContext<Context>().getString(id)
     private val psk = Base64.getEncoder().encodeToString(ByteArray(32) { 3 })
-
-    @Test
-    fun `manual address form enables join for valid address on shared network`() {
-        var joined = false
-        compose.setContent {
-            TrainChatTheme {
-                ManualAddressForm(
-                    manualIp = "192.168.1.10",
-                    manualAddressAllowed = true,
-                    hasPayload = true,
-                    modifier = Modifier,
-                    onChange = {},
-                    onJoin = { joined = true },
-                )
-            }
-        }
-        compose.onNodeWithText(str(R.string.join_by_address)).assertIsEnabled()
-        compose.onNodeWithText(str(R.string.join_by_address)).performClick()
-        assertTrue("valid address must enable join", joined)
-        compose.onNodeWithText(str(R.string.join_address_hint_shared)).assertIsDisplayed()
-    }
-
-    @Test
-    fun `manual address form rejects invalid address`() {
-        compose.setContent {
-            TrainChatTheme {
-                ManualAddressForm(
-                    manualIp = "bad host!",
-                    manualAddressAllowed = true,
-                    hasPayload = true,
-                    modifier = Modifier,
-                    onChange = {},
-                    onJoin = {},
-                )
-            }
-        }
-        compose.onNodeWithText(str(R.string.join_invalid_address)).assertIsDisplayed()
-        compose.onNodeWithText(str(R.string.join_by_address)).assertIsNotEnabled()
-    }
-
-    @Test
-    fun `manual address form disables join in hotspot mode`() {
-        compose.setContent {
-            TrainChatTheme {
-                ManualAddressForm(
-                    manualIp = "192.168.1.10",
-                    manualAddressAllowed = false,
-                    hasPayload = true,
-                    modifier = Modifier,
-                    onChange = {},
-                    onJoin = {},
-                )
-            }
-        }
-        compose.onNodeWithText(str(R.string.join_address_hint_hotspot)).assertIsDisplayed()
-        compose.onNodeWithText(str(R.string.join_by_address)).assertIsNotEnabled()
-    }
 
     @Test
     fun `room code form enables join only for non blank code`() {
@@ -150,15 +92,9 @@ class JoinComponentsBranchesTest {
     }
 
     @Test
-    fun `JoinNetworkLabel distinguishes hotspot and shared wifi`() {
-        compose.setContent { TrainChatTheme { JoinNetworkLabel(hasWifi = true) } }
-        compose.onNodeWithText(str(R.string.join_hotspot_room)).assertIsDisplayed()
-    }
-
-    @Test
-    fun `JoinNetworkLabel shows shared wifi hint`() {
-        compose.setContent { TrainChatTheme { JoinNetworkLabel(hasWifi = false) } }
-        compose.onNodeWithText(str(R.string.join_shared_wifi)).assertIsDisplayed()
+    fun `JoinNetworkLabel shows BLE hint`() {
+        compose.setContent { TrainChatTheme { JoinNetworkLabel() } }
+        compose.onNodeWithText(str(R.string.join_ble_transport)).assertIsDisplayed()
     }
 
     @Test

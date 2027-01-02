@@ -4,7 +4,7 @@ package dev.trainchat.transport
  * Канал обмена кадрами между двумя устройствами.
  *
  * Единственная точка, где код знает про способ доставки. Реализации:
- * - TcpLink — реальный канал по Wi-Fi;
+ * - BleLink — канал Bluetooth LE;
  * - пара в памяти для тестов без телефонов.
  */
 interface Link : FrameChannel {

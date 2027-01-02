@@ -149,12 +149,13 @@ class NotificationStaleReplyTest {
     }
 
     private suspend fun openRoom(connectGuest: Boolean = false): TestRoom {
+        val fixture = NotificationRoom()
         withContext(Dispatchers.Main) {
             guest?.disconnect()
             guestScope?.cancel()
             guest = null
             guestScope = null
-            appGraph.connection.startHosting(port = 0, bindHost = "127.0.0.1")
+            fixture.host()
         }
         val payload = withTimeoutOrNull(15_000) { appGraph.connection.pairing.first { it != null } }
         check(payload != null) { "Test room was not created" }
@@ -166,14 +167,14 @@ class NotificationStaleReplyTest {
             appGraph.chat.switchRoom(room)
             appGraph.chat.activateRoom()
         }
-        if (connectGuest) connectLoopbackGuest(payload)
+        if (connectGuest) connectLoopbackGuest(payload, fixture)
         withTimeout(10_000) {
             while (appGraph.chat.send("fixture ready") == null) delay(50)
         }
         return TestRoom(room, sessionId)
     }
 
-    private suspend fun connectLoopbackGuest(payload: PairingPayload) {
+    private suspend fun connectLoopbackGuest(payload: PairingPayload, fixture: NotificationRoom) {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val manager = ConnectionManager(
             context = context,
@@ -181,10 +182,11 @@ class NotificationStaleReplyTest {
             deviceName = "Loopback guest",
             transport = SwitchableTransport(scope),
             localDeviceId = "loopback-guest",
+            openLink = { fixture.guest() },
         )
         guestScope = scope
         guest = manager
-        withContext(Dispatchers.Main) { manager.joinAt(payload, "127.0.0.1") }
+        withContext(Dispatchers.Main) { manager.join(payload) }
         withTimeout(20_000) {
             while (appGraph.connection.status.value != ConnectionStatus.Connected) {
                 check(manager.status.value != ConnectionStatus.Failed) {
@@ -212,17 +214,21 @@ class NotificationStaleReplyTest {
             check(System.nanoTime() < deadline) { "Previous notification was not cleared" }
             Thread.sleep(25)
         }
-        ChatNotifier.show(
-            context,
-            appGraph.chat.messages.value.ifEmpty {
-                listOf(ChatMessage("fixture", "fixture", 1L, false, MessageStatus.Delivered))
-            },
-            "Peer",
-            roomId = room,
-            processToken = token,
-            sessionInstanceId = sessionId,
-        )
-        repeat(40) {
+        // The setup send is outgoing. A reply notification needs its own incoming ID
+        // so completion of the setup send cannot cancel it as an empty conversation.
+        instrumentation.waitForIdleSync()
+        val incoming = ChatMessage("incoming-$room", "fixture", System.currentTimeMillis(), false, MessageStatus.Delivered)
+        check(
+            ChatNotifier.show(
+                context,
+                listOf(incoming),
+                "Peer",
+                roomId = room,
+                processToken = token,
+                sessionInstanceId = sessionId,
+            ),
+        ) { "Notification permission or message channel unavailable" }
+        repeat(100) {
             val actions = manager.activeNotifications.firstOrNull { it.id == 1001 }?.notification?.actions
             if (actions != null && actions.size == 1) {
                 return actions[0].actionIntent

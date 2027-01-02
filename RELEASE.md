@@ -1,5 +1,14 @@
 # TrainChat release procedure
 
+## BLE branch scope
+
+The BLE work in PR #24 is experimental. The versioned checklist below was written for the original release line. Keep all existing release gates. A CI APK signed with a temporary key is unsuitable for a production upgrade.
+
+- Separate [paired emulator evidence](docs/ble-emulators.md) from independent instrumentation jobs and [hardware measurements](docs/ble-checks.md).
+- For migration, create history using the baseline transport. Preserve both installations, upgrade both with matching production signatures and verify history after reopening and restarting. Use shared Wi-Fi only for a baseline that needs it.
+- A Wi-Fi-only peer cannot exchange messages with a BLE-only peer. Record such mixed-version requirements as blocked and resolve the acceptance policy before release. Never substitute a different test result for a required row.
+- Verify the merged permissions with [the APK verifier](.github/scripts/verify-release-apk.sh) and review [Bluetooth privacy](docs/privacy/ble.md) against the final artifact.
+
 ## Current release checklist
 
 Current candidate: **TrainChat 2.4.5 (versionCode 43)**. The latest published stable version is [2.4.4 (42)](https://github.com/LastBan-D/TrainChat/releases/tag/v2.4.4). Release from a clean PR merge to protected `master`; do not push directly to `master` or disable branch protection.
@@ -73,7 +82,7 @@ Check the following:
 - instrumentation on API 31 and API 36, process-death smoke, release smoke, and upgrade over the previous release — in CI and/or locally on AVDs. **Device-evidence caveat (2026-12-24):** the latest device probes for the current 2.4.2 candidate were collected on earlier commits, not on the final integrated HEAD; the local READY confirmation relies on JVM, Python and static checks. Repeat the device checks on the final tag commit before claiming device evidence for that SHA; they remain required for the 2.4.2 release decision unless the owner records an explicit limitation;
 - the debug storage/migration instrumentation (`LargeHistoryMeasurementTest`) reports both status payloads (`trainchat_l01_history` and `trainchat_l01_migration`) for each API and passes `tools/acceptance_policy.json`; `check_l01_instrumentation.py --api` accepts only `31` or `36`, and `--verify` rechecks the written provenance JSON (`source_commit`, `log_sha256`, `log_bytes`) against the raw log;
 - record the build record file from the clean checkout (future releases only; not required for 2.4.2); release artifacts and debug fixtures must come from that identical source commit. For future releases, the pre-tag manifest command recomputes the acceptance verdict and rejects mismatched source, version, certificate, APK/AAB/mapping bytes or debug artifact identities;
-- verify the APK with the script (v3, `CN=TrainChat` and certificate SHA-256, `versionCode`/`versionName`, `minSdk=31`, not debuggable, not profileable, `allowBackup=false`, targetSdk 36, 17 Android permissions including the Media3 `WAKE_LOCK` permission and one app signature permission, SHA-256 and size):
+- verify the APK with the script (v3, `CN=TrainChat` and certificate SHA-256, `versionCode`/`versionName`, `minSdk=31`, not debuggable, not profileable, `allowBackup=false`, targetSdk 36, 14 Android permissions for the BLE candidate including `ACCESS_NETWORK_STATE` and Media3 `WAKE_LOCK` and one app signature permission, SHA-256 and size):
 
 ```powershell
 & "$env:ProgramFiles\Git\bin\bash.exe" .github/scripts/verify-release-apk.sh $buildOutputs/apk/release/app-release.apk `
@@ -89,7 +98,7 @@ Check the following:
 **2.4.2 exception (R-03 excluded by owner decision 2026-12-23):** the signed acceptance matrix, build record and manifest below are not part of 2.4.2 release scope. The upgrade/matrix/soak commands in this section remain the acceptance path for future releases and are optional local verification for 2.4.2. For the 2.4.2 tag, build the release APK/AAB on the clean verified commit and use the [2.4.2-only tag procedure](#242-only-tag-procedure-r-03-excluded-owner-decision-2026-12-23).
 
 - Before tagging, prepare `docs/releases/<version>.md`, a `CHANGELOG.md` entry, and the status in `PLAN.md`/`README.md`. Repeat checks on the final commit.
-- Prepare an English-language API 31/36 AVD pair on shared emulated Wi-Fi and set `$hostSerial` and `$guestSerial` from `adb devices -l`. Start each upgrade order, the legacy migration and the signed matrix from fresh AVD state. Use [the setup instructions](SETUP.md#release-acceptance-environment) for test fixtures and emulator preparation.
+- Prepare an English-language API 31/36 AVD pair (shared emulated Wi-Fi only for older Wi-Fi baselines) and set `$hostSerial` and `$guestSerial` from `adb devices -l`. Start each upgrade order, the legacy migration and the signed matrix from fresh AVD state. Use [the setup instructions](SETUP.md#release-acceptance-environment) for test fixtures and emulator preparation.
 - Resolve `$adb` to the Platform Tools executable from the SDK in `local.properties`. Keep the resolved path and emulator revisions in the run record.
 - Place the published APKs in `dist` as `TrainChat-2.4.1-release.apk` and `TrainChat-2.3.3-release.apk`. Use the same signed candidate for all upgrade and matrix runs. Set `$photo` to the synthetic image path and `$video` and `$differentVideo` to the two video fixture paths.
 

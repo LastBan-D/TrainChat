@@ -70,13 +70,9 @@ internal fun JoinConnectedCard(
 
 /** Пояснение, в какой сети работает комната из последнего QR. */
 @Composable
-internal fun JoinNetworkLabel(hasWifi: Boolean) {
+internal fun JoinNetworkLabel() {
     Text(
-        text = if (hasWifi) {
-            stringResource(R.string.join_hotspot_room)
-        } else {
-            stringResource(R.string.join_shared_wifi)
-        },
+        text = stringResource(R.string.join_ble_transport),
         style = MaterialTheme.typography.labelMedium,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         textAlign = TextAlign.Center,
@@ -97,7 +93,7 @@ internal fun JoinConnecting(status: ConnectionStatus) {
         modifier = Modifier.fillMaxWidth(),
     )
     Text(
-        text = stringResource(R.string.join_wifi_prompt),
+        text = stringResource(R.string.join_ble_prompt),
         style = MaterialTheme.typography.bodyMedium,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         textAlign = TextAlign.Center,

@@ -42,7 +42,7 @@ object FrameCodec {
 class FrameReader(private val input: InputStream) {
 
     /** @return payload кадра либо `null`, если поток штатно закрыт на границе кадра. */
-    fun readFrame(): ByteArray? {
+    fun readFrame(onHeader: ((Int) -> Unit)? = null): ByteArray? {
         val first = input.read()
         if (first < 0) return null
 
@@ -50,6 +50,7 @@ class FrameReader(private val input: InputStream) {
         if (second < 0) throw EOFException("stream ended inside frame header")
 
         val length = (first shl 8) or second
+        onHeader?.invoke(length)
         val payload = ByteArray(length)
         var offset = 0
         while (offset < length) {

@@ -262,13 +262,13 @@ class ChatReactionAndHistoryTest {
         repository.sendImage(base64, caption = "подпись")
 
         val wire = transport.sent.filterIsInstance<ChatMessageWire>().single()
-        assertEquals("100000 / 40000 = 3 кадра", 3, wire.imageChunks)
+        assertEquals("100000 / 8000 rounds up to 13 frames", 13, wire.imageChunks)
 
         val chunks = transport.sent.filterIsInstance<ChatImageChunk>()
-        assertEquals(3, chunks.size)
+        assertEquals(13, chunks.size)
         assertTrue(
             "кадр не больше лимита",
-            chunks.all { it.data.length <= ChatRepository.IMAGE_CHUNK_BYTES },
+            chunks.all { it.data.toByteArray().size <= ChatRepository.IMAGE_SEND_CHUNK_BYTES },
         )
         assertEquals("фото собирается обратно без потерь", base64, chunks.joinToString("") { it.data })
     }
@@ -291,10 +291,10 @@ class ChatReactionAndHistoryTest {
         repository.sendImage(payload)
 
         val chunks = transport.sent.filterIsInstance<ChatImageChunk>()
-        assertEquals("60_000 байт / 40_000 = 2 кадра", 2, chunks.size)
+        assertEquals("60_000 UTF-8 bytes / 8_000 rounds up to 8 frames", 8, chunks.size)
         assertTrue(
             "кадр не больше лимита в байтах",
-            chunks.all { it.data.length <= ChatRepository.IMAGE_CHUNK_BYTES },
+            chunks.all { it.data.toByteArray().size <= ChatRepository.IMAGE_SEND_CHUNK_BYTES },
         )
         assertEquals(payload, chunks.joinToString("") { it.data })
     }

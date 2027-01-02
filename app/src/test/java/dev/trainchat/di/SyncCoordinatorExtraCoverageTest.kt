@@ -111,8 +111,7 @@ class SyncCoordinatorExtraCoverageTest {
             identity = SoftwareDeviceIdentity,
             localMedia = { MovieSelectionStore.info.value },
             requireApproval = false,
-            openLink = { _, _, _ -> kotlinx.coroutines.awaitCancellation() },
-            localAddressEntries = { emptyList() },
+            openLink = { _ -> kotlinx.coroutines.awaitCancellation() },
             sessionHistory = SessionHistory.None,
         )
         if (host) {

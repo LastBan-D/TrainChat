@@ -7,6 +7,8 @@ import kotlin.coroutines.CoroutineContext
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
@@ -273,6 +275,99 @@ class MessageSessionTest {
         assertEquals(7L, pong.nonce)
         assertEquals(1_234L, pong.receivedAtNanos)
         assertEquals(1_234L, pong.sentAtNanos)
+    }
+
+    @Test
+    fun `bulk receipts match the probe nonce and cancellation releases the slot`() = runTest {
+        val pair = FakeLinkPair.create()
+        val session = MessageSession(
+            channel = pair.a,
+            local = DeviceInfo(Role.HOST, "Host"),
+            scope = backgroundScope,
+            handshakeTimeout = 60.seconds,
+            workDispatcher = UnconfinedTestDispatcher(testScheduler),
+        )
+        session.start()
+        runCurrent()
+        val chunk = ChatImageChunk("photo", 0, 1, "AAAA")
+        val receipt = session.sendBulkChunk(chunk)
+        assertTrue(MessageCodec.decode(pair.b.incoming.first()) is Hello)
+        assertEquals(chunk, MessageCodec.decode(pair.b.incoming.first()))
+        assertEquals(receipt.nonce, (MessageCodec.decode(pair.b.incoming.first()) as Ping).nonce)
+
+        val waiting = async { session.awaitBulkReceipt(receipt) }
+        pair.b.send(MessageCodec.encode(Pong(receipt.nonce - 1, 0, 0)))
+        runCurrent()
+        assertFalse(waiting.isCompleted)
+        val heartbeat = Pong(Long.MIN_VALUE + 1, 0, 0)
+        val heartbeatObserved = async { session.messages.first { it == heartbeat } }
+        runCurrent()
+        pair.b.send(MessageCodec.encode(heartbeat))
+        assertEquals(heartbeat, heartbeatObserved.await())
+        assertFalse(waiting.isCompleted)
+
+        val matching = Pong(receipt.nonce, 0, 0)
+        val receiptObserved = async { session.messages.first { it == matching } }
+        runCurrent()
+        pair.b.send(MessageCodec.encode(matching))
+        waiting.await()
+        assertEquals(matching, receiptObserved.await())
+
+        val second = session.sendBulkChunk(chunk)
+        val cancelled = async { session.awaitBulkReceipt(second) }
+        runCurrent()
+        cancelled.cancelAndJoin()
+        val third = session.sendBulkChunk(chunk)
+        val timeout = async { runCatching { session.awaitBulkReceipt(third) } }
+        advanceTimeBy(15_000L)
+        runCurrent()
+        assertTrue(timeout.await().exceptionOrNull() is java.io.IOException)
+        val fourth = session.sendBulkChunk(chunk)
+        val closed = async { runCatching { session.awaitBulkReceipt(fourth) } }
+        runCurrent()
+        session.close()
+        assertTrue(closed.await().exceptionOrNull() is java.io.IOException)
+    }
+
+    @Test
+    fun `a missing bulk receipt fails a ready session for reconnect`() = runTest {
+        val pair = FakeLinkPair.create()
+        val host = MessageSession(
+            channel = pair.a,
+            local = DeviceInfo(Role.HOST, "Host"),
+            scope = backgroundScope,
+            workDispatcher = UnconfinedTestDispatcher(testScheduler),
+        )
+        val guestChannel = object : FrameChannel by pair.b {
+            override suspend fun send(payload: ByteArray) {
+                if (MessageCodec.decode(payload) !is Pong) pair.b.send(payload)
+            }
+        }
+        val guest = MessageSession(
+            channel = guestChannel,
+            local = DeviceInfo(Role.GUEST, "Guest"),
+            scope = backgroundScope,
+            workDispatcher = UnconfinedTestDispatcher(testScheduler),
+        )
+        host.start()
+        guest.start()
+        runCurrent()
+        assertEquals(MessageSessionState.Ready, host.state.value)
+        assertEquals(MessageSessionState.Ready, guest.state.value)
+
+        val receipt = host.sendBulkChunk(ChatImageChunk("photo", 0, 1, "AAAA"))
+        val waiting = async { runCatching { host.awaitBulkReceipt(receipt) } }
+        advanceTimeBy(14_999L)
+        runCurrent()
+        assertEquals(MessageSessionState.Ready, host.state.value)
+        assertFalse(waiting.isCompleted)
+        advanceTimeBy(1L)
+        runCurrent()
+        assertTrue(waiting.await().exceptionOrNull() is java.io.IOException)
+        assertEquals(MessageSessionState.Failed, host.state.value)
+        assertNull(host.peerClosed.value)
+        host.close()
+        guest.close()
     }
 
     @Test

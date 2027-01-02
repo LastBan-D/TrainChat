@@ -66,7 +66,9 @@ class FrameCodecTest {
     fun `truncated frame is an error`() {
         val reader = FrameReader(ByteArrayInputStream(byteArrayOf(0, 5, 1, 2)))
 
-        assertThrows(EOFException::class.java) { reader.readFrame() }
+        val headers = mutableListOf<Int>()
+        assertThrows(EOFException::class.java) { reader.readFrame { headers.add(it) } }
+        assertEquals(listOf(5), headers)
     }
 
     @Test

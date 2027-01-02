@@ -35,7 +35,6 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import dev.trainchat.R
 import dev.trainchat.di.appGraph
-import dev.trainchat.di.localInterfaceCount as readLocalInterfaceCount
 import dev.trainchat.di.uiAudioOffsetMs
 import dev.trainchat.diag.DiagnosticsLog
 import dev.trainchat.ui.components.connectionPresentation
@@ -49,7 +48,6 @@ fun DiagnosticsScreen(onBack: () -> Unit) {
     val error by appGraph.connection.error.collectAsState()
     val messages by appGraph.chat.messages.collectAsState()
     val unread by appGraph.chat.unread.collectAsState()
-    var localInterfaceCount by remember { mutableIntStateOf(0) }
 
     var offsetMs by remember { mutableStateOf<Long?>(null) }
     var samples by remember { mutableIntStateOf(0) }
@@ -63,19 +61,6 @@ fun DiagnosticsScreen(onBack: () -> Unit) {
                 offsetMs = appGraph.sync.offsetMs()
                 samples = appGraph.sync.sampleCount()
                 delay(1_000)
-            }
-        }
-    }
-
-    // Перечисление NetworkInterface — блокирующий IO. Раньше оно звалось на
-    // Main раз в секунду вместе с обновлением метрик; вынесли в IO и
-    // уменьшили частоту до 5 с: адреса меняются редко, а экран перестал
-    // подтормаживать.
-    LaunchedEffect(lifecycle) {
-        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            while (true) {
-                localInterfaceCount = readLocalInterfaceCount()
-                delay(5_000)
             }
         }
     }
@@ -109,7 +94,7 @@ fun DiagnosticsScreen(onBack: () -> Unit) {
                     stringResource(R.string.diag_row_role) to stringResource(
                         if (appGraph.connection.isHost) R.string.diag_role_host else R.string.diag_role_guest,
                     ),
-                    stringResource(R.string.diag_row_addresses) to stringResource(R.string.diag_network_count, localInterfaceCount),
+                    stringResource(R.string.diag_transport) to stringResource(R.string.join_ble_transport),
                     stringResource(R.string.diag_row_error) to (error ?: "—"),
                 ),
             )

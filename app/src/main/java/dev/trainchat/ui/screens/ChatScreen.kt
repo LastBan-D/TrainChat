@@ -380,13 +380,15 @@ private fun ChatEditor.rememberPhotoPicker(hasNewer: Boolean): () -> Unit {
     val photoPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.PickVisualMedia(),
     ) { uri ->
-        if (uri != null && editingId == null && !submitInFlight) {
+        if (uri != null && editingId == null && !submitInFlight && !photoInFlight) {
             val room = photoRoom
             // The user can type the next message while the image is being compressed.
             val caption = draft
             val replyId = replyToId
             submitInFlight = true
+            photoInFlight = true
             scope.launch {
+                var preparing = true
                 try {
                     val encoded = try {
                         withContext(Dispatchers.IO) {
@@ -399,12 +401,20 @@ private fun ChatEditor.rememberPhotoPicker(hasNewer: Boolean): () -> Unit {
                     }
                     if (editingId != null || photoRoom != room || room != repository.historyRoom.value) return@launch
                     if (encoded != null && repository.isChatReady()) {
-                        val sent = repository.sendImage(encoded, caption = caption, replyTo = replyId)
+                        // The caption belongs to this photo, not to the next text.
+                        // Release the text editor while the photo is on the wire.
+                        if (draft == caption) draft = ""
+                        if (replyToId == replyId) replyToId = null
+                        preparing = false
+                        submitInFlight = false
+                        val sent = repository.sendImageFromEditor(encoded, caption = caption, replyTo = replyId)
                         if (sent == null) {
+                            if (photoRoom == room && room == repository.historyRoom.value && draft.isEmpty() && !submitInFlight) {
+                                draft = caption
+                                if (replyToId == null) replyToId = replyId
+                            }
                             snackbarHostState.showSnackbar(sendFailedText)
                         } else {
-                            if (draft == caption) draft = ""
-                            if (replyToId == replyId) replyToId = null
                             followBottom = true
                             if (hasNewer) repository.openRecentHistory()
                         }
@@ -414,7 +424,8 @@ private fun ChatEditor.rememberPhotoPicker(hasNewer: Boolean): () -> Unit {
                         snackbarHostState.showSnackbar(sendFailedText)
                     }
                 } finally {
-                    submitInFlight = false
+                    if (preparing) submitInFlight = false
+                    photoInFlight = false
                 }
             }
         }
@@ -481,7 +492,7 @@ private fun ChatEditor.ChatInput(historyVisible: Boolean, hasNewer: Boolean, byI
             verticalAlignment = Alignment.CenterVertically,
         ) {
             IconButton(
-                enabled = historyVisible && editingId == null && !submitInFlight,
+                enabled = historyVisible && editingId == null && !submitInFlight && !photoInFlight,
                 onClick = {
                     pickPhoto()
                 },

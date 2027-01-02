@@ -1,9 +1,6 @@
 package dev.trainchat.connect
 
 import android.content.Context
-import android.net.ConnectivityManager
-import android.net.Network
-import android.net.NetworkCapabilities
 import androidx.annotation.VisibleForTesting
 import dev.trainchat.R
 import dev.trainchat.chat.ConnectionTransport
@@ -12,13 +9,10 @@ import dev.trainchat.crypto.PairingPayload
 import dev.trainchat.crypto.SecureChannel
 import dev.trainchat.crypto.SoftwareDeviceIdentity
 import dev.trainchat.diag.DiagnosticsLog
-import dev.trainchat.net.LocalAddresses
-import dev.trainchat.net.TcpClient
-import dev.trainchat.net.TcpServer
-import dev.trainchat.net.WifiConnector
-import dev.trainchat.net.WifiErrorKind
-import dev.trainchat.net.WifiHotspotController
-import dev.trainchat.net.WifiSetupException
+import dev.trainchat.net.BleServer
+import dev.trainchat.net.BleUnavailable
+import dev.trainchat.net.RoomListener
+import dev.trainchat.net.connectBle
 import dev.trainchat.proto.Bye
 import dev.trainchat.proto.CloseReason
 import dev.trainchat.proto.DeviceInfo
@@ -35,6 +29,7 @@ import dev.trainchat.util.bestEffort
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -47,7 +42,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
- * Подключение по локальной сети с бесконечным переподключением.
+ * Подключение по Bluetooth LE с бесконечным переподключением.
  *
  * Хост слушает, гость ищет и подключается; при обрыве обе стороны уходят
  * в `Reconnecting` и повторяют с backoff 1/2/4/8 секунд, пока пользователь
@@ -69,14 +64,9 @@ class ConnectionManager(
      * новый на каждый менеджер).
      */
     authToken: String = "",
-    /**
-     * Как гость открывает TCP-соединение. Шов для тестов: позволяет
-     * задержать рукопожатие старой попытки, не меняя продовый путь.
-     */
-    private val openLink: suspend (host: String, port: Int, network: Network?) -> Link = { host, port, network ->
-        TcpClient.connect(host, port, network = network)
+    private val openLink: suspend (PairingPayload) -> Link = { payload ->
+        connectBle(context.applicationContext, dev.trainchat.crypto.RoomId.signingIdOfPsk(payload.psk()))
     },
-    private val localAddressEntries: () -> List<LocalAddresses.Entry> = LocalAddresses::entries,
     private val sessionHistory: SessionHistory = SessionHistory.None,
 ) : ConnectionStateView {
 
@@ -84,8 +74,6 @@ class ConnectionManager(
 
     private val authTokens = ConnectionAuthTokens(authToken)
     private val backoff = BackoffPolicy()
-    private val hotspot = WifiHotspotController(appContext)
-    private val wifiConnector = WifiConnector(appContext)
     private val approvalMutex = Mutex()
     private val peerApproval = PeerApproval()
     private val sessionHandshake = SessionHandshake(scope, identity)
@@ -94,7 +82,7 @@ class ConnectionManager(
     private var closeJob: Job? = null
     private var secure: SecureChannel? = null
     private var messages: MessageSession? = null
-    private var tcpServer: TcpServer? = null
+    private var bleServer: RoomListener? = null
 
     /** Сессии гостей на хосте: при закрытии комнаты их нужно отменить. */
     private val peerJobs = java.util.Collections.synchronizedSet(mutableSetOf<Job>())
@@ -104,17 +92,6 @@ class ConnectionManager(
      * занимал бы все слоты и комната была бы недоступна легальным гостям.
      */
     private val preAuthLimiter = PreAuthLimiter()
-    private val hostServer = HostServer(
-        scope,
-        deviceName,
-        hotspot,
-        localAddressEntries,
-        backoff,
-        peerJobs,
-        preAuthLimiter,
-        identity::publicKeyBase64,
-        ::wifiInterfaceNames,
-    )
 
     // Одобрение действует в пределах текущего хостинга.
     @Volatile
@@ -165,9 +142,6 @@ class ConnectionManager(
 
     val joinRequest: StateFlow<JoinRequest?> = peerApproval.current
 
-    private val _localAddresses = MutableStateFlow<List<String>>(emptyList())
-    val localAddresses: StateFlow<List<String>> = _localAddresses.asStateFlow()
-
     override val participants: StateFlow<List<Participant>>
         get() = transport.participants
 
@@ -199,33 +173,17 @@ class ConnectionManager(
     override val localParticipantId: String
         get() = localDeviceId
 
-    /**
-     * @param createHotspot true — поднять LocalOnlyHotspot и положить SSID/пароль
-     *        в QR; false — работать в уже существующей общей сети.
-     */
-    /**
-     * @param port конкретный порт вместо стандартного; 0 — эфемерный:
-     *        ОС назначает порт при bind, в payload уходит фактический.
-     * @param bindHost адрес комнаты для слушающего сокета; null — определить
-     *        по интерфейсам (в тестах передаётся 127.0.0.1).
-     */
-    fun startHosting(
-        createHotspot: Boolean = false,
-        restore: PairingPayload? = null,
-        port: Int? = null,
-        bindHost: String? = null,
-    ) {
+    fun startHosting(restore: PairingPayload? = null) = startRoom(restore) { BleServer(appContext) }
+
+    internal fun startRoom(restore: PairingPayload?, newListener: () -> RoomListener) {
+        val hostServer = HostServer(scope, deviceName, newListener, peerJobs, preAuthLimiter, identity::publicKeyBase64)
         reset()
         _sessionInstanceId.value = java.util.UUID.randomUUID().toString()
         roleOfSession = Role.HOST
         val attemptGeneration = generation
         job = scope.launch {
-            val attempt = coroutineContext[kotlinx.coroutines.Job]
             hostServer.run(
-                createHotspot,
                 restore,
-                port,
-                bindHost,
                 object : HostServer.Lifecycle {
                     override fun isCurrent(): Boolean = attemptGeneration == generation
 
@@ -233,28 +191,18 @@ class ConnectionManager(
                         _status.value = status
                     }
 
-                    override fun addresses(addresses: List<String>) {
-                        _localAddresses.value = addresses
-                    }
-
-                    override fun server(server: TcpServer) {
-                        tcpServer = server
+                    override fun server(server: RoomListener) {
+                        bleServer = server
                     }
 
                     override fun room(payload: PairingPayload) {
-                        _pairing.value = payload
+                        // A pairing collector may resume inline and immediately read the room binding.
                         _lastPayload.value = payload
+                        _pairing.value = payload
                         saveSession(Role.HOST, stage = "hosting")
                     }
 
                     override fun fail(error: Throwable) = this@ConnectionManager.fail(error, attemptGeneration)
-
-                    override fun hotspotLost(error: WifiSetupException) {
-                        if (!isCurrent()) return
-                        attempt?.cancel()
-                        _lastPayload.value = null
-                        fail(error, attemptGeneration)
-                    }
 
                     // Isolate peer failures from the host accept loop. Cancellation still propagates.
                     @Suppress("TooGenericExceptionCaught")
@@ -274,36 +222,23 @@ class ConnectionManager(
         }
     }
 
-    override fun join(payload: PairingPayload) = connectAsGuest(payload, manualHost = null)
+    override fun joinAt(payload: PairingPayload, address: String) = join(payload)
 
-    /** Резервный путь: адрес хоста введён вручную. */
-    override fun joinAt(payload: PairingPayload, address: String) = connectAsGuest(payload, manualHost = address.trim())
-
-    private fun connectAsGuest(payload: PairingPayload, manualHost: String?) {
+    override fun join(payload: PairingPayload) {
         reset()
         _sessionInstanceId.value = java.util.UUID.randomUUID().toString()
-        _lastPayload.value = payload
+        _lastPayload.value = payload.copy(wifiSsid = null, wifiPassword = null, hostAddress = null)
         roleOfSession = Role.GUEST
         val attemptGeneration = generation
         job = scope.launch {
-            GuestConnector(wifiConnector, backoff, openLink).run(
+            GuestConnector(backoff, openLink).run(
                 payload,
-                manualHost,
                 object : GuestConnector.Lifecycle {
                     override fun isCurrent(): Boolean = attemptGeneration == generation
 
                     override fun status(status: ConnectionStatus) {
                         _status.value = status
                     }
-
-                    override fun establishedAddress(address: String) {
-                        if (isCurrent() && !payload.hasWifi) _lastPayload.value = payload.copy(hostAddress = address)
-                    }
-
-                    override fun onWifiFailure(
-                        error: WifiSetupException,
-                        failures: Int,
-                    ): Boolean = failWifiIfNeeded(error, failures, attemptGeneration)
 
                     override fun onClosed(reason: CloseReason) = handleGuestClose(reason, attemptGeneration)
 
@@ -370,6 +305,12 @@ class ConnectionManager(
         disconnect()
     }
 
+    private fun closeListener() {
+        val listener = bleServer ?: return
+        bleServer = null
+        scope.launch(NonCancellable + Dispatchers.IO) { listener.close() }
+    }
+
     /** Немедленное локальное отключение без сетевого уведомления. */
     fun disconnect() {
         job?.cancel()
@@ -381,10 +322,7 @@ class ConnectionManager(
         peerJobs.clear()
         preAuthLimiter.reset()
         approvedGuests = java.util.concurrent.ConcurrentHashMap()
-        tcpServer?.close()
-        tcpServer = null
-        hotspot.stop()
-        wifiConnector.release()
+        closeListener()
         transport.closeAll()
         closeChannel()
 
@@ -394,7 +332,6 @@ class ConnectionManager(
         // экран «Присоединиться» не должен подставлять payload прошлой комнаты.
         _lastPayload.value = null
         _peer.value = null
-        _localAddresses.value = emptyList()
         roleOfSession = null
         _sessionInstanceId.value = null
         clearFailure()
@@ -667,43 +604,6 @@ class ConnectionManager(
         sessionHistory.saveSessionAsync(role.name.lowercase(), payload, stage)
     }
 
-    /** Use OS-reported names when OEM Wi-Fi interfaces do not follow common naming patterns. */
-    @Suppress("DEPRECATION") // This synchronous snapshot must include non-default local Wi-Fi networks.
-    private fun wifiInterfaceNames(): Set<String> {
-        val manager = appContext.getSystemService(ConnectivityManager::class.java) ?: return emptySet()
-        return manager.allNetworks.mapNotNull { network ->
-            val capabilities = manager.getNetworkCapabilities(network) ?: return@mapNotNull null
-            if (!capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) return@mapNotNull null
-            manager.getLinkProperties(network)?.interfaceName
-        }.toSet()
-    }
-
-    /**
-     * @return true, если ошибка Wi-Fi уже переведена в терминальный статус
-     *         `Failed` и цикл подключения должен завершиться.
-     */
-    private fun failWifiIfNeeded(error: WifiSetupException, failures: Int, attemptGeneration: Int): Boolean {
-        val giveUp = ConnectionFailurePolicy.shouldGiveUp(error, failures)
-        if (ConnectionFailurePolicy.isTransientWifiError(error) && !giveUp) return false
-        if (giveUp) {
-            DiagnosticsLog.add("гость: Wi-Fi недоступен $failures раз(а), автоповтор остановлен")
-            // Исходная формулировка «сеть не найдена или пользователь
-            // отклонил подключение» — техническая; в карточке ошибки
-            // полезнее подсказка, что делать дальше.
-            fail(
-                WifiSetupException(
-                    appContext.getString(R.string.connection_wifi_give_up),
-                    error,
-                    WifiErrorKind.NETWORK_UNAVAILABLE,
-                ),
-                attemptGeneration,
-            )
-        } else {
-            fail(error, attemptGeneration)
-        }
-        return true
-    }
-
     private fun handleGuestClose(reason: CloseReason, attemptGeneration: Int) {
         // Закрытие относится к уже неактуальной попытке — новую не трогаем.
         if (attemptGeneration != generation) return
@@ -727,7 +627,6 @@ class ConnectionManager(
             _status.value = ConnectionStatus.RoomClosed
             DiagnosticsLog.add("ошибка [ROOM_CLOSED]: $message")
         }
-        wifiConnector.release()
         closeChannel()
     }
 
@@ -741,10 +640,8 @@ class ConnectionManager(
         val message = when (error) {
             is ConnectionRejectedException -> appContext.getString(R.string.connection_handshake_failed)
             is ProtocolHandshakeTimeoutException -> appContext.getString(R.string.connection_handshake_timeout)
-            is WifiSetupException -> {
-                DiagnosticsLog.addFailure("ошибка Wi-Fi [${error.kind}]", error)
-                appContext.getString(ConnectionFailurePolicy.wifiFailureMessageRes(error.kind))
-            }
+            is SecurityException -> appContext.getString(R.string.connection_ble_permission)
+            is BleUnavailable -> appContext.getString(R.string.connection_ble_off)
             else -> {
                 // Raw technical text stays in diagnostics only; user-facing
                 // cards always show a localized resource for the failure kind.
@@ -760,14 +657,10 @@ class ConnectionManager(
         peerJobs.clear()
         preAuthLimiter.reset()
         approvedGuests = java.util.concurrent.ConcurrentHashMap()
-        tcpServer?.close()
-        tcpServer = null
-        hotspot.stop()
-        wifiConnector.release()
+        closeListener()
         transport.closeAll()
         closeChannel()
         peerApproval.cancel()
         _pairing.value = null
-        _localAddresses.value = emptyList()
     }
 }

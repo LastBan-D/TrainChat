@@ -36,6 +36,22 @@ class FakeDevice:
 
 
 class ReleaseAcceptanceTest(unittest.TestCase):
+    def test_permissions_follow_installed_transport_across_upgrade(self):
+        device = Device.__new__(Device)
+        device.api = 31
+        device.shell = mock.Mock(return_value="android.permission.ACCESS_FINE_LOCATION")
+        device.grant = mock.Mock()
+        device.seed_permissions()
+        device.grant.assert_called_once_with("ACCESS_COARSE_LOCATION", "ACCESS_FINE_LOCATION")
+        device.grant.reset_mock()
+        device.shell.return_value = "android.permission.BLUETOOTH_SCAN"
+        device.seed_permissions()
+        device.grant.assert_called_once_with("BLUETOOTH_SCAN", "BLUETOOTH_CONNECT", "BLUETOOTH_ADVERTISE")
+        device.api = 36
+        device.seed_permissions()
+        device.grant.assert_called_with("POST_NOTIFICATIONS")
+
+
     def test_ensure_home_leaves_nested_chat_route(self):
         device = FakeDevice(["Home", "Create", "Chat"])
         with mock.patch("release_acceptance.time.sleep"):

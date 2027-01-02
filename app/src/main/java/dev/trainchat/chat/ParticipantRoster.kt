@@ -8,7 +8,7 @@ internal data class TransportPeer(
     val session: MessageSession,
     val info: DeviceInfo,
     val ready: Boolean = false,
-    val sendLock: kotlinx.coroutines.sync.Mutex = kotlinx.coroutines.sync.Mutex(),
+    val writer: PeerFrameWriter = PeerFrameWriter(),
 )
 
 /** Serializes membership and publishes immutable snapshots to concurrent peer actors. */
@@ -34,10 +34,14 @@ internal class ParticipantRoster {
     @Synchronized
     fun remove(session: MessageSession): List<TransportPeer> {
         val removed = peers.filter { it.session === session }
+        removed.forEach { it.writer.close() }
         if (removed.isNotEmpty()) peers = peers.filterNot { it.session === session }
         return removed
     }
 
     @Synchronized
-    fun clear(): List<TransportPeer> = peers.also { peers = emptyList() }
+    fun clear(): List<TransportPeer> = peers.also { removed ->
+        removed.forEach { it.writer.close() }
+        peers = emptyList()
+    }
 }

@@ -210,12 +210,13 @@ class SwitchableTransportCoverageTest {
         runCurrent()
         launch { host.send(ChatImageChunk("p", 0, 2, "AAAA", senderId = "host")) }
         runCurrent()
-        assertEquals(2, fast)
+        // Header, chunk and the ordered transport-receipt Ping.
+        assertEquals(3, fast)
         assertEquals(1, slow)
         gate.complete(Unit)
         runCurrent()
         host.send(ChatImageChunk("p", 1, 2, "BBBB", senderId = "host"))
-        assertEquals(3, slow)
+        assertEquals(4, slow)
         assertEquals(setOf("fast"), host.deliveryResult.value?.deliveredPeerIds)
         assertEquals(setOf("slow"), host.deliveryResult.value?.failedPeerIds)
     }

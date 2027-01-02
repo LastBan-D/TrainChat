@@ -13,10 +13,12 @@ import dev.trainchat.proto.MediaInfo
 import dev.trainchat.proto.PlaybackAction
 import dev.trainchat.proto.mediaSyncAllowed
 import dev.trainchat.sync.MAX_POSITION_MS
+import dev.trainchat.sync.SPEED_CORRECTION_MS
 import dev.trainchat.sync.SyncEngine
 import dev.trainchat.util.bestEffort
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -54,7 +56,13 @@ internal class SyncCoordinator(
         )
     }
 
+    private var speedReset: Job? = null
+    private var speedResetPlayer: ExoPlayer? = null
+
     private fun restoreNormalSpeed(player: ExoPlayer?) {
+        speedReset?.cancel()
+        speedReset = null
+        speedResetPlayer = null
         if (player == null || connection.isHost) return
         if (player.playbackParameters.speed != 1f) player.setPlaybackSpeed(1f)
     }
@@ -157,6 +165,7 @@ internal class SyncCoordinator(
                             maxPositionMs = maxPosition,
                         ),
                         playing = playbackIntent(player),
+                        appliedCommand = command,
                     )
                 }
             }
@@ -214,14 +223,28 @@ internal class SyncCoordinator(
                 } else {
                     target.coerceIn(0L, MAX_POSITION_MS)
                 }
-                sync.noteLocalChange()
+                sync.consumeRemoteAnchor()
                 RemoteControlGuard.markRemoteChange(safeTarget, kind = RemoteControlGuard.Kind.SEEK)
                 DiagnosticsLog.add("гость: подгонка позиции → $safeTarget мс")
                 player.seekTo(safeTarget)
                 restoreNormalSpeed(player)
             } ?: correction.speed?.let { speed ->
                 // Скорость не порождает событий play/pause/seek — эха не будет.
-                player.setPlaybackSpeed(speed.toFloat())
+                val rate = speed.toFloat()
+                if (player.playbackParameters.speed != rate) player.setPlaybackSpeed(rate)
+                // Periodic anchors may refine the rate but must not keep pushing
+                // the end of this correction window forward.
+                if (speedReset?.isActive != true || speedResetPlayer !== player) {
+                    speedReset?.cancel()
+                    speedResetPlayer = player
+                    speedReset = scope.launch {
+                        delay(SPEED_CORRECTION_MS)
+                        if (PlaybackController.peek() === player) {
+                            player.setPlaybackSpeed(1f)
+                        }
+                        speedResetPlayer = null
+                    }
+                }
             }
         }
     }

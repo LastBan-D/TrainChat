@@ -262,45 +262,37 @@ class RoomHistoryRepositoryBranchCoverageTest {
         RoomHistoryRepository.awaitWritesForTests()
         assertEquals(1, RoomHistoryRepository.entries.value.size)
 
+        val originalId = RoomHistoryRepository.entries.value.single().id
         val variants = listOf(
             base.copy(port = 8989) to "Peer A",
             base.copy(hostAddress = "10.0.0.2") to "Peer A",
             base to "Peer B",
-            base to "Peer A",
         )
-        val expectedSizes = listOf(2, 3, 3, 4)
-        for ((index, variant) in variants.withIndex()) {
-            val (payload, peerName) = variant
-            val wasHost = index == 3
-            RoomHistoryRepository.rememberAsync(payload, peerName, wasHost)
+        for ((payload, peerName) in variants) {
+            RoomHistoryRepository.rememberAsync(payload, peerName, wasHost = false)
             RoomHistoryRepository.awaitWritesForTests()
-            assertEquals("variant $index must be distinct", expectedSizes[index], RoomHistoryRepository.entries.value.size)
+            val entry = RoomHistoryRepository.entries.value.single()
+            assertEquals(originalId, entry.id)
+            assertEquals(payload.port, entry.port)
+            assertEquals(payload.hostAddress, entry.hostAddress)
+            assertEquals(peerName, entry.peerName)
         }
+
+        RoomHistoryRepository.rememberAsync(base, "Peer A", wasHost = true)
+        RoomHistoryRepository.awaitWritesForTests()
+        assertEquals(2, RoomHistoryRepository.entries.value.size)
         RoomHistoryRepository.rememberAsync(base.copy(pskBase64 = payload(pskByte = 2).pskBase64), "Peer A", false)
         RoomHistoryRepository.awaitWritesForTests()
-        assertEquals(5, RoomHistoryRepository.entries.value.size)
+        assertEquals(3, RoomHistoryRepository.entries.value.size)
 
         RoomHistoryRepository.rememberAsync(base, "Peer A", wasHost = false)
         RoomHistoryRepository.awaitWritesForTests()
-        assertEquals("identical identity updates the existing entry", 5, RoomHistoryRepository.entries.value.size)
-        assertEquals(
-            1,
-            RoomHistoryRepository.entries.value.count {
-                it.port == base.port &&
-                    it.hostAddress == base.hostAddress &&
-                    !it.wasHost &&
-                    it.pskBase64 == base.pskBase64
-            },
-        )
-        assertEquals(
-            "Peer A",
-            RoomHistoryRepository.entries.value.single {
-                it.port == base.port &&
-                    it.hostAddress == base.hostAddress &&
-                    !it.wasHost &&
-                    it.pskBase64 == base.pskBase64
-            }.peerName,
-        )
+        assertEquals("identical BLE identity updates the existing entry", 3, RoomHistoryRepository.entries.value.size)
+        val restored = RoomHistoryRepository.entries.value.single { !it.wasHost && it.pskBase64 == base.pskBase64 }
+        assertEquals(originalId, restored.id)
+        assertEquals("Peer A", restored.peerName)
+        assertEquals(base.port, restored.port)
+        assertEquals(base.hostAddress, restored.hostAddress)
     }
 
     @Test
