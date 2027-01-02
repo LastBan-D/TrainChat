@@ -70,6 +70,8 @@ class SyncMathTest {
     @Test
     fun `large error causes seek`() {
         assertEquals(DriftDecision.Seek, DriftController().decide(-800))
+        assertEquals(DriftDecision.Seek, DriftController().decide(Long.MIN_VALUE))
+        assertEquals(DriftDecision.Seek, DriftController().decide(Long.MAX_VALUE))
     }
 
     @Test

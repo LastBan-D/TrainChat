@@ -30,6 +30,26 @@ second candidate adds transport drain receipts rather than treating the
 8 KB trial as a proven optimization. The screens failure is NOT REPRODUCED
 locally and remains open, not presumed a transport or sync failure.
 
+Additional review candidates after a3ac0f1:
+- HIST-01 (P2), RoomHistoryRepository.remember: legacy port/address are
+  included in entry matching, so rejoining the same PSK+role after BLE
+  normalization creates a duplicate. Match by room PSK and role, retain
+  existing record ID and pinned signing key. Regression covers old address,
+  port, credentials and persistence after restart; other roles remain distinct.
+- INPUT-01 (P2), PairingPayload.decode and JoinRoomScreen: manual paste was
+  unbounded before split/Base64 parsing. Reject at 4096 characters (well
+  above a valid bounded QR) and prevent oversized UI input; test exact
+  limit and malformed oversized input.
+- SYNC-02 (P2), SyncEngine.correctionFor/errorMsFor and DriftController:
+  invalid local positions can overflow subtraction; abs(Long.MIN_VALUE)
+  stays negative and could be treated as a small error. Reject positions
+  outside the supported range and handle the extreme drift explicitly.
+  Boundary regressions cover negative and overflowing positions. No
+  production occurrence is established.
+- Screens failure after restored history: add anonymous preparation milestones
+  to distinguish local readiness, peer media match and barrier. No timeout or
+  assertion relaxed.
+
 All corrections are candidate FIXED pending the checks for their exact SHA.
 No P0 issue was established in this partial review. Do not infer absence of
 defects in unreviewed components.

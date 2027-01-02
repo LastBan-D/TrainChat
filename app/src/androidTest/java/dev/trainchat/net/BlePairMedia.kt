@@ -114,6 +114,7 @@ internal class BlePairMedia(
     }
 
     suspend fun prepare(file: File, context: Context, expected: MediaCompatibility): ExoPlayer {
+        stage("media_prepare_begin")
         val info = MediaInfo(file.name, file.length(), 90000L, hash(file.readBytes()))
         val uri = Uri.fromFile(file)
         val player = withContext(Dispatchers.Main) {
@@ -123,6 +124,7 @@ internal class BlePairMedia(
             player
         }
         PlaybackController.preparedContent.first { it?.uri == uri.toString() }
+        stage("media_local_ready")
         val connection = appGraph.connection
         while (true) {
             val remote = if (host) {
@@ -133,6 +135,7 @@ internal class BlePairMedia(
             if (remote != null && info.compatibilityWith(remote) == expected) break
             delay(100)
         }
+        stage("media_peer_ready")
         return player
     }
 

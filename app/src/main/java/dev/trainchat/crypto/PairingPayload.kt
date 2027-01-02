@@ -46,6 +46,7 @@ data class PairingPayload(
 
     companion object {
         const val VERSION: Int = 5
+        const val MAX_ENCODED_CHARS = 4_096
         private const val LEGACY_VERSION: Int = 3
         private const val VERSION_V4: Int = 4
         private const val SEPARATOR = "|"
@@ -90,6 +91,7 @@ data class PairingPayload(
         )
 
         fun decode(text: String): PairingPayload {
+            require(text.length <= MAX_ENCODED_CHARS) { "слишком длинный код комнаты" }
             val parts = text.trim().split(SEPARATOR)
             val version = parts.firstOrNull()?.toIntOrNull()
                 ?: throw IllegalArgumentException("некорректная версия")

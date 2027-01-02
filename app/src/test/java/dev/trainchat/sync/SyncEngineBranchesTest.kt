@@ -209,6 +209,10 @@ class SyncEngineBranchesTest {
 
         assertEquals(10_500L, engine.errorMsFor(0L))
         assertEquals(10_500L, engine.correctionFor(0L)?.seekToMs)
+        for (invalid in listOf(-1L, Long.MIN_VALUE, Long.MAX_VALUE, MAX_POSITION_MS + 1)) {
+            assertNull(engine.correctionFor(invalid))
+            assertNull(engine.errorMsFor(invalid))
+        }
 
         engine.invalidateRemoteAnchor()
         assertNull(engine.remoteAnchor.value)

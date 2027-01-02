@@ -260,9 +260,15 @@ fun JoinRoomScreen(
                     RoomCodeForm(
                         roomCode = roomCode,
                         modifier = Modifier.scrollIntoViewOnFocus(codeRequester),
-                        onChange = { roomCode = it },
+                        onChange = {
+                            if (it.length <= UiPairingPayload.MAX_ENCODED_CHARS) {
+                                roomCode = it
+                            } else {
+                                scanError = badCodeText
+                            }
+                        },
                         onJoin = {
-                            runCatching { decodePairingCode(roomCode.trim()) }
+                            runCatching { decodePairingCode(roomCode) }
                                 .onSuccess {
                                     lastPayload = it
                                     scanError = null

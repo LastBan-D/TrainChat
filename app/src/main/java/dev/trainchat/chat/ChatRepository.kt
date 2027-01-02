@@ -954,7 +954,7 @@ class ChatRepository(
         val sendKey = activeSendKey(session, message.id)
         if (!activeOutgoingSends.add(sendKey)) return null
         return try {
-            outgoingLocks.withLock(sendKey) {
+            outgoingLocks.withLock(sendKey) send@{
                 val committed = stateMutex.withLock state@{
                     if (!isCurrentSession(session)) return@state false
                     val accepted = _messages.value + message
@@ -962,7 +962,7 @@ class ChatRepository(
                     append(message)
                     true
                 }
-                if (!committed) return null
+                if (!committed) return@send null
 
                 try {
                     ensureCurrentSession(session)
@@ -1026,7 +1026,7 @@ class ChatRepository(
         val sendKey = activeSendKey(session, message.id)
         if (!activeOutgoingSends.add(sendKey)) return null
         return try {
-            outgoingLocks.withLock(sendKey) {
+            outgoingLocks.withLock(sendKey) send@{
                 val committed = stateMutex.withLock state@{
                     if (!isCurrentSession(session)) return@state false
                     val accepted = _messages.value + message
@@ -1034,12 +1034,12 @@ class ChatRepository(
                     append(message)
                     true
                 }
-                if (!committed) return null
+                if (!committed) return@send null
 
                 runCatching {
                     if (!withContext(imageDispatcher) { imageValidator(base64) }) {
                         failSendIfInFlight(session, message.id)
-                        return message.copy(status = MessageStatus.Failed)
+                        return@send message.copy(status = MessageStatus.Failed)
                     }
                     // Тяжёлая нарезка и подпись чанков (Keystore — IPC) уходят с
                     // главного потока: 2 МБ текста на Main — jank. Внутри try:
@@ -1062,7 +1062,7 @@ class ChatRepository(
 
                     if (!isCurrentSession(session)) {
                         failSendIfInFlight(session, message.id)
-                        return message.copy(status = MessageStatus.Failed)
+                        return@send message.copy(status = MessageStatus.Failed)
                     }
                     sendOwned(
                         session,
@@ -1083,7 +1083,7 @@ class ChatRepository(
                     chunks.forEach { chunk ->
                         if (!isCurrentSession(session)) {
                             failSendIfInFlight(session, message.id)
-                            return message.copy(status = MessageStatus.Failed)
+                            return@send message.copy(status = MessageStatus.Failed)
                         }
                         sendOwned(session, message, chunk)
                     }

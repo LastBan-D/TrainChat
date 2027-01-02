@@ -71,6 +71,7 @@ class DriftController(
 ) {
 
     fun decide(errorMs: Long): DriftDecision = when {
+        errorMs == Long.MIN_VALUE -> DriftDecision.Seek
         abs(errorMs) < deadZoneMs -> DriftDecision.Keep
         abs(errorMs) > seekThresholdMs -> DriftDecision.Seek
         else -> DriftDecision.AdjustSpeed(

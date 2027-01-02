@@ -22,7 +22,7 @@ internal class ActiveMessageLocks<K> {
         if (entry.users == 0) entries.remove(key)
     }
 
-    suspend inline fun <T> withLock(key: K, block: () -> T): T {
+    suspend fun <T> withLock(key: K, block: suspend () -> T): T {
         val entry = acquire(key)
         try {
             return entry.mutex.withLock { block() }
