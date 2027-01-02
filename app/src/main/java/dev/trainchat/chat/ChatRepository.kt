@@ -4,6 +4,7 @@ import androidx.annotation.VisibleForTesting
 import dev.trainchat.crypto.DeviceIdentity
 import dev.trainchat.crypto.SoftwareDeviceIdentity
 import dev.trainchat.diag.DiagnosticsLog
+import dev.trainchat.diag.TransferProbe
 import dev.trainchat.model.hasIncompleteImage
 import dev.trainchat.model.isUnreadIncoming
 import dev.trainchat.proto.ChatAck
@@ -26,13 +27,17 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainCoroutineDispatcher
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.yield
@@ -135,7 +140,13 @@ class ChatRepository(
     private var oldestCursor: Long? = null
 
     private var job: Job? = null
+
+    @Volatile
     private var closed = false
+
+    // Created only when the editor accepts a photo; no persistent worker.
+    private val editorImageJob by lazy { SupervisorJob(scope.coroutineContext[Job]) }
+    private val editorImageSlots = Semaphore(2)
     private var recoveredImagesJob: Job? = null
     private var typingStopJob: Job? = null
 
@@ -540,9 +551,11 @@ class ChatRepository(
         markReadIds: Set<String>? = null,
     ): Boolean {
         val revision = historyRevision
+        val started = TransferProbe.begin()
         val saved = stateMutex.duringStorage {
             persistChange(session, nextWindow, upserts, deletes, localRepair, markAllRead, markReadIds)
         }
+        TransferProbe.end(TransferProbe.Phase.HISTORY_COMMIT, 0, started)
         if (!saved || revision != historyRevision) return false
         val current = ownsHistory(session)
         if (current) {
@@ -999,6 +1012,25 @@ class ChatRepository(
         }
     }
 
+    /**
+     * Once the editor has prepared a photo, transfer belongs to the repository
+     * session rather than the visible Compose screen. Starting undispatched
+     * captures the outgoing room/generation before the caller can navigate.
+     * The existing send path still checks that generation before every frame.
+     */
+    internal suspend fun sendImageFromEditor(base64: String, caption: String, replyTo: String?): ChatMessage? {
+        if (closed) return null
+        return scope.async(editorImageJob, start = CoroutineStart.UNDISPATCHED) {
+            ensureActive()
+            if (closed || !editorImageSlots.tryAcquire()) return@async null
+            try {
+                sendImage(base64, caption, replyTo)
+            } finally {
+                editorImageSlots.release()
+            }
+        }.await()
+    }
+
     /** Отправка фотографии: большая картинка режется на части по лимиту кадра. */
     @Suppress("ReturnCount")
     suspend fun sendImage(
@@ -1324,6 +1356,7 @@ class ChatRepository(
     fun close() {
         if (closed) return
         closed = true
+        editorImageJob.cancel()
         // B: сначала фиксируем последние сообщения, потом отменяем задачи.
         recoveredImagesJob?.cancel()
         history.close()

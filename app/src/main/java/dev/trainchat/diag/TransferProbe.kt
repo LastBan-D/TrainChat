@@ -7,7 +7,20 @@ import androidx.annotation.VisibleForTesting
  * not installed; only fixed phase names, byte counts and elapsed durations.
  */
 internal object TransferProbe {
-    enum class Phase { PEER_QUEUE, ENCODE, SEAL, SOCKET_QUEUE, SOCKET_WRITE, OPEN, DECODE, BULK_RECEIPT }
+    enum class Phase {
+        PEER_QUEUE,
+        ENCODE,
+        SEAL,
+        SOCKET_QUEUE,
+        SOCKET_WRITE,
+        FRAME_HEADER,
+        SOCKET_READ,
+        OPEN,
+        DECODE,
+        BULK_RECEIPT,
+        SIGN,
+        HISTORY_COMMIT,
+    }
 
     @Volatile
     @VisibleForTesting

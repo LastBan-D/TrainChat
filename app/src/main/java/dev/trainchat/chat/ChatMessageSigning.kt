@@ -2,6 +2,7 @@ package dev.trainchat.chat
 
 import dev.trainchat.crypto.DeviceIdentity
 import dev.trainchat.crypto.MessageSigner
+import dev.trainchat.diag.TransferProbe
 import dev.trainchat.proto.ChatAck
 import dev.trainchat.proto.ChatDelete
 import dev.trainchat.proto.ChatEdit
@@ -23,57 +24,63 @@ internal class ChatMessageSigning(
     suspend fun sign(message: ChatMessageWire, forRoom: String? = null): ChatMessageWire = withContext(signingDispatcher) {
         message.copy(
             senderKey = identity.publicKeyBase64(),
-            signature = identity.sign(canonicalPayload(forRoom ?: roomId(), message)),
+            signature = signPayload { canonicalPayload(forRoom ?: roomId(), message) },
         )
     }
 
     suspend fun sign(message: ChatEdit, forRoom: String? = null): ChatEdit = withContext(signingDispatcher) {
         message.copy(
             senderKey = identity.publicKeyBase64(),
-            signature = identity.sign(canonicalPayload(forRoom ?: roomId(), message)),
+            signature = signPayload { canonicalPayload(forRoom ?: roomId(), message) },
         )
     }
 
     suspend fun sign(message: ChatDelete, forRoom: String? = null): ChatDelete = withContext(signingDispatcher) {
         message.copy(
             senderKey = identity.publicKeyBase64(),
-            signature = identity.sign(canonicalPayload(forRoom ?: roomId(), message)),
+            signature = signPayload { canonicalPayload(forRoom ?: roomId(), message) },
         )
     }
 
     suspend fun sign(message: Reaction, forRoom: String? = null): Reaction = withContext(signingDispatcher) {
         message.copy(
             senderKey = identity.publicKeyBase64(),
-            signature = identity.sign(canonicalPayload(forRoom ?: roomId(), message)),
+            signature = signPayload { canonicalPayload(forRoom ?: roomId(), message) },
         )
     }
 
     suspend fun sign(message: ChatImageChunk, forRoom: String? = null): ChatImageChunk = withContext(signingDispatcher) {
         message.copy(
             senderKey = identity.publicKeyBase64(),
-            signature = identity.sign(canonicalPayload(forRoom ?: roomId(), message)),
+            signature = signPayload { canonicalPayload(forRoom ?: roomId(), message) },
         )
     }
 
     suspend fun sign(message: ChatAck, forRoom: String = roomId()): ChatAck = withContext(signingDispatcher) {
         message.copy(
             senderKey = identity.publicKeyBase64(),
-            signature = identity.sign(canonicalPayload(forRoom, message)),
+            signature = signPayload { canonicalPayload(forRoom, message) },
         )
     }
 
     suspend fun sign(message: PlaybackCommand): PlaybackCommand = withContext(signingDispatcher) {
         message.copy(
             senderKey = identity.publicKeyBase64(),
-            signature = identity.sign(canonicalPayload(roomId(), message)),
+            signature = signPayload { canonicalPayload(roomId(), message) },
         )
     }
 
     suspend fun sign(message: MediaUpdate, forRoom: String? = null): MediaUpdate = withContext(signingDispatcher) {
         message.copy(
             senderKey = identity.publicKeyBase64(),
-            signature = identity.sign(canonicalPayload(forRoom ?: roomId(), message)),
+            signature = signPayload { canonicalPayload(forRoom ?: roomId(), message) },
         )
+    }
+
+    private inline fun signPayload(payload: () -> ByteArray): String {
+        val started = TransferProbe.begin()
+        val bytes = payload()
+        return identity.sign(bytes).also { TransferProbe.end(TransferProbe.Phase.SIGN, bytes.size, started) }
     }
 
     /**
@@ -89,42 +96,42 @@ internal class ChatMessageSigning(
         val localKey = identity.publicKeyBase64()
         when (message) {
             is ChatMessageWire -> if (message.senderKey == localKey) {
-                message.copy(signature = identity.sign(canonicalPayload(domain, message)))
+                message.copy(signature = signPayload { canonicalPayload(domain, message) })
             } else {
                 null
             }
             is ChatEdit -> if (message.senderKey == localKey) {
-                message.copy(signature = identity.sign(canonicalPayload(domain, message)))
+                message.copy(signature = signPayload { canonicalPayload(domain, message) })
             } else {
                 null
             }
             is ChatDelete -> if (message.senderKey == localKey) {
-                message.copy(signature = identity.sign(canonicalPayload(domain, message)))
+                message.copy(signature = signPayload { canonicalPayload(domain, message) })
             } else {
                 null
             }
             is Reaction -> if (message.senderKey == localKey) {
-                message.copy(signature = identity.sign(canonicalPayload(domain, message)))
+                message.copy(signature = signPayload { canonicalPayload(domain, message) })
             } else {
                 null
             }
             is ChatImageChunk -> if (message.senderKey == localKey) {
-                message.copy(signature = identity.sign(canonicalPayload(domain, message)))
+                message.copy(signature = signPayload { canonicalPayload(domain, message) })
             } else {
                 null
             }
             is ChatAck -> if (message.senderKey == localKey) {
-                message.copy(signature = identity.sign(canonicalPayload(domain, message)))
+                message.copy(signature = signPayload { canonicalPayload(domain, message) })
             } else {
                 null
             }
             is PlaybackCommand -> if (message.senderKey == localKey) {
-                message.copy(signature = identity.sign(canonicalPayload(domain, message)))
+                message.copy(signature = signPayload { canonicalPayload(domain, message) })
             } else {
                 null
             }
             is MediaUpdate -> if (message.senderKey == localKey) {
-                message.copy(signature = identity.sign(canonicalPayload(domain, message)))
+                message.copy(signature = signPayload { canonicalPayload(domain, message) })
             } else {
                 null
             }

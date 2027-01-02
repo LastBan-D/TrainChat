@@ -30,12 +30,15 @@ EVENT = re.compile(r"feature|BLUETOOTH_(?:SCAN|CONNECT|ADVERTISE)|manager|adapte
                    r"sending_drop|sent_drop|waiting_radio|returning|foreground|radio_disabled|radio_enabled|radio_drop_ok|observed_(?:Hosting|Failed|Reconnecting|Searching|Idle|RoomClosed)|"
                    r"terminal_denied|terminal_off|listener_closed|cancel_ok|history_ready|rejected|"
                    r"history_loaded|history_connected|screen_off|quick_reply|remote_reply|history_ok|"
-                   r"timing_(?:peer_queue|encode|seal|socket_queue|socket_write|open|decode|bulk_receipt)_\d+_\d+|"
+                   r"timing_(?:peer_queue|encode|seal|socket_queue|socket_write|frame_header|socket_read|open|decode|bulk_receipt|sign|history_commit)_\d+_\d+|"
                    r"partial_photo|photo_rejoined|media_mismatch|load_play|load_seek|load_pause|load_final_ok|"
                    r"text_(?:sent|received)_\d+|drop|lost|restored|mutations_ok|prepare|media_match|clock_samples_\d+|"
                    r"(?:begin|video_ok)_(?:eco|normal)|photo_(?:start|ok)_\d+|photo_(?:rtt|bytes)_\d+_\d+|"
-                   r"(?:sent|applied|roundtrip|clock_bound|active)_(?:eco|normal|ecoload|normalload)_(?:play|pause|forward|back|resume|guestpause|text)_-?\d+|"
+                   r"photo_case_(?:rtt|bytes)_(?:eco|normal)(?:load|multi[ab]|bidi[ab])_\d+_\d+|"
+                   r"(?:sent|applied|roundtrip|clock_bound|active)_(?:eco|normal|ecoload|normalload|ecomulti|normalmulti|ecobidi|normalbidi)_(?:play|pause|forward|back|resume|guestpause|text)_-?\d+|"
                    r"seek_observed_\d+_\d+_\d+|"
+                   r"position_(?:eco|normal)_\d+_\d+_\d+_[01]|"
+                   r"cycle_(?:(?:host|guest)_(?:pause|play)_(?:eco|normal)_\d+_-?\d+|ok_(?:eco|normal)_\d+)|"
                    r"unstable_(?:eco|normal)|(?:stable|seeks|speeds|drift)_(?:eco|normal)_\d+|"
                    r"approval|join|connected|batch_received|reply_received|chat_ok|closed|"
                    r"media_prepare_begin|media_local_ready|media_peer_ready|screens_prepare_mismatch|screens_mismatch_barrier|"
@@ -49,6 +52,26 @@ def run(*cmd, timeout=60, check=True, data=None):
 
 def adb(role, *cmd, **kwargs):
     return run("adb", "-s", f"emulator-{PORTS[role]}", *cmd, **kwargs)
+
+
+def calibrate_clocks():
+    """Independent ADB /proc/uptime (CLOCK_BOOTTIME) midpoint samples."""
+    result = {}
+    for role in PORTS:
+        samples = []
+        try:
+            for _ in range(8):
+                begin = time.monotonic_ns() / 1e6
+                uptime_ms = float(adb(role, "shell", "cat", "/proc/uptime").split()[0]) * 1000
+                end = time.monotonic_ns() / 1e6
+                # Linux prints uptime to centisecond resolution, truncated.
+                samples.append({"offset_ms": (begin + end) / 2 - uptime_ms - 5,
+                                "bound_ms": (end - begin) / 2 + 5,
+                                "rtt_ms": end - begin})
+            result[role] = {"samples": samples, "best": min(samples, key=lambda sample: sample["rtt_ms"])}
+        except (sp.SubprocessError, ValueError, IndexError) as failure:
+            result[role] = {"samples": samples, "error": type(failure).__name__}
+    return result
 
 
 def revision(folder):
@@ -286,6 +309,50 @@ def distribution(values):
             "p95": sorted(values)[math.ceil(len(values) * .95) - 1], "max": max(values)}
 
 
+def simultaneous_positions(record, mode):
+    calibration = record.get("clock_calibration", {})
+    try:
+        before = {role: calibration["before"][role]["best"] for role in PORTS}
+    except KeyError:
+        return None
+    samples = {}
+    for role in PORTS:
+        points = []
+        for event in record[role]:
+            prefix = f"position_{mode}_"
+            if event.startswith(prefix):
+                uptime, position, speed, playing = map(int, event[len(prefix):].split("_"))
+                if playing:
+                    points.append((uptime + before[role]["offset_ms"], position, speed / 1000))
+        samples[role] = points
+    differences = []
+    time_gaps = []
+    for guest_time, guest_pos, _ in samples["guest"]:
+        if not samples["host"]:
+            break
+        host_time, host_pos, host_speed = min(samples["host"], key=lambda point: abs(point[0] - guest_time))
+        gap = guest_time - host_time
+        if abs(gap) <= 75:
+            differences.append(guest_pos - (host_pos + gap * host_speed))
+            time_gaps.append(abs(gap))
+    validity = "no_post_calibration"
+    try:
+        after = {role: calibration["after"][role]["best"] for role in PORTS}
+        validity = "consistent" if all(
+            abs(after[role]["offset_ms"] - before[role]["offset_ms"])
+                <= after[role]["bound_ms"] + before[role]["bound_ms"] for role in PORTS
+        ) else "clock_alignment_changed"
+    except KeyError:
+        pass
+    return {"clock_validity": validity,
+            "alignment_bound_ms": sum(before[role]["bound_ms"] for role in PORTS) + 2,
+            "eligible_samples": {role: len(samples[role]) for role in PORTS},
+            "matched": len(differences),
+            "signed_error_ms": distribution(differences) if differences else None,
+            "absolute_error_ms": distribution([abs(value) for value in differences]) if differences else None,
+            "sample_gap_ms": distribution(time_gaps) if time_gaps else None}
+
+
 def metrics(record):
     result = {}
     for role in PORTS:
@@ -301,7 +368,7 @@ def metrics(record):
     received = [int(x.split("_")[-1]) for x in record["guest"] if x.startswith("text_received_")]
     if len(sent) == len(received) == 1:
         result["text_under_load_ms"] = received[0] - sent[0]
-    for mode in ("eco", "normal", "ecoload", "normalload"):
+    for mode in ("eco", "normal", "ecoload", "normalload", "ecomulti", "normalmulti", "ecobidi", "normalbidi"):
         drift = [int(x.split("_")[-1]) for x in record["guest"] if x.startswith(f"drift_{mode}_")]
         if drift:
             result[mode + "_anchor_error_ms"] = distribution(drift)
@@ -317,7 +384,16 @@ def metrics(record):
                         stamps.setdefault(command, {})[kind] = int(stamp)
         delays = {key: pair["applied"] - pair["sent"] for key, pair in stamps.items()
                   if "applied" in pair and "sent" in pair}
+        if stamps:
+            result[mode + "_unconfirmed_commands"] = sorted(
+                key for key, pair in stamps.items() if "sent" in pair and "applied" not in pair
+            )
         if delays:
+            controls = [delay for key, delay in delays.items() if key != "text"]
+            if controls:
+                result[mode + "_control_latency_ms"] = distribution(controls)
+            if "text" in delays:
+                result[mode + "_text_latency_ms"] = delays["text"]
             result[mode + "_command_ms"] = delays
             result[mode + "_latency_ms"] = distribution(list(delays.values()))
             evidence = {}
@@ -333,6 +409,43 @@ def metrics(record):
                                      "validity": validity, "ack_roundtrip_ms": pair.get("roundtrip"),
                                      "photo_active_at_send": pair.get("active")}
             result[mode + "_command_evidence"] = evidence
+    photos = {}
+    for role in PORTS:
+        for event in record[role]:
+            if event.startswith("photo_case_"):
+                kind, label, side, value = event.removeprefix("photo_case_").split("_")
+                item = photos.setdefault(label, {"side": int(side)})
+                item[kind] = int(value)
+                if kind == "rtt":
+                    item["sender"] = role
+    if photos:
+        result["photo_cases"] = photos
+    for mode in ("eco", "normal"):
+        direct = simultaneous_positions(record, mode)
+        if direct:
+            result[mode + "_simultaneous_positions"] = direct
+        cycles = []
+        for index, gap in enumerate((50, 100, 300, 1000, 5000)):
+            label = f"{mode}_{index}"
+            stamps = {}
+            for role in PORTS:
+                for action in ("pause", "play"):
+                    prefix = f"cycle_{role}_{action}_{label}_"
+                    value = next((int(event[len(prefix):]) for event in record[role]
+                                  if event.startswith(prefix)), None)
+                    if value is not None:
+                        stamps[role + "_" + action] = value
+            if stamps:
+                cycles.append({
+                    "requested_host_gap_ms": gap,
+                    "host_gap_ms": stamps["host_play"] - stamps["host_pause"]
+                    if "host_play" in stamps and "host_pause" in stamps else None,
+                    "guest_pause_to_play_ms": stamps["guest_play"] - stamps["guest_pause"]
+                    if "guest_play" in stamps and "guest_pause" in stamps else None,
+                    "confirmed": all(f"cycle_ok_{label}" in record[role] for role in PORTS),
+                })
+        if cycles:
+            result[mode + "_pause_cycles"] = cycles
     return result
 
 
@@ -411,6 +524,7 @@ def main():
             if phase == "room" and EXTENDED:
                 try:
                     info["movie"] = movie(record)
+                    record["clock_calibration"] = {"before": calibrate_clocks()}
                 except (sp.SubprocessError, RuntimeError, IndexError) as failure:
                     record["failure"] = type(failure).__name__
                     continue
@@ -420,6 +534,8 @@ def main():
                 for role in PORTS:
                     record[role] = events(role)
                 if phase == "room" and EXTENDED:
+                    if "clock_calibration" in record:
+                        record["clock_calibration"]["after"] = calibrate_clocks()
                     info["metrics"] = metrics(record)
                 record["seconds"] = round(time.monotonic() - before, 2)
             if not ok:

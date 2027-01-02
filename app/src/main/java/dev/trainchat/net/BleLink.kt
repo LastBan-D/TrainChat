@@ -41,7 +41,17 @@ internal class BleLink(
         setReadTimeout(10_000)
         scope.launch {
             try {
-                while (true) frames.send(reader.readFrame() ?: break)
+                while (true) {
+                    val started = TransferProbe.begin()
+                    val onHeader: ((Int) -> Unit)? = if (started == null) {
+                        null
+                    } else {
+                        { size -> TransferProbe.end(TransferProbe.Phase.FRAME_HEADER, size, started) }
+                    }
+                    val frame = reader.readFrame(onHeader) ?: break
+                    TransferProbe.end(TransferProbe.Phase.SOCKET_READ, frame.size, started)
+                    frames.send(frame)
+                }
             } catch (_: IOException) {
                 // Peer disconnected.
             } finally {

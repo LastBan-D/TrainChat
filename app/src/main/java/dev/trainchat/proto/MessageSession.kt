@@ -223,7 +223,13 @@ class MessageSession(
                 receipt.arrived.await()
                 true
             }
-            if (received != true) throw IOException("Photo transport receipt timeout")
+            if (received != true) {
+                // A successfully returned socket write is not delivery. A
+                // ready session that never drains the authenticated barrier
+                // must enter the normal reconnect path, not remain Connected.
+                _state.compareAndSet(MessageSessionState.Ready, MessageSessionState.Failed)
+                throw IOException("Photo transport receipt timeout")
+            }
             TransferProbe.end(TransferProbe.Phase.BULK_RECEIPT, 0, started)
         } finally {
             bulkReceipt.compareAndSet(receipt, null)

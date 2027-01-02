@@ -132,3 +132,35 @@ preserving the true local action timestamp. Regression covers a newer
 anchor published before the guest's correction. The actual BLE seek timeout
 on c3cdfc49 is not conclusively attributed to this path. See
 [performance results](ble-performance.md).
+
+## Follow-up evidence on e3d3a7c3
+
+[Push CI](https://github.com/LastBan-D/TrainChat/actions/runs/53318249748):
+1967 JVM tests, Android Lint and all six coverage gates passed. Line 94.41%,
+instruction 93.00%, class 93.43%, method 92.78%, branch 83.46%,
+complexity 80.21%. Build stopped at a ktlint missing-braces rule in the
+new Seek observation test; no APK or detekt result from that build.
+The braces correction is included in the next candidate.
+
+CHAT-02 (P1), ChatScreen and ChatRepository: after photo compression,
+the send was owned by the screen's coroutine scope. Leaving the chat to
+watch the movie cancelled the operation, even though its durable message
+had already been created. Transfer ownership moves to the repository
+after compression, with at most two editor photo operations admitted.
+The editor may stop awaiting the result without stopping the transfer.
+Repository close cancels accepted transfers; the normal room-generation
+guard still prevents sends to a replacement session. Two deterministic
+gated-transport regressions exercise cancellation of the editor and close
+with both slots occupied. FIXED candidate, pending hosted checks and
+navigation integration regression.
+
+- PERF-03 (P1): a missing drain Pong was reported to the photo caller
+  while MessageSession stayed Ready until the independent heartbeat
+  watchdog. e3d3a7c3 36/36 report shows the guest applied the loaded
+  Seek but acknowledgment and later decoded traffic stopped in both
+  directions; socket write calls had returned. At the existing bounded
+  bulk timeout mark the ready session Failed to trigger normal
+  ConnectionManager close/reconnect. Regression drops Pong after
+  handshake. Add raw read/header timing to localize any subsequent
+  failure. FIXED candidate for recovery latency, not verified and not
+  a proven fix for the underlying transport stall.

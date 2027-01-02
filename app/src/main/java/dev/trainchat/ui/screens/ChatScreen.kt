@@ -407,7 +407,7 @@ private fun ChatEditor.rememberPhotoPicker(hasNewer: Boolean): () -> Unit {
                         if (replyToId == replyId) replyToId = null
                         preparing = false
                         submitInFlight = false
-                        val sent = repository.sendImage(encoded, caption = caption, replyTo = replyId)
+                        val sent = repository.sendImageFromEditor(encoded, caption = caption, replyTo = replyId)
                         if (sent == null) {
                             if (photoRoom == room && room == repository.historyRoom.value && draft.isEmpty() && !submitInFlight) {
                                 draft = caption

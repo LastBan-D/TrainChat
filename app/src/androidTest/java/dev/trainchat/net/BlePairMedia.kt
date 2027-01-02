@@ -3,6 +3,7 @@ package dev.trainchat.net
 import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
+import android.os.SystemClock
 import android.util.Base64
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
@@ -53,6 +54,19 @@ internal class BlePairMedia(
         }
     }
 
+    /** Valid synthetic APP15 padding exercises the exact transport JPEG byte limit. */
+    private fun maximumImage(bytes: ByteArray): ByteArray {
+        val padding = 180_000 - bytes.size
+        check(padding in 4..65_537)
+        val segment = ByteArray(padding)
+        val length = padding - 2
+        segment[0] = 0xff.toByte()
+        segment[1] = 0xef.toByte()
+        segment[2] = (length ushr 8).toByte()
+        segment[3] = length.toByte()
+        return bytes.copyOfRange(0, 2) + segment + bytes.copyOfRange(2, bytes.size)
+    }
+
     private suspend fun receive(text: String): ChatMessage = chat.messages.first { list ->
         list.any { !it.isMine && it.text == text }
     }.single { !it.isMine && it.text == text }
@@ -80,18 +94,27 @@ internal class BlePairMedia(
         stage("mutations_ok")
     }
 
-    suspend fun photo(fromHost: Boolean, side: Int, interrupt: Boolean = false, variant: String = "") {
+    suspend fun photo(
+        fromHost: Boolean,
+        side: Int,
+        interrupt: Boolean = false,
+        variant: String = "",
+        maximum: Boolean = false,
+    ) {
         val label = "photo-$side-$marker$variant "
         if (host == fromHost) {
-            val bytes = image(side)
+            val bytes = image(side).let { if (maximum) maximumImage(it) else it }
             check(bytes.size <= 180000)
+            if (maximum) check(bytes.size == 180_000)
             val payload = Base64.encodeToString(bytes, Base64.NO_WRAP)
             check(if (side < 100) payload.length < 40000 else payload.length > 40000)
             val start = System.nanoTime()
             stage("photo_start_$side")
             val sent = checkNotNull(chat.sendImage(payload, label + hash(bytes)))
             chat.messages.first { list -> list.any { it.id == sent.id && it.status == MessageStatus.Read } }
-            stage("photo_rtt_${side}_${(System.nanoTime() - start) / 1000000}")
+            val elapsed = (System.nanoTime() - start) / 1_000_000L
+            stage("photo_rtt_${side}_$elapsed")
+            if (variant.isNotEmpty()) stage("photo_case_rtt_${variant}_${side}_$elapsed")
         } else {
             if (interrupt) {
                 val pending = chat.messages.first { list -> list.any { it.text.startsWith(label) && it.imagePending } }
@@ -108,6 +131,8 @@ internal class BlePairMedia(
             val bytes = Base64.decode(checkNotNull(photo.imageBase64), Base64.NO_WRAP)
             check(!photo.imagePending && photo.text == label + hash(bytes))
             stage("photo_bytes_${side}_${bytes.size}")
+            if (maximum) check(bytes.size == 180_000)
+            if (variant.isNotEmpty()) stage("photo_case_bytes_${variant}_${side}_${bytes.size}")
             chat.markRead()
         }
         stage("photo_ok_$side")
@@ -222,13 +247,31 @@ internal class BlePairMedia(
             }
             for (mode in listOf("eco", "normal")) {
                 exercise(player, mode, listener)
-                withTimeout(60000L) { loadedPlayback(player, mode, listener) }
+            }
+            for (mode in listOf("eco", "normal")) {
+                SettingsStore.powerSaving = mode == "eco"
+                guestPauseCycles(player, mode)
+            }
+            for (mode in listOf("eco", "normal")) {
+                SettingsStore.powerSaving = mode == "eco"
+                for (scenario in listOf("load", "multi", "bidi")) {
+                    withTimeout(60000L) { loadedPlayback(player, mode, listener, scenario) }
+                }
             }
             stage("load_final_ok")
         } finally {
             SettingsStore.powerSaving = true
             withContext(Dispatchers.Main) { player.removeListener(listener) }
         }
+    }
+
+    private suspend fun samplePosition(player: ExoPlayer, mode: String): Long? = withContext(Dispatchers.Main) {
+        val bootMs = SystemClock.elapsedRealtimeNanos() / 1_000_000L
+        val position = player.currentPosition
+        val speed = (player.playbackParameters.speed * 1000).toInt()
+        val playing = if (player.isPlaying && player.playbackState == Player.STATE_READY) 1 else 0
+        stage("position_${mode}_${bootMs}_${position}_${speed}_$playing")
+        if (host) null else sync.errorMsFor(position)?.let { abs(it) }
     }
 
     private suspend fun exercise(player: ExoPlayer, mode: String, listener: Counts) = coroutineScope {
@@ -241,13 +284,23 @@ internal class BlePairMedia(
         command(player, mode, "pause", listener)
         command(player, mode, "back", listener, 12000L)
         command(player, mode, "resume", listener)
+        val hostSamples = if (host) {
+            launch {
+                repeat(50) {
+                    delay(100)
+                    samplePosition(player, mode)
+                }
+            }
+        } else {
+            null
+        }
         if (!host) {
             val start = System.nanoTime()
             var consecutive = 0
             var stable = false
             repeat(50) {
                 delay(100)
-                val error = withContext(Dispatchers.Main) { sync.errorMsFor(player.currentPosition)?.let { abs(it) } }
+                val error = samplePosition(player, mode)
                 if (error != null) stage("drift_${mode}_$error")
                 consecutive = if (error != null && error < 90) consecutive + 1 else 0
                 if (!stable && consecutive == 3) {
@@ -258,25 +311,94 @@ internal class BlePairMedia(
             if (!stable) stage("unstable_$mode")
         }
         command(player, mode, "guestpause", listener)
+        hostSamples?.join()
         textLatency(mode)
         stage("seeks_${mode}_${listener.seeks - seeks}")
         stage("speeds_${mode}_${listener.speeds - speeds}")
         stage("video_ok_$mode")
     }
 
-    private suspend fun loadedPlayback(player: ExoPlayer, mode: String, listener: Counts) = coroutineScope {
-        val label = "${mode}load"
-        val transfer = launch(Dispatchers.IO) { photo(true, 480, variant = label) }
+    private suspend fun loadedPlayback(
+        player: ExoPlayer,
+        mode: String,
+        listener: Counts,
+        scenario: String,
+    ) = coroutineScope {
+        val label = "$mode$scenario"
+        val target = when (scenario) {
+            "load" -> 62_000L
+            "multi" -> 45_000L
+            else -> 20_000L
+        }
+        val transfer = launch(Dispatchers.IO) {
+            coroutineScope {
+                when (scenario) {
+                    "load" -> photo(true, 480, variant = label)
+
+                    "multi" -> {
+                        launch { photo(true, 480, variant = "${label}a", maximum = true) }
+                        launch { photo(true, 448, variant = "${label}b") }
+                    }
+
+                    else -> {
+                        launch { photo(true, 480, variant = "${label}a") }
+                        launch { photo(false, 448, variant = "${label}b") }
+                    }
+                }
+            }
+        }
         val active = { transfer.isActive }
         val text = launch {
             delay(300)
             textLatency(label, active)
         }
         command(player, label, "play", listener, loadActive = active)
-        command(player, label, "forward", listener, 62000L, loadActive = active)
+        command(player, label, "forward", listener, target, loadActive = active)
         command(player, label, "pause", listener, loadActive = active)
         text.join()
         transfer.join()
+    }
+
+    /** Delays are from host observing the guest pause, not estimates of remote wall time. */
+    private suspend fun guestPauseCycles(player: ExoPlayer, mode: String) {
+        for ((index, gap) in listOf(50L, 100L, 300L, 1_000L, 5_000L).withIndex()) {
+            val label = "${mode}_$index"
+            withTimeout(20_000L) {
+                if (host) {
+                    withContext(Dispatchers.Main) {
+                        if (index == 0) player.seekTo(5_000L)
+                        player.play()
+                    }
+                    receive("cycle playing $label $marker")
+                    withContext(Dispatchers.Main) {
+                        while (player.playWhenReady) delay(10)
+                        stage("cycle_host_pause_${label}_${now()}")
+                    }
+                    delay(gap)
+                    withContext(Dispatchers.Main) {
+                        stage("cycle_host_play_${label}_${now()}")
+                        player.play()
+                    }
+                    receive("cycle resumed $label $marker")
+                    withContext(Dispatchers.Main) { player.pause() }
+                    receive("cycle end $label $marker")
+                } else {
+                    withContext(Dispatchers.Main) { while (!player.isPlaying) delay(10) }
+                    send("cycle playing $label $marker")
+                    withContext(Dispatchers.Main) {
+                        stage("cycle_guest_pause_${label}_${System.nanoTime() / 1_000_000L}")
+                        player.pause()
+                        check(!player.playWhenReady)
+                        while (!player.isPlaying) delay(10)
+                        stage("cycle_guest_play_${label}_${System.nanoTime() / 1_000_000L}")
+                    }
+                    send("cycle resumed $label $marker")
+                    withContext(Dispatchers.Main) { while (player.playWhenReady) delay(10) }
+                    send("cycle end $label $marker")
+                }
+                stage("cycle_ok_$label")
+            }
+        }
     }
 
     private suspend fun textLatency(label: String, loadActive: (() -> Boolean)? = null) {
@@ -309,7 +431,9 @@ internal class BlePairMedia(
             // not a later poll within 500 ms of the unadvanced command target.
             if (abs(observed.anchorPosition - target) >= 500 ||
                 abs(observed.position - observed.projectedPosition) >= 500
-            ) return false
+            ) {
+                return false
+            }
             lastSeek = null
             return true
         }

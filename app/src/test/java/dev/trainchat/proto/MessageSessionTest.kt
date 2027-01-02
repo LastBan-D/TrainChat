@@ -330,6 +330,47 @@ class MessageSessionTest {
     }
 
     @Test
+    fun `a missing bulk receipt fails a ready session for reconnect`() = runTest {
+        val pair = FakeLinkPair.create()
+        val host = MessageSession(
+            channel = pair.a,
+            local = DeviceInfo(Role.HOST, "Host"),
+            scope = backgroundScope,
+            workDispatcher = UnconfinedTestDispatcher(testScheduler),
+        )
+        val guestChannel = object : FrameChannel by pair.b {
+            override suspend fun send(payload: ByteArray) {
+                if (MessageCodec.decode(payload) !is Pong) pair.b.send(payload)
+            }
+        }
+        val guest = MessageSession(
+            channel = guestChannel,
+            local = DeviceInfo(Role.GUEST, "Guest"),
+            scope = backgroundScope,
+            workDispatcher = UnconfinedTestDispatcher(testScheduler),
+        )
+        host.start()
+        guest.start()
+        runCurrent()
+        assertEquals(MessageSessionState.Ready, host.state.value)
+        assertEquals(MessageSessionState.Ready, guest.state.value)
+
+        val receipt = host.sendBulkChunk(ChatImageChunk("photo", 0, 1, "AAAA"))
+        val waiting = async { runCatching { host.awaitBulkReceipt(receipt) } }
+        advanceTimeBy(14_999L)
+        runCurrent()
+        assertEquals(MessageSessionState.Ready, host.state.value)
+        assertFalse(waiting.isCompleted)
+        advanceTimeBy(1L)
+        runCurrent()
+        assertTrue(waiting.await().exceptionOrNull() is java.io.IOException)
+        assertEquals(MessageSessionState.Failed, host.state.value)
+        assertNull(host.peerClosed.value)
+        host.close()
+        guest.close()
+    }
+
+    @Test
     fun `welcome is accepted only from host role`() = runTest {
         val pair = FakeLinkPair.create()
         val host = MessageSession(

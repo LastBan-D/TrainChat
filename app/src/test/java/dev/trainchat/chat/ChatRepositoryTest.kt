@@ -9,6 +9,7 @@ import dev.trainchat.proto.Typing
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
@@ -492,6 +493,61 @@ class ChatRepositoryTest {
         assertEquals(MessageStatus.Sent, text.await()?.status)
         gate.complete(Unit)
         assertEquals(MessageStatus.Sent, photo.await()?.status)
+    }
+
+    @Test
+    fun `leaving the editor does not cancel a photo already being sent`() = runTest {
+        val transport = FakeTransport()
+        val chat = ChatRepository(
+            transport,
+            backgroundScope,
+            currentPeerKey = { "peer|key" },
+            imageValidator = { true },
+            imageDispatcher = UnconfinedTestDispatcher(testScheduler),
+        )
+        chat.start()
+        chat.switchRoom("room")
+        runCurrent()
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        transport.sendGate = gate
+        val editor = async { chat.sendImageFromEditor("AAAA", "photo", null) }
+        runCurrent()
+        assertEquals(MessageStatus.Sending, chat.messages.value.single().status)
+        editor.cancelAndJoin()
+        assertEquals(MessageStatus.Sending, chat.messages.value.single().status)
+        gate.complete(Unit)
+        runCurrent()
+        assertEquals(MessageStatus.Sent, chat.messages.value.single().status)
+        assertEquals(1, transport.sent.filterIsInstance<ChatMessageWire>().size)
+        assertEquals(1, transport.sent.filterIsInstance<ChatImageChunk>().size)
+    }
+
+    @Test
+    fun `editor photo admission is bounded and repository close cancels accepted transfers`() = runTest {
+        val transport = FakeTransport()
+        val chat = ChatRepository(
+            transport,
+            backgroundScope,
+            currentPeerKey = { "peer|key" },
+            imageValidator = { true },
+            imageDispatcher = UnconfinedTestDispatcher(testScheduler),
+        )
+        chat.start()
+        chat.switchRoom("room")
+        runCurrent()
+        transport.sendGate = kotlinx.coroutines.CompletableDeferred()
+        val first = async { chat.sendImageFromEditor("AAAA", "first", null) }
+        val second = async { chat.sendImageFromEditor("AAAA", "second", null) }
+        runCurrent()
+        assertEquals(2, chat.messages.value.size)
+        assertNull(chat.sendImageFromEditor("AAAA", "excess", null))
+        assertEquals(2, chat.messages.value.size)
+        chat.close()
+        runCurrent()
+        assertTrue(first.isCancelled)
+        assertTrue(second.isCancelled)
+        assertNull(chat.sendImageFromEditor("AAAA", "closed", null))
+        assertTrue(transport.sent.isEmpty())
     }
 
     @Test

@@ -38,6 +38,9 @@ class PairEvidenceTest(unittest.TestCase):
         self.assertEqual(result["eco_command_ms"], {"play": 10, "guestpause": 50})
         self.assertEqual(result["eco_anchor_error_ms"]["median"], 11)
         self.assertNotIn("normal_latency_ms", result)
+        self.assertEqual(result["normal_unconfirmed_commands"], ["guestpause"])
+        self.assertEqual(result["eco_unconfirmed_commands"], [])
+        self.assertEqual(result["eco_control_latency_ms"]["n"], 2)
 
     def test_loaded_clock_evidence_preserves_negative_and_ack_roundtrip(self):
         from ble_integration import metrics
@@ -50,6 +53,8 @@ class PairEvidenceTest(unittest.TestCase):
         result = metrics({"host": host, "guest": guest})
         self.assertEqual(result["ecoload_command_ms"], {"play": -8, "text": -20})
         self.assertEqual(result["ecoload_latency_ms"]["p90"], -8)
+        self.assertEqual(result["ecoload_control_latency_ms"]["n"], 1)
+        self.assertEqual(result["ecoload_text_latency_ms"], -20)
         evidence = result["ecoload_command_evidence"]
         self.assertEqual(evidence["play"]["validity"], "within_clock_bound")
         self.assertEqual(evidence["play"]["ack_roundtrip_ms"], 40)
@@ -68,6 +73,54 @@ class PairEvidenceTest(unittest.TestCase):
         self.assertEqual(timings["socket_write_large_frame"]["median"], 27000)
         self.assertEqual(timings["encode_small_or_unsized"]["n"], 1)
         self.assertNotIn("guest_frame_timing_us", result)
+
+    def test_pause_cycle_preserves_missing_confirmation_and_separate_clocks(self):
+        from ble_integration import metrics
+
+        host = ["cycle_host_pause_eco_0_1000", "cycle_host_play_eco_0_1052", "cycle_ok_eco_0",
+                "cycle_host_pause_eco_1_2000"]
+        guest = ["cycle_guest_pause_eco_0_3000", "cycle_guest_play_eco_0_3200", "cycle_ok_eco_0"]
+        self.assertTrue(all(EVENT.fullmatch(event) for event in host + guest))
+        cycles = metrics({"host": host, "guest": guest})["eco_pause_cycles"]
+        self.assertEqual(cycles[0], {"requested_host_gap_ms": 50, "host_gap_ms": 52,
+                                     "guest_pause_to_play_ms": 200, "confirmed": True})
+        self.assertFalse(cycles[1]["confirmed"])
+        self.assertIsNone(cycles[1]["guest_pause_to_play_ms"])
+
+    def test_multi_and_bidirectional_photo_cases_remain_distinct(self):
+        from ble_integration import metrics
+
+        host = ["photo_case_rtt_ecomultia_480_8000", "photo_case_bytes_ecobidib_448_143926",
+                "sent_ecomulti_play_100", "active_ecomulti_play_1"]
+        guest = ["photo_case_bytes_ecomultia_480_180000", "photo_case_rtt_ecobidib_448_7000",
+                 "applied_ecomulti_play_200"]
+        self.assertTrue(all(EVENT.fullmatch(event) for event in host + guest))
+        result = metrics({"host": host, "guest": guest})
+        self.assertEqual(result["ecomulti_control_latency_ms"]["median"], 100)
+        self.assertEqual(result["photo_cases"]["ecomultia"]["bytes"], 180000)
+        self.assertEqual(result["photo_cases"]["ecobidib"]["sender"], "guest")
+
+    def test_independent_position_alignment_preserves_error_and_clock_changes(self):
+        from ble_integration import metrics
+
+        def sample(offset):
+            return {"best": {"offset_ms": offset, "bound_ms": 10, "rtt_ms": 10}}
+
+        calibration = {"before": {"host": sample(100), "guest": sample(200)},
+                       "after": {"host": sample(100), "guest": sample(200)}}
+        host = ["position_eco_1000_2000_1000_1", "position_eco_1200_2200_1000_0"]
+        guest = ["position_eco_910_2025_1000_1", "position_eco_1200_2500_1000_1"]
+        self.assertTrue(all(EVENT.fullmatch(event) for event in host + guest))
+        record = {"host": host, "guest": guest, "clock_calibration": calibration}
+        result = metrics(record)["eco_simultaneous_positions"]
+        self.assertEqual(result["clock_validity"], "consistent")
+        self.assertEqual(result["matched"], 1)
+        self.assertEqual(result["signed_error_ms"]["median"], 15)
+        self.assertEqual(result["alignment_bound_ms"], 22)
+        calibration["after"]["guest"] = sample(300)
+        self.assertEqual(metrics(record)["eco_simultaneous_positions"]["clock_validity"], "clock_alignment_changed")
+        record["guest"] = []
+        self.assertIsNone(metrics(record)["eco_simultaneous_positions"]["absolute_error_ms"])
 
     def test_isolated_failures_are_not_success(self):
         from ble_integration import LIFECYCLE

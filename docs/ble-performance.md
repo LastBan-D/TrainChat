@@ -162,3 +162,79 @@ records anonymous position evidence; the previous timeout's cause is not
 proven. Separately, a guest's corrective seek previously advanced the
 local-user-action timestamp and could reject a newer host anchor already
 in transit. Consume the applied anchor without advancing that timestamp.
+
+## Expanded paired measurement candidate
+
+The extended full-room phase now requests the same one-photo, concurrent
+two-photo and bidirectional transfers in both playback modes. Each Play,
+Seek and Pause requires separate receiver evidence; concurrent text and
+photo coroutine activity are recorded. Activity is not proof of radio
+occupancy. A synthetic valid JPEG with an APP15 padding segment tests the
+exact 180000-byte transport cap (240000 Base64 bytes), with receiver hash
+and byte count verification. The existing reconnect/photo retry is retained.
+
+Each mode also exercises five guest-pause/host-play intervals (50, 100,
+300, 1000 and 5000 ms), measured after the host observes the guest pause.
+Both participants must observe the intermediate paused and resumed states.
+The test records same-clock intervals and confirms only paired completion
+markers; these are not exact guest-to-host action delays.
+
+Independent diagnostic clock alignment samples device boot uptime through
+eight ADB round trips per device before and after the full-room phase.
+The minimum-RTT sample gives a runner-monotonic midpoint estimate with
+half-RTT plus 5 ms (proc uptime rounding) uncertainty. Offset changes
+outside combined bounds invalidate the cross-device estimate. Separate
+boot-clock samples of both actively playing ExoPlayers are paired within
+75 ms, projecting the host position by measured speed; signed and absolute
+differences, eligible/matched counts, and alignment bounds are retained.
+This is an estimate, not a simultaneous hardware timestamp. Missing
+alignment or samples are reported rather than imputed. Production clock
+calibration frequency is unchanged.
+
+Opt-in signing and history-commit durations complement the existing
+serialization, encryption, writer, and receipt probes. All use bounded
+fixed phase names and sizes, not message content or keys. These scenarios
+and probes require a successful hosted integration run before conclusions;
+local Python metric regressions pass (150 tests).
+
+## e3d3a7c3 paired run (2027-01-02)
+
+[Run](https://github.com/LastBan-D/TrainChat/actions/runs/53318249752),
+[36/36 report](https://github.com/LastBan-D/TrainChat/actions/runs/53318249752/artifacts/18474127447),
+[36/31 report](https://github.com/LastBan-D/TrainChat/actions/runs/53318249752/artifacts/18474656173).
+36/31 PASS 6/6 again. 36/36: 10 PASS, 1 FAIL (room), 5 NOT RUN.
+One-photo eco test reached the actual matching Seek event after Play and
+text, but the host did not receive the Seek acknowledgment. No Pause or
+normal-mode measurement; no final photo receipt, reconnect or screens.
+
+| Observation | Result |
+| --- | ---: |
+| Eco no-photo Play / forward / Pause / back / resume / guest pause | 39 / 42 / 36 / 35 / 34 / 39 ms |
+| Eco no-photo text | 88 ms |
+| Eco photo-active Play / ack RTT | 69 / 210 ms |
+| Eco photo-active text / ack RTT | 155 / 364 ms |
+| Eco photo-active Seek / ack RTT | 188 ms / missing |
+| Eco anchor error n / median / p95 / max | 50 / 91 / 96 / 97 ms |
+| JPEG 3724 / 47484 / 73771 B to Read | 310 / 1903 / 2703 ms |
+
+Clock bound ±18 ms, one production clock sample. No 3 consecutive errors
+under 90 ms. No physical energy claim. The actual seek observation was
+anchor 62000 ms, applied 62170 ms and projected 62171 ms. After this,
+the guest wrote its 457-byte acknowledgment; the host wrote another bulk
+frame, Ping and anchor; both sides wrote heartbeat frames. No subsequent
+decoded frames were observed. Host large-frame writes median 87 µs
+(n=17), bulk receipts median 195088 µs (n=17). Socket write completion
+alone cannot establish successful BLE transfer; the trace is consistent
+with a bidirectional transport stall, but does not locate the loss in
+Netsim, BluetoothSocket, framing or decryption.
+
+Next candidate records raw frame header and completed socket-read
+durations (including idle wait) before decryption. A ready session that
+exceeds the existing 15-second photo drain receipt deadline now enters
+Failed so the existing connection manager closes the channel and
+reconnects; this is bounded recovery, not proof the underlying stall
+is eliminated. A virtual-time test drops the receipt after a real
+MessageSession handshake and requires Ready before the deadline and
+Failed after it. No change in normal heartbeat frequency. Both modes'
+unloaded commands and repeated pause cycles now precede the load stress
+so a subsequent bulk stall cannot suppress all normal-mode evidence.
