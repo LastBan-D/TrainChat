@@ -5,6 +5,7 @@ import android.view.KeyEvent
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
+import androidx.test.uiautomator.StaleObjectException
 import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.Until
 import dev.trainchat.R
@@ -55,14 +56,33 @@ internal class BlePairPlayback(
         }
     }
 
+    private suspend fun openPlayer() {
+        val open = By.text(context.getString(R.string.action_open_player))
+        withTimeout(15000L) {
+            while (true) {
+                try {
+                    val button = device.findObject(open)
+                    if (button != null) {
+                        button.click()
+                        break
+                    }
+                } catch (_: StaleObjectException) {
+                    // A Compose update replaced this node between lookup and click.
+                    stage("open_retry")
+                }
+                delay(150)
+            }
+        }
+    }
+
     suspend fun run() {
         val media = BlePairMedia(host, marker, stage)
         val file = File(context.filesDir, "pair.mp4")
         val initial = if (host) file else File(context.filesDir, "other.mp4")
         media.prepare(initial, context, MediaCompatibility.Mismatch)
+        barrier("prepared mismatch")
         stage("open_player")
-        val open = By.text(context.getString(R.string.action_open_player))
-        checkNotNull(device.wait(Until.findObject(open), 10000L)).click()
+        openPlayer()
         val peerName = if (host) "other.mp4" else "pair.mp4"
         val warning = context.getString(R.string.player_mismatch_peer, peerName)
         check(device.wait(Until.hasObject(By.text(warning)), 10000L))

@@ -89,3 +89,7 @@
 ## Очерёдность запуска видео на 3859b6e
 
 [36 → 31](https://github.com/LastBan-D/TrainChat/actions/runs/53227142792/artifacts/18437290695) — 6 PASS. [36 → 36](https://github.com/LastBan-D/TrainChat/actions/runs/53227142792/artifacts/18437340804) — 15 PASS. В screens оба участника увидели предупреждение, но до события clock_samples гость не дошёл. В тесте ожидание калибровки стояло перед Play. Без локального действия SyncEngine.needsPing на паузе не запрашивает смещение. Ожидание перенесено после старта видео до перехода в чат, политика энергосбережения сохранена.
+
+## Смена узла Compose на c61bd31
+
+[36 → 31](https://github.com/LastBan-D/TrainChat/actions/runs/53229421289/artifacts/18437956282) — 6 PASS. На 36 → 36 [первый прогон](https://github.com/LastBan-D/TrainChat/actions/runs/53229421289/artifacts/18438430528) исчерпал 45 с при совместной передаче фото, текста и команд, гость не подтвердил текст. [Повтор](https://github.com/LastBan-D/TrainChat/actions/runs/53229421289/artifacts/18439305055) — 15 PASS, текст получен через 4 455 мс. В screens у гостя StaleObjectException при открытии плеера. Добавлены обмен подтверждениями готовности до открытия и повторный поиск устаревшей кнопки в пределах 15 с. Проверки видимости предупреждения и воспроизведения сохранены.
