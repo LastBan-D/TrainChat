@@ -127,9 +127,9 @@ def transfer_code():
     adb("host", "shell", "run-as", PACKAGE, "rm", "files/pair-code")
 
 
-LIFECYCLE = {"denied": "terminal_denied", "off": "terminal_off", "cancel": "cancel_ok",
-             "pending": "aborted", "reject": "rejected", "guestOff": "radio_drop_ok", "hostOff": "radio_drop_ok",
-             "screens": "media_pause", "revoke": "peer_lost", "history": "history_ok"}
+LIFECYCLE = {"screens": "media_pause", "revoke": "peer_lost", "history": "history_ok",
+             "denied": "terminal_denied", "off": "terminal_off", "cancel": "cancel_ok",
+             "pending": "aborted", "reject": "rejected", "guestOff": "radio_drop_ok", "hostOff": "radio_drop_ok"}
 
 
 def configure(role, phase):
@@ -142,13 +142,13 @@ def configure(role, phase):
             adb(role, "shell", "pm", "grant", PACKAGE, "android.permission.BLUETOOTH_" + permission)
         adb(role, "shell", "svc", "bluetooth", "disable")
         time.sleep(3)
-    if phase == "cancel":
+    if phase in LIFECYCLE and phase not in ("denied", "off"):
         adb(role, "shell", "svc", "bluetooth", "enable")
-        time.sleep(5)
-    if phase in ("guestOff", "hostOff", "history"):
-        adb(role, "shell", "svc", "bluetooth", "enable")
-        time.sleep(2)
+        if phase in ("cancel", "hostOff"):
+            time.sleep(5)
     if phase in ("screens", "history"):
+        adb(role, "shell", "input", "keyevent", "KEYCODE_WAKEUP")
+        adb(role, "shell", "wm", "dismiss-keyguard")
         adb(role, "shell", "pm", "grant", PACKAGE, "android.permission.POST_NOTIFICATIONS")
 
 

@@ -44,6 +44,7 @@ internal class BlePairLifecycle(
     private val device get() = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
 
     suspend fun exercise(phase: String, marker: String) {
+        if (phase != "denied") awaitRadio(phase != "off")
         ActivityScenario.launch(MainActivity::class.java).use {
             withContext(Dispatchers.Main) {
                 check((context.applicationContext as TrainChatApplication).ensureStarted())
@@ -62,6 +63,15 @@ internal class BlePairLifecycle(
             }
         }
         stage("done")
+    }
+
+    private suspend fun awaitRadio(enabled: Boolean) {
+        check(BlePermissions.allGranted(context))
+        val adapter = checkNotNull(context.getSystemService(BluetoothManager::class.java)?.adapter)
+        stage("waiting_radio")
+        withTimeout(15000L) {
+            while (adapter.isEnabled != enabled) delay(200)
+        }
     }
 
     private fun randomRoom(): PairingPayload {
