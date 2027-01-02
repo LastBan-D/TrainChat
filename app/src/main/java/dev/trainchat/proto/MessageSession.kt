@@ -511,9 +511,10 @@ class MessageSession(
                 val receipt = bulkReceipt.get()
                 if (receipt != null && message.nonce == receipt.nonce) {
                     receipt.arrived.complete(Unit)
-                } else if (message.nonce >= 0L) {
-                    _messages.emit(message)
                 }
+                // Liveness observes all traffic, including negative heartbeat
+                // nonces and bulk receipts. Clock sync matches its own nonce.
+                _messages.emit(message)
             }
 
             is Welcome -> {

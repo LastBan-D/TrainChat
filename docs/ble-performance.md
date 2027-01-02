@@ -102,8 +102,9 @@ for its matching Pong **outside** the sequential writer, but inside the
 single bulk-admission gate. The ordered session receiver has then decoded
 the preceding frame; this is not a durable image or read acknowledgment.
 No new message type, no change to signature/nonce rules, no new periodic
-traffic, and the existing Ping/Pong response is compatible. Late/unmatched
-negative receipts do not enter clock calibration. A missing receipt fails
+traffic, and the existing Ping/Pong response is compatible. All Pongs remain visible to the existing liveness observer; clock sync
+only accepts its own pending nonce. Bulk probes start at -1 and decrease,
+while heartbeat starts at Long.MIN_VALUE and increases. A missing receipt fails
 the operation after 15 seconds; cancellation and session close release the
 slot. Additional frames and delay may increase photo time and radio work;
 measure this trade-off, do not claim a battery improvement. Regressions

@@ -299,8 +299,19 @@ class MessageSessionTest {
         pair.b.send(MessageCodec.encode(Pong(receipt.nonce - 1, 0, 0)))
         runCurrent()
         assertFalse(waiting.isCompleted)
-        pair.b.send(MessageCodec.encode(Pong(receipt.nonce, 0, 0)))
+        val heartbeat = Pong(Long.MIN_VALUE + 1, 0, 0)
+        val heartbeatObserved = async { session.messages.first { it == heartbeat } }
+        runCurrent()
+        pair.b.send(MessageCodec.encode(heartbeat))
+        assertEquals(heartbeat, heartbeatObserved.await())
+        assertFalse(waiting.isCompleted)
+
+        val matching = Pong(receipt.nonce, 0, 0)
+        val receiptObserved = async { session.messages.first { it == matching } }
+        runCurrent()
+        pair.b.send(MessageCodec.encode(matching))
         waiting.await()
+        assertEquals(matching, receiptObserved.await())
 
         val second = session.sendBulkChunk(chunk)
         val cancelled = async { session.awaitBulkReceipt(second) }
