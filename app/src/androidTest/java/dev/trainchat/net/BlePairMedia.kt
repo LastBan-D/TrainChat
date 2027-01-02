@@ -254,6 +254,7 @@ internal class BlePairMedia(
             if (!stable) stage("unstable_$mode")
         }
         command(player, mode, "guestpause")
+        textLatency(mode)
         stage("seeks_${mode}_${listener.seeks - seeks}")
         stage("speeds_${mode}_${listener.speeds - speeds}")
         stage("video_ok_$mode")
@@ -263,23 +264,31 @@ internal class BlePairMedia(
         val label = "${mode}load"
         val transfer = launch(Dispatchers.IO) { photo(true, 480, variant = label) }
         val active = { transfer.isActive }
+        val text = launch {
+            delay(300)
+            textLatency(label, active)
+        }
         command(player, label, "play", loadActive = active)
         command(player, label, "forward", 62000L, loadActive = active)
         command(player, label, "pause", loadActive = active)
+        text.join()
+        transfer.join()
+    }
+
+    private suspend fun textLatency(label: String, loadActive: (() -> Boolean)? = null) {
         if (host) {
-            stage("active_${label}_text_${if (active()) 1 else 0}")
+            loadActive?.let { stage("active_${label}_text_${if (it()) 1 else 0}") }
             val start = System.nanoTime()
             stage("sent_${label}_text_${now()}")
-            send("under load $label $marker")
-            receive("load done $label $marker")
+            send("latency text $label $marker")
+            receive("latency done $label $marker")
             stage("roundtrip_${label}_text_${(System.nanoTime() - start) / 1_000_000L}")
         } else {
-            receive("under load $label $marker")
+            receive("latency text $label $marker")
             clockBound("${label}_text")
             stage("applied_${label}_text_${now()}")
-            send("load done $label $marker")
+            send("latency done $label $marker")
         }
-        transfer.join()
     }
 
     private class Counts : Player.Listener {

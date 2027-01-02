@@ -1,6 +1,7 @@
 package dev.trainchat.crypto
 
 import dev.trainchat.diag.DiagnosticsLog
+import dev.trainchat.diag.TransferProbe
 import dev.trainchat.model.Role
 import dev.trainchat.transport.FrameChannel
 import dev.trainchat.transport.Link
@@ -63,7 +64,7 @@ class SecureChannel(
     val state: StateFlow<SecureChannelState> = _state.asStateFlow()
 
     // Ограниченная очередь: медленный потребитель притормаживает расшифровку,
-    // а TCP-окно — отправителя. Без лимита поток кадров мог съесть память.
+    // а обратное давление BLE — отправителя. Без лимита поток кадров мог съесть память.
     private val frames = Channel<ByteArray>(capacity = 64)
     override val incoming: Flow<ByteArray> = frames.receiveAsFlow()
 
@@ -138,6 +139,7 @@ class SecureChannel(
         throw SecureChannelException("рукопожатие не удалось: $detail", error)
     }
 
+    @Suppress("TooGenericExceptionCaught") // Every post-seal write failure invalidates the implicit nonce.
     override suspend fun send(payload: ByteArray) {
         check(_state.value == SecureChannelState.Ready) { "канал не готов" }
         sendMutex.withLock {
@@ -150,7 +152,22 @@ class SecureChannel(
             // поток и слот сессии; зависшую запись разрывает таймер BleLink.
             check(_state.value == SecureChannelState.Ready) { "канал не готов" }
             check(sendKey.size == 32 && sendKey.any { it != 0.toByte() }) { "канал закрыт" }
-            raw.send(seal(payload))
+            val started = TransferProbe.begin()
+            val frame = seal(payload)
+            TransferProbe.end(TransferProbe.Phase.SEAL, payload.size, started)
+            try {
+                raw.send(frame)
+            } catch (error: Exception) {
+                // Sealing committed the implicit nonce. Even cancellation before
+                // the first byte leaves delivery ambiguous; never reuse this
+                // channel or advance to another frame after that point.
+                withContext(kotlinx.coroutines.NonCancellable) {
+                    _state.compareAndSet(SecureChannelState.Ready, SecureChannelState.Failed)
+                    decryptJob?.cancel()
+                    failClosed(error, "ошибка записи")
+                }
+                throw error
+            }
         }
     }
 
@@ -292,6 +309,7 @@ class SecureChannel(
     private suspend fun decryptLoop() {
         try {
             raw.incoming.collect { frame ->
+                val started = TransferProbe.begin()
                 val plaintext = runCatching { open(frame) }.getOrElse { error ->
                     // Fail-closed: один битый кадр означает, что дальше
                     // расшифровывать нечего (счётчик nonce ушёл вперёд).
@@ -300,6 +318,7 @@ class SecureChannel(
                     throw CorruptFrame()
                 }
 
+                TransferProbe.end(TransferProbe.Phase.OPEN, frame.size, started)
                 frames.send(plaintext)
             }
         } catch (_: CorruptFrame) {
@@ -318,9 +337,9 @@ class SecureChannel(
      * бы ждать кадры, UI оставался в «Connected» до liveness-таймаута, а
      * слот сессии висел бы зря.
      */
-    private suspend fun failClosed(error: Throwable) {
+    private suspend fun failClosed(error: Throwable, reason: String = "битый кадр") {
         _state.compareAndSet(SecureChannelState.Ready, SecureChannelState.Failed)
-        DiagnosticsLog.addFailure("шифрование: битый кадр (${role.name}) — канал закрыт", error)
+        DiagnosticsLog.addFailure("шифрование: $reason (${role.name}) — канал закрыт", error)
         frames.close()
         (raw as? Link)?.let { link -> runCatching { link.close() } }
     }

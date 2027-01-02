@@ -23,7 +23,10 @@ import dev.trainchat.model.ConnectionStatus
 import dev.trainchat.notify.ChatNotifier
 import java.security.SecureRandom
 import java.util.Base64
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
@@ -206,8 +209,13 @@ internal class BlePairLifecycle(
             withContext(Dispatchers.Main) { connection.closeRoom() }
             connection.status.first { it == ConnectionStatus.Idle }
         } else {
-            background(marker)
-            connection.status.first { it == ConnectionStatus.RoomClosed }
+            coroutineScope {
+                val roomClosed = async(Dispatchers.Main.immediate, start = CoroutineStart.UNDISPATCHED) {
+                    connection.status.first { it == ConnectionStatus.RoomClosed }
+                }
+                background(marker)
+                roomClosed.await()
+            }
         }
         stage("history_ok")
     }

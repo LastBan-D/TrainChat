@@ -30,6 +30,7 @@ EVENT = re.compile(r"feature|BLUETOOTH_(?:SCAN|CONNECT|ADVERTISE)|manager|adapte
                    r"sending_drop|sent_drop|waiting_radio|returning|foreground|radio_disabled|radio_enabled|radio_drop_ok|observed_(?:Hosting|Failed|Reconnecting|Searching|Idle|RoomClosed)|"
                    r"terminal_denied|terminal_off|listener_closed|cancel_ok|history_ready|rejected|"
                    r"history_loaded|history_connected|screen_off|quick_reply|remote_reply|history_ok|"
+                   r"timing_(?:peer_queue|encode|seal|socket_queue|socket_write|open|decode|bulk_receipt)_\d+_\d+|"
                    r"partial_photo|photo_rejoined|media_mismatch|load_play|load_seek|load_pause|load_final_ok|"
                    r"text_(?:sent|received)_\d+|drop|lost|restored|mutations_ok|prepare|media_match|clock_samples_\d+|"
                    r"(?:begin|video_ok)_(?:eco|normal)|photo_(?:start|ok)_\d+|photo_(?:rtt|bytes)_\d+_\d+|"
@@ -285,6 +286,15 @@ def distribution(values):
 
 def metrics(record):
     result = {}
+    for role in PORTS:
+        timings = {}
+        for event in record[role]:
+            if event.startswith("timing_"):
+                phase, size, duration = event.removeprefix("timing_").rsplit("_", 2)
+                category = "large_frame" if int(size) >= 4000 else "small_or_unsized"
+                timings.setdefault(f"{phase}_{category}", []).append(int(duration))
+        if timings:
+            result[f"{role}_frame_timing_us"] = {key: distribution(values) for key, values in timings.items()}
     sent = [int(x.split("_")[-1]) for x in record["host"] if x.startswith("text_sent_")]
     received = [int(x.split("_")[-1]) for x in record["guest"] if x.startswith("text_received_")]
     if len(sent) == len(received) == 1:

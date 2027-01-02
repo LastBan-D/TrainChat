@@ -1,0 +1,81 @@
+# Incremental BLE branch engineering audit
+
+Status: partial review; not a release sign-off. Baseline 3d24c70, first
+candidate d1fd82d83c4d58908027c3cac704139b0212c548. The findings below separate
+source-confirmed failure paths from observed emulator symptoms. A regression
+test in the tree is not evidence that it passed.
+
+| ID | Priority | Component / failure path | Candidate correction and regression |
+| --- | --- | --- | --- |
+| PERF-01 | P1 | SwitchableTransport, SecureChannel, BleLink: non-preemptible 40,000-byte photo frames and multiple bulk producers can delay ordinary sends. Historical emulator traces establish multi-second delay, not the relative costs of each layer. | Per-peer FIFO/bulk admission and trial smaller outgoing chunks; PeerFrameWriterTest, ChatInterruptedSendTest, ImageChunkAssemblerTest, paired playback metrics. |
+| PERF-02 | P2 | ChatScreen/ChatEditor: text submission remains disabled while the photo send suspends. | Separate photo-in-flight and submit state; preserve newer draft. UI-level regression still needed. |
+| SYNC-01 | P1 | SyncEngine local pause hold uses a host-clock estimate to decide whether a paused anchor acknowledges the action. Clock asymmetry can reject a legitimate pause confirmation and leave future Play ignored. Historical intermittent test failure is consistent with, but not proven to be, this precise cause. | Authenticated causal signature acknowledgment; SyncEngineTest covers biased clock, matching/mismatching proofs and stale playing anchor. |
+| MEAS-01 | P2 | BlePairMedia and tool report: unequal photo load between modes, estimated one-way delay can be negative, position error is relative to an anchor. | Equal no-photo and photo cases, per-command acknowledgments, raw estimates and half-RTT bounds, p90. Python negative-observation regression. |
+| SEC-01 | P1 | SecureChannel.send: sealing advances implicit nonce before raw write. A cancelled or failed write can leave a Ready channel after uncertain delivery. | Fail closed after post-seal write failure, preserve cancellation; SecureChannelTest covers stalled write cancellation and failed write. |
+| CHAT-01 | P2 | ChatRepository: 64 striped outgoing mutexes serialize unrelated message IDs, potentially blocking text or a new room generation behind a photo. | Refcounted lock per active room generation and message ID; ActiveMessageLocksTest and ChatRepositoryTest cover collision, waiting and cleanup. |
+
+Additional test finding TEST-01 (P2): AppNavHost consumes RoomClosed and
+resets to Idle; paired cold/history guest tests previously subscribed after
+the final response to the host, allowing a real close event to be missed.
+Subscribe before sending that response, still require actual RoomClosed
+and cleanup. First candidate API 36 -> 31 failed only cold close
+([report](https://github.com/LastBan-D/TrainChat/actions/runs/53285242563/artifacts/18461440549));
+the source race is confirmed, but the trace does not establish whether the
+event was missed or the remote Bye itself was lost. Keep both hypotheses.
+
+Further evidence: the first 36/36 full-room phase passed but photo-active
+Play still took 5759/6417 ms; screen phase failed after history load. See
+[performance results](ble-performance.md). PERF-01 remains open; a
+second candidate adds transport drain receipts rather than treating the
+8 KB trial as a proven optimization. The screens failure is NOT REPRODUCED
+locally and remains open, not presumed a transport or sync failure.
+
+All corrections are candidate FIXED pending the checks for their exact SHA.
+No P0 issue was established in this partial review. Do not infer absence of
+defects in unreviewed components.
+
+## Review map
+
+- Focused review: peer transport and framing (BleLink, BleTransport,
+  FrameChannel, FrameCodec, Link), host/guest connection establishment and
+  liveness, connection teardown paths, secure channel, message session,
+  message serialization, image assembly, send/retry/edit/delete paths,
+  sync engine/math/coordinator, playback event binder and pause guards.
+- Selected review: chat editor and screen, image compressor/storage, media
+  probe, player guard and session wrapper, app initialization/lifecycle,
+  service and notification entry points, Android manifest, atomic writer,
+  history state lock, selected media readiness/probe helpers and pairing parser.
+- CI/tools: BLE workflow and existing paired instrumentation/controller,
+  CI workflow, acceptance script, Python metrics and tests, project versions.
+- Not exhaustive: bounded history store internals, all migration/cipher
+  paths, all remaining Compose screens and resource accessibility,
+  complete notification lifecycle, all media selection and preparation
+  paths, every test case, dependency advisories, baseline profiles/R8,
+  physical device power/permissions and long-duration behavior.
+
+## Evidence and environment
+
+- Baseline: [push CI](https://github.com/LastBan-D/TrainChat/actions/runs/53232555320),
+  [PR CI](https://github.com/LastBan-D/TrainChat/actions/runs/53232558759),
+  [BLE attempt 2](https://github.com/LastBan-D/TrainChat/actions/runs/53232555359).
+- First candidate: [push CI](https://github.com/LastBan-D/TrainChat/actions/runs/53285242591),
+  [PR CI](https://github.com/LastBan-D/TrainChat/actions/runs/53285248149),
+  [paired BLE](https://github.com/LastBan-D/TrainChat/actions/runs/53285242563).
+- First candidate push: 1954 JVM passes, 146 Python tests, Android Lint and
+  six JaCoCo gates passed (line 94.43%, instruction 93.05%, class 93.32%,
+  method 92.70%, branch 83.53%, complexity 80.17%). Build job stopped at
+  ktlint: missing blank line before a declaration comment in ChatRepository.
+  Formatting correction included in the next candidate.
+- Local JDK 21, Python, FFmpeg available; Android SDK, adb, emulator,
+  KVM and Gradle distribution unavailable. Python suite 147 tests passed
+  during review, localization and whitespace checks passed. JVM/Android
+  acceptance requires hosted CI.
+- Source scan found the production Bluetooth socket transport, no Wi-Fi
+  application connection path; update checking remains separate HTTP.
+- See [performance investigation](ble-performance.md) for limitations
+  (especially new chunk layout and timing uncertainty).
+
+Remaining work: confirm all candidate checks, measure comparable load
+before/after, repeated guest pause/host play, multi-photo and bidirectional
+stress, remaining review map and four-API matrix. Physical phones are required
+for radio behavior and real battery consumption.

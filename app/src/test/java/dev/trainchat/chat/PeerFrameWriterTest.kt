@@ -86,4 +86,32 @@ class PeerFrameWriterTest {
         assertEquals(42, writer.write(bulk = true) { 42 })
         assertEquals(43, writer.write(bulk = false) { 43 })
     }
+
+    @Test
+    fun `waiting for peer receipt prevents more bulk but not control frames`() = runTest {
+        val writer = PeerFrameWriter()
+        val receipt = CompletableDeferred<Unit>()
+        val order = mutableListOf<String>()
+        val first = async {
+            writer.writePacedBulk(
+                block = { order += "chunk" },
+                awaitReceipt = { receipt.await() },
+            )
+        }
+        runCurrent()
+        val second = async {
+            writer.writePacedBulk(
+                block = { order += "next chunk" },
+                awaitReceipt = {},
+            )
+        }
+        val command = async { writer.write(bulk = false) { order += "play" } }
+        runCurrent()
+        command.await()
+        assertEquals(listOf("chunk", "play"), order)
+        receipt.complete(Unit)
+        first.await()
+        second.await()
+        assertEquals(listOf("chunk", "play", "next chunk"), order)
+    }
 }

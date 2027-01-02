@@ -56,6 +56,19 @@ class PairEvidenceTest(unittest.TestCase):
         self.assertEqual(evidence["play"]["photo_active_at_send"], 1)
         self.assertEqual(evidence["text"]["validity"], "incompatible")
 
+    def test_per_layer_timing_evidence_is_anonymous_and_grouped(self):
+        from ble_integration import metrics
+
+        steps = ["timing_socket_write_8032_21000", "timing_socket_write_8032_33000",
+                 "timing_encode_50_10", "timing_peer_queue_0_4000"]
+        self.assertTrue(all(EVENT.fullmatch(event) for event in steps))
+        self.assertFalse(EVENT.fullmatch("timing_socket_write_8032_secret"))
+        result = metrics({"host": steps, "guest": []})
+        timings = result["host_frame_timing_us"]
+        self.assertEqual(timings["socket_write_large_frame"]["median"], 27000)
+        self.assertEqual(timings["encode_small_or_unsized"]["n"], 1)
+        self.assertNotIn("guest_frame_timing_us", result)
+
     def test_isolated_failures_are_not_success(self):
         from ble_integration import LIFECYCLE
 

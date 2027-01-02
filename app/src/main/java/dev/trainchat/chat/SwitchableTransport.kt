@@ -588,9 +588,19 @@ class SwitchableTransport(
             snapshot.map { peer ->
                 async(start = CoroutineStart.UNDISPATCHED) {
                     try {
-                        peer.writer.write(bulk = message is ChatImageChunk) {
-                            val peerDomain = sessionSigningRoom(peer.session, domain)
-                            peer.session.send(resigner?.invoke(message, peerDomain) ?: message)
+                        if (message is ChatImageChunk) {
+                            peer.writer.writePacedBulk(
+                                block = {
+                                    val peerDomain = sessionSigningRoom(peer.session, domain)
+                                    peer.session.sendBulkChunk(resigner?.invoke(message, peerDomain) ?: message)
+                                },
+                                awaitReceipt = peer.session::awaitBulkReceipt,
+                            )
+                        } else {
+                            peer.writer.write(bulk = false) {
+                                val peerDomain = sessionSigningRoom(peer.session, domain)
+                                peer.session.send(resigner?.invoke(message, peerDomain) ?: message)
+                            }
                         }
                         null
                     } catch (cancelled: CancellationException) {

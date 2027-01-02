@@ -6,11 +6,15 @@ import dev.trainchat.MainActivity
 import dev.trainchat.TrainChatApplication
 import dev.trainchat.di.appGraph
 import dev.trainchat.di.decodePairingCode
+import dev.trainchat.diag.TransferProbe
 import dev.trainchat.model.ChatMessage
 import dev.trainchat.model.ConnectionStatus
 import dev.trainchat.model.MessageStatus
 import java.io.File
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
@@ -21,7 +25,7 @@ internal class BlePairRoom(private val context: Context, private val stage: (Str
     private val connection get() = appGraph.connection
     private val chat get() = appGraph.chat
 
-    suspend fun run(host: Boolean, marker: String, extended: Boolean) {
+    suspend fun run(host: Boolean, marker: String, extended: Boolean) = coroutineScope {
         stage("startup")
         val code = File(context.filesDir, "pair-code")
         ActivityScenario.launch(MainActivity::class.java).use {
@@ -36,9 +40,21 @@ internal class BlePairRoom(private val context: Context, private val stage: (Str
                     stage("connected")
                     while (!appGraph.isChatSessionReady()) delay(100)
                 }
+                // AppNavHost consumes RoomClosed and resets it to Idle. Subscribe
+                // before sending the final chat acknowledgment, not after it.
+                val roomClosed = if (host) {
+                    null
+                } else {
+                    async(Dispatchers.Main.immediate, start = CoroutineStart.UNDISPATCHED) {
+                        connection.status.first { it == ConnectionStatus.RoomClosed }
+                    }
+                }
                 withTimeout(55000L) { messages(host, marker) }
                 stage("chat_ok")
                 if (extended) {
+                    TransferProbe.sink = { phase, bytes, nanos ->
+                        stage("timing_${phase.name.lowercase()}_${bytes}_${nanos / 1_000L}")
+                    }
                     val media = BlePairMedia(host, marker, stage)
                     withTimeout(90000L) {
                         media.edits()
@@ -55,7 +71,7 @@ internal class BlePairRoom(private val context: Context, private val stage: (Str
                         withContext(Dispatchers.Main) { connection.closeRoom() }
                         connection.status.first { it == ConnectionStatus.Idle }
                     } else {
-                        connection.status.first { it == ConnectionStatus.RoomClosed }
+                        checkNotNull(roomClosed).await()
                     }
                 }
                 delay(1800)
@@ -64,6 +80,7 @@ internal class BlePairRoom(private val context: Context, private val stage: (Str
                 check(appGraph.transport.activePeerJobCountForTest() == 0)
                 stage("closed")
             } finally {
+                TransferProbe.sink = null
                 code.delete()
                 withContext(Dispatchers.Main) { connection.disconnect() }
             }

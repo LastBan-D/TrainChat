@@ -7,6 +7,8 @@ import kotlin.coroutines.CoroutineContext
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
@@ -273,6 +275,47 @@ class MessageSessionTest {
         assertEquals(7L, pong.nonce)
         assertEquals(1_234L, pong.receivedAtNanos)
         assertEquals(1_234L, pong.sentAtNanos)
+    }
+
+    @Test
+    fun `bulk receipts match the probe nonce and cancellation releases the slot`() = runTest {
+        val pair = FakeLinkPair.create()
+        val session = MessageSession(
+            channel = pair.a,
+            local = DeviceInfo(Role.HOST, "Host"),
+            scope = backgroundScope,
+            handshakeTimeout = 60.seconds,
+            workDispatcher = UnconfinedTestDispatcher(testScheduler),
+        )
+        session.start()
+        runCurrent()
+        val chunk = ChatImageChunk("photo", 0, 1, "AAAA")
+        val receipt = session.sendBulkChunk(chunk)
+        assertTrue(MessageCodec.decode(pair.b.incoming.first()) is Hello)
+        assertEquals(chunk, MessageCodec.decode(pair.b.incoming.first()))
+        assertEquals(receipt.nonce, (MessageCodec.decode(pair.b.incoming.first()) as Ping).nonce)
+
+        val waiting = async { session.awaitBulkReceipt(receipt) }
+        pair.b.send(MessageCodec.encode(Pong(receipt.nonce - 1, 0, 0)))
+        runCurrent()
+        assertFalse(waiting.isCompleted)
+        pair.b.send(MessageCodec.encode(Pong(receipt.nonce, 0, 0)))
+        waiting.await()
+
+        val second = session.sendBulkChunk(chunk)
+        val cancelled = async { session.awaitBulkReceipt(second) }
+        runCurrent()
+        cancelled.cancelAndJoin()
+        val third = session.sendBulkChunk(chunk)
+        val timeout = async { runCatching { session.awaitBulkReceipt(third) } }
+        advanceTimeBy(15_000L)
+        runCurrent()
+        assertTrue(timeout.await().exceptionOrNull() is java.io.IOException)
+        val fourth = session.sendBulkChunk(chunk)
+        val closed = async { runCatching { session.awaitBulkReceipt(fourth) } }
+        runCurrent()
+        session.close()
+        assertTrue(closed.await().exceptionOrNull() is java.io.IOException)
     }
 
     @Test

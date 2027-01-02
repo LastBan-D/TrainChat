@@ -465,6 +465,36 @@ class ChatRepositoryTest {
     }
 
     @Test
+    fun `unrelated colliding message IDs do not serialize text behind photo`() = runTest {
+        val transport = FakeTransport()
+        val ids = ArrayDeque(listOf("Aa", "BB"))
+        assertEquals("Aa".hashCode(), "BB".hashCode())
+        val chat = ChatRepository(
+            transport,
+            backgroundScope,
+            newId = { ids.removeFirst() },
+            currentPeerKey = { "peer|key" },
+            imageValidator = { true },
+            imageDispatcher = UnconfinedTestDispatcher(testScheduler),
+        )
+        chat.start()
+        chat.switchRoom("room")
+        runCurrent()
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        transport.sendGate = gate
+        val photo = async { chat.sendImage("AAAA") }
+        runCurrent()
+        assertFalse(photo.isCompleted)
+        transport.sendGate = null
+        val text = async { chat.send("text while photo is blocked") }
+        runCurrent()
+        assertTrue("unrelated text must not wait for a photo hash collision", text.isCompleted)
+        assertEquals(MessageStatus.Sent, text.await()?.status)
+        gate.complete(Unit)
+        assertEquals(MessageStatus.Sent, photo.await()?.status)
+    }
+
+    @Test
     fun `a replacement peer receives no text edits or photo chunks during a delayed send`() = runTest {
         val transport = FakeTransport()
         var owner = "a|key"

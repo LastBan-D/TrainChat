@@ -19,6 +19,7 @@ class ClockOffsetEstimator(private val windowSize: Int = 8) {
 
     private val samples = ArrayDeque<Sample>()
 
+    @Synchronized
     fun add(offsetNanos: Long, uncertaintyNanos: Long? = null) {
         samples.addLast(Sample(offsetNanos, uncertaintyNanos))
         while (samples.size > windowSize) samples.removeFirst()
@@ -30,14 +31,17 @@ class ClockOffsetEstimator(private val windowSize: Int = 8) {
     /** Bound from the same observation as the median, not a separate RTT average. */
     fun uncertaintyNanos(): Long? = medianSample()?.uncertainty
 
+    @Synchronized
     private fun medianSample(): Sample? {
         if (samples.isEmpty()) return null
         val sorted = samples.sortedBy { it.offset }
         return sorted[sorted.size / 2]
     }
 
+    @Synchronized
     fun sampleCount(): Int = samples.size
 
+    @Synchronized
     fun reset() = samples.clear()
 }
 

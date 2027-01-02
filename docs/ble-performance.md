@@ -48,9 +48,71 @@ Same build on both phones remains the supported BLE configuration.
   Clock bounds assume stable clocks since the selected median sample and
   include millisecond rounding; they are not statistical confidence limits.
 
+## Additional audit candidates
+
+- The secure send counter advances before the raw write. Any post-seal
+  cancellation or write failure now closes the session rather than attempting
+  another frame with an ambiguous implicit nonce. This is safe even if no
+  bytes were written.
+- Outgoing operations are locked by active room generation and message ID,
+  not one of 64 hash buckets. A photo cannot block unrelated text solely
+  because its ID hashes to the same bucket. Entries are released on cancellation.
+- Opt-in paired instrumentation records anonymized phase durations and sizes
+  for per-peer queue, encode, seal, socket queue/write, open and decode.
+  Production leaves the sink unset. The Python report groups phase durations
+  by role and frame-size band. These are aggregate durations, not correlated
+  end-to-end frame traces.
+- Text latency is sampled without photo load and concurrently with playback
+  commands in the photo trial.
+
+
+## First paired results: d1fd82d (2027-01-02)
+
+[Run](https://github.com/LastBan-D/TrainChat/actions/runs/53285242563),
+[36/36 report](https://github.com/LastBan-D/TrainChat/actions/runs/53285242563/artifacts/18461456478),
+[36/31 report](https://github.com/LastBan-D/TrainChat/actions/runs/53285242563/artifacts/18461440549).
+36/36: 15/16 phases; full room passed, screens timed out after history
+loaded on both roles. 36/31: 5/6 phases; guest cold-room close timed out,
+other phases passed. No retry is credited as a fix.
+
+| Metric (estimates in ms) | Eco | Normal |
+| --- | ---: | ---: |
+| No-photo commands, n | 6 | 6 |
+| No-photo median / p95 | 41 / 54 | 40 / 50 |
+| No-photo Play / forward Seek / Pause | 41 / 50 / 40 | 50 / 35 / 43 |
+| Photo-active Play | 5759 | 6417 |
+| Photo-active Play acknowledgment roundtrip | 5877 | 6535 |
+| Later Seek / Pause / text (photo no longer active) | 53 / 32 / 110 | 44 / 53 / 100 |
+| 164925-byte JPEG to Read | 6347 | 6948 |
+| Anchor error median / p95 (n=50) | 86 / 94 | 93 / 98 |
+| Three consecutive readings below 90 ms | 820 | not observed in 5 s |
+
+The clock bound was 17 ms from one selected sample; not a confidence
+interval. Other photo-to-Read observations: 3724 B in 379 ms, 47484 B in
+2017 ms, 73771 B in 2683 ms, interrupted 143926 B in 7117 ms with integrity
+and no duplicate. Unlike the historic run, both modes show the same severe
+Play delay when photo-active. The 8 KB/FIFO change alone is **insufficient**.
+The measurements do not identify which layer accounts for the remaining delay.
+
+### Next candidate: drain-controlled bulk admission
+
+Investigate transport backlog beyond the app mutex. After each photo chunk,
+send an ordinary authenticated Ping with a reserved negative nonce. Wait
+for its matching Pong **outside** the sequential writer, but inside the
+single bulk-admission gate. The ordered session receiver has then decoded
+the preceding frame; this is not a durable image or read acknowledgment.
+No new message type, no change to signature/nonce rules, no new periodic
+traffic, and the existing Ping/Pong response is compatible. Late/unmatched
+negative receipts do not enter clock calibration. A missing receipt fails
+the operation after 15 seconds; cancellation and session close release the
+slot. Additional frames and delay may increase photo time and radio work;
+measure this trade-off, do not claim a battery improvement. Regressions
+cover writer fairness while waiting, matching/mismatching receipt, timeout,
+cancellation, and close. Trace socket and receipt intervals in the new run.
+
 ## Remaining measurement work
 
 Add multi-photo and bidirectional trials, repeated rapid pause/play cycles,
-per-layer send timing and actual simultaneous player positions. Compare
+actual simultaneous player positions. Compare
 against an instrumented baseline under identical conditions. Physical
 devices are necessary for energy and real-world radio conclusions.

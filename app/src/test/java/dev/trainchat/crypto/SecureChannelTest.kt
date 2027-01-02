@@ -70,6 +70,78 @@ class SecureChannelTest {
     }
 
     @Test
+    fun `cancellation after sealing prevents reuse of the channel counter`() = runTest {
+        val pair = FakeLinkPair.create()
+        var stall = false
+        var closes = 0
+        val entered = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val link = object : dev.trainchat.transport.Link by pair.a {
+            override suspend fun send(payload: ByteArray) {
+                if (stall) {
+                    entered.complete(Unit)
+                    kotlinx.coroutines.awaitCancellation()
+                }
+                pair.a.send(payload)
+            }
+
+            override suspend fun close() {
+                closes++
+                pair.simulateDisconnect()
+            }
+        }
+        val host = SecureChannel(link, psk, Role.HOST, backgroundScope, workDispatcher = UnconfinedTestDispatcher(testScheduler))
+        val guest = SecureChannel(pair.b, psk, Role.GUEST, backgroundScope, workDispatcher = UnconfinedTestDispatcher(testScheduler))
+        val first = launch { host.handshake() }
+        val second = launch { guest.handshake() }
+        first.join()
+        second.join()
+        stall = true
+        val sending = launch { host.send(byteArrayOf(1)) }
+        entered.await()
+        sending.cancel()
+        sending.join()
+
+        assertEquals(1, closes)
+        assertEquals(SecureChannelState.Failed, host.state.value)
+        assertTrue(runCatching { host.send(byteArrayOf(2)) }.exceptionOrNull() is IllegalStateException)
+        assertEquals(null, host.incoming.firstOrNull())
+        host.close()
+        guest.close()
+    }
+
+    @Test
+    fun `failed sealed write closes link and rejects later send`() = runTest {
+        val pair = FakeLinkPair.create()
+        var fail = false
+        var closes = 0
+        val link = object : dev.trainchat.transport.Link by pair.a {
+            override suspend fun send(payload: ByteArray) {
+                if (fail) throw java.io.IOException("partial write")
+                pair.a.send(payload)
+            }
+
+            override suspend fun close() {
+                closes++
+                pair.simulateDisconnect()
+            }
+        }
+        val host = SecureChannel(link, psk, Role.HOST, backgroundScope, workDispatcher = UnconfinedTestDispatcher(testScheduler))
+        val guest = SecureChannel(pair.b, psk, Role.GUEST, backgroundScope, workDispatcher = UnconfinedTestDispatcher(testScheduler))
+        val first = launch { host.handshake() }
+        val second = launch { guest.handshake() }
+        first.join()
+        second.join()
+        fail = true
+
+        assertTrue(runCatching { host.send(byteArrayOf(1)) }.exceptionOrNull() is java.io.IOException)
+        assertEquals(1, closes)
+        assertEquals(SecureChannelState.Failed, host.state.value)
+        assertTrue(runCatching { host.send(byteArrayOf(2)) }.exceptionOrNull() is IllegalStateException)
+        host.close()
+        guest.close()
+    }
+
+    @Test
     fun `channel binding is equal on both sides and unique per handshake`() = runTest {
         suspend fun bind(channelPair: FakeLinkPair): Pair<ByteArray, ByteArray> {
             val host = SecureChannel(

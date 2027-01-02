@@ -21,7 +21,7 @@ This guide describes the experimental branch. Both peers run the same app build 
 | Playback | While playing, periodic anchors every 1 s or 8 s in power saving. Clock probes when needed every 2 s or 30 s respectively. Player events can trigger earlier updates. |
 | Drift | In power saving, ignore absolute errors below 90 ms. At 90–120 ms during playback adjust speed for up to 4 s per correction. Seek above 120 ms. Paused corrections use seeks. |
 | Progress | Save every 10 s while playing and on transition out of active playback. |
-| Photos | Base64 split into 40,000-byte chunks before framing. Each peer serializes writes. Controls can run between chunks. There is no strict priority queue or preemption of an in-flight frame. |
+| Photos | Base64 split into 8,000-byte outgoing chunks; receiver still accepts legacy 40,000-byte chunks. A per-peer FIFO writer admits at most one waiting bulk chunk and 16 ordinary producers. Each chunk is followed by a session Ping; a matching Pong releases bulk admission without holding the common writer. Controls can run while waiting. This is a transport receipt, not durable delivery. There is no preemption of an in-flight frame. |
 
 See [SyncEngine](../app/src/main/java/dev/trainchat/sync/SyncEngine.kt), [SyncCoordinator](../app/src/main/java/dev/trainchat/di/SyncCoordinator.kt) and [SwitchableTransport](../app/src/main/java/dev/trainchat/chat/SwitchableTransport.kt). These timings describe application policy. Measure latency and battery consumption separately.
 

@@ -146,9 +146,10 @@ class ChatRepository(
     /** Serializes message read/transform/commit/publish transactions. */
     private val stateMutex = HistoryStateLock()
 
+    /** Serialize dependent operations without blocking unrelated IDs or room generations. */
+    private val outgoingLocks = ActiveMessageLocks<ActiveSendKey>()
+
     /** Keeps each reconnect recovery walk single-owner while it yields between bounded pages. */
-    private val outgoingLocks = Array(64) { Mutex() }
-    private fun outgoingLock(id: String) = outgoingLocks[id.hashCode().ushr(1) % outgoingLocks.size]
     private val retryScans = ConcurrentHashMap.newKeySet<Pair<ChatSessionSnapshot, String?>>()
     private val readReceiptScans = ConcurrentHashMap.newKeySet<Pair<ChatSessionSnapshot, String?>>()
     private val pagedReadMutex = Mutex()
@@ -953,7 +954,7 @@ class ChatRepository(
         val sendKey = activeSendKey(session, message.id)
         if (!activeOutgoingSends.add(sendKey)) return null
         return try {
-            outgoingLock(message.id).withLock {
+            outgoingLocks.withLock(sendKey) {
                 val committed = stateMutex.withLock state@{
                     if (!isCurrentSession(session)) return@state false
                     val accepted = _messages.value + message
@@ -1025,7 +1026,7 @@ class ChatRepository(
         val sendKey = activeSendKey(session, message.id)
         if (!activeOutgoingSends.add(sendKey)) return null
         return try {
-            outgoingLock(message.id).withLock {
+            outgoingLocks.withLock(sendKey) {
                 val committed = stateMutex.withLock state@{
                     if (!isCurrentSession(session)) return@state false
                     val accepted = _messages.value + message
@@ -1392,7 +1393,7 @@ class ChatRepository(
         val session = captureSession() ?: return false
         if (deleteOperationKey(session.roomId.orEmpty(), id) in activeDeleteIntents) return false
         if (!transport.requiresRecipient && currentPeerKey() == null) return editLocked(session, id, newText)
-        return outgoingLock(id).withLock {
+        return outgoingLocks.withLock(activeSendKey(session, id)) {
             editLocked(session, id, newText)
         }
     }
@@ -1513,7 +1514,7 @@ class ChatRepository(
         if (!activeOutgoingSends.add(sendKey)) return false
         return try {
             if (deleteOperationKey(session.roomId.orEmpty(), id) in activeDeleteIntents) return false
-            outgoingLock(id).withLock { retryInSessionActive(id, session, manual, sinceMillis) }
+            outgoingLocks.withLock(activeSendKey(session, id)) { retryInSessionActive(id, session, manual, sinceMillis) }
         } finally {
             activeOutgoingSends.remove(sendKey)
         }
@@ -1633,7 +1634,7 @@ class ChatRepository(
     suspend fun delete(id: String): Boolean {
         val session = captureSession() ?: return false
         if (deleteOperationKey(session.roomId.orEmpty(), id) in activeDeleteIntents) return false
-        return outgoingLock(id).withLock {
+        return outgoingLocks.withLock(activeSendKey(session, id)) {
             deleteLocked(session, id)
         }
     }
@@ -1691,7 +1692,7 @@ class ChatRepository(
             val operationKey = deleteOperationKey(intent.roomId, intent.messageId)
             if (!matchesDeleteSession(intent, session) || !activeDeleteIntents.add(operationKey)) continue
             try {
-                outgoingLock(intent.messageId).withLock {
+                outgoingLocks.withLock(activeSendKey(session, intent.messageId)) {
                     if (!matchesDeleteSession(intent, session)) return@withLock
                     targetedTransport.sendToPeer(
                         signing.sign(
@@ -2031,6 +2032,7 @@ class ChatRepository(
         private const val MAX_TRACKED_IDS = 4_096
 
         const val PERSIST_DEBOUNCE_MS = 3_000L
+
         // Keep accepting legacy 40 KB chunks; new sends and retries use smaller frames.
         const val IMAGE_CHUNK_BYTES = 40_000
         const val IMAGE_SEND_CHUNK_BYTES = 8_000

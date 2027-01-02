@@ -6,6 +6,15 @@ on:
       - .github/workflows/ble-integration.yml
       - tools/ble_integration.py
       - app/src/androidTest/java/dev/trainchat/net/BlePair*.kt
+      - app/src/main/java/dev/trainchat/net/**
+      - app/src/main/java/dev/trainchat/transport/**
+      - app/src/main/java/dev/trainchat/connect/**
+      - app/src/main/java/dev/trainchat/crypto/**
+      - app/src/main/java/dev/trainchat/proto/**
+      - app/src/main/java/dev/trainchat/chat/**
+      - app/src/main/java/dev/trainchat/sync/**
+      - app/src/main/java/dev/trainchat/di/SyncCoordinator.kt
+      - app/src/main/java/dev/trainchat/di/PlaybackSyncEventBinder.kt
   workflow_dispatch:
     inputs:
       all_pairs:
@@ -25,7 +34,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        host: ${{ fromJSON(inputs.all_pairs && '[36,31]' || '[36]') }}
+        host: ${{ fromJSON((inputs.all_pairs || contains(github.event.head_commit.message, '[ble-all]')) && '[36,31]' || '[36]') }}
         guest: [36, 31]
     env:
       HOST_API: ${{ matrix.host }}

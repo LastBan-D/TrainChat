@@ -1,5 +1,6 @@
 package dev.trainchat.net
 
+import dev.trainchat.diag.TransferProbe
 import dev.trainchat.transport.FrameReader
 import dev.trainchat.transport.FrameWriter
 import dev.trainchat.transport.Link
@@ -61,12 +62,16 @@ internal class BleLink(
     }
 
     override suspend fun send(payload: ByteArray) {
+        val queued = TransferProbe.begin()
         withContext(Dispatchers.IO) {
             writes.withLock {
                 if (closed.get()) throw IOException("BLE link closed")
+                TransferProbe.end(TransferProbe.Phase.SOCKET_QUEUE, payload.size, queued)
                 val timeout = watchdog(15_000L)
+                val started = TransferProbe.begin()
                 try {
                     writer.writeFrame(payload)
+                    TransferProbe.end(TransferProbe.Phase.SOCKET_WRITE, payload.size, started)
                 } catch (failure: IOException) {
                     // A partial frame cannot be followed by another length prefix.
                     dispose()

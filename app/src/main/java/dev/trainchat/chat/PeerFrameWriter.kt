@@ -1,5 +1,6 @@
 package dev.trainchat.chat
 
+import dev.trainchat.diag.TransferProbe
 import java.io.IOException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
@@ -25,14 +26,27 @@ internal class PeerFrameWriter {
     @Volatile
     private var closed = false
 
-    suspend fun <T> write(bulk: Boolean, block: suspend () -> T): T = if (bulk) {
-        bulkAdmission.withLock { writeFrame(block) }
-    } else {
-        ordinaryAdmission.withPermit { writeFrame(block) }
+    suspend fun <T> write(bulk: Boolean, block: suspend () -> T): T {
+        val queued = TransferProbe.begin()
+        return if (bulk) {
+            bulkAdmission.withLock { writeFrame(queued, block) }
+        } else {
+            ordinaryAdmission.withPermit { writeFrame(queued, block) }
+        }
     }
 
-    private suspend fun <T> writeFrame(block: suspend () -> T): T = writer.withLock {
+    /** Keep bulk admission until the peer has drained this chunk, not the writer mutex. */
+    suspend fun <T> writePacedBulk(block: suspend () -> T, awaitReceipt: suspend (T) -> Unit) {
+        val queued = TransferProbe.begin()
+        bulkAdmission.withLock {
+            val receipt = writeFrame(queued, block)
+            awaitReceipt(receipt)
+        }
+    }
+
+    private suspend fun <T> writeFrame(queued: Long?, block: suspend () -> T): T = writer.withLock {
         if (closed) throw IOException("Peer writer closed")
+        TransferProbe.end(TransferProbe.Phase.PEER_QUEUE, 0, queued)
         block()
     }
 
