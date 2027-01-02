@@ -163,6 +163,7 @@ internal class SyncCoordinator(
                             maxPositionMs = maxPosition,
                         ),
                         playing = playbackIntent(player),
+                        appliedCommand = command,
                     )
                 }
             }

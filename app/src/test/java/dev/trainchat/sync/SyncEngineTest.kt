@@ -40,6 +40,63 @@ class SyncEngineTest {
     }
 
     @Test
+    fun `causal pause confirmation releases hold despite excessive clock offset`() = runTest {
+        var now = 1_000_000_000L
+        val transport = FakeTransport()
+        val engine = SyncEngine(
+            transport = transport,
+            scope = backgroundScope,
+            isHost = { false },
+            clockNanos = { now },
+            signCommand = { it.copy(signature = "current-pause") },
+        )
+        engine.start()
+        engine.setPlaybackActive(true)
+        runCurrent()
+        val ping = transport.sent.filterIsInstance<Ping>().first()
+        now += 1_000_000_000L
+        // RTT is asymmetric: estimate is 500 ms ahead of the actual host.
+        transport.deliver(
+            Pong(
+                nonce = ping.nonce,
+                receivedAtNanos = ping.sentAtNanos + 1_000_000_000L,
+                sentAtNanos = ping.sentAtNanos + 1_000_000_000L,
+            ),
+        )
+        runCurrent()
+        assertEquals(500L, engine.offsetMs())
+        assertEquals(502L, engine.offsetUncertaintyMs())
+        engine.noteLocalChange()
+        engine.holdLocalPause()
+        assertTrue(engine.sendCommand(PlaybackAction.PAUSE, 1000L))
+        now += 50_000_000L
+        transport.deliver(PlaybackAnchorMessage(1000L, now, true, "previous-pause"))
+        transport.deliver(PlaybackAnchorMessage(1000L, now, false, "previous-pause"))
+        runCurrent()
+        assertNull(engine.remoteAnchor.value)
+        transport.deliver(PlaybackAnchorMessage(1000L, now, false, "current-pause"))
+        runCurrent()
+        assertTrue(engine.anchorIsFresh())
+        now += 50_000_000L
+        transport.deliver(PlaybackAnchorMessage(1000L, now, true, "current-pause"))
+        runCurrent()
+        assertTrue(engine.remoteAnchor.value?.playing == true)
+    }
+
+    @Test
+    fun `host repeats applied pause proof and resets it on disconnect`() = runTest {
+        val transport = FakeTransport()
+        val engine = SyncEngine(transport, backgroundScope, isHost = { true })
+        val pause = PlaybackCommand(PlaybackAction.PAUSE, 1000L, signature = "proof")
+        engine.publish(1000L, false, pause)
+        engine.publish(1000L, true)
+        assertEquals(listOf("proof", "proof"), transport.sent.filterIsInstance<PlaybackAnchorMessage>().map { it.appliedPauseSignature })
+        engine.stop()
+        engine.publish(1000L, true)
+        assertNull(transport.sent.filterIsInstance<PlaybackAnchorMessage>().last().appliedPauseSignature)
+    }
+
+    @Test
     fun `guest captures the anchor delivered immediately after start`() = runTest {
         val transport = FakeTransport()
         val engine = SyncEngine(transport = transport, scope = backgroundScope, isHost = { false })

@@ -15,17 +15,24 @@ import kotlin.math.abs
  */
 class ClockOffsetEstimator(private val windowSize: Int = 8) {
 
-    private val samples = ArrayDeque<Long>()
+    private data class Sample(val offset: Long, val uncertainty: Long?)
 
-    fun add(offsetNanos: Long) {
-        samples.addLast(offsetNanos)
+    private val samples = ArrayDeque<Sample>()
+
+    fun add(offsetNanos: Long, uncertaintyNanos: Long? = null) {
+        samples.addLast(Sample(offsetNanos, uncertaintyNanos))
         while (samples.size > windowSize) samples.removeFirst()
     }
 
     /** @return смещение в наносекундах либо null, если замеров ещё нет. */
-    fun offsetNanos(): Long? {
+    fun offsetNanos(): Long? = medianSample()?.offset
+
+    /** Bound from the same observation as the median, not a separate RTT average. */
+    fun uncertaintyNanos(): Long? = medianSample()?.uncertainty
+
+    private fun medianSample(): Sample? {
         if (samples.isEmpty()) return null
-        val sorted = samples.sorted()
+        val sorted = samples.sortedBy { it.offset }
         return sorted[sorted.size / 2]
     }
 

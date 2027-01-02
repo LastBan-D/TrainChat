@@ -39,6 +39,23 @@ class PairEvidenceTest(unittest.TestCase):
         self.assertEqual(result["eco_anchor_error_ms"]["median"], 11)
         self.assertNotIn("normal_latency_ms", result)
 
+    def test_loaded_clock_evidence_preserves_negative_and_ack_roundtrip(self):
+        from ble_integration import metrics
+
+        host = ["sent_ecoload_play_100", "roundtrip_ecoload_play_40", "active_ecoload_play_1",
+                "sent_ecoload_text_200"]
+        guest = ["applied_ecoload_play_92", "clock_bound_ecoload_play_15",
+                 "applied_ecoload_text_180", "clock_bound_ecoload_text_5"]
+        self.assertTrue(all(EVENT.fullmatch(event) for event in host + guest))
+        result = metrics({"host": host, "guest": guest})
+        self.assertEqual(result["ecoload_command_ms"], {"play": -8, "text": -20})
+        self.assertEqual(result["ecoload_latency_ms"]["p90"], -8)
+        evidence = result["ecoload_command_evidence"]
+        self.assertEqual(evidence["play"]["validity"], "within_clock_bound")
+        self.assertEqual(evidence["play"]["ack_roundtrip_ms"], 40)
+        self.assertEqual(evidence["play"]["photo_active_at_send"], 1)
+        self.assertEqual(evidence["text"]["validity"], "incompatible")
+
     def test_isolated_failures_are_not_success(self):
         from ble_integration import LIFECYCLE
 

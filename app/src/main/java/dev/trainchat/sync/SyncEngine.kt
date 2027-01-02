@@ -113,6 +113,13 @@ class SyncEngine(
     @Volatile
     private var localPauseHold: Boolean = false
 
+    // A verified, session-local command signature is already unique to the
+    // request. Echo it in authenticated host anchors instead of inferring
+    // acknowledgement solely from clocks with asymmetric BLE delays.
+    private var pendingPauseSignature: String? = null
+    private var pendingPauseAtNanos: Long = Long.MIN_VALUE
+    private var appliedPauseSignature: String? = null
+
     @Volatile
     private var audioPaused = false
 
@@ -137,10 +144,14 @@ class SyncEngine(
             return
         }
         localPauseHold = true
+        pendingPauseSignature = null
+        pendingPauseAtNanos = localChangeAtNanos.value
     }
 
     fun clearLocalPauseHold() {
         localPauseHold = false
+        pendingPauseSignature = null
+        pendingPauseAtNanos = Long.MIN_VALUE
     }
 
     fun start() {
@@ -173,6 +184,7 @@ class SyncEngine(
         // A pause command sent on the old connection may never be applied.
         // Keep the action timestamp so reconnect still rejects stale anchors.
         clearLocalPauseHold()
+        appliedPauseSignature = null
         _remoteAnchor.value = null
         anchorReceivedAtNanos = Long.MIN_VALUE
     }
@@ -186,13 +198,17 @@ class SyncEngine(
     }
 
     /** Хост: сообщить всем текущую позицию. */
-    suspend fun publish(positionMs: Long, playing: Boolean) {
+    suspend fun publish(positionMs: Long, playing: Boolean, appliedCommand: PlaybackCommand? = null) {
         if (!isHost()) return
+        if (appliedCommand?.action == PlaybackAction.PAUSE) {
+            appliedPauseSignature = appliedCommand.signature
+        }
         transport.send(
             PlaybackAnchorMessage(
                 positionMs = positionMs,
                 hostTimeNanos = clockNanos(),
                 playing = playing,
+                appliedPauseSignature = appliedPauseSignature,
             ),
         )
     }
@@ -203,11 +219,15 @@ class SyncEngine(
         if (positionMs !in 0L..MAX_POSITION_MS) return false
         val epoch = connectionEpoch
         val context = commandContext()
+        val localAction = localChangeAtNanos.value
         fun current() = !isHost() && epoch == connectionEpoch && context == commandContext()
         return commandLock.withLock {
             if (!current()) return@withLock false
             val signed = signCommand(PlaybackCommand(action = action, positionMs = positionMs, senderId = localId()))
             if (!current()) return@withLock false
+            if (action == PlaybackAction.PAUSE && localPauseHold && pendingPauseAtNanos == localAction) {
+                pendingPauseSignature = signed.signature
+            }
             transport.send(signed)
             true
         }
@@ -261,6 +281,9 @@ class SyncEngine(
     /** Смещение часов в миллисекундах — для экрана диагностики. */
     fun offsetMs(): Long? = offsets.offsetNanos()?.div(1_000_000)
 
+    /** Conservative half-RTT bound plus rounding of the reported millisecond offset. */
+    fun offsetUncertaintyMs(): Long? = offsets.uncertaintyNanos()?.let { it / 1_000_000 + 2 }
+
     /** Текущее расхождение с хостом в миллисекундах — для индикатора в плеере. */
     fun errorMsFor(currentPositionMs: Long): Long? {
         if (isHost() || !anchorIsFresh()) return null
@@ -296,20 +319,7 @@ class SyncEngine(
         when (message) {
             is PlaybackAnchorMessage -> if (!isHost()) {
                 if (message.positionMs !in 0L..MAX_POSITION_MS) return
-                // While holding a local pause, a stale host anchor with playing=true
-                // (published before the host processes our PAUSE) must not resume audio.
-                if ((localPauseHold || audioPaused) && message.playing) return
-                // An anchor published by the host before it received our local
-                // pause/seek may arrive after that local action. Compare by host
-                // clock (localNanos + estimated offset) and discard it; if the
-                // offset is not known yet (or overflows), fail closed after a
-                // local action instead of trusting an unverifiable anchor.
-                if (!isAnchorFreshAfterLocalAction(message.hostTimeNanos, localChangeAtNanos.value, offsets.offsetNanos())) {
-                    return
-                }
-                if (localPauseHold && !message.playing) localPauseHold = false
-                anchorReceivedAtNanos = clockNanos()
-                _remoteAnchor.value = message
+                acceptAnchor(message)
             }
 
             is PlaybackCommand -> if (isHost()) {
@@ -323,6 +333,25 @@ class SyncEngine(
         }
     }
 
+    private fun acceptAnchor(message: PlaybackAnchorMessage) {
+        val signature = pendingPauseSignature
+        val confirmed = localPauseHold && signature != null && message.appliedPauseSignature == signature
+        if (confirmed) {
+            // This anchor is causally after the pause even if the estimated
+            // host clock is ahead. Do not discard a newer local seek/action.
+            if (localChangeAtNanos.value == pendingPauseAtNanos) localChangeAtNanos.value = Long.MIN_VALUE
+            clearLocalPauseHold()
+        }
+        if (audioPaused && message.playing) return
+        if (localPauseHold && (message.playing || message.appliedPauseSignature != null)) return
+        // Legacy anchors without a causal acknowledgement keep the existing
+        // conservative clock-based freshness test.
+        if (!isAnchorFreshAfterLocalAction(message.hostTimeNanos, localChangeAtNanos.value, offsets.offsetNanos())) return
+        if (localPauseHold) clearLocalPauseHold()
+        anchorReceivedAtNanos = clockNanos()
+        _remoteAnchor.value = message
+    }
+
     private fun handlePong(message: Pong) {
         // Игнорируем Pong от liveness/heartbeat и от чужих пингов.
         val sentAt = pendingPings.remove(message.nonce) ?: return
@@ -334,7 +363,7 @@ class SyncEngine(
         } catch (_: ArithmeticException) {
             return
         }
-        offsets.add(offset)
+        offsets.add(offset, uncertaintyNanos = elapsed / 2)
         _pongCount.update { it + 1 }
     }
 

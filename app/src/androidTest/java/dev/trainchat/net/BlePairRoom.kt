@@ -46,7 +46,7 @@ internal class BlePairRoom(private val context: Context, private val stage: (Str
                         media.photo(false, 256)
                         media.photo(true, 320)
                     }
-                    withTimeout(170000L) { media.movie(context) }
+                    withTimeout(230000L) { media.movie(context) }
                     withTimeout(75000L) { reconnect(host, marker) }
                     withTimeout(75000L) { media.photo(true, 448, interrupt = true) }
                 }

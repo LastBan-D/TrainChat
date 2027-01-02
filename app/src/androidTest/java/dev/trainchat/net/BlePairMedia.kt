@@ -80,8 +80,8 @@ internal class BlePairMedia(
         stage("mutations_ok")
     }
 
-    suspend fun photo(fromHost: Boolean, side: Int, interrupt: Boolean = false) {
-        val label = "photo-$side-$marker "
+    suspend fun photo(fromHost: Boolean, side: Int, interrupt: Boolean = false, variant: String = "") {
+        val label = "photo-$side-$marker$variant "
         if (host == fromHost) {
             val bytes = image(side)
             check(bytes.size <= 180000)
@@ -138,13 +138,26 @@ internal class BlePairMedia(
 
     private fun now() = System.nanoTime() / 1000000 + if (host) 0L else checkNotNull(sync.offsetMs())
 
-    private suspend fun command(player: ExoPlayer, mode: String, action: String, target: Long = 0L) {
+    private fun clockBound(label: String) {
+        if (!host) stage("clock_bound_${label}_${sync.offsetUncertaintyMs() ?: -1}")
+    }
+
+    private suspend fun command(
+        player: ExoPlayer,
+        mode: String,
+        action: String,
+        target: Long = 0L,
+        loadActive: (() -> Boolean)? = null,
+    ) {
         val sender = host != (action == "guestpause")
         val label = "${mode}_$action"
         withTimeout(20000L) {
             if (sender) {
                 delay(300)
+                val start = System.nanoTime()
                 withContext(Dispatchers.Main) {
+                    loadActive?.let { stage("active_${label}_${if (it()) 1 else 0}") }
+                    clockBound(label)
                     stage("sent_${label}_${now()}")
                     when (action) {
                         "play", "resume" -> player.play()
@@ -153,6 +166,7 @@ internal class BlePairMedia(
                     }
                 }
                 receive("$label $marker")
+                stage("roundtrip_${label}_${(System.nanoTime() - start) / 1_000_000L}")
             } else {
                 withContext(Dispatchers.Main) {
                     while (true) {
@@ -164,6 +178,7 @@ internal class BlePairMedia(
                         if (applied) break
                         delay(20)
                     }
+                    clockBound(label)
                     stage("applied_${label}_${now()}")
                 }
                 send("$label $marker")
@@ -201,8 +216,11 @@ internal class BlePairMedia(
             } else {
                 receive("clock $marker")
             }
-            for (mode in listOf("eco", "normal")) exercise(player, mode, listener)
-            withTimeout(45000L) { loadedPlayback(player) }
+            for (mode in listOf("eco", "normal")) {
+                exercise(player, mode, listener)
+                withTimeout(60000L) { loadedPlayback(player, mode) }
+            }
+            stage("load_final_ok")
         } finally {
             SettingsStore.powerSaving = true
             withContext(Dispatchers.Main) { player.removeListener(listener) }
@@ -214,11 +232,9 @@ internal class BlePairMedia(
         val seeks = listener.seeks
         val speeds = listener.speeds
         stage("begin_$mode")
-        val transfer = launch(Dispatchers.IO) { if (mode == "eco") photo(true, 464) }
         command(player, mode, "play")
         command(player, mode, "forward", 44000L)
         command(player, mode, "pause")
-        transfer.join()
         command(player, mode, "back", 12000L)
         command(player, mode, "resume")
         if (!host) {
@@ -243,33 +259,27 @@ internal class BlePairMedia(
         stage("video_ok_$mode")
     }
 
-    private suspend fun loadedPlayback(player: ExoPlayer) = coroutineScope {
-        val transfer = launch(Dispatchers.IO) { photo(true, 480) }
+    private suspend fun loadedPlayback(player: ExoPlayer, mode: String) = coroutineScope {
+        val label = "${mode}load"
+        val transfer = launch(Dispatchers.IO) { photo(true, 480, variant = label) }
+        val active = { transfer.isActive }
+        command(player, label, "play", loadActive = active)
+        command(player, label, "forward", 62000L, loadActive = active)
+        command(player, label, "pause", loadActive = active)
         if (host) {
-            delay(300)
-            check(transfer.isActive)
-            withContext(Dispatchers.Main) { player.play() }
-            stage("load_play")
-            delay(450)
-            withContext(Dispatchers.Main) { player.seekTo(62000L) }
-            stage("load_seek")
-            delay(450)
-            withContext(Dispatchers.Main) { player.pause() }
-            stage("load_pause")
-            check(transfer.isActive)
-            stage("text_sent_${now()}")
-            send("under load $marker")
-            receive("load done $marker")
+            stage("active_${label}_text_${if (active()) 1 else 0}")
+            val start = System.nanoTime()
+            stage("sent_${label}_text_${now()}")
+            send("under load $label $marker")
+            receive("load done $label $marker")
+            stage("roundtrip_${label}_text_${(System.nanoTime() - start) / 1_000_000L}")
         } else {
-            receive("under load $marker")
-            stage("text_received_${now()}")
-            withContext(Dispatchers.Main) {
-                while (player.playWhenReady || player.currentPosition !in 61500L..65000L) delay(50)
-            }
-            send("load done $marker")
+            receive("under load $label $marker")
+            clockBound("${label}_text")
+            stage("applied_${label}_text_${now()}")
+            send("load done $label $marker")
         }
         transfer.join()
-        stage("load_final_ok")
     }
 
     private class Counts : Player.Listener {

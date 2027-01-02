@@ -42,5 +42,6 @@ internal class ChatEditor(
     var followBottom by followBottomState
     var copiedText by mutableStateOf<String?>(null)
     var submitInFlight by mutableStateOf(false)
+    var photoInFlight by mutableStateOf(false)
     var greetingInFlight by mutableStateOf(false)
 }

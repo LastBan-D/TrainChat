@@ -275,7 +275,13 @@ internal class ChatInbox(
 
         // Reserve capacity before writing a header so every accepted row has a timeout.
         if (chunkCount != null) {
-            val accepted = pendingImages.begin(wire.id, chunkCount, wire.senderId, wire.senderKey) {
+            val accepted = pendingImages.begin(
+                wire.id,
+                chunkCount,
+                wire.senderId,
+                wire.senderKey,
+                allowRechunk = existing?.hasIncompleteImage == true,
+            ) {
                 host.expireImage(session, wire.id)
             }
             if (!accepted) return

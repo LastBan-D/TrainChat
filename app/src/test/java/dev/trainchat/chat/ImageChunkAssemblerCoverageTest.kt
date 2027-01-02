@@ -54,6 +54,24 @@ class ImageChunkAssemblerCoverageTest {
     }
 
     @Test
+    fun `verified retry can replace layout but not author or reuse old slots`() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val assembler = ImageChunkAssembler(backgroundScope, dispatcher) { true }
+        assertTrue(assembler.begin("photo", 2, "sender", "key"))
+        assertNull(assembler.add(chunk(index = 0, total = 2, data = "OLD")))
+        assertFalse(assembler.begin("photo", 3, "other", "key", allowRechunk = true))
+        assertFalse(assembler.begin("photo", 3, "sender", "other-key", allowRechunk = true))
+        assertEquals(3, assembler.pendingCharacterCount)
+        assertTrue(assembler.begin("photo", 3, "sender", "key", allowRechunk = true))
+        assertEquals(0, assembler.pendingCharacterCount)
+        assertNull(assembler.add(chunk(index = 1, total = 2, data = "STALE")))
+        assertNull(assembler.add(chunk(index = 0, total = 3, data = "AA")))
+        assertNull(assembler.add(chunk(index = 1, total = 3, data = "BB")))
+        assertEquals("AABBCC", assembler.add(chunk(index = 2, total = 3, data = "CC")))
+        assertEquals(0, assembler.pendingCharacterCount)
+    }
+
+    @Test
     fun `pending assembly expires after transfer timeout and releases stored characters`() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val scope = CoroutineScope(SupervisorJob() + dispatcher)

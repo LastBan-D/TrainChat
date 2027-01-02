@@ -33,7 +33,7 @@ EVENT = re.compile(r"feature|BLUETOOTH_(?:SCAN|CONNECT|ADVERTISE)|manager|adapte
                    r"partial_photo|photo_rejoined|media_mismatch|load_play|load_seek|load_pause|load_final_ok|"
                    r"text_(?:sent|received)_\d+|drop|lost|restored|mutations_ok|prepare|media_match|clock_samples_\d+|"
                    r"(?:begin|video_ok)_(?:eco|normal)|photo_(?:start|ok)_\d+|photo_(?:rtt|bytes)_\d+_\d+|"
-                   r"(?:sent|applied)_(?:eco|normal)_(?:play|pause|forward|back|resume|guestpause)_\d+|"
+                   r"(?:sent|applied|roundtrip|clock_bound|active)_(?:eco|normal|ecoload|normalload)_(?:play|pause|forward|back|resume|guestpause|text)_-?\d+|"
                    r"unstable_(?:eco|normal)|(?:stable|seeks|speeds|drift)_(?:eco|normal)_\d+|"
                    r"approval|join|connected|batch_received|reply_received|chat_ok|closed|"
                    r"(?:advertise|scan)_error_\d+|listen|accept|paired_click|discover_connect|socket|verified|done")
@@ -279,6 +279,7 @@ def movie(record):
 
 def distribution(values):
     return {"n": len(values), "median": statistics.median(values),
+            "p90": sorted(values)[math.ceil(len(values) * .90) - 1],
             "p95": sorted(values)[math.ceil(len(values) * .95) - 1], "max": max(values)}
 
 
@@ -288,7 +289,7 @@ def metrics(record):
     received = [int(x.split("_")[-1]) for x in record["guest"] if x.startswith("text_received_")]
     if len(sent) == len(received) == 1:
         result["text_under_load_ms"] = received[0] - sent[0]
-    for mode in ("eco", "normal"):
+    for mode in ("eco", "normal", "ecoload", "normalload"):
         drift = [int(x.split("_")[-1]) for x in record["guest"] if x.startswith(f"drift_{mode}_")]
         if drift:
             result[mode + "_anchor_error_ms"] = distribution(drift)
@@ -297,13 +298,29 @@ def metrics(record):
         stamps = {}
         for role in PORTS:
             for event in record[role]:
-                if event.startswith((f"sent_{mode}_", f"applied_{mode}_")):
-                    kind, _, command, stamp = event.split("_")
-                    stamps.setdefault(command, {})[kind] = int(stamp)
-        delays = {key: pair["applied"] - pair["sent"] for key, pair in stamps.items() if len(pair) == 2}
+                for kind in ("sent", "applied", "clock_bound", "roundtrip", "active"):
+                    prefix = f"{kind}_{mode}_"
+                    if event.startswith(prefix):
+                        command, stamp = event[len(prefix):].rsplit("_", 1)
+                        stamps.setdefault(command, {})[kind] = int(stamp)
+        delays = {key: pair["applied"] - pair["sent"] for key, pair in stamps.items()
+                  if "applied" in pair and "sent" in pair}
         if delays:
             result[mode + "_command_ms"] = delays
             result[mode + "_latency_ms"] = distribution(list(delays.values()))
+            evidence = {}
+            for command, delay in delays.items():
+                pair = stamps[command]
+                bound = pair.get("clock_bound", -1)
+                # Retain negative values. A clock bound is not a confidence
+                # interval; it assumes stable monotonic clocks between probes.
+                validity = ("unknown" if bound < 0 else
+                            "incompatible" if delay < -bound else
+                            "within_clock_bound" if delay <= bound else "resolved")
+                evidence[command] = {"estimate_ms": delay, "clock_bound_ms": bound if bound >= 0 else None,
+                                     "validity": validity, "ack_roundtrip_ms": pair.get("roundtrip"),
+                                     "photo_active_at_send": pair.get("active")}
+            result[mode + "_command_evidence"] = evidence
     return result
 
 

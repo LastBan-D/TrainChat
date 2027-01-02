@@ -1044,7 +1044,7 @@ class ChatRepository(
                     // главного потока: 2 МБ текста на Main — jank. Внутри try:
                     // отмена на этой точке не должна оставлять сообщение в `Sending`.
                     val chunks = withContext(imageDispatcher) {
-                        val parts = splitByUtf8Bytes(base64, IMAGE_CHUNK_BYTES)
+                        val parts = splitByUtf8Bytes(base64, IMAGE_SEND_CHUNK_BYTES)
                         parts.mapIndexed { index, part ->
                             signing.sign(
                                 ChatImageChunk(
@@ -1562,7 +1562,7 @@ class ChatRepository(
         try {
             if (message.imageBase64 != null) {
                 val chunks = withContext(imageDispatcher) {
-                    val parts = splitByUtf8Bytes(message.imageBase64, IMAGE_CHUNK_BYTES)
+                    val parts = splitByUtf8Bytes(message.imageBase64, IMAGE_SEND_CHUNK_BYTES)
                     parts.mapIndexed { index, part ->
                         signing.sign(
                             ChatImageChunk(
@@ -2031,7 +2031,9 @@ class ChatRepository(
         private const val MAX_TRACKED_IDS = 4_096
 
         const val PERSIST_DEBOUNCE_MS = 3_000L
+        // Keep accepting legacy 40 KB chunks; new sends and retries use smaller frames.
         const val IMAGE_CHUNK_BYTES = 40_000
+        const val IMAGE_SEND_CHUNK_BYTES = 8_000
         private const val RECOVERY_SCAN_PAGE_SIZE = 50
         const val MAX_PENDING_IMAGES = 8
         const val MAX_REACTION_KEYS = 64

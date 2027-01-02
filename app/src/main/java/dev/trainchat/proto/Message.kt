@@ -335,6 +335,8 @@ data class PlaybackAnchorMessage(
     val positionMs: Long,
     val hostTimeNanos: Long,
     val playing: Boolean,
+    /** Signature of the last guest PAUSE applied by this host in the current session. */
+    val appliedPauseSignature: String? = null,
 ) : Message()
 
 @Serializable

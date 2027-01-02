@@ -35,6 +35,19 @@ class SyncMathTest {
     }
 
     @Test
+    fun `median offset and uncertainty come from the same sample`() {
+        val estimator = ClockOffsetEstimator()
+        assertEquals(null, estimator.uncertaintyNanos())
+        estimator.add(20L, 100L)
+        estimator.add(10L, 5L)
+        estimator.add(30L, 500L)
+        assertEquals(20L, estimator.offsetNanos())
+        assertEquals(100L, estimator.uncertaintyNanos())
+        estimator.reset()
+        assertEquals(null, estimator.uncertaintyNanos())
+    }
+
+    @Test
     fun `small error is ignored`() {
         val controller = DriftController()
         for (sign in listOf(-1L, 1L)) {
